@@ -41,7 +41,7 @@ Save this as `~/.config/nono/profiles/claude-cortex.json`:
 
 ```json
 {
-  "extends": ["claude"],
+  "extends": ["nolabs-ai/claude"],
   "meta": { "name": "claude-cortex" },
   "network": {
     "upstream_proxy": "127.0.0.1:47600"
