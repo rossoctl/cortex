@@ -5,7 +5,9 @@ boundaries. Cortex can be used in series with nono: your agent sends its request
 nono's proxy, nono's proxy sends them to Cortex on `127.0.0.1:47600`, and Cortex sends
 them to the inference server.
 
-Although the instructions below are specific to Claude Code, in principle, any agent that nono can sandbox can be routed through Cortex the same way; please contribute documentation if you have agent-specific instructions that you feel would be helpful.
+The instructions below are for Claude Code. Any agent that nono can sandbox can, in
+principle, go through Cortex the same way. If you have instructions for another agent,
+please add them.
 
 ## Before you start
 
