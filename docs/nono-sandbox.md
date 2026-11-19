@@ -9,14 +9,16 @@ Although the instructions below are specific to Claude Code, in principle, any a
 
 ## Before you start
 
-1. Install Cortex without `--claude-code`. See [Getting started](getting-started.md).
+1. Install nono 0.81.0 or later, then pull its Claude Code package:
+   `nono pull nolabs-ai/claude`.
+2. Install Cortex without `--claude-code`. See [Getting started](getting-started.md).
    Check that `agentop doctor` shows ✓ for `installed`, `started` and `CA`, and that
    `agentop service status` says Cortex is healthy.
-2. Don't point Claude Code at Cortex yourself; nono's proxy takes care of that. Skip
+3. Don't point Claude Code at Cortex yourself; nono's proxy takes care of that. Skip
    `agentop configure claude-code enable` and `agentop setup --claude-code`: both set
    `HTTPS_PROXY` in `~/.claude/settings.json`, which overrides nono's proxy. If you've
    already run one, undo it with `agentop configure claude-code disable`.
-3. You don't need an `env` block in `~/.claude/settings.json`, not even for model
+4. You don't need an `env` block in `~/.claude/settings.json`, not even for model
    names. The nono profile sets what Claude Code needs, and `--main` and `--helper`
    (below) take care of the models. If you do have one, keep keys out of it, since the
    sandbox can read that file.
