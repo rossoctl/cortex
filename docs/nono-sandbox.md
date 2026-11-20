@@ -20,6 +20,10 @@ please add them.
    `agentop configure claude-code enable` and `agentop setup --claude-code`: both set
    `HTTPS_PROXY` in `~/.claude/settings.json`, which overrides nono's proxy. If you've
    already run one, undo it with `agentop configure claude-code disable`.
+   `disable` removes only the keys that `enable` added, so an `HTTPS_PROXY` you set
+   yourself, such as a corporate proxy, stays. Before you start `claude`, check the
+   `env` block of `~/.claude/settings.json` for an `HTTPS_PROXY`, and remove it or
+   reconcile it with nono's proxy.
 4. You don't need an `env` block in `~/.claude/settings.json`, not even for model
    names. The nono profile sets what Claude Code needs, and `--main` and `--helper`
    (below) take care of the models. If you do have one, keep keys out of it, since the
