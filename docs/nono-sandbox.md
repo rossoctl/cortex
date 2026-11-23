@@ -123,6 +123,8 @@ it can send the agent around nono's proxy.
 
 ## Known issues
 
-- **`agentop doctor` reports `✗ routed` with `fix: agentop setup --claude-code`.**
-  Do not run the fix. It writes `HTTPS_PROXY` to `~/.claude/settings.json` again,
-  and Claude Code then skips nono's proxy.
+- **`agentop doctor` suggests `agentop setup --claude-code` on the `routed` row.**
+  Do not run it. It writes `HTTPS_PROXY` to `~/.claude/settings.json` again,
+  and Claude Code then skips nono's proxy. If the row is a `✗` rather than a
+  faint `·`, the record from an earlier `enable` is left over. Run
+  `agentop configure claude-code disable` to clear it.
