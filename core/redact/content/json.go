@@ -103,6 +103,8 @@ func (j *jsonScan) key(key string) keyInfo {
 			k = keyInfo{named: true, minNum: 6}
 		case t != tierNone:
 			k = keyInfo{named: true, minNum: 16}
+		case namedKey(key):
+			k = keyInfo{named: true, minNum: 4} // a pin or otp is 4 to 8 digits
 		}
 		if j.keys == nil {
 			j.keys = map[string]keyInfo{}

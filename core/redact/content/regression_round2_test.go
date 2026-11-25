@@ -131,6 +131,35 @@ func TestRound2_HexSpacedBase64AndWords(t *testing.T) {
 	}
 }
 
+// Class 7: names that hold no secret word, each with its own value check.
+func TestRound2_NamesWithoutASecretWord(t *testing.T) {
+	sig := "k3Jd9QwXv2%2BbL8mN4pR7tY1uZ6aC0eF5gH" + "iJ%2FoS3%3D"
+	phrase := "abandon ability able about above absent absorb abstract absurd abuse access " + "accident"
+	checkCases(t, []struct{ in, secret string }{
+		{"https://acct.blob.core.windows.net/c/f?sv=2022-11-02&se=2026-12-01&sig=" + sig, "oS3%3D"},
+		{"Cookie set: sessionid=" + mixed(32), mixed(32)},
+		{"PHPSESSID=" + mixed(26), mixed(26)},
+		{`mnemonic: "` + phrase + `"`, "absurd abuse"},
+		{"TOTP_SEED=JBSWY3DPEHPK3PXP" + "Q4ZT", "JBSWY3DPEHPK3PXPQ4ZT"},
+		{"pin=4821", "4821"},
+		{"otp: 739104", "739104"},
+	}, []string{
+		`"session_id":"0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b"`,
+		"sessionId=0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
+		"seed=42",
+		"random_seed=1234567",
+		"pin=13",
+		"pinned=12345",
+		"mapping=12345678",
+		`mnemonic: "use a phrase"`,
+		"https://x.example.com/a?sig=short",
+		"otp_enabled=true",
+	})
+	if out, _ := New().JSON([]byte(`{"seed_phrase":"` + phrase + `"}`)); strings.Contains(string(out), "absurd") {
+		t.Errorf("a seed phrase under its JSON key leaked: %s", out)
+	}
+}
+
 // Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
 // line; ODBC's braced value is taken whole.
 func TestRound2_EnvValueToEndOfLine(t *testing.T) {

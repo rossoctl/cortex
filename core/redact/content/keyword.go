@@ -25,7 +25,9 @@ import (
 
 // keywordTriggers are the words a secret name holds, lowercase. A name is found from one of its
 // words, then classified whole.
-var keywordTriggers = []string{"pass", "pwd", "secret", "token", "credential", "auth", "cookie", "key"}
+var keywordTriggers = []string{"pass", "pwd", "secret", "token", "credential", "auth", "cookie", "key",
+	// The names namedSecret checks, which hold none of the words above.
+	"sessionid", "sessid", "connect.sid", "mnemonic", "seed", "pin", "otp"}
 
 // valueChars is a bare value's character: no whitespace, quote, backtick, backslash, or the
 // punctuation that ends a value in JSON, code, a shell or a query string.
@@ -332,7 +334,13 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			continue
 		}
 		t := nameTier(name)
-		ok := t != tierNone && (secretShaped(t, text[vs:ve], mode) || wordMadeSecret(name, text[vs:ve])) &&
+		shaped := t != tierNone && secretShaped(t, text[vs:ve], mode)
+		if !shaped {
+			if nt, ok := namedSecret(name, text[vs:ve]); ok {
+				t, shaped = nt, true
+			}
+		}
+		ok := shaped &&
 			!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
 		covered = rejectedCover(ok, matchEnd, vs, ve)
 		if !ok && ve-vs >= longRejected {
@@ -652,13 +660,18 @@ const fullwidthColon = "："
 // whole, whatever it starts with: "token My passphrase!" is a password, not a scheme.
 func keyedValue(text, key string) (Edit, bool) {
 	t := nameTier(key)
-	if t == tierNone {
-		return Edit{}, false
-	}
 	// Line breaks around the value are trimmed like spaces, and kept in the output: a value
 	// copied with its newline ("hunter2\n") is the same secret.
 	start := len(text) - len(strings.TrimLeft(text, " \t\r\n"))
 	v := strings.TrimRight(text[start:], " \t\r\n")
+	if t == tierNone || !secretShaped(t, v, valueKeyed) {
+		if nt, ok := namedSecret(key, v); ok {
+			return Edit{Start: start, End: start + len(v), Cat: nt.cat()}, true
+		}
+	}
+	if t == tierNone {
+		return Edit{}, false
+	}
 	for _, scheme := range []string{"bearer ", "basic ", "token ", "digest ", "negotiate ", "ntlm "} {
 		if t != tierPassword && len(v) > len(scheme) && strings.EqualFold(v[:len(scheme)], scheme) {
 			// An explicit credential scheme: the token after it is the secret, whatever its
@@ -671,7 +684,7 @@ func keyedValue(text, key string) (Edit, bool) {
 			return Edit{}, false
 		}
 	}
-	if !secretShaped(t, v, valueKeyed) && !wordMadeSecret(key, v) {
+	if !secretShaped(t, v, valueKeyed) {
 		return Edit{}, false
 	}
 	return Edit{Start: start, End: start + len(v), Cat: t.cat()}, true
@@ -723,6 +736,64 @@ func hexKey(v string) bool {
 		v = h
 	}
 	return len(v) >= 32 && isHex(v)
+}
+
+// namedSecret checks the names that hold a secret without a secret word in them, each with its
+// own value check, so the name alone never redacts:
+//   - a session cookie's name, spelled exactly (sessionid, PHPSESSID, JSESSIONID): a
+//     token-shaped value. Not "session_id" or "sessionId", a trace's own session ids;
+//   - a mnemonic or seed phrase (mnemonic, seed_phrase, recovery_phrase): 12, 15, 18, 21 or 24
+//     lowercase words;
+//   - a one-time-password seed (totp_seed, otp_seed, mfa_seed): base32 of 16 or more;
+//   - pin and otp, under exactly that name: 4 to 8 digits;
+//   - a name whose last word is "secret": a value made of words (wordMadeSecret).
+//
+// It returns the tier to report the value under.
+func namedSecret(name, v string) (tier, bool) {
+	if len(v) > 4096 || notASecret(v) && !allDigits(v) {
+		return tierNone, false
+	}
+	parts := splitName(name)
+	joined := strings.Join(parts, "")
+	switch {
+	case sessionCookieNames[name]:
+		return tierSecret, tokenShaped(v) && !uuidPattern.MatchString(v)
+	case strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase"):
+		return tierSecret, mnemonicWords(v)
+	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
+		return tierSecret, len(v) >= 16 && strings.Trim(strings.TrimRight(v, "="), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
+	case joined == "pin" || joined == "otp" || joined == "pincode" || joined == "otpcode":
+		return tierPassword, len(v) >= 4 && len(v) <= 8 && allDigits(v)
+	}
+	return tierSecret, wordMadeSecret(name, v)
+}
+
+var sessionCookieNames = set("sessionid", "PHPSESSID", "JSESSIONID", "sessid", "connect.sid")
+
+// namedKey reports whether name is one namedSecret checks a value under, whatever the value.
+func namedKey(name string) bool {
+	joined := strings.Join(splitName(name), "")
+	return sessionCookieNames[name] || strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") ||
+		strings.Contains(joined, "recoveryphrase") ||
+		strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")) ||
+		joined == "pin" || joined == "otp" || joined == "pincode" || joined == "otpcode"
+}
+
+// mnemonicWords reports whether v is a BIP-39 shaped phrase: 12, 15, 18, 21 or 24 words of
+// lowercase letters, separated by single blanks.
+func mnemonicWords(v string) bool {
+	words := strings.Fields(v)
+	switch len(words) {
+	case 12, 15, 18, 21, 24:
+	default:
+		return false
+	}
+	for _, w := range words {
+		if len(w) < 3 || len(w) > 8 || strings.Trim(w, "abcdefghijklmnopqrstuvwxyz") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // wordMadeSecret reports whether v, under a name whose last word is "secret" (JWT_SECRET,

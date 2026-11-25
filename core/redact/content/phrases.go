@@ -31,6 +31,9 @@ type phrase struct {
 	pre func(text string, s int) bool
 }
 
+// queryParam reports whether s starts a query string's parameter: right after "?" or "&".
+func queryParam(text string, s int) bool { return s > 0 && (text[s-1] == '?' || text[s-1] == '&') }
+
 // callArgName reports whether a quoted name at s is a call's first argument: an opening quote
 // right before it, and "(" before that, perhaps after blanks: define('DB_PASSWORD', ...).
 func callArgName(text string, s int) bool {
@@ -58,6 +61,9 @@ var phrases = []phrase{
 		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+(?:password[ \t]+)?(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
 	{triggers: []string{"password '", `password "`}, val: 1, tier: tierPassword, quoted: true,
 		re: regexp.MustCompile(`(?i)^password[ \t]+(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
+	// An Azure SAS token's signature, in a query string: URL-encoded base64 of 43 or more.
+	{triggers: []string{"sig="}, val: 1, tier: tierSecret, pre: queryParam,
+		re: regexp.MustCompile(`(?i)^sig=([A-Za-z0-9%+/=_-]{43,})`)},
 	// A call whose first argument is a secret's name and whose second is its value:
 	// define('DB_PASSWORD', 'pw'), os.Setenv("API_TOKEN", "x"), map.put("password", "pw").
 	{triggers: keywordTriggers, name: 1, val: 2, quoted: true, start: keywordStart, pre: callArgName,
