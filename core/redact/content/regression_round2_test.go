@@ -56,6 +56,28 @@ func TestRound2_NoAssignmentSign(t *testing.T) {
 	})
 }
 
+// Class 5: a secret's name as a subscript or as a call's first argument.
+func TestRound2_SubscriptsAndCallArguments(t *testing.T) {
+	pw, tok := hntPassword(), mixed(32)
+	checkCases(t, []struct{ in, secret string }{
+		{`os.environ["API_TOKEN"] = "` + tok + `"`, tok},
+		{`$config['db_password'] = '` + pw + `';`, pw},
+		{`process.env["DB_PASSWORD"]="` + pw + `"`, pw},
+		{`define('DB_PASSWORD', '` + pw + `');`, pw},
+		{`os.Setenv("API_TOKEN", "` + tok + `")`, tok},
+		{`props.put("password", "` + pw + `");`, pw},
+		{`client.set( 'secret_key' , '` + tok + `')`, tok},
+	}, []string{
+		`os.environ["API_TOKEN"] = os.environ["OTHER"]`,
+		`define('DB_PASSWORD', getenv('DB_PASSWORD'));`,
+		`os.Setenv("API_TOKEN", token)`,
+		`props.put("password", "changeme");`,
+		`log("password", "is required")`,
+		`if cfg["password"] == "" {`,
+		`fields = ["password", "username"]`,
+	})
+}
+
 // Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
 // line; ODBC's braced value is taken whole.
 func TestRound2_EnvValueToEndOfLine(t *testing.T) {

@@ -27,6 +27,20 @@ type phrase struct {
 	// start moves a trigger's position back to the match's start; nil: the trigger's own.
 	start  func(text string, p int) int
 	quoted bool // the value is quoted: it may hold blanks
+	// pre, if set, must accept what comes before the match's start.
+	pre func(text string, s int) bool
+}
+
+// callArgName reports whether a quoted name at s is a call's first argument: an opening quote
+// right before it, and "(" before that, perhaps after blanks: define('DB_PASSWORD', ...).
+func callArgName(text string, s int) bool {
+	i := s - 1
+	if i < 0 || text[i] != '"' && text[i] != '\'' {
+		return false
+	}
+	for i--; i >= 0 && (text[i] == ' ' || text[i] == '\t'); i-- {
+	}
+	return i >= 0 && text[i] == '('
 }
 
 var phrases = []phrase{
@@ -44,6 +58,10 @@ var phrases = []phrase{
 		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+(?:password[ \t]+)?(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
 	{triggers: []string{"password '", `password "`}, val: 1, tier: tierPassword, quoted: true,
 		re: regexp.MustCompile(`(?i)^password[ \t]+(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
+	// A call whose first argument is a secret's name and whose second is its value:
+	// define('DB_PASSWORD', 'pw'), os.Setenv("API_TOKEN", "x"), map.put("password", "pw").
+	{triggers: keywordTriggers, name: 1, val: 2, quoted: true, start: keywordStart, pre: callArgName,
+		re: regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)["'][ \t]*,[ \t]*(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)')`)},
 }
 
 // phraseTriggers lists every phrase's triggers, for the prefilter; findPhrases tells them apart.
@@ -73,7 +91,7 @@ func (p *phrase) find(text string, at []int, out []Edit) []Edit {
 		if p.start != nil {
 			s = p.start(text, pos)
 		}
-		if !boundaryBefore(text, s) || p.lineStart && !atLineStart(text, s) {
+		if !boundaryBefore(text, s) || p.lineStart && !atLineStart(text, s) || p.pre != nil && !p.pre(text, s) {
 			continue
 		}
 		m := matchAt(p.re, text, s, 512)

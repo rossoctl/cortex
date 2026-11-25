@@ -39,8 +39,10 @@ const valueChars = "[^\\s'\"`,;&(){}\\[\\]<>\\\\]"
 // backslash or a line break, so it cannot run out of its JSON string. JSON's "\n", "\r" and "\t"
 // escapes may stand at either end inside the quotes (a value copied with its newline, in a raw
 // body): they are outside the value, and kept. Group 6 is a value in braces, kept whole: ODBC's
-// "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one.
-var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["'])?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
+// "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one. A quoted
+// name may close a subscript ("]") before the assignment: os.environ["API_TOKEN"] = "x",
+// $config['db_password'] = 'x'.
+var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["']\]?)?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
 	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` +
 	valueChars + `+)|(\{[^{}"'\\\r\n]+\}))`)
 
@@ -531,13 +533,16 @@ func acronymWord(p string) bool {
 }
 
 // assignmentAt reports whether an assignment follows a name ending at i: an optional closing
-// quote (straight or escaped), spaces or tabs, then ":" or "=".
+// quote (straight or escaped) and perhaps a subscript's "]", spaces or tabs, then ":" or "=".
 func assignmentAt(text string, i int) bool {
 	if i < len(text) && text[i] == '\\' {
 		i++
 	}
 	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
 		i++
+		if i < len(text) && text[i] == ']' {
+			i++
+		}
 	}
 	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
 		i++
