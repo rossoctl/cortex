@@ -280,7 +280,18 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			// further. Only a quoted value, so a failed trigger costs this once.
 			m = matchAt(keywordPattern, text, s, 4096+256)
 		}
+		if m != nil && m[10] >= 0 && blockIndicator(text[s+m[10]:s+m[11]]) {
+			m = nil // "password: |": the value is on the next line
+		}
 		if m == nil {
+			// An assignment with nothing after it on its line: the value is on the next.
+			if vs, ve, ok := nextLineValue(text, s, end); ok {
+				if t := nameTier(text[s:end]); t != tierNone && secretShaped(t, text[vs:ve], valueBare) {
+					out = append(out, Edit{Start: vs, End: ve, Cat: t.cat()})
+					covered = ve
+				}
+				continue
+			}
 			// An environment assignment whose value starts with what a bare value may not
 			// ("DB_PASSWORD=[aB3x", "TOKEN=(x9k"): its value is the rest of the line.
 			if s < end && envAssignment(text, s, end, end+1) {
@@ -369,6 +380,87 @@ func envAssignment(text string, s, nameEnd, vs int) bool {
 		}
 	}
 	return ls == 0 || text[ls-1] == '\n' || text[ls-1] == '\r'
+}
+
+// blockIndicator reports whether a bare value is a YAML block scalar's indicator ("|", "|-",
+// "|+2"): the value itself is on the lines below. (">" cannot start a bare value.)
+func blockIndicator(v string) bool {
+	return len(v) >= 1 && len(v) <= 3 && v[0] == '|' && strings.Trim(v[1:], "+-0123456789") == ""
+}
+
+// nextLineValue finds the value of an assignment that ends its line, after the name ending at
+// nameEnd: "password:" then an indented value (YAML), "password: |" or ">-" (a block scalar's
+// first line), "export TOKEN=\" (a shell continuation), or `token = """` (TOML). The value is the
+// next line, which must be indented deeper than the name's line for YAML, and must be one word:
+// a list item, a nested key ("name: x") or prose is no secret's value.
+func nextLineValue(text string, s, nameEnd int) (int, int, bool) {
+	i := nameEnd
+	if i < len(text) && text[i] == '\\' {
+		i++
+	}
+	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
+		i++
+	}
+	i = skipBlanks(text, i)
+	switch {
+	case strings.HasPrefix(text[i:], ":="), strings.HasPrefix(text[i:], "=>"):
+		i += 2
+	case strings.HasPrefix(text[i:], fullwidthColon):
+		i += len(fullwidthColon)
+	case i < len(text) && (text[i] == ':' || text[i] == '='):
+		i++
+	default:
+		return 0, 0, false
+	}
+	i = skipBlanks(text, i)
+	indented := true // the value must be indented deeper than the name's line
+	switch {
+	case strings.HasPrefix(text[i:], `"""`), strings.HasPrefix(text[i:], "'''"):
+		i, indented = i+3, false
+	case i < len(text) && text[i] == '\\':
+		i, indented = i+1, false
+	case i < len(text) && (text[i] == '|' || text[i] == '>'):
+		i++
+		for i < len(text) && strings.IndexByte("+-0123456789", text[i]) >= 0 {
+			i++
+		}
+	}
+	i = skipBlanks(text, i)
+	if i < len(text) && text[i] == '\r' {
+		i++
+	}
+	if i >= len(text) || text[i] != '\n' {
+		return 0, 0, false
+	}
+	vs := skipBlanks(text, i+1)
+	if indented && vs-(i+1) <= lineIndent(text, s) {
+		return 0, 0, false
+	}
+	ve := vs
+	for ve < len(text) && ve-vs < envLineMax && text[ve] != '\n' && text[ve] != '\r' {
+		ve++
+	}
+	v := strings.TrimRight(text[vs:ve], " \t")
+	if v == "" || strings.ContainsAny(v, " \t\"'`") || strings.HasSuffix(v, ":") || v[0] == '#' {
+		return 0, 0, false
+	}
+	return vs, vs + len(v), true
+}
+
+func skipBlanks(text string, i int) int {
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// lineIndent is the number of blanks that start the line holding s.
+func lineIndent(text string, s int) int {
+	ls := s
+	for ls > 0 && text[ls-1] != '\n' {
+		ls--
+	}
+	return skipBlanks(text, ls) - ls
 }
 
 // envLineMax bounds how far envValueEnd looks for the end of a line.

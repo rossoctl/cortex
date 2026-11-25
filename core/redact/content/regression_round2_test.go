@@ -78,6 +78,31 @@ func TestRound2_SubscriptsAndCallArguments(t *testing.T) {
 	})
 }
 
+// Class 3 (text): an assignment that ends its line, with the value on the next.
+func TestRound2_ValueOnTheNextLine(t *testing.T) {
+	pw, tok := hntPassword(), mixed(32)
+	checkCases(t, []struct{ in, secret string }{
+		{"db:\n  password:\n    " + pw + "\n  host: x", pw},
+		{"password: |\n  " + pw + "\n", pw},
+		{"api_token: >-\n  " + tok + "\n", tok},
+		{"export API_TOKEN=\\\n  " + tok + "\n", tok},
+		{"secret = \"\"\"\n" + tok + "\n\"\"\"", tok},
+		{"Password:\r\n  " + pw + "\r\n", pw},
+	}, []string{
+		"password:\n  - one\n  - two",
+		"credentials:\n  username: bob\n  password: ${DB_PASS}",
+		"password:\nnext_key: x",
+		"Token:\n  Use the one from the vault",
+		"{\n  \"password\":\n    \"" + pw + "\"\n}",
+		"secret:\n  name: db-secret\n  key: password",
+	})
+	// In JSON the value's line does not matter: JSON decodes it under its key.
+	in := "{\n  \"password\":\n    \"" + pw + "\"\n}"
+	if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), pw) {
+		t.Errorf("JSON with the value on the next line leaked: %s", out)
+	}
+}
+
 // Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
 // line; ODBC's braced value is taken whole.
 func TestRound2_EnvValueToEndOfLine(t *testing.T) {
