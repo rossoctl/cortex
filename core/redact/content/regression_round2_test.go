@@ -1,0 +1,53 @@
+package content
+
+import (
+	"strings"
+	"testing"
+)
+
+// REGRESSIONS for the text rules' second round (A1d), one leak class at a time, from the plan of
+// the hostile review on #2068.
+
+// check runs each case through redact: a secret case must lose its secret, a kept case must
+// come back unchanged.
+func checkCases(t *testing.T, secrets []struct{ in, secret string }, kept []string) {
+	t.Helper()
+	for _, tc := range secrets {
+		if out, _ := redact(tc.in); strings.Contains(out, tc.secret) {
+			t.Errorf("%q: leaked %q: %q", tc.in, tc.secret, out)
+		}
+	}
+	for _, in := range kept {
+		if out, st := redact(in); out != in || len(st) != 0 {
+			t.Errorf("%q changed: %q", in, out)
+		}
+	}
+}
+
+// Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
+// line; ODBC's braced value is taken whole.
+func TestRound2_EnvValueToEndOfLine(t *testing.T) {
+	checkCases(t, []struct{ in, secret string }{
+		{"DB_PASSWORD=aB3$xY" + "&9kLmQz", "&9kLmQz"},
+		{"export API_TOKEN=aB(3xQ9" + "kLmZ2pR7vT4w", "kLmZ2pR7vT4w"},
+		{"set DB_PASSWORD=aB3;xQ9" + "kLmZ", "xQ9kLmZ"},
+		{"DB_PASSWORD=[aB3xQ9" + "kLmZ2p", "aB3xQ9kLmZ2p"},
+		{"A=1\nDB_PASSWORD=Hnt7)rQx2" + "Lp9 # the db\nB=2", "rQx2Lp9"},
+		{"DB_PASSWORD=Hnt7rQx2\\" + "Lp9w", "Lp9w"},
+		{"Driver={SQL Server};Server=db;Uid=sa;Pwd={p@ss;w0" + "rd!xQ9};", "w0rd!xQ9"},
+		{"Server=db;Password={Hnt7rQ" + "x2Lp9};", "Hnt7rQx2Lp9"},
+	}, []string{
+		"    password=make_password(raw),",
+		"password=hash_password(raw)",
+		"DB_PASSWORD=${DB_PASS}",
+		"DB_PASSWORD=changeme # set me",
+		"DB_PASSWORD=$DB_PASS",
+		`<input password={pw} />`,
+		`{"password":{"value":"x"}}`,
+		"x DB_PASSWORD=pw",
+	})
+	// A value with blanks on the rest of its line is not guessed at: the cut stays.
+	if out, _ := redact("DB_PASSWORD=Hnt7rQx2Lp9&x and more words"); !strings.Contains(out, "&x and more words") {
+		t.Errorf("a line with blanks changed past the cut: %q", out)
+	}
+}

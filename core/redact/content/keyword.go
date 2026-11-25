@@ -38,9 +38,11 @@ const valueChars = "[^\\s'\"`,;&(){}\\[\\]<>\\\\]"
 // quoted value runs to its closing quote, spaces and punctuation included; it cannot hold a
 // backslash or a line break, so it cannot run out of its JSON string. JSON's "\n", "\r" and "\t"
 // escapes may stand at either end inside the quotes (a value copied with its newline, in a raw
-// body): they are outside the value, and kept.
+// body): they are outside the value, and kept. Group 6 is a value in braces, kept whole: ODBC's
+// "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one.
 var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["'])?[ \t]*(?::=|=>|[:=])[ \t]*` +
-	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` + valueChars + `+))`)
+	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` +
+	valueChars + `+)|(\{[^{}"'\\\r\n]+\}))`)
 
 // jsonBreaks is any run of JSON's line-break and tab escapes.
 const jsonBreaks = `(?:\\[nrt])*`
@@ -277,6 +279,18 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			m = matchAt(keywordPattern, text, s, 4096+256)
 		}
 		if m == nil {
+			// An environment assignment whose value starts with what a bare value may not
+			// ("DB_PASSWORD=[aB3x", "TOKEN=(x9k"): its value is the rest of the line.
+			if s < end && envAssignment(text, s, end, end+1) {
+				if vs := end + 1; vs < len(text) {
+					if ve := envValueEnd(text, vs, vs); ve > vs {
+						if t := nameTier(text[s:end]); t != tierNone && secretShaped(t, text[vs:ve], valueBare) {
+							out = append(out, Edit{Start: vs, End: ve, Cat: t.cat()})
+							covered = ve
+						}
+					}
+				}
+			}
 			continue
 		}
 		g := 2
@@ -289,6 +303,11 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			mode = valueBare
 		}
 		name := text[s+m[2] : s+m[3]]
+		matchEnd := s + m[1]
+		if mode == valueBare && envAssignment(text, s, s+m[3], vs) {
+			ve = envValueEnd(text, vs, ve)
+			matchEnd = max(matchEnd, ve)
+		}
 		if isCookieName(name) {
 			// A Cookie header holds several name=value pairs; each value is checked, and the
 			// triggers inside the list are not tried again.
@@ -300,7 +319,7 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		t := nameTier(name)
 		ok := t != tierNone && secretShaped(t, text[vs:ve], mode) &&
 			!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
-		covered = rejectedCover(ok, s+m[1], vs, ve)
+		covered = rejectedCover(ok, matchEnd, vs, ve)
 		if !ok && ve-vs >= longRejected {
 			// A long rejected URL can still hold an assignment in its query string
 			// ("auth_url=https://host/...?password=..."): the triggers from its "?" on are tried,
@@ -330,6 +349,55 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		}
 	}
 	return out
+}
+
+// envAssignment reports whether the name at text[s:nameEnd] is an environment assignment: at the
+// start of a line, unindented, perhaps after "export " or "set ", with "=" right after the name
+// and the value right after it (vs). A .env, a shell or a Dockerfile line: there a bare value runs
+// to the end of the line (envValueEnd), punctuation and all.
+func envAssignment(text string, s, nameEnd, vs int) bool {
+	if nameEnd >= len(text) || text[nameEnd] != '=' || vs != nameEnd+1 {
+		return false
+	}
+	ls := s
+	for _, kw := range []string{"export ", "set "} {
+		if strings.HasSuffix(text[:ls], kw) {
+			ls -= len(kw)
+			break
+		}
+	}
+	return ls == 0 || text[ls-1] == '\n' || text[ls-1] == '\r'
+}
+
+// envLineMax bounds how far envValueEnd looks for the end of a line.
+const envLineMax = 1024
+
+// envValueEnd is where an environment assignment's bare value ends: at the end of its line,
+// before an inline comment (" #") and trailing blanks, where the value pattern stopped at
+// punctuation ("aB3$xY&9kLmQz", "aB(3x", "aB3;x"). The cut stays where it was when what follows is
+// a call that closes at the end of the line ("hash_password(raw)": callAfter, and a ")" last), or
+// the rest of the line holds a blank or a quote: then the value is not one word, and the rule
+// does not guess.
+func envValueEnd(text string, vs, ve int) int {
+	if ve >= len(text) || text[ve] == '\n' || text[ve] == '\r' {
+		return ve
+	}
+	eol := strings.IndexAny(text[ve:min(len(text), ve+envLineMax)], "\r\n")
+	if eol < 0 {
+		if len(text)-ve > envLineMax {
+			return ve
+		}
+		eol = len(text) - ve
+	}
+	rest := text[vs : ve+eol]
+	if c := strings.Index(rest, " #"); c >= 0 {
+		rest = rest[:c]
+	}
+	rest = strings.TrimRight(rest, " \t")
+	if strings.ContainsAny(rest, " \t\"'`") || callAfter(text, ve, vs) && strings.HasSuffix(strings.TrimRight(rest, ",;"), ")") {
+		return ve
+	}
+	return vs + len(rest)
 }
 
 // quotedValueAt reports whether the assignment after a name ending at i opens a quoted value.
