@@ -27,7 +27,7 @@ import (
 // words, then classified whole.
 var keywordTriggers = []string{"pass", "pwd", "secret", "token", "credential", "auth", "cookie", "key",
 	// The names namedSecret checks, which hold none of the words above.
-	"sessionid", "sessid", "connect.sid", "mnemonic", "seed", "pin", "otp"}
+	"sessionid", "sessid", "connect.sid", "mnemonic", "seed"}
 
 // valueChars is a bare value's character: no whitespace, quote, backtick, backslash, or the
 // punctuation that ends a value in JSON, code, a shell or a query string.
@@ -351,6 +351,11 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		}
 		ok := shaped &&
 			!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
+		if !ok {
+			// A rejected value covers only what the pattern matched, not its stretch to the end
+			// of an env line: the triggers further along the line are still tried.
+			matchEnd = s + m[1]
+		}
 		covered = rejectedCover(ok, matchEnd, vs, ve)
 		if !ok && ve-vs >= longRejected {
 			// A long rejected URL can still hold an assignment in its query string
@@ -494,7 +499,8 @@ func nextLineValue(text string, s, nameEnd int) (int, int, bool) {
 		ve++
 	}
 	v := strings.TrimRight(text[vs:ve], " \t")
-	if v == "" || strings.ContainsAny(v, " \t\"'`") || strings.HasSuffix(v, ":") || v[0] == '#' {
+	// A line of code ("hashlib.sha256(raw).hexdigest()") is not a value either.
+	if v == "" || strings.ContainsAny(v, " \t\"'`()") || strings.HasSuffix(v, ":") || v[0] == '#' {
 		return 0, 0, false
 	}
 	return vs, vs + len(v), true
@@ -788,12 +794,14 @@ func hexKey(v string) bool {
 //   - a mnemonic or seed phrase (mnemonic, seed_phrase, recovery_phrase): 12, 15, 18, 21 or 24
 //     lowercase words;
 //   - a one-time-password seed (totp_seed, otp_seed, mfa_seed): base32 of 16 or more;
-//   - pin and otp, under exactly that name: 4 to 8 digits;
 //   - a name whose last word is "secret": a value made of words (wordMadeSecret).
+//
+// Not pin or otp: a hardware pin's number ("pin": 1023) and a one-time code look the same, and
+// a used one-time code is no secret.
 //
 // It returns the tier to report the value under.
 func namedSecret(name, v string) (tier, bool) {
-	if len(v) > 4096 || notASecret(v) && !allDigits(v) {
+	if len(v) > 4096 || notASecret(v) {
 		return tierNone, false
 	}
 	parts := splitName(name)
@@ -805,8 +813,6 @@ func namedSecret(name, v string) (tier, bool) {
 		return tierSecret, mnemonicWords(v)
 	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
 		return tierSecret, len(v) >= 16 && strings.Trim(strings.TrimRight(v, "="), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
-	case joined == "pin" || joined == "otp" || joined == "pincode" || joined == "otpcode":
-		return tierPassword, len(v) >= 4 && len(v) <= 8 && allDigits(v)
 	}
 	return tierSecret, wordMadeSecret(name, v)
 }
@@ -818,8 +824,7 @@ func namedKey(name string) bool {
 	joined := strings.Join(splitName(name), "")
 	return sessionCookieNames[name] || strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") ||
 		strings.Contains(joined, "recoveryphrase") ||
-		strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")) ||
-		joined == "pin" || joined == "otp" || joined == "pincode" || joined == "otpcode"
+		strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa"))
 }
 
 // mnemonicWords reports whether v is a BIP-39 shaped phrase: 12, 15, 18, 21 or 24 words of
@@ -855,6 +860,11 @@ func wordMadeSecret(name, v string) bool {
 	}
 	for _, w := range words {
 		if strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+			return false
+		}
+		// A value that names a secret ("my-oauth-app-client-secret") is a name, not the secret.
+		switch strings.ToLower(w) {
+		case "secret", "secrets", "key", "token", "password", "credential", "credentials":
 			return false
 		}
 	}

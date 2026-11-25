@@ -1,6 +1,7 @@
 package content
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,12 @@ func TestRound2_SubscriptsAndCallArguments(t *testing.T) {
 		`log("password", "is required")`,
 		`if cfg["password"] == "" {`,
 		`fields = ["password", "username"]`,
+		// validators, form libraries, routes and assertions are not setters (A1d review)
+		`$v->rule('password', 'required|min:8')`,
+		`errors.add('password', 'TooShortErrorMsg')`,
+		`register('password', 'requiredField')`,
+		`Route::post('auth', 'AuthController@login')`,
+		`assertEquals("password", "Password123")`,
 	})
 }
 
@@ -95,6 +102,7 @@ func TestRound2_ValueOnTheNextLine(t *testing.T) {
 		"Token:\n  Use the one from the vault",
 		"{\n  \"password\":\n    \"" + pw + "\"\n}",
 		"secret:\n  name: db-secret\n  key: password",
+		"password:\n    hashlib.sha256(raw).hexdigest()\n",
 	})
 	// In JSON the value's line does not matter: JSON decodes it under its key.
 	in := "{\n  \"password\":\n    \"" + pw + "\"\n}"
@@ -122,6 +130,7 @@ func TestRound2_HexSpacedBase64AndWords(t *testing.T) {
 		"JWT_SECRET=${JWT_SECRET}",
 		"APP_KEY=base64:short",
 		"api_secret_ref=secrets-manager.prod.db",
+		"client_secret: my-oauth-app-client-secret",
 	})
 	for key, v := range map[string]string{"Secret Key": mixed(32), "Client Secret": mixed(32), "API Token": mixed(32)} {
 		in := `{"` + key + `":"` + v + `"}`
@@ -141,9 +150,12 @@ func TestRound2_NamesWithoutASecretWord(t *testing.T) {
 		{"PHPSESSID=" + mixed(26), mixed(26)},
 		{`mnemonic: "` + phrase + `"`, "absurd abuse"},
 		{"TOTP_SEED=JBSWY3DPEHPK3PXP" + "Q4ZT", "JBSWY3DPEHPK3PXPQ4ZT"},
-		{"pin=4821", "4821"},
-		{"otp: 739104", "739104"},
 	}, []string{
+		// pin and otp are not checked: a hardware pin's number looks the same (A1d review)
+		"pin = 1234",
+		"PIN = 2024",
+		`{"type":"gpio","pin":1023,"mode":"out"}`,
+		`{"pin":"0000"}`,
 		`"session_id":"0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b"`,
 		"sessionId=0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b",
 		"seed=42",
@@ -202,6 +214,20 @@ func TestRound2_EnvValueToEndOfLine(t *testing.T) {
 		`{"password":{"value":"x"}}`,
 		"x DB_PASSWORD=pw",
 	})
+	// A long rejected env value does not hide a secret further along its line (A1d review).
+	long := "AUTH_CONFIG=https://h.example.com/x;" + strings.Repeat("opt=v;", 45) + "password=Hq7#vR2" + "mXp9zL4"
+	if out, _ := redact(long); strings.Contains(out, "mXp9zL4") {
+		t.Errorf("a secret after a long rejected env value leaked: %q", out)
+	}
+	// A number in raw JSON is left to the JSON layer: String keeps the JSON valid.
+	for _, in := range []string{`{"password":12345678}`, `{"a":1,"password": 87654321,"b":2}`} {
+		if out, _ := redact(in); !json.Valid([]byte(out)) {
+			t.Errorf("%s -> %s: invalid JSON", in, out)
+		}
+		if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), "12345678") || strings.Contains(string(out), "87654321") {
+			t.Errorf("%s: the JSON layer kept the number: %s", in, out)
+		}
+	}
 	// A value with blanks on the rest of its line is not guessed at: the cut stays.
 	if out, _ := redact("DB_PASSWORD=Hnt7rQx2Lp9&x and more words"); !strings.Contains(out, "&x and more words") {
 		t.Errorf("a line with blanks changed past the cut: %q", out)

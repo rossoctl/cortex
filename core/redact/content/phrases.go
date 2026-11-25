@@ -1,6 +1,9 @@
 package content
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // THE PHRASE RULES: a secret given with no "=" or ":" between its name and its value, in the
 // few places a tool's syntax says so. A general "name, a space, a value" rule would read prose
@@ -34,8 +37,10 @@ type phrase struct {
 // queryParam reports whether s starts a query string's parameter: right after "?" or "&".
 func queryParam(text string, s int) bool { return s > 0 && (text[s-1] == '?' || text[s-1] == '&') }
 
-// callArgName reports whether a quoted name at s is a call's first argument: an opening quote
-// right before it, and "(" before that, perhaps after blanks: define('DB_PASSWORD', ...).
+// callArgName reports whether a quoted name at s is the first argument of a call that sets a
+// value: an opening quote right before it, "(" before that, perhaps after blanks, and a setter's
+// name before the "(": define('DB_PASSWORD', ...), os.Setenv(...), props.put(...). A validator,
+// a route or an assertion ("rule('password', 'required')", "assertEquals(...)") is not one.
 func callArgName(text string, s int) bool {
 	i := s - 1
 	if i < 0 || text[i] != '"' && text[i] != '\'' {
@@ -43,8 +48,19 @@ func callArgName(text string, s int) bool {
 	}
 	for i--; i >= 0 && (text[i] == ' ' || text[i] == '\t'); i-- {
 	}
-	return i >= 0 && text[i] == '('
+	if i < 0 || text[i] != '(' {
+		return false
+	}
+	e := i
+	for i > 0 && e-i < 32 && (isLetter(text[i-1]) || text[i-1] == '_') {
+		i--
+	}
+	return setterNames[strings.ToLower(text[i:e])]
 }
+
+// setterNames are the calls whose first two arguments are a name and its value.
+var setterNames = map[string]bool{"define": true, "setenv": true, "putenv": true, "setdefault": true,
+	"put": true, "set": true, "setproperty": true, "setitem": true, "setsecret": true}
 
 var phrases = []phrase{
 	{triggers: []string{"machine"}, val: 1, tier: tierPassword, lineStart: true,
