@@ -24,6 +24,38 @@ func checkCases(t *testing.T, secrets []struct{ in, secret string }, kept []stri
 	}
 }
 
+// Class 2: no "=" or ":" between the name and the value, in the formats that say so.
+func TestRound2_NoAssignmentSign(t *testing.T) {
+	pw := hntPassword()
+	tok := mixed(32)
+	checkCases(t, []struct{ in, secret string }{
+		{"machine api.example.com login bob password " + pw, pw},
+		{"machine api.example.com\n  login bob\n  password " + pw + "\n", pw},
+		{"FROM alpine\nENV API_TOKEN " + tok + "\n", tok},
+		{"bind 127.0.0.1\nrequirepass " + pw + "\n", pw},
+		{"masterauth \"" + pw + "\"", pw},
+		{"setx API_TOKEN " + tok, tok},
+		{"db.host=x\ndb.password " + pw + "\n", pw},
+		{"CREATE USER 'app'@'%' IDENTIFIED BY '" + pw + "';", pw},
+		{"ALTER ROLE app WITH PASSWORD '" + pw + "';", pw},
+		{"CREATE ROLE app LOGIN ENCRYPTED PASSWORD \"" + pw + "\"", pw},
+		{"密码：" + "x", "never"}, // no secret name: nothing to find, just no crash
+		{"password：" + pw, pw},
+	}, []string{
+		"the password is in the vault",
+		"Enter your password and press enter",
+		"machine learning models use a password manager",
+		"ENV PATH /usr/local/bin",
+		"ENV API_TOKEN_FILE /run/secrets/token",
+		"requirepass yes",
+		"setx PATH C:\\bin",
+		"db.password is not set",
+		"IDENTIFIED BY 'changeme'",
+		"The token expired yesterday",
+		"Use password '' to disable it",
+	})
+}
+
 // Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
 // line; ODBC's braced value is taken whole.
 func TestRound2_EnvValueToEndOfLine(t *testing.T) {

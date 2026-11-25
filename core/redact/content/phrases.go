@@ -1,0 +1,123 @@
+package content
+
+import "regexp"
+
+// THE PHRASE RULES: a secret given with no "=" or ":" between its name and its value, in the
+// few places a tool's syntax says so. A general "name, a space, a value" rule would read prose
+// ("the password is in the vault"), so each phrase is a known keyword or file format, and the
+// value must still be secret-shaped for its name's tier:
+//   - .netrc: "machine h login bob password pw", on one line or several;
+//   - a Dockerfile's old form: "ENV API_TOKEN tok", in capitals, at the start of a line;
+//   - redis.conf: "requirepass pw", "masterauth pw";
+//   - Windows: "setx API_TOKEN tok";
+//   - a .properties file: "db.password pw", a dotted name alone on its line with its value;
+//   - SQL: "IDENTIFIED BY 'pw'" (MySQL, Oracle) and "PASSWORD 'pw'" (PostgreSQL's CREATE ROLE).
+
+// phrase is one phrase rule. Its pattern is tried, anchored, at each trigger (or where start
+// moves it); the value is group val, and the name, which decides the tier, group name (0: the
+// tier is fixed).
+type phrase struct {
+	triggers []string
+	re       *regexp.Regexp
+	name     int
+	val      int
+	tier     tier
+	// lineStart requires the match to start a line (after blanks for an indented .netrc).
+	lineStart bool
+	// start moves a trigger's position back to the match's start; nil: the trigger's own.
+	start  func(text string, p int) int
+	quoted bool // the value is quoted: it may hold blanks
+}
+
+var phrases = []phrase{
+	{triggers: []string{"machine"}, val: 1, tier: tierPassword, lineStart: true,
+		re: regexp.MustCompile(`(?i)^machine\s+\S+(?:\s+(?:login|account|port)\s+\S+)*\s+password\s+([^\s"']\S*)`)},
+	{triggers: []string{"env "}, name: 1, val: 2, lineStart: true,
+		re: regexp.MustCompile(`^ENV[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s"'=]\S*)[ \t]*(?:\r?\n|$)`)},
+	{triggers: []string{"requirepass", "masterauth"}, val: 1, tier: tierPassword, lineStart: true,
+		re: regexp.MustCompile(`(?i)^(?:requirepass|masterauth)[ \t]+"?([^\s"]+)"?[ \t]*(?:\r?\n|$)`)},
+	{triggers: []string{"setx "}, name: 1, val: 2,
+		re: regexp.MustCompile(`(?i)^setx[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+"?([^\s"]+)"?`)},
+	{triggers: []string{"password", "passwd", "secret", "token"}, name: 1, val: 2, lineStart: true, start: keywordStart,
+		re: regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)[ \t]+([^\s=:"']\S*)[ \t]*(?:\r?\n|$)`)},
+	{triggers: []string{"identified"}, val: 1, tier: tierPassword, quoted: true,
+		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+(?:password[ \t]+)?(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
+	{triggers: []string{"password '", `password "`}, val: 1, tier: tierPassword, quoted: true,
+		re: regexp.MustCompile(`(?i)^password[ \t]+(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
+}
+
+// phraseTriggers lists every phrase's triggers, for the prefilter; findPhrases tells them apart.
+var phraseTriggers = func() []string {
+	var ts []string
+	for _, p := range phrases {
+		ts = append(ts, p.triggers...)
+	}
+	return ts
+}()
+
+// findPhrases runs each phrase rule at the triggers it owns.
+func findPhrases(text string, at []int, out []Edit) []Edit {
+	for i := range phrases {
+		out = phrases[i].find(text, at, out)
+	}
+	return out
+}
+
+func (p *phrase) find(text string, at []int, out []Edit) []Edit {
+	covered := 0
+	for _, pos := range at {
+		if pos < covered || !p.owns(text, pos) {
+			continue
+		}
+		s := pos
+		if p.start != nil {
+			s = p.start(text, pos)
+		}
+		if !boundaryBefore(text, s) || p.lineStart && !atLineStart(text, s) {
+			continue
+		}
+		m := matchAt(p.re, text, s, 512)
+		if m == nil {
+			continue
+		}
+		g := p.val
+		for 2*g < len(m) && m[2*g] < 0 {
+			g++ // the value's other quoting
+		}
+		if 2*g >= len(m) {
+			continue
+		}
+		vs, ve := s+m[2*g], s+m[2*g+1]
+		t := p.tier
+		if p.name > 0 {
+			t = nameTier(text[s+m[2*p.name] : s+m[2*p.name+1]])
+		}
+		mode := valueBare
+		if p.quoted {
+			mode = valueQuoted
+		}
+		if t != tierNone && secretShaped(t, text[vs:ve], mode) {
+			out = append(out, Edit{Start: vs, End: ve, Cat: t.cat()})
+			covered = s + m[1]
+		}
+	}
+	return out
+}
+
+// owns reports whether one of p's triggers starts at pos.
+func (p *phrase) owns(text string, pos int) bool {
+	for _, t := range p.triggers {
+		if hasPrefixFold(text[pos:], t) {
+			return true
+		}
+	}
+	return false
+}
+
+// atLineStart reports whether s starts a line, perhaps after blanks.
+func atLineStart(text string, s int) bool {
+	for s > 0 && (text[s-1] == ' ' || text[s-1] == '\t') {
+		s--
+	}
+	return s == 0 || text[s-1] == '\n' || text[s-1] == '\r'
+}

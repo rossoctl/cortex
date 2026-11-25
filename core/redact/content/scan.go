@@ -23,6 +23,7 @@ var specials = []special{
 	{[]string{keyBlockTrigger}, findKeyBlocks},
 	{[]string{"://"}, findURLPasswords},
 	{keywordTriggers, findKeywords},
+	{phraseTriggers, findPhrases},
 }
 
 var (

@@ -40,7 +40,7 @@ const valueChars = "[^\\s'\"`,;&(){}\\[\\]<>\\\\]"
 // escapes may stand at either end inside the quotes (a value copied with its newline, in a raw
 // body): they are outside the value, and kept. Group 6 is a value in braces, kept whole: ODBC's
 // "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one.
-var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["'])?[ \t]*(?::=|=>|[:=])[ \t]*` +
+var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["'])?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
 	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` +
 	valueChars + `+)|(\{[^{}"'\\\r\n]+\}))`)
 
@@ -542,8 +542,11 @@ func assignmentAt(text string, i int) bool {
 	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
 		i++
 	}
-	return i < len(text) && (text[i] == ':' || text[i] == '=')
+	return i < len(text) && (text[i] == ':' || text[i] == '=') || strings.HasPrefix(text[i:], fullwidthColon)
 }
+
+// fullwidthColon is U+FF1A, the colon of Chinese and Japanese text ("密码：x", "password：x").
+const fullwidthColon = "："
 
 // keyedValue checks a whole text value under a JSON key. An Authorization-style value
 // ("Bearer x", "Basic x") is checked without its scheme, which stays. A password is checked
