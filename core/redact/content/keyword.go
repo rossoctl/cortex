@@ -81,7 +81,9 @@ var (
 		"passwords", "passwds", "passphrases", "passcodes")
 	secretWords = set("secret", "secrets", "token", "credential", "credentials", "auth", "authorization", "cookie",
 		"bearer", "apikey", "accesskey", "privatekey", "secretkey", "signingkey", "masterkey", "encryptionkey",
-		"apikeys", "accesskeys", "privatekeys", "secretkeys", "signingkeys")
+		"apikeys", "accesskeys", "privatekeys", "secretkeys", "signingkeys",
+		// The names of a symmetric key: their hex is a key, not a hash.
+		"hmackey", "aeskey", "deskey", "cipherkey", "cryptokey", "symmetrickey", "jwtkey")
 	// secretSuffixes classify a one-word name such as "authtoken" or "dbpassword".
 	secretSuffixes   = []string{"token", "secret", "apikey"}
 	passwordSuffixes = []string{"password", "passwd"}
@@ -330,7 +332,7 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			continue
 		}
 		t := nameTier(name)
-		ok := t != tierNone && secretShaped(t, text[vs:ve], mode) &&
+		ok := t != tierNone && (secretShaped(t, text[vs:ve], mode) || wordMadeSecret(name, text[vs:ve])) &&
 			!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
 		covered = rejectedCover(ok, matchEnd, vs, ve)
 		if !ok && ve-vs >= longRejected {
@@ -669,7 +671,7 @@ func keyedValue(text, key string) (Edit, bool) {
 			return Edit{}, false
 		}
 	}
-	if !secretShaped(t, v, valueKeyed) {
+	if !secretShaped(t, v, valueKeyed) && !wordMadeSecret(key, v) {
 		return Edit{}, false
 	}
 	return Edit{Start: start, End: start + len(v), Cat: t.cat()}, true
@@ -699,10 +701,50 @@ func secretShaped(t tier, v string, mode valueMode) bool {
 			return strings.Trim(v, " \tabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != ""
 		}
 	}
+	if r, ok := strings.CutPrefix(v, "base64:"); ok {
+		// Laravel's APP_KEY=base64:...: the key is the base64 after the prefix.
+		return len(r) >= 32 && strings.Trim(r, base64Alphabet) == ""
+	}
+	if t == tierSecret && hexKey(v) {
+		return true // HMAC_SECRET=<64 hex>, PRIVATE_KEY=0x...: a key in hex, not a hash's name
+	}
 	if t == tierKey && (len(v) < 20 || strings.ContainsAny(v, ":.") || isHex(v)) {
 		return false
 	}
 	return tokenShaped(v)
+}
+
+const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_"
+
+// hexKey reports whether v is hex of 32 or more digits, perhaps after "0x": a key, under a
+// secret's name, whatever its entropy measures.
+func hexKey(v string) bool {
+	if h, ok := strings.CutPrefix(v, "0x"); ok {
+		v = h
+	}
+	return len(v) >= 32 && isHex(v)
+}
+
+// wordMadeSecret reports whether v, under a name whose last word is "secret" (JWT_SECRET,
+// SESSION_SECRET), is a secret made of words: 20 or more characters, three or more words joined
+// by "-" or ".", letters and digits only otherwise ("correct-horse-battery-staple"). Not "_",
+// which joins a function's name ("get_secret_value_from_vault"). A generated token is found
+// without this; a chosen phrase has too little entropy for it.
+func wordMadeSecret(name, v string) bool {
+	parts := splitName(name)
+	if len(parts) == 0 || parts[len(parts)-1] != "secret" || len(v) < 20 {
+		return false
+	}
+	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '.' })
+	if len(words) < 3 {
+		return false
+	}
+	for _, w := range words {
+		if strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+			return false
+		}
+	}
+	return !notASecret(v) && !isReference(v)
 }
 
 var (

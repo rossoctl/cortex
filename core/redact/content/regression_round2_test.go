@@ -103,6 +103,34 @@ func TestRound2_ValueOnTheNextLine(t *testing.T) {
 	}
 }
 
+// Class 4: hex keys, "0x", a JSON key with spaces, Laravel's "base64:" and a secret of words.
+func TestRound2_HexSpacedBase64AndWords(t *testing.T) {
+	hex := strings.Repeat("3f9a0c7e", 8)
+	b64 := "dGhpcyBpcyBhIHRlc3Qga2V5IGZvciBsYXJhdmVs" + "MTIzNA=="
+	checkCases(t, []struct{ in, secret string }{
+		{"HMAC_KEY=" + hex, hex},
+		{"AES_KEY=" + hex[:32], hex[:32]},
+		{"PRIVATE_KEY=0x" + hex, hex},
+		{"WEBHOOK_SECRET=" + hex, hex},
+		{"APP_KEY=base64:" + b64, b64},
+		{"JWT_SECRET=correct-horse-" + "battery-staple", "battery-staple"},
+		{"SESSION_SECRET=purple.monkey." + "dishwasher.42", "dishwasher"},
+	}, []string{
+		"CACHE_KEY=" + hex,
+		"commit_sha=" + hex,
+		"secret_name=db-credentials-prod-eu",
+		"JWT_SECRET=${JWT_SECRET}",
+		"APP_KEY=base64:short",
+		"api_secret_ref=secrets-manager.prod.db",
+	})
+	for key, v := range map[string]string{"Secret Key": mixed(32), "Client Secret": mixed(32), "API Token": mixed(32)} {
+		in := `{"` + key + `":"` + v + `"}`
+		if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), v) {
+			t.Errorf("JSON key %q leaked: %s", key, out)
+		}
+	}
+}
+
 // Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
 // line; ODBC's braced value is taken whole.
 func TestRound2_EnvValueToEndOfLine(t *testing.T) {
