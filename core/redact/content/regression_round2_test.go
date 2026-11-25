@@ -160,6 +160,26 @@ func TestRound2_NamesWithoutASecretWord(t *testing.T) {
 	}
 }
 
+// The unquoted form of the "$Name-{" and "$name-…(" passwords (#2124 reviews): a "$" value runs
+// on through a balanced group, and isReference reads the whole.
+func TestRound2_DollarValueThroughGroups(t *testing.T) {
+	checkCases(t, []struct{ in, secret string }{
+		{"x password=$Admin-" + "{Secret9}", "Secret9"},
+		{"password: $Admin-" + "{Secret9}", "Secret9"},
+		{"password: $abc-" + "def(Gh1)", "Gh1"},
+		{"db password=$Monkey-" + "(Ban4na)x!", "Ban4na"},
+		// a shell default can be a real password
+		{"password: ${DB_PASSWORD:-Hnt7rQ" + "x2Lp9}", "Hnt7rQx2Lp9"},
+	}, []string{
+		"x password=${DB_PASS}",
+		"password: $(cat /run/secrets/db)",
+		"password: ${DB_PASSWORD:-changeme}",
+		"x password=$pass-{suffix}",
+		"password = $user->getPassword()",
+		"password: $env{DB_PASS}",
+	})
+}
+
 // Class 6: a bare value cut at punctuation. An environment line's value runs to the end of the
 // line; ODBC's braced value is taken whole.
 func TestRound2_EnvValueToEndOfLine(t *testing.T) {

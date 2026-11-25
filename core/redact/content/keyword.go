@@ -321,6 +321,15 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		}
 		name := text[s+m[2] : s+m[3]]
 		matchEnd := s + m[1]
+		if mode == valueBare && ve-vs > 1 && strings.IndexByte("-=?+", text[vs]) >= 0 && text[vs-1] == ':' && strings.HasSuffix(text[:s], "${") {
+			// A shell default, "${DB_PASSWORD:-x}": the value is x, after its operator. A real
+			// password there is redacted; "changeme" is a placeholder.
+			vs++
+		}
+		if mode == valueBare && text[vs] == '$' {
+			ve = dollarValueEnd(text, ve)
+			matchEnd = max(matchEnd, ve)
+		}
 		if mode == valueBare && envAssignment(text, s, s+m[3], vs) {
 			ve = envValueEnd(text, vs, ve)
 			matchEnd = max(matchEnd, ve)
@@ -390,6 +399,40 @@ func envAssignment(text string, s, nameEnd, vs int) bool {
 		}
 	}
 	return ls == 0 || text[ls-1] == '\n' || text[ls-1] == '\r'
+}
+
+// dollarValueEnd is where a bare value that starts with "$" ends when the value pattern stopped
+// it at "{" or "(": past each balanced group with no blank in it, and the value characters after
+// it ("$Admin-{Secret9}", "$abc-def(Gh1)", "${A}x"). isReference then reads the whole: a
+// reference's "${X}" or "$(cmd)" stays, a password that only looks like one goes. Bounded, so a
+// value with endless groups is cut.
+func dollarValueEnd(text string, ve int) int {
+	for n := 0; n < 8 && ve < len(text) && (text[ve] == '{' || text[ve] == '('); n++ {
+		closer := byte('}')
+		if text[ve] == '(' {
+			closer = ')'
+		}
+		j := ve + 1
+		for j < len(text) && j-ve < 256 && text[j] != closer && text[j] != text[ve] && !isBlankOrBreak(text[j]) &&
+			text[j] != '"' && text[j] != '\'' && text[j] != '\\' {
+			j++
+		}
+		if j >= len(text) || text[j] != closer {
+			return ve
+		}
+		ve = j + 1
+		for ve < len(text) && valueByte(text[ve]) {
+			ve++
+		}
+	}
+	return ve
+}
+
+func isBlankOrBreak(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+// valueByte reports whether c may continue a bare value (valueChars).
+func valueByte(c byte) bool {
+	return !isBlankOrBreak(c) && strings.IndexByte("'\"`,;&(){}[]<>\\\f\v", c) < 0
 }
 
 // blockIndicator reports whether a bare value is a YAML block scalar's indicator ("|", "|-",
