@@ -10,7 +10,11 @@ import (
 //   - "--password <v>", "--token <v>" and the like;
 //   - "docker login ... -p <v>" (and podman);
 //   - "mysql ... -p<v>", the password attached to the flag (with a space, mysql prompts);
-//   - "curl ... -u user:<v>".
+//   - "curl ... -u user:<v>";
+//   - "redis-cli ... -a <v>", "ldapsearch ... -w <v>" (and the other OpenLDAP tools), "zip ... -P
+//     <v>", "htpasswd -b file user <v>";
+//   - "ConvertTo-SecureString "<v>" -AsPlainText", and "echo '<v>' | sudo -S";
+//   - network-device config: "password 0 <v>", "secret 0 <v>", "password 7 <hex>".
 // A value that is a placeholder or a reference is kept, as for the keyword rule. A flag's
 // password must not be lowercase letters only, so help text ("--password option") is kept.
 
@@ -98,6 +102,116 @@ var cliRules = []*anchored{
 		re:    regexp.MustCompile("^curl[ \\t](?:[^\\n|;&]*?[ \\t])?(?:-[A-Za-z]*u|--user)(?:[ \\t]+|=)" + curlUser),
 		check: func(v string) bool { return !notASecret(v) },
 	},
+	// A password as a known command's one-letter flag: redis-cli -a, the OpenLDAP tools' -w (-W
+	// prompts), zip and unzip -P.
+	{
+		cat: catPassword, triggers: []string{"redis-cli"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re:    regexp.MustCompile(`^redis-cli[ \t](?:[^\n|;&]*?[ \t])?-a[ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		cat: catPassword, triggers: []string{"ldap"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re:    regexp.MustCompile(`^ldap(?:search|modify|add|delete|whoami|passwd|compare|modrdn|exop)[ \t](?:[^\n|;&]*?[ \t])?-w[ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		// ldappasswd's own: -s the new password, -a the old one. Not the other tools' -s, a
+		// search scope.
+		cat: catPassword, triggers: []string{"ldappasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?-[as][ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		cat: catPassword, triggers: []string{"zip", "unzip"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re:    regexp.MustCompile(`^(?:un)?zip[ \t](?:[^\n|;&]*?[ \t])?-P[ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		// htpasswd -b [flags] file user password: the password is the third argument after the
+		// flags, and only with -b (batch) is it on the command line at all. -C and -r take a
+		// number, which is not the file.
+		cat: catPassword, triggers: []string{"htpasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re: regexp.MustCompile(`^htpasswd` + htpasswdFlags + `*?[ \t]+-[A-Za-z]*b[A-Za-z]*` + htpasswdFlags + `*` +
+			`[ \t]+` + bareArgChar + `+[ \t]+` + bareArgChar + `+[ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		// htpasswd -n: no file, so user then password (with -b; without it there is no second
+		// argument to take). Also after an image, as in the registry's
+		// "docker run --entrypoint htpasswd httpd:2 -Bbn user pw".
+		cat: catPassword, triggers: []string{"htpasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re: regexp.MustCompile(`^htpasswd(?:[ \t]+[a-z0-9][\w./-]*:[\w.-]+)?` + htpasswdFlags + `*?[ \t]+-[A-Za-z]*n[A-Za-z]*` +
+			htpasswdFlags + `*[ \t]+` + bareArgChar + `+[ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		// PowerShell: ConvertTo-SecureString "<v>", the password in clear on the line, after any of
+		// its switches. (Without -AsPlainText the string is an encrypted one, which is no less a
+		// secret.) A variable ("$pw") is a reference and is kept.
+		cat: catPassword, triggers: []string{"convertto-securestring"}, anyGroup: true, span: 1024, before: true,
+		re:    regexp.MustCompile(`(?i)^ConvertTo-SecureString(?:[ \t]+-(?:AsPlainText|Force)\b)*[ \t]+(?:-String[ \t]+)?` + argValue),
+		check: cliPassword,
+	},
+	{
+		// The piped form: "<v>" | ConvertTo-SecureString. The match starts at the quote before the
+		// pipe (pipedQuoteStart).
+		cat: catPassword, triggers: []string{"convertto-securestring"}, anyGroup: true, span: 1024, before: true,
+		start: pipedQuoteStart,
+		re:    regexp.MustCompile(`(?i)^(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)')[ \t]*\|[ \t]*ConvertTo-SecureString`),
+		check: cliPassword,
+	},
+	{
+		// A password piped into sudo: echo '<v>' | sudo -S (or --stdin), after sudo's other flags,
+		// those that take a value too (-u user).
+		cat: catPassword, triggers: []string{"echo"}, anyGroup: true, span: 512, before: true,
+		re: regexp.MustCompile(`^echo(?:[ \t]+-[neE]+)*[ \t]+` + argValue + `[ \t]*\|[ \t]*sudo` +
+			`(?:[ \t]+(?:-[ugpChDRT][ \t]+[^\s|;&]+|-[A-Za-z]+|--[a-z-]+(?:=[^\s|;&]+)?))*?` +
+			`[ \t]+(?:-[A-Za-z]*S[A-Za-z]*|--stdin)(?:[ \t]|$)`),
+		check: cliPassword,
+	},
+	{
+		// Network-device config, Cisco IOS style: "password 0 <v>" and "secret 0 <v>" (type 0 is
+		// clear text), after "username <name> [privilege N]", "enable", or a line's start. The
+		// password is the rest of the line: it may hold spaces and must be the last option.
+		cat: catPassword, triggers: []string{"password 0", "secret 0", "password\t0", "secret\t0"}, span: 256, before: true, group: 1,
+		re:    regexp.MustCompile(`^(?:password|secret)[ \t]+0[ \t]+([^\s"\\](?:[^\r\n"\\]*[^\s"\\])?)`),
+		check: cliPassword,
+	},
+	{
+		// Type 7 is a reversible scramble, so its hex is the password too.
+		cat: catPassword, triggers: []string{"password 7", "password\t7"}, span: 256, before: true, group: 1,
+		re:    regexp.MustCompile(`^password[ \t]+7[ \t]+([0-9A-Fa-f]{4,})\b`),
+		check: func(v string) bool { return len(v)%2 == 0 },
+	},
+}
+
+// htpasswdFlags is one of htpasswd's flags: one that takes a number (-C cost, -r rounds), or a
+// group of letters.
+const htpasswdFlags = `(?:[ \t]+(?:-[A-Za-z]*[Cr][ \t]+[0-9]+|-[A-Za-z]+))`
+
+// pipedQuoteStart moves a ConvertTo-SecureString trigger back to the quoted string piped into it
+// ("<v>" | ConvertTo-SecureString), on the same line; where there is none, the trigger itself.
+func pipedQuoteStart(text string, p int) int {
+	j := p
+	for j > 0 && (text[j-1] == ' ' || text[j-1] == '\t') {
+		j--
+	}
+	if j == 0 || text[j-1] != '|' {
+		return p
+	}
+	j--
+	for j > 0 && (text[j-1] == ' ' || text[j-1] == '\t') {
+		j--
+	}
+	if j == 0 || text[j-1] != '"' && text[j-1] != '\'' {
+		return p
+	}
+	q := text[j-1]
+	line := strings.LastIndexAny(text[:j-1], "\r\n") + 1
+	if k := strings.LastIndexByte(text[line:j-1], q); k >= 0 {
+		return line + k
+	}
+	return p
 }
 
 // isLowerWord reports whether v is lowercase letters only: a word, not a password a tool is
