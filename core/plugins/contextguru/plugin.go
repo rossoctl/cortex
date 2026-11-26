@@ -663,6 +663,7 @@ func (p *ContextGuru) Init(context.Context) error {
 	if old := p.stateDisk.Swap(attachStateDB(p.store, p.stateDB, p.statePath)); old != nil {
 		_ = old.Close()
 	}
+	registerLive(p) // an erase now reaches this instance; see liveInstances
 	if p.keeper != nil {
 		p.keeper.Start()
 	}
@@ -926,6 +927,7 @@ func (p *ContextGuru) Shutdown(context.Context) error {
 	// Retry records is itself in-memory only and does not survive a restart either. Init acquires
 	// once, so this releases once.
 	p.defer_.release()
+	unregisterLive(p) // after the last flush: an erase during it still reached this instance
 	return nil
 }
 
