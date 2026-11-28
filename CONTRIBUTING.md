@@ -545,8 +545,10 @@ runner. Tests wait on events:
 - **Block on the event that ends the wait**: a channel the fake closes, or a hook
   the code calls. No `time.Sleep`, no polling loop, no `Eventually`.
 - **A hang is the failure.** No `time.After` guard beside the wait. Locally,
-  `go test -timeout 2m` ends a hung test with every goroutine's stack. CI passes no
-  `-timeout`, so there go test's 10m default ends it, or the job's limit if sooner.
+  `go test -timeout 2m` ends a hung test with every goroutine's stack. The macOS job
+  passes `-timeout 5m` inside its 15-minute limit. Elsewhere CI passes none, so go
+  test's 10m default ends it, or the job's limit if sooner: then the job is
+  cancelled and its log does not name the test.
 - **Assert on what happened, not how long it took.** A `time.Since(start) > d`
   bound is a flake. To show a call does not wait for X, hold X until the call has
   returned.
