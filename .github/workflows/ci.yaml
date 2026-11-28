@@ -83,7 +83,10 @@ jobs:
   go-ci-core-macos:
     name: Go CI (core peerproc, macOS)
     runs-on: macos-latest
-    timeout-minutes: 10
+    # Each go test below has a -timeout well inside this, so a hung test fails its step
+    # with the name of the test and every goroutine's stack. Without one, go test's 10m
+    # default never fires first: the job is cancelled and its log names nothing.
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: core
@@ -99,7 +102,7 @@ jobs:
         run: go vet ./peerproc/...
 
       - name: Test
-        run: go test -v -race ./peerproc/...
+        run: go test -v -race -timeout 5m ./peerproc/...
 
       # The TLS bridge's trust check reaches Security.framework on darwin, which no
       # Linux job exercises. Only its tests, not the package's: the rest of tlsbridge
@@ -108,7 +111,7 @@ jobs:
         run: go vet ./tlsbridge/...
 
       - name: Test (tlsbridge trust check)
-        run: go test -v -race -run 'TestOSTrustCheck|TestClientTrust|TestGoExecutables' ./tlsbridge/...
+        run: go test -v -race -timeout 5m -run 'TestOSTrustCheck|TestClientTrust|TestGoExecutables' ./tlsbridge/...
 
       # cortex (local profile) and agentop are the laptop binaries, and macOS is
       # where most laptops run them.
@@ -120,14 +123,14 @@ jobs:
           TAGS=$(go -C ../../scripts/profile-tags run . local)
           go build -tags "${TAGS}" ./...
           go vet -tags "praxis_e2e,${TAGS}" .
-          go test -race -tags "${TAGS}" ./...
+          go test -race -timeout 5m -tags "${TAGS}" ./...
 
       # AGENTOP_LAUNCHD_TESTS=required turns a skip in the real-launchd tests into a
       # failure, as AGENTOP_SYSTEMD_TESTS=required does on Linux. They need a desktop
       # session to load a launch agent into, and GitHub's macOS runners have one: they
       # log the runner user in automatically at boot.
       # Not tui/...: it has no macOS-specific code, the Linux agentop job runs it with
-      # -race, and here it took about 5 of this job's 10 minutes.
+      # -race, and here it took about 5 minutes.
       - name: Build and test cmd/agentop
         working-directory: cmd/agentop
         env:
@@ -135,7 +138,7 @@ jobs:
           AGENTOP_LAUNCHD_TESTS: required
         run: |
           go build ./...
-          go test -race $(go list ./... | grep -v '/cmd/agentop/tui')
+          go test -race -timeout 5m $(go list ./... | grep -v '/cmd/agentop/tui')
 
   # Windows (#1520): core and the laptop proxy must keep building, and the session archive and
   # cost ledger must keep writing where a directory is flushed only through a write handle and

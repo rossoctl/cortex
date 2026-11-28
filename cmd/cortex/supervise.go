@@ -71,6 +71,11 @@ const (
 // so that the supervisor the restart tests run retries at once.
 var superviseRestartDelay = 2 * time.Second
 
+// gatewayVersionTimeout bounds `cortex-gateway --version`. The real gateway answers in
+// milliseconds. A var so that the restart tests can lift it: their gateway is a copy of
+// the -race test binary, whose package init alone can take more than 2s.
+var gatewayVersionTimeout = 2 * time.Second
+
 // superviseStopGrace is how long a stop waits for the proxy before killing it. It must
 // fit inside launchd's exit timeout — 5s, pinned as ExitTimeOut in the plist agentop
 // writes — because launchd SIGKILLs the supervisor when that runs out and only SIGTERMs
@@ -187,7 +192,7 @@ type childSpec struct {
 // gatewayVersionOf returns the last word of the first line that `path --version`
 // prints, or "" on any failure. Tests replace it.
 var gatewayVersionOf = func(path string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), gatewayVersionTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, path, "--version").Output() //nolint:gosec // our own binary
 	if err != nil {

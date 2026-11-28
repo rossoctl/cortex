@@ -60,6 +60,9 @@ func TestMain(m *testing.M) {
 		if slices.Contains(os.Args[1:], "-supervise") {
 			endWithTest()
 			superviseRestartDelay = time.Millisecond
+			// The gateway is a copy of this -race binary, and its package init can pass the
+			// 2s production bound, which then refuses every start and the test waits forever.
+			gatewayVersionTimeout = time.Hour
 			slog.SetLogLoggerLevel(slog.LevelDebug)
 			main()
 			os.Exit(0)
