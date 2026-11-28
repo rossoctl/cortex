@@ -1,6 +1,35 @@
 package content
 
-import "testing"
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+// Basic credentials with no Authorization name before them: a header list's value, a HAR entry,
+// in text and through the JSON scanner. Prose with "basic" and base64 that is not user:password
+// are kept.
+func TestRound3_StandaloneBasic(t *testing.T) {
+	cred := base64.StdEncoding.EncodeToString([]byte("alice:" + hntPassword()))
+	for _, in := range []string{
+		`{"name":"Authorization","value":"Basic ` + cred + `"}`,
+		`[["Authorization","Basic ` + cred + `"]]`,
+		"header value: Basic " + cred,
+	} {
+		if out, _ := redact(in); strings.Contains(out, cred) {
+			t.Errorf("text %s: leaked: %s", in, out)
+		}
+		if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), cred) {
+			t.Errorf("JSON %s: leaked: %s", in, out)
+		}
+	}
+	notCred := base64.StdEncoding.EncodeToString([]byte("no colon in here at all"))
+	checkCases(t, nil, []string{
+		"see the basic usage section",
+		"Basic authentication is supported",
+		"basic " + notCred,
+	})
+}
 
 // The A1d leftovers: a password as a known command's flag or argument, a clear-text password in
 // PowerShell or piped into sudo, and network-device config.
