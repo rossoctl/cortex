@@ -91,7 +91,7 @@ var phrases = []phrase{
 	// Oracle's unquoted form, in a CREATE or ALTER USER statement: IDENTIFIED BY pw, then the
 	// statement's end or its next clause.
 	{triggers: []string{"identified"}, val: 1, tier: tierPassword, pre: sqlUserStatement,
-		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+([A-Za-z][A-Za-z0-9_$#]*)(?:[ \t]*;|[ \t]+(?:default|temporary|profile|account|quota|password)\b|[ \t]*\r?\n|[ \t]*$)`)},
+		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+([A-Za-z][A-Za-z0-9_$#]*)(?:[ \t]*;|[ \t]+(?:default|temporary|profile|account|quota|container)\b|[ \t]*\r?\n|[ \t]*$)`)},
 	{triggers: []string{"password '", `password "`}, val: 1, tier: tierPassword, quoted: true,
 		re: regexp.MustCompile(`(?i)^password[ \t]+(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
 	// An Azure SAS token's signature, in a query string: URL-encoded base64 of 43 or more.

@@ -33,8 +33,9 @@ func TestRound4_ReviewFalsePositives(t *testing.T) {
 		"secret_checksum=" + hex64,
 		"secret_version=" + hex64[:32],
 		"auth_commit=" + hex64[:40],
-		// Prose with "identified by".
+		// Prose with "identified by", and MySQL 8's generated password.
 		"The user is identified by username and email",
+		"CREATE USER app IDENTIFIED BY RANDOM PASSWORD;",
 	})
 }
 
@@ -45,6 +46,15 @@ func TestRound4_ReviewLeaks(t *testing.T) {
 		// The Cisco forms still redacted.
 		{"username admin privilege 15 password 0 " + pw, pw},
 		{" enable secret 0 " + pw, pw},
+		// From the re-check: a pasted router session, an Ansible list, algorithm-type, raw JSON.
+		{"R1(config)#enable secret 0 " + pw, pw},
+		{"Switch(config)# username bob password 0 " + pw, pw},
+		{"lines:\n  - enable secret 0 " + pw, pw},
+		{"username admin privilege 15 algorithm-type scrypt secret 0 " + pw, pw},
+		{`{"content":"hostname R1\nenable secret 0 ` + pw + `"}`, pw},
+		{"ALTER USER sys IDENTIFIED BY " + pw + " CONTAINER=ALL;", pw},
+		{"JWT_REFRESH_SECRET=orbit-lantern-" + "velvet-quiet-x", "velvet-quiet"},
+		{"CRON_SECRET=orbit-lantern-" + "velvet-quiet-x", "velvet-quiet"},
 		// MySQL 8 names the auth plugin first; Oracle's password may be unquoted.
 		{"CREATE USER 'app'@'%' IDENTIFIED WITH mysql_native_password BY '" + pw + "';", pw},
 		{"ALTER USER app IDENTIFIED WITH caching_sha2_password BY \"" + pw + "\"", pw},

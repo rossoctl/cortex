@@ -145,7 +145,7 @@ func nameTier(name string) tier {
 // is a chosen secret (wordMadeSecret).
 var wordSecretOwners = set("jwt", "session", "client", "cookie", "signing", "webhook", "app", "application",
 	"shared", "consumer", "oauth", "auth", "nextauth", "hmac", "encryption", "api", "token", "csrf", "flask",
-	"django", "rails", "express", "master")
+	"django", "rails", "express", "master", "refresh", "access", "cron", "admin", "payload")
 
 // digestWords, as a secret name's last word, name a digest, an id or a version of the secret,
 // not the secret itself.

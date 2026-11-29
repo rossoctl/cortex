@@ -191,20 +191,31 @@ var cliRules = []*anchored{
 // group of letters.
 const htpasswdFlags = `(?:[ \t]+(?:-[A-Za-z]*[Cr][ \t]+[0-9]+|-[A-Za-z]+))`
 
-// ciscoLeadPattern is what may stand before a Cisco "password 0"/"secret 0" on its line: nothing
-// but blanks, "enable", or "username <name>" and perhaps "privilege <n>".
-var ciscoLeadPattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:username[ \t]+[^\s]+(?:[ \t]+privilege[ \t]+[0-9]+)?|enable)[ \t]+)?$`)
+// ciscoLeadPattern is what may stand before a Cisco "password 0"/"secret 0" on its line: blanks,
+// perhaps a router's prompt ("R1(config)#") or a YAML list's "- ", then nothing, "enable", or
+// "username <name>" and perhaps "privilege <n>" and "algorithm-type <t>".
+var ciscoLeadPattern = regexp.MustCompile(`(?i)^[ \t]*(?:\S*[#>][ \t]*)?(?:-[ \t]+)?` +
+	`(?:(?:username[ \t]+[^\s]+(?:[ \t]+privilege[ \t]+[0-9]+)?(?:[ \t]+algorithm-type[ \t]+[^\s]+)?|enable)[ \t]+)?$`)
 
 // ciscoLead reports whether the line before s is a Cisco config line's lead (ciscoLeadPattern),
 // looking back at most 256 bytes: "Wrong password 0 of 3" and a table's "| password 0 |" are not
 // config.
 func ciscoLead(text string, s int) bool {
 	lo := max(0, s-256)
-	line := strings.LastIndexAny(text[lo:s], "\r\n")
-	if line < 0 && lo > 0 {
-		return false
+	start := -1 // where the line starts, after a line break or raw JSON's "\n"
+	if i := strings.LastIndexAny(text[lo:s], "\r\n"); i >= 0 {
+		start = lo + i + 1
 	}
-	return ciscoLeadPattern.MatchString(text[lo+line+1 : s])
+	if i := strings.LastIndex(text[lo:s], `\n`); i >= 0 && lo+i+2 > start {
+		start = lo + i + 2
+	}
+	if start < 0 {
+		if lo > 0 {
+			return false
+		}
+		start = 0
+	}
+	return ciscoLeadPattern.MatchString(text[start:s])
 }
 
 // pipedQuoteStart moves a ConvertTo-SecureString trigger back to the quoted string piped into it
