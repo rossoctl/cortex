@@ -913,13 +913,14 @@ const (
 
 // squeezeSpace is s with each run of whitespace (the fold's: unicode.IsSpace, and NUL) made one
 // character, "\n" where the run held a line break and " " elsewhere, and each run of control
-// runes (model.IsControlRune) cut to its first. It writes at most n bytes,
+// runes (model.IsControlRune) cut to its first rune and its first ANSI sequence, each sequence
+// kept whole. It writes at most n bytes,
 // at a rune boundary, and reads at most scan bytes of s; cut reports that it stopped before s's
 // end.
 func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 	var b strings.Builder
 	b.Grow(min(len(s), n))
-	inRun, runBreak, lastCtl := false, false, false
+	inRun, runBreak, lastCtl, lastSeq := false, false, false, false
 	flush := func() {
 		if inRun {
 			if runBreak {
@@ -930,10 +931,28 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 			inRun, runBreak = false, false
 		}
 	}
-	for i, r := range s {
+	for i := 0; i < len(s); {
 		if b.Len() >= n || i >= scan {
 			return b.String(), true
 		}
+		// An ANSI escape sequence is one control unit, kept whole: StringSkipping skips it only
+		// whole, and "​\x1b[31m" + a key must not lose its ESC and leave "[31m" glued to
+		// the key. A run keeps its first control rune and its first sequence, so a run of
+		// sequences cannot fill the window either.
+		if k := content.ANSILen(s[i:]); k > 0 {
+			if !(lastCtl && lastSeq) {
+				flush()
+				if b.Len()+k > n {
+					return b.String(), true
+				}
+				b.WriteString(s[i : i+k])
+				lastCtl, lastSeq = true, true
+			}
+			i += k
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
 		if unicode.IsSpace(r) || r == 0 {
 			inRun = true
 			runBreak = runBreak || r == '\n' || r == '\r' || r == 0x85 || r == 0x2028 || r == 0x2029
@@ -946,7 +965,7 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		if ctl && lastCtl {
 			continue
 		}
-		lastCtl = ctl
+		lastCtl, lastSeq = ctl, false
 		flush()
 		if b.Len()+utf8.RuneLen(r) > n {
 			return b.String(), true

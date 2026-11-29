@@ -6,6 +6,26 @@ import (
 	"unicode/utf8"
 )
 
+// From the review of #2173 (title.go:947): a control rune before an ANSI escape no longer drops
+// its ESC, which left "[31m" glued to the key; and a run of escapes stays bounded.
+func TestSanitizeTitle_EscapeAfterAControlRune(t *testing.T) {
+	key := fakeGitHubKey()
+	zw := string(rune(0x200b))
+	url := "https://admin:S3cretPassw0rdXYZ@db.example.com now"
+	for name, in := range map[string]string{
+		"zw, escape":      "token " + zw + "\x1b[31m" + key + "\x1b[0m done",
+		"two zw, escape":  "token " + zw + zw + "\x1b[31m" + key,
+		"c0, escape":      "token \x01\x1b[1m" + key,
+		"escape, zw, esc": "token \x1b[1m" + zw + "\x1b[31m" + key,
+		"escapes fill":    "fix" + strings.Repeat("\x1b[0m", 400) + url,
+		"zw and escapes":  "fix" + strings.Repeat(zw+"\x1b[0m", 300) + url,
+	} {
+		if got := sanitizeTitle(in); strings.Contains(got, "GGGG") || strings.Contains(got, "S3cret") || !strings.Contains(got, "[REDACTED") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 // A title stored by the old clip, cut at maxTitleLen inside a URL's password before its "@", is
 // read back with the password replaced (a fresh title is redacted whole before its clip).
 func TestRedactStoredTitle_URLPasswordCut(t *testing.T) {

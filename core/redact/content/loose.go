@@ -79,6 +79,12 @@ func skipInvisible(s string) (string, []int) {
 // ansiLen is the length of the ANSI escape sequence s starts with, or 0: a CSI ("ESC [", then
 // parameters, then a final byte in @-~) or an OSC ("ESC ]" to BEL or "ESC \").
 func ansiLen(s string) int {
+	return ANSILen(s)
+}
+
+// ANSILen is the length of the ANSI escape sequence s starts with, as StringSkipping reads one,
+// or 0: a cleaner that keeps escapes for it to skip must keep each one whole.
+func ANSILen(s string) int {
 	if len(s) < 2 || s[0] != 0x1b {
 		return 0
 	}
