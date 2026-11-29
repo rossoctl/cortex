@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 // TrustBundleName is the file EnsureTrustBundle writes inside a CA dir. It holds
@@ -168,11 +167,11 @@ func EnsureTrustBundle(caDir string) (string, error) {
 // isNotWritable reports whether err is the filesystem refusing the write, as
 // opposed to any other I/O failure.
 //
-// EROFS covers a read-only mount (a Kubernetes Secret volume), EACCES/EPERM a
-// directory this user cannot write. fs.ErrPermission catches the latter pair
-// portably; EROFS has no fs sentinel and is matched directly.
+// A read-only volume (a Kubernetes Secret volume; on Windows a write-protected
+// one) is readOnlyFS, per platform; EACCES/EPERM, a directory this user cannot
+// write, is fs.ErrPermission, which catches the pair portably.
 func isNotWritable(err error) bool {
-	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+	return errors.Is(err, fs.ErrPermission) || readOnlyFS(err)
 }
 
 // findSystemRoots returns the first entry in systemRootFiles that is readable
