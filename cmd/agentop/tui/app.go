@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/url"
@@ -3001,6 +3002,10 @@ type RunOptions struct {
 	UpdateFile string
 	// ServiceInstall is true when the laptop service unit exists.
 	ServiceInstall bool
+
+	// input replaces the terminal input, for tests only (nil: stdin, or the console when stdin
+	// is not a terminal, consoleInput). A test that wants no input at all passes an empty one.
+	input io.Reader
 }
 
 // Run starts the bubbletea program. See RunOptions for mode selection.
@@ -3062,7 +3067,15 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// terminal in its default state.
 	fmt.Fprint(os.Stdout, ansi.ResetModeAutoWrap)
 	defer fmt.Fprint(os.Stdout, ansi.SetModeAutoWrap)
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
+	popts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx)}
+	input := opts.input
+	if input == nil {
+		input = consoleInput() // Windows, stdin redirected: see console_windows.go (#2158)
+	}
+	if input != nil {
+		popts = append(popts, tea.WithInput(input))
+	}
+	p := tea.NewProgram(m, popts...)
 	_, err := p.Run()
 	return err
 }
