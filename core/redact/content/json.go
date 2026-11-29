@@ -27,6 +27,9 @@ import (
 //   - An array of short strings and nothing else is also read as one command line, its elements
 //     joined by spaces (array): an argv splits a flag ("-p", "--password") from its value. Bytes,
 //     which reads the raw body, still sees them apart.
+//   - A "value" string whose object names it in a sibling ({"name":"DB_PASSWORD","value":...}, a
+//     Kubernetes env entry or a HAR header; {"type":"password",...}) takes that name as its key
+//     (pairKey). A number "value" is still read under "value" alone.
 //   - Images, audio and documents are not read. A string is skipped when it sits where binary
 //     data does (skipBinary, a binary data URI) or is 64 KiB or more, AND it is all base64 of a
 //     known binary format (isBinaryBase64): where a string sits never skips text. The skips are
@@ -141,6 +144,26 @@ type container struct {
 	// array also holds something else.
 	strs  []literal
 	mixed bool
+	// labels are the object's short "name", "key" and "type" string values, and values its
+	// "value" strings, read when it closes with the first label that names a secret as their
+	// key (pairKey).
+	labels []string
+	values []literal
+}
+
+// pairLabels are the keys whose value names a sibling "value": {"name":"DB_PASSWORD","value":...}
+// (a Kubernetes env entry, a HAR or Postman header), {"type":"password","value":...} (Keycloak's
+// credentials).
+var pairLabels = map[string]bool{"name": true, "key": true, "type": true}
+
+// pairKey is the first of labels that names a secret, or "".
+func (j *jsonScan) pairKey(labels []string) string {
+	for _, l := range labels {
+		if j.key(l).named {
+			return l
+		}
+	}
+	return ""
 }
 
 // literal is a string value in a document: doc[start:end], quotes included, and its key.
@@ -197,6 +220,14 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			if !top.obj {
 				repl = j.array(doc, top, depth, repl)
 			}
+			if k := j.pairKey(top.labels); len(top.values) > 0 {
+				for _, l := range top.values {
+					if k != "" {
+						l.key = k // the name its sibling gives it
+					}
+					repl = j.value(doc, l, depth, repl)
+				}
+			}
 			expectKey = false
 			i++
 		case '"':
@@ -220,6 +251,13 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			}
 			if l.key == "type" && l.end-l.start < 64 {
 				top.typ = decodeJSONString(doc[l.start+1 : l.end-1])
+			}
+			if pairLabels[l.key] && l.end-l.start < 130 {
+				top.labels = append(top.labels, decodeJSONString(doc[l.start+1:l.end-1]))
+			}
+			if l.key == "value" {
+				top.values = append(top.values, l)
+				continue
 			}
 			switch skipBinary(top, l.key) {
 			case skipNow:

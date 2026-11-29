@@ -5,6 +5,39 @@ import (
 	"testing"
 )
 
+// From the review of #2125 (json.go:217): a "value" named by its sibling "name", "key" or "type"
+// takes that name as its key: a Kubernetes env entry, a HAR or Postman header, Keycloak's
+// credentials, and the same inside a tool result's JSON string.
+func TestFollowups_SiblingNameAndValue(t *testing.T) {
+	pw, hex := "Hnt7rQx2Lp", "9f86d081884c7d659a2feaa0c55ad015"
+	for _, in := range []string{
+		`{"env":[{"name":"DB_PASSWORD","value":"` + pw + `"}]}`,
+		`{"env":[{"value":"` + pw + `","name":"DB_PASSWORD"}]}`, // the name after the value
+		`{"env":[{"name":"API_KEY","value":"` + hex + `"}]}`,
+		`{"headers":[{"name":"x-api-key","value":"` + hex + `"}]}`,
+		`{"credentials":[{"type":"password","value":"` + pw + `","temporary":false}]}`,
+		`{"content":"{\"spec\":{\"env\":[{\"name\":\"DB_PASSWORD\",\"value\":\"` + pw + `\"}]}}"}`,
+	} {
+		out, st := redactJSON(in)
+		if strings.Contains(out, pw) || strings.Contains(out, hex) || len(st.Redacted) == 0 {
+			t.Errorf("%s\n-> %s", in, out)
+		}
+		mustBeJSON(t, in, out)
+	}
+	// Kept: values whose sibling names no secret, and a value with no sibling name.
+	for _, in := range []string{
+		`{"env":[{"name":"PORT","value":"8080"},{"name":"LOG_LEVEL","value":"debug"}]}`,
+		`{"headers":[{"name":"Accept","value":"application/json"}]}`,
+		`{"type":"text","value":"the password policy needs 12 characters"}`,
+		`{"value":"` + pw + `"}`,
+		`{"name":"DB_PASSWORD","value":""}`,
+	} {
+		if out, st := redactJSON(in); out != in {
+			t.Errorf("%s changed: %s (%+v)", in, out, st)
+		}
+	}
+}
+
 // From the review of #2125 (keyword.go:134): the pass@k change kept "pass" before any number or
 // "k", so db_pass_1, smtp_pass_2, pass_k and pass_through, which main redacted, were kept. A
 // number or "k" makes "pass" a metric only in the metric's own spelling, with "@".
