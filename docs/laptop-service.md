@@ -954,7 +954,7 @@ decrypted HTTPS. It is configured under the top-level `tls_bridge:` block in
 | `upstream_ca_bundle` | *(system roots)* | Extra-roots PEM file for re-origination, for private-CA origins the agent trusts. Empty means system roots only. |
 | `upstream_insecure` | `false` | Disable origin cert verification on re-origination, for internal/self-signed upstreams whose CA is unavailable. Prefer `upstream_ca_bundle` when possible. |
 | `passthrough_hosts` | *(a default list)* | Hosts to tunnel, never intercept. Distinct from `listener.skip_hosts`, which bypasses the whole pipeline: these still run the egress gate, they just aren't TLS-terminated. Set, it replaces the default list. See [Developer tooling is not intercepted at all](troubleshooting.md#developer-tooling-is-not-intercepted-at-all). |
-| `passthrough_hosts_extra` | *(none)* | More hosts to tunnel, added to `passthrough_hosts` or to the default list, such as a GitHub Enterprise server. |
+| `passthrough_hosts_extra` | *(none)* | More hosts to tunnel, added to `passthrough_hosts` or to the default list, such as a GitHub Enterprise server. Still tunnelled under `fail_closed`. |
 | `fail_closed` | `false` | Bridge or refuse every connection the bridge intercepts, never tunnel it. Needs `mode: enabled`. See [Failing closed](troubleshooting.md#failing-closed). |
 | `ports` | `{443, 8443}` | TCP ports to intercept as TLS. Only HTTP(S)-bearing ports belong here — the bridge serves the decrypted stream as HTTP/1.1 or h2, so terminating a non-HTTP TLS protocol (LDAPS, SMTPS, DB-over-TLS, …) would break it. |
 

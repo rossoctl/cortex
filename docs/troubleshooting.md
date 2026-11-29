@@ -261,8 +261,9 @@ tls_bridge:
 
 To override the list itself, set `tls_bridge.passthrough_hosts`. An explicit list
 **replaces** the default rather than adding to it, and `passthrough_hosts: []`
-intercepts everything; `passthrough_hosts_extra` still adds to either. A change to
-either key needs a restart: a reload refuses `tls_bridge.*` edits. Never list an
+intercepts everything; `passthrough_hosts_extra` still adds to either, and is still
+tunnelled under `fail_closed`, which drops the default list. A change to either key
+needs a restart: a reload refuses `tls_bridge.*` edits. Never list an
 inference endpoint in either: it would silently stop every plugin on that traffic, with
 no error anywhere to notice it by.
 
@@ -402,10 +403,10 @@ sent to it:
   remembered. Go tools on macOS need the CA in the keychain.
 - Bytes that are not a TLS handshake are refused (`refused-non-tls`).
 
-The default `passthrough_hosts` list is dropped; an explicit list is still
-tunnelled. `listener.skip_hosts` destinations are verified too, so give a private-CA
-origin `upstream_ca_bundle`. `fail_closed` cannot be combined with
-`upstream_insecure`.
+The default `passthrough_hosts` list is dropped; an explicit list, and every host in
+`passthrough_hosts_extra`, is still tunnelled. `listener.skip_hosts` destinations are
+verified too, so give a private-CA origin `upstream_ca_bundle`. `fail_closed` cannot be
+combined with `upstream_insecure`.
 
 On the transparent listener, `passthrough_hosts` is judged by the dialled address,
 so only IP entries apply. The sniffed SNI is the host, so `sni-mismatch` fires only

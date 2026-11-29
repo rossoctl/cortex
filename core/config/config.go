@@ -321,7 +321,7 @@ type TLSBridgeConfig struct {
 	// PassthroughHosts are hosts to tunnel (never intercept). Distinct from
 	// listener.skip_hosts, which bypasses the whole pipeline; these still run the
 	// egress gate, they just aren't TLS-terminated. Set, it replaces the built-in default
-	// list; `passthrough_hosts: []` intercepts every host.
+	// list; `passthrough_hosts: []` intercepts every host but PassthroughHostsExtra.
 	PassthroughHosts []string `yaml:"passthrough_hosts" json:"passthrough_hosts"`
 	// PassthroughHostsExtra are more hosts to tunnel, added to whichever list applies:
 	// PassthroughHosts when set, the built-in default list otherwise (none under
