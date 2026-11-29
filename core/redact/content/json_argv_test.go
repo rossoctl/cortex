@@ -19,6 +19,9 @@ func TestJSON_ArgvArray(t *testing.T) {
 		`{"argv":["psql","--password","Tr0ub4dor 3xyz!"]}`,
 		`{"argv":["mysql","-p` + pw + ` 3xyz"]}`,
 		`{"argv":["psql","--password=Tr0ub4dor 3xyz!"]}`,
+		// The flag and its spaced value in one element, alone or first.
+		`{"args":["--password=Tr0ub4dor 3xyz!"]}`,
+		`{"args":["--password=Tr0ub4dor 3xyz!","--host","db"]}`,
 		`{"argv":["curl","-u","admin:` + pw + ` it's"]}`,
 	} {
 		out, st := redactJSON(in)
@@ -34,6 +37,9 @@ func TestJSON_ArgvArray(t *testing.T) {
 		`{"enum":["api_key","password","token","secret"]}`,
 		`{"required":["password","username"],"stop":["\n\nHuman:","END"]}`,
 		`{"argv":["mysql","-p"]}`,
+		// One element is read as a line only as a flag; a bare -p is mysql's only after mysql.
+		`{"tags":["needs a password reset"]}`,
+		`{"args":["-pTr0ub4dor 3xyz!","-h","db"]}`,
 		// mysql takes its password attached: after "-p " it prompts, and the next word is the
 		// database, as the text rule reads "mysql -u root -p shop".
 		`{"argv":["mysql","-u","root","-p","shop"]}`,

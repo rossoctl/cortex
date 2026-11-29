@@ -452,11 +452,14 @@ const (
 )
 
 // argvTexts returns the decoded elements of an array that reads as a command line: 2 to
-// maxArgvElems strings, each shorter than maxArgvElem, none of them JSON, and nothing else in
-// the array. Otherwise nil.
+// maxArgvElems strings (or one that is a flag), each shorter than maxArgvElem, none of them
+// JSON, and nothing else in the array. Otherwise nil.
 func argvTexts(doc string, top *container) []string {
-	if top.mixed || len(top.strs) < 2 || len(top.strs) > maxArgvElems {
+	if top.mixed || len(top.strs) == 0 || len(top.strs) > maxArgvElems {
 		return nil
+	}
+	if len(top.strs) == 1 && !strings.HasPrefix(doc[top.strs[0].start+1:], "-") {
+		return nil // one element is a command line only as a flag: ["--password=a b"]
 	}
 	texts := make([]string, len(top.strs))
 	for i, l := range top.strs {
