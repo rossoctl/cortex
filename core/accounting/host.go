@@ -267,11 +267,6 @@ type pending struct {
 	thread  threadBillingKey
 	tiered  bool
 	asked1h bool
-	// clientBytes is the client's own body's size, and forwardedBytes the size of the body the
-	// provider bills (pctx.BilledBody) — the bytes actually sent when no plugin set that hook, a
-	// stub-sized copy when one did (context-guru's tool deferral). Both for the size bound of
-	// accountant.Withhold (tokensBefore).
-	clientBytes, forwardedBytes int
 	// unplaced is true when a plugin's billed-body hook could not describe its change to the
 	// library (pipeline.Context.BilledBody): Compute books no figure (deferral_unplaced).
 	unplaced bool
@@ -376,8 +371,7 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	if h.metaHook != nil {
 		h.metaHook(meta)
 	}
-	p := &pending{done: make(chan struct{}), meta: meta, firstOnThread: !seen, unplaced: unplaced,
-		clientBytes: len(client), forwardedBytes: len(forwarded)}
+	p := &pending{done: make(chan struct{}), meta: meta, firstOnThread: !seen, unplaced: unplaced}
 	pipeline.SetState(pctx, pendingKey, p)
 	go h.end(p, format, meta, client, forwarded, pctx.Body, ops, thread, facts.Classify(pctx.Path))
 }
@@ -650,13 +644,17 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 			endpoint = redirected
 		}
 		promptTotal := pricing.UsageFromInference(inf).PromptTotal()
-		before := tokensBefore(promptTotal, p.clientBytes, p.forwardedBytes)
-		p.withheld = accountant.Withhold(p.result, before)
+		// accountant v0.11.0+ measures the size bound itself, from the client messages
+		// (Result.MessageTokens, design §6.7): no host size. A host size here compared ratio
+		// tokens against a different, byte-uniform measure, so removed text denser than the
+		// request's average (hex, code) could fail an honest request as implausible_size
+		// (cortex#2159, accountant#126).
+		p.withheld = accountant.Withhold(p.result)
 		if p.withheld != "" {
 			slog.Warn("accounting: the accountant's figure failed a gate; the request books no saving",
 				"reason", p.withheld, "request", p.meta.RequestID, "session", p.meta.Session)
 		}
-		h.observe(p.meta, usage, inf.OutputTokens, p.result, endpoint, promptTotal, p.firstOnThread, before)
+		h.observe(p.meta, usage, inf.OutputTokens, p.result, endpoint, promptTotal, p.firstOnThread)
 		if lowered {
 			h.countTTLDowngrade(p.meta.Model)
 		}

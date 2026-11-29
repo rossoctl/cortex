@@ -125,35 +125,22 @@ func TestHost_SavingsOneOperatorIsBooked(t *testing.T) {
 	}
 }
 
-func TestTokensBefore(t *testing.T) {
-	for _, c := range []struct{ prompt, client, fwd, want int }{
-		{1000, 2000, 1000, 2000}, // half the body removed: twice the billed prompt
-		{1000, 1000, 1000, 1000}, // unchanged
-		{1000, 800, 1000, 1000},  // an operator added bytes: the billed prompt itself
-		{0, 2000, 1000, 0},       // no billed prompt
-		{1000, 2000, 0, 0},       // no forwarded body
-	} {
-		if got := tokensBefore(c.prompt, c.client, c.fwd); got != c.want {
-			t.Errorf("tokensBefore(%d, %d, %d) = %d, want %d", c.prompt, c.client, c.fwd, got, c.want)
-		}
-	}
-}
-
-// The library's sink gets Cortex's size measure: an op that saved more than the client's body had
-// is withheld on the metrics side too, and the ledger and the counters agree.
-func TestSink_ObserveSizedGivesTheSizeGate(t *testing.T) {
+// The library's sink gives accountant.Withhold no host size (v0.11.0+): the gate still runs, on
+// the library's own measure of the client messages (Result.MessageTokens), so an op that claims
+// more SavedMessages than that is withheld on the metrics side too, and the ledger and the
+// counters agree. Cortex has not called Observe with a host size since cortex#2159.
+func TestSink_ObserveGivesTheLibrarysOwnSizeGate(t *testing.T) {
 	mp, rd := manual(t)
 	s := NewSink(mp, testRates(pricing.ProvConfigured))
-	res := accountant.Result{Ops: []accountant.PricedOp{{Kind: accountant.KindRewrite, Operator: "tool-prune",
-		Saved: accountant.TierTokens{Input: 5000}}}}
-	meta := accountant.RequestMeta{Model: "claude-sonnet-4-5", Billing: accountant.Billing{Mode: accountant.BillingAPI}}
-	s.ObserveSized(meta, accountant.Usage{Input: 100}, 0, res, "api.anthropic.com", 100, false, 1000)
-	s.Observe(meta, accountant.Usage{Input: 100}, 0, res, "api.anthropic.com", 100, false) // no size: no gate
-	if got := sum(t, rd, "llm.savings.withheld", map[string]string{"reason": WithheldImplausibleSize}); got != 1 {
-		t.Errorf("llm.savings.withheld{reason=implausible_size} = %v, want 1", got)
+	res := accountant.Result{
+		MessageTokens: 100,
+		Ops: []accountant.PricedOp{{Kind: accountant.KindRewrite, Operator: "tool-prune",
+			Saved: accountant.TierTokens{Input: 5000}, SavedMessages: accountant.TierTokens{Input: 5000}}},
 	}
-	if got := sum(t, rd, "llm.savings.withheld", nil); got != 1 {
-		t.Errorf("llm.savings.withheld = %v, want 1: Observe gives no size, so it skips the size gate", got)
+	meta := accountant.RequestMeta{Model: "claude-sonnet-4-5", Billing: accountant.Billing{Mode: accountant.BillingAPI}}
+	s.Observe(meta, accountant.Usage{Input: 100}, 0, res, "api.anthropic.com", 100, false)
+	if got := sum(t, rd, "llm.savings.withheld", map[string]string{"reason": WithheldImplausibleSize}); got != 1 {
+		t.Errorf("llm.savings.withheld{reason=implausible_size} = %v, want 1: SavedMessages (5000) is above MessageTokens (100)", got)
 	}
 }
 
