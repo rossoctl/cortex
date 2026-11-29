@@ -15,6 +15,12 @@ import (
 // StringSkipping is String for such text: the rules run on s with those runes left out, and each
 // secret found is replaced in s whole, the runes inside it included. Text with none of them is
 // redacted as String does.
+//
+// A cleaner can instead show an escape's text, dropping only its ESC (and an OSC's terminator):
+// "token" + "\x1b[31m" + a key shows as "token [31m" + the key, and an OSC's text shows where it
+// stood. So the rules also read s as such a cleaner shows it, with an escape's own bytes as
+// spaces and an OSC's text kept, line breaks and all (shownEscapes); what they find there is
+// replaced too.
 func (r *Redactor) StringSkipping(s string) (string, Stats) {
 	if _, at := skipInvisible(s); at == nil {
 		return r.String(s)
@@ -27,23 +33,67 @@ func (r *Redactor) StringSkipping(s string) (string, Stats) {
 }
 
 // FindSkipping is Find, with no context, reading s as StringSkipping does (without its ANSI
-// escapes, format characters and combining marks): the edits are of s, each covering what it
-// skipped inside the secret.
+// escapes, format characters and combining marks, and as a cleaner shows its escapes): the
+// edits are of s, each covering what it skipped inside the secret.
 func (r *Redactor) FindSkipping(s string) []Edit {
 	probe, at := skipInvisible(s)
 	if at == nil {
 		return r.Find(s, Context{})
 	}
 	edits := r.Find(probe, Context{})
-	mapped := make([]Edit, len(edits))
-	for i, e := range edits {
+	mapped := make([]Edit, 0, len(edits))
+	for _, e := range edits {
 		end := len(s)
 		if e.End < len(probe) {
 			end = at[e.End]
 		}
-		mapped[i] = Edit{Start: at[e.Start], End: end, Cat: e.Cat}
+		mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
 	}
-	return mapped
+	if shown, ok := shownEscapes(s); ok {
+		// Byte for byte, so its edits are edits of s.
+		for _, e := range r.Find(shown, Context{}) {
+			mapped = append(mapped, Edit{Start: e.Start, End: e.End, Cat: e.Cat})
+		}
+	}
+	if len(mapped) == 0 {
+		return nil
+	}
+	return merge(mapped)
+}
+
+// shownEscapes is s with each ANSI escape sequence's own bytes made spaces, byte for byte: all of
+// a CSI's, and an OSC's "ESC ]" and terminator, its text kept. ok is false when s holds none.
+func shownEscapes(s string) (string, bool) {
+	var b []byte
+	for i := 0; i < len(s); {
+		n := ansiLen(s[i:])
+		if n == 0 {
+			i++
+			continue
+		}
+		if b == nil {
+			b = []byte(s)
+		}
+		seq := b[i : i+n]
+		if s[i+1] == ']' {
+			seq[0], seq[1] = ' ', ' '
+			seq[n-1] = ' '
+			if seq[n-1-1] == 0x1b { // ESC \
+				seq[n-2] = ' '
+			}
+		} else {
+			for k := range seq {
+				if seq[k] < 0x80 {
+					seq[k] = ' '
+				}
+			}
+		}
+		i += n
+	}
+	if b == nil {
+		return s, false
+	}
+	return string(b), true
 }
 
 // skipInvisible returns s without its ANSI escape sequences, format characters and combining
