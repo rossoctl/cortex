@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -27,15 +26,11 @@ func TestRun_StdinRedirectedEndsWithItsContext(t *testing.T) {
 	}
 	_ = f.Close()
 	ctx, cancel := context.WithCancel(context.Background())
+	// timing: a live console. The hang needs bubbletea's read loop inside its console read when
+	// the context ends, and bubbletea gives no event for that, so the cancel comes well after.
 	time.AfterFunc(1500*time.Millisecond, cancel)
-	done := make(chan error, 1)
-	go func() { done <- Run(ctx, RunOptions{Endpoint: "http://127.0.0.1:1"}) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, tea.ErrProgramKilled) {
-			t.Errorf("Run = %v, want it ended by its context", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("Run did not return after its context ended: it waits for a console read")
+	// Without the fix Run does not return, and go test's -timeout ends the test.
+	if err := Run(ctx, RunOptions{Endpoint: "http://127.0.0.1:1"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want it ended by its context", err)
 	}
 }

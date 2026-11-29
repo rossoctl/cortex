@@ -336,15 +336,10 @@ func TestRunOptionsWiringEndpointBypass(t *testing.T) {
 	opts := RunOptions{Endpoint: "http://127.0.0.1:1", input: strings.NewReader("")}
 	// Run will exit because ctx is already cancelled; we just verify
 	// it doesn't dereference nil Lister/PortForwarder.
-	done := make(chan error, 1)
-	go func() { done <- Run(ctx, opts) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, tea.ErrProgramKilled) {
-			t.Errorf("Run = %v, want it ended by its context", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("Run did not return on a cancelled context")
+	// context.Canceled, not tea.ErrProgramKilled: bubbletea also wraps that around a panic it
+	// recovers, such as the nil dereference this test is here to catch.
+	if err := Run(ctx, opts); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want it ended by its context", err)
 	}
 }
 
