@@ -248,8 +248,16 @@ func (s *Sink) Observe(meta accountant.RequestMeta, u accountant.Usage, output i
 	s.observeInferenceMetrics(meta, u, output, missCause(res, firstOnThread, u.CacheWrite > 0))
 }
 
+// ObserveSized is Observe, with a tokensBefore this version ignores. accountant v0.11.0+ gates
+// every call on the library's own measure (Result.MessageTokens); a host size is no longer read.
+// Deprecated: call Observe instead. Kept only so that an external caller of the pre-cortex#2159
+// signature still builds; a nonzero tokensBefore no longer applies a size gate of its own.
+func (s *Sink) ObserveSized(meta accountant.RequestMeta, u accountant.Usage, output int, res accountant.Result, endpoint string, promptTotal int, firstOnThread bool, tokensBefore int) {
+	s.Observe(meta, u, output, res, endpoint, promptTotal, firstOnThread)
+}
+
 // ObserveBill adds a request the accountant did not price to the Tier 1 counters alone
-// (llm.inference.*, llm.cache.*), priced at endpoint and promptTotal as ObserveSized prices them.
+// (llm.inference.*, llm.cache.*), priced at endpoint and promptTotal as Observe prices them.
 // It books nothing in llm.savings.*: there is no Result (rossoctl/cortex#2013). cause is the
 // llm.cache.misses cause. Safe on a nil Sink.
 func (s *Sink) ObserveBill(meta accountant.RequestMeta, u accountant.Usage, output int, endpoint string, promptTotal int, cause string) {
