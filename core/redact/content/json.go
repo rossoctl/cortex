@@ -458,6 +458,12 @@ var binaryMagic = []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "RIFF", "%PDF", "I
 // then text", and the prefix catches that too, without decoding 30 MB for a 40 MB image. A
 // string built to get past it (a header, then 64 KiB of non-text, then text) is skipped: that is
 // no real image, and the cost of reading every image whole.
+//
+// A PNG whose text chunks fill the prefix (Stable Diffusion and ComfyUI write their workflow JSON
+// in a tEXt chunk just after IHDR) reads as text, so it is not skipped: Find reads the base64
+// string whole (one long line, a run too long for the encoded rule to decode), and
+// SkippedBinary does not count it. A cost and a count, not a leak: the body comes back
+// unchanged.
 func isBinaryBase64(s string) bool {
 	if len(s) < 16 {
 		return false
