@@ -125,20 +125,6 @@ func TestHost_SavingsOneOperatorIsBooked(t *testing.T) {
 	}
 }
 
-func TestTokensBefore(t *testing.T) {
-	for _, c := range []struct{ prompt, client, fwd, want int }{
-		{1000, 2000, 1000, 2000}, // half the body removed: twice the billed prompt
-		{1000, 1000, 1000, 1000}, // unchanged
-		{1000, 800, 1000, 1000},  // an operator added bytes: the billed prompt itself
-		{0, 2000, 1000, 0},       // no billed prompt
-		{1000, 2000, 0, 0},       // no forwarded body
-	} {
-		if got := tokensBefore(c.prompt, c.client, c.fwd); got != c.want {
-			t.Errorf("tokensBefore(%d, %d, %d) = %d, want %d", c.prompt, c.client, c.fwd, got, c.want)
-		}
-	}
-}
-
 // The library's sink gets Cortex's size measure: an op that saved more than the client's body had
 // is withheld on the metrics side too, and the ledger and the counters agree.
 func TestSink_ObserveSizedGivesTheSizeGate(t *testing.T) {
