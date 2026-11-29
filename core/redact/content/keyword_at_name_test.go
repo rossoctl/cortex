@@ -27,9 +27,21 @@ func TestKeyword_NameWithAnAtWord(t *testing.T) {
 	if got, _ := r.String("DB_PASS_1@PRIMARY=" + pw); got != "DB_PASS_1@PRIMARY=[REDACTED:password]" {
 		t.Errorf("got %q", got)
 	}
-	// A clip that cuts the value short: the name with its "@" word is still a password's name.
+	// "pass" alone before the "@" is a password's name on an environment line (from the re-check).
+	for _, in := range []string{"PASS@PRIMARY=" + pw, "pass@primary=" + pw} {
+		if got, _ := r.String(in); strings.Contains(got, pw) {
+			t.Errorf("String(%q) = %q, still holds the password", in, got)
+		}
+	}
+	// A clip that cuts the value short: the name with its "@" word is still a password's name,
+	// and the metric is still the metric.
 	if got, ok := RedactCutKey("set DB_PASS_1@PRIMARY=Sun"); !ok || got != "set DB_PASS_1@PRIMARY=[REDACTED:password]" {
 		t.Errorf("RedactCutKey = %q, %v", got, ok)
+	}
+	for _, in := range []string{"score pass@n: baseli", "score PASS@1: 83.", "PASS@ONE: deeps", "pass@sample: x7Q"} {
+		if got, ok := RedactCutKey(in); ok {
+			t.Errorf("RedactCutKey(%q) = %q, want it kept", in, got)
+		}
 	}
 	// An address is not a name: a host with a dot after the "@", or no assignment after the word.
 	for _, in := range []string{
