@@ -17,21 +17,18 @@ const (
 	maxWait   = 200 * time.Millisecond
 )
 
-// retryWait waits between attempts; a test replaces it.
-var retryWait = time.Sleep
-
-// Rename is os.Rename(from, to), retried while another process has to open: a rename over
+// Rename is os.Rename(from, to), retried while another process has it open: a rename over
 // an open file fails with "Access is denied" or a sharing violation. After about 1.3s the
-// error is returned as before. A target that refuses for good, such as a read-only file,
-// fails the same way after that wait.
+// error is returned as before. A target that refuses for good, a directory or a read-only
+// file, gives the same "Access is denied" and is not waited on.
 func Rename(from, to string) error {
 	wait := firstWait
 	for attempt := 1; ; attempt++ {
 		err := os.Rename(from, to)
-		if err == nil || !retryableRename(err) || attempt == attempts {
+		if err == nil || !retryableRename(err, to) || attempt == attempts {
 			return err
 		}
-		retryWait(wait)
+		RetryWait(wait)
 		wait = min(2*wait, maxWait)
 	}
 }
@@ -45,11 +42,25 @@ func Open(name string) (*os.File, error) {
 		if err == nil || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || attempt == attempts {
 			return f, err
 		}
-		retryWait(wait)
+		RetryWait(wait)
 		wait = min(2*wait, maxWait)
 	}
 }
 
-func retryableRename(err error) bool {
-	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+// retryableRename is whether a failed rename onto to may succeed once a reader lets go. Access
+// is denied for an open target, but also for a directory or a read-only file there, which no
+// wait changes: those are returned at once, so a save on a hot path (a keypress) does not
+// stall on them.
+func retryableRename(err error, to string) bool {
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return true
+	}
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return false
+	}
+	st, serr := os.Lstat(to)
+	if serr != nil {
+		return true
+	}
+	return !st.IsDir() && st.Mode().Perm()&0o200 != 0
 }

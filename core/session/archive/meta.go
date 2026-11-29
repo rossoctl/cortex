@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -75,7 +74,7 @@ func writeMeta(dir string, m *sessionMeta) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := fsutil.Rename(tmp, filepath.Join(dir, metaFile)); err != nil {
+	if err := os.Rename(tmp, filepath.Join(dir, metaFile)); err != nil {
 		return err
 	}
 	return syncDir(dir)

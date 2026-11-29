@@ -16,15 +16,19 @@ func TestLoadSessionMetadata_WhileASaveRenames(t *testing.T) {
 	if err := claude.SaveMetadata(path, meta); err != nil {
 		t.Fatal(err)
 	}
-	stop, saved := make(chan struct{}), make(chan struct{})
+	stop := make(chan struct{})
+	saveErrs := make(chan []error, 1)
 	go func() {
-		defer close(saved)
+		var errs []error
+		defer func() { saveErrs <- errs }()
 		for {
 			select {
 			case <-stop:
 				return
 			default:
-				_ = claude.SaveMetadata(path, meta)
+				if err := claude.SaveMetadata(path, meta); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	}()
@@ -35,7 +39,9 @@ func TestLoadSessionMetadata_WhileASaveRenames(t *testing.T) {
 		}
 	}
 	close(stop)
-	<-saved
+	if errs := <-saveErrs; len(errs) > 0 {
+		t.Errorf("%d saves failed while loads opened the file, first: %v", len(errs), errs[0])
+	}
 	if empty > 0 {
 		t.Errorf("%d of 300 loads came back without the title while saves renamed the file", empty)
 	}

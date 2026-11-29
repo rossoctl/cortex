@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 var (
@@ -193,7 +195,7 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return fsutil.Rename(tmpName, path)
 }
 
 // isBlockList reports whether the `remove:` at lines[i] is followed by YAML

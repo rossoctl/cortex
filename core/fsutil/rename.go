@@ -9,3 +9,12 @@
 // indexer. Rename and Open retry through such a window. Elsewhere they are os.Rename and
 // os.Open.
 package fsutil
+
+import "time"
+
+// RetryWait waits between attempts on Windows; it is never called elsewhere. Exported for
+// tests only: a test in a package that saves through Rename replaces it to act at the
+// moment the save waits (close the reader that blocks it), instead of on a timer, and puts
+// time.Sleep back after. A package variable, so a test that sets it must not run in parallel
+// (t.Parallel) with any other test that saves through Rename or opens through Open.
+var RetryWait = time.Sleep

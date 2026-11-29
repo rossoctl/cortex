@@ -12,11 +12,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// setWait replaces retryWait for one test.
+// setWait replaces RetryWait for one test.
 func setWait(t *testing.T, f func(time.Duration)) {
 	t.Helper()
-	retryWait = f
-	t.Cleanup(func() { retryWait = time.Sleep })
+	RetryWait = f
+	t.Cleanup(func() { RetryWait = time.Sleep })
 }
 
 // twoFiles writes a target holding "old" and a temp holding "new" beside it.
@@ -74,6 +74,30 @@ func TestRename_GivesUpOnATargetHeldOpen(t *testing.T) {
 	}
 	if len(waited) != attempts-1 || waited[0] != firstWait || waited[len(waited)-1] != maxWait {
 		t.Errorf("waits = %v, want %d of them from %v up to %v", waited, attempts-1, firstWait, maxWait)
+	}
+}
+
+// A read-only target or a directory also gives "Access is denied", and no wait changes
+// either: Rename returns at once, so a save on a keypress does not stall on it.
+func TestRename_DoesNotWaitOnATargetThatRefusesForGood(t *testing.T) {
+	setWait(t, func(time.Duration) { t.Fatal("Rename waited on a target no reader holds") })
+
+	tmp, target := twoFiles(t)
+	if err := os.Chmod(target, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(target, 0o600) })
+	if err := Rename(tmp, target); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Errorf("Rename over a read-only file = %v, want access denied", err)
+	}
+
+	tmp, target = twoFiles(t)
+	dir := target + ".d"
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Rename(tmp, dir); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Errorf("Rename over a directory = %v, want access denied", err)
 	}
 }
 

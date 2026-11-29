@@ -236,7 +236,7 @@ jobs:
             TestAddRecordOff_RefusesASettingsOverride TestAddRecordOff_AppendsToTheEnvironment
             TestAddRecordOff_RefusesAnUnreadableSettingsFile TestAddRecordOff_ChecksClaudeConfigDir
             TestAddRecordOff_RefusesAChildThatIsNotClaudeCode
-            TestHomeIsIsolated"
+            TestHomeIsIsolated TestSaveUserConfig_WhileAReaderHoldsTheFile"
           go test -v -run "^($(echo ${tests} | tr ' ' '|'))\$" . | tee "${RUNNER_TEMP}/agentop-tests.txt"
           for t in ${tests}; do
             grep -qE "^--- (PASS|SKIP): ${t} \(" "${RUNNER_TEMP}/agentop-tests.txt" \
