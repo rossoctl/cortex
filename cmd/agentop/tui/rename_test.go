@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -151,6 +152,61 @@ func newSessionsModelForTest(t *testing.T, ids ...string) *model {
 		t.Fatalf("selected %q, want %q", m.selectedSessionID(), ids[0])
 	}
 	return m
+}
+
+// From the hostile review of b038666c: Enter twice before the first save lands. The prompt shows
+// the pending name, the saves run one at a time and write the latest name whatever order their
+// commands run in, and quitting waits for a save in flight, or says it gave up.
+func TestRenameTwiceBeforeTheSaveLands(t *testing.T) {
+	m := newSessionsModelForTest(t, "s1")
+	orig := saveNickname
+	t.Cleanup(func() { saveNickname = orig })
+	var saved []string
+	saveNickname = func(id, name string) error { saved = append(saved, name); return nil }
+
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("first")
+	cmd1 := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if got := m.renameInput.Value(); got != "first" {
+		t.Errorf("the prompt shows %q, want the pending name", got)
+	}
+	m.renameInput.SetValue("second")
+	cmd2 := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	// The second command runs first, then the first.
+	msg2, msg1 := cmd2(), cmd1()
+	if len(saved) != 1 || saved[0] != "second" || msg1 != nil {
+		t.Fatalf("saved %v, first command's message %v: want one save of the latest name", saved, msg1)
+	}
+	m.Update(msg2)
+	if got := m.sessionTitleFor("s1", "served"); got != "second" {
+		t.Errorf("title %q, want second", got)
+	}
+	// A late message from an older save does not undo the newer one.
+	m.nicknameSaved(nicknameSavedMsg{id: "s1", name: "first", seq: 0})
+	if got := m.sessionTitleFor("s1", "served"); got != "second" {
+		t.Errorf("after a stale message: title %q", got)
+	}
+	if !m.saves.wait(time.Second) {
+		t.Error("wait with no save in flight timed out")
+	}
+
+	// A save stuck on the lock: quitting waits, then gives up.
+	release := make(chan struct{})
+	saveNickname = func(string, string) error { <-release; return nil }
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("third")
+	cmd3 := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	done := make(chan tea.Msg)
+	go func() { done <- cmd3() }()
+	if m.saves.wait(50 * time.Millisecond) {
+		t.Error("wait returned while a save was stuck")
+	}
+	close(release)
+	<-done
+	if !m.saves.wait(time.Second) {
+		t.Error("wait timed out after the save finished")
+	}
 }
 
 // The nickname is stored beside the harvested entry, which keeps its title; clearing one the

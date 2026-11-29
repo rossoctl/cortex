@@ -2,6 +2,8 @@ package tui
 
 import (
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -30,7 +32,11 @@ func (m *model) openRename(id string) {
 	ti.Prompt = "rename: "
 	ti.Placeholder = "a name for this session (empty clears it)"
 	ti.CharLimit = claude.MaxTitleLen
-	ti.SetValue(m.sessionsData[id].Nickname)
+	name := m.sessionsData[id].Nickname
+	if p, ok := m.saves.pendingName(id); ok {
+		name = p // asked for and still being saved: the name the person last gave
+	}
+	ti.SetValue(name)
 	ti.CursorEnd()
 	ti.Focus()
 	m.renameInput, m.renameID = ti, id
@@ -48,23 +54,102 @@ func (m *model) renameKey(msg tea.KeyMsg) tea.Cmd {
 		// Off the UI goroutine: the save takes the metadata lock, which a harvest holds for its
 		// whole scan (the viewer's own startup harvest, ~0.7 s on a large ~/.claude, or another
 		// process's, up to the lock's 30 s), and the frame must not freeze while it waits.
-		return func() tea.Msg {
-			return nicknameSavedMsg{id: id, name: name, err: saveNickname(id, name)}
+		if m.saves == nil {
+			m.saves = &nicknameSaves{pending: map[string]string{}}
 		}
+		return m.saves.save(id, name)
 	}
 	var cmd tea.Cmd
 	m.renameInput, cmd = m.renameInput.Update(msg)
 	return cmd
 }
 
-// nicknameSavedMsg is a save's outcome: the name is shown once it is in the file.
+// nicknameSavedMsg is a save's outcome: the name is shown once it is in the file. seq is the
+// save's place in the order the file was written.
 type nicknameSavedMsg struct {
 	id, name string
 	err      error
+	seq      int
 }
 
-// nicknameSaved shows a saved nickname, or says the save failed.
+// nicknameSaves runs the saves one at a time, and each writes the LATEST name asked for its
+// session, so Enter pressed twice before the first save lands ends with the second name in the
+// file, whatever order the commands run in. wg lets the viewer wait for them on quit.
+type nicknameSaves struct {
+	saveMu sync.Mutex // held across a save
+	mu     sync.Mutex // guards pending and seq; never held across a save
+	// pending is the name asked for each session and not yet in the file.
+	pending map[string]string
+	seq     int
+	shown   map[string]int // the seq of the save each session shows (UI goroutine only)
+	wg      sync.WaitGroup
+}
+
+// save asks for name and returns the command that writes it.
+func (s *nicknameSaves) save(id, name string) tea.Cmd {
+	s.mu.Lock()
+	s.pending[id] = name
+	s.mu.Unlock()
+	s.wg.Add(1)
+	return func() tea.Msg {
+		defer s.wg.Done()
+		s.saveMu.Lock()
+		defer s.saveMu.Unlock()
+		s.mu.Lock()
+		name, ok := s.pending[id]
+		s.mu.Unlock()
+		if !ok {
+			return nil // an earlier command already wrote this name
+		}
+		err := saveNickname(id, name)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.pending[id] == name {
+			delete(s.pending, id) // not when a newer name came while this one was written
+		}
+		s.seq++
+		return nicknameSavedMsg{id: id, name: name, err: err, seq: s.seq}
+	}
+}
+
+// pendingName is the name asked for id that is not in the file yet.
+func (s *nicknameSaves) pendingName(id string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name, ok := s.pending[id]
+	return name, ok
+}
+
+// wait waits up to d for the saves in flight; false when one is still waiting (on the lock).
+func (s *nicknameSaves) wait(d time.Duration) bool {
+	if s == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// nicknameSaved shows a saved nickname, or says the save failed. A save's message that arrives
+// after a later save's is not shown: the file holds the later name.
 func (m *model) nicknameSaved(msg nicknameSavedMsg) {
+	if s := m.saves; s != nil {
+		if s.shown == nil {
+			s.shown = map[string]int{}
+		}
+		if msg.seq < s.shown[msg.id] {
+			return
+		}
+		s.shown[msg.id] = msg.seq
+	}
 	if msg.err != nil {
 		m.setFlash("rename failed: " + msg.err.Error())
 		return

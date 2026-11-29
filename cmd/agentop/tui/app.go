@@ -740,6 +740,8 @@ type model struct {
 	// renameID is the session `r` is naming while its prompt is open (rename.go); "" when closed.
 	renameID    string
 	renameInput textinput.Model
+	// saves are the nickname saves, in flight or done (rename.go); nil before the first.
+	saves *nicknameSaves
 
 	// visibleRows holds the eventRow for each rendered row in eventsTbl —
 	// one per network message. Populated by rebuildEventsTable so
@@ -3068,8 +3070,17 @@ func Run(ctx context.Context, opts RunOptions) error {
 	defer fmt.Fprint(os.Stdout, ansi.SetModeAutoWrap)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
 	_, err := p.Run()
+	// A rename still waiting on the metadata lock would die with the process: wait a little,
+	// then say so. The alt screen is down by now, so the warning reaches the terminal.
+	if !m.saves.wait(renameQuitWait) {
+		fmt.Fprintln(os.Stderr, "agentop: a session rename was still waiting for "+
+			"~/.cortex/session-metadata.json (another harvest holds it) and was not saved")
+	}
 	return err
 }
+
+// renameQuitWait is how long quitting waits for a rename's save.
+const renameQuitWait = 3 * time.Second
 
 // shortHost renders an endpoint for a cramped footer: "http://localhost:9094"
 // becomes "localhost:9094". Display only — never used to dial.
