@@ -72,11 +72,14 @@ jobs:
           git push
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
-      # Commits pushed with the default GITHUB_TOKEN do not re-trigger other
-      # workflows. Close + reopen forces CI to re-run on the new commit.
-      # (@dependabot rebase would discard our tidy commit, so it's not usable.)
+      # CI (ci.yaml) skips its Go jobs on Dependabot's own commits, so the run on
+      # `reopened` is the only full run. Close and reopen on every Dependabot Go PR,
+      # also when tidy changed nothing. A commit pushed with the default GITHUB_TOKEN
+      # does not start other workflows, but the reopen does. On `reopened` the actor
+      # is github-actions[bot], so this job's `if: github.actor == 'dependabot[bot]'`
+      # stops a loop. (@dependabot rebase would discard our tidy commit, so it's not
+      # usable.)
       - name: Re-trigger CI on the PR
-        if: steps.commit.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
