@@ -66,9 +66,16 @@ vendor and no-reply ones. Your own display name is removed where it is written a
 path), in any script; in Chinese or Japanese text, only where it stands apart from the
 characters around it. The local user, host and display name are those of the account Cortex runs as: you,
 for "cortex service" and a Cortex you start yourself. If Cortex runs under another account
-(a container, sudo, a shared server), they are that account's, and yours are not matched.
-Cloud project and account ids in a call's path and model id (Vertex, Bedrock) become markers
-too.
+(a container, sudo, a shared server), your user and host names are not matched; put your
+name in redact-names.txt. Cloud project and account ids in a call's path and model id
+(Vertex, Bedrock) become markers too.
+Other people's names and more internal domains come from two lists in ~/.cortex, one entry
+per line, UTF-8 (or UTF-16 with a byte-order mark): redact-names.txt ("Dana Levi", "Levi,
+Dana") and redact-hosts.txt ("corp.example.com"). CORTEX_REDACT_NAMES and CORTEX_REDACT_HOSTS
+add entries, comma-separated. A list that cannot be read stops the export.
+
+Personal instruction files the agent sent along (CLAUDE.md, MEMORY.md, memory files) keep
+their header lines, but their content is replaced with filler of the same length.
 
 --raw exports the content as it was recorded, secrets included. It is for a file that
 never leaves this machine.

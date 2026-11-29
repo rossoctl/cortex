@@ -26,10 +26,11 @@ const (
 
 // call appends one model call (request and response, each with its capture) to id.
 // testConfig is the identity config the tests export with: a user and a host in no test's text,
-// so no test reads this machine's own.
+// and an empty list folder, so no test reads this machine's own names or lists (main_test.go
+// clears the CORTEX_REDACT_* variables).
 func testConfig(t *testing.T) IdentityConfig {
 	t.Helper()
-	return IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}}
+	return IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: t.TempDir()}
 }
 
 func call(store *session.Store, id, reqID, reqBody, respBody string) {
@@ -122,7 +123,7 @@ func TestWrite_PathAndModelAreRedacted(t *testing.T) {
 		}
 	})
 	var out bytes.Buffer
-	if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: IdentityConfig{Users: []string{"bobsmith"}}}); err != nil {
+	if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: IdentityConfig{Users: []string{"bobsmith"}, ListDir: noListsDir}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, gone := range []string{"acme-secret-proj", "123456789012", "bobsmith", testKey} {

@@ -2,8 +2,10 @@ package contentexport
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,8 +33,8 @@ import (
 // quote or a backslash, and a match that starts on a JSON escape's letter ("\nalice@…") keeps it:
 // the body stays valid JSON, and an SSE stream keeps its framing.
 //
-// NOT YET: other people's names in prose; a host given as an IP address; the cwd's project
-// names.
+// NOT YET: other people's names in prose unless they are listed (namelists.go); a host given as
+// an IP address; the cwd's project names.
 
 // IdentityConfig tunes identity redaction. The zero value reads the user and host from the
 // environment and uses DefaultHostSuffixes.
@@ -42,8 +44,14 @@ type IdentityConfig struct {
 	// Names are the words of the person's display name, replaced where they appear capitalized as
 	// whole words ("Dana asked"); empty means the account's display name.
 	Names []string
-	// HostSuffixes are the domains whose hosts are internal; nil means DefaultHostSuffixes.
+	// HostSuffixes are the domains whose hosts are internal; nil means DefaultHostSuffixes. The
+	// hosts list (namelists.go) adds to them.
 	HostSuffixes []string
+	// People are other people's names to replace, beside the names list's.
+	People []string
+	// ListDir holds the names and hosts lists (redact-names.txt, redact-hosts.txt); empty means
+	// ~/.cortex.
+	ListDir string
 }
 
 // DefaultHostSuffixes are the internal domains replaced by default.
@@ -110,11 +118,34 @@ type identity struct {
 	shorts    []*regexp.Regexp
 	hosts     []string
 	hostRe    *regexp.Regexp // hosts under HostSuffixes: at least one label before the suffix
+	listRe    *regexp.Regexp // the hosts list's: the listed host itself, or any host under it
+	people    *nameMatcher   // the names list's, and People
 }
 
-// newIdentity builds the identity rules for one export.
-func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
+// newIdentity builds the identity rules for one export. It fails when a names or hosts list
+// exists but cannot be read: the export refuses rather than go out unredacted.
+func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 	id := &identity{ps: ps}
+	dir := c.ListDir
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			// Said, not silent: an unreadable list stops the export, so a list that is never
+			// looked for must not pass unnoticed either.
+			slog.Warn("contentexport: no home folder, so the names and hosts lists are not read", "err", err)
+		} else {
+			dir = filepath.Join(home, ".cortex")
+		}
+	}
+	var listedNames, listedHosts []string
+	if dir != "" {
+		var err error
+		if listedNames, listedHosts, err = loadLists(dir); err != nil {
+			return nil, err
+		}
+	}
+	id.people = newNameMatcher(append(slices.Clone(c.People), listedNames...),
+		func(msg string) { slog.Warn("contentexport: " + msg) })
 	users := c.Users
 	if len(users) == 0 {
 		users = localUsers()
@@ -214,9 +245,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 	if suffixes == nil {
 		suffixes = DefaultHostSuffixes
 	}
-	// A suffix ("ibm.com") is a domain whose HOSTS are internal, so it needs a label in front.
+	// A suffix ("ibm.com") is a domain whose HOSTS are internal, so it needs a label in front. A
+	// hosts-list entry names a host the person wants hidden, so it matches on its own too
+	// ("ssh lab.example.org"), and with any labels in front.
 	id.hostRe = domainPattern(suffixes, `(?:\.`+hostLabel+`)*\.`)
-	return id
+	id.listRe = domainPattern(listedHosts, `(?:\.`+hostLabel+`)*\.|`)
+	return id, nil
 }
 
 // hostLabel is one DNS label.
@@ -436,6 +470,9 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 		counts["user"]++
 		return g[1] + id.userName(g[2])
 	})
+	if id.people != nil {
+		s = id.people.replace(s, counts)
+	}
 	for _, u := range id.users {
 		if strings.IndexFunc(u, unicode.IsSpace) < 0 {
 			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
@@ -462,8 +499,10 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 	for _, h := range id.hosts {
 		s = replaceWord(s, h, false, func() string { counts["host"]++; return id.hostName(h) })
 	}
-	if id.hostRe != nil {
-		s = replaceHosts(s, id.hostRe, func(m string) string { counts["host"]++; return id.hostName(m) })
+	for _, re := range []*regexp.Regexp{id.listRe, id.hostRe} {
+		if re != nil {
+			s = replaceHosts(s, re, func(m string) string { counts["host"]++; return id.hostName(m) })
+		}
 	}
 	return s
 }

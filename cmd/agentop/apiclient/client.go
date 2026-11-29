@@ -487,6 +487,17 @@ func (c *Client) getBody(ctx context.Context, path string) (body io.ReadCloser, 
 		// bare refusal it replaces.
 		return nil, noDetail{fmt.Errorf("%s: %w", path, ErrBadRequest)}
 	}
+	if resp.StatusCode >= 500 {
+		// The server's own words for a failure it names, such as a redact list it cannot read,
+		// read the same bounded and sanitised way as a 400's; a body that is not that shape
+		// gives the bare status.
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		if detail := badRequestDetail(msg); detail != "" {
+			return nil, fmt.Errorf("%s: status %d: %s", path, resp.StatusCode, detail)
+		}
+		return nil, fmt.Errorf("%s: unexpected status %d", path, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%s: unexpected status %d", path, resp.StatusCode)
