@@ -15,9 +15,14 @@ func TestJSON_ArgvArray(t *testing.T) {
 		`{"argv":["psql","--password","` + pw + `"]}`,
 		`{"cmd":["curl","-u","admin:` + pw + `","https://x"]}`,
 		`{"input":"{\"command\":[\"psql\",\"--password\",\"` + pw + `\"]}"}`, // JSON in JSON
+		// An element with a space is one argument: quoted on the line, taken whole.
+		`{"argv":["psql","--password","Tr0ub4dor 3xyz!"]}`,
+		`{"argv":["mysql","-p` + pw + ` 3xyz"]}`,
+		`{"argv":["psql","--password=Tr0ub4dor 3xyz!"]}`,
+		`{"argv":["curl","-u","admin:` + pw + ` it's"]}`,
 	} {
 		out, st := redactJSON(in)
-		if strings.Contains(out, pw) || len(st.Redacted) == 0 {
+		if strings.Contains(out, pw) || strings.Contains(out, "3xyz") || strings.Contains(out, "Tr0ub") || len(st.Redacted) == 0 {
 			t.Errorf("%s\n-> %s (%+v)", in, out, st)
 		}
 		mustBeJSON(t, in, out)

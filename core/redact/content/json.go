@@ -347,23 +347,34 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 		}
 		return repl
 	}
+	// An element with whitespace in it is one argument, so it is quoted on the line as a shell
+	// shows it, after an attached flag (argvQuote): "--password 'Tr0ub4dor 3xyz!'", "-p'a b'".
+	// The text rules then take it whole.
 	var line strings.Builder
-	offs := make([]int, len(texts))
+	segs := make([]argvSeg, len(texts))
 	for i, t := range texts {
 		if i > 0 {
 			line.WriteByte(' ')
 		}
-		offs[i] = line.Len()
-		line.WriteString(t)
+		pre, q := argvQuote(t)
+		segs[i] = argvSeg{start: line.Len(), pre: pre, q: len(q)}
+		line.WriteString(t[:pre])
+		line.WriteString(q)
+		line.WriteString(t[pre:])
+		line.WriteString(q)
+		segs[i].end = line.Len()
 	}
 	// No key: the array's key, when it names a secret, already makes each element a candidate.
 	joined := j.r.Find(line.String(), Context{})
 	for i, l := range top.strs {
 		edits := j.r.Find(texts[i], j.context(l.key))
-		lo, hi := offs[i], offs[i]+len(texts[i])
+		sg := segs[i]
 		for _, e := range joined {
-			if e.Start >= lo && e.End <= hi {
-				edits = append(edits, Edit{Start: e.Start - lo, End: e.End - lo, Cat: e.Cat, Quote: e.Quote})
+			// An edit may take the element's quotes with it: they are the line's, not its own.
+			if e.Start >= sg.start && e.End <= sg.end {
+				if s, t := sg.elem(e.Start, len(texts[i])), sg.elem(e.End, len(texts[i])); s < t {
+					edits = append(edits, Edit{Start: s, End: t, Cat: e.Cat, Quote: e.Quote})
+				}
 			}
 		}
 		if len(edits) == 0 {
@@ -376,6 +387,49 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 		repl = append(repl, replacement{l.start, l.end, encodeJSONString(Apply(texts[i], edits))})
 	}
 	return repl
+}
+
+// argvSeg is an element's place on the joined line: line[start:end], with a quote of q bytes
+// before its text from pre on, and after it.
+type argvSeg struct{ start, end, pre, q int }
+
+// elem maps a line offset in the segment to an offset in the element's n bytes; the quotes map
+// to the edge of the text they stand by.
+func (sg argvSeg) elem(p, n int) int {
+	k := p - sg.start
+	if k > sg.pre {
+		k = max(sg.pre, k-sg.q)
+	}
+	return min(max(k, 0), n)
+}
+
+// argvQuote says how an argv element is shown on the joined line: quoted from pre on, with q,
+// when it holds whitespace. The quote goes after an attached flag, as a shell shows one:
+// "-p" in "-pa b", "--password=" in "--password=a b". q is "'", or `"` when the text holds a
+// "'", or "" when it holds both or no whitespace.
+func argvQuote(t string) (pre int, q string) {
+	if !strings.ContainsAny(t, " \t\n\r") {
+		return 0, ""
+	}
+	if strings.HasPrefix(t, "-") {
+		ws := strings.IndexAny(t, " \t\n\r")
+		if eq := strings.IndexByte(t[:ws], '='); eq > 0 {
+			pre = eq + 1
+		} else if len(t) > 2 && t[1] != '-' && isAlnumByte(t[1]) {
+			pre = 2
+		}
+	}
+	switch {
+	case !strings.Contains(t, "'"):
+		return pre, "'"
+	case !strings.Contains(t, `"`):
+		return pre, `"`
+	}
+	return 0, ""
+}
+
+func isAlnumByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 // Bounds on what is read as a command line: an argv has a few short words.
