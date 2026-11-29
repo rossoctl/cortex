@@ -41,7 +41,7 @@
 ## Review Focus
 
 1. A Dependabot Go PR where `dependabot-tidy.yml` itself fails: the Go jobs show as skipped (green) and nothing reopens the PR. The tidy job's own red check is the only signal. T1 does not hide that failure. The reviewer checks that the tidy job still fails loudly, and that a skipped job is not mistaken for a pass.
-2. Shards of `cmd/agentop` that run at the same time against the one real systemd `--user` session on the runner (3 tests use `requireRealSystemd`). T1's CI run on the PR is the test. If a shard fails with a unit-name conflict, those tests must not run in parallel.
+2. Shards of `cmd/agentop` that run at the same time against the one real systemd `--user` session on the runner (3 tests use `requireRealSystemd`). Checked at the base: the two supervisor tests use transient units with the PID in the name (`cortex-test-crash-<pid>.service`, `cortex-test-stop-<pid>.service`), and only `TestServiceLifecycle_RealSystemd` uses `cortex.service`. So the unit names do not conflict. T1's CI run on the PR is the test for other shared state (for example a port that the installed service binds). If a shard fails because of shared state, do not change the shard split in this work: report it in the PR.
 3. A coverage total that is wrong after the merge: duplicate `mode:` lines, or a mode mismatch between shard profiles and the `go test` profile. T3's step 3 compares the merged total with a plain `go test -cover` total.
 4. A failed shard that is hidden by the coverage merge: the script must still exit 1 and print the full output, also when `-coverprofile` is set. T3's tests check this.
 5. A Docker layer that has no `go.mod` of a `replace` target (`core/storage/redis` for `cmd/cortex` and `cmd/cortex-envoy`): `go mod download` then fails at once. T2's step checks a local build of each Dockerfile.
@@ -65,6 +65,8 @@
   | `asset` | `-run '^TestCommittedAssetIsCurrent$'` |
   | `stills` | `-run '^TestCommittedStillsAreCurrent$'` |
   | `rest` | `-skip '^(TestCommittedAssetIsCurrent\|TestCommittedStillsAreCurrent)$'` |
+
+  The `\|` in the table is Markdown escaping only. In the YAML, write a plain `|`: `filter: "-skip '^(TestCommittedAssetIsCurrent|TestCommittedStillsAreCurrent)$'"`.
 
   Job name: `Go CI (README demo, ${{ matrix.leg }})`. Lint step: `if: matrix.leg == 'rest'`. Test step: `go test -count=1 -v ${{ matrix.filter }} ./...`. Keep the existing comments. Add a comment: separate jobs, not parallel processes, because the capture waits on wall-clock settles (`scripts/readme-demo/tuicapture.go:238`, the 400 ms timeout for each command). Add `cache-dependency-path: scripts/readme-demo/go.sum`.
 
@@ -100,7 +102,7 @@
   go tool cover -func=cover.out | tail -1
   ```
 
-  The step's shell is bash `-e`, so a failed shard script stops the step. Check `go list` in `cmd/agentop`: the module path ends in `/cmd/agentop`.
+  The step's shell is bash `-e`, so a failed shard script stops the step. The module path is `github.com/rossoctl/cortex/cmd/agentop` (checked 2026-11-29). At the base, `go list ./...` in `cmd/agentop` gives 13 packages, and the two `grep -v` patterns remove exactly 2 of them (the root and `tui`).
 
 - [ ] **Step 7: Verify.** Run `python3 -c 'import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' .github/workflows/ci.yaml .github/workflows/dependabot-tidy.yml`. Expected: no error. If `actionlint` is on PATH, run it on both files: no new findings.
 
@@ -157,7 +159,7 @@
   Then: `GOWORK=off go -C core test -covermode=atomic -coverprofile=/tmp/plain.out ./config && go -C core tool cover -func=/tmp/plain.out | tail -1`
   Expected: the two totals are the same.
 
-- [ ] **Step 3: Test the failure path.** Add a failing test to a temporary copy of a small package in `/tmp` (its own `go.mod`). Run the script on it with `-coverprofile`. Expected: exit 1, the shard's full output, and a `--- FAIL: <name>` line after the FAIL summary. Delete the copy.
+- [ ] **Step 3: Test the failure path.** Make `/tmp/ci2180-shardfail` with `go.mod` (`module shardfail`, `go 1.26`), `a.go` (`package shardfail`, `func Add(a, b int) int { return a + b }`), and `a_test.go` with `TestPassA`, `TestPassB` (both call `Add`) and `TestFails` (`t.Fatal("boom")`). Run `scripts/dev/go-test-shards.sh -n 3 -coverprofile /tmp/ci2180-fail.out /tmp/ci2180-shardfail`. Expected: exit 1, the shard's full output, and a `--- FAIL: <name>` line after the FAIL summary. Delete the copy.
 
 - [ ] **Step 4: Commit** `feat: Add -coverprofile to go-test-shards.sh`.
 
