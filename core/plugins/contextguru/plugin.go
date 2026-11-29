@@ -743,6 +743,9 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		HeadTTLMinBytes: p.kaPol.HeadTTLMinBytes,
 		OneHourFirst:    p.oneHourFirstFor(pctx, provider, pctx.Host),
 		ThreadOf:        threadOfFor(pctx),
+		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
+		// sees "no host hook means no keep-alive" and keeps nothing (#2162).
+		CanKeepAlive: p.canKeepAlive,
 	})
 	if res.Trace.Session != "" {
 		th, _ := requestThread(pctx)

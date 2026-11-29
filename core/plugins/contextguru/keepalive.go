@@ -85,6 +85,20 @@ func keeperKey(pctx *pipeline.Context, sid string) (keepalive.Key, bool) {
 	return keepalive.Key{Session: sid}, true
 }
 
+// canKeepAlive is apply.Opts.CanKeepAlive (#2162): it tells a component whether the keep-alive
+// can ping this thread, so a component that prepares something for a ping (extract_llm_sweep)
+// keeps nothing for a thread that will never get one. It mirrors the context-guru proxy's
+// h.keeper.canPing (proxy/keepalive.go): resolve the thread's policy, then ask the library's own
+// rule, with the keeper's record of whether the thread has seen a tool call yet (ToolSeen, #858).
+// p.keeper is nil when keep_alive.enabled is false, so a thread then never keeps anything either.
+func (p *ContextGuru) canKeepAlive(session, thread string) bool {
+	if p.keeper == nil || session == "" {
+		return false
+	}
+	key := keepalive.Key{Session: session, Thread: thread}
+	return keepalive.CanKeepAlive(p.kaPol, func() bool { return p.keeper.ToolSeen(key) })
+}
+
 // replayable reports whether pctx's body, path and headers are the bytes that went upstream.
 func replayable(pctx *pipeline.Context) bool {
 	if _, _, _, translated := pctx.TranslateTarget(); translated {
