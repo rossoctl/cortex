@@ -52,6 +52,7 @@ import (
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
+	"github.com/rossoctl/context-guru/waitcause"
 	yaml "gopkg.in/yaml.v3"
 )
 
@@ -317,6 +318,12 @@ type ContextGuru struct {
 	keeper *keepalive.Keeper
 	disp   *cortexDispatcher
 	kaPol  keepalive.Policy
+	// waits is the keep-alive's open-task tracker (#2154): one per thread, carried across
+	// requests, so a background task or teammate wait that a later, compacted body no longer
+	// shows still counts. recordFor's own openTasks reads only the current request's body;
+	// waits.OpenCounts (wired as keepalive.Options.OpenTasks) is the thread's running count as of
+	// the request before. Nil when keep_alive.enabled is false, same lifetime as keeper.
+	waits *waitcause.Tracker
 	// stopped is set at the start of Shutdown. After a hot-reload the old pipeline is shut down
 	// once its drain window ends, and a long streaming request still on it reaches OnFinish
 	// later. keepalive.Keeper.Record has no stopped check of its own, so without this flag that
@@ -468,7 +475,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		// A second Configure on one instance must not orphan the first keeper's holds.
 		p.keeper.Shutdown()
 		p.disp.Close()
-		p.keeper, p.disp, p.kaPol = nil, nil, keepalive.Policy{}
+		p.keeper, p.disp, p.kaPol, p.waits = nil, nil, keepalive.Policy{}, nil
 	}
 	// p.kaPol is stored regardless of pol.KeepAlive: cache.strategy's other effects at the
 	// request's own cache breakpoints (HeadTTL1h/HeadTTLMinBytes, OnRequest's apply.Opts) are
@@ -481,7 +488,11 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		p.disp = newCortexDispatcher(newPingClient(p.localInstall))
 		p.disp.sentinel = p.sentinel
 		p.disp.rates = func() pricing.Resolver { return p.rates }
-		p.keeper = keepalive.New(keepalive.Options{Dispatcher: p.disp})
+		p.waits = waitcause.New()
+		p.keeper = keepalive.New(keepalive.Options{Dispatcher: p.disp,
+			OpenTasks: func(tenant, session, thread string) (int, int) {
+				return p.waits.OpenCounts(tenant, session, thread)
+			}})
 		args := []any{"idle", p.kaPol.Idle, "maxPings", p.kaPol.MaxPings, "maxUSDPerPing", p.kaPol.MaxUSDPerPing,
 			"minPrefixTokens", p.kaPol.MinPrefixTokens}
 		if p.acct == nil {
@@ -965,6 +976,14 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 	}
 	recorded = true
 	p.keeper.Record(r)
+	// Updates the open-task tracker with THIS response's own body, strictly after Record: Record's
+	// own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks) for this
+	// response, as the state "as of the request before" (#2154). Observing here first would let
+	// a response see its own open tasks a turn early.
+	if p.waits != nil {
+		obs := p.waits.Observe(r.Key.Tenant, r.Key.Session, r.Key.Thread, r.Provider, pctx.Body, waitcause.ForClient(r.Identity))
+		p.waits.RecordOutcome(r.Key.Tenant, r.Key.Session, r.Key.Thread, obs.MsgCount, r.Status)
+	}
 }
 
 func isSubagent(pctx *pipeline.Context) bool {

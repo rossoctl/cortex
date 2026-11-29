@@ -44,3 +44,34 @@ func TestRecordForLeavesOpenTasksNilWithoutMarkers(t *testing.T) {
 		t.Fatalf("recordFor set OpenTasks on a body with no open-task marker: %+v", r.OpenTasks)
 	}
 }
+
+// Fixes the rest of cortex#2154: recordFor's own openTasks only ever saw the CURRENT request's
+// body. A background task that a later, compacted body no longer mentions dropped out of
+// WaitingFor's view a turn early, back to "unknown". The plugin now keeps a *waitcause.Tracker
+// (p.waits) across requests of the same thread and wires it as keepalive.Options.OpenTasks, so
+// OnFinish's Observe call after a request with an open-background marker still shows up in the
+// tracker's own OpenCounts for the NEXT request, even once that request's own body is compacted.
+func TestPluginOpenTasksTrackerSurvivesACompactedBody(t *testing.T) {
+	p := keepAlivePlugin(t)
+
+	pctx := finishedPctx(200, pipeline.AgentRoleMain)
+	pctx.Body = []byte(openBackgroundBody)
+	invokeReq(p, pctx)
+	p.OnFinish(t.Context(), pctx)
+
+	bg, _ := p.waits.OpenCounts("", "s1", "")
+	if bg != 1 {
+		t.Fatalf("tracker open background count after the open-background turn = %d, want 1", bg)
+	}
+
+	// A second, compacted turn on the same thread carries no marker of its own. recordFor's
+	// per-request openTasks reads nil from this body alone (TestRecordForLeavesOpenTasksNilWithoutMarkers),
+	// but the tracker built from the FIRST turn must still answer 1 for the thread, which is what
+	// keepalive.Options.OpenTasks reads at Record time for this second turn.
+	compacted := finishedPctx(200, pipeline.AgentRoleMain)
+	invokeReq(p, compacted)
+	bgBeforeRecord, _ := p.waits.OpenCounts("", "s1", "")
+	if bgBeforeRecord != 1 {
+		t.Fatalf("tracker open background count before the second turn's own Observe = %d, want 1 (state as of the request before)", bgBeforeRecord)
+	}
+}
