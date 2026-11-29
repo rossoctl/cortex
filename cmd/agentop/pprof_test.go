@@ -37,7 +37,7 @@ func TestPprofMuxMountsTheGuardedSurface(t *testing.T) {
 // startPprof must land on loopback or refuse: the Host and Origin guards stop
 // browsers, not a curl that sets Host: localhost, so a bind on every interface
 // (":47603", "0.0.0.0:47603") would hand the heap — the session content the
-// viewer is displaying — to anyone on the network. Checked on the bound
+// viewer is displaying — to anyone on the network. Checked on the resolved
 // address, not the string, so a name that resolves to loopback still works.
 //
 // An empty host or a literal non-loopback IP is refused before any bind: the
@@ -54,8 +54,10 @@ func TestStartPprofRefusesANonLoopbackBind(t *testing.T) {
 		"0.0.0.0:0", ":0", ":47603", "[::]:0", "[::%1]:0", "[::ffff:0.0.0.0]:0",
 		"192.0.2.1:0", "[2001:db8::1]:0",
 	} {
-		if _, _, err := startPprof(addr); err == nil || !strings.Contains(err.Error(), "loopback") {
-			t.Errorf("startPprof on %s = %v, want a refusal naming loopback", addr, err)
+		// The pre-bind refusal's own words: the backstop after a bind ("did not land on a
+		// loopback address") names loopback too, so "loopback" alone would pass without the check.
+		if _, _, err := startPprof(addr); err == nil || !strings.Contains(err.Error(), "is not a loopback address") {
+			t.Errorf("startPprof on %s = %v, want the refusal before the bind", addr, err)
 		}
 	}
 }
