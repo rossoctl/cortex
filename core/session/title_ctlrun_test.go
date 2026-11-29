@@ -23,4 +23,14 @@ func TestSanitizeTitle_ControlRunsDoNotFillTheWindow(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
+	// Combining marks and skin-tone modifiers filling the window (the clipTitle probe of the
+	// review of b038666c): this fold keeps them, so the title shows them, not the cut.
+	for name, filler := range map[string]string{"mark": string(rune(0x301)), "skin tone": string(rune(0x1f3fb))} {
+		n := titleRawBytes / len(filler)
+		for k := n - 60; k <= n; k++ {
+			if got := sanitizeTitle("x" + strings.Repeat(filler, k) + "https://admin:" + pw + "@db.example.com"); strings.Contains(got, "S3c") {
+				t.Errorf("%s, %d: %q", name, k, got)
+			}
+		}
+	}
 }

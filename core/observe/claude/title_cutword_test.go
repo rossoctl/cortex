@@ -49,6 +49,18 @@ func TestClipTitle_CutWordAtTheWindow(t *testing.T) {
 	if leaks > 0 {
 		t.Logf("%d leaks", leaks)
 	}
+	// From the hostile review of b038666c: runes that normalizing removes (combining marks,
+	// skin-tone modifiers) fill the window with no word break, so the one word kept is the cut.
+	url := "https://admin:S3cretPassw0rdXYZ@db.example.com"
+	for name, filler := range map[string]string{"mark": string(rune(0x301)), "skin tone": string(rune(0x1f3fb))} {
+		n := titleRawBytes / len(filler)
+		for k := n - 60; k <= n; k++ {
+			if got := clipTitle("x" + strings.Repeat(filler, k) + url); strings.Contains(got, "S3c") {
+				t.Errorf("%s, %d: %q", name, k, got)
+				leaks++
+			}
+		}
+	}
 	// Not cut: the title keeps its last word.
 	if got := clipTitle(block + "fix the login page"); got != "fix the login page" {
 		t.Errorf("uncut title: %q", got)

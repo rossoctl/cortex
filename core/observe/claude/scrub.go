@@ -276,7 +276,14 @@ func clipTitle(s string) string {
 	if cut {
 		red = content.RedactCutWord(red)
 	}
-	red, _ = titleRedactor.StringSkipping(normalizeTitle(red))
+	norm := normalizeTitle(red)
+	if cut && !strings.ContainsAny(red, " \n>") && utf8.RuneCountInString(norm) <= MaxTitleLen {
+		// RedactCutWord kept one word, but normalizing removed what filled the window (32K
+		// combining marks, skin-tone modifiers), so the title shows the cut: the word goes too.
+		// A long one-word title, longer than a title shows, keeps its head.
+		norm = ""
+	}
+	red, _ = titleRedactor.StringSkipping(norm)
 	return capTitle(red)
 }
 
