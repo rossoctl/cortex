@@ -427,13 +427,27 @@ func TestServiceLifecycle_RealSystemd(t *testing.T) {
 	if p.unitFile != realUnit {
 		t.Fatalf("unit file = %s, want %s", p.unitFile, realUnit)
 	}
+	// The drop-in shortens real restarts. unitTimings reads the unit file
+	// (RestartSec=10), so the waits below stay upper limits, and the test ends
+	// when the restart occurs. This test does not assert the shipped RestartSec.
+	dropIn := filepath.Join(filepath.Dir(realUnit), systemdUnit+".d")
+	if _, err := os.Stat(dropIn); err == nil {
+		t.Skipf("%s exists: it is not this test's directory", dropIn)
+	}
+	if err := os.MkdirAll(dropIn, 0o755); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		_ = exec.Command("systemctl", "--user", "disable", "--now", systemdUnit).Run()
 		_ = exec.Command("systemctl", "--user", "reset-failed", systemdUnit).Run()
 		_ = os.Remove(realUnit)
 		_ = os.Remove(filepath.Join(filepath.Dir(realUnit), updaterUnit))
+		_ = os.RemoveAll(dropIn)
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 	})
+	if err := os.WriteFile(filepath.Join(dropIn, "restartsec.conf"), []byte("[Service]\nRestartSec=1\n"), 0o644); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
 
 	run := func(name string, f func(stdout, stderr io.Writer) int) (int, string) {
 		t.Helper()
