@@ -585,7 +585,7 @@ func harvestedAt(m SessionMetadata, want string) time.Time {
 // A file holding JSON `null` decodes to a nil map, which is indistinguishable from an
 // empty object for merging purposes, so it is normalised rather than refused.
 func ReadMetadata(path string) (map[string]SessionMetadata, error) {
-	f, err := openMetadata(path) // os.Open, retried on Windows while a save holds the file
+	f, err := OpenMetadata(path) // os.Open, retried on Windows while a save holds the file
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]SessionMetadata{}, nil

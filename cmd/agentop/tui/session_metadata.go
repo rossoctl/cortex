@@ -87,7 +87,9 @@ func LoadSessionMetadata(path string) map[string]SessionMetadata {
 	// this bail-out buys is that the two readers agree on which files are too large, instead
 	// of one silently reading a prefix the other refuses whole.
 	const maxMetadataBytes = 16 << 20
-	f, err := os.Open(path) //nolint:gosec // operator-supplied path
+	// claude.OpenMetadata: os.Open, retried on Windows while a harvest's or a rename's save holds
+	// the file, which a plain open met as a sharing violation, showing no titles that launch.
+	f, err := claude.OpenMetadata(path)
 	if err != nil {
 		return out
 	}

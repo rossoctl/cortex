@@ -31,9 +31,10 @@ func replaceFile(tmp, path string) error {
 	}
 }
 
-// openMetadata is os.Open(path), retried the same way while a save's rename holds the file: a
-// read that meets one fails with a sharing violation, and the viewer then shows no titles.
-func openMetadata(path string) (*os.File, error) {
+// OpenMetadata is os.Open(path) for the metadata file, retried the same way while a save's
+// rename holds it: a read that meets one fails with a sharing violation, and the viewer then
+// shows no titles. Exported for the viewer's own reader (tui.LoadSessionMetadata).
+func OpenMetadata(path string) (*os.File, error) {
 	wait := 5 * time.Millisecond
 	for attempt := 1; ; attempt++ {
 		f, err := os.Open(path) //nolint:gosec // operator-supplied path
