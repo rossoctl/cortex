@@ -153,7 +153,7 @@ func displayVersionOf(version, revision string) string {
 // The deprecated "claude-code" alias still dispatches (its case stays in main)
 // but is intentionally omitted here: it is no longer advertised in the usage
 // block or the unknown-subcommand hint. Use "configure claude-code" instead.
-var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "import", "norecord", "experimental"}
+var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "export-content", "import", "norecord", "experimental"}
 
 // unknownCommandMessage is the error for an unrecognised first argument.
 //
@@ -430,6 +430,8 @@ func Main(prefix, args []string) int {
 		return runCost(args[1:], os.Stdout, os.Stderr)
 	case "export":
 		return runExport(args[1:], os.Stdout, os.Stderr)
+	case "export-content":
+		return runExportContent(args[1:], os.Stdout, os.Stderr)
 	case "import":
 		return runImport(args[1:], os.Stdout, os.Stderr)
 	case "norecord":
