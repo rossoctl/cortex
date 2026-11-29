@@ -654,7 +654,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 			slog.Warn("accounting: the accountant's figure failed a gate; the request books no saving",
 				"reason", p.withheld, "request", p.meta.RequestID, "session", p.meta.Session)
 		}
-		h.observe(p.meta, usage, inf.OutputTokens, p.result, endpoint, promptTotal, p.firstOnThread, 0)
+		h.observe(p.meta, usage, inf.OutputTokens, p.result, endpoint, promptTotal, p.firstOnThread)
 		if lowered {
 			h.countTTLDowngrade(p.meta.Model)
 		}
