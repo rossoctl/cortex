@@ -36,7 +36,7 @@
 8. **`LazyJWKSVerifier` has a real bug** (measured 2026-11-29 with a temporary probe test). When the first JWKS fetch fails (HTTP 500), every later `Verify` fails with `fetching JWKS: cached object is not a Set (was <nil>)`, also after the endpoint recovers. `jwk.Cache.Register` fails only on a whitelist rejection, and nothing sets a whitelist, so the "init failed, try again" branch in `lazy.go` is not reachable today. Fix: the lazy init also does the first fetch, and it keeps the verifier only when that fetch succeeds. Then the existing retry branch does what its comment says.
 9. **`policy.forbidden` (`tokenexchange/plugin.go:703`) is not reachable.** `core/auth` never returns 403 on the outbound path (all outbound deny statuses in `auth.go` are 401 or 503), and `p.inner` is a concrete `*auth.Auth`. It gets no test. Do not delete it in this work.
 10. **Shard coverage flag.** `-coverprofile FILE`, the same name that `go test` uses. Each shard writes to its own `-test.gocoverdir`, which is the test-binary form of `GOCOVERDIR`.
-11. **Systemd drop-in value:** `RestartSec=1`.
+11. **Systemd drop-in value:** `RestartSec=5` (1 was too short: CI saw the restart finish before `status` ran).
 
 ## Review Focus
 
@@ -172,7 +172,7 @@
 
 - [ ] **Step 1: Implement.** After the existing skip checks and before the install:
   - `dropIn := filepath.Join(filepath.Dir(realUnit), systemdUnit+".d")`. If it exists, `t.Skipf` (it is not this test's file).
-  - Write `dropIn/restartsec.conf` with `[Service]\nRestartSec=1\n`, mode 0o644.
+  - Write `dropIn/restartsec.conf` with `[Service]\nRestartSec=5\n`, mode 0o644.
   - In the existing `t.Cleanup`, `os.RemoveAll(dropIn)` before the `daemon-reload`.
   - Add a comment above the drop-in: the drop-in shortens real restarts. `unitTimings` reads the unit file (`RestartSec=10`), so the waits stay upper limits, and the test ends when the restart occurs. The test does not assert the shipped `RestartSec`.
   - Do not change `unitTimings` or the waits.

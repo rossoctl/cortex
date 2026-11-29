@@ -54,9 +54,13 @@ if [ ! -x "$tmp/pkg.test" ]; then
 	exit 0
 fi
 # A -cover binary warns when it has no coverage dir. -test.list ignores
-# -test.gocoverdir, so the list run gets GOCOVERDIR. Nothing reads that dir.
+# -test.gocoverdir, and a test that runs the test binary again as a child
+# passes it no -test.gocoverdir, so every run gets GOCOVERDIR. Without it, the
+# warning gets into the child's output that a test compares. Nothing reads
+# that dir.
 mkdir -p "$tmp/covlist"
-if ! (cd "$dir" && GOCOVERDIR="$tmp/covlist" "$tmp/pkg.test" -test.list '.*') >"$tmp/listed"; then
+export GOCOVERDIR="$tmp/covlist"
+if ! (cd "$dir" && "$tmp/pkg.test" -test.list '.*') >"$tmp/listed"; then
 	echo "go-test-shards: listing the tests of $dir failed" >&2
 	exit 1
 fi
