@@ -135,14 +135,15 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 	// Cred is the caller's own credential as an opaque per-process id (credID), so a refusal marks
 	// that credential dead instead of tripping the route for every caller of the endpoint.
 	return keepalive.Record{
-		Key:       key,
-		Cred:      credID(pctx.Headers),
-		StartedAt: pctx.StartedAt,
-		Body:      pctx.Body,
-		Provider:  provider,
-		Endpoint:  pctx.Host,
-		Route:     pctx.Path,
-		Status:    pctx.StatusCode,
+		Key:             key,
+		Cred:            credID(pctx.Headers),
+		StartedAt:       pctx.StartedAt,
+		Body:            pctx.Body,
+		Provider:        provider,
+		Endpoint:        pctx.Host,
+		Route:           pctx.Path,
+		Status:          pctx.StatusCode,
+		PrefixRewritten: prefixRewritten(pctx),
 		Usage: keepalive.Usage{FreshInput: int64(inf.InputTokens), CacheRead: int64(inf.CacheReadTokens),
 			CacheWrite: int64(inf.CacheWriteTokens), CacheWrite1h: int64(inf.CacheWrite1hTokens),
 			Output: int64(inf.OutputTokens), StopReason: inf.FinishReason},
@@ -155,4 +156,23 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 		Emitter:           em,
 		Hold:              hold,
 	}, true
+}
+
+// prefixRewritten reports whether this request's prefix differs from whatever the thread it
+// belongs to sent before: the first request after the main agent's own compaction
+// (thread.Result.AfterCompaction), or one that took over an existing thread's content by a fork
+// or a rewind (thread.Result.InheritsFrom). Either way the request reads cold for a reason other
+// than the cache tier, which the 1-hour probe (resolveOneHourProbe, cortex#2163) must not read as
+// a downgrade. requestThread is the same resolution keeperKey already reads, so this adds no
+// second call to the thread tracker.
+func prefixRewritten(pctx *pipeline.Context) bool {
+	res, ok := requestThread(pctx)
+	if !ok {
+		return false
+	}
+	if res.AfterCompaction {
+		return true
+	}
+	_, inherits := res.InheritsFrom()
+	return inherits
 }
