@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -182,8 +181,9 @@ func TestWriteSession_ReplaceKeepsSessionAndRecord(t *testing.T) {
 	}
 }
 
-// A replace that fails after it deleted the old copy leaves the session off disk. The record of
-// the old copy keeps the next import from counting the old copy's turns again.
+// A replace whose write fails puts the old copy back. The record of the old copy is written all
+// the same, before the replace starts: a crash during it leaves the old copy in the trash, and
+// the record then keeps the next import from counting its turns again.
 func TestWriteSession_FailedReplaceKeepsRecordOfOldCopy(t *testing.T) {
 	root := t.TempDir()
 	a := openTest(t, root, newClock(), WithLedgerRetentionDays(31))
@@ -195,12 +195,12 @@ func TestWriteSession_FailedReplaceKeepsRecordOfOldCopy(t *testing.T) {
 	if !ok || old.LastRequestAt.IsZero() {
 		t.Fatalf("Lookup = %+v, %v; want a session with a request", old, ok)
 	}
-	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{syscall.ENOSPC} }
+	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{diskFullErr} }
 	if err := a.WriteSession("s1", importedEvents(6), true); err == nil {
 		t.Fatal("a failed replace returned no error")
 	}
-	if _, ok := a.Lookup("s1"); ok {
-		t.Fatal("the session is still archived after the failed replace")
+	if sum, ok := a.Lookup("s1"); !ok || sum.EventCount != 4 {
+		t.Fatalf("after the failed replace: ok %v, EventCount %d, want the old copy's 4", ok, sum.EventCount)
 	}
 	want := forgetRecord{ID: "s1", From: old.CreatedAt.UnixMilli(), To: old.LastRequestAt.UnixMilli()}
 	if recs := readForgotten(t, root); len(recs) != 1 || recs[0] != want {

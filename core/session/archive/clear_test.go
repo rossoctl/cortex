@@ -25,6 +25,28 @@ func trashIn(t *testing.T, root string) []string {
 	return out
 }
 
+// An old copy that a failed replace kept aside is history too, unredacted: a clear erases it, as
+// it erases everything under data/ (from the review).
+func TestClear_ErasesAKeptAsideCopy(t *testing.T) {
+	root := t.TempDir()
+	a := openTest(t, root, newClock())
+	defer a.Close()
+	kept := filepath.Join(root, keptPrefix+"abc-1")
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "session.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Cleared()
+	if _, err := a.AwaitClear(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); !os.IsNotExist(err) {
+		t.Fatalf("the kept-aside copy survived a clear: %v", err)
+	}
+}
+
 // A clear takes effect at its place in the queue: events queued before it are deleted with the
 // rest of the history, and events after it start a fresh one. The trash is gone when it returns.
 func TestClear_EventsQueuedBeforeAreGoneAndAfterStartFresh(t *testing.T) {
