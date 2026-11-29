@@ -390,9 +390,11 @@ func ansiSpan(s string) int {
 }
 
 // mappedEdits runs the rules on probe, a copy of s with bytes added, and returns what they find
-// as edits of s: at maps each byte of probe to the offset in s it stands at.
+// as edits of s: at maps each byte of probe to the offset in s it stands at. The rules skip what
+// StringSkipping skips (FindSkipping): a combining mark kept in s splits a key glued to a word
+// in the probe as much as in s ("fix\x00" + "ghp_…" + U+0301 + "…").
 func mappedEdits(s, probe string, at []int) []content.Edit {
-	edits := titleRedactor.Find(probe, content.Context{})
+	edits := titleRedactor.FindSkipping(probe)
 	for i := range edits {
 		edits[i].Start = at[edits[i].Start]
 		if edits[i].End < len(at) {

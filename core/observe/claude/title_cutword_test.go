@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+// From the review of #2164 (scrub.go:270): a key glued to a word by a dropped rune and split by a
+// combining mark, which the squeeze keeps, came back whole: the probes that restore its boundary
+// read it split. They skip what StringSkipping skips.
+func TestClipTitle_KeySplitByACombiningMarkAndGlued(t *testing.T) {
+	key := fakeKey()
+	acute, zw := string(rune(0x301)), string(rune(0x200b))
+	for name, in := range map[string]string{
+		"nul, mark":         "fix\x00" + key[:10] + acute + key[10:],
+		"form feed, mark":   "fix\f" + key[:10] + acute + key[10:],
+		"nul, two marks":    "fix\x00" + key[:6] + acute + key[6:12] + acute + key[12:],
+		"nul, mark and zws": "fix\x00" + key[:10] + acute + zw + key[10:],
+	} {
+		if got := clipTitle(in); strings.Contains(got, "GGGG") || strings.Contains(got, key[:4]) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 // From the review of #2164 (scrub.go:275): where the 64 KiB window cut, only a known key prefix
 // or a name=value was replaced, so a URL's password or a bearer token cut short stayed. Markup
 // that fills the window and is stripped later puts the cut inside the title. The word the cut

@@ -16,14 +16,25 @@ import (
 // secret found is replaced in s whole, the runes inside it included. Text with none of them is
 // redacted as String does.
 func (r *Redactor) StringSkipping(s string) (string, Stats) {
-	probe, at := skipInvisible(s)
-	if at == nil {
+	if _, at := skipInvisible(s); at == nil {
 		return r.String(s)
 	}
-	edits := r.Find(probe, Context{})
-	if len(edits) == 0 {
+	mapped := r.FindSkipping(s)
+	if len(mapped) == 0 {
 		return s, Stats{}
 	}
+	return Apply(s, mapped), Count(mapped)
+}
+
+// FindSkipping is Find, with no context, reading s as StringSkipping does (without its ANSI
+// escapes, format characters and combining marks): the edits are of s, each covering what it
+// skipped inside the secret.
+func (r *Redactor) FindSkipping(s string) []Edit {
+	probe, at := skipInvisible(s)
+	if at == nil {
+		return r.Find(s, Context{})
+	}
+	edits := r.Find(probe, Context{})
 	mapped := make([]Edit, len(edits))
 	for i, e := range edits {
 		end := len(s)
@@ -32,7 +43,7 @@ func (r *Redactor) StringSkipping(s string) (string, Stats) {
 		}
 		mapped[i] = Edit{Start: at[e.Start], End: end, Cat: e.Cat}
 	}
-	return Apply(s, mapped), Count(mapped)
+	return mapped
 }
 
 // skipInvisible returns s without its ANSI escape sequences, format characters and combining
