@@ -66,6 +66,13 @@ func TestFollowups_PassNamesAgainstMetrics(t *testing.T) {
 			}
 		}
 	}
+	// From the review of #2173: an "@" after the password's name and number is no metric. (The
+	// text rule reads the name after the "@" in "DB_PASS_1@PRIMARY=", as it did before.)
+	for _, in := range []string{`{"DB_PASS_1@PRIMARY": "` + pw + `"}`, `{"db_pass_2@replica": "` + pw + `"}`} {
+		if out, _ := redactJSON(in); strings.Contains(out, pw) {
+			t.Errorf("JSON %s: kept: %s", in, out)
+		}
+	}
 	// Kept: the eval metric and test outcomes.
 	for _, in := range []string{
 		`{"pass@1": 0.8523, "pass@10": 0.9312, "pass@k": 0.97}`,

@@ -114,9 +114,11 @@ func nameTier(name string) tier {
 	parts := splitName(name)
 	// In capitals, an environment variable's name: DB_PASS1 and PASS2 are passwords, though a
 	// lowercase pass1 is a compiler pass.
-	// "@" or "^" in a name is the eval metric's spelling (pass@k, tau-bench's pass^k), never an
-	// environment variable's, so the capitals rule does not apply to it: PASS@K is the metric.
-	metric := strings.ContainsAny(name, "@^")
+	// "pass" right before "@" or "^" and a number or "k" is the eval metric's spelling (pass@k,
+	// tau-bench's pass^k), never an environment variable's, so the capitals rule does not apply
+	// to it: PASS@K is the metric. An "@" elsewhere does not count: DB_PASS_1@PRIMARY is a
+	// password's name.
+	metric := passMetricSpelling.MatchString(name)
 	t := wordTier(parts, strings.ToUpper(name) == name && !metric, metric)
 	if t == tierPassword && len(parts) > 1 && modifierWords[parts[len(parts)-1]] {
 		return tierSecret
@@ -158,6 +160,9 @@ func wordTier(parts []string, envName, at bool) tier {
 	}
 	return t
 }
+
+// passMetricSpelling is the eval metric's own spelling in a name: pass@1, pass@k, pass^8.
+var passMetricSpelling = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])pass[@^](?:[0-9]+|k)(?:[^a-z0-9]|$)`)
 
 // passMetricWords after "pass" make it a test's outcome or a rate, not a password. Not "through":
 // pass_through can name a password passed on (PASS_THROUGH too), so it is read as one.
