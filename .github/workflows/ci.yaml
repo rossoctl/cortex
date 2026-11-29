@@ -47,13 +47,8 @@ jobs:
         env:
           SKIP: ai-assisted-by-trailer
 
-  # dependabot-tidy.yml closes and reopens every Dependabot Go PR, and the run on `reopened`
-  # is the full run. So each Go job (id starts with go-) skips Dependabot's own commit, which
-  # is often untidy and fails for that reason only. On push events head_ref is empty, so main
-  # always runs.
   go-ci-core:
     name: Go CI (core)
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -90,7 +85,6 @@ jobs:
   # code. The Linux job above covers the /proc implementation.
   go-ci-core-macos:
     name: Go CI (core peerproc, macOS)
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: macos-latest
     # Each go test below has a -timeout well inside this, so a hung test fails its step
     # with the name of the test and every goroutine's stack. Without one, go test's 10m
@@ -169,7 +163,6 @@ jobs:
   # No -race: the race detector needs cgo and a C toolchain on the runner.
   go-ci-windows:
     name: Go CI (Windows build, archive and ledger)
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -274,7 +267,6 @@ jobs:
   # and only when a PR touches the code or pins it depends on.
   go-ci-cpex:
     name: Go CI (cpex plugin, cgo)
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
@@ -363,7 +355,6 @@ jobs:
   # between that and a shipped artifact.
   go-ci-profile-tags:
     name: Go CI (plugin profiles)
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -406,7 +397,6 @@ jobs:
   # core/storage/redis is its own module, so `go test ./...` in core/ skips it.
   go-ci-redis:
     name: Go CI (core/storage/redis)
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -441,7 +431,6 @@ jobs:
   # makes those settles miss.
   go-ci-readme-demo:
     name: Go CI (README demo, ${{ matrix.leg }})
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -487,7 +476,6 @@ jobs:
 
   go-ci-authbridge-cmd:
     name: Go CI (authbridge ${{ matrix.binary }})
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -586,7 +574,10 @@ jobs:
           if [ "${{ matrix.binary }}" = agentop ]; then
             ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/root.out" .
             ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/tui.out" tui
-            go test -v -race -coverprofile="$RUNNER_TEMP/rest.out" $(go list ./... | grep -v -e '/cmd/agentop$' -e '/cmd/agentop/tui$')
+            # Read the list first: with no packages, go test would test the root again and pass.
+            pkgs=$(go list ./... | grep -v -e '/cmd/agentop$' -e '/cmd/agentop/tui$')
+            [ -n "$pkgs" ] || { echo "::error::no other agentop packages listed"; exit 1; }
+            go test -v -race -coverprofile="$RUNNER_TEMP/rest.out" $pkgs
             { cat "$RUNNER_TEMP/root.out"; tail -n +2 "$RUNNER_TEMP/tui.out"; tail -n +2 "$RUNNER_TEMP/rest.out"; } > cover.out
           else
             go test -v -race -coverprofile=cover.out ./...
@@ -767,7 +758,6 @@ jobs:
   # release-binaries.yaml.
   go-tidy-check:
     name: Verify module graph is tidy
-    if: ${{ !(github.actor == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/go_modules/') && github.event.action != 'reopened') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

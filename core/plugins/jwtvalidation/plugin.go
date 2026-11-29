@@ -199,8 +199,9 @@ func expectedAudiences(c jwtValidationConfig, audienceFromFile string) []string 
 // via auth.UpdateIdentity, which is atomic with respect to in-flight
 // requests.
 type JWTValidation struct {
-	cfg   jwtValidationConfig
-	inner *auth.Auth
+	cfg      jwtValidationConfig
+	inner    *auth.Auth
+	verifier *validation.LazyJWKSVerifier
 
 	// bgCancel stops the background audience-file poller started by
 	// Init. It's created with context.Background() (not Init's ctx) so
@@ -300,9 +301,9 @@ func (p *JWTValidation) Configure(raw json.RawMessage) error {
 	if err != nil {
 		return fmt.Errorf("jwt-validation bypass patterns: %w", err)
 	}
-	verifier := validation.NewLazyJWKSVerifier(c.JWKSURL, c.Issuer)
+	p.verifier = validation.NewLazyJWKSVerifier(c.JWKSURL, c.Issuer)
 	p.inner = auth.New(auth.Config{
-		Verifier: verifier,
+		Verifier: p.verifier,
 		Bypass:   matcher,
 		Identity: auth.IdentityConfig{Audiences: audiences, Issuer: c.Issuer},
 	})
@@ -373,12 +374,16 @@ func (p *JWTValidation) waitForCredentialFile(ctx context.Context, path string) 
 }
 
 // Shutdown cancels the background audience-file poller if one was
-// started by Init. Called by Pipeline.Stop during process shutdown.
+// started by Init, and stops the JWKS key cache.
+// Called by Pipeline.Stop during process shutdown.
 // Safe to call more than once — the atomic swap makes the second call
 // a no-op.
 func (p *JWTValidation) Shutdown(_ context.Context) error {
 	if cancel := p.bgCancel.Swap(nil); cancel != nil {
 		(*cancel)()
+	}
+	if p.verifier != nil {
+		p.verifier.Close()
 	}
 	return nil
 }

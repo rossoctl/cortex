@@ -20,6 +20,9 @@ type LazyJWKSVerifier struct {
 
 	mu    sync.Mutex
 	inner *JWKSVerifier
+	// stop ends the goroutines of inner's key cache. Not the first request's
+	// ctx: the cache's fetch and refresh goroutines stop when their ctx ends.
+	stop context.CancelFunc
 }
 
 // NewLazyJWKSVerifier creates a Verifier that defers the JWKS HTTP fetch
@@ -39,20 +42,34 @@ func NewLazyJWKSVerifier(jwksURL, issuer string, opts ...JWKSOption) *LazyJWKSVe
 func (v *LazyJWKSVerifier) Verify(ctx context.Context, tokenStr string, audiences []string) (*Claims, error) {
 	v.mu.Lock()
 	if v.inner == nil {
-		inner, err := NewJWKSVerifier(ctx, v.jwksURL, v.issuer, v.opts...)
+		cacheCtx, stop := context.WithCancel(context.Background())
+		inner, err := NewJWKSVerifier(cacheCtx, v.jwksURL, v.issuer, v.opts...)
 		if err != nil {
+			stop()
 			v.mu.Unlock()
 			return nil, fmt.Errorf("JWKS verifier init: %w", err)
 		}
 		// A failed first fetch leaves the cache empty for good, so keep only a verifier that has keys.
 		if err := inner.fetch(ctx); err != nil {
+			stop()
 			v.mu.Unlock()
 			return nil, fmt.Errorf("JWKS verifier init: %w", err)
 		}
-		v.inner = inner
+		v.inner, v.stop = inner, stop
 	}
 	inner := v.inner
 	v.mu.Unlock()
 
 	return inner.Verify(ctx, tokenStr, audiences)
+}
+
+// Close stops the key cache's background refresh. Call it once the
+// verifier is not used any more.
+func (v *LazyJWKSVerifier) Close() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.stop != nil {
+		v.stop()
+		v.stop = nil
+	}
 }

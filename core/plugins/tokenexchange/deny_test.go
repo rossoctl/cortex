@@ -39,17 +39,20 @@ func lastOutbound(t *testing.T, pctx *pipeline.Context) pipeline.Invocation {
 	return out[len(out)-1]
 }
 
-func outboundCtx(host, bearer string) *pipeline.Context {
+func outboundCtx(t *testing.T, host, bearer string) *pipeline.Context {
+	t.Helper()
+	store := memstore.New()
+	t.Cleanup(store.Close) // New starts a janitor goroutine.
 	return &pipeline.Context{
 		Direction: pipeline.Outbound,
 		Host:      host,
 		Headers:   http.Header{"Authorization": []string{"Bearer " + bearer}},
-		Shared:    memstore.New(),
+		Shared:    store,
 	}
 }
 
 func TestOnRequest_NotConfiguredIs503(t *testing.T) {
-	requireReject(t, invokeOnRequest(NewTokenExchange(), outboundCtx("h", "tok")),
+	requireReject(t, invokeOnRequest(NewTokenExchange(), outboundCtx(t, "h", "tok")),
 		http.StatusServiceUnavailable, "upstream.unreachable")
 }
 
@@ -58,7 +61,7 @@ func TestOnRequest_UnresolvedPlaceholderIs401(t *testing.T) {
 	defer srv.Close()
 	p := resolveTestPlugin(t, srv.URL)
 
-	pctx := outboundCtx("target-svc", placeholder.Prefix+"x")
+	pctx := outboundCtx(t, "target-svc", placeholder.Prefix+"x")
 	requireReject(t, invokeOnRequest(p, pctx), http.StatusUnauthorized, "auth.unauthorized")
 	if got := lastOutbound(t, pctx); got.Action != pipeline.ActionDeny || got.Reason != "placeholder_unresolved" {
 		t.Errorf("invocation = %q/%q, want deny/placeholder_unresolved", got.Action, got.Reason)
@@ -70,10 +73,10 @@ func TestOnRequest_SecondExchangeIsACacheHit(t *testing.T) {
 	defer srv.Close()
 	p := resolveTestPlugin(t, srv.URL)
 
-	if a := invokeOnRequest(p, outboundCtx("target-svc", "user-token")); a.Type != pipeline.Continue {
+	if a := invokeOnRequest(p, outboundCtx(t, "target-svc", "user-token")); a.Type != pipeline.Continue {
 		t.Fatalf("first request: action = %v, want Continue", a.Type)
 	}
-	pctx := outboundCtx("target-svc", "user-token")
+	pctx := outboundCtx(t, "target-svc", "user-token")
 	if a := invokeOnRequest(p, pctx); a.Type != pipeline.Continue {
 		t.Fatalf("second request: action = %v, want Continue", a.Type)
 	}
@@ -94,7 +97,7 @@ func TestOnRequest_PassthroughRouteRecordsRoutePassthrough(t *testing.T) {
 	if err := p.Configure(raw); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
-	pctx := outboundCtx("open-svc", "user-token")
+	pctx := outboundCtx(t, "open-svc", "user-token")
 	if a := invokeOnRequest(p, pctx); a.Type != pipeline.Continue {
 		t.Fatalf("action = %v, want Continue", a.Type)
 	}

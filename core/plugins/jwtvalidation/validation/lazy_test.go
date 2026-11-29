@@ -95,3 +95,29 @@ func TestLazyJWKSVerifier_KeepsTheVerifierAfterSuccess(t *testing.T) {
 		t.Errorf("JWKS requests = %d, want 1", n)
 	}
 }
+
+// The key cache must outlive the request that started it: its fetch
+// goroutines end with their ctx, and a refresh after a key rotation needs them.
+func TestLazyJWKSVerifier_CacheOutlivesTheFirstRequest(t *testing.T) {
+	var up atomic.Bool
+	up.Store(true)
+	var requests atomic.Int32
+	privKey, srv := lazyTestJWKS(t, &up, &requests)
+	token := lazyTestToken(t, privKey)
+
+	v := NewLazyJWKSVerifier(srv.URL, "http://test-issuer")
+	t.Cleanup(v.Close)
+	reqCtx, endRequest := context.WithCancel(context.Background())
+	if _, err := v.Verify(reqCtx, token, []string{"a"}); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	endRequest()
+
+	// With the cache tied to reqCtx, no fetch worker is left, and this blocks.
+	if err := v.inner.fetch(context.Background()); err != nil {
+		t.Fatalf("fetch after the first request ended: %v", err)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Errorf("JWKS requests = %d, want 2", n)
+	}
+}

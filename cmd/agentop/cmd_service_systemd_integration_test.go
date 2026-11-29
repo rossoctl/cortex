@@ -434,7 +434,11 @@ func TestServiceLifecycle_RealSystemd(t *testing.T) {
 	// could see "auto-restart".
 	dropIn := filepath.Join(filepath.Dir(realUnit), systemdUnit+".d")
 	if _, err := os.Stat(dropIn); err == nil {
-		t.Skipf("%s exists: it is not this test's directory", dropIn)
+		skip := t.Skipf
+		if os.Getenv("AGENTOP_SYSTEMD_TESTS") == "required" {
+			skip = t.Fatalf // as requireRealSystemd: a required test must not pass by skipping
+		}
+		skip("%s exists: it is not this test's directory", dropIn)
 	}
 	if err := os.MkdirAll(dropIn, 0o755); err != nil { //nolint:gosec
 		t.Fatal(err)

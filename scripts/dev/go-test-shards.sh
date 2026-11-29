@@ -57,7 +57,8 @@ fi
 # -test.gocoverdir, and a test that runs the test binary again as a child
 # passes it no -test.gocoverdir, so every run gets GOCOVERDIR. Without it, the
 # warning gets into the child's output that a test compares. Nothing reads
-# that dir.
+# this dir: with -coverprofile, each shard sets GOCOVERDIR to its own dir, so
+# the counters of a child process are merged too.
 mkdir -p "$tmp/covlist"
 export GOCOVERDIR="$tmp/covlist"
 if ! (cd "$dir" && "$tmp/pkg.test" -test.list '.*') >"$tmp/listed"; then
@@ -92,13 +93,15 @@ i=0
 while [ "$i" -lt "$n" ]; do
 	if [ -s "$tmp/list.$i" ]; then
 		run="^($(paste -sd'|' "$tmp/list.$i"))\$"
-		covflag=""
-		if [ -n "$cover" ]; then
-			mkdir -p "$tmp/cov.$i"
-			covflag="-test.gocoverdir=$tmp/cov.$i"
-		fi
 		(
 			rc=0
+			covflag=""
+			if [ -n "$cover" ]; then
+				# The flag is for this process. A child process reads only GOCOVERDIR.
+				mkdir -p "$tmp/cov.$i"
+				covflag="-test.gocoverdir=$tmp/cov.$i"
+				export GOCOVERDIR="$tmp/cov.$i"
+			fi
 			cd "$dir" && "$tmp/pkg.test" -test.paniconexit0 -test.timeout=10m ${short:+-test.short} ${covflag:+"$covflag"} -test.run "$run" >"$tmp/out.$i" 2>&1 || rc=$?
 			echo "$rc" >"$tmp/rc.$i"
 		) &
