@@ -84,6 +84,7 @@ func TestFollowups_PassNamesAgainstMetrics(t *testing.T) {
 		`{"pass^1": 0.61, "pass^k": 0.42, "pass^8": "0.25"}`,
 		`{"PASS@1": 0.85, "PASS@K": 0.97, "Pass@k": "97%", "PASS^K": 0.4}`,
 		"PASS@1=0.85 PASS@K=0.97 pass^k=0.42",
+		`{"pass@n": 0.8523, "pass@N": 0.91, "Pass@N": "91%"}`, // best of N
 	} {
 		if out, _ := redactJSON(in); out != in {
 			t.Errorf("JSON %s changed: %s", in, out)
