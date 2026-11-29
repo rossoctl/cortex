@@ -19,6 +19,15 @@ RUN apk add --no-cache git
 
 WORKDIR /app
 
+ENV GOWORK=off
+# Copy only the module files first, so the download layer below stays cached
+# until a go.mod or go.sum changes. go mod download needs the go.mod of each
+# replace target (core and core/storage/redis).
+COPY core/go.mod core/go.sum core/
+COPY core/storage/redis/go.mod core/storage/redis/go.sum core/storage/redis/
+COPY cmd/cortex-envoy/go.mod cmd/cortex-envoy/go.sum cmd/cortex-envoy/
+RUN cd cmd/cortex-envoy && n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+
 COPY core/ core/
 COPY cmd/cortex-envoy/ cmd/cortex-envoy/
 
@@ -31,7 +40,6 @@ RUN test -n "${GO_BUILD_TAGS}" || { \
       exit 1; }
 # VERSION is the image tag (build.yaml passes it): the metrics push sends it as service.version.
 ARG VERSION=dev
-ENV GOWORK=off
 RUN cd cmd/cortex-envoy && CGO_ENABLED=0 GOOS=linux go build -tags "${GO_BUILD_TAGS}" -ldflags="-s -w -X main.version=${VERSION}" -o /cortex-envoy .
 
 # Stage 2: Get Envoy binary. Already stripped upstream; nothing to do.
