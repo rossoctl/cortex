@@ -24,6 +24,9 @@ import (
 //     that is itself a JSON object or array is scanned the same way, up to maxJSONDepth, with
 //     the string's key for its top-level values, and the outer string is encoded again when the
 //     inner document changed.
+//   - An array of short strings and nothing else is also read as one command line, its elements
+//     joined by spaces (array): an argv splits a flag ("-p", "--password") from its value. Bytes,
+//     which reads the raw body, still sees them apart.
 //   - Images, audio and documents are not read. A string is skipped when it sits where binary
 //     data does (skipBinary, a binary data URI) or is 64 KiB or more, AND it is all base64 of a
 //     known binary format (isBinaryBase64): where a string sits never skips text. The skips are
@@ -134,6 +137,10 @@ type container struct {
 	// deferred are the string values whose skip depends on typ, which may come after them:
 	// they are looked at when the object closes.
 	deferred []literal
+	// strs are an array's string elements, read when it closes (argv); mixed is set when the
+	// array also holds something else.
+	strs  []literal
+	mixed bool
 }
 
 // literal is a string value in a document: doc[start:end], quotes included, and its key.
@@ -171,6 +178,9 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			}
 			i++
 		case '{', '[':
+			if len(stack) > 0 {
+				stack[len(stack)-1].mixed = true
+			}
 			stack = append(stack, &container{obj: c == '{', key: valueKey()})
 			expectKey = c == '{'
 			i++
@@ -183,6 +193,9 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 					continue
 				}
 				repl = j.value(doc, l, depth, repl)
+			}
+			if !top.obj {
+				repl = j.array(doc, top, depth, repl)
 			}
 			expectKey = false
 			i++
@@ -201,7 +214,11 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 				continue
 			}
 			top := stack[len(stack)-1]
-			if top.obj && l.key == "type" && l.end-l.start < 64 {
+			if !top.obj {
+				top.strs = append(top.strs, l)
+				continue
+			}
+			if l.key == "type" && l.end-l.start < 64 {
 				top.typ = decodeJSONString(doc[l.start+1 : l.end-1])
 			}
 			switch skipBinary(top, l.key) {
@@ -220,6 +237,9 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			start := i
 			for i < len(doc) && strings.IndexByte(",}] \t\n\r", doc[i]) < 0 {
 				i++
+			}
+			if len(stack) > 0 {
+				stack[len(stack)-1].mixed = true
 			}
 			if c == '-' || c >= '0' && c <= '9' {
 				// A number under a secret-named key ("password": 12345678) is checked as text would
@@ -272,6 +292,77 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 		j.st.Redacted[e.Cat]++
 	}
 	return append(repl, replacement{l.start, l.end, encodeJSONString(Apply(text, edits))})
+}
+
+// array redacts the string elements of an array that has closed. Each is a value of its own, as
+// everywhere. An array of short strings and nothing else is ALSO read as one command line, its
+// elements joined by spaces: an argv (["mysql","-u","root","-p","S3cret"], ["--password","x"])
+// splits a flag from its value, and only the joined line pairs them. An edit there that lies in
+// one element is mapped back to it and merged with the element's own. One that crosses from an
+// element into the next is dropped: an argv element is a whole argument, so a quote one opens
+// and the next closes (["mysql -p'abcd", "efgh'"]) is no quoted password.
+func (j *jsonScan) array(doc string, top *container, depth int, repl []replacement) []replacement {
+	texts := argvTexts(doc, top)
+	if texts == nil {
+		for _, l := range top.strs {
+			repl = j.value(doc, l, depth, repl)
+		}
+		return repl
+	}
+	var line strings.Builder
+	offs := make([]int, len(texts))
+	for i, t := range texts {
+		if i > 0 {
+			line.WriteByte(' ')
+		}
+		offs[i] = line.Len()
+		line.WriteString(t)
+	}
+	// No key: the array's key, when it names a secret, already makes each element a candidate.
+	joined := j.r.Find(line.String(), Context{})
+	for i, l := range top.strs {
+		edits := j.r.Find(texts[i], j.context(l.key))
+		lo, hi := offs[i], offs[i]+len(texts[i])
+		for _, e := range joined {
+			if e.Start >= lo && e.End <= hi {
+				edits = append(edits, Edit{Start: e.Start - lo, End: e.End - lo, Cat: e.Cat, Quote: e.Quote})
+			}
+		}
+		if len(edits) == 0 {
+			continue
+		}
+		edits = merge(edits)
+		for _, e := range edits {
+			j.st.Redacted[e.Cat]++
+		}
+		repl = append(repl, replacement{l.start, l.end, encodeJSONString(Apply(texts[i], edits))})
+	}
+	return repl
+}
+
+// Bounds on what is read as a command line: an argv has a few short words.
+const (
+	maxArgvElems = 256
+	maxArgvElem  = 4 << 10
+)
+
+// argvTexts returns the decoded elements of an array that reads as a command line: 2 to
+// maxArgvElems strings, each shorter than maxArgvElem, none of them JSON, and nothing else in
+// the array. Otherwise nil.
+func argvTexts(doc string, top *container) []string {
+	if top.mixed || len(top.strs) < 2 || len(top.strs) > maxArgvElems {
+		return nil
+	}
+	texts := make([]string, len(top.strs))
+	for i, l := range top.strs {
+		if l.end-l.start-2 >= maxArgvElem {
+			return nil
+		}
+		if texts[i] = decodeJSONString(doc[l.start+1 : l.end-1]); looksLikeJSONContainer(texts[i]) {
+			return nil
+		}
+	}
+	return texts
 }
 
 // number redacts a number literal num at doc[start:] under key, when the key names a secret.
