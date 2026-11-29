@@ -13,27 +13,32 @@ func TestReadMetadata_WhileASaveRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
-	saved := make(chan struct{})
+	saveErrs := make(chan []error, 1)
 	go func() {
-		defer close(saved)
+		var errs []error
+		defer func() { saveErrs <- errs }()
 		for {
 			select {
 			case <-stop:
 				return
 			default:
-				_ = SaveMetadata(path, map[string]SessionMetadata{"a": {Title: "t"}})
+				if err := SaveMetadata(path, map[string]SessionMetadata{"a": {Title: "t"}}); err != nil {
+					errs = append(errs, err)
+				}
 			}
 		}
 	}()
 	failed := 0
 	for range 300 {
-		if _, err := ReadMetadata(path); err != nil {
+		if got, err := ReadMetadata(path); err != nil || got["a"].Title != "t" {
 			failed++
 		}
 	}
 	close(stop)
-	<-saved
+	if errs := <-saveErrs; len(errs) > 0 {
+		t.Errorf("%d saves failed while reads opened the file, first: %v", len(errs), errs[0])
+	}
 	if failed > 0 {
-		t.Errorf("%d of 300 reads failed while saves renamed the file", failed)
+		t.Errorf("%d of 300 reads failed or lost the title while saves renamed the file", failed)
 	}
 }

@@ -17,8 +17,9 @@ var replaceWait = time.Sleep
 // rename over an open file fails with "Access is denied" (or a sharing violation): Go opens files
 // without FILE_SHARE_DELETE, so a reader that does not take the metadata lock (agentop's launch
 // check, another process's ReadMetadata) blocks the save for as long as its read takes, a few
-// milliseconds. Retried for about 1.5s (5ms doubling to 200ms, 12 attempts), then the error is
-// returned as before. A file that is read-only for good fails the same way, after that wait.
+// milliseconds. Retried for about 1.3s (12 attempts, waiting 5ms doubling to 200ms), then the
+// error is returned as before. A file that is read-only for good fails the same way, after that
+// wait.
 func replaceFile(tmp, path string) error {
 	wait := 5 * time.Millisecond
 	for attempt := 1; ; attempt++ {
