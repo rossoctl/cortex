@@ -911,13 +911,14 @@ const (
 )
 
 // squeezeSpace is s with each run of whitespace (the fold's: unicode.IsSpace, and NUL) made one
-// character, "\n" where the run held a line break and " " elsewhere. It writes at most n bytes,
+// character, "\n" where the run held a line break and " " elsewhere, and each run of control
+// runes (model.IsControlRune) cut to its first. It writes at most n bytes,
 // at a rune boundary, and reads at most scan bytes of s; cut reports that it stopped before s's
 // end.
 func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 	var b strings.Builder
 	b.Grow(min(len(s), n))
-	inRun, runBreak := false, false
+	inRun, runBreak, lastCtl := false, false, false
 	flush := func() {
 		if inRun {
 			if runBreak {
@@ -937,6 +938,14 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 			runBreak = runBreak || r == '\n' || r == '\r' || r == 0x85 || r == 0x2028 || r == 0x2029
 			continue
 		}
+		// The fold makes a run of control runes (zero-width, C0, format) one space, so the run
+		// keeps one: 400 zero-width spaces must not fill the window and push a key past its end.
+		// One is kept, not a space, so that StringSkipping still joins a key across it.
+		ctl := model.IsControlRune(r)
+		if ctl && lastCtl {
+			continue
+		}
+		lastCtl = ctl
 		flush()
 		if b.Len()+utf8.RuneLen(r) > n {
 			return b.String(), true
