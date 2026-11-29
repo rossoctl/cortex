@@ -28,8 +28,9 @@ import (
 //     joined by spaces (array): an argv splits a flag ("-p", "--password") from its value. Bytes,
 //     which reads the raw body, still sees them apart.
 //   - A "value" string whose object names it in a sibling ({"name":"DB_PASSWORD","value":...}, a
-//     Kubernetes env entry or a HAR header; {"type":"password",...}) takes that name as its key
-//     (pairKey). A number "value" is still read under "value" alone.
+//     Kubernetes env entry or a HAR header; {"type":"password",...}; AWS's "Key"/"Value") takes
+//     that name as its key (pairKey), when the name is short (4 words, 64 bytes). A number
+//     "value" is still read under "value" alone.
 //   - Images, audio and documents are not read. A string is skipped when it sits where binary
 //     data does (skipBinary, a binary data URI) or is 64 KiB or more, AND it is all base64 of a
 //     known binary format (isBinaryBase64): where a string sits never skips text. The skips are
@@ -154,7 +155,17 @@ type container struct {
 // pairLabels are the keys whose value names a sibling "value": {"name":"DB_PASSWORD","value":...}
 // (a Kubernetes env entry, a HAR or Postman header), {"type":"password","value":...} (Keycloak's
 // credentials).
-var pairLabels = map[string]bool{"name": true, "key": true, "type": true}
+// AWS writes its tags capitalized: {"Key":"DB_PASSWORD","Value":...}.
+var pairLabels = map[string]bool{"name": true, "key": true, "type": true, "Name": true, "Key": true, "Type": true}
+
+// pairValues are the keys of the value a label names.
+var pairValues = map[string]bool{"value": true, "Value": true}
+
+// isPairLabel reports whether s is short enough to be a name: at most 64 bytes and 4 words.
+// Prose under "name" ("How to reset your password") names no secret.
+func isPairLabel(s string) bool {
+	return len(s) <= 64 && len(strings.Fields(s)) <= 4
+}
 
 // pairKey is the first of labels that names a secret, or "".
 func (j *jsonScan) pairKey(labels []string) string {
@@ -253,9 +264,11 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 				top.typ = decodeJSONString(doc[l.start+1 : l.end-1])
 			}
 			if pairLabels[l.key] && l.end-l.start < 130 {
-				top.labels = append(top.labels, decodeJSONString(doc[l.start+1:l.end-1]))
+				if s := decodeJSONString(doc[l.start+1 : l.end-1]); isPairLabel(s) {
+					top.labels = append(top.labels, s)
+				}
 			}
-			if l.key == "value" {
+			if pairValues[l.key] {
 				top.values = append(top.values, l)
 				continue
 			}

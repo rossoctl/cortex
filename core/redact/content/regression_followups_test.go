@@ -17,6 +17,8 @@ func TestFollowups_SiblingNameAndValue(t *testing.T) {
 		`{"headers":[{"name":"x-api-key","value":"` + hex + `"}]}`,
 		`{"credentials":[{"type":"password","value":"` + pw + `","temporary":false}]}`,
 		`{"content":"{\"spec\":{\"env\":[{\"name\":\"DB_PASSWORD\",\"value\":\"` + pw + `\"}]}}"}`,
+		`{"Tags":[{"Key":"DB_PASSWORD","Value":"` + pw + `"}]}`, // AWS
+		`{"Parameters":[{"Name":"db password","Value":"` + pw + `"}]}`,
 	} {
 		out, st := redactJSON(in)
 		if strings.Contains(out, pw) || strings.Contains(out, hex) || len(st.Redacted) == 0 {
@@ -31,6 +33,9 @@ func TestFollowups_SiblingNameAndValue(t *testing.T) {
 		`{"type":"text","value":"the password policy needs 12 characters"}`,
 		`{"value":"` + pw + `"}`,
 		`{"name":"DB_PASSWORD","value":""}`,
+		// Prose under "name" names no secret.
+		`{"name":"How to reset your password","value":"Click the link we sent and choose a new one"}`,
+		`{"Key":"Environment","Value":"production"}`,
 	} {
 		if out, st := redactJSON(in); out != in {
 			t.Errorf("%s changed: %s (%+v)", in, out, st)
