@@ -2,6 +2,7 @@ package content
 
 import (
 	"regexp"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -109,6 +110,21 @@ func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
 // assignmentAtEnd is a name, an assignment and the start of a value, at the end of a text:
 // "DB_PASSWORD=Sun" a clip cut short.
 var assignmentAtEnd = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*(?::=|[:=])[ \t]*["']?([^\s"']+)$`)
+
+// RedactCutWord is for text a scan window cut: RedactCutKey, and where that finds nothing, s
+// without its last word, from its last space, line break or ">" (where markup a cleaner strips
+// ends). The window may have cut a secret of any shape short of its rule (a URL's password, a
+// bearer token), and a title needs no part of a word. Text with none of those is one word, kept:
+// a title shows its head, and the window's end is far past it.
+func RedactCutWord(s string) string {
+	if r, ok := RedactCutKey(s); ok {
+		return r
+	}
+	if i := strings.LastIndexAny(s, " \n>"); i >= 0 {
+		return s[:i+1]
+	}
+	return s
+}
 
 // RedactCutKey replaces what a clip cut short at the end of s and is too short for its rule: a
 // key's known prefix and what follows it, with the api_key marker, or the start of a value

@@ -881,7 +881,8 @@ func between(s, open, closing string) string {
 // The squeeze makes each run of whitespace one character (a line break where the run held one,
 // so the rules still see it), so the window counts what the fold will show: "fix" + 1274 spaces
 // (or no-break spaces, or U+3000) + a key is not cut to "fix ghp". Where the squeeze cut, a key
-// cut short at the window's end is replaced (content.RedactCutKey).
+// cut short at the window's end is replaced, and a word of any other shape the cut left there is
+// dropped (content.RedactCutWord).
 //
 // The rules skip what would hide a key from them and not from a reader (StringSkipping): an ANSI
 // escape, a zero-width or format character, or a combining mark inside it. They run again after
@@ -894,7 +895,7 @@ func sanitizeTitle(s string) string {
 	sq, cut := squeezeSpace(s, titleRawBytes, titleScanBytes)
 	raw, _ := titleRedactor.StringSkipping(sq)
 	if cut {
-		raw, _ = content.RedactCutKey(raw)
+		raw = content.RedactCutWord(raw)
 	}
 	t := foldTitleTo(raw, titleWindow)
 	t, _ = titleRedactor.StringSkipping(t)

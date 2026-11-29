@@ -250,7 +250,9 @@ func scrubRunes(s string) string {
 // as the harvest runs off the viewer's path and markup can fill the start of a prompt. The text
 // is first squeezed as normalizeTitle will treat it (squeezeSpace), so a long run of spaces or of
 // runes it drops cannot push a key out of the window; where the squeeze cut, a key cut short at
-// the window's end is replaced (content.RedactCutKey). A marker the cut would sever is dropped.
+// the window's end is replaced, and a word of any other shape the cut left there (a URL's
+// password, a bearer token) is dropped (content.RedactCutWord). A marker the cut would sever is
+// dropped.
 //
 // The rules skip what would hide a key from them and that normalizing removes (StringSkipping):
 // an ANSI escape, a zero-width or format character, a combining mark inside it. And they run
@@ -272,7 +274,7 @@ func clipTitle(s string) string {
 	sq = content.Apply(sq, mergeEdits(edits))
 	red, _ := titleRedactor.StringSkipping(sq)
 	if cut {
-		red, _ = content.RedactCutKey(red)
+		red = content.RedactCutWord(red)
 	}
 	red, _ = titleRedactor.StringSkipping(normalizeTitle(red))
 	return capTitle(red)
