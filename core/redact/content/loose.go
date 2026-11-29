@@ -16,13 +16,15 @@ import (
 // secret found is replaced in s whole, the runes inside it included. Text with none of them is
 // redacted as String does.
 //
-// A cleaner can instead show an escape's text, dropping only its ESC (and an OSC's terminator):
+// A cleaner can instead show an escape's text, dropping only its ESC and control runes:
 // "token" + "\x1b[31m" + a key shows as "token [31m" + the key, and an OSC's text shows where it
-// stood. So the rules also read s as such a cleaner shows it, with an escape's own bytes as
-// spaces and an OSC's text kept, line breaks and all (shownEscapes); what they find there is
-// replaced too.
+// stood. So the rules also read s as such a cleaner shows it, in two copies, byte for byte
+// (shownViews): one with each escape's own bytes as spaces and a string sequence's text kept,
+// nested escapes in it as spaces too; and s itself, its C1 controls as spaces and a space before
+// a key's known prefix that an escape's leftover is glued to ("[1" + "ghp_...", "(B" + "ghp_...").
+// What they find there is replaced too.
 func (r *Redactor) StringSkipping(s string) (string, Stats) {
-	if _, at := skipInvisible(s); at == nil {
+	if _, at := skipInvisible(s); at == nil && shownViews(s) == nil {
 		return r.String(s)
 	}
 	mapped := r.FindSkipping(s)
@@ -37,19 +39,23 @@ func (r *Redactor) StringSkipping(s string) (string, Stats) {
 // edits are of s, each covering what it skipped inside the secret.
 func (r *Redactor) FindSkipping(s string) []Edit {
 	probe, at := skipInvisible(s)
-	if at == nil {
+	views := shownViews(s)
+	if at == nil && views == nil {
 		return r.Find(s, Context{})
 	}
-	edits := r.Find(probe, Context{})
-	mapped := make([]Edit, 0, len(edits))
-	for _, e := range edits {
-		end := len(s)
-		if e.End < len(probe) {
-			end = at[e.End]
+	var mapped []Edit
+	if at != nil {
+		for _, e := range r.Find(probe, Context{}) {
+			end := len(s)
+			if e.End < len(probe) {
+				end = at[e.End]
+			}
+			mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
 		}
-		mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
+	} else {
+		mapped = r.Find(s, Context{})
 	}
-	if shown, ok := shownEscapes(s); ok {
+	for _, shown := range views {
 		// Byte for byte, so its edits are edits of s.
 		for _, e := range r.Find(shown, Context{}) {
 			mapped = append(mapped, Edit{Start: e.Start, End: e.End, Cat: e.Cat})
@@ -61,39 +67,75 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 	return merge(mapped)
 }
 
-// shownEscapes is s with each ANSI escape sequence's own bytes made spaces, byte for byte: all of
-// a CSI's, and an OSC's "ESC ]" and terminator, its text kept. ok is false when s holds none.
-func shownEscapes(s string) (string, bool) {
-	var b []byte
-	for i := 0; i < len(s); {
-		n := ansiLen(s[i:])
+// shownViews is the two copies of s StringSkipping reads as a cleaner that shows an escape's text
+// would show it, each the length of s; none when s holds no escape and no C1 control.
+func shownViews(s string) []string {
+	if !strings.ContainsRune(s, 0x1b) && !hasC1(s) {
+		return nil
+	}
+	blanked := []byte(s)
+	blankEscapes(s, blanked, 0, len(s))
+	glued := []byte(s)
+	for i := 0; i < len(s); i++ {
+		c1 := s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f
+		if c1 {
+			glued[i], glued[i+1] = ' ', ' '
+		}
+		if s[i] != 0x1b && !c1 {
+			continue
+		}
+		// An escape's leftover is shown glued to what follows it: a key's prefix just after it,
+		// within a few bytes and with no blank between, gets a space before it.
+		start := i + 1 // the first byte after the ESC or the C1 control
+		if c1 {
+			start = i + 2
+		}
+		for p := start + 1; p < len(s) && p-i <= 16 && s[p-1] > ' ' && s[p-1] < 0x7f; p++ {
+			if isTokenByte(s[p-1]) && keyPrefixAtStart.MatchString(s[p:]) {
+				glued[p-1] = ' '
+				break
+			}
+		}
+	}
+	return []string{string(blanked), string(glued)}
+}
+
+func hasC1(s string) bool {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == 0xc2 && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+			return true
+		}
+	}
+	return false
+}
+
+// blankEscapes makes each escape sequence's own bytes in b[from:to] spaces (b is a copy of s): a
+// string sequence's introducer and terminator, with its text kept and the escapes in it blanked
+// in turn, and every other sequence's ASCII bytes.
+func blankEscapes(s string, b []byte, from, to int) {
+	for i := from; i < to; {
+		n, bs, be := escapeAt(s[i:to])
 		if n == 0 {
 			i++
 			continue
 		}
-		if b == nil {
-			b = []byte(s)
-		}
-		seq := b[i : i+n]
-		if s[i+1] == ']' {
-			seq[0], seq[1] = ' ', ' '
-			seq[n-1] = ' '
-			if seq[n-1-1] == 0x1b { // ESC \
-				seq[n-2] = ' '
+		if bs < 0 {
+			for k := i; k < i+n; k++ {
+				if s[k] < 0x80 || k < i+2 {
+					b[k] = ' '
+				}
 			}
 		} else {
-			for k := range seq {
-				if seq[k] < 0x80 {
-					seq[k] = ' '
-				}
+			for k := i; k < i+bs; k++ {
+				b[k] = ' '
+			}
+			blankEscapes(s, b, i+bs, i+be)
+			for k := i + be; k < i+n; k++ {
+				b[k] = ' '
 			}
 		}
 		i += n
 	}
-	if b == nil {
-		return s, false
-	}
-	return string(b), true
 }
 
 // skipInvisible returns s without its ANSI escape sequences, format characters and combining
@@ -123,11 +165,13 @@ func skipInvisible(s string) (string, []int) {
 	if !skipped {
 		return s, nil
 	}
+	if at == nil { // all of s was skipped
+		at = []int{}
+	}
 	return string(out), at
 }
 
-// ansiLen is the length of the ANSI escape sequence s starts with, or 0: a CSI ("ESC [", then
-// parameters, then a final byte in @-~) or an OSC ("ESC ]" to BEL or "ESC \").
+// ansiLen is the length of the ANSI escape sequence s starts with, or 0 (escapeAt).
 func ansiLen(s string) int {
 	return ANSILen(s)
 }
@@ -135,27 +179,75 @@ func ansiLen(s string) int {
 // ANSILen is the length of the ANSI escape sequence s starts with, as StringSkipping reads one,
 // or 0: a cleaner that keeps escapes for it to skip must keep each one whole.
 func ANSILen(s string) int {
-	if len(s) < 2 || s[0] != 0x1b {
-		return 0
+	n, _, _ := escapeAt(s)
+	return n
+}
+
+// escapeAt is the length of the escape sequence s starts with, or 0, and for a string sequence
+// the offsets of its text (bs, be), else -1:
+//   - a CSI: "ESC [" or C1 CSI, parameters, a final byte in @-~, within 256 bytes;
+//   - a string sequence (OSC, DCS, SOS, PM, APC, by ESC or C1) to BEL, "ESC \" or C1 ST, within
+//     512 bytes;
+//   - a charset selection, ESC, an intermediate byte and one more: "ESC ( B";
+//   - ESC and one byte in 0-~ ("ESC 7", "ESC c").
+func escapeAt(s string) (n, bs, be int) {
+	if len(s) < 2 {
+		return 0, -1, -1
 	}
-	switch s[1] {
+	kind := s[1]
+	switch {
+	case s[0] == 0x1b:
+	case s[0] == 0xc2:
+		switch s[1] {
+		case 0x9b:
+			kind = '['
+		case 0x9d:
+			kind = ']'
+		case 0x90:
+			kind = 'P'
+		case 0x98:
+			kind = 'X'
+		case 0x9e:
+			kind = '^'
+		case 0x9f:
+			kind = '_'
+		default:
+			return 0, -1, -1
+		}
+	default:
+		return 0, -1, -1
+	}
+	switch kind {
 	case '[':
-		for i := 2; i < len(s) && i < 64; i++ {
+		for i := 2; i < len(s) && i < 256; i++ {
 			if s[i] >= 0x40 && s[i] <= 0x7e {
-				return i + 1
+				return i + 1, -1, -1
 			}
 		}
-	case ']':
+		return 0, -1, -1
+	case ']', 'P', 'X', '^', '_':
 		for i := 2; i < len(s) && i < 512; i++ {
 			if s[i] == 0x07 {
-				return i + 1
+				return i + 1, 2, i
 			}
-			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-				return i + 2
+			if (s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\') || (s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c) {
+				return i + 2, 2, i
 			}
 		}
+		return 0, -1, -1
 	}
-	return 0
+	if s[0] != 0x1b {
+		return 0, -1, -1
+	}
+	switch {
+	case kind >= 0x20 && kind <= 0x2f:
+		if len(s) >= 3 && s[2] >= 0x30 && s[2] <= 0x7e {
+			return 3, -1, -1
+		}
+	case kind >= 0x30 && kind <= 0x7e:
+		return 2, -1, -1
+	}
+	return 0, -1, -1
 }
 
 // keyPrefixes are the known prefixes of the provider keys in apiKeys (rules.go), and a JWT's
@@ -176,7 +268,7 @@ func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
 
 // assignmentAtEnd is a name, an assignment and the start of a value, at the end of a text:
 // "DB_PASSWORD=Sun" a clip cut short.
-var assignmentAtEnd = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*(?::=|[:=])[ \t]*["']?([^\s"']+)$`)
+var assignmentAtEnd = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_-]+)?)["']?[ \t]*(?::=|[:=])[ \t]*["']?([^\s"']+)$`)
 
 // urlPasswordAtEnd is a URL cut inside its credentials: "scheme://user:" (the user may be
 // empty, redis://:pw) and the start of a password, with no "@" yet, at the end of a text. A

@@ -888,16 +888,24 @@ func between(s, open, closing string) string {
 // escape, a zero-width or format character, or a combining mark inside it. They run again after
 // the fold, and a key the final clip cuts short is replaced too.
 func sanitizeTitle(s string) string {
-	s = strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || model.IsControlRune(r) })
-	if s == "" {
+	t := strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || model.IsControlRune(r) })
+	if t == "" {
 		return ""
 	}
+	// An escape the trim would cut off is kept: the rules read its leftover ("P1" before a key)
+	// as an escape's, and the fold drops the ESC anyway.
+	if k := len(s) - len(t); k > 0 && s[k-1] == 0x1b {
+		t = s[k-1:]
+	} else if k > 1 && s[k-2] == 0xc2 && s[k-1] >= 0x80 && s[k-1] <= 0x9f {
+		t = s[k-2:]
+	}
+	s = t
 	sq, cut := squeezeSpace(s, titleRawBytes, titleScanBytes)
 	raw, _ := titleRedactor.StringSkipping(sq)
 	if cut {
 		raw = content.RedactCutWord(raw)
 	}
-	t := foldTitleTo(raw, titleWindow)
+	t = foldTitleTo(raw, titleWindow)
 	t, _ = titleRedactor.StringSkipping(t)
 	return clipTitleRunes(t)
 }
