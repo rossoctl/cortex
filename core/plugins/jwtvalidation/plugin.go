@@ -216,6 +216,11 @@ type JWTValidation struct {
 	bgCancel atomic.Pointer[context.CancelFunc]
 
 	placeholderTTL time.Duration
+
+	// Test seams, nil in production. credTicks replaces the poller's
+	// 2s ticker; onCredLoaded runs after the poller updates identity.
+	credTicks    <-chan time.Time
+	onCredLoaded func()
 }
 
 // NewJWTValidation constructs an unconfigured plugin. Configure must be
@@ -338,7 +343,7 @@ func (p *JWTValidation) Init(_ context.Context) error {
 	bgCtx, cancel := context.WithCancel(context.Background())
 	p.bgCancel.Store(&cancel)
 	go func() {
-		v, err := config.WaitForCredentialFile(bgCtx, p.cfg.AudienceFile)
+		v, err := p.waitForCredentialFile(bgCtx, p.cfg.AudienceFile)
 		if err != nil {
 			// Only reached when Shutdown cancels bgCtx — the file-wait
 			// doesn't have a deadline of its own. Log at Debug so clean
@@ -349,10 +354,22 @@ func (p *JWTValidation) Init(_ context.Context) error {
 		}
 		audiences := expectedAudiences(p.cfg, v)
 		p.inner.UpdateIdentity(auth.IdentityConfig{Audiences: audiences, Issuer: p.cfg.Issuer}, nil)
+		if p.onCredLoaded != nil {
+			p.onCredLoaded()
+		}
 		slog.Info("jwt-validation: audience loaded from file",
 			"path", p.cfg.AudienceFile, "audiences", audiences)
 	}()
 	return nil
+}
+
+// waitForCredentialFile polls on credTicks when the test seam sets
+// them, and on the production 2s ticker otherwise.
+func (p *JWTValidation) waitForCredentialFile(ctx context.Context, path string) (string, error) {
+	if p.credTicks != nil {
+		return config.WaitForCredentialFileTicks(ctx, path, p.credTicks)
+	}
+	return config.WaitForCredentialFile(ctx, path)
 }
 
 // Shutdown cancels the background audience-file poller if one was

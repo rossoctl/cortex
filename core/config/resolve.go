@@ -58,6 +58,13 @@ var heartbeatInterval = 60 * time.Second
 func WaitForCredentialFile(ctx context.Context, path string) (string, error) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	return WaitForCredentialFileTicks(ctx, path, ticker.C)
+}
+
+// WaitForCredentialFileTicks is WaitForCredentialFile with the poll
+// interval supplied by the caller: it reads the file again after each
+// value on ticks. Tests pass an unbuffered channel to step the loop.
+func WaitForCredentialFileTicks(ctx context.Context, path string, ticks <-chan time.Time) (string, error) {
 	heartbeat := time.NewTicker(heartbeatInterval)
 	defer heartbeat.Stop()
 	start := time.Now()
@@ -72,7 +79,7 @@ func WaitForCredentialFile(ctx context.Context, path string) (string, error) {
 			slog.Warn("credential file still not available",
 				"path", path,
 				"waited", time.Since(start).Round(time.Second))
-		case <-ticker.C:
+		case <-ticks:
 		}
 	}
 }
