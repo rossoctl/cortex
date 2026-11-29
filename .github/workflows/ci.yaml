@@ -62,6 +62,9 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
 
+      - name: Download modules
+        run: n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+
       - name: Lint
         run: |
           go fmt ./...
@@ -96,7 +99,19 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: core/go.mod
-          cache-dependency-path: core/go.sum
+          cache-dependency-path: |
+            core/go.sum
+            cmd/cortex/go.sum
+            cmd/agentop/go.sum
+
+      - name: Download modules
+        env:
+          GOWORK: "off"
+        working-directory: .
+        run: |
+          for m in core cmd/cortex cmd/agentop; do
+            n=0; until go -C "$m" mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+          done
 
       - name: Vet
         run: go vet ./peerproc/...
@@ -175,7 +190,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: core/go.mod
-          cache-dependency-path: core/go.sum
+          cache-dependency-path: |
+            core/go.sum
+            cmd/cortex/go.sum
+            cmd/agentop/go.sum
+
+      - name: Download modules
+        working-directory: .
+        run: |
+          for m in core cmd/cortex cmd/agentop; do
+            n=0; until go -C "$m" mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+          done
 
       - name: Build core
         working-directory: core
@@ -292,6 +317,14 @@ jobs:
           dir=$(CPEX_FFI_TARGET=linux-amd64-musl CPEX_FFI_DEST="$RUNNER_TEMP/cpex-ffi" bash scripts/fetch-cpex-ffi.sh)
           echo "CGO_LDFLAGS=-L${dir} -lcpex_ffi -lm" >> "$GITHUB_ENV"
 
+      - name: Download modules
+        if: steps.changes.outputs.run == 'true'
+        working-directory: .
+        run: |
+          for m in core cmd/cortex; do
+            n=0; until go -C "$m" mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+          done
+
       - name: Vet and test core/plugins/cpex
         if: steps.changes.outputs.run == 'true'
         working-directory: core
@@ -335,6 +368,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: scripts/profile-tags/go.mod
+          # No go.sum: the module has no dependencies, so it also has no download step.
+          cache-dependency-path: scripts/profile-tags/go.mod
 
       - name: Lint
         run: |
@@ -377,6 +412,9 @@ jobs:
           go-version-file: core/storage/redis/go.mod
           cache-dependency-path: core/storage/redis/go.sum
 
+      - name: Download modules
+        run: n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+
       - name: Lint
         run: |
           go fmt ./...
@@ -387,10 +425,24 @@ jobs:
           go test -v -race -coverprofile=cover.out ./...
           go tool cover -func=cover.out | tail -1
 
+  # Three legs: the two capture checks and the rest. They are separate jobs, not parallel
+  # processes in one job, because the capture waits on wall-clock settles
+  # (scripts/readme-demo/tuicapture.go, the 400 ms timeout for each command), and a busy CPU
+  # makes those settles miss.
   go-ci-readme-demo:
-    name: Go CI (README demo)
+    name: Go CI (README demo, ${{ matrix.leg }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: asset
+            filter: "-run '^TestCommittedAssetIsCurrent$'"
+          - leg: stills
+            filter: "-run '^TestCommittedStillsAreCurrent$'"
+          - leg: rest
+            filter: "-skip '^(TestCommittedAssetIsCurrent|TestCommittedStillsAreCurrent)$'"
     defaults:
       run:
         working-directory: scripts/readme-demo
@@ -402,8 +454,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: scripts/readme-demo/go.mod
+          cache-dependency-path: scripts/readme-demo/go.sum
+
+      - name: Download modules
+        run: n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
 
       - name: Lint
+        if: matrix.leg == 'rest'
         run: |
           go fmt ./...
           go vet ./...
@@ -415,7 +472,7 @@ jobs:
       # nothing about agentop's sources or the committed asset, so a cached PASS can
       # outlive exactly the UI change this job exists to catch.
       - name: Test (includes the asset staleness check)
-        run: go test -count=1 -v ./...
+        run: go test -count=1 -v ${{ matrix.filter }} ./...
 
   go-ci-authbridge-cmd:
     name: Go CI (authbridge ${{ matrix.binary }})
@@ -452,6 +509,9 @@ jobs:
         with:
           go-version-file: cmd/${{ matrix.binary }}/go.mod
           cache-dependency-path: cmd/${{ matrix.binary }}/go.sum
+
+      - name: Download modules
+        run: n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
 
       - name: Lint
         run: |
@@ -503,11 +563,25 @@ jobs:
           XDG_RUNTIME_DIR="${rt}" systemctl --user show-environment || \
             echo "::warning::systemd --user session not reachable after enable-linger; the real-systemd tests will report why"
 
+      # agentop's root package and tui are the slow ones, so each runs in shards
+      # (scripts/dev/go-test-shards.sh). The other packages run in one go test. The three
+      # profiles are joined into one, so the last line is still one coverage total. bash -e
+      # stops the step when a shard script fails.
       - name: Test
         env:
           AGENTOP_SYSTEMD_TESTS: ${{ matrix.binary == 'agentop' && 'required' || '' }}
         run: |
-          go test -v -race -coverprofile=cover.out ./...
+          if [ "${{ matrix.binary }}" = agentop ]; then
+            ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/root.out" .
+            ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/tui.out" tui
+            # Read the list first: with no packages, go test would test the root again and pass.
+            pkgs=$(go list ./... | grep -v -e '/cmd/agentop$' -e '/cmd/agentop/tui$')
+            [ -n "$pkgs" ] || { echo "::error::no other agentop packages listed"; exit 1; }
+            go test -v -race -coverprofile="$RUNNER_TEMP/rest.out" $pkgs
+            { cat "$RUNNER_TEMP/root.out"; tail -n +2 "$RUNNER_TEMP/tui.out"; tail -n +2 "$RUNNER_TEMP/rest.out"; } > cover.out
+          else
+            go test -v -race -coverprofile=cover.out ./...
+          fi
           go tool cover -func=cover.out | tail -1
 
   proxy-init-iptables:
@@ -694,6 +768,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: core/go.mod
+          cache-dependency-path: "**/go.sum"
 
       - name: Run go mod tidy -diff in every module
         run: |

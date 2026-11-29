@@ -43,6 +43,8 @@ jobs:
       packages: write  # push images to ghcr.io
 
     strategy:
+      # One failed image must not cancel the builds of the other images.
+      fail-fast: false
       matrix:
         image_config:
           # iptables init container — used by envoy-sidecar mode to
@@ -216,3 +218,7 @@ jobs:
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # The scope is the image name, so authbridge and authbridge-lite (same
+          # Dockerfile, different tags) do not overwrite each other's cache.
+          cache-from: type=gha,scope=${{ matrix.image_config.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image_config.name }}

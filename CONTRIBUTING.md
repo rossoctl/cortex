@@ -535,8 +535,10 @@ Smaller pull requests are typically easier to review and merge. If your pull req
   and tests only the root package. Before you push, and when you change the code that
   the setup, service, doctor and uninstall scenes test, run
   `scripts/dev/go-test-shards.sh -race cmd/agentop`. Then, from `cmd/agentop`, run
-  `go test -race $(go list ./... | grep -v 'agentop$')`. CI always runs
-  `go test -race ./...`.
+  `go test -race $(go list ./... | grep -v 'agentop$')`. CI runs `cmd/agentop` and
+  `cmd/agentop/tui` through `scripts/dev/go-test-shards.sh -race`, and the other
+  agentop packages with `go test -race`. `-coverprofile FILE` writes one merged
+  coverage profile.
 - Apache 2.0 license header in all Go files
 
 ### Tests and time

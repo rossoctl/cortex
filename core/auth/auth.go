@@ -396,7 +396,7 @@ func (a *Auth) HandleOutbound(ctx context.Context, authHeader, host string) *Out
 	if resolved.Passthrough {
 		a.IncOutboundApprove(OUTBOUND_PASSTHROUGH)
 		a.log.Info("outbound passthrough", "host", logHost, "reason", "route action")
-		return &OutboundResult{Action: ActionAllow}
+		return &OutboundResult{Action: ActionAllow, RouteMatched: resolved.Matched}
 	}
 
 	// 3. Determine audience/scopes

@@ -73,7 +73,8 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       # Commits pushed with the default GITHUB_TOKEN do not re-trigger other
-      # workflows. Close + reopen forces CI to re-run on the new commit.
+      # workflows. Close + reopen forces CI to re-run on the new commit. GitHub
+      # holds that run (action_required) until a maintainer approves it.
       # (@dependabot rebase would discard our tidy commit, so it's not usable.)
       - name: Re-trigger CI on the PR
         if: steps.commit.outputs.changed == 'true'

@@ -314,6 +314,11 @@ type TokenExchange struct {
 	// by package-internal tests to exercise the spiffe identity wiring
 	// without spinning up a real SPIRE socket. nil in production.
 	testJWTSource fwspiffe.JWTSource
+
+	// Test seams, nil in production. credTicks replaces the poller's
+	// 2s ticker; onCredLoaded runs after the poller sets ready.
+	credTicks    <-chan time.Time
+	onCredLoaded func()
 }
 
 // SetSPIFFEProvider implements fwspiffe.ProviderConsumer. The framework's
@@ -613,7 +618,7 @@ func (p *TokenExchange) pollCredentials(ctx context.Context, needID, needSecret 
 	clientID := p.cfg.Identity.ClientID
 	clientSecret := p.cfg.Identity.ClientSecret
 	if needID {
-		v, err := config.WaitForCredentialFile(ctx, p.cfg.Identity.ClientIDFile)
+		v, err := p.waitForCredentialFile(ctx, p.cfg.Identity.ClientIDFile)
 		if err != nil {
 			slog.Debug("token-exchange: client_id_file wait stopped",
 				"path", p.cfg.Identity.ClientIDFile, "error", err)
@@ -622,7 +627,7 @@ func (p *TokenExchange) pollCredentials(ctx context.Context, needID, needSecret 
 		clientID = v
 	}
 	if needSecret {
-		v, err := config.WaitForCredentialFile(ctx, p.cfg.Identity.ClientSecretFile)
+		v, err := p.waitForCredentialFile(ctx, p.cfg.Identity.ClientSecretFile)
 		if err != nil {
 			slog.Debug("token-exchange: client_secret_file wait stopped",
 				"path", p.cfg.Identity.ClientSecretFile, "error", err)
@@ -643,11 +648,23 @@ func (p *TokenExchange) pollCredentials(ctx context.Context, needID, needSecret 
 		clientAuth,
 	)
 	p.ready.Store(true)
+	if p.onCredLoaded != nil {
+		p.onCredLoaded()
+	}
 	// Deliberately log no client_id: some operators treat OAuth client
 	// IDs as sensitive (they appear in access logs, JWT sub claims,
 	// etc.). The signal here — credentials have loaded — doesn't need
 	// the identifier.
 	slog.Info("token-exchange: credentials loaded")
+}
+
+// waitForCredentialFile polls on credTicks when the test seam sets
+// them, and on the production 2s ticker otherwise.
+func (p *TokenExchange) waitForCredentialFile(ctx context.Context, path string) (string, error) {
+	if p.credTicks != nil {
+		return config.WaitForCredentialFileTicks(ctx, path, p.credTicks)
+	}
+	return config.WaitForCredentialFile(ctx, path)
 }
 
 // Shutdown cancels the background credential-file poller if one was
