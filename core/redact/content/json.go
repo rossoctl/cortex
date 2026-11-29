@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -73,10 +75,36 @@ func (r *Redactor) JSON(b []byte) ([]byte, JSONStats) {
 	return []byte(out), st
 }
 
+// MapJSONStrings returns the JSON document b with each string value replaced by what fn returns
+// for it, walked as JSON does: fn gets the value decoded, and the key it is the value of; JSON in
+// a JSON string is walked too, up to maxJSONDepth; binary strings are skipped unread; numbers are
+// left as they are. Object keys go through fn too, with "" for their key (a key names a path or
+// a module as often as a value does: ~/.claude.json's projects, a lock file's packages); the key
+// a value gets is always the key as written, before fn. Keys stay unique (mapKey). Only a
+// changed string is encoded again, so an unchanged body comes back byte for byte. ok is false,
+// and b is returned as it is, when b is not valid JSON.
+//
+// It lets rules that are not secret rules (an export's identity rules) read each value as the
+// text it is, rather than through one or more levels of JSON escaping.
+func MapJSONStrings(b []byte, fn func(text, key string) string) (out []byte, ok bool) {
+	if !json.Valid(b) {
+		return b, false
+	}
+	j := jsonScan{st: &JSONStats{Redacted: Stats{}}, mapFn: fn}
+	doc, changed := j.document(string(b), 0, "")
+	if !changed {
+		return b, true
+	}
+	return []byte(doc), true
+}
+
 // jsonScan holds what one JSON call shares across the documents it scans (JSON in JSON).
 type jsonScan struct {
 	r  *Redactor
 	st *JSONStats
+	// mapFn, when set, replaces the secret rules: each decoded string value is replaced by what
+	// it returns (MapJSONStrings), and numbers are not looked at.
+	mapFn func(text, key string) string
 	// keys caches what each key means for its values. A body repeats a few keys ("role",
 	// "content", "type") thousands of times, and the name rule is not free.
 	keys map[string]keyInfo
@@ -150,6 +178,11 @@ type container struct {
 	// key (pairKey).
 	labels []string
 	values []literal
+	// names are the object's keys as written out, in MapJSONStrings, each with whether it is a
+	// key mapKey changed: they stay unique.
+	names map[string]bool
+	// next is, for each base a changed key collided on, the counter to try next.
+	next map[string]int
 }
 
 // pairLabels are the keys whose value names a sibling "value": {"name":"DB_PASSWORD","value":...}
@@ -187,6 +220,26 @@ type literal struct {
 // anything changed. outerKey is the key the document sits under, for JSON in a JSON string
 // ({"password":"[\"...\"]"}): its top-level values take it, as an array's elements take theirs.
 func (j *jsonScan) document(doc string, depth int, outerKey string) (string, bool) {
+	repl := j.replacements(doc, depth, outerKey)
+	if len(repl) == 0 {
+		return doc, false
+	}
+	var b strings.Builder
+	b.Grow(len(doc))
+	last := 0
+	for _, r := range repl {
+		b.WriteString(doc[last:r.start])
+		b.WriteString(r.text)
+		last = r.end
+	}
+	b.WriteString(doc[last:])
+	return b.String(), true
+}
+
+// replacements scans one valid JSON document and returns what document replaces in it, sorted by
+// start and not overlapping: each a string literal (or a number) and its encoded replacement.
+// The SSE layer maps them back onto the deltas a streamed tool call's JSON came in.
+func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replacement {
 	var (
 		repl      []replacement
 		stack     []*container
@@ -245,6 +298,9 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			end := stringEnd(doc, i)
 			if expectKey {
 				key = decodeJSONString(doc[i+1 : end-1])
+				if j.mapFn != nil && len(stack) > 0 {
+					repl = j.mapKey(i, end, key, stack[len(stack)-1], repl)
+				}
 				expectKey = false
 				i = end
 				continue
@@ -299,21 +355,40 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			}
 		}
 	}
-	if len(repl) == 0 {
-		return doc, false
-	}
 	sort.Slice(repl, func(a, b int) bool { return repl[a].start < repl[b].start })
-	var b strings.Builder
-	b.Grow(len(doc))
-	last := 0
-	for _, r := range repl {
-		b.WriteString(doc[last:r.start])
-		b.WriteString(r.text)
-		last = r.end
-	}
-	b.WriteString(doc[last:])
-	return b.String(), true
+	return repl
 }
+
+// mapKey maps one object key, doc[start:end], through mapFn (MapJSONStrings), adding its
+// replacement to repl when it changed. The object's keys stay unique: a changed key that meets a
+// key already there (two paths that map to one pseudonym) takes a counter, "name#2". A key the
+// body itself repeats, unchanged, is left as it was.
+func (j *jsonScan) mapKey(start, end int, name string, top *container, repl []replacement) []replacement {
+	out := j.mapFn(name, "")
+	if top.names == nil {
+		top.names = map[string]bool{}
+	}
+	if changedBefore, seen := top.names[out]; seen && (out != name || changedBefore) {
+		// The counter goes on from where this base's last one stopped: thousands of keys that map
+		// to one marker ("[REDACTED:email]") would otherwise each count up from 2, quadratic.
+		base := out
+		if top.next == nil {
+			top.next = map[string]int{}
+		}
+		n := max(top.next[base], 2)
+		for out = base + "#" + strconv.Itoa(n); hasKey(top.names, out); out = base + "#" + strconv.Itoa(n) {
+			n++
+		}
+		top.next[base] = n + 1
+	}
+	top.names[out] = top.names[out] || out != name
+	if out != name {
+		repl = append(repl, replacement{start, end, encodeJSONString(out)})
+	}
+	return repl
+}
+
+func hasKey(m map[string]bool, k string) bool { _, ok := m[k]; return ok }
 
 func (j *jsonScan) skipped(n int) {
 	j.st.SkippedBinary++
@@ -335,6 +410,12 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 		}
 		return repl
 	}
+	if j.mapFn != nil {
+		if out := j.mapFn(text, l.key); out != text {
+			repl = append(repl, replacement{l.start, l.end, encodeJSONString(out)})
+		}
+		return repl
+	}
 	edits := j.r.Find(text, j.context(l.key))
 	if len(edits) == 0 {
 		return repl
@@ -353,6 +434,9 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 // element into the next is dropped: an argv element is a whole argument, so a quote one opens
 // and the next closes (["mysql -p'abcd", "efgh'"]) is no quoted password.
 func (j *jsonScan) array(doc string, top *container, depth int, repl []replacement) []replacement {
+	if j.mapFn != nil {
+		return j.mapArray(doc, top, depth, repl)
+	}
 	texts := argvTexts(doc, top)
 	if texts == nil {
 		for _, l := range top.strs {
@@ -468,6 +552,55 @@ const (
 	maxArgvElem  = 4 << 10
 )
 
+// mapArray is array for MapJSONStrings: each element is mapped through mapFn on its own, in
+// value. A command line's rules need the whole line ("gh repo clone <owner>/<repo>"), so an argv
+// is also mapped joined by spaces; where that still splits into one piece per element, a piece it
+// changed replaces its element. An element with a blank in it (a --title) stands on that line as
+// one word, its blanks as "_", and an empty one as two single quotes; those are mapped on their
+// own only.
+func (j *jsonScan) mapArray(doc string, top *container, depth int, repl []replacement) []replacement {
+	var parts []string
+	if texts := argvTexts(doc, top); texts != nil {
+		words := make([]string, len(texts))
+		own := make([]bool, len(texts)) // mapped on its own only
+		for i, t := range texts {
+			switch {
+			case t == "":
+				words[i], own[i] = "''", true
+			case strings.IndexFunc(t, unicode.IsSpace) >= 0:
+				words[i] = strings.Map(func(r rune) rune {
+					if unicode.IsSpace(r) {
+						return '_'
+					}
+					return r
+				}, t)
+				own[i] = true
+			default:
+				words[i] = t
+			}
+		}
+		line := strings.Join(words, " ")
+		if out := j.mapFn(line, top.key); out != line {
+			if p := strings.Split(out, " "); len(p) == len(texts) {
+				for i := range p {
+					if own[i] || p[i] == words[i] {
+						p[i] = "" // mapped on its own below
+					}
+				}
+				parts = p
+			}
+		}
+	}
+	for i, l := range top.strs {
+		if parts != nil && parts[i] != "" {
+			repl = append(repl, replacement{l.start, l.end, encodeJSONString(parts[i])})
+			continue
+		}
+		repl = j.value(doc, l, depth, repl)
+	}
+	return repl
+}
+
 // argvTexts returns the decoded elements of an array that reads as a command line: 2 to
 // maxArgvElems strings (or one that is a flag), each shorter than maxArgvElem, none of them
 // JSON, and nothing else in the array. Otherwise nil.
@@ -494,6 +627,9 @@ func argvTexts(doc string, top *container) []string {
 // A number shorter than any secret under that key can be ("prompt_token_ids": [31337, ...]:
 // "token" is a secret name, but a 5-digit number under it is not one) is not looked at.
 func (j *jsonScan) number(num string, start int, key string, repl []replacement) []replacement {
+	if j.mapFn != nil {
+		return repl
+	}
 	k := j.key(key)
 	if k.minNum == 0 || len(num) < k.minNum {
 		return repl
