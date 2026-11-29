@@ -114,7 +114,11 @@ func Write(a *archive.Archive, w io.Writer, f Filter) (Stats, error) {
 	}
 	red, ps := content.New(), newPseudonyms() // one pseudonym key per export run
 	if !f.Raw {
-		ps.idn = newIdentity(ps, f.Identity)
+		idn, err := newIdentity(ps, f.Identity)
+		if err != nil {
+			return st, err // a list that cannot be read: refused, not exported unredacted
+		}
+		ps.idn = idn
 	}
 	bw := bufio.NewWriter(w)
 	for _, id := range f.Sessions {
