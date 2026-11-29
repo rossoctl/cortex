@@ -326,7 +326,11 @@ func cutKeyAt(s string) (start int, cat string, ok bool) {
 		return m[2], catAPIKey, true
 	}
 	if m := assignmentAtEnd.FindStringSubmatchIndex(s); m != nil {
-		if t := nameTier(s[m[2]:m[3]]); t != tierNone {
+		op := byte(0)
+		if k := strings.IndexAny(s[m[3]:m[4]], ":="); k >= 0 {
+			op = s[m[3]+k]
+		}
+		if t := nameTier(s[m[2]:m[3]]); t != tierNone && !passMetricAt(s[m[2]:m[3]], op) {
 			return m[4], t.cat(), true
 		}
 	}
