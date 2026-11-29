@@ -23,6 +23,33 @@ func TestClipTitle_KeySplitByACombiningMarkAndGlued(t *testing.T) {
 	}
 }
 
+// A title stored by the old clip, cut at MaxTitleLen inside a URL's password before its "@" (a
+// DB URL pasted into the first prompt), is shown with the password replaced. A fresh title is
+// redacted whole before its clip; this is the title harvested before the rules applied.
+func TestRedactStoredTitles_URLPasswordCut(t *testing.T) {
+	for _, url := range []string{"https://admin:S3cretPassw0rdXYZ@db.example.com", "postgres://u:S3cretPassw0rd@db:5432/x", "redis://:S3cretPassw0rd@cache:6379"} {
+		for n := 40; n < MaxTitleLen; n++ {
+			stored := string([]rune("connect " + strings.Repeat("w", n) + " " + url + " now")[:MaxTitleLen])
+			if !strings.Contains(stored, "S3c") || strings.Contains(stored, "@") {
+				continue // the old clip did not cut inside the password
+			}
+			m := map[string]SessionMetadata{"s": {Title: stored}}
+			RedactStoredTitles(m)
+			if got := m["s"].Title; strings.Contains(got, "S3c") || !strings.Contains(got, "[REDACTED:password]") {
+				t.Errorf("%d: %q -> %q", n, stored, got)
+			}
+		}
+	}
+	// A host's port is no password.
+	stored := string([]rune("see http://example.com:8080 " + strings.Repeat("and more words ", 6))[:MaxTitleLen-50])
+	stored += strings.Repeat("x", MaxTitleLen-len([]rune(stored))-len(" http://example.com:8080")) + " http://example.com:8080"
+	m := map[string]SessionMetadata{"s": {Title: stored}}
+	RedactStoredTitles(m)
+	if got := m["s"].Title; got != stored {
+		t.Errorf("port: %q -> %q", stored, got)
+	}
+}
+
 // From the review of #2164 (scrub.go:275): where the 64 KiB window cut, only a known key prefix
 // or a name=value was replaced, so a URL's password or a bearer token cut short stayed. Markup
 // that fills the window and is stripped later puts the cut inside the title. The word the cut

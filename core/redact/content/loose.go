@@ -122,6 +122,18 @@ func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
 // "DB_PASSWORD=Sun" a clip cut short.
 var assignmentAtEnd = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*(?::=|[:=])[ \t]*["']?([^\s"']+)$`)
 
+// urlPasswordAtEnd is a URL cut inside its credentials: "scheme://user:" (the user may be
+// empty, redis://:pw) and the start of a password, with no "@" yet, at the end of a text.
+var urlPasswordAtEnd = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@:?#]*):([^\s/@?#]+)$`)
+
+// isPortAfterHost reports whether what follows the colon is a port, not a password: all digits
+// after a host ("example.com:8080", "localhost:5432"). After a plain user ("u:1234") digits are a
+// password cut short.
+func isPortAfterHost(user, v string) bool {
+	return strings.Trim(v, "0123456789") == "" &&
+		(strings.Contains(user, ".") || strings.EqualFold(user, "localhost"))
+}
+
 // RedactCutWord is for text a scan window cut: RedactCutKey, and where that finds nothing, s
 // without its last word, from its last space, line break or ">" (where markup a cleaner strips
 // ends). The window may have cut a secret of any shape short of its rule (a URL's password, a
@@ -138,10 +150,15 @@ func RedactCutWord(s string) string {
 }
 
 // RedactCutKey replaces what a clip cut short at the end of s and is too short for its rule: a
-// key's known prefix and what follows it, with the api_key marker, or the start of a value
+// URL's password before its "@" ("https://admin:S3cr"), with the password marker; a
+// key's known prefix and what follows it, with the api_key marker; or the start of a value
 // assigned to a secret's name ("DB_PASSWORD=Sun"), with its tier's marker. Only for text known to
 // be cut there: in whole text, "sk-" and "eyJ" at the end are not a key.
 func RedactCutKey(s string) (string, bool) {
+	if m := urlPasswordAtEnd.FindStringSubmatchIndex(s); m != nil && !isPortAfterHost(s[m[2]:m[3]], s[m[4]:m[5]]) {
+		// The URL rule's form: the scheme and the user kept, the password a marker.
+		return s[:m[4]] + marker(catPassword), true
+	}
 	if m := keyFragmentAtEnd.FindStringSubmatchIndex(s); m != nil {
 		return s[:m[2]] + marker(catAPIKey), true
 	}

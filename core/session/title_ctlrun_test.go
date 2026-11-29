@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+// A title stored by the old clip, cut at maxTitleLen inside a URL's password before its "@", is
+// read back with the password replaced (a fresh title is redacted whole before its clip).
+func TestRedactStoredTitle_URLPasswordCut(t *testing.T) {
+	for _, url := range []string{"https://admin:S3cretPassw0rdXYZ@db.example.com", "postgres://u:S3cretPassw0rd@db:5432/x", "redis://:S3cretPassw0rd@cache:6379"} {
+		for n := 40; n < maxTitleLen; n++ {
+			stored := cutRunes("connect "+strings.Repeat("w", n)+" "+url+" now", maxTitleLen)
+			if !strings.Contains(stored, "S3c") || strings.Contains(stored, "@") {
+				continue // the old clip did not cut inside the password
+			}
+			if got := redactStoredTitle(stored); strings.Contains(got, "S3c") || !strings.Contains(got, "[REDACTED:password]") {
+				t.Errorf("%d: %q -> %q", n, stored, got)
+			}
+		}
+	}
+}
+
 // From the review of #2164 (title.go:935): the squeeze counted each control rune, but the fold
 // makes a run of them one space, so a run of zero-width spaces or C0 controls filled the window
 // and pushed a secret past its end. A run now keeps one rune.
