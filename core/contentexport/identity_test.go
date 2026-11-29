@@ -1,0 +1,303 @@
+package contentexport
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/rossoctl/cortex/core/session"
+)
+
+// testIdentity knows one user and one host, so the tests do not depend on the machine.
+func testIdentity() *identity {
+	return newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}})
+}
+
+// identityFor builds the identity rules for c, with a user and a host that are nowhere in the
+// tests' text when c names none.
+func identityFor(t *testing.T, c IdentityConfig) *identity {
+	t.Helper()
+	if c.Users == nil {
+		c.Users = []string{"nobodyhere"}
+	}
+	if c.Hosts == nil {
+		c.Hosts = []string{"nohost"}
+	}
+	return newIdentity(newPseudonyms(), c)
+}
+
+func TestIdentity_HomePathsInEverySpelling(t *testing.T) {
+	idn := testIdentity()
+	for _, in := range []string{
+		`{"cwd":"C:\\Users\\ALICEJOHNSON\\work\\repo"}`,
+		`{"cwd":"C:/Users/ALICEJOHNSON/work"}`,
+		`{"x":"{\"p\":\"C:\\\\Users\\\\ALICEJOHNSON\\\\a\"}"}`,
+		`{"u":"file:///C%3A%5CUsers%5CALICEJOHNSON%5Ca"}`,
+		`{"p":"/home/bob/src","q":"/Users/carol.smith/Library"}`,
+		`{"tmp":"C:\\Users\\ALICEJ~1\\AppData\\Local\\Temp"}`,
+	} {
+		counts := map[string]int{}
+		out := idn.apply([]byte(in), counts)
+		if !json.Valid(out) || counts["user"] == 0 {
+			t.Errorf("%s -> %s (%v)", in, out, counts)
+		}
+		for _, name := range []string{"ALICEJOHNSON", "ALICEJ~1", "/bob/", "carol.smith"} {
+			if bytes.Contains(bytes.ToLower(out), bytes.ToLower([]byte(name))) {
+				t.Errorf("%s -> %s: %q survived", in, out, name)
+			}
+		}
+		if !bytes.Contains(out, []byte("Users")) && !bytes.Contains(out, []byte("home")) {
+			t.Errorf("%s -> %s: the path lost its shape", in, out)
+		}
+	}
+	// The shared folders stay.
+	in := `{"p":"C:\\Users\\Public\\Documents"}`
+	if out := idn.apply([]byte(in), map[string]int{}); string(out) != in {
+		t.Errorf("%s changed: %s", in, out)
+	}
+}
+
+func TestIdentity_UserAndHostAsWordsAndEmails(t *testing.T) {
+	idn := testIdentity()
+	in := `{"t":"owner AzureAD+ALICEJOHNSON on DESKTOP-K4F2TKRP\nalicejohnson's repo, mail alice.j@corp.example.net or me@us.ibm.com; Co-Authored-By: Claude <noreply@anthropic.com>; see git@github.ibm.com:org/repo and https://w3.ibm.com/x"}`
+	counts := map[string]int{}
+	out := idn.apply([]byte(in), counts)
+	if !json.Valid(out) {
+		t.Fatalf("invalid JSON: %s", out)
+	}
+	for _, gone := range []string{"alicejohnson", "K4F2TKRP", "alice.j@", "me@us.ibm.com", "github.ibm.com", "w3.ibm.com"} {
+		if bytes.Contains(bytes.ToLower(out), bytes.ToLower([]byte(gone))) {
+			t.Errorf("%q survived: %s", gone, out)
+		}
+	}
+	if !bytes.Contains(out, []byte("noreply@anthropic.com")) || !bytes.Contains(out, []byte(`\n`)) {
+		t.Errorf("the vendor address or the escape was changed: %s", out)
+	}
+	// Three addresses: the two mails, and git@github.ibm.com, an address too.
+	if counts["user"] == 0 || counts["host"] == 0 || counts["email"] != 3 {
+		t.Errorf("counts = %v", counts)
+	}
+}
+
+// The display name's words are replaced where written as a name, and nowhere else.
+func TestIdentity_DisplayNameWords(t *testing.T) {
+	// "ALICE" as a directory stores it: matched as "Alice" in prose too.
+	idn := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"x"}, Names: []string{"ALICE", "Grace", "Al"}})
+	in := `{"t":"Alice decides.\nAlice's PR; grace period; Graceful; Al Gore; Grace said so"}`
+	out := string(idn.apply([]byte(in), map[string]int{}))
+	for _, gone := range []string{"Alice"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("%q survived: %s", gone, out)
+		}
+	}
+	// "Grace" is also a word: alone it is kept, beside the rest of the name it is not
+	// (TestIdentity_NamesThatAreWords).
+	for _, kept := range []string{"grace period", "Graceful", "Al Gore", `\n`, "Grace said"} {
+		if !strings.Contains(out, kept) {
+			t.Errorf("%q was changed: %s", kept, out)
+		}
+	}
+}
+
+// A short or common user name is replaced only as a whole word, so it does not eat other words.
+func TestIdentity_ShortNamesAsWholeWords(t *testing.T) {
+	idn := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"dan", "root"}, Hosts: []string{"x"}})
+	in := `{"t":"dan ran danger.go as root"}`
+	out := string(idn.apply([]byte(in), map[string]int{}))
+	if strings.Contains(out, "dan ") || !strings.Contains(out, "danger.go") || !strings.Contains(out, "as root") {
+		t.Errorf("%s -> %s", in, out)
+	}
+}
+
+// A thinking block the identity rules changed is marked too, as one a secret changed is: its
+// signature no longer matches (from the hostile review: the marks were counted before them). In a
+// request, a JSON response and a stream.
+func TestWrite_ThinkingTheIdentityRulesChangedIsMarked(t *testing.T) {
+	thinking := `{"type":"thinking","thinking":"I will read /home/bobsmith/notes.txt","signature":"EqQB"}`
+	stream := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"read /home/bobsmith/notes.txt\"}}\n\n"
+	a := withArchive(t, func(s *session.Store) {
+		call(s, sessA, "r1", `{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[`+thinking+`]}]}`,
+			`{"content":[`+thinking+`]}`)
+		call(s, sessA, "r2", `{"messages":[]}`, stream)
+	})
+	var out bytes.Buffer
+	st, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: IdentityConfig{Users: []string{"bobsmith"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []Line
+	for _, l := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
+		var line Line
+		if err := json.Unmarshal(l, &line); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, line)
+	}
+	if bytes.Contains(out.Bytes(), []byte("bobsmith")) || len(lines) != 2 {
+		t.Fatalf("leaked, or lines lost: %s", out.Bytes())
+	}
+	if rt := lines[0].Cortex.RedactedThinking; rt == nil || strings.Join(rt.Request, ",") != "messages.1.content.0" || rt.Response != 1 {
+		t.Errorf("request and JSON response: %+v", rt)
+	}
+	if rt := lines[1].Cortex.RedactedThinking; rt == nil || rt.Response != 1 {
+		t.Errorf("stream: %+v", rt)
+	}
+	if st.ThinkingRedacted != 3 {
+		t.Errorf("stats: %d, want 3", st.ThinkingRedacted)
+	}
+}
+
+// A first name that is also a common word is replaced only beside the rest of the name, as a path
+// segment, or in an email; alone at a sentence's start it is the word (from the hostile review).
+func TestIdentity_NamesThatAreWords(t *testing.T) {
+	id := identityFor(t, IdentityConfig{Names: []string{"Mark", "Levi"}, Users: []string{"mlevi"}})
+	in := "Will this work? Mark the test as flaky. Mark Levi wrote it; so did Levi, Mark. See /docs/Mark/notes and mark.levi@corp-mail.org"
+	out := string(id.apply([]byte(in), map[string]int{}))
+	if !strings.HasPrefix(out, "Will this work? Mark the test as flaky. user-") {
+		t.Errorf("the word was replaced: %q", out)
+	}
+	if strings.Contains(out, "Levi") || strings.Count(out, "Mark") != 1 || strings.Contains(out, "mark.levi") {
+		t.Errorf("the name was kept: %q", out)
+	}
+	// From the re-check: a middle initial, and the word in lowercase or as a whole value.
+	if out := string(id.apply([]byte("by Mark J. Levi"), map[string]int{})); strings.Contains(out, "Mark") || strings.Contains(out, "Levi") {
+		t.Errorf("middle initial: %q", out)
+	}
+	id2 := identityFor(t, IdentityConfig{Names: []string{"Will", "Page"}, Users: []string{"wpage"}})
+	in2 := `{"type":"page","action":"Will","argv":["git","notes","page"],"p":"app/page/index.tsx","m":"this will page the on-call"}`
+	if out := string(id2.applyBody([]byte(in2), map[string]int{})); out != in2 {
+		t.Errorf("the words were replaced:\n%s\n-> %s", in2, out)
+	}
+}
+
+// A person named for a container account's word (Dev, Jenkins) is still matched by name (from the
+// re-check).
+func TestIdentity_PeopleNamedLikeAccounts(t *testing.T) {
+	id := identityFor(t, IdentityConfig{Names: []string{"Devon", "Jenkins"}, Users: []string{"dj"}})
+	if out := string(id.apply([]byte("Jenkins approved; ask Devon Jenkins."), map[string]int{})); strings.Contains(out, "Jenkins") {
+		t.Errorf("the name was kept: %q", out)
+	}
+}
+
+// A container's account named for an ordinary word is not replaced as a word; its home path
+// still is (from the hostile review).
+func TestIdentity_ContainerAccountsAreWords(t *testing.T) {
+	for _, u := range []string{"node", "vscode", "dev", "app"} {
+		id := identityFor(t, IdentityConfig{Users: []string{u}})
+		in := "run node index.js; see node_modules, .vscode/settings.json, the dev server and app.py in /home/" + u + "/src"
+		out := string(id.apply([]byte(in), map[string]int{}))
+		if !strings.HasPrefix(out, "run node index.js; see node_modules, .vscode/settings.json, the dev server and app.py in ") ||
+			strings.Contains(out, "/home/"+u+"/") {
+			t.Errorf("user %q: %q", u, out)
+		}
+	}
+}
+
+// Through the export, by default: the user's name is in no line, in the request or the
+// streamed response, and every line is valid JSON. The raw export keeps it.
+func TestWrite_IdentityRedactedByDefault(t *testing.T) {
+	a := withArchive(t, func(s *session.Store) {
+		call(s, sessA, "r1", `{"system":"cwd: C:\\Users\\ALICEJOHNSON\\repo","messages":[{"role":"user","content":"hi from DESKTOP-K4F2TKRP"}]}`,
+			"event: content_block_delta\ndata: {\"delta\":{\"text\":\"wrote /home/ALICEJOHNSON/a.txt\"}}\n\n")
+	})
+	cfg := IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}}
+	for _, raw := range []bool{false, true} {
+		var out bytes.Buffer
+		if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Raw: raw, Identity: cfg}); err != nil {
+			t.Fatal(err)
+		}
+		has := bytes.Contains(bytes.ToLower(out.Bytes()), []byte("alicejohnson")) || bytes.Contains(out.Bytes(), []byte("K4F2TKRP"))
+		if has != raw {
+			t.Errorf("raw=%v: the identity is there: %v\n%s", raw, has, out.Bytes())
+		}
+		for _, l := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
+			if !json.Valid(l) {
+				t.Errorf("raw=%v: invalid line %s", raw, l)
+			}
+		}
+	}
+}
+
+// Keys name paths too (~/.claude.json keys its projects by path), so they go through the rules
+// and stay unique (from the light check).
+func TestIdentity_JSONKeys(t *testing.T) {
+	id := identityFor(t, IdentityConfig{Users: []string{"bobsmith"}, Names: []string{"Dana", "Levi"}, Hosts: []string{"x"}})
+	in := `{"projects":{"C:\\Users\\bobsmith\\src\\x":{}},"Dana Levi":1,"build.lab.ibm.com":2}`
+	out := string(id.applyBody([]byte(in), map[string]int{}))
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 3 {
+		t.Fatalf("not valid, or keys lost: %v %s", err, out)
+	}
+	for _, gone := range []string{"bobsmith", "Dana", "Levi", "build.lab"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("%q kept: %s", gone, out)
+		}
+	}
+	// Two paths with one pseudonym stay two keys.
+	out = string(id.applyBody([]byte(`{"C:\\Users\\bobsmith\\a":1,"C:\\Users\\BOBSMITH\\a":2}`), map[string]int{}))
+	var two map[string]any
+	if err := json.Unmarshal([]byte(out), &two); err != nil || len(two) != 2 || strings.Contains(strings.ToLower(out), "bobsmith") {
+		t.Errorf("collision: %v %s", err, out)
+	}
+}
+
+// The JSON layer reads an array of strings as one command line and a {"name":..,"value":..}
+// pair together, for the secret rules. The identity rules still see each element and each value
+// on its own: an argv and a Kubernetes env entry with a home path.
+func TestIdentity_ArgvAndNameValuePairs(t *testing.T) {
+	id := identityFor(t, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
+	for _, in := range []string{
+		`{"command":["cp","/home/bobsmith/src/x","/tmp/y"]}`,
+		`{"args":["--config","C:\\Users\\bobsmith\\.kube\\config"]}`,
+		`{"env":[{"name":"HOME","value":"/home/bobsmith"}]}`,
+		`{"env":[{"name":"DB_PASSWORD","value":"/home/bobsmith/.pw"}]}`,
+		// With a blank or an empty element beside it (from the re-check).
+		`{"command":["cat","/home/bobsmith/notes and more.txt",""]}`,
+	} {
+		out := string(id.applyBody([]byte(in), map[string]int{}))
+		if !json.Valid([]byte(out)) {
+			t.Errorf("not valid: %s", out)
+		}
+		if strings.Contains(out, "bobsmith") {
+			t.Errorf("kept:\n%s\n-> %s", in, out)
+		}
+	}
+}
+
+// A value the stream cut across deltas is seen whole: an email cut mid-word, a home path, a
+// streamed tool call's path (from the hostile review). The stream's lines and framing stay.
+func TestIdentity_ValuesSplitAcrossDeltas(t *testing.T) {
+	id := identityFor(t, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
+	tool := func(s string) string {
+		b, _ := json.Marshal(s)
+		return `data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":` + string(b) + "}}\n\n"
+	}
+	text := func(s string) string {
+		b, _ := json.Marshal(s)
+		return `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":` + string(b) + "}}\n\n"
+	}
+	for _, in := range []string{
+		tool(`{"path":"/home/bo`) + tool(`bsmith/src/x"}`),
+		text("Mail ali") + text("ce@corp-mail.org today"),
+		text(`see C:\Users\bo`) + text(`bsmith\x and /home/bob`) + text("smith/y"),
+		// Two values far apart in one block (from the re-check).
+		text("Mail ali") + text("ce@corp-mail.org. "+strings.Repeat("more prose ", 140)) + text("see /home/bo") + text("bsmith/y"),
+	} {
+		out := string(id.applyBody([]byte(in), map[string]int{}))
+		for _, gone := range []string{"bobsmith", "smith", "ali", "ce@corp"} {
+			if strings.Contains(out, gone) {
+				t.Errorf("%q kept:\n%s\n-> %s", gone, in, out)
+			}
+		}
+		if strings.Count(out, "\n\n") != strings.Count(in, "\n\n") {
+			t.Errorf("framing changed:\n%s", out)
+		}
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n\n") {
+			if !json.Valid([]byte(strings.TrimPrefix(l, "data: "))) {
+				t.Errorf("invalid line %q", l)
+			}
+		}
+	}
+}
