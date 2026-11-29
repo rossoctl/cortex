@@ -16,6 +16,18 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 		"token\x1b[31m" + key,
 		"token\x1b[31m" + key + "\x1b[0m done",
 		"fix\x1b[1;31m" + key,
+		// From the hostile review: a CSI inside an OSC, other escape kinds whose leftover the
+		// fold shows glued to the key, and a CSI longer than 64 bytes.
+		"fix \x1b]0;token\x1b[31m" + key + "\a",
+		"token\x1b(B" + key,
+		"token\x1b[m\x1b(B" + key,
+		"token\x1b7" + key,
+		"token\u009b31m" + key,
+		"\x1bP1" + key + "\x1b\\",
+		"\x1b_x" + key,
+		"token\x1b[1" + key,
+		"token\x1b[" + strings.Repeat("0;", 32) + "31m" + key,
+		"token\x1b" + key,
 	} {
 		if got := sanitizeTitle(in); strings.Contains(got, "GGGGGGGG") {
 			t.Errorf("%q\n -> %q, still holds the key", in, got)
@@ -27,6 +39,8 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 		"fix \x1b]0;DB_PASSWORD=Sunflower\nDB_HOST=db\x07 done",
 		"fix \x1b]0;DB_PASSWORD=Sunflower\nDB_HOST=db\x1b\\ done",
 		"\x1b]2;login:\nDB_PASSWORD=Sunflower\nDB_HOST=db\x07",
+		"fix \x1b]0;DB_PASSWORD\x1b[0m=Sunflower\nDB_HOST=db\a",
+		"fix \u009d0;DB_PASSWORD=Sunflower\nDB_HOST=db\u009c done",
 	} {
 		if got := sanitizeTitle(in); strings.Contains(got, "Sunflower") {
 			t.Errorf("%q\n -> %q, still holds the password", in, got)

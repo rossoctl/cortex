@@ -264,9 +264,13 @@ func isNameByte(c byte) bool { return isTokenByte(c) || c == '.' }
 // atWordEnd is the end of an "@" and a word after a name that ends at end, where an assignment
 // follows them, or end: DB_PASS_1@PRIMARY=..., a password for one of several hosts, is one name,
 // as JSON reads it as a key. The word has no dot, so an address (pass@example.com: ...) is not a
-// name. keywordPattern's name takes the same "@" word.
+// name. Nor is the eval metric, "pass" alone before the "@" (pass@n: 72%, PASS@ONE). keywordPattern
+// and RedactCutKey's assignmentAtEnd take the same "@" word.
 func atWordEnd(text string, end int) int {
 	if end >= len(text) || text[end] != '@' {
+		return end
+	}
+	if end >= 4 && strings.EqualFold(text[end-4:end], "pass") && (end == 4 || !isNameByte(text[end-5])) {
 		return end
 	}
 	e := end + 1
