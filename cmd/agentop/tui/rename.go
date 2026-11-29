@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +83,9 @@ type nicknameSaves struct {
 	// pending is the name asked for each session and not yet in the file.
 	pending map[string]string
 	seq     int
+	// unshown are the failed saves the viewer has not flashed, by seq: one that fails after the
+	// viewer quit is reported on stderr instead (unreported).
+	unshown map[int]string
 	shown   map[string]int // the seq of the save each session shows (UI goroutine only)
 	wg      sync.WaitGroup
 }
@@ -108,8 +113,41 @@ func (s *nicknameSaves) save(id, name string) tea.Cmd {
 			delete(s.pending, id) // not when a newer name came while this one was written
 		}
 		s.seq++
+		if err != nil {
+			if s.unshown == nil {
+				s.unshown = map[int]string{}
+			}
+			s.unshown[s.seq] = fmt.Sprintf("renaming session %s to %q failed: %v", id, name, err)
+		}
 		return nicknameSavedMsg{id: id, name: name, err: err, seq: s.seq}
 	}
+}
+
+// shownFailure marks the failed save seq as flashed by the viewer.
+func (s *nicknameSaves) shownFailure(seq int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.unshown, seq)
+}
+
+// unreported are the failed saves the viewer never flashed (it had quit), in the order they
+// were written.
+func (s *nicknameSaves) unreported() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seqs := make([]int, 0, len(s.unshown))
+	for q := range s.unshown {
+		seqs = append(seqs, q)
+	}
+	sort.Ints(seqs)
+	out := make([]string, len(seqs))
+	for i, q := range seqs {
+		out[i] = s.unshown[q]
+	}
+	return out
 }
 
 // pendingName is the name asked for id that is not in the file yet.
@@ -138,10 +176,20 @@ func (s *nicknameSaves) wait(d time.Duration) bool {
 	}
 }
 
-// nicknameSaved shows a saved nickname, or says the save failed. A save's message that arrives
-// after a later save's is not shown: the file holds the later name.
+// nicknameSaved shows a saved nickname, or says the save failed. A successful save's message
+// that arrives after a later successful save's is not shown: the file holds the later name. A
+// failure changes nothing in the file, so it is flashed but does not hide an earlier success
+// whose message comes after it.
 func (m *model) nicknameSaved(msg nicknameSavedMsg) {
-	if s := m.saves; s != nil {
+	s := m.saves
+	if msg.err != nil {
+		if s != nil {
+			s.shownFailure(msg.seq)
+		}
+		m.setFlash("rename failed: " + msg.err.Error())
+		return
+	}
+	if s != nil {
 		if s.shown == nil {
 			s.shown = map[string]int{}
 		}
@@ -149,10 +197,6 @@ func (m *model) nicknameSaved(msg nicknameSavedMsg) {
 			return
 		}
 		s.shown[msg.id] = msg.seq
-	}
-	if msg.err != nil {
-		m.setFlash("rename failed: " + msg.err.Error())
-		return
 	}
 	if m.sessionsData == nil {
 		m.sessionsData = map[string]SessionMetadata{}

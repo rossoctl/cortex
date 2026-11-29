@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,6 +207,44 @@ func TestRenameTwiceBeforeTheSaveLands(t *testing.T) {
 	<-done
 	if !m.saves.wait(time.Second) {
 		t.Error("wait timed out after the save finished")
+	}
+}
+
+// From the review of #2173: a failed save changes nothing in the file, so its message, arriving
+// first, does not hide an earlier success; and a failure the viewer never showed (it had quit)
+// is kept for Run to report.
+func TestRenameFailuresAfterSuccessAndAfterQuit(t *testing.T) {
+	m := newSessionsModelForTest(t, "s1")
+	orig := saveNickname
+	t.Cleanup(func() { saveNickname = orig })
+	fail := false
+	saveNickname = func(string, string) error {
+		if fail {
+			return errors.New("locked")
+		}
+		return nil
+	}
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("good")
+	msgA := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})() // seq 1, saved
+	fail = true
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("bad")
+	msgB := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})() // seq 2, failed
+	m.Update(msgB)
+	m.Update(msgA)
+	if got := m.sessionTitleFor("s1", "served"); got != "good" {
+		t.Errorf("title %q, want the saved name", got)
+	}
+	if u := m.saves.unreported(); len(u) != 0 {
+		t.Errorf("a flashed failure is still unreported: %q", u)
+	}
+	// A failure whose message never arrives (the viewer quit) is reported after.
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("lost")
+	_ = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})()
+	if u := m.saves.unreported(); len(u) != 1 || !strings.Contains(u[0], "lost") || !strings.Contains(u[0], "locked") {
+		t.Errorf("unreported = %q, want the lost rename", u)
 	}
 }
 

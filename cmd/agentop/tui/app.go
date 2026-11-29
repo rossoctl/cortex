@@ -3076,6 +3076,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 		fmt.Fprintln(os.Stderr, "agentop: a session rename was still waiting for "+
 			"~/.cortex/session-metadata.json (another harvest holds it) and was not saved")
 	}
+	// A save that failed after the viewer quit never reached its flash: say it here.
+	for _, e := range m.saves.unreported() {
+		fmt.Fprintln(os.Stderr, "agentop: "+e)
+	}
 	return err
 }
 
