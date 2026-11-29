@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -108,26 +109,39 @@ func TestSearchDoc_TheCurrentRowSurvivesARedrawOfTheSameText(t *testing.T) {
 // GROWTH, NOT A TIME: CI runs under -race, which makes this ~20x slower than a laptop, so no one
 // bound fits both. Four times the line is about four times the work when the render is linear and
 // about sixteen when it is quadratic, on any machine.
+//
+// ROBUST TO A NOISY RUNNER (#2165): a neighbour that slowed only the large line's runs pushed the
+// ratio past 8. So the two sizes are timed in turn (small, large, small, ...), each taking its
+// best of 7, so both see the same load. And a ratio over 8 is measured again, up to 3 attempts:
+// a quadratic render is over 8 every time, a burst of load is not.
 func TestSearchDoc_RenderIsLinearInALongLine(t *testing.T) {
-	render := func(n int) time.Duration {
-		line := `  "completion": "` + strings.Repeat("filler words here ", n) + `",`
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			var d searchDoc
-			d.setLines([]string{line}, 200)
-			start := time.Now()
-			d.render("words")
-			best = min(best, time.Since(start)) // timing: measures how the cost scales
-			if len(d.matches) == 0 {
-				t.Fatal("no matches")
-			}
+	line := func(n int) string { return `  "completion": "` + strings.Repeat("filler words here ", n) + `",` }
+	smallLine, largeLine := line(3000), line(12000)
+	render := func(l string) time.Duration {
+		var d searchDoc
+		d.setLines([]string{l}, 200)
+		start := time.Now()
+		d.render("words")
+		took := time.Since(start) // timing: measures how the cost scales
+		if len(d.matches) == 0 {
+			t.Fatal("no matches")
 		}
-		return best
+		return took
 	}
-	small, large := render(3000), render(12000)
-	if growth := float64(large) / float64(small); growth > 8 {
-		t.Errorf("4x the line took %.1fx the time (%v → %v): render is not linear", growth, small, large)
+	var growths []string
+	for range 3 {
+		small, large := time.Duration(1<<63-1), time.Duration(1<<63-1)
+		for range 7 {
+			small = min(small, render(smallLine))
+			large = min(large, render(largeLine))
+		}
+		growth := float64(large) / float64(max(small, time.Microsecond))
+		if growth <= 8 {
+			return
+		}
+		growths = append(growths, fmt.Sprintf("%.1fx (%v → %v)", growth, small, large))
 	}
+	t.Errorf("4x the line took %s the time in each of 3 attempts: render is not linear", strings.Join(growths, ", "))
 }
 
 // The gutter takes two columns from the wrap and marks every row of the cursor's line.
