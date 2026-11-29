@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // localConfigMode is the permission a config file gets when Apply has to
@@ -214,7 +216,7 @@ func (s FileStore) Apply(ctx context.Context, payload []byte) (time.Time, error)
 	// Before the rename, so the poll's "did last_success move past this?"
 	// comparison cannot be beaten by the reload it is waiting for.
 	applyTime := time.Now()
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := fsutil.Rename(tmpName, target); err != nil {
 		return time.Time{}, fmt.Errorf("replace %s: %w", target, err)
 	}
 	tmpName = "" // renamed away; nothing left to clean up

@@ -9,7 +9,7 @@ import (
 
 // The viewer's read while a harvest or a rename saves the file: on Windows a plain open met the
 // save's rename as a sharing violation, and the launch showed no titles. It now waits for the
-// save (claude.OpenMetadata).
+// save (fsutil.Open).
 func TestLoadSessionMetadata_WhileASaveRenames(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session-metadata.json")
 	meta := map[string]claude.SessionMetadata{"a": {Title: "t"}}

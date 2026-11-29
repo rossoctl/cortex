@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/storage"
 )
 
@@ -393,7 +394,7 @@ func (s *Store) write(snap snapshot) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("filestore: %w", err)
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := fsutil.Rename(tmp, s.path); err != nil {
 		return fmt.Errorf("filestore: %w", err)
 	}
 	return nil

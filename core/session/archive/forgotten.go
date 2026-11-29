@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // forgetFile holds one forget record per line, in the archive root next to data/, so a clear
@@ -157,7 +159,7 @@ func (a *Archive) compactForgotten(now time.Time) {
 	tmp := filepath.Join(a.root, "."+forgetFile+".tmp")
 	err := writeSync(tmp, os.O_TRUNC, buf)
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = fsutil.Rename(tmp, path)
 	}
 	if err == nil {
 		err = syncDir(a.root)

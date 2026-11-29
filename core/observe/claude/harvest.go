@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // ConfigDirEnv is the variable Claude Code itself honours for relocating its config
@@ -585,7 +587,7 @@ func harvestedAt(m SessionMetadata, want string) time.Time {
 // A file holding JSON `null` decodes to a nil map, which is indistinguishable from an
 // empty object for merging purposes, so it is normalised rather than refused.
 func ReadMetadata(path string) (map[string]SessionMetadata, error) {
-	f, err := OpenMetadata(path) // os.Open, retried on Windows while a save holds the file
+	f, err := fsutil.Open(path) // os.Open, retried on Windows while a save holds the file
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]SessionMetadata{}, nil
@@ -847,8 +849,8 @@ func SaveMetadata(path string, meta map[string]SessionMetadata) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	// replaceFile: os.Rename, retried on Windows while a reader has the file open.
-	if err := replaceFile(tmp, path); err != nil {
+	// fsutil.Rename: os.Rename, retried on Windows while a reader has the file open.
+	if err := fsutil.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
