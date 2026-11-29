@@ -123,15 +123,22 @@ func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
 var assignmentAtEnd = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*(?::=|[:=])[ \t]*["']?([^\s"']+)$`)
 
 // urlPasswordAtEnd is a URL cut inside its credentials: "scheme://user:" (the user may be
-// empty, redis://:pw) and the start of a password, with no "@" yet, at the end of a text.
-var urlPasswordAtEnd = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@:?#]*):([^\s/@?#]+)$`)
+// empty, redis://:pw) and the start of a password, with no "@" yet, at the end of a text. A
+// bracketed IPv6 host ("http://[::1]:8080") is no user: "[" cannot start one.
+var urlPasswordAtEnd = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@:?#\[\]]*):([^\s/@?#]+)$`)
 
-// isPortAfterHost reports whether what follows the colon is a port, not a password: all digits
-// after a host ("example.com:8080", "localhost:5432"). After a plain user ("u:1234") digits are a
-// password cut short.
-func isPortAfterHost(user, v string) bool {
-	return strings.Trim(v, "0123456789") == "" &&
-		(strings.Contains(user, ".") || strings.EqualFold(user, "localhost"))
+// isPort reports whether what follows "host:" is a port: 1 to 5 digits, at most 65535. With no
+// "@" yet, "mysql://db:3306" and "mysql://root:1234" look the same, so digits are kept whatever
+// comes before them; the URL rule still takes a numeric password once its "@" is there.
+func isPort(v string) bool {
+	if len(v) == 0 || len(v) > 5 || strings.Trim(v, "0123456789") != "" {
+		return false
+	}
+	n := 0
+	for _, c := range v {
+		n = n*10 + int(c-'0')
+	}
+	return n >= 1 && n <= 65535
 }
 
 // RedactCutWord is for text a scan window cut: RedactCutKey, and where that finds nothing, s
@@ -155,7 +162,7 @@ func RedactCutWord(s string) string {
 // assigned to a secret's name ("DB_PASSWORD=Sun"), with its tier's marker. Only for text known to
 // be cut there: in whole text, "sk-" and "eyJ" at the end are not a key.
 func RedactCutKey(s string) (string, bool) {
-	if m := urlPasswordAtEnd.FindStringSubmatchIndex(s); m != nil && !isPortAfterHost(s[m[2]:m[3]], s[m[4]:m[5]]) {
+	if m := urlPasswordAtEnd.FindStringSubmatchIndex(s); m != nil && !isPort(s[m[4]:m[5]]) {
 		// The URL rule's form: the scheme and the user kept, the password a marker.
 		return s[:m[4]] + marker(catPassword), true
 	}

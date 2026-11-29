@@ -50,6 +50,31 @@ func TestRedactStoredTitles_URLPasswordCut(t *testing.T) {
 	}
 }
 
+// From the light re-check of 624c08b0: a port at the clip is kept, and when the text before an
+// end marker is shortened, no piece of a word is glued to the marker ("w w ... w o[REDACTED…").
+func TestRedactStoredTitles_MarkerStandsAlone(t *testing.T) {
+	lead := strings.Repeat("w ", 30)
+	clip := func(s string) string { return string([]rune(s)[:MaxTitleLen]) }
+	m := map[string]SessionMetadata{"s": {Title: clip(lead + "open redis://redis:6379 now")}}
+	RedactStoredTitles(m)
+	if got := m["s"].Title; strings.Contains(got, "REDACTED") {
+		t.Errorf("a port: %q", got)
+	}
+	for n := 0; n < 20; n++ {
+		stored := clip(strings.Repeat("w ", 25) + strings.Repeat("x", n) + " open https://admin:S3cretPassw0rdXYZ@db now")
+		if !strings.Contains(stored, "S3c") || strings.Contains(stored, "@") {
+			continue
+		}
+		m := map[string]SessionMetadata{"s": {Title: stored}}
+		RedactStoredTitles(m)
+		got := m["s"].Title
+		j := strings.Index(got, "[REDACTED")
+		if strings.Contains(got, "S3c") || j < 1 || got[j-1] != ' ' && got[j-1] != ':' || len([]rune(got)) > MaxTitleLen {
+			t.Errorf("%d: %q -> %q", n, stored, got)
+		}
+	}
+}
+
 // From the review of #2164 (scrub.go:275): where the 64 KiB window cut, only a known key prefix
 // or a name=value was replaced, so a URL's password or a bearer token cut short stayed. Markup
 // that fills the window and is stripped later puts the cut inside the title. The word the cut

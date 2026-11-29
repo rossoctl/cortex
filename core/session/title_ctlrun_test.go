@@ -3,6 +3,7 @@ package session
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // A title stored by the old clip, cut at maxTitleLen inside a URL's password before its "@", is
@@ -17,6 +18,27 @@ func TestRedactStoredTitle_URLPasswordCut(t *testing.T) {
 			if got := redactStoredTitle(stored); strings.Contains(got, "S3c") || !strings.Contains(got, "[REDACTED:password]") {
 				t.Errorf("%d: %q -> %q", n, stored, got)
 			}
+		}
+	}
+}
+
+// From the light re-check of 624c08b0: a port at the clip is kept, and when the text before an
+// end marker is shortened, no piece of a word is glued to the marker ("w w ... w o[REDACTED…").
+func TestRedactStoredTitle_MarkerStandsAlone(t *testing.T) {
+	lead := strings.Repeat("w ", 30)
+	stored := cutRunes(lead+"open redis://redis:6379 now", maxTitleLen)
+	if got := redactStoredTitle(stored); strings.Contains(got, "REDACTED") {
+		t.Errorf("a port: %q -> %q", stored, got)
+	}
+	for n := 0; n < 20; n++ {
+		stored := cutRunes(strings.Repeat("w ", 25)+strings.Repeat("x", n)+" open https://admin:S3cretPassw0rdXYZ@db now", maxTitleLen)
+		if !strings.Contains(stored, "S3c") || strings.Contains(stored, "@") {
+			continue
+		}
+		got := redactStoredTitle(stored)
+		j := strings.Index(got, "[REDACTED")
+		if strings.Contains(got, "S3c") || j < 1 || got[j-1] != ' ' && got[j-1] != ':' || utf8.RuneCountInString(got) > maxTitleLen {
+			t.Errorf("%d: %q -> %q", n, stored, got)
 		}
 	}
 }

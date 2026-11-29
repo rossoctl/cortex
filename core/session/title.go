@@ -1024,8 +1024,16 @@ func fitEndMarker(t string, n int) string {
 	if room <= 0 {
 		return strings.TrimRight(dropSeveredMarker(cutRunes(t, n)), " ")
 	}
+	pre := cutRunes(t[:j], room)
+	if pre != t[:j] {
+		// Shortened at a word's start, so no piece of a word ("o" of "open redis://…") is glued
+		// to the marker; the marker stands as a word of its own.
+		if i := strings.LastIndexByte(pre, ' '); i >= 0 {
+			return strings.TrimRight(dropSeveredMarker(pre[:i]), " ") + " " + mark
+		}
+	}
 	// Shortening can cut an earlier marker in turn: drop what is left of it.
-	return strings.TrimRight(dropSeveredMarker(cutRunes(t[:j], room)), " ") + mark
+	return strings.TrimRight(dropSeveredMarker(pre), " ") + mark
 }
 
 // cutRunes is t cut to at most n runes.

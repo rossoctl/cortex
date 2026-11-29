@@ -505,6 +505,12 @@ func fitEndMarker(t string) string {
 		return strings.TrimSpace(string(r[:MaxTitleLen]))
 	}
 	if len(pre) > room {
+		// Shortened at a word's start, so no piece of a word ("o" of "open redis://…") is glued
+		// to the marker; the marker stands as a word of its own.
+		p := string(pre[:room])
+		if i := strings.LastIndexByte(p, ' '); i >= 0 {
+			return strings.TrimSpace(dropSeveredMarker(p[:i])) + " " + mark
+		}
 		pre = pre[:room]
 	}
 	// Shortening can cut an earlier marker in turn: drop what is left of it.
