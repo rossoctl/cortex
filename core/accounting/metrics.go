@@ -250,6 +250,7 @@ func (s *Sink) Observe(meta accountant.RequestMeta, u accountant.Usage, output i
 
 // ObserveSized is Observe, with a tokensBefore this version ignores. accountant v0.11.0+ gates
 // every call on the library's own measure (Result.MessageTokens); a host size is no longer read.
+//
 // Deprecated: call Observe instead. Kept only so that an external caller of the pre-cortex#2159
 // signature still builds; a nonzero tokensBefore no longer applies a size gate of its own.
 func (s *Sink) ObserveSized(meta accountant.RequestMeta, u accountant.Usage, output int, res accountant.Result, endpoint string, promptTotal int, firstOnThread bool, tokensBefore int) {
