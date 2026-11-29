@@ -239,7 +239,23 @@ func TestRenameFailuresAfterSuccessAndAfterQuit(t *testing.T) {
 	if u := m.saves.unreported(); len(u) != 0 {
 		t.Errorf("a flashed failure is still unreported: %q", u)
 	}
+	// A failure older than a success already shown is not flashed: the file holds the new name.
+	fail = true
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("older")
+	msgC := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})() // seq 3, failed
+	fail = false
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("newer")
+	msgD := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})() // seq 4, saved
+	m.flash = ""
+	m.Update(msgD)
+	m.Update(msgC)
+	if got := m.sessionTitleFor("s1", "served"); got != "newer" || strings.Contains(m.flash, "failed") {
+		t.Errorf("title %q, flash %q: want newer, and no failure flash", got, m.flash)
+	}
 	// A failure whose message never arrives (the viewer quit) is reported after.
+	fail = true
 	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	m.renameInput.SetValue("lost")
 	_ = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})()

@@ -179,14 +179,17 @@ func (s *nicknameSaves) wait(d time.Duration) bool {
 // nicknameSaved shows a saved nickname, or says the save failed. A successful save's message
 // that arrives after a later successful save's is not shown: the file holds the later name. A
 // failure changes nothing in the file, so it is flashed but does not hide an earlier success
-// whose message comes after it.
+// whose message comes after it, and one older than a success already shown is not flashed.
 func (m *model) nicknameSaved(msg nicknameSavedMsg) {
 	s := m.saves
 	if msg.err != nil {
 		if s != nil {
 			s.shownFailure(msg.seq)
+			if msg.seq < s.shown[msg.id] {
+				return // a later save of this session succeeded: the file holds its name
+			}
 		}
-		m.setFlash("rename failed: " + msg.err.Error())
+		m.setFlash(fmt.Sprintf("rename to %q failed: %v", msg.name, msg.err))
 		return
 	}
 	if s != nil {

@@ -3074,7 +3074,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// then say so. The alt screen is down by now, so the warning reaches the terminal.
 	if !m.saves.wait(renameQuitWait) {
 		fmt.Fprintln(os.Stderr, "agentop: a session rename was still waiting for "+
-			"~/.cortex/session-metadata.json (another harvest holds it) and was not saved")
+			"~/.cortex/session-metadata.json (another harvest holds it) and may not have been saved")
 	}
 	// A save that failed after the viewer quit never reached its flash: say it here.
 	for _, e := range m.saves.unreported() {
