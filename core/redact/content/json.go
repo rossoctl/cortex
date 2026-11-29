@@ -373,7 +373,14 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 		segs[i] = argvSeg{start: line.Len(), pre: pre, q: len(q)}
 		line.WriteString(t[:pre])
 		line.WriteString(q)
-		line.WriteString(t[pre:])
+		if q == `"` && strings.Contains(t[pre:], `"`) {
+			// Both quote kinds: the line writes the value's own `"` as "'", one byte for one, so
+			// the quote closes where the argument ends and every offset maps back as it is. The
+			// line is only read, never output.
+			line.WriteString(strings.ReplaceAll(t[pre:], `"`, "'"))
+		} else {
+			line.WriteString(t[pre:])
+		}
 		line.WriteString(q)
 		segs[i].end = line.Len()
 	}
@@ -419,7 +426,7 @@ func (sg argvSeg) elem(p, n int) int {
 // argvQuote says how an argv element is shown on the joined line: quoted from pre on, with q,
 // when it holds whitespace. The quote goes after an attached flag, as a shell shows one:
 // "-p" in "-pa b", "--password=" in "--password=a b". q is "'", or `"` when the text holds a
-// "'", or "" when it holds both or no whitespace.
+// "'" (array writes the text's own `"` as "'" when it holds both), or "" with no whitespace.
 func argvQuote(t string) (pre int, q string) {
 	if !strings.ContainsAny(t, " \t\n\r") {
 		return 0, ""
@@ -432,13 +439,10 @@ func argvQuote(t string) (pre int, q string) {
 			pre = 2
 		}
 	}
-	switch {
-	case !strings.Contains(t, "'"):
+	if !strings.Contains(t, "'") {
 		return pre, "'"
-	case !strings.Contains(t, `"`):
-		return pre, `"`
 	}
-	return 0, ""
+	return pre, `"`
 }
 
 func isAlnumByte(c byte) bool {

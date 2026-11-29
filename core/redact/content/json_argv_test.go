@@ -22,6 +22,9 @@ func TestJSON_ArgvArray(t *testing.T) {
 		// The flag and its spaced value in one element, alone or first.
 		`{"args":["--password=Tr0ub4dor 3xyz!"]}`,
 		`{"args":["--password=Tr0ub4dor 3xyz!","--host","db"]}`,
+		// From the review of #2173: whitespace and both quote kinds in one argument.
+		`{"argv":["psql","--password","part 'x' \"` + pw + `\""]}`,
+		`{"argv":["psql","--password=it's \"` + pw + `\" now"]}`,
 		`{"argv":["curl","-u","admin:` + pw + ` it's"]}`,
 	} {
 		out, st := redactJSON(in)
