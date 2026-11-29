@@ -7,7 +7,8 @@ import (
 )
 
 // LazyJWKSVerifier wraps JWKSVerifier with lazy initialization.
-// The JWKS keys are fetched on the first Verify() call, not at construction time.
+// Initialization includes the first JWKS key fetch, and it runs on the first
+// Verify() call, not at construction time.
 // This avoids blocking startup on an HTTP call to the JWKS endpoint.
 //
 // Unlike sync.Once, initialization is retried on failure so that a temporarily
@@ -33,12 +34,18 @@ func NewLazyJWKSVerifier(jwksURL, issuer string, opts ...JWKSOption) *LazyJWKSVe
 }
 
 // Verify initializes the underlying JWKSVerifier on first call, then delegates.
-// If initialization fails, it retries on the next call rather than caching the error.
+// If initialization (including the first key fetch) fails, it retries on the
+// next call rather than caching the error.
 func (v *LazyJWKSVerifier) Verify(ctx context.Context, tokenStr string, audiences []string) (*Claims, error) {
 	v.mu.Lock()
 	if v.inner == nil {
 		inner, err := NewJWKSVerifier(ctx, v.jwksURL, v.issuer, v.opts...)
 		if err != nil {
+			v.mu.Unlock()
+			return nil, fmt.Errorf("JWKS verifier init: %w", err)
+		}
+		// A failed first fetch leaves the cache empty for good, so keep only a verifier that has keys.
+		if err := inner.fetch(ctx); err != nil {
 			v.mu.Unlock()
 			return nil, fmt.Errorf("JWKS verifier init: %w", err)
 		}

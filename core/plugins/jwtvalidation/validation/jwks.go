@@ -51,6 +51,14 @@ func NewJWKSVerifier(ctx context.Context, jwksURL, issuer string, opts ...JWKSOp
 	}, nil
 }
 
+// fetch loads the key set from the JWKS endpoint now.
+func (v *JWKSVerifier) fetch(ctx context.Context) error {
+	if _, err := v.cache.Refresh(ctx, v.jwksURL); err != nil {
+		return fmt.Errorf("fetching JWKS: %w", err)
+	}
+	return nil
+}
+
 // Verify parses and validates a JWT token against the cached JWKS.
 // Checks signature, expiration, issuer, and audience.
 // The token is accepted if its aud claim contains any of the expected audiences.
