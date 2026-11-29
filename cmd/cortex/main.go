@@ -1056,7 +1056,8 @@ func main() {
 		// matching presents as "the bridge broke my tool", with nothing tying the
 		// symptom back to the typo.
 		decision, derr := tlsbridge.NewDecision(tlsbridge.DecisionOpts{
-			Ports: ports, SkipHosts: cfg.TLSBridge.PassthroughHosts, FailClosed: cfg.TLSBridge.FailClosed,
+			Ports: ports, SkipHosts: cfg.TLSBridge.PassthroughHosts,
+			ExtraSkipHosts: cfg.TLSBridge.PassthroughHostsExtra, FailClosed: cfg.TLSBridge.FailClosed,
 		})
 		if derr != nil {
 			fatalf("tls-bridge: %v", derr)

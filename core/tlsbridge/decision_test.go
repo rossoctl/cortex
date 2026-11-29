@@ -1,6 +1,7 @@
 package tlsbridge
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -188,6 +189,61 @@ func TestDecisionOpts_ExplicitEmptyDisablesDefaults(t *testing.T) {
 	}
 	if v, _ := own.Classify("pinned.example.com", 443, tlsHello); v != Passthrough {
 		t.Error("an explicit list should still be honoured")
+	}
+}
+
+// passthrough_hosts_extra adds to whichever list applies (#2149): to the defaults when
+// passthrough_hosts is unset, so one more host does not mean copying the whole default list
+// and keeping it in step with releases; to an explicit list when one is set; and to nothing
+// under fail_closed, whose defaults are dropped.
+func TestDecisionOpts_ExtraAddsToTheListThatApplies(t *testing.T) {
+	extra := []string{"github.example.com", "*.registry.example.com"}
+	cases := []struct {
+		name      string
+		opts      DecisionOpts
+		tunnelled []string
+		bridged   []string
+	}{
+		{"defaults", DecisionOpts{ExtraSkipHosts: extra},
+			[]string{"github.example.com", "a.registry.example.com", "api.github.com", "pypi.org"},
+			[]string{"api.anthropic.com", "example.com"}},
+		{"explicit list", DecisionOpts{SkipHosts: []string{"pinned.example.com"}, ExtraSkipHosts: extra},
+			[]string{"github.example.com", "a.registry.example.com", "pinned.example.com"},
+			[]string{"api.github.com", "api.anthropic.com"}},
+		{"explicit empty list", DecisionOpts{SkipHosts: []string{}, ExtraSkipHosts: extra},
+			[]string{"github.example.com"},
+			[]string{"api.github.com"}},
+		{"fail_closed", DecisionOpts{FailClosed: true, ExtraSkipHosts: extra},
+			[]string{"github.example.com", "a.registry.example.com"},
+			[]string{"api.github.com", "api.anthropic.com"}},
+	}
+	for _, c := range cases {
+		d := mustDecision(t, c.opts)
+		for _, h := range c.tunnelled {
+			if d.Intercepts(h, 443) {
+				t.Errorf("%s: %s is intercepted, want it tunnelled", c.name, h)
+			}
+		}
+		for _, h := range c.bridged {
+			if !d.Intercepts(h, 443) {
+				t.Errorf("%s: %s is tunnelled, want it intercepted", c.name, h)
+			}
+		}
+	}
+}
+
+// A bad extra pattern is refused like a bad passthrough_hosts one, and the error names the key
+// it is in.
+func TestNewDecision_RejectsUnusableExtraPatterns(t *testing.T) {
+	for _, bad := range [][]string{{"*"}, {"github.example.com:443"}, {""}} {
+		_, err := NewDecision(DecisionOpts{ExtraSkipHosts: bad})
+		if err == nil {
+			t.Errorf("NewDecision(extra %q) should have failed", bad)
+			continue
+		}
+		if !strings.Contains(err.Error(), "passthrough_hosts_extra") {
+			t.Errorf("NewDecision(extra %q) = %v, want it to name passthrough_hosts_extra", bad, err)
+		}
 	}
 }
 

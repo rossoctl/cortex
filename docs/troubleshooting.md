@@ -246,11 +246,25 @@ on agent↔LLM and agent↔tool messages; none of them has anything to say about
 module download. Intercepting those hosts produced no observability and broke every
 Go tool, which is the worst of both.
 
-To see the list, or to override it, set `tls_bridge.passthrough_hosts` in
-`~/.cortex/config.yaml`. An explicit list **replaces** the default rather than adding
-to it, and `passthrough_hosts: []` intercepts everything. Never list an inference
-endpoint there: it would silently stop every plugin on that traffic, with no error
-anywhere to notice it by.
+The list is `DefaultPassthroughHosts` in `core/tlsbridge/decision.go`. To pass more
+hosts through, such as a GitHub Enterprise server or an internal package mirror whose
+tools cannot be told to trust the bridge CA, list them under
+`tls_bridge.passthrough_hosts_extra` in `~/.cortex/config.yaml`. They are added to the
+default list, which stays as it is:
+
+```yaml
+tls_bridge:
+  passthrough_hosts_extra:
+    - github.example.com
+    - "*.registry.example.com"
+```
+
+To override the list itself, set `tls_bridge.passthrough_hosts`. An explicit list
+**replaces** the default rather than adding to it, and `passthrough_hosts: []`
+intercepts everything; `passthrough_hosts_extra` still adds to either. A change to
+either key needs a restart: a reload refuses `tls_bridge.*` edits. Never list an
+inference endpoint in either: it would silently stop every plugin on that traffic, with
+no error anywhere to notice it by.
 
 ### Go tools on macOS are passed through unread
 

@@ -234,8 +234,10 @@ tls_bridge:
   # for a module download buys nothing and breaks every Go tool, which on macOS
   # cannot be pointed at a CA file by environment at all.
   #
-  # Setting the key here REPLACES that list rather than adding to it, and an
-  # explicit empty list means "intercept everything". Never list an inference
+  # To pass more hosts through (a GitHub Enterprise server, an internal mirror),
+  # list them under passthrough_hosts_extra: they are added to that list.
+  # Setting passthrough_hosts here REPLACES the list rather than adding to it, and
+  # an explicit empty list means "intercept everything". Never list an inference
   # endpoint: skipping one silently removes the parsing and the token savings,
   # with no error to notice it by.
 # Cost accounting. Nothing here is required.

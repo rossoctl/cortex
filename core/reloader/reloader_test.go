@@ -1011,6 +1011,13 @@ func TestValidateReloadable_RefusesTLSBridgeAndSPIFFEEdits(t *testing.T) {
 		t.Errorf("error doesn't mention tls_bridge.*: %v", err)
 	}
 
+	// The same for passthrough_hosts_extra (#2149), the key an operator adds a host to.
+	active = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled"}}
+	next = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", PassthroughHostsExtra: []string{"b.example.com"}}}
+	if err := validateReloadable(active, next); err == nil {
+		t.Fatal("a passthrough_hosts_extra edit was accepted")
+	}
+
 	// An unchanged tls_bridge block is fine.
 	active = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", PassthroughHosts: []string{"a.example.com"}}}
 	next = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", PassthroughHosts: []string{"a.example.com"}}}
