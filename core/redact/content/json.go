@@ -373,11 +373,16 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 		segs[i] = argvSeg{start: line.Len(), pre: pre, q: len(q)}
 		line.WriteString(t[:pre])
 		line.WriteString(q)
-		if q == `"` && strings.Contains(t[pre:], `"`) {
-			// Both quote kinds: the line writes the value's own `"` as "'", one byte for one, so
-			// the quote closes where the argument ends and every offset maps back as it is. The
-			// line is only read, never output.
-			line.WriteString(strings.ReplaceAll(t[pre:], `"`, "'"))
+		if q != "" {
+			// Inside the quote, the line writes what the quoted-value rules refuse as bytes they
+			// take, one byte for one, so the quote closes where the argument ends and every
+			// offset maps back as it is: the value's own `"` (both quote kinds) as "'", a "\" as
+			// "_", a line break or tab as a space. The line is only read, never output.
+			r := argvQuotedSingle
+			if q == `"` {
+				r = argvQuotedDouble
+			}
+			line.WriteString(r.Replace(t[pre:]))
 		} else {
 			line.WriteString(t[pre:])
 		}
@@ -408,6 +413,14 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 	}
 	return repl
 }
+
+// argvQuotedSingle and argvQuotedDouble map the bytes of an argv element quoted in "'" or `"`
+// that the quoted-value rules refuse to bytes they take, each one byte for one. In `"` the
+// element's own `"` becomes "'" (it holds both kinds); in "'" it has no "'" to close it.
+var (
+	argvQuotedSingle = strings.NewReplacer(`\`, "_", "\n", " ", "\r", " ", "\t", " ")
+	argvQuotedDouble = strings.NewReplacer(`"`, "'", `\`, "_", "\n", " ", "\r", " ", "\t", " ")
+)
 
 // argvSeg is an element's place on the joined line: line[start:end], with a quote of q bytes
 // before its text from pre on, and after it.

@@ -25,6 +25,14 @@ func TestJSON_ArgvArray(t *testing.T) {
 		// From the review of #2173: whitespace and both quote kinds in one argument.
 		`{"argv":["psql","--password","part 'x' \"` + pw + `\""]}`,
 		`{"argv":["psql","--password=it's \"` + pw + `\" now"]}`,
+		// A backslash or a line break in a spaced argument: the quoted-value rules refuse them.
+		`{"argv":["psql","--password","Tr0ub4dor 3x\\yz!"]}`,
+		`{"argv":["--password","Tr0ub4dor 3x\\yz!"]}`,
+		`{"argv":["--password=Tr0ub4dor 3x\\yz!"]}`,
+		`{"argv":["psql","--password","` + pw + `\\ x"]}`,
+		`{"argv":["psql","--password","line1 ` + pw + `\nline2 3xyz"]}`,
+		`{"argv":["psql","--password","part 'x' \"` + pw + `\\q\""]}`,
+		`{"argv":["psql","--password","say \"` + pw + ` 3xyz\""]}`, // `"` inside "'"
 		`{"argv":["curl","-u","admin:` + pw + ` it's"]}`,
 	} {
 		out, st := redactJSON(in)
