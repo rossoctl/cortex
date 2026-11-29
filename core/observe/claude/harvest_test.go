@@ -280,6 +280,11 @@ func TestHarvest_UnreadableMetadataIsRefusedNotRebuilt(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the mode bits this test relies on")
 	}
+	if runtime.GOOS == "windows" {
+		// chmod 0 only sets the read-only attribute there: the file stays readable, the harvest
+		// reads it, and the save then fails on the read-only target, which is not this case.
+		t.Skip("Windows has no mode bit that makes a file unreadable")
+	}
 	metadataHome(t)
 	cfg := filepath.Join(t.TempDir(), "claude")
 	writeSessionTranscript(t, filepath.Join(cfg, "projects", "-p"), "s1.jsonl",

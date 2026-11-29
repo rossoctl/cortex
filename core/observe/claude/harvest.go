@@ -847,7 +847,8 @@ func SaveMetadata(path string, meta map[string]SessionMetadata) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	// replaceFile: os.Rename, retried on Windows while a reader has the file open.
+	if err := replaceFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
