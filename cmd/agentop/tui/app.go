@@ -1486,6 +1486,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case nicknameSavedMsg:
+		m.nicknameSaved(msg)
+		return m, nil
+
 	case harvestedMsg:
 		// THE ONLY PLACE harvesting IS CLEARED, and harvestCmd always returns a harvestedMsg —
 		// on success, on a harvester error (which it swallows) and on a nil map alike — so the

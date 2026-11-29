@@ -45,25 +45,40 @@ func (m *model) renameKey(msg tea.KeyMsg) tea.Cmd {
 	case tea.KeyEnter:
 		id, name := m.renameID, strings.TrimSpace(m.renameInput.Value())
 		m.renameID = ""
-		if err := saveNickname(id, name); err != nil {
-			m.setFlash("rename failed: " + err.Error())
-			return nil
+		// Off the UI goroutine: the save takes the metadata lock, which a harvest holds for its
+		// whole scan (the viewer's own startup harvest, ~0.7 s on a large ~/.claude, or another
+		// process's, up to the lock's 30 s), and the frame must not freeze while it waits.
+		return func() tea.Msg {
+			return nicknameSavedMsg{id: id, name: name, err: saveNickname(id, name)}
 		}
-		if m.sessionsData == nil {
-			m.sessionsData = map[string]SessionMetadata{}
-		}
-		meta := m.sessionsData[id]
-		meta.Nickname = name
-		m.sessionsData[id] = meta
-		m.rebuildSessionsTable()
-		if name == "" {
-			m.setFlash("nickname cleared")
-		} else {
-			m.setFlash("renamed to " + name)
-		}
-		return nil
 	}
 	var cmd tea.Cmd
 	m.renameInput, cmd = m.renameInput.Update(msg)
 	return cmd
+}
+
+// nicknameSavedMsg is a save's outcome: the name is shown once it is in the file.
+type nicknameSavedMsg struct {
+	id, name string
+	err      error
+}
+
+// nicknameSaved shows a saved nickname, or says the save failed.
+func (m *model) nicknameSaved(msg nicknameSavedMsg) {
+	if msg.err != nil {
+		m.setFlash("rename failed: " + msg.err.Error())
+		return
+	}
+	if m.sessionsData == nil {
+		m.sessionsData = map[string]SessionMetadata{}
+	}
+	meta := m.sessionsData[msg.id]
+	meta.Nickname = msg.name
+	m.sessionsData[msg.id] = meta
+	m.rebuildSessionsTable()
+	if msg.name == "" {
+		m.setFlash("nickname cleared")
+	} else {
+		m.setFlash("renamed to " + msg.name)
+	}
 }

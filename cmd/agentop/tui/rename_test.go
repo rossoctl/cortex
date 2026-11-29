@@ -28,7 +28,7 @@ func TestRenameSession(t *testing.T) {
 	for _, r := range "my build" {
 		m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
-	m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	pressEnter(t, m)
 	if m.renameID != "" || len(saved) != 1 || saved[0] != "s1=my build" || m.sessionTitleFor("s1", "served") != "my build" {
 		t.Fatalf("after enter: saved %v, title %q", saved, m.sessionTitleFor("s1", "served"))
 	}
@@ -42,7 +42,7 @@ func TestRenameSession(t *testing.T) {
 	// An empty name clears it.
 	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	m.renameInput.SetValue("  ")
-	m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	pressEnter(t, m)
 	if len(saved) != 2 || saved[1] != "s1=" || m.sessionTitleFor("s1", "served") != "served" {
 		t.Errorf("clear: saved %v, title %q", saved, m.sessionTitleFor("s1", "served"))
 	}
@@ -50,9 +50,44 @@ func TestRenameSession(t *testing.T) {
 	saveNickname = func(string, string) error { return errors.New("disk full") }
 	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
 	m.renameInput.SetValue("nope")
-	m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	pressEnter(t, m)
 	if m.sessionTitleFor("s1", "served") == "nope" || m.flash == "" {
 		t.Errorf("a failed save: title %q, flash %q", m.sessionTitleFor("s1", "served"), m.flash)
+	}
+}
+
+// pressEnter presses Enter in the rename prompt and delivers the save's message, as the program
+// would once the command has run.
+func pressEnter(t *testing.T, m *model) {
+	t.Helper()
+	cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter returned no save command")
+	}
+	m.Update(cmd())
+}
+
+// From the review of #2157 (rename.go:48): the save takes the metadata lock, which a harvest
+// holds for its whole scan, so it runs in a command, not on the UI goroutine. The title shows
+// the name once the save's message arrives.
+func TestRenameSavesOffTheUIGoroutine(t *testing.T) {
+	m := newSessionsModelForTest(t, "s1")
+	orig := saveNickname
+	t.Cleanup(func() { saveNickname = orig })
+	called := false
+	saveNickname = func(string, string) error { called = true; return nil }
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m.renameInput.SetValue("later")
+	cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if called || cmd == nil || m.renameID != "" {
+		t.Fatalf("Enter: saved on the UI goroutine %v, command %v, prompt %q", called, cmd != nil, m.renameID)
+	}
+	if m.sessionTitleFor("s1", "served") == "later" {
+		t.Error("the name was shown before it was saved")
+	}
+	m.Update(cmd())
+	if !called || m.sessionTitleFor("s1", "served") != "later" {
+		t.Errorf("after the save: called %v, title %q", called, m.sessionTitleFor("s1", "served"))
 	}
 }
 
@@ -118,8 +153,10 @@ func newSessionsModelForTest(t *testing.T, ids ...string) *model {
 	return m
 }
 
-// The nickname is stored beside the harvested entry and survives a harvest that rewrites it.
-func TestSetNicknameSurvivesAHarvest(t *testing.T) {
+// The nickname is stored beside the harvested entry, which keeps its title; clearing one the
+// file does not hold makes no entry. No harvest runs here: keepNicknames, in core/observe/claude,
+// is what carries the nickname across one.
+func TestSetNicknameKeepsTheHarvestedTitle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session-metadata.json")
 	if err := claude.SaveMetadata(path, map[string]claude.SessionMetadata{"s1": {Title: "harvested"}}); err != nil {
 		t.Fatal(err)

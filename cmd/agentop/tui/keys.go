@@ -207,8 +207,6 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	}
 
-	// `T` opens the Timeline for one session, from the same panes `u` opens Usage from. On
-	// Sessions it is the highlighted row: unlike Usage, a timeline has no all-sessions view.
 	// `r` names the highlighted session (rename.go). Sessions pane only: elsewhere r already
 	// means reset (events) or refresh (pickers).
 	// colPicker is the Events pane's and can be left set after a message drops to Sessions, so it
@@ -220,6 +218,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 
+	// `T` opens the Timeline for one session, from the same panes `u` opens Usage from. On
+	// Sessions it is the highlighted row: unlike Usage, a timeline has no all-sessions view.
 	if msg.String() == "T" && !m.searching && !m.colPicker && m.editState.phase == editPhaseDone {
 		switch m.pane {
 		case paneEvents, paneDetail:
