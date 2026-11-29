@@ -67,13 +67,18 @@ path), in any script; in Chinese or Japanese text, only where it stands apart fr
 characters around it. The local user, host and display name are those of the account Cortex runs as: you,
 for "cortex service" and a Cortex you start yourself. If Cortex runs under another account
 (a container, sudo, a shared server), your user and host names are not matched; put your
-name and login in that account's redact-names.txt. Cloud project and account ids in a call's
-path and model id (Vertex, Bedrock) become markers too.
-Other people's names and more internal domains come from two lists in the ~/.cortex folder of
-the account Cortex runs under, one entry per line, UTF-8 (or UTF-16 with a byte-order mark):
-redact-names.txt ("Dana Levi", "Levi, Dana", a login such as "jdoe") and redact-hosts.txt
-("corp.example.com"). Cortex reads them, not this command, so edit the lists, not this
-command's environment. A list that cannot be read stops the export.
+login in that account's redact-terms.txt and your name in its redact-names.txt. Cloud
+project and account ids in a call's path and model id (Vertex, Bedrock) become markers too.
+Owners and repositories on code forges (GitHub, GitLab, Bitbucket, and a GitHub Enterprise
+host under an internal domain) become markers in URLs, git remotes and gh commands, except
+GitHub's own pages and an agent vendor's repositories. Other people's names, more internal
+domains, extra terms and more forge hosts come from four lists in the ~/.cortex folder of
+the account Cortex runs under, one entry per line, UTF-8 (or UTF-16 with a byte-order
+mark): redact-names.txt ("Dana Levi", "Levi, Dana", a login such as "jdoe"),
+redact-hosts.txt ("corp.example.com"), redact-terms.txt (a GitHub login, a codename, a
+customer; each line is a term, "#" only at a line's start is a comment) and
+redact-forges.txt ("ghe.corp.example"). Cortex reads them, not this command, so edit the
+lists, not this command's environment. A list that cannot be read stops the export.
 
 Personal instruction files that Claude Code attaches to a request itself (CLAUDE.md,
 MEMORY.md and memory files, in its system reminders) keep their header lines, but their

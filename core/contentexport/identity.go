@@ -49,8 +49,10 @@ type IdentityConfig struct {
 	HostSuffixes []string
 	// People are other people's names to replace, beside the names list's.
 	People []string
-	// ListDir holds the names and hosts lists (redact-names.txt, redact-hosts.txt); empty means
-	// ~/.cortex.
+	// Terms are extra terms to replace, beside the terms list's (terms.go).
+	Terms []string
+	// ListDir holds the names, hosts and terms lists (redact-names.txt, redact-hosts.txt,
+	// redact-terms.txt); empty means ~/.cortex.
 	ListDir string
 }
 
@@ -61,7 +63,9 @@ var DefaultHostSuffixes = []string{"ibm.com", "ibm.net", "ibmcloud.com"}
 // Claude's co-author line, a vendor's support address, git's no-reply addresses.
 var (
 	keptEmailDomains = []string{"anthropic.com", "openai.com", "users.noreply.github.com", "example.com", "example.org"}
-	keptEmailLocals  = []string{"noreply", "no-reply", "do-not-reply", "donotreply"}
+	// "git" is a remote's user (git@github.com:owner/repo), not a person; the GitHub rule handles
+	// the owner after it.
+	keptEmailLocals = []string{"noreply", "no-reply", "do-not-reply", "donotreply", "git"}
 )
 
 // wordNames are first names that are also common English words: as a lone word they are far
@@ -81,6 +85,10 @@ var wordNames = map[string]bool{"will": true, "mark": true, "bill": true, "grace
 // user's or a host's pseudonym (userName, hostName).
 var identityTokens = regexp.MustCompile(`\[REDACTED:[a-z_]+\]|(?:user|host)-[0-9a-f]{8}`)
 
+// gitlabPathRe is one GitLab path segment or user name, which may hold "." and "_" (bob.smith,
+// secret_proj): wider than a GitHub owner.
+var gitlabPathRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+
 // distinctFold counts the words of ws that differ in more than case.
 func distinctFold(ws []string) int {
 	seen := map[string]bool{}
@@ -93,6 +101,13 @@ func distinctFold(ws []string) int {
 // nameWord is one word of a display name: letters and their marks, with a hyphen or an
 // apostrophe inside kept, so "Jean-Luc", "Li-Wei" and "O'Neil" are one word each.
 var nameWord = regexp.MustCompile(`[\pL\pM]+(?:['’-][\pL\pM]+)*`)
+
+// loginWords are what a "login" or "username" field holds when it is a state or a placeholder,
+// not an account: {"type":"login","login":"success"}.
+var loginWords = map[string]bool{"success": true, "successful": true, "failed": true, "failure": true, "error": true,
+	"ok": true, "true": true, "false": true, "none": true, "null": true, "pending": true, "required": true,
+	"optional": true, "disabled": true, "enabled": true, "username": true, "login": true, "anonymous": true,
+	"unknown": true, "redacted": true}
 
 // commonUserNames are account names too generic to replace as words.
 var commonUserNames = map[string]bool{"root": true, "admin": true, "administrator": true, "user": true,
@@ -120,6 +135,8 @@ type identity struct {
 	hostRe    *regexp.Regexp // hosts under HostSuffixes: at least one label before the suffix
 	listRe    *regexp.Regexp // the hosts list's: the listed host itself, or any host under it
 	people    *nameMatcher   // the names list's, and People
+	terms     *termMatcher   // the terms list's, and Terms
+	forges    *forges        // the hosts whose URLs carry an owner and a repo (forge.go)
 }
 
 // newIdentity builds the identity rules for one export. It fails when a names or hosts list
@@ -137,13 +154,20 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 			dir = filepath.Join(home, ".cortex")
 		}
 	}
-	var listedNames, listedHosts []string
+	var listedNames, listedHosts, listedTerms, listedForges []string
 	if dir != "" {
 		var err error
 		if listedNames, listedHosts, err = loadLists(dir); err != nil {
 			return nil, err
 		}
+		if listedTerms, err = loadTerms(dir); err != nil {
+			return nil, err
+		}
+		if listedForges, err = loadForges(dir); err != nil {
+			return nil, err
+		}
 	}
+	id.terms = newTermMatcher(append(slices.Clone(c.Terms), listedTerms...), warnTerms)
 	id.people = newNameMatcher(append(slices.Clone(c.People), listedNames...),
 		func(msg string) { slog.Warn("contentexport: " + msg) })
 	users := c.Users
@@ -250,6 +274,10 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 	// ("ssh lab.example.org"), and with any labels in front.
 	id.hostRe = domainPattern(suffixes, `(?:\.`+hostLabel+`)*\.`)
 	id.listRe = domainPattern(listedHosts, `(?:\.`+hostLabel+`)*\.|`)
+	id.forges = &forges{listed: map[string]bool{}}
+	for _, h := range listedForges {
+		id.forges.listed[strings.ToLower(h)] = true
+	}
 	return id, nil
 }
 
@@ -335,10 +363,18 @@ var (
 //   - a JSON body: on each string value, decoded, through the JSON walker the secret rules use
 //     (content.MapJSONStrings), which also walks JSON in a JSON string (a tool's input, a tool
 //     result) and encodes a changed value again. Object keys too (a path or a module path is a
-//     key as often as a value), kept unique;
+//     key as often as a value), kept unique. A value under "full_name" or "nameWithOwner"
+//     that is owner/repo, under GitLab's "path_with_namespace", or under "login"
+//     or "username" (but a state such as "success"), is an owner's too: the key as written
+//     decides;
 //   - an SSE stream: each "data:" line that is JSON, the same way (a streamed tool call's
 //     partial_json is decoded once, and read as text); every other line as raw text;
 //   - anything else: as raw text (apply).
+//
+// KNOWN LIMIT: raw text that is not JSON, with an odd number of double quotes before a Windows
+// path ("He said "hi then C:\...\github.com\bob\x"), reads the path as inside a string, and its
+// owner and repo stay. Bodies arrive as JSON or SSE, whose values are decoded first, so this is
+// raw text only: an HTML error page or a truncated body.
 func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
 	if out, ok := id.applyJSON(b, counts); ok {
 		return out
@@ -348,9 +384,9 @@ func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
 	}
 	// First each content block whole, its deltas joined (content.MapSSEBlocks): a value the
 	// stream cut across deltas is seen whole. Then every line on its own, for the rest of it.
-	b = content.MapSSEBlocks(b, func(text string, _ bool) (string, func()) {
+	b = content.MapSSEBlocks(b, func(text string, isJSON bool) (string, func()) {
 		got := map[string]int{} // counted only for a block that is kept: the line pass counts the rest
-		return id.applyText(text, got), func() {
+		return id.applyText(text, isJSON, got), func() {
 			for k, v := range got {
 				counts[k] += v
 			}
@@ -383,10 +419,37 @@ func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
 
 // applyJSON is applyBody for a JSON document; ok is false when b is not one.
 func (id *identity) applyJSON(b []byte, counts map[string]int) ([]byte, bool) {
-	return content.MapJSONStrings(b, func(text, _ string) string {
-		return id.applyText(text, counts)
+	return content.MapJSONStrings(b, func(text, key string) string {
+		switch key {
+		case "full_name", "nameWithOwner":
+			if m := ownerRepoRe.FindStringSubmatch(text); m != nil && !keptRepoOwners[strings.ToLower(m[1])] {
+				counts["owner"]++
+				counts["repo"]++
+				return "[REDACTED:owner]/[REDACTED:repo]"
+			}
+		case "path_with_namespace":
+			// GitLab's: <group>[/<subgroup>...]/<project>, each a GitLab path (dots and "_" too).
+			// Not "full_path", which a file listing uses too.
+			if segs := strings.Split(text, "/"); len(segs) >= 2 && len(segs) <= 8 && !keptRepoOwners[strings.ToLower(segs[0])] &&
+				!slices.ContainsFunc(segs, func(s string) bool { return !gitlabPathRe.MatchString(s) }) {
+				counts["owner"]++
+				counts["repo"]++
+				return strings.Repeat("[REDACTED:owner]/", len(segs)-1) + "[REDACTED:repo]"
+			}
+		case "login", "username":
+			if gitlabPathRe.MatchString(text) && !keptRepoOwners[strings.ToLower(text)] && !loginWords[strings.ToLower(text)] {
+				counts["owner"]++
+				return "[REDACTED:owner]"
+			}
+		}
+		return id.applyText(text, false, counts)
 	})
 }
+
+var (
+	ownerRepoRe = regexp.MustCompile(`^` + ownerPat + `/` + repoPat + `$`)
+	ownerRe     = regexp.MustCompile(`^` + ownerPat + `$`)
+)
 
 // apply replaces the identities in b, read as raw text whose double quotes open and close JSON
 // strings, and counts them by kind.
@@ -402,7 +465,7 @@ func (id *identity) applyMeta(s string, counts map[string]int) string {
 			return sm[1] + "[REDACTED:" + c.kind + "]" + sm[3]
 		})
 	}
-	return id.applyText(s, counts)
+	return id.applyText(s, false, counts)
 }
 
 // cloudIDs are the account and project ids a cloud API's path or model id holds: group 2 is
@@ -417,15 +480,20 @@ var cloudIDs = []struct {
 }
 
 func (id *identity) apply(b []byte, counts map[string]int) []byte {
-	s := id.applyText(string(b), counts)
+	s := id.applyText(string(b), true, counts)
 	if s == string(b) {
 		return b
 	}
 	return []byte(s)
 }
 
-// applyText replaces the identities in s.
-func (id *identity) applyText(s string, counts map[string]int) string {
+// applyText replaces the identities in s; quoted as for decodeForURLs.
+func (id *identity) applyText(s string, quoted bool, counts map[string]int) string {
+	// Forges first: a remote's "git@github.com" is no email, and the host rules would otherwise
+	// turn a GitHub Enterprise host into a pseudonym before its owner and repo were seen.
+	if id.forges != nil {
+		s = id.forges.replaceForges(s, quoted, counts)
+	}
 	s = replaceMatches(s, emailRe, func(m string) string {
 		at := strings.LastIndexByte(m, '@')
 		local, domain := strings.ToLower(m[:at]), strings.ToLower(m[at+1:])
@@ -472,6 +540,9 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 	})
 	if id.people != nil {
 		s = id.people.replace(s, counts)
+	}
+	if id.terms != nil {
+		s = id.terms.replace(s, counts)
 	}
 	for _, u := range id.users {
 		if strings.IndexFunc(u, unicode.IsSpace) < 0 {
