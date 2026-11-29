@@ -283,7 +283,7 @@ func TestHarvest_UnreadableMetadataIsRefusedNotRebuilt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// chmod 0 only sets the read-only attribute there: the file stays readable, the harvest
 		// reads it, and the save then fails on the read-only target, which is not this case.
-		t.Skip("Windows has no mode bit that makes a file unreadable")
+		t.Skip("Windows has no mode bit that makes a file unreadable: see harvest_windows_test.go")
 	}
 	metadataHome(t)
 	cfg := filepath.Join(t.TempDir(), "claude")

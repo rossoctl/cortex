@@ -31,6 +31,20 @@ func replaceFile(tmp, path string) error {
 	}
 }
 
+// openMetadata is os.Open(path), retried the same way while a save's rename holds the file: a
+// read that meets one fails with a sharing violation, and the viewer then shows no titles.
+func openMetadata(path string) (*os.File, error) {
+	wait := 5 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		f, err := os.Open(path) //nolint:gosec // operator-supplied path
+		if err == nil || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || attempt == 12 {
+			return f, err
+		}
+		replaceWait(wait)
+		wait = min(2*wait, 200*time.Millisecond)
+	}
+}
+
 func retryableReplace(err error) bool {
 	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
