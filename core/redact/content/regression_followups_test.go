@@ -68,6 +68,10 @@ func TestFollowups_PassNamesAgainstMetrics(t *testing.T) {
 		`{"pass_rate": "98.5%", "Pass Rate": "98.5%", "pass_at_1": "85%"}`,
 		`{"pass1": "Hnt7rQx2Lp", "pass_count": 197, "Pass/Fail": "Passed"}`,
 		"pass@1=0.85 pass@k=0.97",
+		// tau-bench's pass^k, and the metric in capitals: no environment variable has "@" or "^".
+		`{"pass^1": 0.61, "pass^k": 0.42, "pass^8": "0.25"}`,
+		`{"PASS@1": 0.85, "PASS@K": 0.97, "Pass@k": "97%", "PASS^K": 0.4}`,
+		"PASS@1=0.85 PASS@K=0.97 pass^k=0.42",
 	} {
 		if out, _ := redactJSON(in); out != in {
 			t.Errorf("JSON %s changed: %s", in, out)

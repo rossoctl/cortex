@@ -114,7 +114,10 @@ func nameTier(name string) tier {
 	parts := splitName(name)
 	// In capitals, an environment variable's name: DB_PASS1 and PASS2 are passwords, though a
 	// lowercase pass1 is a compiler pass.
-	t := wordTier(parts, strings.ToUpper(name) == name, strings.Contains(name, "@"))
+	// "@" or "^" in a name is the eval metric's spelling (pass@k, tau-bench's pass^k), never an
+	// environment variable's, so the capitals rule does not apply to it: PASS@K is the metric.
+	metric := strings.ContainsAny(name, "@^")
+	t := wordTier(parts, strings.ToUpper(name) == name && !metric, metric)
 	if t == tierPassword && len(parts) > 1 && modifierWords[parts[len(parts)-1]] {
 		return tierSecret
 	}
@@ -130,9 +133,9 @@ func wordTier(parts []string, envName, at bool) tier {
 	for i, p := range parts {
 		// "pass" before a metric's word is a test's outcome or a rate, not a password: "Pass
 		// Rate", "Pass/Fail", pass_count, pass_at_1. Before a number or "k" only in the eval
-		// metric's own spelling, with "@" (at: pass@1, pass@10, pass@k), and not in a name in
-		// capitals: db_pass_1, smtp_pass_2 and pass_k are passwords, as DB_PASS_1 is.
-		if p == "pass" && i+1 < len(parts) && (at && !envName && (isDigits(parts[i+1]) || parts[i+1] == "k") || passMetricWords[parts[i+1]]) {
+		// metric's own spelling, with "@" or "^" (at: pass@1, pass@k, pass^k, PASS@K):
+		// db_pass_1, smtp_pass_2 and pass_k are passwords, as DB_PASS_1 is.
+		if p == "pass" && i+1 < len(parts) && (at && (isDigits(parts[i+1]) || parts[i+1] == "k") || passMetricWords[parts[i+1]]) {
 			continue
 		}
 		words := []string{p}
