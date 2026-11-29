@@ -103,6 +103,7 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"mysql commands":    r("mysql -u "),
 		"command prose":     r("run curl with care, then docker login and mysql later "),
 		"password flags":    r("--password --token "),
+		"piped quotes":      r("'|convertto-securestring"),
 		"rejected values":   r("auth_url=https://x.example.io/a?b=c "),
 		// Query strings in values: each override may rescan only within a total budget.
 		"query marks in values":  r("key=?"),

@@ -174,12 +174,14 @@ var cliRules = []*anchored{
 		// clear text), after "username <name> [privilege N]", "enable", or a line's start. The
 		// password is the rest of the line: it may hold spaces and must be the last option.
 		cat: catPassword, triggers: []string{"password 0", "secret 0", "password\t0", "secret\t0"}, span: 256, before: true, group: 1,
+		pre:   ciscoLead,
 		re:    regexp.MustCompile(`^(?:password|secret)[ \t]+0[ \t]+([^\s"\\](?:[^\r\n"\\]*[^\s"\\])?)`),
 		check: cliPassword,
 	},
 	{
 		// Type 7 is a reversible scramble, so its hex is the password too.
 		cat: catPassword, triggers: []string{"password 7", "password\t7"}, span: 256, before: true, group: 1,
+		pre:   ciscoLead,
 		re:    regexp.MustCompile(`^password[ \t]+7[ \t]+([0-9A-Fa-f]{4,})\b`),
 		check: func(v string) bool { return len(v)%2 == 0 },
 	},
@@ -189,8 +191,25 @@ var cliRules = []*anchored{
 // group of letters.
 const htpasswdFlags = `(?:[ \t]+(?:-[A-Za-z]*[Cr][ \t]+[0-9]+|-[A-Za-z]+))`
 
+// ciscoLeadPattern is what may stand before a Cisco "password 0"/"secret 0" on its line: nothing
+// but blanks, "enable", or "username <name>" and perhaps "privilege <n>".
+var ciscoLeadPattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:username[ \t]+[^\s]+(?:[ \t]+privilege[ \t]+[0-9]+)?|enable)[ \t]+)?$`)
+
+// ciscoLead reports whether the line before s is a Cisco config line's lead (ciscoLeadPattern),
+// looking back at most 256 bytes: "Wrong password 0 of 3" and a table's "| password 0 |" are not
+// config.
+func ciscoLead(text string, s int) bool {
+	lo := max(0, s-256)
+	line := strings.LastIndexAny(text[lo:s], "\r\n")
+	if line < 0 && lo > 0 {
+		return false
+	}
+	return ciscoLeadPattern.MatchString(text[lo+line+1 : s])
+}
+
 // pipedQuoteStart moves a ConvertTo-SecureString trigger back to the quoted string piped into it
 // ("<v>" | ConvertTo-SecureString), on the same line; where there is none, the trigger itself.
+// It looks back at most the rule's span, so a line of many triggers stays linear.
 func pipedQuoteStart(text string, p int) int {
 	j := p
 	for j > 0 && (text[j-1] == ' ' || text[j-1] == '\t') {
@@ -207,7 +226,8 @@ func pipedQuoteStart(text string, p int) int {
 		return p
 	}
 	q := text[j-1]
-	line := strings.LastIndexAny(text[:j-1], "\r\n") + 1
+	lo := max(0, j-1-1024)
+	line := lo + strings.LastIndexAny(text[lo:j-1], "\r\n") + 1
 	if k := strings.LastIndexByte(text[line:j-1], q); k >= 0 {
 		return line + k
 	}

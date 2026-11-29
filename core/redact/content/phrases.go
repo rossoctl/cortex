@@ -34,6 +34,18 @@ type phrase struct {
 	pre func(text string, s int) bool
 }
 
+// sqlUserStatement reports whether s is in a CREATE USER or ALTER USER statement: one stands
+// before it on its line, within 256 bytes. "The user is identified by username" is not.
+func sqlUserStatement(text string, s int) bool {
+	lo := max(0, s-256)
+	if i := strings.LastIndexAny(text[lo:s], "\r\n"); i >= 0 {
+		lo += i + 1
+	}
+	return sqlUserLead.MatchString(text[lo:s])
+}
+
+var sqlUserLead = regexp.MustCompile(`(?i)\b(?:create|alter)[ \t]+user\b`)
+
 // queryParam reports whether s starts a query string's parameter: right after "?" or "&".
 func queryParam(text string, s int) bool { return s > 0 && (text[s-1] == '?' || text[s-1] == '&') }
 
@@ -73,8 +85,13 @@ var phrases = []phrase{
 		re: regexp.MustCompile(`(?i)^setx[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+"?([^\s"]+)"?`)},
 	{triggers: []string{"password", "passwd", "secret", "token"}, name: 1, val: 2, lineStart: true, start: keywordStart,
 		re: regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)[ \t]+([^\s=:"']\S*)[ \t]*(?:\r?\n|$)`)},
+	// MySQL 8 names the plugin first: IDENTIFIED WITH caching_sha2_password BY 'pw'.
 	{triggers: []string{"identified"}, val: 1, tier: tierPassword, quoted: true,
-		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+(?:password[ \t]+)?(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
+		re: regexp.MustCompile(`(?i)^identified[ \t]+(?:with[ \t]+[A-Za-z0-9_]+[ \t]+)?by[ \t]+(?:password[ \t]+)?(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
+	// Oracle's unquoted form, in a CREATE or ALTER USER statement: IDENTIFIED BY pw, then the
+	// statement's end or its next clause.
+	{triggers: []string{"identified"}, val: 1, tier: tierPassword, pre: sqlUserStatement,
+		re: regexp.MustCompile(`(?i)^identified[ \t]+by[ \t]+([A-Za-z][A-Za-z0-9_$#]*)(?:[ \t]*;|[ \t]+(?:default|temporary|profile|account|quota|password)\b|[ \t]*\r?\n|[ \t]*$)`)},
 	{triggers: []string{"password '", `password "`}, val: 1, tier: tierPassword, quoted: true,
 		re: regexp.MustCompile(`(?i)^password[ \t]+(?:'([^'\r\n]+)'|"([^"\r\n]+)")`)},
 	// An Azure SAS token's signature, in a query string: URL-encoded base64 of 43 or more.

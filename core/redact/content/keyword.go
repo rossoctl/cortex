@@ -131,8 +131,26 @@ func nameTier(name string) tier {
 	if t == tierPassword && len(parts) > 1 && modifierWords[parts[len(parts)-1]] {
 		return tierSecret
 	}
+	// A digest's or a version's name (token_hash, TOKEN_SHA256, secret_version, auth_commit)
+	// holds hex that is no key: it is checked as a key's name, which keeps hex and still takes a
+	// long generated token.
+	if t == tierSecret && len(parts) > 1 && digestWords[parts[len(parts)-1]] {
+		return tierKey
+	}
 	return t
 }
+
+// wordSecretOwners are the words before "secret" in the names of an application's own signing or
+// encryption secret (JWT_SECRET, SESSION_SECRET, NEXTAUTH_SECRET), under which a value of words
+// is a chosen secret (wordMadeSecret).
+var wordSecretOwners = set("jwt", "session", "client", "cookie", "signing", "webhook", "app", "application",
+	"shared", "consumer", "oauth", "auth", "nextauth", "hmac", "encryption", "api", "token", "csrf", "flask",
+	"django", "rails", "express", "master")
+
+// digestWords, as a secret name's last word, name a digest, an id or a version of the secret,
+// not the secret itself.
+var digestWords = set("hash", "hashes", "hashed", "sha", "sha1", "sha256", "sha384", "sha512", "md5", "checksum",
+	"digest", "fingerprint", "commit", "etag", "rev", "revision", "version")
 
 // wordTier is the highest tier any word of the name, or two adjacent words, gives. A secret
 // word's trailing digits do not count: password2, token1, api_key2 (a letter-to-digit change does
@@ -334,6 +352,13 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			ve = envValueEnd(text, vs, ve)
 			matchEnd = max(matchEnd, ve)
 		}
+		if mode == valueBare && mnemonicName(name) {
+			// A bare seed phrase ("mnemonic: abandon ability ...") is the rest of its line.
+			if le := lineValueEnd(text, vs); mnemonicWords(text[vs:le]) {
+				ve = le
+				matchEnd = max(matchEnd, ve)
+			}
+		}
 		if isCookieName(name) {
 			// A Cookie header holds several name=value pairs; each value is checked, and the
 			// triggers inside the list are not tried again.
@@ -499,8 +524,10 @@ func nextLineValue(text string, s, nameEnd int) (int, int, bool) {
 		ve++
 	}
 	v := strings.TrimRight(text[vs:ve], " \t")
-	// A line of code ("hashlib.sha256(raw).hexdigest()") is not a value either.
-	if v == "" || strings.ContainsAny(v, " \t\"'`()") || strings.HasSuffix(v, ":") || v[0] == '#' {
+	// A line of code ("hashlib.sha256(raw).hexdigest()") is not a value either, nor an object's
+	// value a formatter wrapped onto its own line ("password:\n    process.env.DB_PASSWORD,").
+	if v == "" || strings.ContainsAny(v, " \t\"'`()") || strings.HasSuffix(v, ":") || v[0] == '#' ||
+		strings.HasSuffix(v, ",") || strings.HasSuffix(v, ";") {
 		return 0, 0, false
 	}
 	return vs, vs + len(v), true
@@ -827,6 +854,25 @@ func namedKey(name string) bool {
 		strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa"))
 }
 
+// mnemonicName reports whether name is a seed phrase's (mnemonic, seed_phrase, recovery_phrase).
+func mnemonicName(name string) bool {
+	joined := strings.Join(splitName(name), "")
+	return strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase")
+}
+
+// lineValueEnd is the end of a bare value's line from vs, its trailing blanks dropped, within
+// 256 bytes (a 24-word phrase is at most 215).
+func lineValueEnd(text string, vs int) int {
+	e := vs
+	for e < len(text) && e-vs < 256 && text[e] != '\n' && text[e] != '\r' {
+		e++
+	}
+	for e > vs && (text[e-1] == ' ' || text[e-1] == '\t') {
+		e--
+	}
+	return e
+}
+
 // mnemonicWords reports whether v is a BIP-39 shaped phrase: 12, 15, 18, 21 or 24 words of
 // lowercase letters, separated by single blanks.
 func mnemonicWords(v string) bool {
@@ -849,9 +895,13 @@ func mnemonicWords(v string) bool {
 // by "-" or ".", letters and digits only otherwise ("correct-horse-battery-staple"). Not "_",
 // which joins a function's name ("get_secret_value_from_vault"). A generated token is found
 // without this; a chosen phrase has too little entropy for it.
+//
+// Only after a word that names what signs or encrypts with it (wordSecretOwners): a bare
+// "secret", "existingSecret", "tlsSecret" or "vault_secret" names a Kubernetes or a vault
+// object ("my-release-postgresql", "ingress-nginx-tls-prod"), which reads the same.
 func wordMadeSecret(name, v string) bool {
 	parts := splitName(name)
-	if len(parts) == 0 || parts[len(parts)-1] != "secret" || len(v) < 20 {
+	if len(parts) < 2 || parts[len(parts)-1] != "secret" || !wordSecretOwners[parts[len(parts)-2]] || len(v) < 20 {
 		return false
 	}
 	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '.' })

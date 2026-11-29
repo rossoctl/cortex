@@ -35,6 +35,8 @@ type anchored struct {
 	// before requires a boundary (a byte that cannot continue a token, or the start of the
 	// text) just before the match; after requires one just after the replaced span.
 	before, after bool
+	// pre, if set, must accept what comes before the match's start.
+	pre func(text string, s int) bool
 	// check, if set, must accept the replaced value.
 	check func(v string) bool
 	// anyGroup replaces the first submatch that took part, for a pattern whose value is one
@@ -203,7 +205,7 @@ func (a *anchored) find(text string, at []int, out []Edit) []Edit {
 		// The boundary is checked before the pattern runs: a trigger inside a longer token
 		// (every "eyJ" of "eyJeyJeyJ...") is then rejected at once, not after a scan of the
 		// whole token, which would make the rule quadratic.
-		if a.before && !boundaryBefore(text, s) {
+		if a.before && !boundaryBefore(text, s) || a.pre != nil && !a.pre(text, s) {
 			continue
 		}
 		m := matchAt(a.re, text, s, a.span)
