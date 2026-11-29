@@ -24,6 +24,13 @@ import (
 //     that is itself a JSON object or array is scanned the same way, up to maxJSONDepth, with
 //     the string's key for its top-level values, and the outer string is encoded again when the
 //     inner document changed.
+//   - An array of short strings and nothing else is also read as one command line, its elements
+//     joined by spaces (array): an argv splits a flag ("-p", "--password") from its value. Bytes,
+//     which reads the raw body, still sees them apart.
+//   - A "value" string whose object names it in a sibling ({"name":"DB_PASSWORD","value":...}, a
+//     Kubernetes env entry or a HAR header; {"type":"password",...}; AWS's "Key"/"Value") takes
+//     that name as its key (pairKey), when the name is short (4 words, 64 bytes). A number
+//     "value" is still read under "value" alone.
 //   - Images, audio and documents are not read. A string is skipped when it sits where binary
 //     data does (skipBinary, a binary data URI) or is 64 KiB or more, AND it is all base64 of a
 //     known binary format (isBinaryBase64): where a string sits never skips text. The skips are
@@ -134,6 +141,40 @@ type container struct {
 	// deferred are the string values whose skip depends on typ, which may come after them:
 	// they are looked at when the object closes.
 	deferred []literal
+	// strs are an array's string elements, read when it closes (argv); mixed is set when the
+	// array also holds something else.
+	strs  []literal
+	mixed bool
+	// labels are the object's short "name", "key" and "type" string values, and values its
+	// "value" strings, read when it closes with the first label that names a secret as their
+	// key (pairKey).
+	labels []string
+	values []literal
+}
+
+// pairLabels are the keys whose value names a sibling "value": {"name":"DB_PASSWORD","value":...}
+// (a Kubernetes env entry, a HAR or Postman header), {"type":"password","value":...} (Keycloak's
+// credentials).
+// AWS writes its tags capitalized: {"Key":"DB_PASSWORD","Value":...}.
+var pairLabels = map[string]bool{"name": true, "key": true, "type": true, "Name": true, "Key": true, "Type": true}
+
+// pairValues are the keys of the value a label names.
+var pairValues = map[string]bool{"value": true, "Value": true}
+
+// isPairLabel reports whether s is short enough to be a name: at most 64 bytes and 4 words.
+// Prose under "name" ("How to reset your password") names no secret.
+func isPairLabel(s string) bool {
+	return len(s) <= 64 && len(strings.Fields(s)) <= 4
+}
+
+// pairKey is the first of labels that names a secret, or "".
+func (j *jsonScan) pairKey(labels []string) string {
+	for _, l := range labels {
+		if j.key(l).named {
+			return l
+		}
+	}
+	return ""
 }
 
 // literal is a string value in a document: doc[start:end], quotes included, and its key.
@@ -171,6 +212,9 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			}
 			i++
 		case '{', '[':
+			if len(stack) > 0 {
+				stack[len(stack)-1].mixed = true
+			}
 			stack = append(stack, &container{obj: c == '{', key: valueKey()})
 			expectKey = c == '{'
 			i++
@@ -183,6 +227,17 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 					continue
 				}
 				repl = j.value(doc, l, depth, repl)
+			}
+			if !top.obj {
+				repl = j.array(doc, top, depth, repl)
+			}
+			if k := j.pairKey(top.labels); len(top.values) > 0 {
+				for _, l := range top.values {
+					if k != "" {
+						l.key = k // the name its sibling gives it
+					}
+					repl = j.value(doc, l, depth, repl)
+				}
 			}
 			expectKey = false
 			i++
@@ -201,8 +256,21 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 				continue
 			}
 			top := stack[len(stack)-1]
-			if top.obj && l.key == "type" && l.end-l.start < 64 {
+			if !top.obj {
+				top.strs = append(top.strs, l)
+				continue
+			}
+			if l.key == "type" && l.end-l.start < 64 {
 				top.typ = decodeJSONString(doc[l.start+1 : l.end-1])
+			}
+			if pairLabels[l.key] && l.end-l.start < 130 {
+				if s := decodeJSONString(doc[l.start+1 : l.end-1]); isPairLabel(s) {
+					top.labels = append(top.labels, s)
+				}
+			}
+			if pairValues[l.key] {
+				top.values = append(top.values, l)
+				continue
 			}
 			switch skipBinary(top, l.key) {
 			case skipNow:
@@ -220,6 +288,9 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			start := i
 			for i < len(doc) && strings.IndexByte(",}] \t\n\r", doc[i]) < 0 {
 				i++
+			}
+			if len(stack) > 0 {
+				stack[len(stack)-1].mixed = true
 			}
 			if c == '-' || c >= '0' && c <= '9' {
 				// A number under a secret-named key ("password": 12345678) is checked as text would
@@ -272,6 +343,151 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 		j.st.Redacted[e.Cat]++
 	}
 	return append(repl, replacement{l.start, l.end, encodeJSONString(Apply(text, edits))})
+}
+
+// array redacts the string elements of an array that has closed. Each is a value of its own, as
+// everywhere. An array of short strings and nothing else is ALSO read as one command line, its
+// elements joined by spaces: an argv (["mysql","-u","root","-p","S3cret"], ["--password","x"])
+// splits a flag from its value, and only the joined line pairs them. An edit there that lies in
+// one element is mapped back to it and merged with the element's own. One that crosses from an
+// element into the next is dropped: an argv element is a whole argument, so a quote one opens
+// and the next closes (["mysql -p'abcd", "efgh'"]) is no quoted password.
+func (j *jsonScan) array(doc string, top *container, depth int, repl []replacement) []replacement {
+	texts := argvTexts(doc, top)
+	if texts == nil {
+		for _, l := range top.strs {
+			repl = j.value(doc, l, depth, repl)
+		}
+		return repl
+	}
+	// An element with whitespace in it is one argument, so it is quoted on the line as a shell
+	// shows it, after an attached flag (argvQuote): "--password 'Tr0ub4dor 3xyz!'", "-p'a b'".
+	// The text rules then take it whole.
+	var line strings.Builder
+	segs := make([]argvSeg, len(texts))
+	for i, t := range texts {
+		if i > 0 {
+			line.WriteByte(' ')
+		}
+		pre, q := argvQuote(t)
+		segs[i] = argvSeg{start: line.Len(), pre: pre, q: len(q)}
+		line.WriteString(t[:pre])
+		line.WriteString(q)
+		if q != "" {
+			// Inside the quote, the line writes what the quoted-value rules refuse as bytes they
+			// take, one byte for one, so the quote closes where the argument ends and every
+			// offset maps back as it is: the value's own `"` (both quote kinds) as "'", a "\" as
+			// "_", a line break or tab as a space. The line is only read, never output.
+			r := argvQuotedSingle
+			if q == `"` {
+				r = argvQuotedDouble
+			}
+			line.WriteString(r.Replace(t[pre:]))
+		} else {
+			line.WriteString(t[pre:])
+		}
+		line.WriteString(q)
+		segs[i].end = line.Len()
+	}
+	// No key: the array's key, when it names a secret, already makes each element a candidate.
+	joined := j.r.Find(line.String(), Context{})
+	for i, l := range top.strs {
+		edits := j.r.Find(texts[i], j.context(l.key))
+		sg := segs[i]
+		for _, e := range joined {
+			// An edit may take the element's quotes with it: they are the line's, not its own.
+			if e.Start >= sg.start && e.End <= sg.end {
+				if s, t := sg.elem(e.Start, len(texts[i])), sg.elem(e.End, len(texts[i])); s < t {
+					edits = append(edits, Edit{Start: s, End: t, Cat: e.Cat, Quote: e.Quote})
+				}
+			}
+		}
+		if len(edits) == 0 {
+			continue
+		}
+		edits = merge(edits)
+		for _, e := range edits {
+			j.st.Redacted[e.Cat]++
+		}
+		repl = append(repl, replacement{l.start, l.end, encodeJSONString(Apply(texts[i], edits))})
+	}
+	return repl
+}
+
+// argvQuotedSingle and argvQuotedDouble map the bytes of an argv element quoted in "'" or `"`
+// that the quoted-value rules refuse to bytes they take, each one byte for one. In `"` the
+// element's own `"` becomes "'" (it holds both kinds); in "'" it has no "'" to close it.
+var (
+	argvQuotedSingle = strings.NewReplacer(`\`, "_", "\n", " ", "\r", " ", "\t", " ")
+	argvQuotedDouble = strings.NewReplacer(`"`, "'", `\`, "_", "\n", " ", "\r", " ", "\t", " ")
+)
+
+// argvSeg is an element's place on the joined line: line[start:end], with a quote of q bytes
+// before its text from pre on, and after it.
+type argvSeg struct{ start, end, pre, q int }
+
+// elem maps a line offset in the segment to an offset in the element's n bytes; the quotes map
+// to the edge of the text they stand by.
+func (sg argvSeg) elem(p, n int) int {
+	k := p - sg.start
+	if k > sg.pre {
+		k = max(sg.pre, k-sg.q)
+	}
+	return min(max(k, 0), n)
+}
+
+// argvQuote says how an argv element is shown on the joined line: quoted from pre on, with q,
+// when it holds whitespace. The quote goes after an attached flag, as a shell shows one:
+// "-p" in "-pa b", "--password=" in "--password=a b". q is "'", or `"` when the text holds a
+// "'" (array writes the text's own `"` as "'" when it holds both), or "" with no whitespace.
+func argvQuote(t string) (pre int, q string) {
+	if !strings.ContainsAny(t, " \t\n\r") {
+		return 0, ""
+	}
+	if strings.HasPrefix(t, "-") {
+		ws := strings.IndexAny(t, " \t\n\r")
+		if eq := strings.IndexByte(t[:ws], '='); eq > 0 {
+			pre = eq + 1
+		} else if len(t) > 2 && t[1] != '-' && isAlnumByte(t[1]) {
+			pre = 2
+		}
+	}
+	if !strings.Contains(t, "'") {
+		return pre, "'"
+	}
+	return pre, `"`
+}
+
+func isAlnumByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// Bounds on what is read as a command line: an argv has a few short words.
+const (
+	maxArgvElems = 256
+	maxArgvElem  = 4 << 10
+)
+
+// argvTexts returns the decoded elements of an array that reads as a command line: 2 to
+// maxArgvElems strings (or one that is a flag), each shorter than maxArgvElem, none of them
+// JSON, and nothing else in the array. Otherwise nil.
+func argvTexts(doc string, top *container) []string {
+	if top.mixed || len(top.strs) == 0 || len(top.strs) > maxArgvElems {
+		return nil
+	}
+	if len(top.strs) == 1 && !strings.HasPrefix(doc[top.strs[0].start+1:], "-") {
+		return nil // one element is a command line only as a flag: ["--password=a b"]
+	}
+	texts := make([]string, len(top.strs))
+	for i, l := range top.strs {
+		if l.end-l.start-2 >= maxArgvElem {
+			return nil
+		}
+		if texts[i] = decodeJSONString(doc[l.start+1 : l.end-1]); looksLikeJSONContainer(texts[i]) {
+			return nil
+		}
+	}
+	return texts
 }
 
 // number redacts a number literal num at doc[start:] under key, when the key names a secret.
@@ -367,6 +583,12 @@ var binaryMagic = []string{"\x89PNG", "\xff\xd8\xff", "GIF8", "RIFF", "%PDF", "I
 // then text", and the prefix catches that too, without decoding 30 MB for a 40 MB image. A
 // string built to get past it (a header, then 64 KiB of non-text, then text) is skipped: that is
 // no real image, and the cost of reading every image whole.
+//
+// A PNG whose text chunks fill the prefix (Stable Diffusion and ComfyUI write their workflow JSON
+// in a tEXt chunk just after IHDR) reads as text, so it is not skipped: Find reads the base64
+// string whole (one long line, a run too long for the encoded rule to decode), and
+// SkippedBinary does not count it. A cost and a count, not a leak: the body comes back
+// unchanged.
 func isBinaryBase64(s string) bool {
 	if len(s) < 16 {
 		return false

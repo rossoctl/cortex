@@ -114,7 +114,12 @@ func nameTier(name string) tier {
 	parts := splitName(name)
 	// In capitals, an environment variable's name: DB_PASS1 and PASS2 are passwords, though a
 	// lowercase pass1 is a compiler pass.
-	t := wordTier(parts, strings.ToUpper(name) == name)
+	// "pass" right before "@" or "^" and a number or "k" is the eval metric's spelling (pass@k,
+	// tau-bench's pass^k), never an environment variable's, so the capitals rule does not apply
+	// to it: PASS@K is the metric. An "@" elsewhere does not count: DB_PASS_1@PRIMARY is a
+	// password's name.
+	metric := passMetricSpelling.MatchString(name)
+	t := wordTier(parts, strings.ToUpper(name) == name && !metric, metric)
 	if t == tierPassword && len(parts) > 1 && modifierWords[parts[len(parts)-1]] {
 		return tierSecret
 	}
@@ -125,13 +130,14 @@ func nameTier(name string) tier {
 // word's trailing digits do not count: password2, token1, api_key2 (a letter-to-digit change does
 // not split a name). "pass" and "auth" keep theirs (pass1 is a compiler pass, auth0 a company),
 // except "pass" in a name in capitals (envName: DB_PASS1).
-func wordTier(parts []string, envName bool) tier {
+func wordTier(parts []string, envName, at bool) tier {
 	t := tierNone
 	for i, p := range parts {
-		// "pass" before a number or a metric's word is the eval metric or a test's outcome, not a
-		// password: pass@1, pass@10, "Pass Rate", "Pass/Fail", pass_count. Not in a name in
-		// capitals, where DB_PASS_1 is an environment variable's password.
-		if p == "pass" && i+1 < len(parts) && (!envName && isDigits(parts[i+1]) || passMetricWords[parts[i+1]]) {
+		// "pass" before a metric's word is a test's outcome or a rate, not a password: "Pass
+		// Rate", "Pass/Fail", pass_count, pass_at_1. Before a number or "k" only in the eval
+		// metric's own spelling, with "@" or "^" (at: pass@1, pass@k, pass^k, PASS@K):
+		// db_pass_1, smtp_pass_2 and pass_k are passwords, as DB_PASS_1 is.
+		if p == "pass" && i+1 < len(parts) && (at && (isDigits(parts[i+1]) || parts[i+1] == "k" || parts[i+1] == "n") || passMetricWords[parts[i+1]]) {
 			continue
 		}
 		words := []string{p}
@@ -155,8 +161,12 @@ func wordTier(parts []string, envName bool) tier {
 	return t
 }
 
-// passMetricWords after "pass" make it a test's outcome or a rate, not a password.
-var passMetricWords = set("rate", "rates", "fail", "failed", "passed", "through", "count", "counts", "k", "at")
+// passMetricSpelling is the eval metric's own spelling in a name: pass@1, pass@k, pass@N (best of N), pass^8.
+var passMetricSpelling = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])pass[@^](?:[0-9]+|k|n)(?:[^a-z0-9]|$)`)
+
+// passMetricWords after "pass" make it a test's outcome or a rate, not a password. Not "through":
+// pass_through can name a password passed on (PASS_THROUGH too), so it is read as one.
+var passMetricWords = set("rate", "rates", "fail", "failed", "count", "counts", "at")
 
 func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""

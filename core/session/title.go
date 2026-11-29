@@ -881,7 +881,8 @@ func between(s, open, closing string) string {
 // The squeeze makes each run of whitespace one character (a line break where the run held one,
 // so the rules still see it), so the window counts what the fold will show: "fix" + 1274 spaces
 // (or no-break spaces, or U+3000) + a key is not cut to "fix ghp". Where the squeeze cut, a key
-// cut short at the window's end is replaced (content.RedactCutKey).
+// cut short at the window's end is replaced, and a word of any other shape the cut left there is
+// dropped (content.RedactCutWord).
 //
 // The rules skip what would hide a key from them and not from a reader (StringSkipping): an ANSI
 // escape, a zero-width or format character, or a combining mark inside it. They run again after
@@ -894,7 +895,7 @@ func sanitizeTitle(s string) string {
 	sq, cut := squeezeSpace(s, titleRawBytes, titleScanBytes)
 	raw, _ := titleRedactor.StringSkipping(sq)
 	if cut {
-		raw, _ = content.RedactCutKey(raw)
+		raw = content.RedactCutWord(raw)
 	}
 	t := foldTitleTo(raw, titleWindow)
 	t, _ = titleRedactor.StringSkipping(t)
@@ -911,13 +912,15 @@ const (
 )
 
 // squeezeSpace is s with each run of whitespace (the fold's: unicode.IsSpace, and NUL) made one
-// character, "\n" where the run held a line break and " " elsewhere. It writes at most n bytes,
+// character, "\n" where the run held a line break and " " elsewhere, and each run of control
+// runes (model.IsControlRune) cut to its first rune and its first ANSI sequence, each sequence
+// kept whole. It writes at most n bytes,
 // at a rune boundary, and reads at most scan bytes of s; cut reports that it stopped before s's
 // end.
 func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 	var b strings.Builder
 	b.Grow(min(len(s), n))
-	inRun, runBreak := false, false
+	inRun, runBreak, lastCtl, lastSeq := false, false, false, false
 	flush := func() {
 		if inRun {
 			if runBreak {
@@ -928,15 +931,41 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 			inRun, runBreak = false, false
 		}
 	}
-	for i, r := range s {
+	for i := 0; i < len(s); {
 		if b.Len() >= n || i >= scan {
 			return b.String(), true
 		}
+		// An ANSI escape sequence is one control unit, kept whole: StringSkipping skips it only
+		// whole, and "​\x1b[31m" + a key must not lose its ESC and leave "[31m" glued to
+		// the key. A run keeps its first control rune and its first sequence, so a run of
+		// sequences cannot fill the window either.
+		if k := content.ANSILen(s[i:]); k > 0 {
+			if !(lastCtl && lastSeq) {
+				flush()
+				if b.Len()+k > n {
+					return b.String(), true
+				}
+				b.WriteString(s[i : i+k])
+				lastCtl, lastSeq = true, true
+			}
+			i += k
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
 		if unicode.IsSpace(r) || r == 0 {
 			inRun = true
 			runBreak = runBreak || r == '\n' || r == '\r' || r == 0x85 || r == 0x2028 || r == 0x2029
 			continue
 		}
+		// The fold makes a run of control runes (zero-width, C0, format) one space, so the run
+		// keeps one: 400 zero-width spaces must not fill the window and push a key past its end.
+		// One is kept, not a space, so that StringSkipping still joins a key across it.
+		ctl := model.IsControlRune(r)
+		if ctl && lastCtl {
+			continue
+		}
+		lastCtl, lastSeq = ctl, false
 		flush()
 		if b.Len()+utf8.RuneLen(r) > n {
 			return b.String(), true
@@ -1014,8 +1043,16 @@ func fitEndMarker(t string, n int) string {
 	if room <= 0 {
 		return strings.TrimRight(dropSeveredMarker(cutRunes(t, n)), " ")
 	}
+	pre := cutRunes(t[:j], room)
+	if pre != t[:j] {
+		// Shortened at a word's start, so no piece of a word ("o" of "open redis://…") is glued
+		// to the marker; the marker stands as a word of its own.
+		if i := strings.LastIndexByte(pre, ' '); i >= 0 {
+			return strings.TrimRight(dropSeveredMarker(pre[:i]), " ") + " " + mark
+		}
+	}
 	// Shortening can cut an earlier marker in turn: drop what is left of it.
-	return strings.TrimRight(dropSeveredMarker(cutRunes(t[:j], room)), " ") + mark
+	return strings.TrimRight(dropSeveredMarker(pre), " ") + mark
 }
 
 // cutRunes is t cut to at most n runes.

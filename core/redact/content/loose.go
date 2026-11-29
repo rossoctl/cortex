@@ -2,6 +2,7 @@ package content
 
 import (
 	"regexp"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -15,14 +16,25 @@ import (
 // secret found is replaced in s whole, the runes inside it included. Text with none of them is
 // redacted as String does.
 func (r *Redactor) StringSkipping(s string) (string, Stats) {
-	probe, at := skipInvisible(s)
-	if at == nil {
+	if _, at := skipInvisible(s); at == nil {
 		return r.String(s)
 	}
-	edits := r.Find(probe, Context{})
-	if len(edits) == 0 {
+	mapped := r.FindSkipping(s)
+	if len(mapped) == 0 {
 		return s, Stats{}
 	}
+	return Apply(s, mapped), Count(mapped)
+}
+
+// FindSkipping is Find, with no context, reading s as StringSkipping does (without its ANSI
+// escapes, format characters and combining marks): the edits are of s, each covering what it
+// skipped inside the secret.
+func (r *Redactor) FindSkipping(s string) []Edit {
+	probe, at := skipInvisible(s)
+	if at == nil {
+		return r.Find(s, Context{})
+	}
+	edits := r.Find(probe, Context{})
 	mapped := make([]Edit, len(edits))
 	for i, e := range edits {
 		end := len(s)
@@ -31,7 +43,7 @@ func (r *Redactor) StringSkipping(s string) (string, Stats) {
 		}
 		mapped[i] = Edit{Start: at[e.Start], End: end, Cat: e.Cat}
 	}
-	return Apply(s, mapped), Count(mapped)
+	return mapped
 }
 
 // skipInvisible returns s without its ANSI escape sequences, format characters and combining
@@ -67,6 +79,12 @@ func skipInvisible(s string) (string, []int) {
 // ansiLen is the length of the ANSI escape sequence s starts with, or 0: a CSI ("ESC [", then
 // parameters, then a final byte in @-~) or an OSC ("ESC ]" to BEL or "ESC \").
 func ansiLen(s string) int {
+	return ANSILen(s)
+}
+
+// ANSILen is the length of the ANSI escape sequence s starts with, as StringSkipping reads one,
+// or 0: a cleaner that keeps escapes for it to skip must keep each one whole.
+func ANSILen(s string) int {
 	if len(s) < 2 || s[0] != 0x1b {
 		return 0
 	}
@@ -110,11 +128,50 @@ func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
 // "DB_PASSWORD=Sun" a clip cut short.
 var assignmentAtEnd = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*(?::=|[:=])[ \t]*["']?([^\s"']+)$`)
 
+// urlPasswordAtEnd is a URL cut inside its credentials: "scheme://user:" (the user may be
+// empty, redis://:pw) and the start of a password, with no "@" yet, at the end of a text. A
+// bracketed IPv6 host ("http://[::1]:8080") is no user: "[" cannot start one.
+var urlPasswordAtEnd = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@:?#\[\]]*):([^\s/@?#]+)$`)
+
+// isPort reports whether what follows "host:" is a port: 1 to 5 digits, at most 65535. With no
+// "@" yet, "mysql://db:3306" and "mysql://root:1234" look the same, so digits are kept whatever
+// comes before them; the URL rule still takes a numeric password once its "@" is there.
+func isPort(v string) bool {
+	if len(v) == 0 || len(v) > 5 || strings.Trim(v, "0123456789") != "" {
+		return false
+	}
+	n := 0
+	for _, c := range v {
+		n = n*10 + int(c-'0')
+	}
+	return n >= 1 && n <= 65535
+}
+
+// RedactCutWord is for text a scan window cut: RedactCutKey, and where that finds nothing, s
+// without its last word, from its last space, line break or ">" (where markup a cleaner strips
+// ends). The window may have cut a secret of any shape short of its rule (a URL's password, a
+// bearer token), and a title needs no part of a word. Text with none of those is one word, kept:
+// a title shows its head, and the window's end is far past it.
+func RedactCutWord(s string) string {
+	if r, ok := RedactCutKey(s); ok {
+		return r
+	}
+	if i := strings.LastIndexAny(s, " \n>"); i >= 0 {
+		return s[:i+1]
+	}
+	return s
+}
+
 // RedactCutKey replaces what a clip cut short at the end of s and is too short for its rule: a
-// key's known prefix and what follows it, with the api_key marker, or the start of a value
+// URL's password before its "@" ("https://admin:S3cr"), with the password marker; a
+// key's known prefix and what follows it, with the api_key marker; or the start of a value
 // assigned to a secret's name ("DB_PASSWORD=Sun"), with its tier's marker. Only for text known to
 // be cut there: in whole text, "sk-" and "eyJ" at the end are not a key.
 func RedactCutKey(s string) (string, bool) {
+	if m := urlPasswordAtEnd.FindStringSubmatchIndex(s); m != nil && !isPort(s[m[4]:m[5]]) {
+		// The URL rule's form: the scheme and the user kept, the password a marker.
+		return s[:m[4]] + marker(catPassword), true
+	}
 	if m := keyFragmentAtEnd.FindStringSubmatchIndex(s); m != nil {
 		return s[:m[2]] + marker(catAPIKey), true
 	}

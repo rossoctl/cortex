@@ -147,9 +147,10 @@ var isBase64Byte = func() (t [256]bool) {
 // A block (wrappedBlock) is two or more lines of one width, each followed by one line break (raw,
 // or escaped in raw JSON), then perhaps a last line that completes the base64. Whatever does not
 // make a block that decodes to a secret is decoded run by run, as an unwrapped run is: a
-// block's lines, or one run on its own. Each run is decoded a bounded number of times (in the
-// block, in the block without its last line, on its own, without an escape's letter), so the rule
-// stays linear.
+// block's lines, or one run on its own. A block whose first lines decode to binary (a value of the
+// same width just above it) is tried again from its first line of text. Each run is decoded a
+// bounded number of times (in the block, in the block without its last line, from its first line
+// of text, on its own, without an escape's letter), so the rule stays linear.
 func findEncoded(text string, out []Edit) []Edit {
 	for i := 0; i < len(text); {
 		if !isBase64Byte[text[i]] {
@@ -174,7 +175,16 @@ func findEncoded(text string, out []Edit) []Edit {
 			i = last.s
 		}
 		covered := -1
-		if e, ok := blockEdit(text, block); ok {
+		e, ok := blockEdit(text, block)
+		if !ok && len(block) >= 3 {
+			// The block's first lines decode to binary (another value of the same width just
+			// above, an image's last line): the block is tried once more from its first line of
+			// text, so a .env block below them is still decoded whole.
+			if rest := textFrom(text, block); len(rest) >= 2 && len(rest) < len(block) {
+				e, ok = blockEdit(text, rest)
+			}
+		}
+		if ok {
 			out = append(out, notOnEscape(text, e))
 			covered = e.End
 		}
@@ -318,6 +328,17 @@ func blockEdit(text string, block []b64Run) (Edit, bool) {
 		return Edit{Start: rs[0].s, End: end.end, Cat: catEncoded}, true
 	}
 	return Edit{}, false
+}
+
+// textFrom returns block from its first full line that decodes to text on its own: the leading
+// lines that decode to binary are left out. Each line is decoded once, so the rule stays linear.
+func textFrom(text string, block []b64Run) []b64Run {
+	for k, r := range block[:len(block)-1] {
+		if dec, ok := decodeBase64(text[r.s:r.e], false); ok && isMostlyText(dec) {
+			return block[k:]
+		}
+	}
+	return nil
 }
 
 // runEdit decodes one run on its own, and returns the edit for it when it decodes to text with a
