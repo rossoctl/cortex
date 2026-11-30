@@ -157,7 +157,8 @@ jobs:
 
   # Windows (#1520): core and the laptop proxy must keep building, and the session archive and
   # cost ledger must keep writing where a directory is flushed only through a write handle and
-  # cannot be renamed with a file open in it. Only those packages' tests run: the rest of core
+  # cannot be renamed with a file open in it, and the session metadata must keep saving while
+  # another process reads it. Only those packages' tests run: the rest of core
   # and cmd/cortex still have Unix-only tests (Setpgid, SIGUSR1). agentop builds, but most of
   # its tests need a Unix shell or service manager, so only a named set runs (see its step).
   # No -race: the race detector needs cgo and a C toolchain on the runner.
@@ -206,11 +207,11 @@ jobs:
         working-directory: core
         run: go build ./...
 
-      - name: Vet and test bootstrap, the session archive and the cost ledger
+      - name: Vet and test bootstrap, the session archive, the cost ledger and session metadata
         working-directory: core
         run: |
-          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/...
-          go test ./bootstrap/... ./session/archive/... ./cost/ledger/...
+          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/...
+          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/...
 
       - name: Build cmd/cortex (local profile)
         working-directory: cmd/cortex
@@ -241,6 +242,11 @@ jobs:
             grep -qE "^--- (PASS|SKIP): ${t} \(" "${RUNNER_TEMP}/agentop-tests.txt" \
               || { echo "::error::${t} did not run"; exit 1; }
           done
+          # The viewer's read of the session metadata while a save renames it (the Windows retry).
+          go test -v -run '^TestLoadSessionMetadata_WhileASaveRenames$' ./tui/ \
+            | tee "${RUNNER_TEMP}/agentop-tui-tests.txt"
+          grep -qE '^--- PASS: TestLoadSessionMetadata_WhileASaveRenames \(' "${RUNNER_TEMP}/agentop-tui-tests.txt" \
+            || { echo "::error::TestLoadSessionMetadata_WhileASaveRenames did not run"; exit 1; }
           # The tests' home isolation itself (USERPROFILE as well as HOME), where it matters most.
           go test -v ./internal/testhome/
 

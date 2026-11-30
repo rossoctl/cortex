@@ -297,8 +297,8 @@ func Harvest(opts Options) (Result, error) {
 
 	// SECOND LINE OF DEFENCE, not the concurrency mechanism. lockMetadata above is what actually
 	// serialises concurrent harvests; this pass runs behind it and matters only where the lock
-	// could not be taken — a filesystem that cannot flock, or a !unix build, where lockMetadata is
-	// a no-op.
+	// could not be taken — a filesystem that cannot lock, or a build with neither flock nor
+	// LockFileEx (plan9, wasm), where lockMetadata is a no-op.
 	//
 	// An earlier version of this comment argued the lock was unnecessary and that re-reading was
 	// enough. It is not, and the argument was wrong in a way worth recording so it is not made
@@ -585,7 +585,7 @@ func harvestedAt(m SessionMetadata, want string) time.Time {
 // A file holding JSON `null` decodes to a nil map, which is indistinguishable from an
 // empty object for merging purposes, so it is normalised rather than refused.
 func ReadMetadata(path string) (map[string]SessionMetadata, error) {
-	f, err := os.Open(path) //nolint:gosec // operator-supplied path
+	f, err := OpenMetadata(path) // os.Open, retried on Windows while a save holds the file
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]SessionMetadata{}, nil
@@ -729,7 +729,7 @@ func mergeHarvest(existing, harvested map[string]SessionMetadata) {
 // keepNicknames takes every Nickname in meta from the file at path as it is now, just before a
 // harvest saves over it. SetNickname is the only writer of a nickname, so the file is the truth
 // for them, and the copy the harvest read when it started may be stale: a rename or a clear made
-// while it ran. Under the lock that cannot happen; where lockMetadata is a no-op (Windows) this
+// while it ran. Under the lock that cannot happen; where the lock could not be taken this
 // narrows the race to the moments between this read and the save. It also keeps nicknames over
 // a rebuild (Merge false), which harvesting cannot bring back. A file deleted meanwhile took its
 // nicknames with it; one that cannot be read now leaves meta as it is, and the save that follows
@@ -847,7 +847,8 @@ func SaveMetadata(path string, meta map[string]SessionMetadata) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	// replaceFile: os.Rename, retried on Windows while a reader has the file open.
+	if err := replaceFile(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
