@@ -68,14 +68,24 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 // reason: r.Thread is the keeper's key. r.CostUSD is deliberately not carried: the host prices the
 // ping with its own rates. Only a timed-out ping, which has no usage to price, hands r.CostUSD
 // to the host, as PingInfo.ProjectedUSD (KeepAlivePing). CacheWrite1h is the part of CacheWrite billed at the one-hour rate, in
-// both types.
+// both types. TTL is the TTL the ping asked: 1 hour for a 1-hour-on-wait ping (r.OneHour), else not
+// known (0), matching the proxy's pingFromReport (accrec/ping.go).
 func pingFromReport(r cgcomponents.KeepAliveReport, host, thread string) accountant.Ping {
 	return accountant.Ping{
 		Session: r.Session, ThreadID: thread, Model: r.Model, Host: host,
 		Usage: accountant.CallUsage{Usage: accountant.Usage{Input: int(r.FreshInput), CacheRead: int(r.CacheRead),
 			CacheWrite: int(r.CacheWrite), CacheWrite1h: int(r.CacheWrite1h)}, Output: int(r.Output)},
-		At: pingStart(r), Window: r.Window,
+		At: pingStart(r), Window: r.Window, TTL: oneHourIf(r.OneHour),
 	}
+}
+
+// oneHourIf is time.Hour when on, else 0 (not known), as the proxy's oneHourIf does
+// (accrec/ping.go).
+func oneHourIf(on bool) time.Duration {
+	if on {
+		return time.Hour
+	}
+	return 0
 }
 
 // pingStart is when the ping began. The report's TS is when it was recorded, after the response,

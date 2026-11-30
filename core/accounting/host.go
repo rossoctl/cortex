@@ -142,6 +142,53 @@ type Host struct {
 	usageHook   func(u accountant.Usage)
 	// observeHook sees the RequestMeta of each observation, on its goroutine, before the sink.
 	observeHook func(meta accountant.RequestMeta)
+
+	// readSetsTTL and readSetsTTLToken back SetReadSetsTTL/ClearReadSetsTTL (issue #2190 item 2):
+	// the keeper's own proof of whether a read sets the entry's TTL on a route, read under mu like
+	// every other Host field a request's goroutine touches.
+	readSetsTTL      ReadSetsTTLFunc
+	readSetsTTLToken uint64
+}
+
+// ReadSetsTTLFunc reports whether a read sets the entry's TTL on this route (the keeper's own
+// readSetsTTL rule), so RequestEnd can set EntryFacts.Provider.ReadSetsTTL (accountant R# — see
+// internal/engine/compute.go's Provider.ReadSetsTTL doc) before it prices the request. provider is
+// Cortex's own wire-dialect classification (facts.Provider), the same one facts.For uses; a
+// plugin that needs a richer provider enum (bschemas.ModelProvider) converts it itself —
+// core/accounting does not import context-guru. pinged is whether this request's thread carried
+// ping facts into this record (end's p.pinged).
+type ReadSetsTTLFunc func(provider facts.Provider, endpoint, route, model string, pinged bool) bool
+
+// SetReadSetsTTL registers fn as the current ReadSetsTTL source and returns a token. A config
+// reload's new plugin instance calls this again before the old instance's Shutdown runs
+// (plugins.Deps ordering); pass the returned token to ClearReadSetsTTL so a late Shutdown from the
+// OLD instance cannot clear a registration a newer one already replaced it with.
+func (h *Host) SetReadSetsTTL(fn ReadSetsTTLFunc) (token uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listenerSeq++
+	h.readSetsTTLToken = h.listenerSeq
+	h.readSetsTTL = fn
+	return h.readSetsTTLToken
+}
+
+// ClearReadSetsTTL removes the registration token names, unless a newer one has already replaced
+// it.
+func (h *Host) ClearReadSetsTTL(token uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.readSetsTTLToken == token {
+		h.readSetsTTL = nil
+		h.readSetsTTLToken = 0
+	}
+}
+
+// currentReadSetsTTL reads the registered ReadSetsTTLFunc under mu, so end's goroutine never
+// races a concurrent SetReadSetsTTL/ClearReadSetsTTL.
+func (h *Host) currentReadSetsTTL() ReadSetsTTLFunc {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.readSetsTTL
 }
 
 // threadBillingKey keys Host.threadBilling: a thread id is only unique within its session.
@@ -373,7 +420,7 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	}
 	p := &pending{done: make(chan struct{}), meta: meta, firstOnThread: !seen, unplaced: unplaced}
 	pipeline.SetState(pctx, pendingKey, p)
-	go h.end(p, format, meta, client, forwarded, pctx.Body, ops, thread, facts.Classify(pctx.Path))
+	go h.end(p, format, meta, client, forwarded, pctx.Body, ops, thread, facts.Classify(pctx.Path), pctx.Host, pctx.Path)
 }
 
 // ThreadBilling returns the billing mode of the given thread's last request, for a keep-alive
@@ -468,7 +515,7 @@ func (h *Host) trimThreadBillingLocked() {
 // request's figure and nothing else: the request is already on its way, and an unrecovered panic
 // on this goroutine would end the process.
 func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, client, forwarded, sent []byte,
-	ops []accountant.Operation, thread accountant.Thread, provider facts.Provider) {
+	ops []accountant.Operation, thread accountant.Thread, provider facts.Provider, endpoint, route string) {
 	defer close(p.done)
 	defer func() {
 		if r := recover(); r != nil {
@@ -511,6 +558,12 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 		pf.Apply(&f)
 		p.ping = threadBillingKey{session: meta.Session, thread: thread.ID}
 		p.pingWindow, p.pinged = pf.PingWindow, true
+	}
+	// A read sets the entry's TTL on a route the keeper proved does so (issue #2190 item 2): with
+	// no registration (no keep-alive plugin, or accounting off) ReadSetsTTL stays false, the
+	// library's own default for a provider it has not measured.
+	if rst := h.currentReadSetsTTL(); rst != nil {
+		f.Provider.ReadSetsTTL = rst(provider, endpoint, route, meta.Model, p.pinged)
 	}
 	// The prefix another thread of the session kept warm: the ping did not keep it alive, so
 	// the rescue leaves it out (accountant R54, #2138). Every request is recorded; the bodies
