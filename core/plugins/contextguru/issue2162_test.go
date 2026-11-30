@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/components/offload"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -14,18 +15,20 @@ import (
 // (components/offload/extract_sweep_ping.go) and extract_llm_sweep never registered a ping
 // candidate — on the context-guru proxy it made about 4% of the saving at ultrahigh.
 
-// canKeepAlive mirrors keepalive.CanKeepAlive's own rule (pol.On(), then pol.WaitPlan gated on
-// ToolSeen), with the keeper supplying ToolSeen. This test is about OUR plumbing: that an empty
-// session, a nil keeper (keep-alive off) or an off policy all read "cannot", the same as
-// apply.Opts.CanKeepAlive == nil did before #2162 — so turning this ON must not change behavior
-// for a thread the policy would never have pinged anyway.
-func TestCanKeepAlive(t *testing.T) {
+// canSweepAtPing (renamed from canKeepAlive by issue #2190 item 7) mirrors
+// keepalive.CanKeepAlive's own rule (pol.On(), then pol.WaitPlan gated on ToolSeen), with the
+// keeper supplying ToolSeen, and adds the provider gate: Anthropic only. This test is about OUR
+// plumbing: that an empty session, a nil keeper (keep-alive off), an off policy, or an OpenAI
+// provider all read "cannot", the same as apply.Opts.CanKeepAlive == nil did before #2162 — so
+// turning this ON must not change behavior for a thread the policy would never have pinged
+// anyway.
+func TestCanSweepAtPing(t *testing.T) {
 	off := configured(t, `{"engine": {"cache": {"strategy": "none"}}}`)
 	if off.keeper != nil {
 		t.Fatal("setup: keep-alive is on")
 	}
-	if off.canKeepAlive("s1", "") {
-		t.Error("keep-alive off (nil keeper): canKeepAlive = true, want false")
+	if off.canSweepAtPing("s1", "", bschemas.Anthropic) {
+		t.Error("keep-alive off (nil keeper): canSweepAtPing = true, want false")
 	}
 
 	// keepalive_wait_plan: false, so this isolates #2162's wiring from the per-wait plan's own
@@ -35,11 +38,16 @@ func TestCanKeepAlive(t *testing.T) {
 	if on.keeper == nil || !on.kaPol.On() {
 		t.Fatal("setup: keep-alive is off")
 	}
-	if on.canKeepAlive("", "") {
-		t.Error(`canKeepAlive("", "") = true, want false — no session means no entry to ping`)
+	if on.canSweepAtPing("", "", bschemas.Anthropic) {
+		t.Error(`canSweepAtPing("", "", Anthropic) = true, want false — no session means no entry to ping`)
 	}
-	if !on.canKeepAlive("s1", "") {
-		t.Error(`canKeepAlive("s1", "") = false, want true — keep-alive is on and the wait plan is off`)
+	if !on.canSweepAtPing("s1", "", bschemas.Anthropic) {
+		t.Error(`canSweepAtPing("s1", "", Anthropic) = false, want true — keep-alive is on and the wait plan is off`)
+	}
+	// Issue #2190 item 7: the sweep's question is Anthropic only. Before the rename a component
+	// read yes for an OpenAI thread too, and kept a conversation copy the sweep never used.
+	if on.canSweepAtPing("s1", "", bschemas.OpenAI) {
+		t.Error(`canSweepAtPing("s1", "", OpenAI) = true, want false — the sweep's question is Anthropic only`)
 	}
 }
 

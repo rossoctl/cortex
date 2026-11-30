@@ -1,11 +1,15 @@
 package contextguru
 
 import (
+	"context"
+	"strconv"
 	"testing"
 	"time"
 
+	bschemas "github.com/maximhq/bifrost/core/schemas"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	cgconfig "github.com/rossoctl/context-guru/config"
+	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -67,5 +71,35 @@ func TestRecordForLeavesTouchClockZeroWithNoCgTouchState(t *testing.T) {
 	if r.TouchAlias != "" || r.TouchAtMs != 0 || r.TouchSeq != 0 {
 		t.Fatalf("recordFor set a touch clock with no cgTouch state: TouchAlias=%q TouchAtMs=%d TouchSeq=%d",
 			r.TouchAlias, r.TouchAtMs, r.TouchSeq)
+	}
+}
+
+// Fixes cortex#2190 item 5: Configure never set keepalive.Options.RouteStore, so a proven
+// 1-hour route was never saved past the process, and every restart (an update, `agentop service
+// restart`) sent the route back to probing. RouteStore's key format (store.RouteProofPrefix +
+// provider|endpoint|route|model) mirrors context-guru's own unexported keepalive.oneHourRoute
+// (keepalive/onehour.go); this test writes it directly, as the keeper's own saveRouteProof
+// would, to drive the restart without reaching into the library's internals.
+func TestRouteStoreSurvivesARestart_Issue2190Item5(t *testing.T) {
+	const endpoint, route, model = "", "/v1/messages", "aws/claude-sonnet-5"
+	routeKey := string(bschemas.Anthropic) + "|" + endpoint + "|" + route + "|" + model
+
+	first := freshPlugin(t)
+	if first.keeper == nil {
+		t.Fatal("setup: keep-alive is off")
+	}
+	first.store.Put(cgstore.RouteProofPrefix+routeKey, []byte(strconv.FormatInt(time.Now().UnixMilli(), 10)))
+	if err := first.Shutdown(context.Background()); err != nil { // flushes
+		t.Fatal(err)
+	}
+
+	second := freshPlugin(t)
+	t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
+	if second.keeper == nil {
+		t.Fatal("setup: keep-alive is off")
+	}
+	if !second.keeper.ReadSetsTTL(bschemas.Anthropic, endpoint, route, model, false) {
+		t.Error("a saved 1-hour route proof did not survive a restart: Configure is not wiring " +
+			"keepalive.Options.RouteStore")
 	}
 }
