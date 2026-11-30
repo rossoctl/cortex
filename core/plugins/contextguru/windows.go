@@ -6,9 +6,11 @@ import (
 	"strings"
 	"time"
 
+	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/models/litellm"
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -93,6 +95,60 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 		return 0, false
 	}
 	return w, ex
+}
+
+// compactionPointFor resolves apply.Opts.CompactionPoint and CompactionPointSource: C in
+// provider-billed tokens, where the conversation's OWN compaction mechanism acts, so a
+// component scales against that instead of guessing from the window
+// (lifecycle.ResolveCompactionPoint). 0/"" when the model is unknown, which leaves every reader
+// on its existing window fallback (cortex#2190 item 6).
+func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
+	inf := pctx.Extensions.Inference
+	if p.windows == nil || inf == nil || inf.Model == "" {
+		return 0, ""
+	}
+	cp := lifecycle.ResolveCompactionPoint(ctx, p.windows, inf.Model, window)
+	return cp.Tokens(window), string(cp.Source)
+}
+
+// tokenRatesFrom converts Cortex's own rate table into the engine's TokenRates, so a component
+// that calls a model prices that call from the same card the dashboard bills with — the pattern
+// cortexDispatcher.Price already uses for the keep-alive ping.
+func tokenRatesFrom(res pricing.Resolver, endpoint, model string) cgcomponents.TokenRates {
+	if res == nil || model == "" {
+		return cgcomponents.TokenRates{}
+	}
+	rates, _ := res.Resolve(endpoint, model, 0)
+	in, ok := rates.For(pricing.TierInput)
+	if !ok {
+		return cgcomponents.TokenRates{}
+	}
+	out, _ := rates.For(pricing.TierOutput)
+	read, _ := rates.For(pricing.TierCacheRead)
+	write, ok := rates.For(pricing.TierCacheWrite)
+	if !ok {
+		write = in
+	}
+	return cgcomponents.TokenRates{Input: in, Output: out, CacheRead: read, CacheWrite: write}
+}
+
+// selfRatesFor is apply.Opts.SelfRates: the request's own model's rates, so a component that
+// calls that same model (model.source: incoming) prices its own spend instead of a built-in
+// constant.
+func (p *ContextGuru) selfRatesFor(pctx *pipeline.Context) cgcomponents.TokenRates {
+	inf := pctx.Extensions.Inference
+	if inf == nil {
+		return cgcomponents.TokenRates{}
+	}
+	return tokenRatesFrom(p.rates, pctx.Host, inf.Model)
+}
+
+// ratesForModel is apply.Opts.RatesFor: the operator's rate card by model name, so a component
+// that compacts with a model OTHER than the request's own prices that call from the same card
+// too, rather than falling back to a built-in constant.
+func (p *ContextGuru) ratesForModel(pctx *pipeline.Context) func(model string) cgcomponents.TokenRates {
+	rates, endpoint := p.rates, pctx.Host
+	return func(model string) cgcomponents.TokenRates { return tokenRatesFrom(rates, endpoint, model) }
 }
 
 // finishEngine runs context-guru's steps after a response (lifecycle.Finish), with the session and

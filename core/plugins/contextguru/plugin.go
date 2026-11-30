@@ -756,20 +756,28 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// Taken BEFORE the pipeline: the clear below must spare a keep-alive candidate this request's
 	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
 	startedAt := time.Now()
+	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
 	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
-		Provider:        provider,
-		Body:            pctx.Body,
-		API:             api,
-		Session:         sid,
-		Models:          models,
-		Window:          window,
-		WindowExact:     exact,
-		PrefixAsk:       asker,
-		CacheMode:       p.cfg.CacheMode,
-		HeadTTL1h:       p.kaPol.HeadTTL1h,
-		HeadTTLMinBytes: p.kaPol.HeadTTLMinBytes,
-		OneHourFirst:    p.oneHourFirstFor(pctx, provider, pctx.Host),
-		ThreadOf:        threadOfFor(pctx),
+		Provider:    provider,
+		Body:        pctx.Body,
+		API:         api,
+		Session:     sid,
+		Models:      models,
+		Window:      window,
+		WindowExact: exact,
+		// Without these, a component scales against the window instead of where the client's
+		// own compaction acts, and extract_llm decides its own-model call is unpriced instead of
+		// pricing it from Cortex's rate table (cortex#2190 item 6).
+		CompactionPoint:       compactionPoint,
+		CompactionPointSource: compactionPointSource,
+		SelfRates:             p.selfRatesFor(pctx),
+		RatesFor:              p.ratesForModel(pctx),
+		PrefixAsk:             asker,
+		CacheMode:             p.cfg.CacheMode,
+		HeadTTL1h:             p.kaPol.HeadTTL1h,
+		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
+		OneHourFirst:          p.oneHourFirstFor(pctx, provider, pctx.Host),
+		ThreadOf:              threadOfFor(pctx),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
 		// sees "no host hook means no keep-alive" and keeps nothing (#2162).
 		CanKeepAlive: p.canKeepAlive,
