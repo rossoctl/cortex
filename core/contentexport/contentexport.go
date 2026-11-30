@@ -196,13 +196,20 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 // response record). A request toolpair skips (a side call, an inbound one) is paired by the
 // same rule: a response goes to the latest request with its id and direction, and the first
 // response wins.
+//
+// A REQUEST WITH NO ID HAS NO RESPONSE, as before this pairing: rows recorded before request
+// ids, and some imports, have none, and toolpair would pair them by position, giving one
+// call's response to another. Its line has no responseSeq and no tool calls.
+//
+// Known limit, never seen live (ids are unique per process): an accepted request and a side
+// call that share an id, answered in reverse order, each get the other's response.
 func responsesByRequest(events []model.SessionEvent, turns []toolpair.Turn) map[uint64]*model.SessionEvent {
 	out := map[uint64]*model.SessionEvent{}
 	resolved := map[uint64]bool{} // the requests toolpair paired, by seq
 	taken := map[uint64]bool{}    // the response rows toolpair gave a request, by seq
 	for _, t := range turns {
 		resolved[t.Req.Seq] = true
-		if t.Resp != nil && t.Resp.Phase == model.SessionResponse {
+		if t.Req.RequestID != "" && t.Resp != nil && t.Resp.Phase == model.SessionResponse {
 			out[t.Req.Seq] = t.Resp
 			taken[t.Resp.Seq] = true
 		}
