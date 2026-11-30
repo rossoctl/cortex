@@ -16,7 +16,7 @@ import (
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
-	cgstore "github.com/rossoctl/context-guru/store"
+	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -116,7 +116,9 @@ func TestPolicyDefaults(t *testing.T) {
 	p := cachePolicy(cgconfig.CacheConfig{KeepAlive: true})
 	if !p.On() || p.Idle != time.Duration(cgconfig.DefaultKeepAliveIdle)*time.Second ||
 		p.MaxPings != cgconfig.DefaultKeepAliveMaxPings ||
-		p.MaxUSDPerPing != cgconfig.DefaultKeepAliveMaxUSDPerPing ||
+		// No flat cap by default since context-guru #1428: the value rule weighs the planned pings
+		// against the miss they protect. An operator opts in with keepalive_max_usd_per_ping.
+		p.MaxUSDPerPing != 0 ||
 		p.MinPrefixTokens != cgconfig.DefaultKeepAliveMinPrefix {
 		t.Fatalf("policy = %+v", p)
 	}
@@ -566,15 +568,12 @@ func TestOneCallersRefusedKeyDoesNotStopAnotherCallersPings(t *testing.T) {
 	}
 }
 
-// panicStore is an engine store whose Put panics: finishEngine's billed-input write comes before
-// Record in OnFinish, so this stands in for any panic on that path.
-type panicStore struct{ cgstore.Store }
-
-func (panicStore) Put(string, []byte) { panic("panicStore.Put") }
-
-// A panic in OnFinish before Record (here finishEngine, on a store that panics) is
-// recovered by the pipeline's dispatchFinish; the request's arrival must still be departed, or the
-// thread reads as in flight until a restart and is never pinged again.
+// A panic in OnFinish before Record is recovered by the pipeline's dispatchFinish; the request's
+// arrival must still be departed, or the thread reads as in flight until a restart and is never
+// pinged again. The panic comes from stashSent, which runs in this plugin before Record: a stash
+// with no map panics on its write. (The engine's own finish steps, the billed-input write among
+// them, recover their panics themselves since context-guru #1513, so a panicking store no longer
+// reaches OnFinish.)
 func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 	p := keepAlivePlugin(t)
 	finishTurns(t, p, 1) // turn 0: counted, never held
@@ -584,8 +583,9 @@ func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 	if n := p.keeper.Stats().Live; n != 1 {
 		t.Fatalf("setup: %d live entries, want 1", n)
 	}
-	pipeline.SetState(a, cgThreadStateKey, &cgThread{session: "engine-key"}) // so finishEngine reaches the store
-	p.store = panicStore{p.store}                                            // and its write panics
+	pipeline.SetState(a, cgThreadStateKey, &cgThread{session: "engine-key", id: thread.Primary})
+	pipeline.SetState(a, pendingBodyStateKey, &pendingBody{body: a.Body}) // so stashSent writes
+	p.stash = &sentStash{}                                                // and its write panics
 	func() {
 		defer func() {
 			if recover() == nil {

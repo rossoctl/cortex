@@ -102,7 +102,8 @@ Read the file before you change code in its directory:
 - **The session API (`:9094`, `:47601` on a laptop) has no authentication**, and its
   payloads hold raw prompts and completions. Before you change `core/sessionapi/`,
   `core/session/` or what a listener records, read [`docs/session-api.md`](docs/session-api.md).
-  `DELETE` does not clear accountant or context-guru state (see that doc).
+  `DELETE` does not clear the accountant's per-session state. The context-guru plugin
+  erases its own (`pipeline.SessionEraser`, #1962); see that doc for what it keeps.
 - **`listener.egress_allow_hosts` covers the forward proxy only.** The transparent listener
   and extproc do not consult it.
 - **Memory changes:** measure both `cortex` and `agentop`, and remember that RSS is not heap.
