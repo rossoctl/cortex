@@ -847,20 +847,22 @@ func TestWriteLocalConfig_MetricsPushSetting(t *testing.T) {
 func TestParseMetricsPushFlag(t *testing.T) {
 	for _, tc := range []struct {
 		in       string
+		given    bool
 		on, set  bool
 		wantsErr bool
 	}{
-		{"", true, false, false},
-		{"on", true, true, false},
-		{"ON", true, true, false},
-		{"off", false, true, false},
-		{" off ", false, true, false},
-		{"false", false, false, true},
-		{"0", false, false, true},
+		{"", false, true, false, false},
+		{"", true, false, false, true}, // --metrics-push= is refused, not read as the default
+		{"on", true, true, true, false},
+		{"ON", true, true, true, false},
+		{"off", true, false, true, false},
+		{" off ", true, false, true, false},
+		{"false", true, false, false, true},
+		{"0", true, false, false, true},
 	} {
-		on, set, err := parseMetricsPushFlag(tc.in)
+		on, set, err := parseMetricsPushFlag(tc.in, tc.given)
 		if on != tc.on || set != tc.set || (err != nil) != tc.wantsErr {
-			t.Errorf("parseMetricsPushFlag(%q) = %v, %v, %v; want %v, %v, error %v", tc.in, on, set, err, tc.on, tc.set, tc.wantsErr)
+			t.Errorf("parseMetricsPushFlag(%q, %v) = %v, %v, %v; want %v, %v, error %v", tc.in, tc.given, on, set, err, tc.on, tc.set, tc.wantsErr)
 		}
 	}
 }
@@ -872,7 +874,7 @@ func TestPrintLocalConfigNotice(t *testing.T) {
 	const path = "/home/u/.cortex/config.yaml"
 	notice := func(wrote, pushOn, set bool, goos string) string {
 		var b bytes.Buffer
-		printLocalConfigNotice(&b, path, wrote, pushOn, set, goos)
+		printLocalConfigNotice(&b, path, wrote, pushOn, set, false, goos)
 		return b.String()
 	}
 	for _, goos := range []string{"windows", "linux", "darwin"} {
@@ -897,5 +899,47 @@ func TestPrintLocalConfigNotice(t *testing.T) {
 	}
 	if got := notice(false, false, true, "windows"); !strings.Contains(got, "Kept the existing "+path) || !strings.Contains(got, "applies only to a new config") {
 		t.Errorf("a kept config with --metrics-push=off reads %q; it must say the flag was not applied", got)
+	}
+}
+
+// --local's config step as main runs it: the flag read, the file written, the notice printed. A
+// METRICS_PUSH that turns the push off for this process is said, since the notice is about the
+// file. A bad or empty --metrics-push writes nothing.
+func TestPrepareLocalConfig(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	run := func(v string, given bool, getenv func(string) string) (dir, out string, err error) {
+		dir = t.TempDir()
+		var b bytes.Buffer
+		_, err = prepareLocalConfig(&b, dir, filepath.Join(dir, "ca"), v, given, getenv, "windows")
+		return dir, b.String(), err
+	}
+	if _, out, err := run("", false, noEnv); err != nil || !strings.Contains(out, config.MetricsPushSendsLine) ||
+		!strings.Contains(out, config.MetricsPushRestartLine("windows")) || strings.Contains(out, "METRICS_PUSH in this environment") {
+		t.Errorf("a fresh config printed %q (%v); want the notice, and no environment line", out, err)
+	}
+	envOff := func(k string) string {
+		if k == "METRICS_PUSH" {
+			return "false"
+		}
+		return ""
+	}
+	if _, out, err := run("", false, envOff); err != nil || !strings.Contains(out, "METRICS_PUSH in this environment turns the push off") {
+		t.Errorf("with METRICS_PUSH=false, a fresh config printed %q (%v); want it to say the environment turns the push off", out, err)
+	}
+	dir, out, err := run("off", true, noEnv)
+	if err != nil || !strings.Contains(out, "with metrics push off") {
+		t.Fatalf("--metrics-push=off printed %q (%v)", out, err)
+	}
+	if c, err := config.Load(filepath.Join(dir, localConfigName)); err != nil || c.MetricsPush == nil || c.MetricsPush.IsEnabled() {
+		t.Errorf("--metrics-push=off wrote a config with metrics_push %+v (%v); want it off", c, err)
+	}
+	for _, v := range []string{"", "nope"} {
+		dir, _, err := run(v, true, noEnv)
+		if err == nil {
+			t.Errorf("--metrics-push=%q was accepted", v)
+		}
+		if _, serr := os.Stat(filepath.Join(dir, localConfigName)); serr == nil {
+			t.Errorf("--metrics-push=%q wrote a config", v)
+		}
 	}
 }

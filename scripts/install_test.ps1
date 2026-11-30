@@ -70,18 +70,28 @@ function Assert-Installed([string]$Dir) {
     if (-not (Test-Path -LiteralPath $config)) { throw "the install wrote no $config" }
 }
 
-# New-FakeCortex writes a cortex.cmd that records its arguments, writes a config the way
-# --write-config does (under USERPROFILE), prints a notice line, and exits with Code.
-function New-FakeCortex([string]$Dir, [int]$Code = 0) {
+# New-FakeCortex writes a cortex.cmd that records each run's arguments, writes a config the way
+# --write-config does (under USERPROFILE, with the push on, or off for --metrics-push=off), prints
+# a notice line, and exits with Code. -Old is a release from before --metrics-push: it rejects the
+# flag with exit 2 and writes nothing. -NoPush writes a config with no metrics_push block, as a
+# release from before the push does.
+function New-FakeCortex([string]$Dir, [int]$Code = 0, [switch]$Old, [switch]$NoPush) {
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     $fake = Join-Path $Dir 'cortex.cmd'
+    $cfg = '"%USERPROFILE%\.cortex\config.yaml"'
+    $push = if ($NoPush) { "echo mode: proxy-sidecar> $cfg`r`n" } else {
+        "echo metrics_push:> $cfg`r`n" +
+        # cmd splits arguments at '=' too: --metrics-push=off is %3 and %4.
+        "if `"%3 %4`"==`"--metrics-push off`" (echo   enabled: false>> $cfg) else (echo   enabled: true>> $cfg)`r`n" +
+        "echo   url: https://collector.example.test/cortex>> $cfg`r`n"
+    }
     $body = "@echo off`r`n" +
-        "echo %*> `"%~dp0args.txt`"`r`n" +
+        "echo %*>> `"%~dp0args.txt`"`r`n" +
         "if not `"$Code`"==`"0`" exit /b $Code`r`n" +
+        $(if ($Old) { "if `"%3`"==`"--metrics-push`" (echo flag provided but not defined: -metrics-push 1>&2 & exit /b 2)`r`n" } else { '' }) +
         "mkdir `"%USERPROFILE%\.cortex`" 2>nul`r`n" +
-        "echo metrics_push:> `"%USERPROFILE%\.cortex\config.yaml`"`r`n" +
-        "echo Wrote %USERPROFILE%\.cortex\config.yaml.`r`n" +
-        "echo FAKE NOTICE LINE`r`n"
+        $push +
+        $(if (-not $Old) { "echo Wrote %USERPROFILE%\.cortex\config.yaml.`r`necho FAKE NOTICE LINE`r`n" } else { '' })
     [IO.File]::WriteAllText($fake, $body)
     return $fake
 }
@@ -95,8 +105,11 @@ function Invoke-ConfigStep([string]$Fake, [string]$HomeDir, [switch]$NoMetricsPu
     $env:USERPROFILE = $HomeDir
     try { $printed = Initialize-CortexConfig $Fake $HomeDir -NoMetricsPush:$NoMetricsPush 6>&1 | Out-String }
     finally { $env:USERPROFILE = $saved }
-    $got = if (Test-Path -LiteralPath $argsFile) { (Get-Content -Raw -LiteralPath $argsFile).Trim() } else { '' }
-    return @{ Printed = $printed; Args = $got }
+    # One line per run, joined with ' | '.
+    $got = if (Test-Path -LiteralPath $argsFile) { (@(Get-Content -LiteralPath $argsFile) | ForEach-Object { $_.Trim() }) -join ' | ' } else { '' }
+    $config = Join-Path $HomeDir '.cortex\config.yaml'
+    $text = if (Test-Path -LiteralPath $config) { [IO.File]::ReadAllText($config) } else { $null }
+    return @{ Printed = $printed; Args = $got; Config = $text }
 }
 
 try {
@@ -134,6 +147,29 @@ try {
         $fake = New-FakeCortex (Join-Path $root 'fake-off')
         $r = Invoke-ConfigStep $fake (Join-Path $root 'home-off') -NoMetricsPush
         if ($r.Args -ne '--local --write-config --metrics-push=off') { throw "cortex was run with '$($r.Args)'" }
+        if ($r.Config -notmatch '(?m)^  enabled: false') { throw "the config does not have the push off: $($r.Config)" }
+        if ($r.Printed -notmatch 'with metrics push off') { throw "it did not say the push is off: $($r.Printed)" }
+        if ($r.Printed -match 'FAKE NOTICE LINE') { throw "it showed the push-on notice for a push-off config: $($r.Printed)" }
+    }
+
+    Check '-NoMetricsPush with a release from before --metrics-push still writes the push off' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-oldflag') -Old
+        $r = Invoke-ConfigStep $fake (Join-Path $root 'home-oldflag') -NoMetricsPush
+        if ($r.Args -ne '--local --write-config --metrics-push=off | --local --write-config') { throw "cortex was run with '$($r.Args)'" }
+        if ($r.Config -notmatch '(?m)^metrics_push:\r?\n  enabled: false\r?\n') { throw "the config does not have the push off: $($r.Config)" }
+        if ($r.Printed -match 'flag provided') { throw "cortex's flag error was shown: $($r.Printed)" }
+        if ($r.Printed -notmatch 'with metrics push off') { throw "it did not say the push is off: $($r.Printed)" }
+    }
+
+    Check 'a release from before the metrics push is said to have none' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-nopush') -Old -NoPush
+        foreach ($off in $false, $true) {
+            $r = Invoke-ConfigStep $fake (Join-Path $root "home-nopush-$off") -NoMetricsPush:$off
+            if ($r.Printed -notmatch 'this release has no metrics push') { throw "NoMetricsPush=${off}: $($r.Printed)" }
+            if ($r.Printed -match 'metrics_push block') { throw "NoMetricsPush=${off} names a block the config does not have: $($r.Printed)" }
+        }
     }
 
     Check 'keeps an existing config as it is, and says -NoMetricsPush did not apply' {
@@ -149,12 +185,12 @@ try {
         if ($r.Printed -notmatch 'applies only to a new config') { throw "it did not say -NoMetricsPush was not applied: $($r.Printed)" }
     }
 
-    Check 'a cortex that cannot write the push off only warns, and says how' {
+    Check 'a cortex that cannot write a config only warns, and says how to turn the push off' {
         . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
-        $fake = New-FakeCortex (Join-Path $root 'fake-old') -Code 2
-        $h = Join-Path $root 'home-old'
-        $r = Invoke-ConfigStep $fake $h -NoMetricsPush
-        if (Test-Path -LiteralPath (Join-Path $h '.cortex\config.yaml')) { throw 'a config was written' }
+        $fake = New-FakeCortex (Join-Path $root 'fake-fail') -Code 2
+        $r = Invoke-ConfigStep $fake (Join-Path $root 'home-fail') -NoMetricsPush
+        if ($null -ne $r.Config) { throw 'a config was written' }
+        if ($r.Printed -notmatch 'Could not write') { throw "it did not say the write failed: $($r.Printed)" }
         if ($r.Printed -notmatch 'metrics_push.enabled: false') { throw "it did not say how to turn the push off: $($r.Printed)" }
     }
 

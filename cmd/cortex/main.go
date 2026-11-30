@@ -381,6 +381,10 @@ func main() {
 	metricsPush := flag.String("metrics-push", "",
 		"with -local, for a config it writes new: on (the built-in default) or off. An existing config is kept as it is")
 	flag.Parse()
+	// Whether --metrics-push was given at all, so an empty --metrics-push= is refused
+	// rather than read as the default.
+	metricsPushGiven := false
+	flag.Visit(func(f *flag.Flag) { metricsPushGiven = metricsPushGiven || f.Name == "metrics-push" })
 	if *supervise {
 		// Before anything binds: this process starts a child that does the real work.
 		if err := runSupervisor("supervise"); err != nil {
@@ -440,19 +444,14 @@ func main() {
 		localStatePath = filepath.Join(absCortex, clientstate.RelPath)
 		// Drive the normal file-based load + hot-reload path, so editing the
 		// config reloads live.
-		pushOn, pushSet, perr := parseMetricsPushFlag(*metricsPush)
-		if perr != nil {
-			log.Fatal(perr)
-		}
-		p, wrote, werr := writeLocalConfig(absCortex, absCA, pushOn)
+		// Every fresh config says what its metrics push sends and how to stop it, on
+		// every OS and with --write-config too: agentop setup ignores the output of a
+		// --write-config that succeeds and prints the same lines under its own row.
+		p, werr := prepareLocalConfig(os.Stdout, absCortex, absCA, *metricsPush, metricsPushGiven, os.Getenv, runtime.GOOS)
 		if werr != nil {
 			log.Fatalf("--local: %v", werr)
 		}
 		*configPath = p
-		// Every fresh config says what its metrics push sends and how to stop it, on
-		// every OS and with --write-config too: agentop setup ignores the output of a
-		// --write-config that succeeds and prints the same lines under its own row.
-		printLocalConfigNotice(os.Stdout, p, wrote, pushOn, pushSet, runtime.GOOS)
 		// install.sh needs the config materialised without starting anything: it hands
 		// the proxy to the OS supervisor, which then starts it. Writing the config was
 		// previously a side effect of starting --local, so removing that start removed
@@ -473,7 +472,7 @@ func main() {
 		log.Fatal("--ca-dir only applies with --local")
 	} else if *writeConfigOnly {
 		log.Fatal("--write-config only applies with --local")
-	} else if *metricsPush != "" {
+	} else if metricsPushGiven {
 		log.Fatal("--metrics-push only applies with --local")
 	}
 

@@ -50,7 +50,9 @@ func TestConfigStepWritesAFreshConfigAndUndoes(t *testing.T) {
 
 // A fresh install hears of the metrics push as an upgrade that adds it does: the consent row
 // names it, and the lines under the done row say what it sends, how to stop it and how to
-// restart. A fresh config with the push off (cortexStub's) gets no such lines.
+// restart. A fresh config with the push off (cortexStub's) gets no such lines. The consent row
+// names the push either way: it is asked before the staged cortex writes anything, and it
+// describes the built-in config, which setup writes with the push on.
 func TestConfigStepAnnouncesTheMetricsPushOfAFreshConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name string

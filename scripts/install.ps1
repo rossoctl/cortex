@@ -203,29 +203,56 @@ param(
             }
             return
         }
-        $cortexArgs = @('--local', '--write-config')
-        if ($NoMetricsPush) { $cortexArgs += '--metrics-push=off' }
-        $out = @(& $Cortex @cortexArgs)
-        $code = $LASTEXITCODE
-        if ($code -ne 0 -or -not (Test-Path -LiteralPath $config)) {
-            if ($NoMetricsPush) {
-                # A release from before --metrics-push stops at the flag, having written nothing.
-                Write-Step "Could not write $config with the push off (cortex exited $code; a release older than -NoMetricsPush stops here)."
-                Write-Host "    Before you start cortex --local, run: cortex --local --write-config"
-                Write-Host "    then set metrics_push.enabled: false in $config."
-            } else {
+        $out = @()
+        $flagged = $false
+        if ($NoMetricsPush) {
+            # Its stderr is dropped: a release from before --metrics-push stops at the flag with
+            # Go's whole usage text, having written nothing, and the plain write below follows.
+            $out = @(& $Cortex --local --write-config --metrics-push=off 2>$null)
+            $flagged = ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath $config)
+        }
+        if (-not $flagged) {
+            $out = @(& $Cortex --local --write-config)
+            $code = $LASTEXITCODE
+            if ($code -ne 0 -or -not (Test-Path -LiteralPath $config)) {
                 Write-Step "Could not write $config (cortex exited $code). cortex --local writes it on its first run."
+                if ($NoMetricsPush) {
+                    Write-Host "    Before that first run, run cortex --local --write-config, then set metrics_push.enabled: false in it."
+                }
+                return
             }
+        }
+        $text = [IO.File]::ReadAllText($config)
+        $hasPush = $text -match '(?m)^metrics_push:'
+        if ($NoMetricsPush -and -not $flagged) {
+            # The same change --metrics-push=off makes, for a cortex without the flag.
+            $off = [regex]::Replace($text, '(?m)^(metrics_push:\r?\n  enabled:) true\b', '$1 false', 1)
+            if ($off -ne $text) {
+                [IO.File]::WriteAllText($config, $off)
+                $flagged = $true
+            } elseif ($hasPush) {
+                Write-Step "Wrote $config, but could not turn its metrics push off."
+                Write-Host '    Before you start cortex --local, set metrics_push.enabled: false in it.'
+                return
+            }
+        }
+        if (-not $hasPush) {
+            # A release from before the metrics push: its config sends nothing.
+            Write-Step "Wrote $config (this release has no metrics push)"
             return
         }
-        Write-Step ("Wrote $config" + $(if ($NoMetricsPush) { ', with metrics push off (metrics_push.enabled: false)' } else { '' }))
+        if ($NoMetricsPush) {
+            Write-Step "Wrote $config, with metrics push off (metrics_push.enabled: false)"
+            return
+        }
+        Write-Step "Wrote $config"
         # cortex's own lines, without its "Wrote ..." line, which the step above says.
         $notice = @($out | Where-Object { $_ -and ("$_" -notmatch '^Wrote ') })
         if ($notice) {
             foreach ($line in $notice) { Write-Host "    $line" }
-        } elseif (-not $NoMetricsPush) {
-            # An older release writes the config and prints nothing.
-            Write-Host '    Its metrics_push block says what the push sends and how to turn it off.'
+        } else {
+            # A release from before the notice writes the config and prints nothing.
+            Write-Host '    Metrics push is on in it. Its metrics_push block says what the push sends and how to turn it off.'
         }
     }
 

@@ -469,13 +469,14 @@ const (
 // TestBuiltinConfig_MetricsPushNoticeNamesItsURL keeps the two in step.
 const builtinMetricsPushURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
 
-// parseMetricsPushFlag reads --metrics-push: "" (not given) and "on" are the
-// built-in config's default, on; "off" turns it off. set reports whether the
-// flag was given.
-func parseMetricsPushFlag(v string) (on, set bool, err error) {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "":
+// parseMetricsPushFlag reads --metrics-push. Not given is the built-in config's
+// default, on. Given, it must be on or off; an empty value is refused rather
+// than read as the default. set reports whether it was given.
+func parseMetricsPushFlag(v string, given bool) (on, set bool, err error) {
+	if !given {
 		return true, false, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "on":
 		return true, true, nil
 	case "off":
@@ -484,18 +485,41 @@ func parseMetricsPushFlag(v string) (on, set bool, err error) {
 	return false, false, fmt.Errorf("--metrics-push=%q: want on or off", v)
 }
 
+// prepareLocalConfig is --local's config step: it reads --metrics-push (v, and
+// whether it was given), writes the built-in config under cortexDir if there is
+// none, and prints its notice on w. getenv is the process's environment, for a
+// METRICS_PUSH that overrides the file.
+func prepareLocalConfig(w io.Writer, cortexDir, caDir, v string, given bool, getenv func(string) string, goos string) (string, error) {
+	pushOn, pushSet, err := parseMetricsPushFlag(v, given)
+	if err != nil {
+		return "", err
+	}
+	p, wrote, err := writeLocalConfig(cortexDir, caDir, pushOn)
+	if err != nil {
+		return "", err
+	}
+	on := true
+	resolved := (&config.MetricsPushConfig{Enabled: &on}).Resolve(getenv)
+	printLocalConfigNotice(w, p, wrote, pushOn, pushSet, !resolved.IsEnabled(), goos)
+	return p, nil
+}
+
 // printLocalConfigNotice says what a --local run did with the config's metrics
 // push, on w: plain lines, not log records, because the installers show them to
 // a person. A fresh config with the push on gets the notice (what is sent, how to
-// stop it, how to restart, for goos); a fresh one with it off says so. A kept
-// config prints nothing, unless --metrics-push was given: it applies only to a
-// fresh file, and saying nothing would read as applied.
-func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet bool, goos string) {
+// stop it, how to restart, for goos), and a line more when envOff (METRICS_PUSH
+// turns it off for this process); a fresh one with it off says so. A kept config
+// prints nothing, unless --metrics-push was given: it applies only to a fresh
+// file, and saying nothing would read as applied.
+func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, envOff bool, goos string) {
 	switch {
 	case wrote && pushOn:
 		fmt.Fprintf(w, "Wrote %s.\n", path)
 		for _, l := range config.MetricsPushOnNotice(builtinMetricsPushURL, goos) {
 			fmt.Fprintln(w, l)
+		}
+		if envOff {
+			fmt.Fprintln(w, "METRICS_PUSH in this environment turns the push off for a proxy started from it; the file still turns it on.")
 		}
 	case wrote:
 		fmt.Fprintf(w, "Wrote %s, with metrics push off (metrics_push.enabled: false).\n", path)
