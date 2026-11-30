@@ -22,8 +22,14 @@ USD = "currencyUSD"
 X5 = ',status_class="5xx"'
 DIR_SAVED, DIR_ADDED = ',direction="saved"', ',direction="added"'
 RESCUE_SAVED, RESCUE_ADDED = ',effect="rescue",direction="saved"', ',effect="rescue",direction="added"'
-MARK_PREMIUM_SAVED, MARK_PREMIUM_ADDED = ',effect="mark_premium",direction="saved"', ',effect="mark_premium",direction="added"'
-MARK_PAYBACK_SAVED, MARK_PAYBACK_ADDED = ',effect="mark_payback",direction="saved"', ',effect="mark_payback",direction="added"'
+MARK_PREMIUM_SAVED, MARK_PREMIUM_ADDED = (
+    ',effect="mark_premium",direction="saved"',
+    ',effect="mark_premium",direction="added"',
+)
+MARK_PAYBACK_SAVED, MARK_PAYBACK_ADDED = (
+    ',effect="mark_payback",direction="saved"',
+    ',effect="mark_payback",direction="added"',
+)
 TIER_READ = ',tier="cache_read"'
 TIER_PROMPT = ',tier=~"cache_read|cache_write_5m|cache_write_1h|input"'
 # The per-component panels leave out the two spend-only operators. keeper is the keep-alive ping cost: its
