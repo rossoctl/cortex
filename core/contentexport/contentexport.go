@@ -155,21 +155,16 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		}
 		return int(x.Seq) - int(y.Seq)
 	})
-	calls := toolpair.Calls(events, toolpair.Options{Arguments: true}).Calls
+	paired := toolpair.Calls(events, toolpair.Options{Arguments: true})
 	asked := map[uint64][]ToolCall{} // by the seq of the response that asked for them
-	for _, c := range calls {
+	for _, c := range paired.Calls {
 		tc := ToolCall{CallIndex: c.CallIndex, Tool: c.Name, StartedAt: c.Start.UTC(), EndReason: string(c.EndReason), IsError: c.IsError}
 		if c.End != nil {
 			tc.DurationMs = c.End.Sub(c.Start).Milliseconds()
 		}
 		asked[c.CallSeq] = append(asked[c.CallSeq], tc)
 	}
-	responses := map[string]*model.SessionEvent{}
-	for i := range events {
-		if e := &events[i]; e.Phase == model.SessionResponse && e.RequestID != "" {
-			responses[e.RequestID] = e
-		}
-	}
+	responses := responsesByRequest(events, paired.Turns)
 	n := 0
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -178,7 +173,7 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		if req.Inference == nil || req.Phase != model.SessionRequest {
 			continue // a model call is one line: its request, with its response (C5)
 		}
-		line, err := buildLine(a, id, req, responses[req.RequestID], asked, f, red, ps, st)
+		line, err := buildLine(a, id, req, responses[req.Seq], asked, f, red, ps, st)
 		if err != nil {
 			return n, err
 		}
@@ -189,4 +184,46 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		st.Lines++
 	}
 	return n, nil
+}
+
+// responsesByRequest maps each model call's request seq to its response row.
+//
+// THE SAME PAIRING AS THE TOOL CALLS. A call's tool calls are keyed by the seq of the response
+// toolpair paired with its request, and the content-free export names them by that seq; a
+// second pairing here could pick another response for a reused request id or a request with
+// two response rows, and the line would then lose its calls or name the wrong response. So a
+// request toolpair paired takes toolpair's response (a denied one counts as none: it is not a
+// response record). A request toolpair skips (a side call, an inbound one) is paired by the
+// same rule: a response goes to the latest request with its id and direction, and the first
+// response wins.
+func responsesByRequest(events []model.SessionEvent, turns []toolpair.Turn) map[uint64]*model.SessionEvent {
+	out := map[uint64]*model.SessionEvent{}
+	resolved := map[uint64]bool{} // the requests toolpair paired, by seq
+	taken := map[uint64]bool{}    // the response rows toolpair gave a request, by seq
+	for _, t := range turns {
+		resolved[t.Req.Seq] = true
+		if t.Resp != nil && t.Resp.Phase == model.SessionResponse {
+			out[t.Req.Seq] = t.Resp
+			taken[t.Resp.Seq] = true
+		}
+	}
+	type key struct {
+		id  string
+		dir model.Direction
+	}
+	latest := map[key]*model.SessionEvent{} // the latest request with each id and direction
+	for i := range events {
+		e := &events[i]
+		k := key{e.RequestID, e.Direction}
+		switch {
+		case e.RequestID == "":
+		case e.Phase == model.SessionRequest:
+			latest[k] = e
+		case e.Phase == model.SessionResponse && !taken[e.Seq]:
+			if r := latest[k]; r != nil && !resolved[r.Seq] && out[r.Seq] == nil {
+				out[r.Seq] = e
+			}
+		}
+	}
+	return out
 }

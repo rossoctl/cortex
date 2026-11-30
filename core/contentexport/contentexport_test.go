@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 	"github.com/rossoctl/cortex/core/session/archive"
@@ -249,6 +250,58 @@ func TestWrite_ResponseSeq(t *testing.T) {
 	}
 	if v, ok := aborted.Cortex["responseSeq"]; ok || string(aborted.Cortex["seq"]) != "3" {
 		t.Errorf("call with no response: seq %s, responseSeq %s present %v; want seq 3 and no responseSeq", aborted.Cortex["seq"], v, ok)
+	}
+}
+
+// A line takes its response as toolpair pairs it, so its responseSeq is the callSeq its tool
+// calls have: with a reused request id (each request keeps its own response), and with two
+// response rows for one request (the first wins).
+func TestWrite_ResponseIsToolpairs(t *testing.T) {
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	tools := []pipeline.InferenceTool{{Name: "Read"}}
+	ask := func(s *session.Store, sess, reqID string, sec int) {
+		s.AppendCapture(sess, pipeline.SessionEvent{At: t0.Add(time.Duration(sec) * time.Second), Direction: model.Outbound,
+			Phase: pipeline.SessionRequest, RequestID: reqID, HTTPPath: "/v1/messages",
+			Inference: &pipeline.InferenceExtension{Model: "claude-x", AgentRole: model.AgentRoleMain, Tools: tools}},
+			&pipeline.RequestCapture{Forwarded: []byte(`{}`)})
+	}
+	answer := func(s *session.Store, sess, reqID string, sec int, toolUse string) {
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		if toolUse != "" {
+			inf.ToolCalls = []pipeline.InferenceToolCall{{ID: toolUse, Name: "Read"}}
+		}
+		s.AppendCapture(sess, pipeline.SessionEvent{At: t0.Add(time.Duration(sec) * time.Second), Direction: model.Outbound,
+			Phase: pipeline.SessionResponse, RequestID: reqID, Inference: inf, Duration: time.Second},
+			&pipeline.RequestCapture{Response: &pipeline.ResponseCapture{Status: 200, Body: []byte(`{}`)}})
+	}
+	a := withArchive(t, func(s *session.Store) {
+		ask(s, sessA, "x", 0)          // seq 1
+		answer(s, sessA, "x", 1, "t1") // seq 2, asks for t1
+		ask(s, sessA, "x", 2)          // seq 3, the same request id again
+		answer(s, sessA, "x", 3, "")   // seq 4
+		ask(s, sessB, "y", 0)          // seq 1
+		answer(s, sessB, "y", 1, "t2") // seq 2, asks for t2
+		answer(s, sessB, "y", 2, "")   // seq 3, a second response row for the same request
+	})
+	var out bytes.Buffer
+	if _, err := Write(a, &out, Filter{Sessions: []string{sessA, sessB}, Identity: testConfig(t)}); err != nil {
+		t.Fatal(err)
+	}
+	type got struct {
+		seq, respSeq uint64
+		tools        int
+	}
+	var lines []got
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var line Line
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, got{line.Cortex.Seq, line.Cortex.ResponseSeq, len(line.Cortex.ToolCalls)})
+	}
+	want := []got{{1, 2, 1}, {3, 4, 0}, {1, 2, 1}}
+	if fmt.Sprint(lines) != fmt.Sprint(want) {
+		t.Errorf("lines (seq, responseSeq, tool calls) = %v, want %v", lines, want)
 	}
 }
 
