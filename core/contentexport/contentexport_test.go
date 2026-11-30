@@ -21,6 +21,7 @@ var testKey = "sk-" + "ant-" + "api03-" + strings.Repeat("A", 26) + "-" + string
 const (
 	sessA = "0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
 	sessB = "1b8d3e5f-2c4e-4f60-9bac-1d2e3f4a5b6c"
+	sessC = "2c9e4f60-3d5f-4071-8cbd-2e3f4a5b6c7d"
 )
 
 // call appends one model call (request and response, each with its capture) to id.
@@ -282,9 +283,15 @@ func TestWrite_ResponseIsToolpairs(t *testing.T) {
 		ask(s, sessB, "y", 0)          // seq 1
 		answer(s, sessB, "y", 1, "t2") // seq 2, asks for t2
 		answer(s, sessB, "y", 2, "")   // seq 3, a second response row for the same request
+		// Requests with no id (rows from before request ids, some imports): two in flight, then
+		// their answers. Neither line can tell which answer is its own, so neither takes one.
+		ask(s, sessC, "", 0)          // seq 1
+		ask(s, sessC, "", 1)          // seq 2
+		answer(s, sessC, "", 2, "t3") // seq 3
+		answer(s, sessC, "", 3, "")   // seq 4
 	})
 	var out bytes.Buffer
-	if _, err := Write(a, &out, Filter{Sessions: []string{sessA, sessB}, Identity: testConfig(t)}); err != nil {
+	if _, err := Write(a, &out, Filter{Sessions: []string{sessA, sessB, sessC}, Identity: testConfig(t)}); err != nil {
 		t.Fatal(err)
 	}
 	type got struct {
@@ -299,7 +306,7 @@ func TestWrite_ResponseIsToolpairs(t *testing.T) {
 		}
 		lines = append(lines, got{line.Cortex.Seq, line.Cortex.ResponseSeq, len(line.Cortex.ToolCalls)})
 	}
-	want := []got{{1, 2, 1}, {3, 4, 0}, {1, 2, 1}}
+	want := []got{{1, 2, 1}, {3, 4, 0}, {1, 2, 1}, {1, 0, 0}, {2, 0, 0}}
 	if fmt.Sprint(lines) != fmt.Sprint(want) {
 		t.Errorf("lines (seq, responseSeq, tool calls) = %v, want %v", lines, want)
 	}
