@@ -16,7 +16,7 @@ require (
 	github.com/rossoctl/context-guru v0.7.11
 	github.com/spiffe/go-spiffe/v2 v2.9.0
 	github.com/tidwall/gjson v1.20.5
-	github.com/tidwall/sjson v1.2.9
+	github.com/tidwall/sjson v1.2.11
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.47.0
