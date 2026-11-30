@@ -23,19 +23,27 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 	r := func(s string) func(int) string { return func(size int) string { return rep(s, size) } }
 	// under sizes a case whose work depends on a 64 KiB limit so that BOTH sizes are under it: one
 	// whose END line comes last (a block's quotes are only checked when its END line is within
-	// endLineWindow) and a single base64 run (decoded only up to maxEncodedRun). A case that
-	// crosses the limit between its two sizes does that work at the small size only, so a
+	// endLineWindow) and one that is a single base64 run (decoded only up to maxEncodedRun; "-"
+	// and "_" are base64 too, so "pass" and "sk-ghp_..." repeated are one run). A case that
+	// crosses a limit between its two sizes does that work at the small size only, so a
 	// quadratic regression in it would show as growth below 8, and pass.
 	under := func(size int) int { return size / 4 }
 	if limit := min(endLineWindow, maxEncodedRun); under(8*n)+512 > limit {
 		t.Fatalf("under(8n) = %d is not under the 64 KiB limits (%d)", under(8*n), limit)
+	}
+	// The JWT case is sized with under too, so its small size is well inside the jwt rule's span.
+	// At n, equal to the span, one scan covers the whole small input and a quadratic regression
+	// in the rule grew only x17 from there; at 4 and 32 KiB it grows x126. At 2 and 16 KiB the
+	// correct rule itself reached x24.
+	if under(n) >= jwt.span {
+		t.Fatalf("under(n) = %d is not inside the jwt span %d", under(n), jwt.span)
 	}
 	for name, in := range map[string]func(int) string{
 		"scheme separators":   r("://"),
 		"user info no at":     r("a://b:c"),
 		"long user info":      func(size int) string { return "x://" + rep("u", size/2) + ":" + rep("p", size/2) },
 		"keyword assignments": r("password="),
-		"keyword words":       r("pass"),
+		"keyword words":       func(size int) string { return rep("pass", under(size)) },
 		"keyword long value":  func(size int) string { return "password=" + rep("a=", size) },
 		"quoted values":       r(`password="`),
 		"cookies":             r("Cookie: a=b; "),
@@ -85,8 +93,8 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"bearers":           r("Bearer "),
 		"authorizations":    r("authorization:"),
 		"digests":           r("Digest x=1, "),
-		"jwt starts":        r("eyJ"),
-		"provider prefixes": r("sk-ghp_AKIAxox"),
+		"jwt starts":        func(size int) string { return rep("eyJ", under(size)) },
+		"provider prefixes": func(size int) string { return rep("sk-ghp_AKIAxox", under(size)) },
 		"one base64 run":    func(size int) string { return rep("A", under(size)) },
 		"base64 lines":      r(strings.Repeat("Q", 70) + "\n"),
 		"curl flags":        r("curl -u "),
@@ -99,6 +107,7 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"query marks in values":  r("key=?"),
 		"query marks in a value": func(size int) string { return "key=" + rep("a?", size) },
 		"rejected URLs": func(size int) string {
+			size = under(size) // its run of "a" is one base64 run
 			return "auth_url=https://x.example.io/" + rep("a", size) + "?" + rep("password=", size)
 		},
 	} {
