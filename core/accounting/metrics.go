@@ -38,7 +38,7 @@ var Components = []string{
 	// context-guru registry (components.Names() at v0.7.4-beta.1)
 	"agentdiet", "cache_aware_summarizer", "cacheinject", "cachesplit", "cmdfilter", "collapse", "coref",
 	"dedup", "dropex", "dropfirst", "extract", "extract_llm", "extract_llm_sweep", "failed_run", "format",
-	"keeptail2", "linecap", "mask", "midsum", "readlifecycle", "searchfold", "skeleton", "smartcrush",
+	"keeptail2", "linecap", "mask", "midsum", "readlifecycle", "searchcap", "searchfold", "skeleton", "smartcrush",
 	"summarize", "testreorder", "testrevert", "testrewrite", "testrewrite2", "textclean", "toolfilter",
 	"toolschema", "toon", "usershrink",
 	// context-guru operators outside the registry (envelope and trace ops)
