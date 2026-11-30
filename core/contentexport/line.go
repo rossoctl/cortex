@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -70,12 +71,19 @@ type RedactedThinking struct {
 	Response int      `json:"response,omitempty"`
 }
 
-// ToolCall is one tool call a response asked for, as toolpair pairs it.
+// ToolCall is one tool call a response asked for, as toolpair pairs it. StartedAt and IsError
+// are named, and mean, as on the content-free export's toolCall records.
 type ToolCall struct {
-	CallIndex  int    `json:"callIndex"`
-	Tool       string `json:"tool"`
-	DurationMs int64  `json:"durationMs,omitempty"`
-	EndReason  string `json:"endReason"`
+	CallIndex int    `json:"callIndex"`
+	Tool      string `json:"tool"`
+	// StartedAt is when the call began: the end of the response that asked for it, so every call
+	// has one, also one that never ended. UTC.
+	StartedAt  time.Time `json:"startedAt"`
+	DurationMs int64     `json:"durationMs,omitempty"`
+	EndReason  string    `json:"endReason"`
+	// IsError is whether the call's result said it was an error (tool_result is_error); false,
+	// and absent, when there was no result.
+	IsError bool `json:"isError,omitempty"`
 }
 
 // buildLine makes the wire line of the model call whose request event is req.
