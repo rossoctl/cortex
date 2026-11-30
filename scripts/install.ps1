@@ -17,7 +17,8 @@
 # checksums.txt and stops on any mismatch, removes the "downloaded from the internet" mark,
 # unpacks both into one folder, and adds that folder to the USER Path if it is not there yet. It
 # needs no administrator rights and changes nothing machine-wide. Running it again installs over
-# the same files. Works in Windows PowerShell 5.1 and PowerShell 7.
+# the same files, while cortex or agentop is running too: a file in use is renamed aside
+# (<name>.exe.old-<time>) and removed by a later run. Works in Windows PowerShell 5.1 and PowerShell 7.
 #
 # Not done on Windows yet (#1520): a background service, `agentop setup`, `update` and
 # `uninstall`. See docs/windows.md.
@@ -176,6 +177,64 @@ param(
         if (-not $NoBroadcast -and -not (Test-PathHasDir $env:Path $Dir)) { $env:Path = $env:Path.TrimEnd(';') + ';' + $Dir }
     }
 
+    # Test-Writable reports whether File can be opened for writing with no one else sharing it:
+    # whether Copy-Item could replace it in place.
+    function Test-Writable([string]$File) {
+        try { [IO.File]::Open($File, 'Open', 'ReadWrite', 'None').Dispose(); return $true } catch { return $false }
+    }
+
+    # Remove-OldCopy deletes the copies Install-Executable set aside on an earlier run
+    # (<name>.exe.old-<time>) that nothing runs any more. One still in use stays, for the next run.
+    function Remove-OldCopy([string]$Dir) {
+        if (-not (Test-Path -LiteralPath $Dir)) { return }
+        foreach ($old in @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.exe.old-*')) {
+            try { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop } catch { }
+        }
+    }
+
+    # Install-Executable copies each staged exe into Dir and returns the names of those that were
+    # in use. Windows will not write over a running program, but it does rename one: so a target
+    # that is in use, such as an agentop.exe that an `agentop exec` session runs, is renamed aside to
+    # <name>.old-<time> first, and the new file takes its name. What runs keeps running from the old
+    # copy; the next start gets the new one; a later install removes the old copy. Every target is
+    # checked, and the busy ones renamed, before any is written: a target that cannot be renamed
+    # either (another program holds it open without sharing it) stops the install with the renames
+    # undone, so nothing is half replaced.
+    function Install-Executable([IO.FileInfo[]]$Exe, [string]$Dir) {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        $stamp = Get-Date -Format 'yyyyMMddHHmmssfff'
+        $moved = @()
+        try {
+            foreach ($e in $Exe) {
+                $dest = Join-Path $Dir $e.Name
+                if ((Test-Path -LiteralPath $dest) -and -not (Test-Writable $dest)) {
+                    $aside = "$dest.old-$stamp"
+                    try { [IO.File]::Move($dest, $aside) }
+                    catch { throw "Could not write ${dest}, and could not rename it aside: another program holds it open (an antivirus scan, say). Close that program, or stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
+                    $moved += [pscustomobject]@{ Dest = $dest; Aside = $aside; Name = $e.Name }
+                }
+            }
+        } catch {
+            foreach ($m in $moved) { try { [IO.File]::Move($m.Aside, $m.Dest) } catch { } }
+            throw
+        }
+        try {
+            foreach ($e in $Exe) {
+                $dest = Join-Path $Dir $e.Name
+                Copy-Item -LiteralPath $e.FullName -Destination $dest -Force
+                Unblock $dest
+                Write-Step "Installed $dest"
+            }
+        } catch {
+            # A copy that fails (a full disk) must not leave a name with no program behind it.
+            foreach ($m in $moved) {
+                if (-not (Test-Path -LiteralPath $m.Dest)) { try { [IO.File]::Move($m.Aside, $m.Dest) } catch { } }
+            }
+            throw
+        }
+        return @($moved | ForEach-Object { $_.Name })
+    }
+
     function Install-Cortex {
         # TLS 1.2 for GitHub, which Windows PowerShell 5.1 does not always enable by default.
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -220,23 +279,8 @@ param(
                 if (-not ($exes | Where-Object Name -eq $want)) { throw "The release has no ${want}: nothing was installed." }
             }
 
-            # Check that every file can be replaced before replacing any: a running cortex.exe
-            # would otherwise fail after agentop.exe was already new, leaving two versions.
-            foreach ($exe in $exes) {
-                $dest = Join-Path $InstallDir $exe.Name
-                if (Test-Path -LiteralPath $dest) {
-                    try { [IO.File]::Open($dest, 'Open', 'ReadWrite', 'None').Dispose() }
-                    catch { throw "Could not write ${dest}: is it running? Stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
-                }
-            }
-
-            New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-            foreach ($exe in $exes) {
-                $dest = Join-Path $InstallDir $exe.Name
-                Copy-Item -LiteralPath $exe.FullName -Destination $dest -Force
-                Unblock $dest
-                Write-Step "Installed $dest"
-            }
+            Remove-OldCopy $InstallDir
+            $inUse = @(Install-Executable $exes $InstallDir)
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -245,6 +289,16 @@ param(
             Write-Step "Left your Path alone (-NoPath). Run the tools as $InstallDir\cortex.exe, or add the folder yourself."
         } else {
             Add-ToUserPath $InstallDir
+        }
+
+        if ($inUse -contains 'cortex.exe') {
+            Write-Step 'cortex.exe was running: the proxy that runs now is still the old version. Restart it to use the new one: Ctrl-C in its terminal, then cortex --local.'
+        }
+        if ($inUse -contains 'agentop.exe') {
+            Write-Step 'agentop.exe was in use (an agentop exec session or agentop observe): those keep the old version until they exit; new ones use the new version.'
+        }
+        if ($inUse) {
+            Write-Step 'The old copies (*.exe.old-*) are removed by the next install, once nothing uses them.'
         }
 
         Write-Host ''

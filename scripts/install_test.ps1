@@ -1,14 +1,15 @@
 # install_test.ps1: tests of install.ps1, for CI on Windows and for a local check.
 #
-#   powershell -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1]
-#   pwsh       -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1]
+#   powershell -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1] [-Offline]
+#   pwsh       -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1] [-Offline]
 #
 # Everything is installed into temporary folders with -NoPath, so the user Path and the real
 # profile are never touched. It downloads one release's Windows files from GitHub once, into a
 # local mirror, and runs the installer against that mirror (file://) where Windows PowerShell can;
 # PowerShell 7's web cmdlets do not read file:// URLs, so there it installs from GitHub directly.
+# -Offline runs only the checks that need no network.
 
-param([string]$Version = 'v0.10.1')
+param([string]$Version = 'v0.10.1', [switch]$Offline)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -80,10 +81,102 @@ try {
         }
     }
 
-    Check 'finds the latest release from the github.com redirect, not the API' {
-        . Import-InstallFunction 'Get-LatestTag'
-        $tag = Get-LatestTag 'rossoctl/cortex' -RedirectOnly # no API fallback: the redirect itself must work
-        if ($tag -notmatch '^v[0-9]') { throw "Get-LatestTag returned '$tag'" }
+    # The install's file step, on staged files. A running program is held the way Windows holds
+    # one: writes refused, a rename allowed (FileShare Read and Delete).
+    $exeFunctions = 'Write-Step', 'Unblock', 'Test-Writable', 'Remove-OldCopy', 'Install-Executable'
+    function New-ExeSet([string]$Dir, [string]$Text) {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        foreach ($n in 'agentop.exe', 'cortex.exe') { [IO.File]::WriteAllText((Join-Path $Dir $n), "$Text $n") }
+        return @(Get-ChildItem -LiteralPath $Dir -Filter '*.exe')
+    }
+
+    Check 'replaces an exe that is running by renaming it aside, and a later run removes the old copy' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'busy'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'busy-stage') 'new'
+        $running = [IO.File]::Open((Join-Path $dir 'agentop.exe'), 'Open', 'Read', 'Read, Delete')
+        try {
+            $inUse = @(Install-Executable $new $dir 6>$null)
+            if (($inUse -join ',') -ne 'agentop.exe') { throw "in use: '$($inUse -join ',')', want agentop.exe" }
+            foreach ($n in 'agentop.exe', 'cortex.exe') {
+                $got = [IO.File]::ReadAllText((Join-Path $dir $n))
+                if ($got -ne "new $n") { throw "$n holds '$got' after the install" }
+            }
+            $aside = @(Get-ChildItem -LiteralPath $dir -Filter 'agentop.exe.old-*')
+            if ($aside.Count -ne 1) { throw "$($aside.Count) old copies of agentop.exe, want 1" }
+            $buf = New-Object byte[] 64
+            $n = $running.Read($buf, 0, 64)
+            if ([Text.Encoding]::UTF8.GetString($buf, 0, $n) -ne 'old agentop.exe') { throw 'the running program no longer reads its own file' }
+        } finally { $running.Dispose() }
+        Remove-OldCopy $dir
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after it was released' }
+    }
+
+    Check 'replaces a program that is really running, which goes on running' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'real'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'real-stage') 'new'
+        # A real program under the target's name: ping, which waits out its count. Windows holds a
+        # running image's file from the moment the process exists, so no wait is needed.
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $dir 'agentop.exe') -Force
+        $p = Start-Process -FilePath (Join-Path $dir 'agentop.exe') -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+        try {
+            if (Test-Writable (Join-Path $dir 'agentop.exe')) { throw 'a running program could be written: the check proves nothing here' }
+            $inUse = @(Install-Executable $new $dir 6>$null)
+            if (($inUse -join ',') -ne 'agentop.exe') { throw "in use: '$($inUse -join ',')', want agentop.exe" }
+            if ([IO.File]::ReadAllText((Join-Path $dir 'agentop.exe')) -ne 'new agentop.exe') { throw 'agentop.exe was not replaced' }
+            if ($p.HasExited) { throw 'the running program stopped' }
+            Remove-OldCopy $dir
+            if (@(Get-ChildItem -LiteralPath $dir -Filter 'agentop.exe.old-*').Count -ne 1) { throw 'the old copy of a running program was deleted, or never made' }
+        } finally {
+            if (-not $p.HasExited) { $p.Kill() }
+            $p.WaitForExit()
+        }
+        Remove-OldCopy $dir
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after the program exited' }
+    }
+
+    Check 'keeps an old copy that is still in use' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'kept'
+        New-ExeSet $dir 'x' | Out-Null
+        $old = Join-Path $dir 'agentop.exe.old-20260101000000000'
+        [IO.File]::WriteAllText($old, 'old')
+        $held = [IO.File]::Open($old, 'Open', 'Read', 'Read') # held: it cannot be deleted
+        try { Remove-OldCopy $dir } finally { $held.Dispose() }
+        if (-not (Test-Path -LiteralPath $old)) { throw 'an old copy still in use was deleted' }
+    }
+
+    Check 'a target that cannot be renamed either stops the install, with nothing changed' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'stuck'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'stuck-stage') 'new'
+        $running = [IO.File]::Open((Join-Path $dir 'agentop.exe'), 'Open', 'Read', 'Read, Delete') # renamed first
+        $held = [IO.File]::Open((Join-Path $dir 'cortex.exe'), 'Open', 'Read', 'Read') # no rename
+        $stopped = $false
+        try {
+            Install-Executable $new $dir 6>$null | Out-Null
+        } catch {
+            if ($_.Exception.Message -notmatch 'could not rename it aside') { throw "stopped for another reason: $($_.Exception.Message)" }
+            $stopped = $true
+        } finally { $running.Dispose(); $held.Dispose() }
+        if (-not $stopped) { throw 'it went on past a file it could neither write nor rename' }
+        foreach ($n in 'agentop.exe', 'cortex.exe') {
+            $got = [IO.File]::ReadAllText((Join-Path $dir $n))
+            if ($got -ne "old $n") { throw "$n holds '$got', want it unchanged" }
+        }
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'a rename was left behind' }
+    }
+
+    if (-not $Offline) {
+        Check 'finds the latest release from the github.com redirect, not the API' {
+            . Import-InstallFunction 'Get-LatestTag'
+            $tag = Get-LatestTag 'rossoctl/cortex' -RedirectOnly # no API fallback: the redirect itself must work
+            if ($tag -notmatch '^v[0-9]') { throw "Get-LatestTag returned '$tag'" }
+        }
     }
 
     # The user Path is written only on CI, into a throwaway registry key, never into the real
@@ -111,7 +204,9 @@ try {
         }
     }
 
-    if ($mirrorOK) {
+    if ($Offline) {
+        Write-Host 'skipped the checks that download a release (-Offline)'
+    } elseif ($mirrorOK) {
         $mirror = Join-Path $root 'mirror'
         New-Item -ItemType Directory -Path $mirror | Out-Null
         $base = "https://github.com/rossoctl/cortex/releases/download/$Version"
@@ -137,16 +232,17 @@ try {
             Assert-Installed (Join-Path $root 'relative-bin')
         }
 
-        Check 'refuses to replace a running binary, and changes nothing' {
+        Check 'refuses a binary held open without sharing, and changes nothing' {
             $dir = Join-Path $root 'twice'
             $agentop = Join-Path $dir 'agentop.exe'
             $before = (Get-Item -LiteralPath $agentop).LastWriteTimeUtc
-            $lock = [IO.File]::Open((Join-Path $dir 'cortex.exe'), 'Open', 'Read', 'Read') # as a running exe holds it
+            # Held as a scanner might hold it: no write, and no rename either (no FILE_SHARE_DELETE).
+            $lock = [IO.File]::Open((Join-Path $dir 'cortex.exe'), 'Open', 'Read', 'Read')
             $refused = $false
             try {
                 & $script -Version $Version -InstallDir $dir -NoPath -BaseUrl $url | Out-Null
             } catch {
-                if ($_.Exception.Message -notmatch 'is it running') { throw "stopped for another reason: $($_.Exception.Message)" }
+                if ($_.Exception.Message -notmatch 'could not rename it aside') { throw "stopped for another reason: $($_.Exception.Message)" }
                 $refused = $true
             } finally { $lock.Dispose() }
             if (-not $refused) { throw 'it replaced a file that is in use' }
