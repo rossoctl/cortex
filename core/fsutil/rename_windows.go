@@ -33,12 +33,16 @@ func Rename(from, to string) error {
 	}
 }
 
+// openFile is os.Open; a test replaces it to meet a sharing violation on demand, since whether
+// the OS refuses an open of a file held without read sharing depends on the machine.
+var openFile = os.Open
+
 // Open is os.Open(name), retried the same way on a sharing violation, which an open meets
 // while a rename is replacing the file.
 func Open(name string) (*os.File, error) {
 	wait := firstWait
 	for attempt := 1; ; attempt++ {
-		f, err := os.Open(name) //nolint:gosec // the caller's path
+		f, err := openFile(name) //nolint:gosec // the caller's path
 		if err == nil || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || attempt == attempts {
 			return f, err
 		}

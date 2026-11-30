@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,9 +111,60 @@ func TestRename_DoesNotRetryOtherErrors(t *testing.T) {
 	}
 }
 
-// An open meets a sharing violation while another handle holds the file without read
-// sharing, as a rename replacing it does; Open waits for that. Here the handle closes when
-// Open first waits.
+// setOpen replaces openFile for one test.
+func setOpen(t *testing.T, f func(string) (*os.File, error)) {
+	t.Helper()
+	openFile = f
+	t.Cleanup(func() { openFile = os.Open })
+}
+
+// Open retries a sharing violation, waiting as Rename does, and returns the file once the
+// open succeeds. The violations are injected, so this holds on every machine.
+func TestOpen_RetriesASharingViolation(t *testing.T) {
+	_, target := twoFiles(t)
+	refusals := 3
+	setOpen(t, func(name string) (*os.File, error) {
+		if refusals > 0 {
+			refusals--
+			return nil, &os.PathError{Op: "open", Path: name, Err: windows.ERROR_SHARING_VIOLATION}
+		}
+		return os.Open(name) //nolint:gosec // the test's own file
+	})
+	var waited []time.Duration
+	setWait(t, func(d time.Duration) { waited = append(waited, d) })
+	f, err := Open(target)
+	if err != nil {
+		t.Fatalf("Open after 3 sharing violations: %v", err)
+	}
+	_ = f.Close()
+	if want := []time.Duration{firstWait, 2 * firstWait, 4 * firstWait}; !slices.Equal(waited, want) {
+		t.Errorf("waits = %v, want %v", waited, want)
+	}
+}
+
+// A sharing violation that never clears: Open gives up after its attempts and returns it.
+func TestOpen_GivesUpOnASharingViolationThatStays(t *testing.T) {
+	setOpen(t, func(name string) (*os.File, error) {
+		return nil, &os.PathError{Op: "open", Path: name, Err: windows.ERROR_SHARING_VIOLATION}
+	})
+	var waited []time.Duration
+	setWait(t, func(d time.Duration) { waited = append(waited, d) })
+	if _, err := Open("held"); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("Open = %v, want a sharing violation", err)
+	}
+	if len(waited) != attempts-1 || waited[len(waited)-1] != maxWait {
+		t.Errorf("waits = %v, want %d of them up to %v", waited, attempts-1, maxWait)
+	}
+}
+
+// Against the real OS: an open meets a sharing violation while another handle holds the file
+// without read sharing, as a rename replacing it does, and Open waits for it. Here the handle
+// closes when Open first waits, so nothing is timed.
+//
+// Whether the OS refuses that open depends on the machine: a CI runner was seen to allow it.
+// The test first checks with a plain os.Open; where that succeeds there is no violation to
+// retry, Open is os.Open there, and the test says so and skips rather than claim a result.
+// TestOpen_RetriesASharingViolation covers the retry on every machine.
 func TestOpen_WhileTheFileIsHeldExclusively(t *testing.T) {
 	_, target := twoFiles(t)
 	name, err := windows.UTF16PtrFromString(target)
@@ -131,6 +183,12 @@ func TestOpen_WhileTheFileIsHeldExclusively(t *testing.T) {
 		}
 	}
 	defer closeH()
+	if f, err := os.Open(target); err == nil { //nolint:gosec // the test's own file
+		_ = f.Close()
+		t.Skip("this machine lets an open through while another handle holds the file without read sharing, so there is no violation to retry")
+	} else if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("a plain open while the file was held = %v, want a sharing violation", err)
+	}
 	waits := 0
 	setWait(t, func(time.Duration) {
 		waits++
@@ -142,6 +200,6 @@ func TestOpen_WhileTheFileIsHeldExclusively(t *testing.T) {
 	}
 	_ = f.Close()
 	if waits == 0 {
-		t.Fatal("the open never met the exclusive handle, so the test shows nothing")
+		t.Fatal("the open met no sharing violation although a plain open just did")
 	}
 }
