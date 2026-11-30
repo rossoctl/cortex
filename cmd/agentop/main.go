@@ -124,6 +124,9 @@ Run a subcommand with no action, or with --help, for its own usage.
 Viewer colours: AGENTOP_THEME=light, dark or auto (or "theme:" in the settings
 file). Auto reads COLORFGBG, then asks the terminal; one that cannot answer, as on
 Windows, gets the dark palette, so set AGENTOP_THEME=light on a light terminal.
+The stripe on every second table row is a shade of the terminal's background when
+the terminal reports it. AGENTOP_ZEBRA=off (or "zebra: off") drops the stripe,
+for a tinted terminal that does not report it (Windows, tmux, screen).
 
 Viewer flags (agentop observe):
 `)
@@ -528,9 +531,16 @@ func runObserve(args []string) int {
 	tui.Settings = loadUserConfig(prefsPath, os.Stderr)
 	// The palette, before the first render and while stderr still reaches the user: a light
 	// terminal lipgloss cannot query (Windows) otherwise gets the dark palette (tui/theme.go).
-	if _, err := tui.ApplyTheme(os.Getenv(tui.ThemeEnv), tui.Settings.Theme, os.Getenv("COLORFGBG")); err != nil {
+	theme, err := tui.ApplyTheme(os.Getenv(tui.ThemeEnv), tui.Settings.Theme, os.Getenv("COLORFGBG"))
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
 	}
+	if err := tui.ApplyZebra(os.Getenv(tui.ZebraEnv), tui.Settings.Zebra); err != nil {
+		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
+	}
+	// The terminal's background, asked for once and here: the palette when ApplyTheme left it
+	// to the terminal, and the table stripe, which is derived from it (tui/zebra.go).
+	tui.ApplyBackground(theme == "", tui.QueryTerminalBackground)
 
 	// Locate the Cortex on this machine, if any, and find out whether it is up.
 	//

@@ -140,7 +140,7 @@ func tableStyles() table.Styles {
 	s.Match = styleMatch
 	s.CurrentMatch = styleCurrentMatch
 	s.Marked = lipgloss.NewStyle().Foreground(colorWarn)
-	s.Alt = lipgloss.NewStyle().Background(colorZebraBg)
+	s.Alt = lipgloss.NewStyle().Background(zebraBg) // NoColor under zebra: off (zebra.go)
 	s.Bar = lipgloss.NewStyle().Foreground(colorAccent)
 	s.Glyphs = tableGlyphs
 	return s
