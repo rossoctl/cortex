@@ -138,6 +138,36 @@ try {
         if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after the program exited' }
     }
 
+    Check 'a new file that cannot be written changes nothing' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'nocopy'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'nocopy-stage') 'new'
+        # cortex.exe's new file cannot be read (as on a full disk, its copy fails), after agentop's.
+        $unreadable = [IO.File]::Open((Join-Path $root 'nocopy-stage\cortex.exe'), 'Open', 'Read', 'None')
+        $stopped = $false
+        try { Install-Executable $new $dir 6>$null | Out-Null } catch { $stopped = $true } finally { $unreadable.Dispose() }
+        if (-not $stopped) { throw 'it went on past a new file it could not write' }
+        foreach ($n in 'agentop.exe', 'cortex.exe') {
+            $got = [IO.File]::ReadAllText((Join-Path $dir $n))
+            if ($got -ne "old $n") { throw "$n holds '$got', want it unchanged: the two would differ in version" }
+        }
+        $left = @(Get-ChildItem -LiteralPath $dir -File | Where-Object Name -notin 'agentop.exe', 'cortex.exe')
+        if ($left) { throw "it left $($left.Name -join ', ')" }
+    }
+
+    Check 'cleans up only its own copies, in a folder other tools share' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'shared'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $ours = 'agentop.exe.old-20260101000000000', 'cortex.exe.new-20260101000000000'
+        $theirs = 'python.exe.old-backup', 'uv.exe.old-1', 'mytool.exe.old-20260101000000000', 'agentop.exe.old-keep', 'cortex.exe.old-2026'
+        foreach ($n in $ours + $theirs) { [IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
+        Remove-OldCopy $dir
+        foreach ($n in $ours) { if (Test-Path -LiteralPath (Join-Path $dir $n)) { throw "$n was left" } }
+        foreach ($n in $theirs) { if (-not (Test-Path -LiteralPath (Join-Path $dir $n))) { throw "$n, not the installer's, was deleted" } }
+    }
+
     Check 'keeps an old copy that is still in use' {
         . Import-InstallFunction $exeFunctions
         $dir = Join-Path $root 'kept'
@@ -160,7 +190,7 @@ try {
         try {
             Install-Executable $new $dir 6>$null | Out-Null
         } catch {
-            if ($_.Exception.Message -notmatch 'could not rename it aside') { throw "stopped for another reason: $($_.Exception.Message)" }
+            if ($_.Exception.Message -notmatch 'does not let it be renamed') { throw "stopped for another reason: $($_.Exception.Message)" }
             $stopped = $true
         } finally { $running.Dispose(); $held.Dispose() }
         if (-not $stopped) { throw 'it went on past a file it could neither write nor rename' }
@@ -242,7 +272,7 @@ try {
             try {
                 & $script -Version $Version -InstallDir $dir -NoPath -BaseUrl $url | Out-Null
             } catch {
-                if ($_.Exception.Message -notmatch 'could not rename it aside') { throw "stopped for another reason: $($_.Exception.Message)" }
+                if ($_.Exception.Message -notmatch 'does not let it be renamed') { throw "stopped for another reason: $($_.Exception.Message)" }
                 $refused = $true
             } finally { $lock.Dispose() }
             if (-not $refused) { throw 'it replaced a file that is in use' }

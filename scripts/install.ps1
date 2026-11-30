@@ -183,56 +183,90 @@ param(
         try { [IO.File]::Open($File, 'Open', 'ReadWrite', 'None').Dispose(); return $true } catch { return $false }
     }
 
-    # Remove-OldCopy deletes the copies Install-Executable set aside on an earlier run
-    # (<name>.exe.old-<time>) that nothing runs any more. One still in use stays, for the next run.
+    # Remove-OldCopy deletes what Install-Executable left in Dir on an earlier run and nothing uses
+    # any more: the old copies (<name>.exe.old-<17 digits>), and a new file a run that died left
+    # unplaced (<name>.exe.new-<17 digits>). Only agentop's and cortex's: the folder is shared
+    # (~\.local\bin holds other tools' files), so nothing else is touched. One still in use stays.
     function Remove-OldCopy([string]$Dir) {
         if (-not (Test-Path -LiteralPath $Dir)) { return }
-        foreach ($old in @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.exe.old-*')) {
-            try { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop } catch { }
+        foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File)) {
+            if ($f.Name -match '^(agentop|cortex)\.exe\.(old|new)-\d{17}$') {
+                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { }
+            }
         }
     }
 
-    # Install-Executable copies each staged exe into Dir and returns the names of those that were
-    # in use. Windows will not write over a running program, but it does rename one: so a target
-    # that is in use, such as an agentop.exe that an `agentop exec` session runs, is renamed aside to
-    # <name>.old-<time> first, and the new file takes its name. What runs keeps running from the old
-    # copy; the next start gets the new one; a later install removes the old copy. Every target is
-    # checked, and the busy ones renamed, before any is written: a target that cannot be renamed
-    # either (another program holds it open without sharing it) stops the install with the renames
-    # undone, so nothing is half replaced.
+    # Install-Executable puts each staged exe in Dir and returns the names of the targets that were
+    # in use or could not be written. Windows will not write over a running program, but it does
+    # rename one, so the install is done with renames only:
+    #   1. each new file is copied beside its target as <name>.exe.new-<time>;
+    #   2. each target is renamed aside to <name>.exe.old-<time>, and its new file takes its name;
+    #   3. the old copies nothing holds are deleted; one still in use (an agentop.exe that an
+    #      `agentop exec` session runs) stays, and a later install removes it.
+    # What runs keeps running from its old copy, and what starts next gets the new version. A
+    # failure at any step undoes every step before it, so no target is ever missing, half written,
+    # or of a different version than the other: a target held open without sharing delete (an
+    # antivirus scan) cannot be renamed, and stops the install with nothing changed.
     function Install-Executable([IO.FileInfo[]]$Exe, [string]$Dir) {
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-        $stamp = Get-Date -Format 'yyyyMMddHHmmssfff'
-        $moved = @()
+        # One stamp for the run, that no file in Dir already has.
+        $t = Get-Date
+        do {
+            $stamp = $t.ToString('yyyyMMddHHmmssfff')
+            $t = $t.AddMilliseconds(1)
+            $taken = @($Exe | Where-Object {
+                (Test-Path -LiteralPath (Join-Path $Dir "$($_.Name).old-$stamp")) -or (Test-Path -LiteralPath (Join-Path $Dir "$($_.Name).new-$stamp"))
+            })
+        } while ($taken.Count)
+        $plan = @(foreach ($e in $Exe) {
+            $dest = Join-Path $Dir $e.Name
+            [pscustomobject]@{
+                Name = $e.Name; Source = $e.FullName; Dest = $dest; New = "$dest.new-$stamp"; Aside = "$dest.old-$stamp"
+                Existed = (Test-Path -LiteralPath $dest); Busy = $false; MovedAside = $false; InPlace = $false
+            }
+        })
         try {
-            foreach ($e in $Exe) {
-                $dest = Join-Path $Dir $e.Name
-                if ((Test-Path -LiteralPath $dest) -and -not (Test-Writable $dest)) {
-                    $aside = "$dest.old-$stamp"
-                    try { [IO.File]::Move($dest, $aside) }
-                    catch { throw "Could not write ${dest}, and could not rename it aside: another program holds it open (an antivirus scan, say). Close that program, or stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
-                    $moved += [pscustomobject]@{ Dest = $dest; Aside = $aside; Name = $e.Name }
+            foreach ($p in $plan) {
+                try { Copy-Item -LiteralPath $p.Source -Destination $p.New -ErrorAction Stop }
+                catch { throw "Could not write $($p.New) ($($_.Exception.Message)). Nothing was changed." }
+                Unblock $p.New
+            }
+            foreach ($p in $plan) {
+                if ($p.Existed) {
+                    $p.Busy = -not (Test-Writable $p.Dest)
+                    try { [IO.File]::Move($p.Dest, $p.Aside) }
+                    catch { throw "Could not replace $($p.Dest): another program holds it open and does not let it be renamed (an antivirus scan, say). Close that program, or stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
+                    $p.MovedAside = $true
                 }
+                try { [IO.File]::Move($p.New, $p.Dest) }
+                catch { throw "Could not put the new $($p.Name) in place ($($_.Exception.Message)). Nothing was changed." }
+                $p.InPlace = $true
             }
         } catch {
-            foreach ($m in $moved) { try { [IO.File]::Move($m.Aside, $m.Dest) } catch { } }
-            throw
-        }
-        try {
-            foreach ($e in $Exe) {
-                $dest = Join-Path $Dir $e.Name
-                Copy-Item -LiteralPath $e.FullName -Destination $dest -Force
-                Unblock $dest
-                Write-Step "Installed $dest"
+            $err = $_.Exception.Message
+            # Undone in reverse: each new file out of its target's name, each old one back under it.
+            $lost = @()
+            $rev = @($plan)
+            [array]::Reverse($rev)
+            foreach ($p in $rev) {
+                try {
+                    if ($p.InPlace) { [IO.File]::Delete($p.Dest); $p.InPlace = $false }
+                    if ($p.MovedAside) { [IO.File]::Move($p.Aside, $p.Dest); $p.MovedAside = $false }
+                } catch { $lost += "$($p.Aside) (rename it to $($p.Name))" }
             }
-        } catch {
-            # A copy that fails (a full disk) must not leave a name with no program behind it.
-            foreach ($m in $moved) {
-                if (-not (Test-Path -LiteralPath $m.Dest)) { try { [IO.File]::Move($m.Aside, $m.Dest) } catch { } }
+            foreach ($p in $plan) { Remove-Item -LiteralPath $p.New -Force -ErrorAction SilentlyContinue }
+            if ($lost) {
+                throw ($err.Replace(' Nothing was changed.', '') + " Putting the old files back failed too; do it by hand: " + ($lost -join '; ') + '.')
             }
-            throw
+            throw $err
         }
-        return @($moved | ForEach-Object { $_.Name })
+        foreach ($p in $plan) {
+            if ($p.MovedAside -and -not $p.Busy) {
+                try { [IO.File]::Delete($p.Aside) } catch { $p.Busy = $true }
+            }
+            Write-Step "Installed $($p.Dest)"
+        }
+        return @($plan | Where-Object { $_.Busy } | ForEach-Object { $_.Name })
     }
 
     function Install-Cortex {
@@ -279,8 +313,9 @@ param(
                 if (-not ($exes | Where-Object Name -eq $want)) { throw "The release has no ${want}: nothing was installed." }
             }
 
-            Remove-OldCopy $InstallDir
             $inUse = @(Install-Executable $exes $InstallDir)
+            # After the install, so a refused one has deleted nothing.
+            Remove-OldCopy $InstallDir
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -292,13 +327,13 @@ param(
         }
 
         if ($inUse -contains 'cortex.exe') {
-            Write-Step 'cortex.exe was running: the proxy that runs now is still the old version. Restart it to use the new one: Ctrl-C in its terminal, then cortex --local.'
+            Write-Step 'cortex.exe was in use or could not be written. A cortex that is running is still the old version: restart it to run the new one (Ctrl-C in its terminal, then cortex --local).'
         }
         if ($inUse -contains 'agentop.exe') {
-            Write-Step 'agentop.exe was in use (an agentop exec session or agentop observe): those keep the old version until they exit; new ones use the new version.'
+            Write-Step 'agentop.exe was in use or could not be written. What runs it now (an agentop exec session, agentop observe) keeps the old version until it exits; what starts next gets the new one.'
         }
         if ($inUse) {
-            Write-Step 'The old copies (*.exe.old-*) are removed by the next install, once nothing uses them.'
+            Write-Step "Their old copies stay in $InstallDir as <name>.exe.old-<time>; a later install removes them once nothing uses them."
         }
 
         Write-Host ''

@@ -101,7 +101,7 @@ Or set `$env:CORTEX_RECORD = 'off'` before `agentop exec -- claude`: it does the
 
 You don't need to stop anything first. Windows cannot write over a program while it runs, but it can rename one: so the installer renames a `cortex.exe` or `agentop.exe` that is in use to `<name>.exe.old-<time>` and puts the new one in its place. What is running, such as an `agentop exec` session or `agentop observe`, keeps running on the old copy until it exits; what starts next gets the new version. The next install deletes the old copies that nothing uses any more.
 
-If the installer says `Could not write ..., and could not rename it aside`, another program holds the file open without letting it be renamed (an antivirus scan, for example). Close it, or wait, and run the installer again: nothing was changed.
+If the installer says `Could not replace ...: another program holds it open`, another program holds the file open without letting it be renamed (an antivirus scan, for example). Close it, or wait, and run the installer again: nothing was changed.
 
 ## Uninstall
 
@@ -109,7 +109,7 @@ If the installer says `Could not write ..., and could not rename it aside`, anot
 
 1. Disconnect each agent you connected: `agentop configure <agent> disable`. Then restart the agent.
 2. Stop the proxy: `Ctrl-C` in its terminal.
-3. Delete `agentop.exe` and `cortex.exe` (and any `*.exe.old-*` copies an update left beside them), and remove their folder from your user `Path` if you added it only for them.
+3. Delete `agentop.exe` and `cortex.exe` (and any `agentop.exe.old-*` or `cortex.exe.old-*` an update left beside them), and remove their folder from your user `Path` if you added it only for them.
 4. Optional, and separate: delete `~/.cortex`. That deletes everything Cortex kept, including the session archive, the cost ledger and the TLS bridge's CA.
 
 ## Not on Windows yet
