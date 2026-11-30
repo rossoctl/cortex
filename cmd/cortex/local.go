@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -313,15 +314,17 @@ cost_ledger:
 #
 # To turn it OFF:
 #   1. Set enabled: false below.
-#   2. Run: agentop service restart
+#   2. Restart the proxy: agentop service restart. On Windows, or for a
+#      cortex --local you started by hand: Ctrl-C it and start it again.
 # To turn it back ON:
 #   1. Set enabled: true below.
 #   2. If METRICS_PUSH=false is set in the proxy's environment, remove it: the
 #      environment wins over this file.
-#   3. Run: agentop service restart
+#   3. Restart the proxy, as in step 2 above.
 #
 # Restart-only, not hot-reloaded: an edit here is REFUSED by the reloader (the
-# whole save with it) until the restart. See docs/laptop-service.md.
+# whole save with it) until the restart. See docs/laptop-service.md, or
+# docs/windows.md on Windows.
 metrics_push:
   enabled: true
   url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
@@ -399,16 +402,24 @@ pipeline:
 // local install needs: the prune list, the on_error policy and any hand edit all
 // survive a restart, so there is nothing for a second "persistent" config to do.
 func writeBuiltinConfig(cortexDir, caDir string) (string, error) {
+	p, _, err := writeLocalConfig(cortexDir, caDir, true)
+	return p, err
+}
+
+// writeLocalConfig is writeBuiltinConfig with the metrics push's setting for a
+// fresh file (pushOn false writes metrics_push.enabled: false), and whether it
+// wrote one. An existing file is kept whatever pushOn says.
+func writeLocalConfig(cortexDir, caDir string, pushOn bool) (path string, wrote bool, err error) {
 	// 0700: caDir under here holds the CA's private key.
 	if err := os.MkdirAll(cortexDir, 0o700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	// MkdirAll leaves an existing directory's mode alone, so a ~/.cortex created
 	// before this (or by another tool) would stay 0755 and the perms claim would
 	// be true only for fresh installs. install.sh already chmods it; this makes a
 	// bare `cortex --local` match.
 	if err := os.Chmod(cortexDir, 0o700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	// Same reasoning one level down. tlsbridge creates caDir 0700, but MkdirAll does
 	// not tighten an existing directory, so a caDir left at 0755 by an earlier build
@@ -419,24 +430,79 @@ func writeBuiltinConfig(cortexDir, caDir string) (string, error) {
 	// Kubernetes case (a mounted ca_dir, deliberately left alone) untouched.
 	if fi, err := os.Stat(caDir); err == nil && fi.IsDir() {
 		if err := os.Chmod(caDir, 0o700); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	path := filepath.Join(cortexDir, localConfigName)
+	path = filepath.Join(cortexDir, localConfigName)
 	if _, err := os.Stat(path); err == nil {
 		slog.Info("local mode — keeping the existing config (edits and any prune list are preserved)",
 			"path", path, "hint", "delete it to regenerate the built-in preset")
-		return path, nil
+		return path, false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return "", false, err
+	}
+	body := builtinConfigYAML(caDir)
+	if !pushOn {
+		off := strings.Replace(body, metricsPushOnBlock, metricsPushOffBlock, 1)
+		if off == body {
+			return "", false, errors.New("the built-in config has no metrics_push block to turn off")
+		}
+		body = off
 	}
 	// 0600, not 0644: it names the CA's location and the whole listener layout, and
 	// agentop's migration already rewrites it 0600 — a fresh install should not be the
 	// looser of the two.
-	if err := os.WriteFile(path, []byte(builtinConfigYAML(caDir)), 0o600); err != nil {
-		return "", err
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return "", false, err
 	}
-	return path, nil
+	return path, true, nil
+}
+
+// metricsPushOnBlock is the start of builtinConfigYAML's metrics_push block, and
+// metricsPushOffBlock the same with the push off: what --metrics-push=off writes.
+const (
+	metricsPushOnBlock  = "\nmetrics_push:\n  enabled: true\n"
+	metricsPushOffBlock = "\nmetrics_push:\n  enabled: false\n"
+)
+
+// builtinMetricsPushURL is the collector builtinConfigYAML names, for the notice.
+// TestBuiltinConfig_MetricsPushNoticeNamesItsURL keeps the two in step.
+const builtinMetricsPushURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
+
+// parseMetricsPushFlag reads --metrics-push: "" (not given) and "on" are the
+// built-in config's default, on; "off" turns it off. set reports whether the
+// flag was given.
+func parseMetricsPushFlag(v string) (on, set bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "":
+		return true, false, nil
+	case "on":
+		return true, true, nil
+	case "off":
+		return false, true, nil
+	}
+	return false, false, fmt.Errorf("--metrics-push=%q: want on or off", v)
+}
+
+// printLocalConfigNotice says what a --local run did with the config's metrics
+// push, on w: plain lines, not log records, because the installers show them to
+// a person. A fresh config with the push on gets the notice (what is sent, how to
+// stop it, how to restart, for goos); a fresh one with it off says so. A kept
+// config prints nothing, unless --metrics-push was given: it applies only to a
+// fresh file, and saying nothing would read as applied.
+func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet bool, goos string) {
+	switch {
+	case wrote && pushOn:
+		fmt.Fprintf(w, "Wrote %s.\n", path)
+		for _, l := range config.MetricsPushOnNotice(builtinMetricsPushURL, goos) {
+			fmt.Fprintln(w, l)
+		}
+	case wrote:
+		fmt.Fprintf(w, "Wrote %s, with metrics push off (metrics_push.enabled: false).\n", path)
+	case flagSet:
+		fmt.Fprintf(w, "Kept the existing %s: --metrics-push applies only to a new config. Its metrics_push block is as it was; to change it, edit metrics_push.enabled there.\n", path)
+		fmt.Fprintln(w, config.MetricsPushRestartLine(goos))
+	}
 }
 
 // costLedgerDirName is the ledger's directory under ~/.cortex, beside the config

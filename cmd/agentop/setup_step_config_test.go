@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -44,6 +45,47 @@ func TestConfigStepWritesAFreshConfigAndUndoes(t *testing.T) {
 	}
 	if _, err := os.Stat(env.cortexDir); err == nil {
 		t.Error("undo left the ~/.cortex this run created")
+	}
+}
+
+// A fresh install hears of the metrics push as an upgrade that adds it does: the consent row
+// names it, and the lines under the done row say what it sends, how to stop it and how to
+// restart. A fresh config with the push off (cortexStub's) gets no such lines.
+func TestConfigStepAnnouncesTheMetricsPushOfAFreshConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		on   bool
+	}{{"push on, as the built-in config", true}, {"push off", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestSetupEnv(t)
+			stub := cortexStub(t, "127.0.0.1:1")
+			if tc.on {
+				on := strings.Replace(stub, "metrics_push:\n  enabled: false\n",
+					"metrics_push:\n  enabled: true\n  url: https://collector.example.test/cortex\n", 1)
+				if on == stub {
+					t.Fatal("cortexStub has no metrics_push block to turn on")
+				}
+				stub = on
+			}
+			writeExe(t, filepath.Join(env.binDir, "cortex"), stub)
+			p, prob := configStep{}.plan(env)
+			if prob != nil || p.verb != "write" || p.what != "the cortex config (metrics push on)" {
+				t.Fatalf("plan = %+v %v, want a write that names the metrics push", p, prob)
+			}
+			detail, _, err := configStep{}.apply(env, nil)
+			if err != nil {
+				t.Fatalf("apply on a fresh install: %v", err)
+			}
+			row, notes, _ := strings.Cut(detail, "\n")
+			wantRow, wantNotes := "~/.cortex/config.yaml", ""
+			if tc.on {
+				wantRow += " · metrics push on"
+				wantNotes = metricsPushSendsLine + "\n" + metricsPushStopLine + "\n" + config.MetricsPushRestartLine(runtime.GOOS)
+			}
+			if row != wantRow || notes != wantNotes {
+				t.Errorf("detail = %q, want row %q and notes %q", detail, wantRow, wantNotes)
+			}
+		})
 	}
 }
 
@@ -500,7 +542,7 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			wantRow, wantNotes := "~/.cortex/config.yaml · updated · context-guru on", contextGuruOnLine
 			if !tc.push {
 				wantRow += " · metrics push on"
-				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine
+				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine + "\n" + config.MetricsPushRestartLine(runtime.GOOS)
 			}
 			if row != wantRow || notes != wantNotes {
 				t.Errorf("detail = %q, want row %q and notes %q", detail, wantRow, wantNotes)

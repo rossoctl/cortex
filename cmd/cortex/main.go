@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -377,6 +378,8 @@ func main() {
 		"with -local: create the built-in config (and its directory) if absent, then exit")
 	caDir := flag.String("ca-dir", "",
 		"CA directory for --local (auto-generated); defaults to ~/"+cortexDirName+"/"+caDirName)
+	metricsPush := flag.String("metrics-push", "",
+		"with -local, for a config it writes new: on (the built-in default) or off. An existing config is kept as it is")
 	flag.Parse()
 	if *supervise {
 		// Before anything binds: this process starts a child that does the real work.
@@ -437,11 +440,19 @@ func main() {
 		localStatePath = filepath.Join(absCortex, clientstate.RelPath)
 		// Drive the normal file-based load + hot-reload path, so editing the
 		// config reloads live.
-		p, werr := writeBuiltinConfig(absCortex, absCA)
+		pushOn, pushSet, perr := parseMetricsPushFlag(*metricsPush)
+		if perr != nil {
+			log.Fatal(perr)
+		}
+		p, wrote, werr := writeLocalConfig(absCortex, absCA, pushOn)
 		if werr != nil {
 			log.Fatalf("--local: %v", werr)
 		}
 		*configPath = p
+		// Every fresh config says what its metrics push sends and how to stop it, on
+		// every OS and with --write-config too: agentop setup ignores the output of a
+		// --write-config that succeeds and prints the same lines under its own row.
+		printLocalConfigNotice(os.Stdout, p, wrote, pushOn, pushSet, runtime.GOOS)
 		// install.sh needs the config materialised without starting anything: it hands
 		// the proxy to the OS supervisor, which then starts it. Writing the config was
 		// previously a side effect of starting --local, so removing that start removed
@@ -449,10 +460,11 @@ func main() {
 		// for `agentop service install` to load. Exiting here keeps one source of truth
 		// for the built-in config instead of teaching agentop to write it too.
 		if *writeConfigOnly {
-			// Silent on success. This runs from install.sh, which reports progress
-			// itself; a structured INFO line with timestamps and key=value pairs in the
-			// middle of that output reads like something went wrong. Failures still
-			// surface — writeBuiltinConfig's error is fatal above.
+			// No log line on success. This runs from installers, which report progress
+			// themselves; a structured INFO line with timestamps and key=value pairs in
+			// the middle of that output reads like something went wrong. The plain
+			// notice above is the one exception. Failures still surface:
+			// writeLocalConfig's error is fatal above.
 			return
 		}
 		slog.Info("local mode — using the built-in config; edit it to hot-reload",
@@ -461,6 +473,8 @@ func main() {
 		log.Fatal("--ca-dir only applies with --local")
 	} else if *writeConfigOnly {
 		log.Fatal("--write-config only applies with --local")
+	} else if *metricsPush != "" {
+		log.Fatal("--metrics-push only applies with --local")
 	}
 
 	if *configPath == "" {
