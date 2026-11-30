@@ -10,15 +10,23 @@ import (
 // LINEAR TIME. Each input repeats one rule's trigger, or a near miss of its pattern. A rule that
 // rescans from every trigger is quadratic on such an input. The test does not use an absolute
 // bound, which a slow or loaded CI machine (or -race) breaks: it times each input at n and at
-// 4n bytes on the same machine and requires the larger to take less than 10 times as long. A
-// linear rule takes about 4 times; a quadratic one, 16.
+// 8n bytes on the same machine, as TestSearchDoc_RenderIsLinearInALongLine does (#2176). A
+// linear rule takes about 8 times as long at 8n; a quadratic one, 64. The bound, 24, is far from
+// both, so a loaded runner does not fail a linear rule and a quadratic one cannot pass. See
+// growth for how the two sizes are timed.
+//
+// n IS 16 KiB, not the 64 KiB it was at 4x: 8x at 64 KiB, best of 5, would take this test from
+// about 80s to about 6 minutes under CI's -race.
 func TestLinearOnAdversarialInput(t *testing.T) {
-	const n = 64 << 10
+	const n = 16 << 10
 	rep := func(s string, size int) string { return strings.Repeat(s, size/len(s)) }
 	r := func(s string) func(int) string { return func(size int) string { return rep(s, size) } }
-	// above sizes a case whose END line is at the end: n is the END-line window, so at n the run
-	// finds its END line and at 4n it does not. From 4n on, both sizes are past the window.
-	above := func(size int) int { return size * 4 }
+	// above sizes a case whose END line is at the end: within endLineWindow the run finds its END
+	// line, past it it does not, and that changes the work. 8n is past the window at both sizes.
+	above := func(size int) int { return size * 8 }
+	if above(n) <= endLineWindow {
+		t.Fatalf("above(n) = %d is not past the END-line window %d", above(n), endLineWindow)
+	}
 	for name, in := range map[string]func(int) string{
 		"scheme separators":   r("://"),
 		"user info no at":     r("a://b:c"),
@@ -89,14 +97,18 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 			return "auth_url=https://x.example.io/" + rep("a", size) + "?" + rep("password=", size)
 		},
 	} {
-		small, large := bestOf(2, func() { redact(in(n)) }), bestOf(2, func() { redact(in(4 * n)) })
-		ratio := float64(large) / float64(max(small, time.Microsecond))
-		t.Logf("%s: %v at %d bytes, %v at %d (x%.1f)", name, small, n, large, 4*n, ratio)
-		if ratio > 10 && large > 50*time.Millisecond {
-			t.Errorf("%s: %v at %d bytes but %v at %d, x%.1f for 4 times the input: not linear", name, small, n, large, 4*n, ratio)
+		smallIn, largeIn := in(n), in(8*n)
+		small, large, ratio := growth(func() { redact(smallIn) }, func() { redact(largeIn) })
+		t.Logf("%s: %v at %d bytes, %v at %d (x%.1f)", name, small, len(smallIn), large, len(largeIn), ratio)
+		if ratio > maxGrowth {
+			t.Errorf("%s: %v at %d bytes but %v at %d, x%.1f for 8 times the input: not linear", name, small, len(smallIn), large, len(largeIn), ratio)
 		}
 	}
 }
+
+// maxGrowth bounds how much longer 8 times the input may take: about 3x above a linear rule's 8,
+// and well below a quadratic one's 64 (#2176).
+const maxGrowth = 24
 
 // A PGP key block's BEGIN and END lines, assembled so no header appears in the source.
 const (
@@ -104,16 +116,45 @@ const (
 	pgpEnd   = "-----" + "END PGP " + "PRIVATE KEY BLOCK-----"
 )
 
-// bestOf runs f k times and returns its shortest time: the least disturbed by the machine.
-func bestOf(k int, f func()) time.Duration {
-	best := time.Duration(1<<63 - 1)
-	for range k {
-		start := time.Now()
-		f()
-		// timing: measures how the redaction cost scales with the input size
-		best = min(best, time.Since(start))
+// growth times small and large IN TURN, five rounds, and returns the shortest time of each and
+// large's over small's: the shortest is the least disturbed by the machine, and timing the two
+// in turn lets both see the same load, where timing one five times and then the other would let
+// a burst of load land on one size only (#2176). No retries: a ratio over the bound fails.
+//
+// A CALL TOO QUICK FOR THE CLOCK is repeated: Windows' clock moves in steps of about 0.5 ms, so
+// a 16 KiB input there times as 0s. Each sample runs its call as many times as make it last
+// minSample, and counts the time per call. Under CI's -race every call is slower than that,
+// so each sample there is one call.
+func growth(small, large func()) (ds, dl time.Duration, ratio float64) {
+	ns, ds := callsFor(small) // the first sample of each
+	nl, dl := callsFor(large)
+	for range 4 {
+		ds = min(ds, perCall(small, ns))
+		dl = min(dl, perCall(large, nl))
 	}
-	return best
+	return ds, dl, float64(dl) / float64(max(ds, time.Nanosecond))
+}
+
+// minSample is how long one timed sample lasts at least: many steps of a coarse clock.
+const minSample = 20 * time.Millisecond
+
+// callsFor is how many calls of f last minSample, 1 for a slow call and doubled until enough for
+// a quick one, and the time per call of the last try, which is a sample of n calls.
+func callsFor(f func()) (n int, took time.Duration) {
+	for n = 1; ; n *= 2 {
+		if took = perCall(f, n); took*time.Duration(n) >= minSample || n >= 1<<20 {
+			return n, took
+		}
+	}
+}
+
+// perCall runs f n times and returns the time per call.
+func perCall(f func(), n int) time.Duration {
+	start := time.Now()
+	for range n {
+		f()
+	}
+	return time.Since(start) / time.Duration(n) // timing: measures how the cost scales with the input size
 }
 
 // Benchmarks: raw bodies redacted whole, as text. Each reports its throughput (MB/s).
