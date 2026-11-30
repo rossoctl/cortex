@@ -193,10 +193,10 @@ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWbZV6S5g=
 github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
-github.com/rossoctl/accountant v0.13.0 h1:Vgzm4AfOmr5Y2N/Rb0LVO4LgJrqCtp7mi5vSpctba2w=
-github.com/rossoctl/accountant v0.13.0/go.mod h1:AA9aM/QvO3AksXUGjOJiunMSxiZ1PqRsCxqKvq4IsrI=
-github.com/rossoctl/accountant/metrics v0.13.0 h1:3arfUytNVyDbqgCLV3Ui956H1GnUByZRFTUZBy7Xeo0=
-github.com/rossoctl/accountant/metrics v0.13.0/go.mod h1:OtEYvVnZhMepTLXLTAXTFxf8fRAib/41vehHWKYO99o=
+github.com/rossoctl/accountant v0.15.0 h1:RnakoQojTYaX9PmLqANxzgK3uZKmoVVLypKQfc25HV8=
+github.com/rossoctl/accountant v0.15.0/go.mod h1:AA9aM/QvO3AksXUGjOJiunMSxiZ1PqRsCxqKvq4IsrI=
+github.com/rossoctl/accountant/metrics v0.15.0 h1:qHkc2drF1adNgKvRUNkip029ZFkMB0rug2jzuvPrOes=
+github.com/rossoctl/accountant/metrics v0.15.0/go.mod h1:OtEYvVnZhMepTLXLTAXTFxf8fRAib/41vehHWKYO99o=
 github.com/rossoctl/context-guru v0.7.11 h1:MNPfuhfGrWzgKCjPVNce4Tz9f1WwAGPEHT+WeMB8PZ4=
 github.com/rossoctl/context-guru v0.7.11/go.mod h1:AIwn0HIn/tRukr3NYvtcuoCL9iXN1dtCMalc0PAUxk4=
 github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=
