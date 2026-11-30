@@ -218,7 +218,5 @@ jobs:
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # The scope is the image name, so authbridge and authbridge-lite (same
-          # Dockerfile, different tags) do not overwrite each other's cache.
-          cache-from: type=gha,scope=${{ matrix.image_config.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image_config.name }}
+          # No type=gha layer cache: its blobs filled the repo's 10 GB Actions cache, which
+          # evicted the Go caches and made the macOS and Windows CI jobs build cold (#2181).
