@@ -45,9 +45,10 @@ tool calls the response asked for.
 
 "cortex.seq" is the seq of the call's request record and "cortex.responseSeq" that of its
 response record, which the content-free export ("agentop export --with-tool-calls") gives
-the call's tool calls as callSeq: a tool call is the same session id, seq and callIndex in
-both. A call with no response record (aborted, or failed before one was recorded) has no
-responseSeq.
+the call's tool calls as callSeq: where that export has a tool call, it has the same session
+id, seq and callIndex as here. (It leaves out calls still open, and a session's calls past
+its limit.) A call with no response record (aborted, or failed before one was recorded) has
+no responseSeq.
 
 THE CONTENT IS REDACTED BY DEFAULT: API keys, private keys, tokens, passwords and other
 secrets are replaced with markers, and "cortex.redactions" counts them. Redaction is best

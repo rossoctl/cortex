@@ -41,11 +41,11 @@ type Cortex struct {
 	// Seq is the seq of the call's request record.
 	Seq uint64 `json:"seq"`
 	// ResponseSeq is the seq of the call's response record: the number the content-free export's
-	// toolCall records give this call's tool calls as callSeq, so a tool call has the same
-	// session id, seq and callIndex in both exports. Absent when the call has no response record
+	// toolCall records give this call's tool calls as callSeq, so a tool call that export has
+	// keeps the same session id, seq and callIndex in both. Absent when the call has no response record
 	// (aborted, or failed before one was recorded). Seqs start at 1, so 0 is never a real one.
 	ResponseSeq      uint64 `json:"responseSeq,omitempty"`
-	TtfbMs         int64  `json:"ttfbMs,omitempty"`
+	TtfbMs           int64  `json:"ttfbMs,omitempty"`
 	AgentRole        string `json:"agentRole,omitempty"`
 	Client           string `json:"client,omitempty"`
 	InputTokens      int    `json:"inputTokens,omitempty"`
