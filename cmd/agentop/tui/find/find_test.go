@@ -109,7 +109,7 @@ func TestHighlight_IsLinearInTheLine(t *testing.T) {
 	}
 	// A call too quick for the clock is repeated: Windows' clock moves in steps of about 0.5 ms,
 	// near the small line's time there. Each sample runs Highlight as many times as make it last
-	// 20 ms and counts the time per call; under CI's -race one call is longer than that.
+	// 20 ms and counts the time per call. The ratio is of times per call, so it is the same either way.
 	highlight := func(in input, n int) time.Duration {
 		start := time.Now()
 		for range n {
@@ -126,7 +126,7 @@ func TestHighlight_IsLinearInTheLine(t *testing.T) {
 			}
 		}
 	}
-	smallIn, largeIn := build(500), build(4000)
+	smallIn, largeIn := build(250), build(2000)
 	ns, small := calls(smallIn) // the first sample of each
 	nl, large := calls(largeIn)
 	for range 4 {

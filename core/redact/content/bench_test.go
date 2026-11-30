@@ -21,11 +21,14 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 	const n = 16 << 10
 	rep := func(s string, size int) string { return strings.Repeat(s, size/len(s)) }
 	r := func(s string) func(int) string { return func(size int) string { return rep(s, size) } }
-	// above sizes a case whose END line is at the end: within endLineWindow the run finds its END
-	// line, past it it does not, and that changes the work. 8n is past the window at both sizes.
-	above := func(size int) int { return size * 8 }
-	if above(n) <= endLineWindow {
-		t.Fatalf("above(n) = %d is not past the END-line window %d", above(n), endLineWindow)
+	// under sizes a case whose work depends on a 64 KiB limit so that BOTH sizes are under it: one
+	// whose END line comes last (a block's quotes are only checked when its END line is within
+	// endLineWindow) and a single base64 run (decoded only up to maxEncodedRun). A case that
+	// crosses the limit between its two sizes does that work at the small size only, so a
+	// quadratic regression in it would show as growth below 8, and pass.
+	under := func(size int) int { return size / 4 }
+	if limit := min(endLineWindow, maxEncodedRun); under(8*n)+512 > limit {
+		t.Fatalf("under(8n) = %d is not under the 64 KiB limits (%d)", under(8*n), limit)
 	}
 	for name, in := range map[string]func(int) string{
 		"scheme separators":   r("://"),
@@ -38,40 +41,42 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"cookies":             r("Cookie: a=b; "),
 		"cookie lists":        r("Cookie: " + strings.Repeat("a=b;", 1022) + "\n"),
 		"armor header quotes": func(size int) string {
-			return "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----\n" + rep(`Comment: \"x\" \"y\"`+"\n", size) + "-----END PGP PRIVATE KEY BLOCK-----"
+			return "-----" + "BEGIN PGP " + "PRIVATE KEY BLOCK-----\n" + rep(`Comment: \"x\" \"y\"`+"\n", under(size)) + "-----END PGP PRIVATE KEY BLOCK-----"
 		},
 		// One header line full of bare quotes: each quote must not rescan the line.
 		"bare quotes on one header line": func(size int) string {
-			return pgpBegin + "\nComment: " + rep(`"`, size) + "\n\n" + pgpEnd
+			return pgpBegin + "\nComment: " + rep(`"`, under(size)) + "\n\n" + pgpEnd
 		},
 		"a\" on one header line": func(size int) string {
-			return pgpBegin + "\nComment: " + rep(`a"`, size) + "\n\n" + pgpEnd
+			return pgpBegin + "\nComment: " + rep(`a"`, under(size)) + "\n\n" + pgpEnd
 		},
-		// Many blocks with a quoted header: the END search must not restart for each one.
+		// Many blocks with a quoted header: the END search must not restart for each one. Its cost
+		// with the restart is capped by the window per block, so past the window it grows about 4
+		// times the input's 8 (x25 to x29 here), not 64: a best-effort catch at the bound of 24.
 		"many quoted blocks":           r(pgpBegin + "\nComment: \"x\n"),
 		"many quoted blocks, raw JSON": r(pgpBegin + `\nComment: \"x\n`),
 		"many quoted blocks, END at end": func(size int) string {
-			size = above(size)
+			size = under(size)
 			return rep(pgpBegin+"\nComment: \"x\n", size) + "\n" + pgpEnd
 		},
 		// Many blocks with a bare-quoted header on one long line, then a bad line: each block must
 		// not search the rest of the line again.
 		"blocks with bare quotes on one line": func(size int) string {
-			return rep(pgpBegin+`Comment: "y `, size) + "\n\"bad\"\n" + pgpEnd
+			return rep(pgpBegin+`Comment: "y `, under(size)) + "\n\"bad\"\n" + pgpEnd
 		},
 		// A BEGIN inside each block's header line: the END search restarts behind its range.
 		"blocks inside header lines": r(pgpBegin + "\nComment: \"x " + pgpBegin + `Comment: \"y ` + "\n"),
 		"blocks inside header lines, END at end": func(size int) string {
-			size = above(size)
+			size = under(size)
 			return rep(pgpBegin+"\nComment: \"x "+pgpBegin+`Comment: \"y `+"\n", size) + pgpEnd
 		},
 		"many raw-JSON blocks, END at end": func(size int) string {
-			size = above(size)
+			size = under(size)
 			return rep(pgpBegin+`\nComment: \"x\n`, size) + `\n` + pgpEnd
 		},
 		"key headers": r("-----" + "BEGIN RSA " + "PRIVATE KEY-----"),
 		"key headers and end": func(size int) string {
-			return rep("-----"+"BEGIN RSA "+"PRIVATE KEY-----", size) + "-----END RSA PRIVATE KEY-----"
+			return rep("-----"+"BEGIN RSA "+"PRIVATE KEY-----", under(size)) + "-----END RSA PRIVATE KEY-----"
 		},
 		"key footers": r("-----END "),
 		"armor headers": func(size int) string {
@@ -82,7 +87,7 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"digests":           r("Digest x=1, "),
 		"jwt starts":        r("eyJ"),
 		"provider prefixes": r("sk-ghp_AKIAxox"),
-		"one base64 run":    r("A"),
+		"one base64 run":    func(size int) string { return rep("A", under(size)) },
 		"base64 lines":      r(strings.Repeat("Q", 70) + "\n"),
 		"curl flags":        r("curl -u "),
 		"docker logins":     r("docker login "),
@@ -123,8 +128,8 @@ const (
 //
 // A CALL TOO QUICK FOR THE CLOCK is repeated: Windows' clock moves in steps of about 0.5 ms, so
 // a 16 KiB input there times as 0s. Each sample runs its call as many times as make it last
-// minSample, and counts the time per call. Under CI's -race every call is slower than that,
-// so each sample there is one call.
+// minSample, and counts the time per call. The ratio is of times per call, so a call repeated at
+// one size and not the other compares the same thing.
 func growth(small, large func()) (ds, dl time.Duration, ratio float64) {
 	ns, ds := callsFor(small) // the first sample of each
 	nl, dl := callsFor(large)
