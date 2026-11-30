@@ -31,17 +31,18 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 	if limit := min(endLineWindow, maxEncodedRun); under(8*n)+512 > limit {
 		t.Fatalf("under(8n) = %d is not under the 64 KiB limits (%d)", under(8*n), limit)
 	}
-	// The JWT case is sized with under too, so its small size is well inside the jwt rule's span.
-	// At n, equal to the span, one scan covers the whole small input and a quadratic regression
-	// in the rule grew only x17 from there; at 4 and 32 KiB it grows x126. At 2 and 16 KiB the
-	// correct rule itself reached x24.
-	if under(n) >= jwt.span {
-		t.Fatalf("under(n) = %d is not inside the jwt span %d", under(n), jwt.span)
+	// The JWT case CROSSES the jwt rule's span, and cannot avoid it: inside the span at both sizes
+	// (2 and 16 KiB) the correct rule itself reached x24. A regression that scans each "eyJ" to
+	// the span is capped by the span at the large size, so it grows less the closer the small
+	// size is to the span: x17 at 16 and 128 KiB, x126 at 4 and 32 KiB. So the small size is
+	// kept a quarter of the span or less, and this is the one crossing the test keeps on purpose.
+	if under(n) > jwt.span/4 {
+		t.Fatalf("under(n) = %d is more than a quarter of the jwt span %d", under(n), jwt.span)
 	}
 	for name, in := range map[string]func(int) string{
 		"scheme separators":   r("://"),
 		"user info no at":     r("a://b:c"),
-		"long user info":      func(size int) string { return "x://" + rep("u", size/2) + ":" + rep("p", size/2) },
+		"long user info":      func(size int) string { return "x://" + rep("u", under(size)) + ":" + rep("p", under(size)) },
 		"keyword assignments": r("password="),
 		"keyword words":       func(size int) string { return rep("pass", under(size)) },
 		"keyword long value":  func(size int) string { return "password=" + rep("a=", size) },
@@ -107,8 +108,9 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"query marks in values":  r("key=?"),
 		"query marks in a value": func(size int) string { return "key=" + rep("a?", size) },
 		"rejected URLs": func(size int) string {
-			size = under(size) // its run of "a" is one base64 run
-			return "auth_url=https://x.example.io/" + rep("a", size) + "?" + rep("password=", size)
+			// Its run of "a" is one base64 run, under maxEncodedRun at both sizes; its value after
+			// "?" stays past the 4096-byte cap on a secret-shaped value at both.
+			return "auth_url=https://x.example.io/" + rep("a", under(size)) + "?" + rep("password=", size)
 		},
 	} {
 		smallIn, largeIn := in(n), in(8*n)
