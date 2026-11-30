@@ -38,8 +38,14 @@ type Line struct {
 
 // Cortex is a line's Cortex fields, named as the content-free records name them (#1810).
 type Cortex struct {
-	Seq              uint64 `json:"seq"`
-	TtfbMs           int64  `json:"ttfbMs,omitempty"`
+	// Seq is the seq of the call's request record.
+	Seq uint64 `json:"seq"`
+	// ResponseSeq is the seq of the call's response record: the number the content-free export's
+	// toolCall records give this call's tool calls as callSeq, so a tool call has the same
+	// session id, seq and callIndex in both exports. Absent when the call has no response record
+	// (aborted, or failed before one was recorded). Seqs start at 1, so 0 is never a real one.
+	ResponseSeq      uint64 `json:"responseSeq,omitempty"`
+	TtfbMs         int64  `json:"ttfbMs,omitempty"`
 	AgentRole        string `json:"agentRole,omitempty"`
 	Client           string `json:"client,omitempty"`
 	InputTokens      int    `json:"inputTokens,omitempty"`
@@ -127,6 +133,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		}
 	}
 	if resp != nil {
+		line.Cortex.ResponseSeq = resp.Seq
 		line.Cortex.ToolCalls = asked[resp.Seq]
 	}
 	capture, ok, err := a.Capture(id, req.Seq)
