@@ -43,6 +43,11 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 		thread: accounting.ThreadOf(pctx).ID}
 }
 
+// SweepOperator is the operator a sweep question's answer cost is booked under (cortex#2190 item
+// 3), the same dotted-name convention envelopeOp uses ("context-guru." + component), matching
+// context-guru's own dash/sweepattr.go attribution of SweepAnswerUSD.
+const SweepOperator = "context-guru.extract_llm_sweep"
+
 // KeepAlivePing logs the ping and hands it to the accountant host, which refuses it, prices it,
 // records its spend and keeps its facts for the thread's next request. KeepAliveReport is a
 // context-guru type, so the conversion happens here: core/accounting sees only accountant types.
@@ -58,6 +63,10 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 		// A ping with no answer has no usage, so the keeper's projection is its only cost.
 		TimedOut:     r.TimedOut,
 		ProjectedUSD: r.CostUSD,
+		// When a sweep question's answer stood in for this ping, r.SweepAnswerUSD is the answer's
+		// own share of r.CostUSD (cortex#2190 item 3); zero for every other ping.
+		SweepAnswerUSD: r.SweepAnswerUSD,
+		SweepOperator:  SweepOperator,
 	})
 }
 

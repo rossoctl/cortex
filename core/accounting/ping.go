@@ -43,6 +43,14 @@ type PingInfo struct {
 	// billed it, so llm.keepalive.cost_usd books it, all of it as estimated. It is the one
 	// figure Cortex takes from the keeper rather than pricing itself: there is no usage to price.
 	ProjectedUSD float64
+	// SweepAnswerUSD is, when a context-guru sweep question's answer stood in for this ping, what
+	// the answer itself cost beyond the prefix read a plain ping would have paid (cortex#2190 item
+	// 3). Part of the ping's own priced cost, not added to it. Zero for every other ping.
+	SweepAnswerUSD float64
+	// SweepOperator names the spend SweepAnswerUSD is booked under. Only consulted when
+	// SweepAnswerUSD is positive; the plugin names its own operator (its dotted
+	// "context-guru.<component>" form), so this package carries no context-guru name.
+	SweepOperator string
 }
 
 // pingOutcome is the outcome label of a ping (PingOK, PingFailed, PingTimeout).
@@ -289,6 +297,28 @@ func (h *Host) recordPing(sessionID string, client *model.EventClient, host stri
 		tt := accountant.TierTokens{Input: u.Input, CacheWrite5m: u.CacheWrite - u.CacheWrite1h,
 			CacheWrite1h: u.CacheWrite1h, CacheRead: u.CacheRead}
 		rec.Units = Units(h.weights, tt, p.Usage.Output)
+	}
+	// A sweep question's answer stood in for this ping: carve its own share out of the ping's
+	// priced cost and book it as the sweep operator's own spend (cortex#2190 item 3), the same
+	// way a context operator's own model call is booked on a request (savings.go's spendRecord).
+	// Clamped so a mismatch between the host's two figures and Cortex's own token-priced total
+	// never drives the ping's own cost negative.
+	if info.SweepAnswerUSD > 0 && info.SweepOperator != "" && rec.CostUSD > 0 {
+		sweep := info.SweepAnswerUSD
+		if sweep > rec.CostUSD {
+			sweep = rec.CostUSD
+		}
+		rec.Spends = append(rec.Spends, event.SpendRecord{
+			Operator:  info.SweepOperator,
+			Thread:    pingThread(p.ThreadID),
+			Model:     p.Model,
+			Host:      host,
+			USD:       sweep,
+			Currency:  rec.Currency,
+			Basis:     rec.Basis,
+			Estimated: rec.Estimated,
+		})
+		rec.CostUSD -= sweep
 	}
 	figs := rec.Figures()
 	if len(recs) == 0 {

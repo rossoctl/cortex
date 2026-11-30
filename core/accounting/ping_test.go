@@ -171,6 +171,106 @@ func TestPing_RecordsSpendToCostRecorders(t *testing.T) {
 	}
 }
 
+// TestPing_SplitsSweepAnswerCost: a sweep question's answer stood in for the ping. Its own share
+// of the priced cost must land as a Spends entry under its operator, out of the ping's own
+// CostUSD, not added beside it (cortex#2190 item 3).
+func TestPing_SplitsSweepAnswerCost(t *testing.T) {
+	rec := &fakeRecorder{}
+	h := New(Options{Resolver: pingRates(t), CostRecorders: []session.Recorder{rec}})
+	t.Cleanup(func() { _ = h.Close() })
+	h.setThreadBilling("s1", "main", accountant.BillingAPI)
+
+	info := okInfo()
+	info.SweepAnswerUSD = 0.0002
+	info.SweepOperator = "context-guru.extract_llm_sweep"
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", testPing(), info); !ok {
+		t.Fatal("ping refused")
+	}
+
+	_, evs := rec.got()
+	if len(evs) != 1 {
+		t.Fatalf("got %d events, want 1", len(evs))
+	}
+	recOut, ok := event.Record(evs[0])
+	if !ok {
+		t.Fatal("no cost record on the event")
+	}
+	// Full priced total is 0.000558 (TestPing_RecordsSpendToCostRecorders): the sweep share
+	// comes out of it, not on top of it.
+	const total = 0.000558
+	wantKeeper, wantSweep := total-info.SweepAnswerUSD, info.SweepAnswerUSD
+	if recOut.CostUSD < wantKeeper-1e-9 || recOut.CostUSD > wantKeeper+1e-9 {
+		t.Errorf("CostUSD = %v, want %v (total minus the sweep share)", recOut.CostUSD, wantKeeper)
+	}
+	if len(recOut.Spends) != 1 {
+		t.Fatalf("Spends = %+v, want exactly one entry", recOut.Spends)
+	}
+	sp := recOut.Spends[0]
+	if sp.Operator != "context-guru.extract_llm_sweep" {
+		t.Errorf("Spends[0].Operator = %q, want context-guru.extract_llm_sweep", sp.Operator)
+	}
+	if sp.USD < wantSweep-1e-9 || sp.USD > wantSweep+1e-9 {
+		t.Errorf("Spends[0].USD = %v, want %v", sp.USD, wantSweep)
+	}
+	figs := recOut.Figures()
+	if figs.KeepAliveMicros != pricing.MicrosOrZero(wantKeeper) {
+		t.Errorf("Figures().KeepAliveMicros = %d, want %d", figs.KeepAliveMicros, pricing.MicrosOrZero(wantKeeper))
+	}
+	if figs.PluginSpendMicros != pricing.MicrosOrZero(wantSweep) {
+		t.Errorf("Figures().PluginSpendMicros = %d, want %d", figs.PluginSpendMicros, pricing.MicrosOrZero(wantSweep))
+	}
+}
+
+// TestPing_NoSweepAnswerBooksAPlainPing: SweepAnswerUSD of 0 (every ordinary ping) must leave the
+// ping booked exactly as it was before the split existed.
+func TestPing_NoSweepAnswerBooksAPlainPing(t *testing.T) {
+	rec := &fakeRecorder{}
+	h := New(Options{Resolver: pingRates(t), CostRecorders: []session.Recorder{rec}})
+	t.Cleanup(func() { _ = h.Close() })
+
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", testPing(), okInfo()); !ok {
+		t.Fatal("ping refused")
+	}
+	_, evs := rec.got()
+	recOut, ok := event.Record(evs[0])
+	if !ok {
+		t.Fatal("no cost record on the event")
+	}
+	if len(recOut.Spends) != 0 {
+		t.Errorf("Spends = %+v, want none", recOut.Spends)
+	}
+	const total = 0.000558
+	if recOut.CostUSD < total-1e-9 || recOut.CostUSD > total+1e-9 {
+		t.Errorf("CostUSD = %v, want %v (the full total, unsplit)", recOut.CostUSD, total)
+	}
+}
+
+// TestPing_SweepAnswerClampedToTheTotal: a SweepAnswerUSD larger than the ping's own priced total
+// (the host's and Cortex's figures disagreeing) must not drive the ping's own cost negative.
+func TestPing_SweepAnswerClampedToTheTotal(t *testing.T) {
+	rec := &fakeRecorder{}
+	h := New(Options{Resolver: pingRates(t), CostRecorders: []session.Recorder{rec}})
+	t.Cleanup(func() { _ = h.Close() })
+
+	info := okInfo()
+	info.SweepAnswerUSD = 100 // far beyond the ping's own ~0.000558 total
+	info.SweepOperator = "context-guru.extract_llm_sweep"
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", testPing(), info); !ok {
+		t.Fatal("ping refused")
+	}
+	_, evs := rec.got()
+	recOut, ok := event.Record(evs[0])
+	if !ok {
+		t.Fatal("no cost record on the event")
+	}
+	if recOut.CostUSD != 0 {
+		t.Errorf("CostUSD = %v, want 0 (clamped, never negative)", recOut.CostUSD)
+	}
+	if len(recOut.Spends) != 1 || recOut.Spends[0].USD >= 100 {
+		t.Errorf("Spends = %+v, want one entry clamped to the ping's own total", recOut.Spends)
+	}
+}
+
 func TestPing_RefusesZeroWindowNon2xxZeroUsage(t *testing.T) {
 	rec := &fakeRecorder{}
 	h := New(Options{Resolver: pingRates(t), CostRecorders: []session.Recorder{rec}})

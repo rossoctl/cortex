@@ -14,6 +14,7 @@ import (
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
@@ -142,6 +143,78 @@ func sessionOf(evs []*model.SessionEvent) string {
 func TestPingEmitter_NoHostLogsOnly(t *testing.T) {
 	em := New().pingEmitter(finishedPctx(200, pipeline.AgentRoleMain), "s1").(cgcomponents.KeepAliveEmitter)
 	em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: "s1", CacheRead: 1, Status: 200, Window: time.Now()})
+}
+
+// A sweep question's answer stood in for the ping (r.SweepAnswerUSD > 0): the emitter must pass
+// it, and SweepOperator, through to the host unchanged, so the host can carve the sweep's own
+// share out of the ping's cost (cortex#2190 item 3).
+func TestPingEmitter_SplitsSweepAnswerCost(t *testing.T) {
+	report := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-4-5",
+		CacheRead: 48_000, Output: 1, Status: 200, TS: time.Unix(1_700_000_000, 0).Add(5 * time.Minute).UnixMilli(),
+		Window: time.Unix(1_700_000_000, 0)}
+
+	rates := ratesOf(3e-6, 3.75e-6, 0.3e-6, 15e-6)
+	tab, err := pricing.NewTable([]pricing.Entry{{Host: "*", Model: "*", Rates: rates, Prov: pricing.ProvConfigured}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := pricing.NewRegistry(tab)
+
+	plainRec := &costRecorder{}
+	plainH := accounting.New(accounting.Options{CostRecorders: []session.Recorder{plainRec}, Resolver: resolver})
+	t.Cleanup(func() { _ = plainH.Close() })
+	plainP := New()
+	plainP.SetAccounting(plainH)
+	plainEm, ok := plainP.pingEmitter(finishedPctx(200, pipeline.AgentRoleMain), "s1").(cgcomponents.KeepAliveEmitter)
+	if !ok {
+		t.Fatal("pingEmitter is not a KeepAliveEmitter")
+	}
+	plainEm.KeepAlivePing(report)
+	plainEvs := plainRec.events()
+	if len(plainEvs) != 1 {
+		t.Fatalf("plain ping: recorder got %d events, want 1", len(plainEvs))
+	}
+	plainCost, ok := event.Record(plainEvs[0])
+	if !ok {
+		t.Fatal("plain ping: no cost record on the event")
+	}
+	if plainCost.CostUSD <= 0 {
+		t.Fatalf("plain ping: CostUSD = %v, want a priced ping to compare against", plainCost.CostUSD)
+	}
+
+	sweepRec := &costRecorder{}
+	sweepH := accounting.New(accounting.Options{CostRecorders: []session.Recorder{sweepRec}, Resolver: resolver})
+	t.Cleanup(func() { _ = sweepH.Close() })
+	sweepP := New()
+	sweepP.SetAccounting(sweepH)
+	sweepEm := sweepP.pingEmitter(finishedPctx(200, pipeline.AgentRoleMain), "s1").(cgcomponents.KeepAliveEmitter)
+	sweepReport := report
+	sweepReport.SweepAnswerUSD = plainCost.CostUSD / 4
+	sweepEm.KeepAlivePing(sweepReport)
+	sweepEvs := sweepRec.events()
+	if len(sweepEvs) != 1 {
+		t.Fatalf("sweep ping: recorder got %d events, want 1", len(sweepEvs))
+	}
+	sweepCost, ok := event.Record(sweepEvs[0])
+	if !ok {
+		t.Fatal("sweep ping: no cost record on the event")
+	}
+
+	if len(sweepCost.Spends) != 1 {
+		t.Fatalf("Spends = %+v, want exactly one entry", sweepCost.Spends)
+	}
+	sp := sweepCost.Spends[0]
+	if sp.Operator != SweepOperator {
+		t.Errorf("Spends[0].Operator = %q, want %q", sp.Operator, SweepOperator)
+	}
+	const eps = 1e-9
+	if sp.USD < sweepReport.SweepAnswerUSD-eps || sp.USD > sweepReport.SweepAnswerUSD+eps {
+		t.Errorf("Spends[0].USD = %v, want %v (the report's own share, unclamped here)", sp.USD, sweepReport.SweepAnswerUSD)
+	}
+	wantKeeper := plainCost.CostUSD - sweepReport.SweepAnswerUSD
+	if sweepCost.CostUSD < wantKeeper-eps || sweepCost.CostUSD > wantKeeper+eps {
+		t.Errorf("CostUSD = %v, want %v (the plain ping's total minus the sweep share)", sweepCost.CostUSD, wantKeeper)
+	}
 }
 
 // A real ping, sent by the keeper through cortexDispatcher to a fake upstream, reaches the
