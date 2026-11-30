@@ -22,6 +22,8 @@ USD = "currencyUSD"
 X5 = ',status_class="5xx"'
 DIR_SAVED, DIR_ADDED = ',direction="saved"', ',direction="added"'
 RESCUE_SAVED, RESCUE_ADDED = ',effect="rescue",direction="saved"', ',effect="rescue",direction="added"'
+MARK_PREMIUM_SAVED, MARK_PREMIUM_ADDED = ',effect="mark_premium",direction="saved"', ',effect="mark_premium",direction="added"'
+MARK_PAYBACK_SAVED, MARK_PAYBACK_ADDED = ',effect="mark_payback",direction="saved"', ',effect="mark_payback",direction="added"'
 TIER_READ = ',tier="cache_read"'
 TIER_PROMPT = ',tier=~"cache_read|cache_write_5m|cache_write_1h|input"'
 # The per-component panels leave out the two spend-only operators. keeper is the keep-alive ping cost: its
@@ -970,8 +972,11 @@ def savings():
 def cache():
     # or vector(0): with pings and no rescue yet (or no "added" side), the difference would have no
     # series, and rescue and net would vanish while the ping cost still shows
-    def rescue(e):
+    def effect_bar(e):
         return f"({bar('llm_savings_cache_effect_usd_total', extra=e)} or vector(0))"
+
+    def effect_net(saved, added):
+        return f"({effect_bar(saved)} - {effect_bar(added)})"
 
     P = []
     P.append(
@@ -1088,8 +1093,8 @@ def cache():
             "Keep-alive: cost, rescue and net (USD)",
             [
                 (f"-{bar('llm_keepalive_cost_usd_total')}", "ping cost"),
-                (f"({rescue(RESCUE_SAVED)} - {rescue(RESCUE_ADDED)})", "rescue (net of reads)"),
-                (f"(({rescue(RESCUE_SAVED)} - {rescue(RESCUE_ADDED)}) - {bar('llm_keepalive_cost_usd_total')})", "net"),
+                (effect_net(RESCUE_SAVED, RESCUE_ADDED), "rescue (net of reads)"),
+                (f"({effect_net(RESCUE_SAVED, RESCUE_ADDED)} - {bar('llm_keepalive_cost_usd_total')})", "net"),
             ],
             0,
             16,
@@ -1103,6 +1108,37 @@ def cache():
             colors={"ping cost": ORANGE, "rescue (net of reads)": GREEN, "net": BLUE},
             desc="Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus the read paid. Ping cost is below zero, rescue above, and the line is the net."
             + BAR_DESC,
+        )
+    )
+    P.append(
+        series(
+            9,
+            "Cache marks the proxy adds: premium, payback and net (USD)",
+            [
+                (effect_net(MARK_PREMIUM_SAVED, MARK_PREMIUM_ADDED), "premium"),
+                (effect_net(MARK_PAYBACK_SAVED, MARK_PAYBACK_ADDED), "payback"),
+                (
+                    f"({effect_net(MARK_PREMIUM_SAVED, MARK_PREMIUM_ADDED)} + "
+                    f"{effect_net(MARK_PAYBACK_SAVED, MARK_PAYBACK_ADDED)})",
+                    "net",
+                ),
+            ],
+            0,
+            24,
+            24,
+            8,
+            unit=USD,
+            stack=True,
+            bars=True,
+            interval=BAR,
+            lines=("net",),
+            colors={"premium": ORANGE, "payback": GREEN, "net": BLUE},
+            desc="Do the cache marks the proxy adds pay? A mark the client did not set makes the provider write the "
+            "tokens after the client's last mark, which the client body bills as input: the premium, below zero "
+            "(mark_premium). The next request reads that entry: the payback, above zero (mark_payback). The line is "
+            "the net. Both are in Cache management of the Fleet dashboard's Net saved by source. A payback far above "
+            "the premium is a sign to check: before accountant v0.13.0, a session whose side calls shared a thread "
+            "with the main agent booked almost every read as a payback (rossoctl/accountant#136)." + BAR_DESC,
         )
     )
     return dash("central-cache", "Cache and keep-alive", "Does the cache pay, and do pings pay?", P, ["cache"])

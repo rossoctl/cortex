@@ -234,6 +234,14 @@ class MoneyTrendTest(unittest.TestCase):
             self.assertIn(filled(t["expr"]), tested, t["legendFormat"])
 
 
+    def test_the_cache_mark_bars_are_tested(self):
+        with open(PROMTOOL_TEST) as f:
+            tested = f.read()
+        p = next(p for p in g.cache()["panels"] if p["title"] == "Cache marks the proxy adds: premium, payback and net (USD)")
+        for t in p["targets"]:
+            self.assertIn(filled(t["expr"]), tested, t["legendFormat"])
+
+
 class CountTrendTest(unittest.TestCase):
     def test_no_count_bars_are_a_rate_times_3600(self):
         # rate() over $__rate_interval (~90 s) is wider than a bar (~30 s at 1h), so one miss drew
