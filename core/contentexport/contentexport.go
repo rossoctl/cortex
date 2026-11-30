@@ -158,7 +158,7 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 	calls := toolpair.Calls(events, toolpair.Options{Arguments: true}).Calls
 	asked := map[uint64][]ToolCall{} // by the seq of the response that asked for them
 	for _, c := range calls {
-		tc := ToolCall{CallIndex: c.CallIndex, Tool: c.Name, EndReason: string(c.EndReason)}
+		tc := ToolCall{CallIndex: c.CallIndex, Tool: c.Name, StartedAt: c.Start.UTC(), EndReason: string(c.EndReason), IsError: c.IsError}
 		if c.End != nil {
 			tc.DurationMs = c.End.Sub(c.Start).Milliseconds()
 		}
