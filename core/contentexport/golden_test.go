@@ -49,6 +49,9 @@ func goldenSession(s *session.Store) {
 	res := func(id string) pipeline.InferenceToolResult {
 		return pipeline.InferenceToolResult{ToolUseID: id, Content: "ok"}
 	}
+	failed := func(id string) pipeline.InferenceToolResult {
+		return pipeline.InferenceToolResult{ToolUseID: id, Content: "exit status 1", IsError: true}
+	}
 	call := func(id, name string) pipeline.InferenceToolCall {
 		return pipeline.InferenceToolCall{ID: id, Name: name, Arguments: `{"path":"a.go"}`}
 	}
@@ -57,7 +60,7 @@ func goldenSession(s *session.Store) {
 	exchange(main(res("t1")), asks(call("t2", "Grep"), call("t3", "Glob")), 5, 200, `{"content":[{"type":"tool_use","id":"t2"},{"type":"tool_use","id":"t3"}]}`, `{"messages":[{"role":"user","content":"t1 result"}]}`)
 	// A subagent's call.
 	exchange(sub(), asks(call("t4", "Bash")), 10, 200, `{"content":[{"type":"tool_use","id":"t4","name":"Bash"}]}`, `{"messages":[{"role":"user","content":"subagent task"}]}`)
-	exchange(sub(res("t4")), asks(), 15, 200, `{"content":[{"type":"text","text":"done"}]}`, `{"messages":[{"role":"user","content":"t4 result"}]}`)
+	exchange(sub(failed("t4")), asks(), 15, 200, `{"content":[{"type":"text","text":"done"}]}`, `{"messages":[{"role":"user","content":"t4 result"}]}`)
 	// The batch's results, an overloaded answer, and the retry.
 	exchange(main(res("t2"), res("t3")), asks(), 20, 529, `{"type":"error","error":{"type":"overloaded_error"}}`, `{"messages":[{"role":"user","content":"t2 t3 results"}]}`)
 	exchange(main(res("t2"), res("t3")), asks(), 25, 200, `{"content":[{"type":"text","text":"all done"}]}`, `{"messages":[{"role":"user","content":"t2 t3 results"}]}`)
@@ -93,19 +96,23 @@ func TestWrite_Golden(t *testing.T) {
 	_ = a.Earlier(sessA, 0, func(e *model.SessionEvent) bool { events = append([]model.SessionEvent{*e}, events...); return true })
 	want2 := map[uint64][]ToolCall{}
 	for _, c := range toolpair.Calls(events, toolpair.Options{Arguments: true}).Calls {
-		tc := ToolCall{CallIndex: c.CallIndex, Tool: c.Name, EndReason: string(c.EndReason)}
+		tc := ToolCall{CallIndex: c.CallIndex, Tool: c.Name, StartedAt: c.Start.UTC(), EndReason: string(c.EndReason), IsError: c.IsError}
 		if c.End != nil {
 			tc.DurationMs = c.End.Sub(c.Start).Milliseconds()
 		}
 		want2[c.CallSeq] = append(want2[c.CallSeq], tc)
 	}
 	got := 0
+	byTool := map[string]ToolCall{}
 	for _, l := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
 		var line Line
 		if err := json.Unmarshal(l, &line); err != nil {
 			t.Fatal(err)
 		}
 		got += len(line.Cortex.ToolCalls)
+		for _, tc := range line.Cortex.ToolCalls {
+			byTool[tc.Tool] = tc
+		}
 	}
 	n := 0
 	for _, v := range want2 {
@@ -113,5 +120,23 @@ func TestWrite_Golden(t *testing.T) {
 	}
 	if got != n || n != 4 {
 		t.Errorf("tool calls on the lines: %d, toolpair: %d, want 4", got, n)
+	}
+
+	// Each call starts when the response that asked for it ended (its request's time plus the
+	// response's 2 s), and only the call whose result said so is an error.
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	for _, w := range []struct {
+		tool    string
+		start   int
+		isError bool
+	}{{"Read", 2, false}, {"Grep", 7, false}, {"Glob", 7, false}, {"Bash", 12, true}} {
+		tc, ok := byTool[w.tool]
+		if !ok {
+			t.Errorf("no %s call on the lines", w.tool)
+			continue
+		}
+		if want := t0.Add(time.Duration(w.start) * time.Second); !tc.StartedAt.Equal(want) || tc.IsError != w.isError {
+			t.Errorf("%s: startedAt %v isError %v, want %v and %v", w.tool, tc.StartedAt, tc.IsError, want, w.isError)
+		}
 	}
 }
