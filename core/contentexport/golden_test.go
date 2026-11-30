@@ -104,6 +104,7 @@ func TestWrite_Golden(t *testing.T) {
 	}
 	got := 0
 	byTool := map[string]ToolCall{}
+	joined := 0
 	for _, l := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
 		var line Line
 		if err := json.Unmarshal(l, &line); err != nil {
@@ -113,6 +114,20 @@ func TestWrite_Golden(t *testing.T) {
 		for _, tc := range line.Cortex.ToolCalls {
 			byTool[tc.Tool] = tc
 		}
+		// Every call here has a response, recorded right after its request. Its responseSeq is
+		// the callSeq toolpair (and so the content-free export) gives the calls it asked for.
+		if line.Cortex.ResponseSeq != line.Cortex.Seq+1 {
+			t.Errorf("line seq %d: responseSeq %d, want %d", line.Cortex.Seq, line.Cortex.ResponseSeq, line.Cortex.Seq+1)
+		}
+		if w := want2[line.Cortex.ResponseSeq]; len(w) > 0 {
+			joined += len(w)
+			if len(w) != len(line.Cortex.ToolCalls) {
+				t.Errorf("responseSeq %d: %d calls on the line, toolpair callSeq has %d", line.Cortex.ResponseSeq, len(line.Cortex.ToolCalls), len(w))
+			}
+		}
+	}
+	if joined != 4 {
+		t.Errorf("calls found by responseSeq = callSeq: %d, want 4", joined)
 	}
 	n := 0
 	for _, v := range want2 {

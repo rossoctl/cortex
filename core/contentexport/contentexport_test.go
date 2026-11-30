@@ -218,6 +218,40 @@ func TestWrite_MarksAndThinkingInJSONResponses(t *testing.T) {
 	}
 }
 
+// A call's line carries its response record's seq; a call with no response record (aborted, or
+// failed before one was recorded) has no responseSeq key at all, not a 0.
+func TestWrite_ResponseSeq(t *testing.T) {
+	a := withArchive(t, func(s *session.Store) {
+		call(s, sessA, "r1", `{}`, `{}`)
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "r2",
+			HTTPPath: "/v1/messages", Inference: &pipeline.InferenceExtension{Model: "claude-x"}},
+			&pipeline.RequestCapture{Forwarded: []byte(`{}`)})
+	})
+	var out bytes.Buffer
+	if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: testConfig(t)}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %d: %s", len(lines), out.String())
+	}
+	var answered, aborted struct {
+		Cortex map[string]json.RawMessage `json:"cortex"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &aborted); err != nil {
+		t.Fatal(err)
+	}
+	if string(answered.Cortex["seq"]) != "1" || string(answered.Cortex["responseSeq"]) != "2" {
+		t.Errorf("answered call: seq %s responseSeq %s, want 1 and 2", answered.Cortex["seq"], answered.Cortex["responseSeq"])
+	}
+	if v, ok := aborted.Cortex["responseSeq"]; ok || string(aborted.Cortex["seq"]) != "3" {
+		t.Errorf("call with no response: seq %s, responseSeq %s present %v; want seq 3 and no responseSeq", aborted.Cortex["seq"], v, ok)
+	}
+}
+
 // No session named, and an unknown one, are errors before anything is written.
 func TestWrite_Sessions(t *testing.T) {
 	a := withArchive(t, func(s *session.Store) { call(s, sessA, "r1", `{}`, `{}`) })

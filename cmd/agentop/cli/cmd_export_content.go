@@ -43,6 +43,12 @@ request, the response as the upstream sent it (a stream stays a stream, event by
 its status, start time and duration, and a "cortex" object with the token split and the
 tool calls the response asked for.
 
+"cortex.seq" is the seq of the call's request record and "cortex.responseSeq" that of its
+response record, which the content-free export ("agentop export --with-tool-calls") gives
+the call's tool calls as callSeq: a tool call is the same session id, seq and callIndex in
+both. A call with no response record (aborted, or failed before one was recorded) has no
+responseSeq.
+
 THE CONTENT IS REDACTED BY DEFAULT: API keys, private keys, tokens, passwords and other
 secrets are replaced with markers, and "cortex.redactions" counts them. Redaction is best
 effort: it finds secrets by format and by name, not every secret in free text. Images,
