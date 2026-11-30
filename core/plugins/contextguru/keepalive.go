@@ -145,9 +145,14 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 		toolUseNames = append(toolUseNames, tc.Name)
 	}
 	identity := agent.Identify(pctx.Headers)
+	// touch is this request's apply.Trace liveness-clock fields (cgTouch, set in OnRequest). Tool
+	// deferral changes the transcript head, so the keeper's own Body-derived alias would be wrong
+	// without them (issue #2190 item 4). A request the engine did not run on (no cgTouch, e.g. a
+	// subagent request OnRequest skipped) leaves every field at zero, same as before this change.
+	touch := pipeline.GetState[cgTouch](pctx, cgTouchStateKey)
 	// Cred is the caller's own credential as an opaque per-process id (credID), so a refusal marks
 	// that credential dead instead of tripping the route for every caller of the endpoint.
-	return keepalive.Record{
+	rec := keepalive.Record{
 		Key:             key,
 		Cred:            credID(pctx.Headers),
 		StartedAt:       pctx.StartedAt,
@@ -169,7 +174,11 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 		Header:            pctx.Headers,
 		Emitter:           em,
 		Hold:              hold,
-	}, true
+	}
+	if touch != nil {
+		rec.TouchAlias, rec.TouchAtMs, rec.TouchSeq = touch.alias, touch.atMs, touch.seq
+	}
+	return rec, true
 }
 
 // openTasks reads the open background-task and teammate-wait counts of the request's own body

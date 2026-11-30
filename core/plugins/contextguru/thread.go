@@ -130,3 +130,17 @@ type cgThread struct{ session, id string }
 
 // cgThreadStateKey is this plugin's key for cgThread (see pipeline.SetState).
 const cgThreadStateKey = "context-guru-thread"
+
+// cgTouch holds, on pctx, this request's apply.Trace liveness-clock fields (TouchAlias, TouchAtMs,
+// TouchSeq), so OnFinish's recordFor can pass them into keepalive.Record (issue #2190 item 4).
+// Tool deferral changes the transcript head, so the keeper cannot derive TouchAlias from Body the
+// way it does with no host hook; apply.Opts' doc on Trace.TouchAlias says the host must set it when
+// that happens. An empty alias is itself meaningful ("the host has none"), so this is stored on
+// every OnRequest pass the engine ran on, not only when TouchAlias is non-empty.
+type cgTouch struct {
+	alias     string
+	atMs, seq int64
+}
+
+// cgTouchStateKey is this plugin's key for cgTouch (see pipeline.SetState).
+const cgTouchStateKey = "context-guru-touch"
