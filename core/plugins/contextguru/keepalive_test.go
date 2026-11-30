@@ -114,10 +114,12 @@ func TestRecordForSkipsSubagentsAndMissingInputs(t *testing.T) {
 
 func TestPolicyDefaults(t *testing.T) {
 	p := cachePolicy(cgconfig.CacheConfig{KeepAlive: true})
+	// MaxUSDPerPing is an opt-in flat cap (context-guru #1444): 0 (unset) means no flat cap, not
+	// DefaultKeepAliveMaxUSDPerPing -- a summary or sweep call that replaces a ping instead follows
+	// the value rule (cost below the miss it protects), and an operator who wants a flat cap sets
+	// keepalive_max_usd_per_ping explicitly.
 	if !p.On() || p.Idle != time.Duration(cgconfig.DefaultKeepAliveIdle)*time.Second ||
 		p.MaxPings != cgconfig.DefaultKeepAliveMaxPings ||
-		// No flat cap by default since context-guru #1428: the value rule weighs the planned pings
-		// against the miss they protect. An operator opts in with keepalive_max_usd_per_ping.
 		p.MaxUSDPerPing != 0 ||
 		p.MinPrefixTokens != cgconfig.DefaultKeepAliveMinPrefix {
 		t.Fatalf("policy = %+v", p)
@@ -595,7 +597,7 @@ func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 		p.OnFinish(t.Context(), a)
 	}()
 	if n := p.keeper.Sweep(time.Unix(1_700_000_000, 0).Add(281 * time.Second)); n != 1 {
-		t.Fatalf("sweep sent %d pings, want 1 — A's arrival leaked when its OnFinish panicked", n)
+		t.Fatalf("sweep sent %d pings, want 1 — A's arrival leaked when its store write failed", n)
 	}
 }
 

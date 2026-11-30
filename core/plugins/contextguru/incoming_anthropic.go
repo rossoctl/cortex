@@ -434,12 +434,19 @@ type prefixAsker struct {
 // PrefixCoveredAsker exists to close is live here, not theoretical.
 var _ cgcomponents.PrefixCoveredAsker = prefixAsker{}
 
+// apply.RelabelPrefixBodyForAsk (issue #2190 item 8) is this asker's half of the 1-hour sweep
+// question: when the keeper asked for 1-hour markers (components.WithOneHourMarkers), it
+// relabels every cache marker of the stashed body to 1 hour before the ask, the same relabel
+// the 1-hour ping itself uses, and reports what it did (components.NoteOneHour) so the keeper
+// knows the question really went out at 1 hour. Without this call the question goes with its
+// 5-minute markers, and the 1-hour ping still follows it as a second call: safe, but it saves
+// nothing. It is a no-op when the context carries no such request.
 func (p prefixAsker) Ask(ctx context.Context, session, ask string) (string, cgcomponents.PrefixUsage, error) {
 	body := p.stash.get(session)
 	if len(body) == 0 {
 		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
 	return reply, cgcomponents.PrefixUsage(u), err
 }
 
@@ -456,6 +463,6 @@ func (p prefixAsker) AskCovered(ctx context.Context, session string, count int, 
 	if err != nil {
 		return "", cgcomponents.PrefixUsage{}, err
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
 	return reply, cgcomponents.PrefixUsage(u), err
 }

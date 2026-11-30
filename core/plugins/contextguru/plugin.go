@@ -500,7 +500,13 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		p.keeper = keepalive.New(keepalive.Options{Dispatcher: p.disp,
 			OpenTasks: func(tenant, session, thread string) (int, int) {
 				return p.waits.OpenCounts(tenant, session, thread)
-			}})
+			},
+			// RouteStore (issue #2190 item 5): saves a proven 1-hour route across a restart (an
+			// update, `agentop service restart`), the same store p.store already is for the
+			// engine's own cache state. Without it every restart loses the proof and
+			// 1-hour-on-wait runs as auto until a new probe proves the route again.
+			RouteStore: p.store,
+		})
 		args := []any{"idle", p.kaPol.Idle, "maxPings", p.kaPol.MaxPings, "maxUSDPerPing", p.kaPol.MaxUSDPerPing,
 			"minPrefixTokens", p.kaPol.MinPrefixTokens}
 		if p.acct == nil {
@@ -772,8 +778,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		OneHourFirst:    p.oneHourFirstFor(pctx, provider, pctx.Host),
 		ThreadOf:        threadOfFor(pctx),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
-		// sees "no host hook means no keep-alive" and keeps nothing (#2162).
-		CanKeepAlive: p.canKeepAlive,
+		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
+		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because
+		// the callback's own signature carries no provider, and a component must not keep a
+		// conversation copy for an OpenAI thread, which the sweep's question never reaches.
+		CanSweepAtPing: func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
 	})
 	if res.Trace.Session != "" {
 		th, _ := requestThread(pctx)
