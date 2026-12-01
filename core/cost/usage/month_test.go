@@ -40,7 +40,7 @@ func TestStartOfLocalMonth_IsTheFirstInstantInTheMonthInEveryZone(t *testing.T) 
 	for _, zone := range monthZones {
 		loc := mustZone(t, zone)
 		if got := loc.String(); got != zone {
-			t.Fatalf("LoadLocation(%q) returned zone %q — every case in this zone would be vacuous",
+			t.Fatalf("mustZone(%q) returned zone %q — every case in this zone would be vacuous",
 				zone, got)
 		}
 		for year := 2015; year <= 2035; year++ {
