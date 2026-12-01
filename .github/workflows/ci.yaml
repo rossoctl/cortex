@@ -213,8 +213,13 @@ jobs:
       - name: Vet and test bootstrap, the session archive, the cost ledger, session metadata and fsutil
         working-directory: core
         run: |
-          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./fsutil/...
-          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./fsutil/...
+          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./model/... ./fsutil/...
+          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./model/... ./fsutil/...
+          # The transport errors' kinds, from real failed requests: Windows has its own errnos
+          # (model/refused_windows.go).
+          go test -v -run '^TestTransportError$' ./pipeline/ | tee "${RUNNER_TEMP}/transport-error.txt"
+          grep -qE '^--- PASS: TestTransportError \(' "${RUNNER_TEMP}/transport-error.txt" \
+            || { echo "::error::TestTransportError did not run"; exit 1; }
 
       - name: Build cmd/cortex (local profile)
         working-directory: cmd/cortex

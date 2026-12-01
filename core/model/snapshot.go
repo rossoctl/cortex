@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -203,7 +202,7 @@ func TransportError(err error) *EventError {
 		errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, os.ErrDeadlineExceeded):
 		kind = "upstream_timeout"
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case connRefused(err): // per platform: Windows has its own errno (refused_windows.go)
 		kind = "upstream_refused"
 	case errors.As(err, &dnsErr):
 		kind = "upstream_dns"
