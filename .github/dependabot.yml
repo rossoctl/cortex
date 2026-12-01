@@ -1,4 +1,7 @@
 version: 2
+# Every entry groups all its version updates into one weekly PR. Separate PRs on one
+# go.sum conflict when one of them merges, and each rebase runs full CI again: in
+# Oct-Nov 2026, 98 Dependabot PRs ran CI 310 times, 193 of them for /core.
 updates:
   # GitHub Actions
   - package-ecosystem: github-actions
@@ -9,6 +12,9 @@ updates:
       codeql-action:
         patterns:
           - "github/codeql-action/*"
+      # A dependency joins the first group that matches, so CodeQL stays above.
+      actions:
+        patterns: ["*"]
 
   # Go - core (the shared library — pulled in by every cmd/* binary
   # via replace directives, so updates here flow into everything).
@@ -16,6 +22,9 @@ updates:
     directory: /core
     schedule:
       interval: weekly
+    groups:
+      core:
+        patterns: ["*"]
     ignore:
       # gobwas/glob v1 is a breaking API change, not just the engine rewrite
       # its release notes describe: Compile went from returning the Glob
@@ -53,6 +62,9 @@ updates:
     directory: /cmd/cortex
     schedule:
       interval: weekly
+    groups:
+      cmd-cortex:
+        patterns: ["*"]
     ignore:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
@@ -65,6 +77,9 @@ updates:
     directory: /cmd/cortex-envoy
     schedule:
       interval: weekly
+    groups:
+      cmd-cortex-envoy:
+        patterns: ["*"]
     ignore:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
@@ -78,6 +93,9 @@ updates:
     directory: /cmd/agentop
     schedule:
       interval: weekly
+    groups:
+      cmd-agentop:
+        patterns: ["*"]
     ignore:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
@@ -88,12 +106,18 @@ updates:
     directory: /core/storage/redis
     schedule:
       interval: weekly
+    groups:
+      core-storage-redis:
+        patterns: ["*"]
 
   # Rust - praxis workspace
   - package-ecosystem: cargo
     directory: /praxis
     schedule:
       interval: weekly
+    groups:
+      praxis:
+        patterns: ["*"]
     # openssl-src is transitive (openssl, vendored), so the default skips it. Its bump
     # is how cortex-gateway gets OpenSSL CVE fixes (praxis/README.md). With an allow
     # list, only listed dependencies update, so direct must stay.
@@ -107,9 +131,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      pip:
+        patterns: ["*"]
 
   # Docker - proxy-init (iptables init container, envoy-sidecar mode)
   - package-ecosystem: docker
     directory: /deploy/proxy-init
     schedule:
       interval: weekly
+    groups:
+      proxy-init:
+        patterns: ["*"]
