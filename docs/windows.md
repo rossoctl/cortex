@@ -19,21 +19,23 @@ The installer:
 - downloads `cortex` and `agentop` for your PC's architecture from the latest release, with `checksums.txt`;
 - checks each download's SHA-256 against `checksums.txt`, and stops without installing anything if one does not match;
 - removes the "downloaded from the internet" mark, so SmartScreen does not block the unsigned binaries;
-- unpacks both into `$HOME\.local\bin` and adds that folder to your **user** `Path` (not the machine `Path`).
+- unpacks both into `$HOME\.local\bin` and adds that folder to your **user** `Path` (not the machine `Path`);
+- if there is no `~/.cortex/config.yaml`, has `cortex` write one, and prints what its [metrics push](#metrics-push) sends and how to stop it. A config that is there already is kept as it is.
 
-Running it again installs over the same files. To choose a version or a folder, or to leave `Path` alone, set these before the one-liner:
+Running it again installs over the same files. To choose a version or a folder, to leave `Path` alone, or to write the config with the metrics push off, set these before the one-liner:
 
 ```powershell
 $env:CORTEX_VERSION = 'v0.10.1'          # default: the latest release
 $env:CORTEX_INSTALL_DIR = 'C:\tools\cortex'  # default: $HOME\.local\bin
 $env:CORTEX_NO_PATH = '1'                # don't add the folder to Path
+$env:CORTEX_NO_METRICS_PUSH = '1'        # write a new config with the metrics push off
 irm https://www.rossoctl.dev/cortex/install.ps1 | iex
 ```
 
-The same options are parameters too. Without saving a file:
+The same options are parameters too (`-NoMetricsPush` for the last). Without saving a file:
 
 ```powershell
-& ([scriptblock]::Create((irm https://www.rossoctl.dev/cortex/install.ps1))) -Version v0.10.1 -InstallDir C:\tools\cortex -NoPath
+& ([scriptblock]::Create((irm https://www.rossoctl.dev/cortex/install.ps1))) -Version v0.10.1 -InstallDir C:\tools\cortex -NoPath -NoMetricsPush
 ```
 
 PowerShell's default execution policy blocks a saved copy of a script (`running scripts is disabled on this system`), so run a saved copy with `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.10.1`. That applies to this one run only and changes no setting. The script is [`scripts/install.ps1`](../scripts/install.ps1) in this repository; read it first if you like.
@@ -58,7 +60,7 @@ The installer adds the folder to your user `Path` in place: entries such as `%US
    cortex --local
    ```
 
-   It writes `~/.cortex/config.yaml` on the first run and listens on `127.0.0.1:47600`. Leave this terminal open. `Ctrl-C` stops it.
+   If the installer did not write `~/.cortex/config.yaml`, it writes it on the first run and prints what its [metrics push](#metrics-push) sends. It listens on `127.0.0.1:47600`. Leave this terminal open. `Ctrl-C` stops it.
 2. In a second new terminal, open the viewer:
 
    ```powershell
@@ -94,6 +96,19 @@ agentop exec --no-record -- claude
 ```
 
 Or set `$env:CORTEX_RECORD = 'off'` before `agentop exec -- claude`: it does the same. Cortex then keeps no content for that session, and `agentop observe` marks it as not recorded. This works for Claude Code only for now.
+
+## Metrics push
+
+The built-in config pushes Cortex's savings counters to a central collector every 60 seconds, as it does on macOS and Linux. It sends the savings, inference, keep-alive and cache counters, with a random machine id. It sends no prompt, path, host, session or key. [What it sends, in full](laptop-service.md#the-metrics_push-configuration).
+
+To turn it off:
+
+1. In `~/.cortex/config.yaml`, under `metrics_push:`, set `enabled: false`.
+2. Restart the proxy: `Ctrl-C` in the terminal running `cortex --local`, and start it again. (`agentop service restart` does not run on Windows.) Until the restart, the running proxy refuses the edited file, the rest of the save with it.
+
+To turn it back on, set `enabled: true` and restart the same way. If `METRICS_PUSH=false` is set in the proxy's environment, remove it: the environment wins over the file.
+
+To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_METRICS_PUSH = '1'` (see [Install](#install)), or write the config yourself before the first run: `cortex --local --write-config --metrics-push=off`. Both apply to a new config only; an existing one keeps its setting.
 
 ## Update
 

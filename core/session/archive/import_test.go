@@ -3,7 +3,7 @@ package archive
 import (
 	"errors"
 	"os"
-	"syscall"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -224,7 +224,7 @@ func TestWriteSession_ClosedArchive(t *testing.T) {
 func TestWriteSession_FailedWriteLeavesNothing(t *testing.T) {
 	a := openTest(t, t.TempDir(), newClock())
 	defer a.Close()
-	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{syscall.ENOSPC} }
+	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{diskFullErr} }
 	if err := a.WriteSession("s1", importedEvents(4), false); err == nil {
 		t.Fatal("a failed write returned no error")
 	}
@@ -236,23 +236,75 @@ func TestWriteSession_FailedWriteLeavesNothing(t *testing.T) {
 	}
 }
 
-// A replace that fails after the delete forgets the id: a retry is not refused as live.
-func TestWriteSession_FailedReplaceForgetsID(t *testing.T) {
+// A replace that is the first write to meet a full disk keeps the old copy, on disk and with its
+// numbering: it is held aside, not deleted, until the new copy is whole. It used to be deleted
+// before the write, so the archived session was lost (from the review). A retry, once there is
+// room, replaces it.
+func TestWriteSession_FailedReplaceKeepsTheOldCopy(t *testing.T) {
+	root := t.TempDir()
+	a := openTest(t, root, newClock())
+	defer a.Close()
+	if err := a.WriteSession("s1", importedEvents(4), false); err != nil {
+		t.Fatal(err)
+	}
+	bytes := a.Stats().Bytes
+	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{diskFullErr} }
+	if err := a.WriteSession("s1", importedEvents(6), true); err == nil {
+		t.Fatal("a failed replace returned no error")
+	}
+	if sum, ok := a.Lookup("s1"); !ok || sum.EventCount != 4 {
+		t.Fatalf("after the failed replace: ok %v, EventCount %d, want the old 4", ok, sum.EventCount)
+	}
+	if got := a.LastSeq("s1"); got != 4 {
+		t.Fatalf("LastSeq = %d, want the old copy's 4", got)
+	}
+	if got := a.Stats().Bytes; got != bytes {
+		t.Errorf("Stats().Bytes = %d after the restore, want the old copy's %d", got, bytes)
+	}
+	wantSeqs(t, seqs(t, a, "s1"), 4)
+	// The restored copy is whole on disk: a reopen reads it back.
+	a.Close()
+	a = openTest(t, root, newClock())
+	defer a.Close()
+	if sum, ok := a.Lookup("s1"); !ok || sum.EventCount != 4 {
+		t.Fatalf("after a reopen: ok %v, EventCount %d, want the old 4", ok, sum.EventCount)
+	}
+	wantSeqs(t, seqs(t, a, "s1"), 4)
+	a.segHook = nil
+	a.paused.Store(false)
+	if err := a.WriteSession("s1", importedEvents(6), true); err != nil {
+		t.Fatalf("retry after a failed replace: %v", err)
+	}
+	if sum, ok := a.Lookup("s1"); !ok || sum.EventCount != 6 {
+		t.Fatalf("after the retry: ok %v, EventCount %d, want the new 6", ok, sum.EventCount)
+	}
+	// The held copy is gone once the new one is whole.
+	if trash, _ := filepath.Glob(filepath.Join(root, trashPrefix+"*")); len(trash) != 0 {
+		t.Errorf("left behind: %v", trash)
+	}
+}
+
+// A full disk that refuses the new copy's directory, before any segment exists, still puts the
+// old copy back, and leaves no state behind that would refuse the next import as live (from the
+// review: the erase failed on the directory that was never made, and the restore was skipped).
+func TestWriteSession_FailedReplaceAtTheMkdirKeepsTheOldCopy(t *testing.T) {
 	a := openTest(t, t.TempDir(), newClock())
 	defer a.Close()
 	if err := a.WriteSession("s1", importedEvents(4), false); err != nil {
 		t.Fatal(err)
 	}
-	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{syscall.ENOSPC} }
+	newSegment = func(string, time.Time) (*segmentWriter, error) { return nil, diskFullErr }
+	t.Cleanup(func() { newSegment = createSegment })
 	if err := a.WriteSession("s1", importedEvents(6), true); err == nil {
 		t.Fatal("a failed replace returned no error")
 	}
-	if got := a.LastSeq("s1"); got != 0 {
-		t.Fatalf("LastSeq = %d, want 0", got)
+	if sum, ok := a.Lookup("s1"); !ok || sum.EventCount != 4 {
+		t.Fatalf("after the failed replace: ok %v, EventCount %d, want the old 4", ok, sum.EventCount)
 	}
-	a.segHook = nil
+	wantSeqs(t, seqs(t, a, "s1"), 4)
+	newSegment = createSegment
 	a.paused.Store(false)
-	if err := a.WriteSession("s1", importedEvents(6), false); err != nil {
+	if err := a.WriteSession("s1", importedEvents(6), true); err != nil {
 		t.Fatalf("retry after a failed replace: %v", err)
 	}
 }
@@ -276,6 +328,30 @@ func TestWriteSession_PausedReplaceKeepsOldCopy(t *testing.T) {
 	}
 	a.paused.Store(false)
 	wantSeqs(t, seqs(t, a, "s1"), 4)
+}
+
+// A live write that meets a full disk pauses the archive, so a replace-import that comes after it
+// keeps the old copy instead of deleting it and then failing its own writes. The full disk is the
+// platform's own error: on Windows ERROR_DISK_FULL, which the archive did not read as one, so the
+// replace erased the archived session (from the review).
+func TestWriteSession_ReplaceAfterARealFullDiskKeepsOldCopy(t *testing.T) {
+	a := openTest(t, t.TempDir(), newClock())
+	defer a.Close()
+	if err := a.WriteSession("s1", importedEvents(4), false); err != nil {
+		t.Fatal(err)
+	}
+	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{diskFullErr} } // the disk is now full
+	newRecorder(a).record("live", synthSession(64, 1, 512)...)
+	tick(a) // the segment's flush meets the full disk
+	if !a.Stats().Paused {
+		t.Fatal("the full disk did not pause the archive")
+	}
+	if err := a.WriteSession("s1", importedEvents(6), true); err == nil {
+		t.Fatal("a replace on a full disk was accepted")
+	}
+	if sum, ok := a.Lookup("s1"); !ok || sum.EventCount != 4 {
+		t.Fatalf("after a replace on a full disk: ok %v, EventCount %d, want the old 4", ok, sum.EventCount)
+	}
 }
 
 // An imported segment is as old as its newest event, so the size bound deletes it before a live
@@ -355,7 +431,7 @@ func TestWriteSession_FailedEraseKeepsNumbering(t *testing.T) {
 	a := openTest(t, t.TempDir(), newClock())
 	defer a.Close()
 	a.segHook = func(w *segmentWriter) {
-		w.out.w = failWriter{syscall.ENOSPC}
+		w.out.w = failWriter{diskFullErr}
 		if err := os.Chmod(a.data, 0o500); err != nil {
 			t.Error(err)
 		}

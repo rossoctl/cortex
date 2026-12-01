@@ -2,6 +2,9 @@ package archive
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -110,15 +113,54 @@ func (a *Archive) writeSession(id string, events []model.SessionEvent, replace b
 		a.deleteSession(id, p)
 		return p.err
 	}
-	// fail erases what part of the session reached disk, then restores.
+	// A replace holds the old copy aside, not deleted, until the new one is written whole: on a full
+	// disk the new copy's write fails, and deleting first lost the archived session (the import's
+	// source may be gone by then). held is the old copy's state and hold its directory meanwhile.
+	var held *sessionState
+	var hold string
+	// fail erases what part of the session reached disk, puts a held old copy back, then restores.
 	fail := func(err error) error {
-		if derr := del(); derr != nil {
-			// The partial copy stays on disk, so its seqs stay reserved.
+		dir := filepath.Join(a.data, dirName(id))
+		derr := del()
+		if derr != nil {
+			if _, serr := os.Lstat(dir); errors.Is(serr, fs.ErrNotExist) {
+				// Nothing of the new copy reached disk: its directory was never made (a full disk
+				// refuses the mkdir too), so the erase had nothing to move. Drop the state the
+				// write began for it; there is nothing to erase.
+				delete(a.sessions, id)
+				a.unpublish(id)
+				derr = nil
+			}
+		}
+		if derr != nil {
+			// The partial copy stays on disk (on Windows a reader may hold it open), so its seqs
+			// stay reserved. The held old copy cannot go back to its place, and in the trash the
+			// next Open would delete it: it is kept under a name Open leaves alone, and the log
+			// says where.
+			if held != nil {
+				keep := filepath.Join(a.root, fmt.Sprintf("%s%s-%d", keptPrefix, dirName(id), time.Now().UnixNano()))
+				if rerr := os.Rename(hold, keep); rerr != nil {
+					slog.Error("session archive: a failed replace could not erase its partial copy, nor keep the old copy aside; the next start deletes it",
+						"session", id, "old_copy", hold, "error", rerr)
+				} else {
+					slog.Error("session archive: a failed replace could not erase its partial copy; the old copy is kept aside",
+						"session", id, "old_copy", keep)
+				}
+			}
 			return errors.Join(err, derr)
+		}
+		if held != nil {
+			if rerr := os.Rename(hold, held.dir); rerr != nil {
+				old = 0 // the old copy is in the trash now, so its numbering is not restored
+				return restore(errors.Join(err, fmt.Errorf("session archive: the old copy could not be put back: %w", rerr)))
+			}
+			a.sessions[id] = held
+			a.publish(held)
+			a.refreshBytes()
 		}
 		return restore(err)
 	}
-	// Paused is checked before the replace delete: a paused write must not erase the old copy.
+	// Paused is checked first: on a disk already known to be full, refuse without touching anything.
 	if a.paused.Load() {
 		return restore(errors.New("session archive: paused after a full disk"))
 	}
@@ -129,11 +171,16 @@ func (a *Archive) writeSession(id string, events []model.SessionEvent, replace b
 		// copy has, when its request is inside the old copy's span (a parallel subagent). Keep the
 		// request ids of the old copy with the record if that undercount shows up.
 		a.forget([]*sessionState{s})
-		if err := del(); err != nil {
-			return restore(err)
+		a.closeWriter(s)
+		// Under the trash prefix: a crash before the end leaves a directory the next Open deletes,
+		// which loses the old copy as a delete before the write did, and no more.
+		hold = filepath.Join(a.root, fmt.Sprintf("%shold-%d", trashPrefix, time.Now().UnixNano()))
+		if err := os.Rename(s.dir, hold); err != nil {
+			return restore(fmt.Errorf("session archive: could not move the old copy aside: %w", err))
 		}
-		// The old copy is gone from disk, so a failure below must not restore its numbering.
-		old = 0
+		delete(a.sessions, id)
+		a.unpublish(id)
+		held = s
 	}
 
 	// write counts its failures instead of returning them; a change in the count is this
@@ -186,6 +233,13 @@ func (a *Archive) writeSession(id string, events []model.SessionEvent, replace b
 	a.writeMeta(s)
 	if a.writeErrors.Load() != errs {
 		return fail(errors.New("session archive: the write failed; see the log"))
+	}
+	if held != nil {
+		// The new copy is whole: the old one goes.
+		if err := os.RemoveAll(hold); err != nil {
+			slog.Warn("session archive: replaced a session, but its old copy was not fully deleted; the next start deletes it",
+				"dir", hold, "error", err)
+		}
 	}
 	a.publish(s)
 	a.refreshBytes()

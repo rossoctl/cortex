@@ -1122,6 +1122,8 @@ events:
 | `usage.window` | string | `10m0s` | usage-pane window: `10m0s`, `1h0m0s` or `6h0m0s` |
 | `timeline.window` | string | `5m` | timeline-pane window: `5m`, `1h`, `24h` or `all`. A session shorter than it shows `all` |
 | `usage.group` | string | `none` | usage-pane breakdown. `[b]` cycles `none`, `status`, `method`, `plugin`, `host`; a hand-edited file may also use `model`, `endpoint`, `session` or `agent` |
+| `theme` | string | `auto` | palette: `light`, `dark` or `auto`. `AGENTOP_THEME` overrides it. `auto` reads `COLORFGBG`, then asks the terminal, and takes `dark` when the terminal does not answer |
+| `zebra` | string | `on` | the stripe on every second table row: `on` or `off`. `AGENTOP_ZEBRA` overrides it. When the terminal reports its background, the stripe is a faint shade of that background; when it does not (Windows, tmux, screen), the palette's near-black or near-white, which is a heavy band on a tinted background. Turn it off there |
 
 List a column only to change it — the twelve are all visible until you hide one, and
 an unrecognised name or sort column is ignored. Inside an entry, always write

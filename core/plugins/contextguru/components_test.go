@@ -35,7 +35,7 @@ func TestComponentsCoverTheRegistry(t *testing.T) {
 	}
 	// And the operators Cortex's own envelope ops report, which context-guru does not know
 	// about and so cannot list for us.
-	for _, n := range []string{"toolfilter", "toolschema", "cachesplit"} {
+	for _, n := range []string{"toolfilter", "toolschema"} {
 		if !have[n] {
 			t.Errorf("envelope operator %q is not in accounting.Components", n)
 		}

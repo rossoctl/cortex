@@ -820,11 +820,18 @@ metrics_push:
 A `~/.cortex/config.yaml` written before this block was added has no `metrics_push:` block.
 The next upgrade adds it (see [the upgrade migrations](#the-upgrade-migrations)).
 
+Whatever writes a new config says so: `agentop setup`'s config row reads
+`write the cortex config (metrics push on)` and prints what the push sends and how to stop it
+under the row, and `cortex --local` (with or without `--write-config`) prints the same lines
+when it writes the file. `cortex --local --write-config --metrics-push=off` writes a new config
+with the push off; for a config that is there already, the flag changes nothing and says so.
+
 **To turn the push off:**
 
 1. Open `~/.cortex/config.yaml`.
 2. Under `metrics_push:`, set `enabled: false`.
-3. Run `agentop service restart`.
+3. Run `agentop service restart`. On Windows there is no service: `Ctrl-C` the
+   `cortex --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
 
 **To turn the push back on:**
 

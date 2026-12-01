@@ -93,6 +93,8 @@ Read the file before you change code in its directory:
 - **Plugins are opt-in build tags.** Each plugin is in `core/plugins/all/plugins_<name>.go`
   behind `//go:build include_plugin_<name>`. A build with no `-tags` rejects every config.
   Tag sets come from [`scripts/profile-tags`](scripts/profile-tags/).
+  A profile can also carry a driver, `include_driver_<name>`, for one host's control
+  protocol: `hostegress` alone carries `moca` ([`core/listener/vmcontrol`](core/listener/vmcontrol/CLAUDE.md)).
 - **Plugin contracts** are in [`docs/plugin-reference.md`](docs/plugin-reference.md). Read it
   before you add or change a plugin: body capabilities (`WritesResponseBody` controls SSE
   streaming), `MetricsProvider` forwarding through `configuredPlugin`, and `IsAction`

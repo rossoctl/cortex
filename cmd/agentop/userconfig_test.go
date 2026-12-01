@@ -476,3 +476,28 @@ func TestSaveUserConfig_AWriteFailureDoesNotClobberTheGoodFile(t *testing.T) {
 		}
 	}
 }
+
+// TestUserConfig_ZebraOffSurvivesYAML: a bare `zebra: off` is the string "off", not YAML 1.1's
+// false, and agentop's own save writes it back so the next load still reads "off". A save
+// that dropped it would turn the stripe back on the next time the user changed a column.
+func TestUserConfig_ZebraOffSurvivesYAML(t *testing.T) {
+	home := prefsHome(t)
+	path := filepath.Join(home, ".cortex", "agentop-config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("zebra: off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warn bytes.Buffer
+	got := loadUserConfig(path, &warn)
+	if warn.Len() != 0 || got.Zebra != "off" {
+		t.Fatalf("hand-written zebra: off loaded as %q, warning %q", got.Zebra, warn.String())
+	}
+	if err := saveUserConfig(path, got); err != nil {
+		t.Fatal(err)
+	}
+	if again := loadUserConfig(path, &warn); warn.Len() != 0 || again.Zebra != "off" {
+		t.Errorf("after a save, zebra loaded as %q, warning %q", again.Zebra, warn.String())
+	}
+}

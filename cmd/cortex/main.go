@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -377,7 +378,13 @@ func main() {
 		"with -local: create the built-in config (and its directory) if absent, then exit")
 	caDir := flag.String("ca-dir", "",
 		"CA directory for --local (auto-generated); defaults to ~/"+cortexDirName+"/"+caDirName)
+	metricsPush := flag.String("metrics-push", "",
+		"with -local, for a config it writes new: on (the built-in default) or off. An existing config is kept as it is")
 	flag.Parse()
+	// Whether --metrics-push was given at all, so an empty --metrics-push= is refused
+	// rather than read as the default.
+	metricsPushGiven := false
+	flag.Visit(func(f *flag.Flag) { metricsPushGiven = metricsPushGiven || f.Name == "metrics-push" })
 	if *supervise {
 		// Before anything binds: this process starts a child that does the real work.
 		if err := runSupervisor("supervise"); err != nil {
@@ -437,7 +444,10 @@ func main() {
 		localStatePath = filepath.Join(absCortex, clientstate.RelPath)
 		// Drive the normal file-based load + hot-reload path, so editing the
 		// config reloads live.
-		p, werr := writeBuiltinConfig(absCortex, absCA)
+		// Every fresh config says what its metrics push sends and how to stop it, on
+		// every OS and with --write-config too: agentop setup ignores the output of a
+		// --write-config that succeeds and prints the same lines under its own row.
+		p, werr := prepareLocalConfig(os.Stdout, absCortex, absCA, *metricsPush, metricsPushGiven, os.Getenv, runtime.GOOS)
 		if werr != nil {
 			log.Fatalf("--local: %v", werr)
 		}
@@ -449,10 +459,11 @@ func main() {
 		// for `agentop service install` to load. Exiting here keeps one source of truth
 		// for the built-in config instead of teaching agentop to write it too.
 		if *writeConfigOnly {
-			// Silent on success. This runs from install.sh, which reports progress
-			// itself; a structured INFO line with timestamps and key=value pairs in the
-			// middle of that output reads like something went wrong. Failures still
-			// surface — writeBuiltinConfig's error is fatal above.
+			// No log line on success. This runs from installers, which report progress
+			// themselves; a structured INFO line with timestamps and key=value pairs in
+			// the middle of that output reads like something went wrong. The plain
+			// notice above is the one exception. Failures still surface:
+			// writeLocalConfig's error is fatal above.
 			return
 		}
 		slog.Info("local mode — using the built-in config; edit it to hot-reload",
@@ -461,6 +472,8 @@ func main() {
 		log.Fatal("--ca-dir only applies with --local")
 	} else if *writeConfigOnly {
 		log.Fatal("--write-config only applies with --local")
+	} else if metricsPushGiven {
+		log.Fatal("--metrics-push only applies with --local")
 	}
 
 	if *configPath == "" {
@@ -1123,8 +1136,9 @@ func main() {
 	// The transparent (enforce-redirect) listener rides with the forward proxy;
 	// declared here so shutdown can close it whether or not the forward role ran.
 	var transparentLn *net.TCPListener
-	// The MOCA SBX VM control channel (env-only, #1477): nil unless
-	// MOCA_EGRESS_CONTROL_SOCK is set. Like transparentLn, closed on shutdown.
+	// The MOCA SBX VM control channel (env-only, #1477): nil unless this is the
+	// hostegress build and MOCA_EGRESS_CONTROL_SOCK is set. Like transparentLn,
+	// closed on shutdown.
 	var vmCtrl vmControlServer
 	ctrlCfg, ctrlErr := resolveControlConfig(os.Getenv)
 	if ctrlErr != nil {
@@ -1290,9 +1304,7 @@ func main() {
 			transparentLn = startTransparentProxy(fpSrv, listeners.takeTCP("transparent-proxy"))
 		}
 	}
-	if ctrlCfg.Socket != "" && vmCtrl == nil {
-		fatalf("vm control: %s is set but the forward proxy role is not enabled", envControlSock)
-	}
+	checkVMControlStarted(ctrlCfg, vmCtrl)
 
 	_ = mtlsMetrics // TODO Phase 2: surface metrics through /stats
 
