@@ -14,7 +14,7 @@ require (
 	github.com/rossoctl/accountant v0.15.0
 	github.com/rossoctl/accountant/metrics v0.15.0
 	github.com/rossoctl/context-guru v0.7.13
-	github.com/spiffe/go-spiffe/v2 v2.9.0
+	github.com/spiffe/go-spiffe/v2 v2.10.0
 	github.com/tidwall/gjson v1.20.5
 	github.com/tidwall/sjson v1.2.11
 	github.com/vmihailenco/msgpack/v5 v5.4.1
@@ -34,7 +34,7 @@ require (
 )
 
 require (
-	github.com/Microsoft/go-winio v0.6.2 // indirect
+	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/agnivade/levenshtein v1.2.2 // indirect
 	github.com/alexaandru/go-sitter-forest/c v1.9.4 // indirect
 	github.com/alexaandru/go-sitter-forest/c_sharp v1.9.6 // indirect
@@ -66,7 +66,7 @@ require (
 	github.com/dlclark/regexp2 v1.11.5 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.5 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/goccy/go-json v0.11.2 // indirect
