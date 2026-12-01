@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"github.com/rossoctl/cortex/core/plugins"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -692,6 +694,13 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		return cont
 	}
 	sid := sessionID(pctx)
+	// Kept for OnFinish, which runs after the defer above has already deleted every
+	// x-context-guru-* header (x-context-guru-session included) from pctx.Headers.
+	// Calling sessionID(pctx) again there would resolve under that stripped header
+	// set and, for a request whose id arrived only in that header (Pi), get a
+	// DIFFERENT id — or "" with no identity — so OnFinish would depart, record and
+	// touch the wrong key, or skip them (review finding).
+	pipeline.SetState(pctx, resolvedSessionStateKey, &resolvedSession{id: sid})
 	// The request's thread, found once, before anything keys by it (resolveThread).
 	p.resolveThread(pctx, sid, pctx.Body)
 	// A real request on a thread ends that thread's idle span: the keeper drops the entry (and the
@@ -787,7 +796,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		CacheMode:             p.cfg.CacheMode,
 		HeadTTL1h:             p.kaPol.HeadTTL1h,
 		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
-		OneHourFirst:          p.oneHourFirstFor(pctx, provider, pctx.Host),
+		OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
 		ThreadOf:              threadOfFor(pctx),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
 		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
@@ -969,12 +978,31 @@ type kaShadow struct{}
 // kaShadowStateKey is this plugin's key for kaShadow.
 const kaShadowStateKey = "context-guru-keepalive-shadow"
 
+// resolvedSession holds the session id OnRequest resolved (sessionID(pctx), before
+// the deferred stripOwnHeaders runs), for OnFinish to read back instead of resolving
+// again under a header set that strip has already emptied of every
+// x-context-guru-* header, x-context-guru-session included.
+type resolvedSession struct{ id string }
+
+// resolvedSessionStateKey is this plugin's key for resolvedSession.
+const resolvedSessionStateKey = "context-guru-session-id"
+
 // OnFinish hands the finished request to the keeper. Here and not in OnResponse: inference-parser
 // settles token counts after this plugin's response hook, and by OnFinish they are final and
 // pctx.Body still holds the compacted bytes that went upstream. A mapping and one Record call —
 // no I/O — so it stays far inside the finish timeout and cannot change the outcome.
 func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
-	sid := sessionID(pctx)
+	// Not sessionID(pctx): OnRequest's deferred stripOwnHeaders has already deleted
+	// every x-context-guru-* header, x-context-guru-session included, by the time
+	// OnFinish runs, so a fresh call here can resolve a DIFFERENT id (or "" with no
+	// identity) than the one OnRequest arrived, recorded a thread for and touched
+	// (review finding). "" when OnRequest returned before reaching its own
+	// SetState call — self_call, not gated, or no body — which is exactly when the
+	// checks below also return before sid is used.
+	sid := ""
+	if s := pipeline.GetState[resolvedSession](pctx, resolvedSessionStateKey); s != nil {
+		sid = s.id
+	}
 	arrived := pipeline.GetState[kaArrived](pctx, kaArrivedStateKey)
 	// Depart this request's arrival on every path that does not reach Record — the early returns
 	// below, and a panic in stashSent, finishEngine or recordFor, which the pipeline's
@@ -1085,12 +1113,12 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 // the library's threadID argument, so this call's Key{Thread:...} keys the same entry as the
 // keeper's own Arrive/Depart/Record calls for the same request. The two are equal whenever apply
 // resolved the thread, because apply's thread is the same resolveThread result (threadOfFor).
-func (p *ContextGuru) oneHourFirstFor(pctx *pipeline.Context, provider bschemas.ModelProvider, endpoint string) func(session, threadID, model string, toolsDeclared bool) bool {
+func (p *ContextGuru) oneHourFirstFor(pctx *pipeline.Context, sid string, provider bschemas.ModelProvider, endpoint string) func(session, threadID, model string, toolsDeclared bool) bool {
 	if p.keeper == nil || (!p.kaPol.OneHourOnWait && !p.kaPol.OneHourAlways) {
 		return nil
 	}
 	mode := keepalive.OneHourMode{Always: p.kaPol.OneHourAlways, RebuildTokens: int64(p.kaPol.OneHourRebuildTokens)}
-	key, _ := keeperKey(pctx, sessionID(pctx))
+	key, _ := keeperKey(pctx, sid)
 	threadID := key.Thread
 	route := pctx.Path
 	return func(session, _ /* the same thread; see threadID above */, model string, toolsDeclared bool) bool {
@@ -1185,13 +1213,45 @@ func modelFromBody(body []byte) string {
 	return m.Model
 }
 
-// sessionID keys per-session engine state to the conversation: the A2A contextId
-// when present, else the caller subject for multi-tenant isolation. Returns ""
-// when neither is available; OnRequest treats that as "skip compaction" rather
-// than sharing one store key across unrelated callers.
+// sessionID keys per-session engine state to the conversation. It defers to
+// context-guru's one documented order via apply.ExplicitSessionFor, so every
+// host resolves the same id: (1) the x-context-guru-session header, (2) the
+// request body's own ids, (3) the route agent's id — Cortex has no route agent,
+// so it passes nil — and (4) the client's own id from its headers (agent.Identify:
+// Codex session-id, OpenCode x-opencode-session-id).
+//
+// Cortex's own session id (pctx.SessionID: the A2A contextId, or a header named
+// in session.id_headers) is not in that list. It sits below only an explicit
+// x-context-guru-session header, so the one case that worked before — Claude
+// Code, whose id arrives in pctx.SessionID — keeps resolving the same id.
+//
+// It is returned directly, NOT passed to apply.ExplicitSessionFor as the
+// x-context-guru-session header value (apply.ExplicitSessionFor's own doc
+// comment suggests that for a host with no route agent). ExplicitSessionFor's
+// header candidate is filtered by context-guru's own, narrower allow-list
+// (session.safeExplicit: ~170 bytes, no separators) before it is preferred over
+// a client id (Codex session-id, OpenCode x-opencode-session-id); Cortex's own
+// pctx.SessionID is already validated by its own, wider rule
+// (core/session/idheader.go: printable, up to 256 bytes) and would silently
+// lose to a present client id whenever it fails the narrower one — breaking the
+// "pctx.SessionID is above the client id" order this function promises
+// (review finding). Returning it directly keeps that promise regardless of
+// context-guru's charset.
+//
+// When context-guru resolves nothing, it falls back to the caller subject for
+// multi-tenant store-key isolation. Returns "" when neither is available;
+// OnRequest treats that as "skip compaction" rather than sharing one store key
+// across unrelated callers.
 func sessionID(pctx *pipeline.Context) string {
-	if pctx.SessionID != "" {
+	h := pctx.Headers
+	if h == nil {
+		h = http.Header{}
+	}
+	if h.Get(apply.SessionHeader) == "" && pctx.SessionID != "" {
 		return pctx.SessionID
+	}
+	if sid := apply.ExplicitSessionFor(h, nil, agent.Identify(h), pctx.Body); sid != "" {
+		return sid
 	}
 	if pctx.Identity != nil {
 		return pctx.Identity.Subject()
