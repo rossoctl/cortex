@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
 )
@@ -174,11 +173,11 @@ func linkTarget(path string) string {
 }
 
 // linkLoops reports whether path, as linkTarget left it, leads to no file: it is
-// still a link, or the kernel stops resolving it (ELOOP).
+// still a link, or the kernel stops resolving it (resolveLoop, per platform).
 func linkLoops(path string) bool {
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return errors.Is(err, syscall.ELOOP)
+		return resolveLoop(err)
 	}
 	return fi.Mode()&os.ModeSymlink != 0
 }
