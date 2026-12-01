@@ -100,6 +100,11 @@ updates:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
         update-types: ["version-update:semver-major"]
+      # go-tuf v2.5.0 and later need go 1.27, and so does the sigstore v1.11.3
+      # that v2.5.0 brings in (#2269). That is part of the Go 1.27 move in the
+      # bifrost entry above. Drop this range when that move is made.
+      - dependency-name: "github.com/theupdateframework/go-tuf/v2"
+        versions: [">=2.5.0"]
 
   # Go - storage backends (direct deps: go-redis, miniredis)
   - package-ecosystem: gomod
