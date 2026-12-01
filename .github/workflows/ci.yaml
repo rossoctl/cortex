@@ -210,11 +210,11 @@ jobs:
         working-directory: core
         run: go build ./...
 
-      - name: Vet and test bootstrap, the session archive, the cost ledger and session metadata
+      - name: Vet and test bootstrap, the session archive, the cost ledger, session metadata and fsutil
         working-directory: core
         run: |
-          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/...
-          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/...
+          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./fsutil/...
+          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./fsutil/...
 
       - name: Build cmd/cortex (local profile)
         working-directory: cmd/cortex
@@ -239,7 +239,7 @@ jobs:
             TestAddRecordOff_RefusesASettingsOverride TestAddRecordOff_AppendsToTheEnvironment
             TestAddRecordOff_RefusesAnUnreadableSettingsFile TestAddRecordOff_ChecksClaudeConfigDir
             TestAddRecordOff_RefusesAChildThatIsNotClaudeCode
-            TestHomeIsIsolated"
+            TestHomeIsIsolated TestSaveUserConfig_WhileAReaderHoldsTheFile"
           go test -v -run "^($(echo ${tests} | tr ' ' '|'))\$" . | tee "${RUNNER_TEMP}/agentop-tests.txt"
           for t in ${tests}; do
             grep -qE "^--- (PASS|SKIP): ${t} \(" "${RUNNER_TEMP}/agentop-tests.txt" \

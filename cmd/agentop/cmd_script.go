@@ -22,6 +22,7 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/plugins/script/catalog"
 )
 
@@ -511,7 +512,7 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.Rename(tmp, path); err != nil {
 		return err
 	}
 	ok = true

@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/rossoctl/cortex/cmd/agentop/tui"
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // userCfgRel is agentop's own settings file, relative to the user's home.
@@ -157,7 +158,7 @@ func saveUserConfig(path string, s tui.UserSettings) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

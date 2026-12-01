@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/fsutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -323,7 +324,7 @@ func replaceConfig(path, updated string, verify func(*config.Config) error) erro
 			return fmt.Errorf("%w; left %s alone", verr, path)
 		}
 	}
-	return os.Rename(tmpName, path)
+	return fsutil.Rename(tmpName, path)
 }
 
 // insertListenerKeys adds keys to the listener block, matching whatever
