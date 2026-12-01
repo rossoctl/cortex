@@ -48,6 +48,10 @@ provider has cached stays the same.
 
 - Where: `~/.cortex/context-guru-state.db` on a local install. Otherwise
   `<user cache dir>/cortex/context-guru-state.db` (`$XDG_CACHE_HOME`, or `~/.cache` on Linux).
+  `state_db_path` (string) overrides this with an exact file path, for a host where neither
+  default location is writable (a sandbox, an embedded install). Unlike the default, a
+  `state_db_path` that cannot be opened is a config error at `Configure`, not a silent fallback
+  to memory: naming a path is asking for proof the write happened.
 - In a cluster: the file is lost when the pod's filesystem is replaced (a reschedule, a
   rollout, a pod delete). It survives config reloads, which run inside the same process. A
   container restart (the process exited) also gets a new writable layer, so the file survives
