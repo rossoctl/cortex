@@ -269,10 +269,12 @@ func (c *Context) ClientCompaction() accountant.CompactionTrigger {
 // own credential (BillingSnapshot), because a plugin has replaced the outbound credential with
 // one of its own. inference-router's setAuth calls it with the destination server's own key's
 // mode on every request it routes: that key, not the client's, is what the server actually
-// bills, and BillingSnapshot was taken before setAuth ran (rossoctl/cortex#2074). An empty mode
-// is ignored, so a plugin that could not classify its own credential leaves an earlier override,
-// or the client's snapshot, in place. The LAST call before RequestEnd wins, so a request routed
-// more than once is billed on the credential that actually went out.
+// bills, and BillingSnapshot was taken before setAuth ran (rossoctl/cortex#2074). setAuth never
+// passes an unclassifiable key through as mode == "" — BillingUnknown overrides on purpose there
+// (review finding on #2074's PR) — so the guard below is only for a caller that passes the zero
+// value, which leaves an earlier override, or the client's snapshot, in place. The LAST call
+// before RequestEnd wins, so a request routed more than once is billed on the credential that
+// actually went out.
 //
 // token-exchange and tokenbroker rewrite Authorization too, but to a credential they hold on the
 // CLIENT's behalf, not one of their own — the client still pays for it — so neither calls this.
