@@ -166,7 +166,7 @@ func (m *model) applyDetailSearch(msg detailSearchMsg) {
 	if msg.err != nil {
 		d.state, d.noRoute = searchFailed, errors.Is(msg.err, apiclient.ErrNoSearch)
 		if !d.noRoute {
-			m.setFlash("details search failed: " + msg.err.Error())
+			m.fail("details search failed: " + msg.err.Error())
 		}
 		return
 	}

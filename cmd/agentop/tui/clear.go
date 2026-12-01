@@ -172,10 +172,13 @@ func (m *model) applyClearCounts(msg clearCountsMsg) {
 func (m *model) applyClearDone(msg clearDoneMsg) tea.Cmd {
 	m.clearConfirm = nil
 	if msg.err != nil {
-		if errors.Is(msg.err, apiclient.ErrClearUnsupported) {
-			m.setFlash(msg.err.Error())
-		} else {
-			m.setFlash("nothing cleared: " + msg.err.Error())
+		switch {
+		case errors.Is(msg.err, apiclient.ErrClearUnsupported):
+			m.refuse(msg.err.Error())
+		case errors.Is(msg.err, apiclient.ErrClearRefused):
+			m.refuse("nothing cleared: " + msg.err.Error())
+		default:
+			m.fail("nothing cleared: " + msg.err.Error())
 		}
 		return nil
 	}
@@ -183,7 +186,7 @@ func (m *model) applyClearDone(msg clearDoneMsg) tea.Cmd {
 	r := msg.res
 	switch {
 	case r.ArchiveError != "":
-		m.setFlash(fmt.Sprintf("cleared %d sessions from memory, but not from disk: %s", r.Sessions, r.ArchiveError))
+		m.fail(fmt.Sprintf("cleared %d sessions from memory, but not from disk: %s", r.Sessions, r.ArchiveError))
 	case r.ArchivedSessions > 0 || r.Bytes > 0:
 		m.setFlash(fmt.Sprintf("cleared %d sessions, and %d (%s) from disk; the cost ledger is kept",
 			r.Sessions, r.ArchivedSessions, formatBytes(r.Bytes)))
@@ -291,6 +294,21 @@ func erasedFlash(msg erasedMsg) string {
 	return head
 }
 
+// notifyErased shows erasedFlash: a refusal when the proxy cannot or will not erase, an error when
+// any session failed or stayed on disk, and otherwise a timed note.
+func (m *model) notifyErased(msg erasedMsg) {
+	text := erasedFlash(msg)
+	erased := len(msg.gone) + len(msg.memOnly)
+	switch {
+	case erased == 0 && (errors.Is(msg.err, apiclient.ErrDeleteUnsupported) || errors.Is(msg.err, apiclient.ErrClearRefused)):
+		m.refuse(text)
+	case len(msg.memOnly) > 0 || erased < msg.asked:
+		m.fail(text)
+	default:
+		m.setFlash(text)
+	}
+}
+
 // applyErased reports a per-session erase and forgets what agentop held about each session it
 // erased — from memory only too. Memory dropped that one, so the proxy soon stops listing it, and
 // events cached here would keep it as a cached-only row x could no longer erase; if its history
@@ -299,7 +317,7 @@ func erasedFlash(msg erasedMsg) string {
 func (m *model) applyErased(msg erasedMsg) tea.Cmd {
 	m.clearConfirm = nil
 	m.forgetSessions(slices.Concat(msg.gone, msg.memOnly))
-	m.setFlash(erasedFlash(msg))
+	m.notifyErased(msg)
 	if m.pane == paneAgents {
 		return tea.Batch(m.loadSessionsCmd(), m.fetchAgentRowsCmd(agentsOpenNever, paneNone))
 	}

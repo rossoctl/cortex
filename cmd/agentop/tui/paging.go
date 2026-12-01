@@ -65,6 +65,9 @@ func (m *model) pagedBack(id string) bool {
 	return m.paging[id] != nil
 }
 
+// loadingOlder is the note an older page shows while it loads.
+const loadingOlder = "loading older…"
+
 // loadOlderPage is [↵ on ▲]: fetch the page immediately before the oldest event held.
 //
 // Suspending the live stream for this session is deliberate, and it is why paging has state
@@ -94,11 +97,11 @@ func (m *model) loadOlderPage() tea.Cmd {
 	if oldest == 0 {
 		// A proxy that predates Seq. Paging cannot work against it, and saying so beats
 		// sending before=0 and silently refetching the tail forever.
-		m.setFlash("this proxy is too old to page back")
+		m.refuse("this proxy is too old to page back")
 		return nil
 	}
 	if st != nil && st.serverOldest != 0 && oldest <= st.serverOldest {
-		m.setFlash("at the beginning of the session")
+		m.refuse("at the beginning of the session")
 		return nil
 	}
 
@@ -119,7 +122,7 @@ func (m *model) loadOlderPage() tea.Cmd {
 	m.pageGen++
 	st.wantGen = m.pageGen
 	st.loading = true
-	m.setFlash("loading older…")
+	m.setFlash(loadingOlder)
 	return m.olderPageCmd(id, oldest, own.At, st.wantGen)
 }
 
@@ -154,7 +157,7 @@ func (m *model) failOlderPage(msg olderPageFailedMsg) {
 		return
 	}
 	st.loading = false
-	m.setFlash("older page failed: " + msg.err.Error())
+	m.fail("older page failed: " + msg.err.Error())
 	m.abandonIfTentative(msg.id, st)
 }
 
@@ -186,7 +189,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	st.serverOldest = msg.serverOldest
 
 	if len(msg.events) == 0 {
-		m.setFlash("at the beginning of the session")
+		m.refuse("at the beginning of the session")
 		delete(m.olderNotFetched, msg.id)
 		m.abandonIfTentative(msg.id, st)
 		return
@@ -219,7 +222,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	// Refused here rather than by teaching ViewPage to reject high cursors, because the store
 	// cannot tell a re-created session from a trimmed one, and this check does not need to.
 	if own := ownOldest(held, msg.id); own != nil && msg.events[len(msg.events)-1].At.After(own.At) {
-		m.setFlash("session restarted — [G] for the tail")
+		m.refuse("session restarted — [G] for the tail")
 		m.abandonIfTentative(msg.id, st)
 		return
 	}
@@ -285,7 +288,10 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	} else {
 		m.olderNotFetched[msg.id] = 0
 	}
-	m.setFlash("")
+	// Only its own note: a notice that landed since stays up.
+	if m.flash == loadingOlder {
+		m.setFlash("")
+	}
 }
 
 // returnToTail is [t]: refetch the newest page, which replaces the paged window and resumes

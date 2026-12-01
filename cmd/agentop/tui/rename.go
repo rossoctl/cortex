@@ -189,7 +189,7 @@ func (m *model) nicknameSaved(msg nicknameSavedMsg) {
 				return // a later save of this session succeeded: the file holds its name
 			}
 		}
-		m.setFlash(fmt.Sprintf("rename to %q failed: %v", msg.name, msg.err))
+		m.fail(fmt.Sprintf("rename to %q failed: %v", msg.name, msg.err))
 		return
 	}
 	if s != nil {
