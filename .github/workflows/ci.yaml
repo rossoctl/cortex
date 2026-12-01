@@ -61,6 +61,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       core: ${{ steps.paths.outputs.core }}
+      corecmd: ${{ steps.paths.outputs.corecmd }}
       cmd: ${{ steps.paths.outputs.cmd }}
       laptop: ${{ steps.paths.outputs.laptop }}
       cpex: ${{ steps.paths.outputs.cpex }}
@@ -101,9 +102,15 @@ jobs:
             if [ "$all" = true ] || grep -qE "$2" <<<"$files"; then v=true; fi
             echo "$1=$v" | tee -a "$GITHUB_OUTPUT"
           }
+          # Some tests read files outside their module. Each rule below lists them too:
+          # core's doc tests read these docs, and core/audits and core/plugins read cmd/ source.
+          # agentop's tests read the Makefile and these docs.
+          core_docs='^docs/(session-api|session-export|troubleshooting|cpex-plugin)\.md$|^docs/litellm-budget'
+          agentop_files='^Makefile$|^docs/(laptop-service|troubleshooting)\.md$|^docs/agents/opencode\.md$'
           want core '^core/'
-          want laptop '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/'
-          want cpex '^(core|cmd/cortex|cmd/cortex-cpex|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$'
+          want corecmd "^(core|cmd)/|${core_docs}"
+          want laptop "^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/|${agentop_files}"
+          want cpex '^(core|cmd/cortex|cmd/cortex-cpex|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$|^docs/cpex-plugin\.md$'
           want readme '^(core|cmd/agentop|scripts/readme-demo|docs/assets)/'
           want sparc '^deploy/sparc-service/'
           want proxyinit '^deploy/proxy-init/'
@@ -114,19 +121,20 @@ jobs:
           want linkage '^scripts/check-gateway-linkage'
           want central '^deploy/central/'
           # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
-          # on scripts/dev/, for go-test-shards.sh. The profile builds read scripts/profile-tags.
+          # on scripts/dev/, for go-test-shards.sh, and on agentop_files. The profile builds read
+          # scripts/profile-tags.
           cmd=()
           for b in cortex cortex-envoy agentop; do
-            extra='scripts/profile-tags'
-            [ "$b" = agentop ] && extra='scripts/dev'
-            if [ "$all" = true ] || grep -qE "^(core|cmd/${b}|${extra})/" <<<"$files"; then cmd+=("\"${b}\""); fi
+            extra='^scripts/profile-tags/'
+            [ "$b" = agentop ] && extra="^scripts/dev/|${agentop_files}"
+            if [ "$all" = true ] || grep -qE "^(core|cmd/${b})/|${extra}" <<<"$files"; then cmd+=("\"${b}\""); fi
           done
           echo "cmd=[$(IFS=,; echo "${cmd[*]}")]" | tee -a "$GITHUB_OUTPUT"
 
   go-ci-core:
     name: Go CI (core)
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.corecmd == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
