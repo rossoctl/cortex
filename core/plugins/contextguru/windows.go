@@ -131,7 +131,13 @@ func (r resolverPricer) Price(_ context.Context, model string) (models.Price, bo
 	if r.res == nil || model == "" {
 		return models.Price{}, false
 	}
-	rates, _ := r.res.Resolve(r.endpoint, model, 0)
+	// Unflattened, via the optional RawResolver capability, so a long-context line survives as a
+	// models.Price.Tiers entry instead of being resolved away at the base tier (Resolve's own
+	// promptTotal=0 would otherwise silently halve a tiered model's rates for the component —
+	// must-fix review on #2238). A Resolver without the capability falls back to the one flattened
+	// tier, same as before this fix. Validity is rates.For(TierInput) below, same as before: a
+	// stub Resolver (fixedResolver in dispatcher_test.go) reports no provenance of its own.
+	rates := resolveRaw(r.res, r.endpoint, model)
 	in, ok := rates.For(pricing.TierInput)
 	if !ok {
 		return models.Price{}, false
@@ -142,7 +148,46 @@ func (r resolverPricer) Price(_ context.Context, model string) (models.Price, bo
 	if !ok {
 		write = in
 	}
-	return models.Price{Input: in, Output: out, CacheRead: read, CacheWrite: write}, true
+	pr := models.Price{Input: in, Output: out, CacheRead: read, CacheWrite: write}
+	return withTiers(pr, rates.Thresholds), true
+}
+
+// resolveRaw is res.Resolve, unflattened when the Resolver can (pricing.RawResolver); else the
+// one tier Resolve itself would have picked at promptTotal=0 (the lowest, or the only, tier).
+func resolveRaw(res pricing.Resolver, endpoint, model string) pricing.Rates {
+	if raw, ok := res.(pricing.RawResolver); ok {
+		rates, _ := raw.ResolveRaw(endpoint, model)
+		return rates
+	}
+	rates, _ := res.Resolve(endpoint, model, 0)
+	return rates
+}
+
+// withTiers copies pricing.Rates.Thresholds onto pr.Tiers, bounded by len(pr.Tiers) (the engine's
+// fixed tier count). A threshold rate the table left unset (ContextThreshold.Set false) keeps its
+// models.PriceTier field at 0, which modelinfo.Price.At already reads as "use the base rate" —
+// the same fallback ContextThreshold's own doc states for an unset tier.
+func withTiers(pr models.Price, thresholds []pricing.ContextThreshold) models.Price {
+	for i := range thresholds {
+		if i >= len(pr.Tiers) {
+			break
+		}
+		th := thresholds[i]
+		pr.Tiers[i].AbovePromptTokens = int64(th.AbovePromptTokens)
+		if th.Set[pricing.TierInput] {
+			pr.Tiers[i].Input = th.Rate[pricing.TierInput]
+		}
+		if th.Set[pricing.TierOutput] {
+			pr.Tiers[i].Output = th.Rate[pricing.TierOutput]
+		}
+		if th.Set[pricing.TierCacheRead] {
+			pr.Tiers[i].CacheRead = th.Rate[pricing.TierCacheRead]
+		}
+		if th.Set[pricing.TierCacheWrite] {
+			pr.Tiers[i].CacheWrite = th.Rate[pricing.TierCacheWrite]
+		}
+	}
+	return pr
 }
 
 // requestRatesFor is apply.Opts.SelfRates and RatesFor: the request's own model's rates, and a

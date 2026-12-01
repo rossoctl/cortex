@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -37,6 +38,35 @@ func TestRequestRatesForUsesCortexRateTable(t *testing.T) {
 	}
 	if got := byModel("claude-haiku-5"); got.Zero() {
 		t.Error("RatesFor(\"claude-haiku-5\"): zero rates, want the fixed resolver's")
+	}
+}
+
+// must-fix review on #2238: resolverPricer.Price used to flatten the card at promptTotal=0 and
+// carry no Tiers, so a tiered model priced every component call at the base rate even above its
+// long-context line — half, for claude-sonnet-4-5 above 200k. This drives the real bundled table
+// (the same numbers the dashboard bills with) through requestRatesFor and checks the tier survives.
+func TestRequestRatesForCarriesTheLongContextTier(t *testing.T) {
+	tab, err := pricing.NewTable(pricing.Bundled())
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	p := New()
+	p.rates = pricing.NewRegistry(tab)
+	pctx := anthropicPctx("api.anthropic.com", pipeline.AgentRoleMain)
+	pctx.Extensions.Inference.Model = "claude-sonnet-4-5"
+
+	_, byModel := p.requestRatesFor(context.Background(), pctx)
+	rates := byModel("claude-sonnet-4-5")
+	if rates.Input != 3e-06 || rates.Output != 1.5e-05 {
+		t.Fatalf("base rates = %+v, want the bundled base (3e-06 input, 1.5e-05 output)", rates)
+	}
+	line, ok := rates.LineBelow(300_000)
+	if !ok || line != 200_000 {
+		t.Fatalf("LineBelow(300000) = (%d, %v), want (200000, true) — the tier did not survive the adapter", line, ok)
+	}
+	above := rates.At(300_000)
+	if above.Input != 6e-06 || above.Output != 2.25e-05 {
+		t.Errorf("At(300000) = %+v, want the bundled long-context rate (6e-06 input, 2.25e-05 output)", above)
 	}
 }
 
