@@ -36,7 +36,8 @@ import (
 //     to the previous turn's FORWARDED body, so the provider's prompt cache serves the whole
 //     transcript. The plugin keeps that body in a sentStash.
 //   - Each call is reported to the request it was made for as a KindSpend op, as cgModel does
-//     for the OpenAI path (meteredDispatcher).
+//     for the OpenAI path (meteredDispatcher) — except a call the keeper already books on a ping
+//     row, which neither reports (rossoctl/cortex#2199).
 
 // incomingHoldTTL is how long a caller's credential stays held after the last request that used
 // it. Matches the engine proxy's IncomingRefTTL.
@@ -199,6 +200,12 @@ func hasCredential(pctx *pipeline.Context) bool {
 // cgModel, it captures pctx, dryRun and the late-drop counter on the request goroutine. A call
 // that returns after the request was accounted is booked by the accountant as a detached spend
 // (pipeline.LateOpsAccountant); one that it cannot book is counted in lateDropped.
+//
+// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is not booked here:
+// when it replaces a ping (a committed summary substitute, a sweep question that renewed the
+// cache), the keeper books it on that ping row, and booking it here too would count it twice. A
+// marked call that does NOT replace the ping is booked by nobody: a known, accepted gap
+// (rossoctl/context-guru#1590).
 type meteredDispatcher struct {
 	*cortexDispatcher
 	host, model string
@@ -209,6 +216,9 @@ type meteredDispatcher struct {
 func (m meteredDispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
 	resp, err := m.cortexDispatcher.Do(ctx, req)
 	if err != nil || resp.Status < 200 || resp.Status > 299 {
+		return resp, err
+	}
+	if cgcomponents.BilledElsewhere(ctx) {
 		return resp, err
 	}
 	if call, ok := anthropicCall(resp.Body, m.host, m.model); ok {
@@ -434,19 +444,12 @@ type prefixAsker struct {
 // PrefixCoveredAsker exists to close is live here, not theoretical.
 var _ cgcomponents.PrefixCoveredAsker = prefixAsker{}
 
-// apply.RelabelPrefixBodyForAsk (issue #2190 item 8) is this asker's half of the 1-hour sweep
-// question: when the keeper asked for 1-hour markers (components.WithOneHourMarkers), it
-// relabels every cache marker of the stashed body to 1 hour before the ask, the same relabel
-// the 1-hour ping itself uses, and reports what it did (components.NoteOneHour) so the keeper
-// knows the question really went out at 1 hour. Without this call the question goes with its
-// 5-minute markers, and the 1-hour ping still follows it as a second call: safe, but it saves
-// nothing. It is a no-op when the context carries no such request.
 func (p prefixAsker) Ask(ctx context.Context, session, ask string) (string, cgcomponents.PrefixUsage, error) {
 	body := p.stash.get(session)
 	if len(body) == 0 {
 		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
 	return reply, cgcomponents.PrefixUsage(u), err
 }
 
@@ -463,6 +466,6 @@ func (p prefixAsker) AskCovered(ctx context.Context, session string, count int, 
 	if err != nil {
 		return "", cgcomponents.PrefixUsage{}, err
 	}
-	reply, u, err := p.cli.CompletePrefixed(ctx, apply.RelabelPrefixBodyForAsk(ctx, body, bschemas.Anthropic), ask)
+	reply, u, err := p.cli.CompletePrefixed(ctx, body, ask)
 	return reply, cgcomponents.PrefixUsage(u), err
 }

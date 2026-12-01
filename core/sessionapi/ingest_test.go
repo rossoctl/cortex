@@ -373,7 +373,12 @@ func TestIngest_NoResponseCaptureWithoutRequestCapture(t *testing.T) {
 
 func eraseLines(t *testing.T, r *ingestRig, erase func()) {
 	t.Helper()
-	before := time.Now().UTC()
+	// The erase is marked at t0 on a fixed clock, so a line's time is before it, at it or after
+	// it by construction: on a coarse wall clock (Windows') time.Now taken around the erase can
+	// read the same instant as the mark.
+	t0 := time.Now().UTC()
+	r.srv.ingest.marks.setClock(func() time.Time { return t0 })
+	before := t0.Add(-time.Second)
 	r.post(t, nil, line(t, map[string]any{"startedAt": before.Format(time.RFC3339Nano)}))
 	if len(r.events("s1")) != 1 {
 		t.Fatal("the first row was not stored")
@@ -389,10 +394,37 @@ func eraseLines(t *testing.T, r *ingestRig, erase func()) {
 	if st := r.stats(t); st.Refused["erased"] != 1 {
 		t.Errorf("ingest_refused_total[erased] = %d, want 1", st.Refused["erased"])
 	}
-	r.post(t, nil, line(t, map[string]any{"startedAt": time.Now().UTC().Format(time.RFC3339Nano), "requestId": "r3"}))
+	r.post(t, nil, line(t, map[string]any{"startedAt": t0.Add(time.Second).Format(time.RFC3339Nano), "requestId": "r3"}))
 	evs := r.events("s1")
 	if len(evs) != 1 || evs[0].Seq != 1 {
 		t.Fatalf("a request after the erase: %d rows, want a new session with 1", len(evs))
+	}
+}
+
+// The erase's mark is Cortex's wall clock, which on Windows can read up to a tick (about 16ms)
+// before the erase, while the gateway stamps a line's start from a finer clock. A line that
+// started at the mark's instant or just after it, within eraseSlack, is dropped: it may be a
+// request that started before the erase, and its line used to bring the erased session back
+// (from the review). A line that starts past the slack is a new request and is kept.
+func TestIngest_ALineStartedJustAfterTheMarkIsDropped(t *testing.T) {
+	for _, path := range []string{"/v1/sessions/s1", "/v1/sessions"} {
+		for _, after := range []time.Duration{0, 15 * time.Millisecond, eraseSlack} {
+			t.Run(fmt.Sprintf("%s +%v", path, after), func(t *testing.T) {
+				r := newIngestRig(t)
+				t0 := time.Now().UTC()
+				r.srv.ingest.marks.setClock(func() time.Time { return t0 })
+				r.post(t, nil, line(t, map[string]any{"startedAt": t0.Add(-time.Second).Format(time.RFC3339Nano)}))
+				del(t, r.base+path)
+				r.post(t, nil, line(t, map[string]any{"startedAt": t0.Add(after).Format(time.RFC3339Nano), "requestId": "r2"}))
+				if r.store.View("s1") != nil {
+					t.Fatalf("a line that started %v after the mark brought the session back", after)
+				}
+				r.post(t, nil, line(t, map[string]any{"startedAt": t0.Add(eraseSlack + time.Millisecond).Format(time.RFC3339Nano), "requestId": "r3"}))
+				if r.store.View("s1") == nil {
+					t.Fatal("a line that started past the slack was dropped")
+				}
+			})
+		}
 	}
 }
 

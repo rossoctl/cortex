@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
@@ -29,7 +30,9 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 	}
 	if !fileExists(cfg) {
 		env.configFresh = true
-		p.verb, p.what, p.where = "write", "the cortex config", env.tilde(cfg)
+		// The consent row names the push, as it does for an upgrade that adds it:
+		// the built-in config sends data to a remote collector.
+		p.verb, p.what, p.where = "write", "the cortex config (metrics push on)", env.tilde(cfg)
 		return p, nil
 	}
 	loaded, err := config.Load(cfg)
@@ -202,14 +205,27 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 		detail += " · context-guru on"
 		notes = append(notes, contextGuruOnLine)
 	}
-	if metricsChanged {
+	// A fresh config is announced as a migrated one is: the built-in config pushes,
+	// and the row should not be the only place a new install never hears of it.
+	if metricsChanged || (env.configFresh && metricsPushOnIn(cfg)) {
 		detail += " · metrics push on"
-		notes = append(notes, metricsPushSendsLine, metricsPushStopLine)
+		notes = append(notes, metricsPushSendsLine, metricsPushStopLine, config.MetricsPushRestartLine(runtime.GOOS))
 	}
 	if len(notes) > 0 {
 		detail += "\n" + strings.Join(notes, "\n")
 	}
 	return detail, u, nil
+}
+
+// metricsPushOnIn reports whether the config at path pushes metrics: the block is
+// on and names a collector. A config that will not load reads as false.
+func metricsPushOnIn(path string) bool {
+	c, err := config.Load(path)
+	if err != nil {
+		return false
+	}
+	m := c.MetricsPush
+	return m != nil && m.IsEnabled() && m.URL != ""
 }
 
 // pinsRemedy is service install's remedy for listeners the pin migration cannot

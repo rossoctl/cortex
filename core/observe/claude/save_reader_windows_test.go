@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // A save while another process reads the file: Go opens a file without delete sharing, so a
@@ -23,11 +25,11 @@ func TestSaveMetadata_WhileAReaderHoldsTheFile(t *testing.T) {
 	}
 	defer func() { _ = r.Close() }()
 	waits := 0
-	replaceWait = func(time.Duration) {
+	fsutil.RetryWait = func(time.Duration) {
 		waits++
 		_ = r.Close()
 	}
-	t.Cleanup(func() { replaceWait = time.Sleep })
+	t.Cleanup(func() { fsutil.RetryWait = time.Sleep })
 	if err := SaveMetadata(path, map[string]SessionMetadata{"a": {Title: "new"}}); err != nil {
 		t.Fatalf("save while a reader held the file: %v", err)
 	}

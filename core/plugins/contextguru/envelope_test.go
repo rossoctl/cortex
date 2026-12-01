@@ -95,19 +95,13 @@ func noSumFailure(t *testing.T, res accountant.Result) {
 	}
 }
 
-// cachesplit splits the system block at its volatile tail, in every preset, and reports no op:
-// the plugin reports it from the bodies, as the proxy does, so the request is priced.
-func TestEnvelope_CachesplitIsReportedAndPriced(t *testing.T) {
-	stable := strings.Repeat("You are a careful assistant. ", 60)
-	volatile := "Today is 2026-11-17. cwd: /tmp/x"
-	client := body(smallTool, `[{"type":"text","text":"`+stable+volatile+`","cache_control":{"type":"ephemeral"}}]`)
-	forwarded := body(smallTool, `[{"type":"text","text":"`+stable+`","cache_control":{"type":"ephemeral"}},{"type":"text","text":"`+volatile+`"}]`)
-	res, ops := priced(t, client, forwarded)
-	if len(ops) != 1 || ops[0].Operator != "context-guru.cachesplit" || !strings.HasPrefix(ops[0].ChangeID, "cg:cachesplit:") ||
-		ops[0].At != (accountant.Position{Section: accountant.SectionSystem, Index: 0}) {
-		t.Fatalf("ops = %+v, want one context-guru.cachesplit op on system[0]", ops)
+// A system block count change is a change this reporter cannot explain (context-guru no longer
+// splits a system block; see cg:cachesplit: removal, cortex#2198): systemOps returns nil, and the
+// sum check sends the request to the no-saving fallback, as for any unexplained change.
+func TestSystemOps_CountChangeReturnsNil(t *testing.T) {
+	if ops := systemOps([]string{`"a"`}, []string{`"a1"`, `"a2"`}); ops != nil {
+		t.Fatalf("ops = %+v, want nil", ops)
 	}
-	noSumFailure(t, res)
 }
 
 // toolfilter drops declarations and reports no op: one removal op covers them.

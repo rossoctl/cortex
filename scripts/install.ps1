@@ -3,8 +3,8 @@
 #   irm https://www.rossoctl.dev/cortex/install.ps1 | iex
 #
 # Piped to iex, the script takes its options from environment variables: CORTEX_VERSION,
-# CORTEX_INSTALL_DIR and CORTEX_NO_PATH=1. To pass them as parameters instead, without saving a
-# file:
+# CORTEX_INSTALL_DIR, CORTEX_NO_PATH=1 and CORTEX_NO_METRICS_PUSH=1. To pass them as parameters
+# instead, without saving a file:
 #
 #   & ([scriptblock]::Create((irm https://www.rossoctl.dev/cortex/install.ps1))) -Version v0.10.1
 #
@@ -15,7 +15,10 @@
 # What it does: finds the release (the latest, or the one asked for), downloads the two Windows
 # zips for this PC's architecture and checksums.txt, checks each zip's SHA-256 against
 # checksums.txt and stops on any mismatch, removes the "downloaded from the internet" mark,
-# unpacks both into one folder, and adds that folder to the USER Path if it is not there yet. It
+# unpacks both into one folder, and adds that folder to the USER Path if it is not there yet. If
+# there is no ~/.cortex/config.yaml, it has the new cortex write one, as `agentop setup` does on
+# macOS and Linux, and shows what that config's metrics push sends and how to stop it.
+# -NoMetricsPush writes it with the push off. A config that is there already is kept as it is. It
 # needs no administrator rights and changes nothing machine-wide. Running it again installs over
 # the same files. Works in Windows PowerShell 5.1 and PowerShell 7.
 #
@@ -26,6 +29,9 @@ param(
     [string]$Version = $(if ($env:CORTEX_VERSION) { $env:CORTEX_VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:CORTEX_INSTALL_DIR) { $env:CORTEX_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }),
     [switch]$NoPath = $($env:CORTEX_NO_PATH -eq '1'),
+    # Write a new ~/.cortex/config.yaml with metrics_push.enabled: false. An existing config is
+    # kept as it is, push setting and all.
+    [switch]$NoMetricsPush = $($env:CORTEX_NO_METRICS_PUSH -eq '1'),
     [string]$Repo = 'rossoctl/cortex',
     # Where the release's files are, if not GitHub: a mirror that keeps the release layout
     # (<BaseUrl>/<file>). The checksums are then read from the mirror too.
@@ -176,6 +182,80 @@ param(
         if (-not $NoBroadcast -and -not (Test-PathHasDir $env:Path $Dir)) { $env:Path = $env:Path.TrimEnd(';') + ';' + $Dir }
     }
 
+    # Initialize-CortexConfig has the installed cortex write ~/.cortex/config.yaml under
+    # CortexHome (cortex reads the home folder from USERPROFILE), as agentop setup does on macOS
+    # and Linux. Otherwise the first cortex --local writes it and starts pushing metrics, and the
+    # only word of the push is in the file. cortex prints what the push sends, how to stop it
+    # and how to restart; this shows those lines. A config that is there is kept as it is: there
+    # is no migration on Windows. A failure here only warns, because the binaries are installed.
+    function Initialize-CortexConfig([string]$Cortex, [string]$CortexHome, [switch]$NoMetricsPush) {
+        $ErrorActionPreference = 'Continue' # a native command's stderr must not stop the install
+        if (-not $CortexHome) {
+            Write-Step 'No home folder (USERPROFILE is empty), so no config was written. cortex --local writes one on its first run.'
+            return
+        }
+        $config = Join-Path $CortexHome '.cortex\config.yaml'
+        if (Test-Path -LiteralPath $config) {
+            Write-Step "Kept your config, $config, as it is."
+            if ($NoMetricsPush) {
+                Write-Host '    -NoMetricsPush applies only to a new config. To turn the push off in this one, set'
+                Write-Host '    metrics_push.enabled: false in it, then restart cortex --local (Ctrl-C, and start it again).'
+            }
+            return
+        }
+        $out = @()
+        $flagged = $false
+        if ($NoMetricsPush) {
+            # Its stderr is dropped: a release from before --metrics-push stops at the flag with
+            # Go's whole usage text, having written nothing, and the plain write below follows.
+            $out = @(& $Cortex --local --write-config --metrics-push=off 2>$null)
+            $flagged = ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath $config)
+        }
+        if (-not $flagged) {
+            $out = @(& $Cortex --local --write-config)
+            $code = $LASTEXITCODE
+            if ($code -ne 0 -or -not (Test-Path -LiteralPath $config)) {
+                Write-Step "Could not write $config (cortex exited $code). cortex --local writes it on its first run."
+                if ($NoMetricsPush) {
+                    Write-Host "    Before that first run, run cortex --local --write-config, then set metrics_push.enabled: false in it."
+                }
+                return
+            }
+        }
+        $text = [IO.File]::ReadAllText($config)
+        $hasPush = $text -match '(?m)^metrics_push:'
+        if ($NoMetricsPush -and -not $flagged) {
+            # The same change --metrics-push=off makes, for a cortex without the flag.
+            $off = [regex]::Replace($text, '(?m)^(metrics_push:\r?\n  enabled:) true\b', '$1 false', 1)
+            if ($off -ne $text) {
+                [IO.File]::WriteAllText($config, $off)
+                $flagged = $true
+            } elseif ($hasPush) {
+                Write-Step "Wrote $config, but could not turn its metrics push off."
+                Write-Host '    Before you start cortex --local, set metrics_push.enabled: false in it.'
+                return
+            }
+        }
+        if (-not $hasPush) {
+            # A release from before the metrics push: its config sends nothing.
+            Write-Step "Wrote $config (this release has no metrics push)"
+            return
+        }
+        if ($NoMetricsPush) {
+            Write-Step "Wrote $config, with metrics push off (metrics_push.enabled: false)"
+            return
+        }
+        Write-Step "Wrote $config"
+        # cortex's own lines, without its "Wrote ..." line, which the step above says.
+        $notice = @($out | Where-Object { $_ -and ("$_" -notmatch '^Wrote ') })
+        if ($notice) {
+            foreach ($line in $notice) { Write-Host "    $line" }
+        } else {
+            # A release from before the notice writes the config and prints nothing.
+            Write-Host '    Metrics push is on in it. Its metrics_push block says what the push sends and how to turn it off.'
+        }
+    }
+
     function Install-Cortex {
         # TLS 1.2 for GitHub, which Windows PowerShell 5.1 does not always enable by default.
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -246,6 +326,8 @@ param(
         } else {
             Add-ToUserPath $InstallDir
         }
+
+        Initialize-CortexConfig (Join-Path $InstallDir 'cortex.exe') $env:USERPROFILE -NoMetricsPush:$NoMetricsPush
 
         Write-Host ''
         Write-Host 'Next steps:'

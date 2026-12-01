@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // pathMarker is install.sh's PATH_MARKER, byte for byte: setup and the shell
@@ -126,7 +128,7 @@ func symlinkAtomic(target, path string) error {
 	if err := os.Symlink(target, tmp); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -183,7 +185,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.Rename(tmp, path); err != nil {
 		return err
 	}
 	ok = true

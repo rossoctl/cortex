@@ -15,6 +15,10 @@ import (
 // trashPrefix names the directory a clear moves the archive's data into before deleting it.
 const trashPrefix = ".trash-"
 
+// keptPrefix names an old copy a failed replace could not put back (import.go). Open leaves it
+// alone, so it is not lost; a clear erases it.
+const keptPrefix = ".kept-"
+
 // ClearResult is what one clear removed from disk.
 type ClearResult struct {
 	Sessions int
@@ -129,6 +133,14 @@ func (a *Archive) clearAll(p *pendingClear) {
 	if rmErr := os.RemoveAll(trash); rmErr != nil {
 		slog.Warn("session archive: cleared, but the trash was not fully deleted; the next start deletes it",
 			"dir", trash, "error", rmErr)
+	}
+	// An old copy a failed replace kept aside (import.go) is history too: a clear erases it.
+	kept, _ := filepath.Glob(filepath.Join(a.root, keptPrefix+"*"))
+	for _, k := range kept {
+		if rmErr := os.RemoveAll(k); rmErr != nil {
+			slog.Warn("session archive: cleared, but a kept-aside copy was not fully deleted", "dir", k, "error", rmErr)
+			err = errors.Join(err, fmt.Errorf("a kept-aside copy was not deleted: %w", rmErr))
+		}
 	}
 	p.finish(res, err)
 }

@@ -357,56 +357,6 @@ func TestPrefixAskerAppendsToStashedBody(t *testing.T) {
 	}
 }
 
-// Fixes cortex#2190 item 8: when the keeper asks for 1-hour markers on the context
-// (components.WithOneHourMarkers), because this question stands in for the 1-hour-on-wait ping,
-// the asker must relabel every cache marker of the stashed body to 1 hour before it sends the
-// ask (apply.RelabelPrefixBodyForAsk) and report what it did (components.NoteOneHour), or the
-// keeper has no way to tell the question went out with 5-minute markers and still sends the
-// 1-hour ping as a second call.
-func TestPrefixAskerRelabelsMarkersForOneHourAsk_Issue2190Item8(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
-		_, _ = io.WriteString(w, `{"model":"claude-sonnet-5","content":[{"type":"text","text":"summary"}],`+
-			`"usage":{"input_tokens":1,"cache_read_input_tokens":9,"output_tokens":2}}`)
-	}))
-	defer srv.Close()
-	u, _ := url.Parse(srv.URL)
-	p := configured(t, `{`+offline+`}}`)
-	pctx := anthropicPctx(u.Host, pipeline.AgentRoleMain)
-	pctx.Scheme = "http"
-	cli, ok := p.anthropicIncoming(pctx)
-	if !ok {
-		t.Fatal("no incoming model")
-	}
-	a := prefixAsker{stash: p.stash, cli: cli}
-	body := []byte(`{"model":"claude-sonnet-5","max_tokens":10,"messages":[` +
-		`{"role":"user","content":[{"type":"text","text":"the transcript","cache_control":{"type":"ephemeral"}}]}]}`)
-	p.stash.put("k", bschemas.Anthropic, []byte(`{}`), body)
-
-	ctx, ask := cgcomponents.WithOneHourMarkers(context.Background())
-	if _, _, err := a.Ask(ctx, "k", "summarize"); err != nil {
-		t.Fatalf("Ask: %v", err)
-	}
-	if !strings.Contains(gotBody, `"ttl":"1h"`) {
-		t.Fatalf("upstream got body %q, want every cache marker relabelled to 1 hour", gotBody)
-	}
-	if !ask.AllRelabelled() {
-		t.Error("the asker did not report the relabel back to the keeper's OneHourAsk")
-	}
-
-	// A plain ask (no WithOneHourMarkers on the context) must leave the body as the client sent
-	// it: relabelling every ask would switch a thread to 1 hour the keeper never asked for.
-	gotBody = ""
-	if _, _, err := a.Ask(context.Background(), "k", "summarize"); err != nil {
-		t.Fatalf("Ask: %v", err)
-	}
-	if strings.Contains(gotBody, `"ttl":"1h"`) {
-		t.Fatalf("upstream got body %q, want no relabel without WithOneHourMarkers", gotBody)
-	}
-}
-
 // AskCovered (components.PrefixCoveredAsker) must be implemented: usePrefixAsk makes prefixAsker
 // the engine's only path on Anthropic, and that call runs detached, so a CoversSpan-then-Ask
 // caller (the one check-then-ask race this interface exists to close) could ask over a body a
@@ -482,6 +432,35 @@ func TestAnthropicIncomingCallIsSpendOp(t *testing.T) {
 	}}
 	if op.Call.Host != want.Host || op.Call.Model != want.Model || op.Call.Usage != want.Usage {
 		t.Fatalf("Call = %+v, want %+v", *op.Call, want)
+	}
+}
+
+// A call made with a context-guru.BilledElsewhere ctx reports no op: the keeper already books it
+// on the ping row it replaced (a summary or sweep substitute), so meteredDispatcher must not book
+// it again (rossoctl/cortex#2199).
+func TestAnthropicIncomingBilledElsewhereCallReportsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"model":"claude-sonnet-5-20261101","content":[{"type":"text","text":"ok"}],`+
+			`"usage":{"input_tokens":7,"cache_read_input_tokens":90,"cache_creation_input_tokens":30,`+
+			`"cache_creation":{"ephemeral_1h_input_tokens":10},"output_tokens":5}}`)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	p := configured(t, `{`+offline+`}}`)
+	pctx := anthropicPctx(u.Host, pipeline.AgentRoleMain)
+	pctx.Scheme = "http"
+	pctx.SetCurrentPlugin(pluginName, pipeline.InvocationPhaseRequest)
+	defer pctx.ClearCurrentPlugin()
+	cli, ok := p.anthropicIncoming(pctx)
+	if !ok {
+		t.Fatal("no incoming model")
+	}
+	ctx := cgcomponents.WithBilledElsewhere(context.Background())
+	if _, err := cli.Complete(ctx, "summarize this"); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if ops := pctx.ReportedOps(); len(ops) != 0 {
+		t.Fatalf("reported ops = %+v, want none for a call billed elsewhere", ops)
 	}
 }
 

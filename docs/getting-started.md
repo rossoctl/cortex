@@ -16,7 +16,10 @@ It does these steps:
 
 - It installs `agentop` and `cortex` to `~/.local/bin`.
 - It adds `~/.local/bin` to `PATH` in your shell profile.
-- It writes `~/.cortex/config.yaml`.
+- It writes `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
+  savings counters, and no prompt, path, host, session or key, to a central collector. Setup
+  says so under its config row, with how to turn it off
+  ([What leaves your machine](../README.md#what-leaves-your-machine)).
 - It runs the proxy on `127.0.0.1:47600`, as a launchd user agent on macOS or a systemd user service on Linux.
 
 To skip the question, add `--yes`:
@@ -34,6 +37,10 @@ When setup is done, open a new terminal. The new terminal reads the new `PATH`.
 ```powershell
 irm https://www.rossoctl.dev/cortex/install.ps1 | iex
 ```
+
+It writes `~/.cortex/config.yaml` with the same metrics push on, and says so. To write it with
+the push off, set `$env:CORTEX_NO_METRICS_PUSH = '1'` before the one-liner
+([Metrics push](windows.md#metrics-push)).
 
 Then follow [Cortex on Windows](windows.md): the first run (`cortex --local` in its own terminal), connecting your agent, updating, uninstalling, what is not on Windows yet, and troubleshooting.
 

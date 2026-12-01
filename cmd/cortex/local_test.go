@@ -796,9 +796,150 @@ func TestBuiltinConfig_PushesToTheCentralCollector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"To turn it OFF:", "enabled: false", "To turn it back ON:", "METRICS_PUSH=false", "agentop service restart"} {
+	for _, want := range []string{"To turn it OFF:", "enabled: false", "To turn it back ON:", "METRICS_PUSH=false",
+		"agentop service restart", "On Windows, or for a\n#      cortex --local you started by hand: Ctrl-C it and start it again.", "docs/windows.md"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("built-in config lacks %q", want)
+		}
+	}
+	if !strings.Contains(string(raw), "\n  url: "+builtinMetricsPushURL+"\n") {
+		t.Errorf("the built-in config does not name builtinMetricsPushURL (%s), which its notice prints", builtinMetricsPushURL)
+	}
+}
+
+// --metrics-push=off writes the same built-in config with only the push turned off; on, and no
+// flag, write it as before. An existing config is kept, whatever the flag says.
+func TestWriteLocalConfig_MetricsPushSetting(t *testing.T) {
+	// One CA dir for both, so the two files can differ only where the push is set.
+	ca := filepath.Join(t.TempDir(), "ca")
+	onDir := t.TempDir()
+	onPath, wrote, err := writeLocalConfig(onDir, ca, true)
+	if err != nil || !wrote {
+		t.Fatalf("writeLocalConfig(on) = %v, wrote %v", err, wrote)
+	}
+	offDir := t.TempDir()
+	offPath, wrote, err := writeLocalConfig(offDir, ca, false)
+	if err != nil || !wrote {
+		t.Fatalf("writeLocalConfig(off) = %v, wrote %v", err, wrote)
+	}
+	c, err := config.Load(offPath)
+	if err != nil {
+		t.Fatalf("config.Load(off): %v", err)
+	}
+	if c.MetricsPush == nil || c.MetricsPush.IsEnabled() {
+		t.Fatalf("metrics_push = %+v, want it off", c.MetricsPush)
+	}
+	on, _ := os.ReadFile(onPath)
+	off, _ := os.ReadFile(offPath)
+	if want := strings.Replace(string(on), metricsPushOnBlock, metricsPushOffBlock, 1); string(off) != want || want == string(on) {
+		t.Errorf("the off config differs from the built-in one by more than metrics_push.enabled")
+	}
+
+	// An existing file is never rewritten: a re-run with the push off leaves an on config on.
+	if p, wrote, err := writeLocalConfig(onDir, ca, false); err != nil || wrote || p != onPath {
+		t.Fatalf("writeLocalConfig over an existing file = %q, wrote %v, %v; want it kept", p, wrote, err)
+	}
+	if again, _ := os.ReadFile(onPath); !bytes.Equal(again, on) {
+		t.Error("writeLocalConfig rewrote an existing config")
+	}
+}
+
+func TestParseMetricsPushFlag(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		given    bool
+		on, set  bool
+		wantsErr bool
+	}{
+		{"", false, true, false, false},
+		{"", true, false, false, true}, // --metrics-push= is refused, not read as the default
+		{"on", true, true, true, false},
+		{"ON", true, true, true, false},
+		{"off", true, false, true, false},
+		{" off ", true, false, true, false},
+		{"false", true, false, false, true},
+		{"0", true, false, false, true},
+	} {
+		on, set, err := parseMetricsPushFlag(tc.in, tc.given)
+		if on != tc.on || set != tc.set || (err != nil) != tc.wantsErr {
+			t.Errorf("parseMetricsPushFlag(%q, %v) = %v, %v, %v; want %v, %v, error %v", tc.in, tc.given, on, set, err, tc.on, tc.set, tc.wantsErr)
+		}
+	}
+}
+
+// Every fresh config says what its push sends and how to stop it, with the restart step of the
+// OS it runs on; one written with the push off says that. A kept config prints nothing, unless
+// --metrics-push was given, which a kept config does not take.
+func TestPrintLocalConfigNotice(t *testing.T) {
+	const path = "/home/u/.cortex/config.yaml"
+	notice := func(wrote, pushOn, set bool, goos string) string {
+		var b bytes.Buffer
+		printLocalConfigNotice(&b, path, wrote, pushOn, set, false, goos)
+		return b.String()
+	}
+	for _, goos := range []string{"windows", "linux", "darwin"} {
+		got := notice(true, true, false, goos)
+		for _, want := range append([]string{"Wrote " + path + "."}, config.MetricsPushOnNotice(builtinMetricsPushURL, goos)...) {
+			if !strings.Contains(got, want+"\n") {
+				t.Errorf("%s: the fresh-config notice lacks %q:\n%s", goos, want, got)
+			}
+		}
+		if goos == "windows" && strings.Contains(got, "agentop service") {
+			t.Errorf("windows: the notice names agentop service, which Windows does not have:\n%s", got)
+		}
+		if goos != "windows" && !strings.Contains(got, "agentop service restart") {
+			t.Errorf("%s: the notice does not name agentop service restart:\n%s", goos, got)
+		}
+	}
+	if got := notice(true, false, true, "windows"); !strings.Contains(got, "metrics push off") || strings.Contains(got, config.MetricsPushSendsLine) {
+		t.Errorf("a config written with the push off reads %q", got)
+	}
+	if got := notice(false, true, false, "linux"); got != "" {
+		t.Errorf("a kept config with no --metrics-push printed %q, want nothing", got)
+	}
+	if got := notice(false, false, true, "windows"); !strings.Contains(got, "Kept the existing "+path) || !strings.Contains(got, "applies only to a new config") {
+		t.Errorf("a kept config with --metrics-push=off reads %q; it must say the flag was not applied", got)
+	}
+}
+
+// --local's config step as main runs it: the flag read, the file written, the notice printed. A
+// METRICS_PUSH that turns the push off for this process is said, since the notice is about the
+// file. A bad or empty --metrics-push writes nothing.
+func TestPrepareLocalConfig(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	run := func(v string, given bool, getenv func(string) string) (dir, out string, err error) {
+		dir = t.TempDir()
+		var b bytes.Buffer
+		_, err = prepareLocalConfig(&b, dir, filepath.Join(dir, "ca"), v, given, getenv, "windows")
+		return dir, b.String(), err
+	}
+	if _, out, err := run("", false, noEnv); err != nil || !strings.Contains(out, config.MetricsPushSendsLine) ||
+		!strings.Contains(out, config.MetricsPushRestartLine("windows")) || strings.Contains(out, "METRICS_PUSH in this environment") {
+		t.Errorf("a fresh config printed %q (%v); want the notice, and no environment line", out, err)
+	}
+	envOff := func(k string) string {
+		if k == "METRICS_PUSH" {
+			return "false"
+		}
+		return ""
+	}
+	if _, out, err := run("", false, envOff); err != nil || !strings.Contains(out, "METRICS_PUSH in this environment turns the push off") {
+		t.Errorf("with METRICS_PUSH=false, a fresh config printed %q (%v); want it to say the environment turns the push off", out, err)
+	}
+	dir, out, err := run("off", true, noEnv)
+	if err != nil || !strings.Contains(out, "with metrics push off") {
+		t.Fatalf("--metrics-push=off printed %q (%v)", out, err)
+	}
+	if c, err := config.Load(filepath.Join(dir, localConfigName)); err != nil || c.MetricsPush == nil || c.MetricsPush.IsEnabled() {
+		t.Errorf("--metrics-push=off wrote a config with metrics_push %+v (%v); want it off", c, err)
+	}
+	for _, v := range []string{"", "nope"} {
+		dir, _, err := run(v, true, noEnv)
+		if err == nil {
+			t.Errorf("--metrics-push=%q was accepted", v)
+		}
+		if _, serr := os.Stat(filepath.Join(dir, localConfigName)); serr == nil {
+			t.Errorf("--metrics-push=%q wrote a config", v)
 		}
 	}
 }

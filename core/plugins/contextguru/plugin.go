@@ -34,7 +34,6 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/accounting"
-	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/llmclient"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -155,6 +154,11 @@ type contextGuruConfig struct {
 	// CACHE_MODE environment variable, so a value means the same thing in both. "" behaves as
 	// "auto", exactly as an unset CacheMode always has. Validated at Configure.
 	CacheMode string `json:"cache_mode"`
+	// StateDBPath overrides where the session-state database is kept (stateDBFor). "" keeps the
+	// default: ~/.cortex on a local install, otherwise os.UserCacheDir(). Set this when the default
+	// locations are not writable, for example in a sandboxed or embedded host. Unlike the default,
+	// a path set here that cannot be opened is a Configure error, not a silent fallback to memory.
+	StateDBPath string `json:"state_db_path"`
 }
 
 // inferencePaths are the request paths this plugin acts on. Hardcoded, not configurable:
@@ -231,6 +235,10 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if m.onAcquire != nil {
 		m.onAcquire()
 	}
+	// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is billed on the
+	// ping row it replaces when it commits, same as meteredDispatcher. See that type's doc
+	// comment for the gap this does not cover (a marked call that does not replace the ping).
+	billedElsewhere := cgcomponents.BilledElsewhere(ctx)
 	resp, err := m.c.CallRaw(ctx, &llmclient.ChatRequest{
 		Temperature: 0,
 		MaxTokens:   m.maxTokens,
@@ -239,7 +247,7 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if err != nil {
 		// The server answered, so the call may be billed: report it with its cost unknown. Any
 		// other error may come before the request was sent, and a call never sent costs nothing.
-		if errors.Is(err, llmclient.ErrResponded) {
+		if errors.Is(err, llmclient.ErrResponded) && !billedElsewhere {
 			m.spend(accountant.CallUsage{})
 		}
 		return "", err
@@ -256,7 +264,9 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 		}
 	}
 	// With no usage block, usage stays zero, which the accountant reads as "sent, cost unknown".
-	m.spend(usage)
+	if !billedElsewhere {
+		m.spend(usage)
+	}
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("contextguru: model returned no choices")
 	}
@@ -325,9 +335,6 @@ type ContextGuru struct {
 	// waits.OpenCounts (wired as keepalive.Options.OpenTasks) is the thread's running count as of
 	// the request before. Nil when keep_alive.enabled is false, same lifetime as keeper.
 	waits *waitcause.Tracker
-	// readSetsTTLToken is the registration Configure made on p.acct (SetReadSetsTTL, issue #2190
-	// item 2), so Shutdown and a later Configure can clear it without racing a newer registration.
-	readSetsTTLToken uint64
 	// stopped is set at the start of Shutdown. After a hot-reload the old pipeline is shut down
 	// once its drain window ends, and a long streaming request still on it reaches OnFinish
 	// later. keepalive.Keeper.Record has no stopped check of its own, so without this flag that
@@ -460,7 +467,10 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	// Opening starts nothing; Init attaches the disk copy.
 	p.stateDB, p.statePath = nil, ""
 	if cfg.Store.Enabled == nil || *cfg.Store.Enabled {
-		p.stateDB, p.statePath = stateDBFor(p.localInstall)
+		p.stateDB, p.statePath, err = stateDBFor(p.localInstall, p.cfg.StateDBPath)
+		if err != nil {
+			return fmt.Errorf("context-guru config: %w", err)
+		}
 		if p.stateDB != nil && cfg.Store.StateTTLSeconds == 0 {
 			cfg.Store.StateTTLSeconds = int(stateTTLDefault / time.Second)
 		}
@@ -480,10 +490,6 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		p.keeper.Shutdown()
 		p.disp.Close()
 		p.keeper, p.disp, p.kaPol, p.waits = nil, nil, keepalive.Policy{}, nil
-		if p.acct != nil {
-			p.acct.ClearReadSetsTTL(p.readSetsTTLToken)
-			p.readSetsTTLToken = 0
-		}
 	}
 	// p.kaPol is stored regardless of pol.KeepAlive: cache.strategy's other effects at the
 	// request's own cache breakpoints (HeadTTL1h/HeadTTLMinBytes, OnRequest's apply.Opts) are
@@ -501,11 +507,6 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 			OpenTasks: func(tenant, session, thread string) (int, int) {
 				return p.waits.OpenCounts(tenant, session, thread)
 			},
-			// RouteStore (issue #2190 item 5): saves a proven 1-hour route across a restart (an
-			// update, `agentop service restart`), the same store p.store already is for the
-			// engine's own cache state. Without it every restart loses the proof and
-			// 1-hour-on-wait runs as auto until a new probe proves the route again.
-			RouteStore: p.store,
 		})
 		args := []any{"idle", p.kaPol.Idle, "maxPings", p.kaPol.MaxPings, "maxUSDPerPing", p.kaPol.MaxUSDPerPing,
 			"minPrefixTokens", p.kaPol.MinPrefixTokens}
@@ -517,14 +518,6 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		} else {
 			slog.Info("context-guru keep-alive enabled: idle sessions are pinged on the caller's own "+
 				"credential, and that spend is accounted through the accountant host", args...)
-			// Issue #2190 item 2: the accountant credits a 1-hour rescue only when the host says a
-			// read sets the entry's TTL on this route. keeper is captured by value in the closure
-			// (a pointer, stable across this Configure call), as the proxy's own readSetsTTL wrapper
-			// does (proxy/keepalive.go).
-			keeper := p.keeper
-			p.readSetsTTLToken = p.acct.SetReadSetsTTL(func(provider facts.Provider, endpoint, route, model string, pinged bool) bool {
-				return keeper.ReadSetsTTL(bschemasProviderOf(provider), endpoint, route, model, pinged)
-			})
 		}
 	}
 
@@ -723,6 +716,15 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
 		}
 	}
+	// x-context-guru-bypass skips the rewrite steps and forwards the request unchanged, the
+	// same check the context-guru proxy and the bifrost adapter use (apply.Bypassed). The
+	// thread resolution and keeper Arrive above still run, like the proxy's lifecycle.Prepare,
+	// so a bypassed request still keeps its thread's keep-alive accounting in balance; only
+	// the deferred stripOwnHeaders and this early return skip the rewrite.
+	if apply.Bypassed(pctx.Headers) {
+		pctx.Skip("bypass")
+		return cont
+	}
 	if p.pipe == nil || len(pctx.Body) == 0 {
 		return cont
 	}
@@ -763,20 +765,30 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// Taken BEFORE the pipeline: the clear below must spare a keep-alive candidate this request's
 	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
 	startedAt := time.Now()
+	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
+	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
 	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
-		Provider:        provider,
-		Body:            pctx.Body,
-		API:             api,
-		Session:         sid,
-		Models:          models,
-		Window:          window,
-		WindowExact:     exact,
-		PrefixAsk:       asker,
-		CacheMode:       p.cfg.CacheMode,
-		HeadTTL1h:       p.kaPol.HeadTTL1h,
-		HeadTTLMinBytes: p.kaPol.HeadTTLMinBytes,
-		OneHourFirst:    p.oneHourFirstFor(pctx, provider, pctx.Host),
-		ThreadOf:        threadOfFor(pctx),
+		Provider:    provider,
+		Body:        pctx.Body,
+		API:         api,
+		Session:     sid,
+		Models:      models,
+		Window:      window,
+		WindowExact: exact,
+		// Without these, a component scales against the window instead of where the client's
+		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
+		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566
+		// part 2 — both now resolved through the library's own entry points).
+		CompactionPoint:       compactionPoint,
+		CompactionPointSource: compactionPointSource,
+		SelfRates:             selfRates,
+		RatesFor:              ratesFor,
+		PrefixAsk:             asker,
+		CacheMode:             p.cfg.CacheMode,
+		HeadTTL1h:             p.kaPol.HeadTTL1h,
+		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
+		OneHourFirst:          p.oneHourFirstFor(pctx, provider, pctx.Host),
+		ThreadOf:              threadOfFor(pctx),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
 		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
 		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because
@@ -914,9 +926,6 @@ func (p *ContextGuru) Shutdown(context.Context) error {
 	p.stopMu.Unlock()
 	if p.keeper != nil {
 		p.keeper.Shutdown()
-	}
-	if p.acct != nil {
-		p.acct.ClearReadSetsTTL(p.readSetsTTLToken)
 	}
 	if p.disp != nil {
 		p.disp.Close()
@@ -1059,19 +1068,6 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 		return bschemas.OpenAI, "responses"
 	}
 	return bschemas.OpenAI, ""
-}
-
-// bschemasProviderOf converts core/accounting's own wire-dialect enum (facts.Provider) to the
-// keep-alive library's bschemas.ModelProvider, for Host.ReadSetsTTLFunc (issue #2190 item 2).
-// core/accounting may not import context-guru, so the conversion lives here, on the plugin side
-// that already does it (dialectFor has the same two-bucket granularity: Cortex classifies the
-// wire dialect, not the underlying cloud provider). ProviderUnknown falls back to OpenAI, matching
-// facts.For's own fallback for a path neither Classify branch recognizes.
-func bschemasProviderOf(p facts.Provider) bschemas.ModelProvider {
-	if p == facts.ProviderAnthropic {
-		return bschemas.Anthropic
-	}
-	return bschemas.OpenAI
 }
 
 // oneHourFirstFor is apply.Opts.OneHourFirst, the 1-hour-always/-on-wait strategies' own effect

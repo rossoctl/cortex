@@ -191,6 +191,13 @@ func TestClassifyTool(t *testing.T) {
 	}{
 		{"builtin claude-code", "Bash", "claude-code", ToolBuiltin},
 		{"builtin codex lowercase", "bash", "codex", ToolBuiltin},
+		// Claude Code on Windows: its shell tool, and the tools its 2.1 manifests carry beside it.
+		{"builtin claude-code on Windows", "PowerShell", "claude-code", ToolBuiltin},
+		{"builtin claude-code tool search", "ToolSearch", "claude-code", ToolBuiltin},
+		{"builtin claude-code artifact", "Artifact", "claude-code", ToolBuiltin},
+		{"builtin claude-code deferred placeholder", "DeferredToolPlaceholder", "claude-code", ToolBuiltin},
+		// Exact spelling only: a lowercase powershell is not Claude Code's.
+		{"powershell lowercase under claude-code", "powershell", "claude-code", ToolUnknown},
 		{"mcp prefix", "mcp__x__y", "claude-code", ToolMCP},
 		// The cross-client case T10 names: one agent's Bash is another's bash, and neither
 		// spelling is normalised into the other.

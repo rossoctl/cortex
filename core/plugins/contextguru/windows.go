@@ -6,9 +6,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/context-guru/agent"
+	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/models/litellm"
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -93,6 +96,112 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 		return 0, false
 	}
 	return w, ex
+}
+
+// compactionPointFor is apply.Opts.CompactionPoint and CompactionPointSource: C in provider-billed
+// tokens, where the conversation's OWN compaction mechanism acts, resolved through the library's
+// one entry point for the choice (lifecycle.CompactionSource.For) rather than a Cortex port of the
+// proxy's compactionPointFor (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
+//
+// UserSettings is false: Cortex does not read a client's own settings files (Claude Code's
+// settings.json, Bob's, Codex's config.toml) the way a local context-guru proxy install does, so
+// there is no Settings/BobWindow to pass either. That leaves Operator (this plugin's own window
+// table) and the built-in bootstrap table as the only sources, same as before this field existed.
+func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
+	inf := pctx.Extensions.Inference
+	if inf == nil || inf.Model == "" {
+		return 0, ""
+	}
+	cl := agent.Identify(pctx.Headers)
+	cp := lifecycle.CompactionSource{Operator: p.windows}.For(ctx, cl, inf.Model, window)
+	return cp.Tokens(window), string(cp.Source)
+}
+
+// resolverPricer adapts Cortex's own rate table (pricing.Resolver, the card cortexDispatcher.Price
+// already bills the keep-alive ping with) to the engine's modelinfo.Pricer, so
+// lifecycle.RequestRates builds SelfRates and RatesFor from it. The tier flattening and the
+// TokenRates shape are the library's (lifecycle.RatesOf); this is the one piece that is Cortex's
+// own — naming where its rates come from (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
+type resolverPricer struct {
+	res      pricing.Resolver
+	endpoint string
+}
+
+func (r resolverPricer) Price(_ context.Context, model string) (models.Price, bool) {
+	if r.res == nil || model == "" {
+		return models.Price{}, false
+	}
+	// Unflattened, via the optional RawResolver capability, so a long-context line survives as a
+	// models.Price.Tiers entry instead of being resolved away at the base tier (Resolve's own
+	// promptTotal=0 would otherwise silently halve a tiered model's rates for the component —
+	// must-fix review on #2238). A Resolver without the capability falls back to the one flattened
+	// tier, same as before this fix. Validity is rates.For(TierInput) below, same as before: a
+	// stub Resolver (fixedResolver in dispatcher_test.go) reports no provenance of its own.
+	rates := resolveRaw(r.res, r.endpoint, model)
+	in, ok := rates.For(pricing.TierInput)
+	if !ok {
+		return models.Price{}, false
+	}
+	out, _ := rates.For(pricing.TierOutput)
+	read, _ := rates.For(pricing.TierCacheRead)
+	write, ok := rates.For(pricing.TierCacheWrite)
+	if !ok {
+		write = in
+	}
+	pr := models.Price{Input: in, Output: out, CacheRead: read, CacheWrite: write}
+	return withTiers(pr, rates.Thresholds), true
+}
+
+// resolveRaw is res.Resolve, unflattened when the Resolver can (pricing.RawResolver); else the
+// one tier Resolve itself would have picked at promptTotal=0 (the lowest, or the only, tier).
+func resolveRaw(res pricing.Resolver, endpoint, model string) pricing.Rates {
+	if raw, ok := res.(pricing.RawResolver); ok {
+		rates, _ := raw.ResolveRaw(endpoint, model)
+		return rates
+	}
+	rates, _ := res.Resolve(endpoint, model, 0)
+	return rates
+}
+
+// withTiers copies pricing.Rates.Thresholds onto pr.Tiers, bounded by len(pr.Tiers) (the engine's
+// fixed tier count). A threshold rate the table left unset (ContextThreshold.Set false) keeps its
+// models.PriceTier field at 0, which modelinfo.Price.At already reads as "use the base rate" —
+// the same fallback ContextThreshold's own doc states for an unset tier.
+func withTiers(pr models.Price, thresholds []pricing.ContextThreshold) models.Price {
+	for i := range thresholds {
+		if i >= len(pr.Tiers) {
+			break
+		}
+		th := thresholds[i]
+		pr.Tiers[i].AbovePromptTokens = int64(th.AbovePromptTokens)
+		if th.Set[pricing.TierInput] {
+			pr.Tiers[i].Input = th.Rate[pricing.TierInput]
+		}
+		if th.Set[pricing.TierOutput] {
+			pr.Tiers[i].Output = th.Rate[pricing.TierOutput]
+		}
+		if th.Set[pricing.TierCacheRead] {
+			pr.Tiers[i].CacheRead = th.Rate[pricing.TierCacheRead]
+		}
+		if th.Set[pricing.TierCacheWrite] {
+			pr.Tiers[i].CacheWrite = th.Rate[pricing.TierCacheWrite]
+		}
+	}
+	return pr
+}
+
+// requestRatesFor is apply.Opts.SelfRates and RatesFor: the request's own model's rates, and a
+// lookup by any named model, both from the same card the dashboard bills with
+// (lifecycle.RequestRates). selfCtx and forCtx are the same context here: this plugin has only
+// the one.
+func (p *ContextGuru) requestRatesFor(ctx context.Context, pctx *pipeline.Context) (self cgcomponents.TokenRates, byModel func(string) cgcomponents.TokenRates) {
+	inf := pctx.Extensions.Inference
+	model := ""
+	if inf != nil {
+		model = inf.Model
+	}
+	pr := resolverPricer{res: p.rates, endpoint: pctx.Host}
+	return lifecycle.RequestRates(ctx, ctx, pr, model)
 }
 
 // finishEngine runs context-guru's steps after a response (lifecycle.Finish), with the session and

@@ -12,10 +12,9 @@ import (
 
 // The envelope is the part of a request the engine's own operation list does not describe: the
 // tools array and the system section. apply changes it in several places — toolschema and
-// toolfilter rewrite or drop declarations, cachesplit splits the system block at its volatile
-// tail (every preset), headttl relabels a mark to 1h — and reports none of them in
-// apply.Result.Trace.Ops. The library's sum check then fails on the tools or system section and
-// the request is recorded with no saving.
+// toolfilter rewrite or drop declarations, headttl relabels a mark to 1h — and reports none of
+// them in apply.Result.Trace.Ops. The library's sum check then fails on the tools or system
+// section and the request is recorded with no saving.
 //
 // envelopeOps reports each change from the two bodies instead: the body this plugin was handed
 // and the body it returns. It is a port of the context-guru proxy's reporter
@@ -34,8 +33,6 @@ import (
 //   - declarations it removed are one rewrite with a span for each, at the input indexes,
 //     SizeAfter 0;
 //   - a declaration both bodies carry with different bytes is a rewrite in place;
-//   - a system block split in two is one rewrite on the input block, its SizeAfter the bytes of
-//     both halves, with a cg:cachesplit: ChangeID, the prefix the library recognises a split by;
 //   - a system block whose bytes changed in place (a ttl label, a moved mark) is a rewrite in place.
 //
 // Every ChangeID is derived from what changed, never from the turn, so the same change gets the
@@ -172,44 +169,21 @@ func systemBlocks(raw []byte) []string {
 	return nil
 }
 
-// systemOps explains the system section. The output has the input's blocks, one of them possibly
-// split in two (cachesplit), and any block possibly relabelled in place (headttl). The split is
-// found as the one input block whose text equals the text of two adjacent output blocks.
+// systemOps explains the system section. The output has the input's blocks, each possibly
+// relabelled in place (headttl) or rewritten.
 func systemOps(cl, fw []string) []accountant.Operation {
-	var ops []accountant.Operation
-	split := -1
-	if len(fw) == len(cl)+1 {
-		for i := range cl {
-			if i+1 < len(fw) && textOf(cl[i]) != "" && textOf(cl[i]) == textOf(fw[i])+textOf(fw[i+1]) {
-				split = i
-				break
-			}
-		}
-		if split < 0 {
-			return nil // a count change this reporter cannot explain: the sum check says so
-		}
-	} else if len(fw) != len(cl) {
-		return nil
+	if len(fw) != len(cl) {
+		return nil // a count change this reporter cannot explain: the sum check says so
 	}
-	for i, j := 0, 0; i < len(cl); i, j = i+1, j+1 {
+	var ops []accountant.Operation
+	for i := range cl {
 		pos := accountant.Position{Section: accountant.SectionSystem, Index: i}
-		if i == split {
-			before := cl[i]
-			if relabelled := withHeadTTL(cl[i], fw[j]); relabelled != cl[i] {
-				ops = append(ops, envelopeOpID("headttl", pos, len(cl[i]), len(relabelled), "headttl:"+hashOf(textOf(cl[i]))))
-				before = relabelled
-			}
-			ops = append(ops, envelopeOpID("cachesplit", pos, len(before), len(fw[j])+len(fw[j+1]),
-				"cg:cachesplit:"+hashOf(textOf(cl[i]))))
-			j++
-			continue
-		}
 		switch {
-		case cl[i] == fw[j]:
-		case headTTLRelabelled(cl[i], fw[j]):
-			ops = append(ops, envelopeOpID("headttl", pos, len(cl[i]), len(fw[j]), "headttl:"+hashOf(textOf(cl[i]))))
+		case cl[i] == fw[i]:
+		case headTTLRelabelled(cl[i], fw[i]):
+			ops = append(ops, envelopeOpID("headttl", pos, len(cl[i]), len(fw[i]), "headttl:"+hashOf(textOf(cl[i]))))
 		default:
-			ops = append(ops, envelopeOp("toolfilter", pos, len(cl[i]), len(fw[j]), "system-rewritten:"+hashOf(textOf(cl[i]))))
+			ops = append(ops, envelopeOp("toolfilter", pos, len(cl[i]), len(fw[i]), "system-rewritten:"+hashOf(textOf(cl[i]))))
 		}
 	}
 	return ops

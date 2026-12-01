@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // The shell half of `agentop configure bob`: the "bob" function block in the
@@ -497,7 +499,7 @@ func writeRCFile(path, content string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := fsutil.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	tmpName = "" // renamed away; nothing to clean up

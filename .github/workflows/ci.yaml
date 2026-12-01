@@ -13,6 +13,9 @@ on:
   push:
     branches:
       - main
+      # A release tag goes on the branch tip that a backport PR's merge made. The release
+      # skill tags a commit only after CI passed on that exact commit.
+      - "release-*"
 
 # Cancel a PR run that a newer push to the same PR replaced: its head is stale, and it would
 # otherwise hold one of the org's shared runner slots until it finished. Push, tag and dispatch runs
@@ -207,11 +210,11 @@ jobs:
         working-directory: core
         run: go build ./...
 
-      - name: Vet and test bootstrap, the session archive, the cost ledger and session metadata
+      - name: Vet and test bootstrap, the session archive, the cost ledger, session metadata and fsutil
         working-directory: core
         run: |
-          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./model/...
-          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./model/...
+          go vet ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./model/... ./fsutil/...
+          go test ./bootstrap/... ./session/archive/... ./cost/ledger/... ./observe/claude/... ./model/... ./fsutil/...
           # The transport errors' kinds, from real failed requests: Windows has its own errnos
           # (model/refused_windows.go).
           go test -v -run '^TestTransportError$' ./pipeline/ | tee "${RUNNER_TEMP}/transport-error.txt"
@@ -241,7 +244,7 @@ jobs:
             TestAddRecordOff_RefusesASettingsOverride TestAddRecordOff_AppendsToTheEnvironment
             TestAddRecordOff_RefusesAnUnreadableSettingsFile TestAddRecordOff_ChecksClaudeConfigDir
             TestAddRecordOff_RefusesAChildThatIsNotClaudeCode
-            TestHomeIsIsolated"
+            TestHomeIsIsolated TestSaveUserConfig_WhileAReaderHoldsTheFile"
           go test -v -run "^($(echo ${tests} | tr ' ' '|'))\$" . | tee "${RUNNER_TEMP}/agentop-tests.txt"
           for t in ${tests}; do
             grep -qE "^--- (PASS|SKIP): ${t} \(" "${RUNNER_TEMP}/agentop-tests.txt" \
@@ -399,7 +402,7 @@ jobs:
       # silently yields nothing would flow into `go build -tags ""`.
       - name: Every profile resolves
         run: |
-          for profile in local full lite envoy cpex fullcpex; do
+          for profile in local full lite envoy cpex fullcpex hostegress; do
             tags=$(go run . "${profile}")
             [ -n "${tags}" ] || { echo "profile ${profile} resolved to no tags"; exit 1; }
             echo "${profile}: ${tags}"
@@ -537,17 +540,31 @@ jobs:
       # what a caller who forgets -tags gets — but the shipped artifacts are the
       # profiles, so build AND test each one here. build.yaml only exercises them
       # on tag/main pushes; this catches a profile-only regression on the PR.
+      # hostegress is built only here, and is the one profile that may link the
+      # moca driver: the driver's cmd/cortex tests run only in this loop, and its
+      # darwin and windows files compile only in its cross-builds.
       - name: Build + test each shipped profile
         if: matrix.binary == 'cortex' || matrix.binary == 'cortex-envoy'
         run: |
           case "${{ matrix.binary }}" in
-            cortex) profiles="local full lite" ;;
+            cortex) profiles="local full lite hostegress" ;;
             cortex-envoy) profiles="envoy" ;;
           esac
           for profile in ${profiles}; do
             echo "::group::profile ${profile}"
             TAGS=$(go -C ../../scripts/profile-tags run . "${profile}")
+            go vet -tags "${TAGS}" ./...
             go build -v -tags "${TAGS}" ./...
+            if [ "${profile}" = hostegress ]; then
+              GOOS=darwin go build -o /dev/null -tags "${TAGS}" .
+              GOOS=windows go build -o /dev/null -tags "${TAGS}" .
+            else
+              # A here-string, not a pipe, so the check holds under pipefail too.
+              deps=$(go list -deps -tags "${TAGS}" .)
+              if grep -q core/listener/vmcontrol <<<"${deps}"; then
+                echo "profile ${profile} links core/listener/vmcontrol"; exit 1
+              fi
+            fi
             go test -race -coverprofile=cover.out -tags "${TAGS}" ./...
             echo "coverage (profile ${profile}): $(go tool cover -func=cover.out | tail -1)"
             echo "::endgroup::"

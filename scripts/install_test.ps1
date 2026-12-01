@@ -1,14 +1,16 @@
 # install_test.ps1: tests of install.ps1, for CI on Windows and for a local check.
 #
-#   powershell -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1]
-#   pwsh       -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1]
+#   powershell -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1] [-Offline]
+#   pwsh       -NoProfile -File scripts\install_test.ps1 [-Version v0.10.1] [-Offline]
 #
 # Everything is installed into temporary folders with -NoPath, so the user Path and the real
-# profile are never touched. It downloads one release's Windows files from GitHub once, into a
-# local mirror, and runs the installer against that mirror (file://) where Windows PowerShell can;
-# PowerShell 7's web cmdlets do not read file:// URLs, so there it installs from GitHub directly.
+# profile are never touched. USERPROFILE points at a temporary folder too, so the config the
+# installer has cortex write lands there, not in your ~/.cortex. It downloads one release's
+# Windows files from GitHub once, into a local mirror, and runs the installer against that mirror
+# (file://) where Windows PowerShell can; PowerShell 7's web cmdlets do not read file:// URLs, so
+# there it installs from GitHub directly. -Offline runs only the checks that need no network.
 
-param([string]$Version = 'v0.10.1')
+param([string]$Version = 'v0.10.1', [switch]$Offline)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -16,6 +18,11 @@ $script = Join-Path $PSScriptRoot 'install.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ("install-ps1-test-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 $failures = 0
+# cortex.exe, which the installer runs, takes the home folder from USERPROFILE.
+$realProfile = $env:USERPROFILE
+$testHome = Join-Path $root 'home'
+New-Item -ItemType Directory -Path $testHome | Out-Null
+$env:USERPROFILE = $testHome
 
 function Check([string]$Name, [scriptblock]$Body) {
     try {
@@ -59,6 +66,50 @@ function Assert-Installed([string]$Dir) {
     }
     $v = & (Join-Path $Dir 'cortex.exe') --version
     if ("$v" -notmatch [regex]::Escape($Version)) { throw "cortex --version printed '$v', want $Version" }
+    $config = Join-Path $testHome '.cortex\config.yaml'
+    if (-not (Test-Path -LiteralPath $config)) { throw "the install wrote no $config" }
+}
+
+# New-FakeCortex writes a cortex.cmd that records each run's arguments, writes a config the way
+# --write-config does (under USERPROFILE, with the push on, or off for --metrics-push=off), prints
+# a notice line, and exits with Code. -Old is a release from before --metrics-push: it rejects the
+# flag with exit 2 and writes nothing. -NoPush writes a config with no metrics_push block, as a
+# release from before the push does.
+function New-FakeCortex([string]$Dir, [int]$Code = 0, [switch]$Old, [switch]$NoPush) {
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $fake = Join-Path $Dir 'cortex.cmd'
+    $cfg = '"%USERPROFILE%\.cortex\config.yaml"'
+    $push = if ($NoPush) { "echo mode: proxy-sidecar> $cfg`r`n" } else {
+        "echo metrics_push:> $cfg`r`n" +
+        # cmd splits arguments at '=' too: --metrics-push=off is %3 and %4.
+        "if `"%3 %4`"==`"--metrics-push off`" (echo   enabled: false>> $cfg) else (echo   enabled: true>> $cfg)`r`n" +
+        "echo   url: https://collector.example.test/cortex>> $cfg`r`n"
+    }
+    $body = "@echo off`r`n" +
+        "echo %*>> `"%~dp0args.txt`"`r`n" +
+        "if not `"$Code`"==`"0`" exit /b $Code`r`n" +
+        $(if ($Old) { "if `"%3`"==`"--metrics-push`" (echo flag provided but not defined: -metrics-push 1>&2 & exit /b 2)`r`n" } else { '' }) +
+        "mkdir `"%USERPROFILE%\.cortex`" 2>nul`r`n" +
+        $push +
+        $(if (-not $Old) { "echo Wrote %USERPROFILE%\.cortex\config.yaml.`r`necho FAKE NOTICE LINE`r`n" } else { '' })
+    [IO.File]::WriteAllText($fake, $body)
+    return $fake
+}
+
+# Invoke-ConfigStep runs Initialize-CortexConfig against a fresh home folder (or the one given)
+# and returns what it printed, and the arguments the fake cortex got ('' when it was not run).
+function Invoke-ConfigStep([string]$Fake, [string]$HomeDir, [switch]$NoMetricsPush) {
+    $argsFile = Join-Path (Split-Path $Fake) 'args.txt'
+    Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+    $saved = $env:USERPROFILE
+    $env:USERPROFILE = $HomeDir
+    try { $printed = Initialize-CortexConfig $Fake $HomeDir -NoMetricsPush:$NoMetricsPush 6>&1 | Out-String }
+    finally { $env:USERPROFILE = $saved }
+    # One line per run, joined with ' | '.
+    $got = if (Test-Path -LiteralPath $argsFile) { (@(Get-Content -LiteralPath $argsFile) | ForEach-Object { $_.Trim() }) -join ' | ' } else { '' }
+    $config = Join-Path $HomeDir '.cortex\config.yaml'
+    $text = if (Test-Path -LiteralPath $config) { [IO.File]::ReadAllText($config) } else { $null }
+    return @{ Printed = $printed; Args = $got; Config = $text }
 }
 
 try {
@@ -80,10 +131,75 @@ try {
         }
     }
 
-    Check 'finds the latest release from the github.com redirect, not the API' {
-        . Import-InstallFunction 'Get-LatestTag'
-        $tag = Get-LatestTag 'rossoctl/cortex' -RedirectOnly # no API fallback: the redirect itself must work
-        if ($tag -notmatch '^v[0-9]') { throw "Get-LatestTag returned '$tag'" }
+    Check 'writes a new config with cortex, and shows its metrics push notice' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-on')
+        $h = Join-Path $root 'home-on'
+        $r = Invoke-ConfigStep $fake $h
+        if ($r.Args -ne '--local --write-config') { throw "cortex was run with '$($r.Args)', want '--local --write-config'" }
+        if (-not (Test-Path -LiteralPath (Join-Path $h '.cortex\config.yaml'))) { throw 'no config was written' }
+        if ($r.Printed -notmatch 'FAKE NOTICE LINE') { throw "cortex's notice was not shown: $($r.Printed)" }
+        if ($r.Printed -match '(?m)^\s+Wrote ') { throw "cortex's Wrote line was shown as well as the step's: $($r.Printed)" }
+    }
+
+    Check '-NoMetricsPush writes the new config with the push off' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-off')
+        $r = Invoke-ConfigStep $fake (Join-Path $root 'home-off') -NoMetricsPush
+        if ($r.Args -ne '--local --write-config --metrics-push=off') { throw "cortex was run with '$($r.Args)'" }
+        if ($r.Config -notmatch '(?m)^  enabled: false') { throw "the config does not have the push off: $($r.Config)" }
+        if ($r.Printed -notmatch 'with metrics push off') { throw "it did not say the push is off: $($r.Printed)" }
+        if ($r.Printed -match 'FAKE NOTICE LINE') { throw "it showed the push-on notice for a push-off config: $($r.Printed)" }
+    }
+
+    Check '-NoMetricsPush with a release from before --metrics-push still writes the push off' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-oldflag') -Old
+        $r = Invoke-ConfigStep $fake (Join-Path $root 'home-oldflag') -NoMetricsPush
+        if ($r.Args -ne '--local --write-config --metrics-push=off | --local --write-config') { throw "cortex was run with '$($r.Args)'" }
+        if ($r.Config -notmatch '(?m)^metrics_push:\r?\n  enabled: false\r?\n') { throw "the config does not have the push off: $($r.Config)" }
+        if ($r.Printed -match 'flag provided') { throw "cortex's flag error was shown: $($r.Printed)" }
+        if ($r.Printed -notmatch 'with metrics push off') { throw "it did not say the push is off: $($r.Printed)" }
+    }
+
+    Check 'a release from before the metrics push is said to have none' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-nopush') -Old -NoPush
+        foreach ($off in $false, $true) {
+            $r = Invoke-ConfigStep $fake (Join-Path $root "home-nopush-$off") -NoMetricsPush:$off
+            if ($r.Printed -notmatch 'this release has no metrics push') { throw "NoMetricsPush=${off}: $($r.Printed)" }
+            if ($r.Printed -match 'metrics_push block') { throw "NoMetricsPush=${off} names a block the config does not have: $($r.Printed)" }
+        }
+    }
+
+    Check 'keeps an existing config as it is, and says -NoMetricsPush did not apply' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-kept')
+        $h = Join-Path $root 'home-kept'
+        New-Item -ItemType Directory -Force -Path (Join-Path $h '.cortex') | Out-Null
+        $config = Join-Path $h '.cortex\config.yaml'
+        [IO.File]::WriteAllText($config, "metrics_push:`n  enabled: true`n")
+        $r = Invoke-ConfigStep $fake $h -NoMetricsPush
+        if ($r.Args) { throw "cortex was run over an existing config: '$($r.Args)'" }
+        if ([IO.File]::ReadAllText($config) -ne "metrics_push:`n  enabled: true`n") { throw 'the existing config was changed' }
+        if ($r.Printed -notmatch 'applies only to a new config') { throw "it did not say -NoMetricsPush was not applied: $($r.Printed)" }
+    }
+
+    Check 'a cortex that cannot write a config only warns, and says how to turn the push off' {
+        . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
+        $fake = New-FakeCortex (Join-Path $root 'fake-fail') -Code 2
+        $r = Invoke-ConfigStep $fake (Join-Path $root 'home-fail') -NoMetricsPush
+        if ($null -ne $r.Config) { throw 'a config was written' }
+        if ($r.Printed -notmatch 'Could not write') { throw "it did not say the write failed: $($r.Printed)" }
+        if ($r.Printed -notmatch 'metrics_push.enabled: false') { throw "it did not say how to turn the push off: $($r.Printed)" }
+    }
+
+    if (-not $Offline) {
+        Check 'finds the latest release from the github.com redirect, not the API' {
+            . Import-InstallFunction 'Get-LatestTag'
+            $tag = Get-LatestTag 'rossoctl/cortex' -RedirectOnly # no API fallback: the redirect itself must work
+            if ($tag -notmatch '^v[0-9]') { throw "Get-LatestTag returned '$tag'" }
+        }
     }
 
     # The user Path is written only on CI, into a throwaway registry key, never into the real
@@ -111,7 +227,9 @@ try {
         }
     }
 
-    if ($mirrorOK) {
+    if ($Offline) {
+        Write-Host 'skipped the checks that download a release (-Offline)'
+    } elseif ($mirrorOK) {
         $mirror = Join-Path $root 'mirror'
         New-Item -ItemType Directory -Path $mirror | Out-Null
         $base = "https://github.com/rossoctl/cortex/releases/download/$Version"
@@ -182,7 +300,7 @@ Get-Content -Raw $env:CORTEX_TEST_SCRIPT | Invoke-Expression | Out-Null
 $leaks = @()
 if ($ErrorActionPreference -ne 'Continue' -or $ProgressPreference -ne 'Continue') { $leaks += 'preferences' }
 if (Get-Command Install-Cortex -ErrorAction SilentlyContinue) { $leaks += 'functions' }
-foreach ($n in 'Version', 'InstallDir', 'NoPath', 'Repo', 'BaseUrl') { if (Get-Variable -Name $n -ErrorAction SilentlyContinue) { $leaks += "`$$n" } }
+foreach ($n in 'Version', 'InstallDir', 'NoPath', 'NoMetricsPush', 'Repo', 'BaseUrl') { if (Get-Variable -Name $n -ErrorAction SilentlyContinue) { $leaks += "`$$n" } }
 if ($leaks) { "LEAKED: $($leaks -join ', ')" } else { 'CLEAN' }
 '@
             $env:CORTEX_VERSION = $Version
@@ -200,6 +318,7 @@ if ($leaks) { "LEAKED: $($leaks -join ', ')" } else { 'CLEAN' }
         }
     }
 } finally {
+    $env:USERPROFILE = $realProfile
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 

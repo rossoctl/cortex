@@ -378,15 +378,15 @@ func (m *model) toggleSpendDrawer() tea.Cmd {
 	// The PANE first, because its refusal has nothing to do with height and a height message
 	// there sends the reader to resize a terminal that was never the problem.
 	if ok, why := m.spendDrawerHost(); !ok {
-		m.setFlash(why)
+		m.refuse(why)
 		return nil
 	}
 	if !m.spendStripVisible() {
-		m.setFlash("spend: no room for the band on a terminal this short")
+		m.refuse("spend: no room for the band on a terminal this short")
 		return nil
 	}
 	if m.height < spendDrawerMinHeight {
-		m.setFlash(fmt.Sprintf("spend: the breakdown needs %d rows, this terminal has %d",
+		m.refuse(fmt.Sprintf("spend: the breakdown needs %d rows, this terminal has %d",
 			spendDrawerMinHeight, m.height))
 		return nil
 	}

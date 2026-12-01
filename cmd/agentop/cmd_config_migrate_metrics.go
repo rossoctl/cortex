@@ -31,15 +31,17 @@ var metricsPushLines = []string{
 	"#",
 	"# To turn it OFF:",
 	"#   1. Set enabled: false below.",
-	"#   2. Run: agentop service restart",
+	"#   2. Restart the proxy: agentop service restart. On Windows, or for a",
+	"#      cortex --local you started by hand: Ctrl-C it and start it again.",
 	"# To turn it back ON:",
 	"#   1. Set enabled: true below.",
 	"#   2. If METRICS_PUSH=false is set in the proxy's environment, remove it: the",
 	"#      environment wins over this file.",
-	"#   3. Run: agentop service restart",
+	"#   3. Restart the proxy, as in step 2 above.",
 	"#",
 	"# Restart-only, not hot-reloaded: an edit here is REFUSED by the reloader (the",
-	"# whole save with it) until the restart. See docs/laptop-service.md.",
+	"# whole save with it) until the restart. See docs/laptop-service.md, or",
+	"# docs/windows.md on Windows.",
 	"metrics_push:",
 	"  enabled: true",
 	"  url: " + metricsPushURL,
@@ -49,9 +51,11 @@ var metricsPushLines = []string{
 
 // metricsPushSendsLine and metricsPushStopLine say what the push sends and how to
 // stop it. migrateMetricsPush prints them, and so does agentop setup's config row.
+// They are core/config's, which cortex --local prints too when it writes a fresh
+// config.
 const (
-	metricsPushSendsLine = "It sends the savings, inference, keep-alive and cache counters, with a random machine id as service.instance.id. It sends no prompt, path, host, session or key."
-	metricsPushStopLine  = "To stop it, set metrics_push.enabled: false, or METRICS_PUSH=false in the proxy's environment."
+	metricsPushSendsLine = config.MetricsPushSendsLine
+	metricsPushStopLine  = config.MetricsPushStopLine
 )
 
 // migrateMetricsPush adds the metrics_push block to a config that has no

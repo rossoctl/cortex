@@ -820,11 +820,18 @@ metrics_push:
 A `~/.cortex/config.yaml` written before this block was added has no `metrics_push:` block.
 The next upgrade adds it (see [the upgrade migrations](#the-upgrade-migrations)).
 
+Whatever writes a new config says so: `agentop setup`'s config row reads
+`write the cortex config (metrics push on)` and prints what the push sends and how to stop it
+under the row, and `cortex --local` (with or without `--write-config`) prints the same lines
+when it writes the file. `cortex --local --write-config --metrics-push=off` writes a new config
+with the push off; for a config that is there already, the flag changes nothing and says so.
+
 **To turn the push off:**
 
 1. Open `~/.cortex/config.yaml`.
 2. Under `metrics_push:`, set `enabled: false`.
-3. Run `agentop service restart`.
+3. Run `agentop service restart`. On Windows there is no service: `Ctrl-C` the
+   `cortex --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
 
 **To turn the push back on:**
 
@@ -953,7 +960,8 @@ decrypted HTTPS. It is configured under the top-level `tls_bridge:` block in
 | `generate_ca` | `false` | Mint and persist a self-signed CA into `ca_dir` when those files are absent, instead of failing at startup. For standalone/demo use only — in-cluster the CA is a mounted Secret and this stays false so a missing Secret fails loudly. `ca_dir` should persist across restarts: on ephemeral storage a fresh CA is minted each boot, and clients must re-trust the new `ca.crt`. |
 | `upstream_ca_bundle` | *(system roots)* | Extra-roots PEM file for re-origination, for private-CA origins the agent trusts. Empty means system roots only. |
 | `upstream_insecure` | `false` | Disable origin cert verification on re-origination, for internal/self-signed upstreams whose CA is unavailable. Prefer `upstream_ca_bundle` when possible. |
-| `passthrough_hosts` | *(a default list)* | Hosts to tunnel, never intercept. Distinct from `listener.skip_hosts`, which bypasses the whole pipeline: these still run the egress gate, they just aren't TLS-terminated. See [Developer tooling is not intercepted at all](troubleshooting.md#developer-tooling-is-not-intercepted-at-all). |
+| `passthrough_hosts` | *(a default list)* | Hosts to tunnel, never intercept. Distinct from `listener.skip_hosts`, which bypasses the whole pipeline: these still run the egress gate, they just aren't TLS-terminated. Set, it replaces the default list. See [Developer tooling is not intercepted at all](troubleshooting.md#developer-tooling-is-not-intercepted-at-all). |
+| `passthrough_hosts_extra` | *(none)* | More hosts to tunnel, added to `passthrough_hosts` or to the default list, such as a GitHub Enterprise server. Still tunnelled under `fail_closed`. |
 | `fail_closed` | `false` | Bridge or refuse every connection the bridge intercepts, never tunnel it. Needs `mode: enabled`. See [Failing closed](troubleshooting.md#failing-closed). |
 | `ports` | `{443, 8443}` | TCP ports to intercept as TLS. Only HTTP(S)-bearing ports belong here — the bridge serves the decrypted stream as HTTP/1.1 or h2, so terminating a non-HTTP TLS protocol (LDAPS, SMTPS, DB-over-TLS, …) would break it. |
 

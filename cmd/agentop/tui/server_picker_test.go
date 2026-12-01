@@ -693,8 +693,8 @@ func TestServerSwitch_AFailureIsShownWholeInThePanel(t *testing.T) {
 	m.pane = paneSessions
 	m.applyServerSwitched(serverSwitchedMsg{agent: "claude-code", server: "glm", statsURL: m.localStatsURL,
 		res: edit.WriteResult{Outcome: edit.WriteReloadFailed, ReloadError: "refused", RolledBack: true}})
-	if m.serverNotice != "" || !m.flashSticky || !strings.Contains(m.flash, "put back") {
-		t.Errorf("off the pane: notice %q, flash %q (sticky %v)", m.serverNotice, m.flash, m.flashSticky)
+	if m.serverNotice != "" || !m.flashSticky || m.flashTone != toneError || !strings.Contains(m.flash, "put back") {
+		t.Errorf("off the pane: notice %q, flash %q (sticky %v, tone %v)", m.serverNotice, m.flash, m.flashSticky, m.flashTone)
 	}
 }
 
