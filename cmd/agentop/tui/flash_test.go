@@ -48,53 +48,51 @@ func TestRefusal_ShowsWholeUntilAKeyAndFlashDuration(t *testing.T) {
 // catalogErr is what P shows when the proxy is down.
 const catalogErr = `catalog fetch failed: Get "http://127.0.0.1:47601/v1/plugins": dial tcp 127.0.0.1:47601: connect: connection refused`
 
-// An error too long for the bar stands alone and keeps what failed and why: its start and its
-// end.
+// pickerBar is the namespace picker's bar at w×h columns, with m set up by setup.
+func pickerBar(t *testing.T, w, h int, setup func(m *model)) string {
+	t.Helper()
+	pm := newPickerModel(context.Background(), &fakeLister{namespaces: fixtureNamespaces}, nil)
+	updated, _ := pm.Update(pm.Init()())
+	m := updated.(*model)
+	m.width, m.height = w, h
+	setup(m)
+	view := strings.Split(m.View(), "\n")
+	return ansi.Strip(view[len(view)-1])
+}
+
+// An error too long for the bar stands alone, on a pane or a picker, and keeps what failed and
+// why: its start and its end.
 func TestLongError_KeepsItsStartAndEnd(t *testing.T) {
 	m := newTestDetailModel(t)
 	m.width = 80
 	m.connState = connStateInfo{phase: connOpen}
 	m.fail(catalogErr)
 
-	line := barLine(t, m, "long error 80")
-	for _, want := range []string{"catalog fetch failed: Get", "connect: connection refused"} {
-		if !strings.Contains(line, want) {
-			t.Errorf("the error lost %q: %q", want, line)
+	for label, line := range map[string]string{
+		"pane":   barLine(t, m, "long error 80"),
+		"picker": pickerBar(t, 80, 24, func(m *model) { m.fail(catalogErr) }),
+	} {
+		for _, want := range []string{"catalog fetch failed: Get", "connect: connection refused"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: the error lost %q: %q", label, want, line)
+			}
 		}
-	}
-	if strings.Contains(line, "● connected") {
-		t.Errorf("the connection state takes room the error needs: %q", line)
-	}
-}
-
-// On a picker an error too long for the bar keeps its start and its end too.
-func TestPickerError_KeepsItsStartAndEnd(t *testing.T) {
-	pm := newPickerModel(context.Background(), &fakeLister{namespaces: fixtureNamespaces}, nil)
-	updated, _ := pm.Update(pm.Init()())
-	m := updated.(*model)
-	m.width, m.height = 80, 24
-	m.fail(catalogErr)
-
-	view := strings.Split(m.View(), "\n")
-	line := ansi.Strip(view[len(view)-1])
-	for _, want := range []string{"catalog fetch failed: Get", "connect: connection refused"} {
-		if !strings.Contains(line, want) {
-			t.Errorf("the error lost %q: %q", want, line)
+		if strings.Contains(line, "● connected") {
+			t.Errorf("%s: the connection state takes room the error needs: %q", label, line)
 		}
 	}
 }
 
-// A sticky note keeps the connection state: at 100 columns a yank's path fits alone but not
-// beside it, and is cut from the left.
-func TestStickyNote_KeepsTheConnectionState(t *testing.T) {
-	const path = "/Users/you/.cortex/agentop-events/20260910-223650-80907711.json"
-	m := newTestDetailModel(t)
-	m.width = 100
-	m.connState = connStateInfo{phase: connOpen}
-	m.setStickyFlash("yanked → " + path)
-
-	if line := barLine(t, m, "note 100"); !strings.Contains(line, "● connected") || !strings.Contains(line, "80907711.json") {
-		t.Errorf("the note dropped the connection state or its filename: %q", line)
+// On a picker the picker's own error stays beside a notice that is still up.
+func TestPickerError_StaysBesideANotice(t *testing.T) {
+	line := pickerBar(t, 120, 30, func(m *model) {
+		m.fail("catalog fetch failed: context canceled")
+		m.pickerErr = "pod not Ready"
+	})
+	for _, want := range []string{"error: pod not Ready", "catalog fetch failed: context canceled"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the bar lost %q: %q", want, line)
+		}
 	}
 }
 

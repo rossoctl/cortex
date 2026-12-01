@@ -297,9 +297,11 @@ func TestYankTightensALooseModeDir(t *testing.T) {
 func TestStickyFlash_FitsANarrowFooter(t *testing.T) {
 	const path = "/Users/someone/.cortex/agentop-events/20260910-223650-80907711.json"
 
-	for _, width := range []int{60, 72, 80, 120} {
+	// At 100 columns the line fits alone but not beside the connection state.
+	for _, width := range []int{60, 72, 80, 100, 120} {
 		m := newTestDetailModel(t)
 		m.width = width
+		m.connState = connStateInfo{phase: connOpen}
 		m.setStickyFlash("yanked → " + path)
 
 		line := m.footerView()
@@ -307,9 +309,10 @@ func TestStickyFlash_FitsANarrowFooter(t *testing.T) {
 			t.Errorf("width %d: footer is %d columns, overflowing by %d: %q",
 				width, got, got-width, line)
 		}
-		// The filename must survive every truncation — it is what the user types.
-		if !strings.Contains(line, "80907711.json") {
-			t.Errorf("width %d: filename truncated away: %q", width, line)
+		// The filename must survive every truncation — it is what the user types —
+		// and the connection state stays beside it.
+		if !strings.Contains(line, "80907711.json") || !strings.Contains(line, "● connected") {
+			t.Errorf("width %d: filename or connection state cut away: %q", width, line)
 		}
 	}
 }
