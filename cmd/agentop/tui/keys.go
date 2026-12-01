@@ -29,10 +29,11 @@ func catalogPlugins(c *apiclient.PluginCatalog) []apiclient.PluginCatalogEntry {
 // pipeline edit, then the search prompt. Only if none of those own the
 // keyboard is the key dispatched based on the active pane.
 func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
-	// A sticky flash (yank) stays up until the operator does something. Any key
-	// dismisses it, including one that goes on to do unrelated work: reading the
-	// path was the only thing pending, and pressing a key says they are done.
-	// Only the flag is cleared, never m.flash, so timed messages are unaffected.
+	// A sticky flash (a yank, a refusal, an error) stays up until the operator
+	// does something. Any key dismisses it, including one that goes on to do
+	// unrelated work: reading it was the only thing pending, and pressing a key
+	// says they are done. Only the flag is cleared, never m.flash, so timed
+	// messages are unaffected.
 	m.flashSticky = false
 
 	// The search prompt consumes every key while it is open, on every pane — checked first,
@@ -366,7 +367,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 				// what sorting by nothing already does. Flash rather than silently
 				// ignoring the key, so a modal that swallows everything else does not
 				// read as broken here.
-				m.setFlash(string(id) + " is the chronological order")
+				m.refuse(string(id) + " is the chronological order")
 			case m.sortCol != id:
 				m.sortCol, m.sortDesc = id, true
 			case m.sortDesc:
@@ -800,7 +801,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if half == nil {
 			// The section's own note says why the half is missing, and what to do.
 			lost := rowLost(m.detailRow, nil, 0, m.lostRef(m.events[m.selectedSess]))
-			m.setFlash("nothing to yank: " + missingNote(m.detailRow, sectionOf(m.detailCursorPath), lost))
+			m.refuse("nothing to yank: " + missingNote(m.detailRow, sectionOf(m.detailCursorPath), lost))
 			return nil
 		}
 		path, err := yankEventToFile(half)
@@ -808,7 +809,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// Sticky, like the success case: checkYankDir's message names the
 			// directory and the chmod that fixes it, which is useless if it
 			// disappears after three seconds while the success path persists.
-			m.setStickyFlash("yank failed: " + err.Error())
+			m.fail("yank failed: " + err.Error())
 		} else {
 			// Say so when the bodies are not in the file. `y` exists to hand an
 			// event to somebody for debugging, and a body-less event that LOOKS
@@ -837,7 +838,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// a bare `agentop` that auto-connected to a local Cortex passes no
 			// --endpoint at all, so it accused the operator of a flag they had
 			// not used and omitted the one that would have helped.
-			m.setFlash("no pipeline to edit here — run `agentop --kubernetes` to pick a pod, or point agentop at a Cortex running on this machine")
+			m.refuse("no pipeline to edit here — run `agentop --kubernetes` to pick a pod, or point agentop at a Cortex running on this machine")
 			return nil
 		}
 		if m.editState.phase != editPhaseDone {
@@ -1103,14 +1104,27 @@ func (m *model) pageActivePane(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-// setFlash shows a transient message in the footer for flashDuration.
-func (m *model) setFlash(s string) {
+// notify shows s in the footer. A sticky note stays until the next keypress, and
+// anything else lasts flashDuration; a sticky refusal or error stays until both
+// have passed. The latest notice replaces the one before it.
+func (m *model) notify(s string, tone flashTone, sticky bool) {
 	m.flash = s
+	m.flashTone = tone
+	m.flashSticky = sticky
 	m.flashUntil = time.Now().Add(flashDuration)
-	// Explicitly clear: a timed message arriving after a sticky one must not
-	// inherit its stickiness.
-	m.flashSticky = false
+	if sticky && tone == toneNote {
+		m.flashUntil = time.Time{}
+	}
 }
+
+// setFlash shows a note for flashDuration.
+func (m *model) setFlash(s string) { m.notify(s, toneNote, false) }
+
+// refuse says why a key did nothing, until the next keypress (see notify).
+func (m *model) refuse(s string) { m.notify(s, toneRefusal, true) }
+
+// fail reports a failed action until the next keypress (see notify).
+func (m *model) fail(s string) { m.notify(s, toneError, true) }
 
 // persistSettings hands the current Settings to the save hook, if one is wired.
 //
@@ -1128,7 +1142,8 @@ func (m *model) persistSettings() {
 		return
 	}
 	if err := m.save(Settings); err != nil {
-		m.setFlash("could not save settings: " + err.Error())
+		// Timed, because most view changes save again.
+		m.notify("could not save settings: "+err.Error(), toneError, false)
 	}
 }
 
@@ -1147,20 +1162,15 @@ func (m *model) persistTimeline() {
 	m.persistSettings()
 }
 
-// setStickyFlash shows a message that stays until the next keypress. For yank,
-// where the whole point is giving the operator time to read or copy a path —
-// flashDuration is shared with ten other producers, so lengthening it is not an
-// option, and three seconds is not enough to transcribe a filename.
-func (m *model) setStickyFlash(s string) {
-	m.flash = s
-	// Clear the deadline a previous timed flash may have left in the future.
-	// Once a keypress clears flashSticky, footerView falls back to the
-	// time.Now().Before(flashUntil) arm — so a stale deadline would keep the
-	// yanked path on screen for the remainder of the old timer instead of
-	// disappearing on the keypress.
-	m.flashUntil = time.Time{}
-	m.flashSticky = true
-}
+// setStickyFlash shows a note until the next keypress. For yank, where the
+// whole point is giving the operator time to read or copy a path: three seconds
+// is not enough to transcribe a filename.
+//
+// notify clears the deadline a previous timed flash may have left in the
+// future. Once a keypress clears flashSticky, footerView falls back to the
+// time.Now().Before(flashUntil) arm, so a stale deadline would keep the yanked
+// path on screen after the keypress.
+func (m *model) setStickyFlash(s string) { m.notify(s, toneNote, true) }
 
 // helpView renders the keybinding hint line for the current pane. Short
 // enough to fit on a single row at 80 cols.

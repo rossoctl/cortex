@@ -676,9 +676,9 @@ type model struct {
 	flash      string
 	flashUntil time.Time
 	// flashSticky keeps the current flash up until the next keypress instead of
-	// expiring on flashUntil. Set only by setStickyFlash (yank), so every other
-	// flash producer keeps its timed behaviour.
+	// expiring on flashUntil: yank, refusals and errors (see notify).
 	flashSticky   bool
+	flashTone     flashTone
 	width, height int
 	// bodyHeight is the inner height available to panes (terminal height
 	// minus title + footer). Cached by layout() so rebuildEventsTable can
@@ -1635,7 +1635,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.err != nil:
 			// The `A` press cannot open a pane whose contents failed to load, and it must not
 			// fail silently either.
-			m.setFlash("agents: " + msg.err.Error())
+			m.fail("agents: " + msg.err.Error())
 		default:
 			// msg.from, not m.pane: the caller was resolved when `A` was pressed, and this
 			// runs a round trip later. See agentRowsLoadedMsg.from.
@@ -1887,7 +1887,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case catalogLoadedMsg:
 		if msg.err != nil {
-			m.setFlash("catalog fetch failed: " + msg.err.Error())
+			m.fail("catalog fetch failed: " + msg.err.Error())
 			return m, nil
 		}
 		m.catalog = msg.catalog
@@ -1958,7 +1958,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Older than the tail the snapshot holds: say so rather than leave the cursor
 				// somewhere the operator did not ask for.
 				m.revealSeq, m.revealSess = 0, ""
-				m.setFlash("that event is older than the loaded tail — the first row loads earlier pages")
+				m.refuse("that event is older than the loaded tail — the first row loads earlier pages")
 			}
 		}
 		// AND THE SESSIONS ROW, because the rebase above changed this session's CTX(1M)
@@ -2097,7 +2097,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.revealSess == strings.TrimPrefix(msg.where, "snapshot ") {
 				m.revealSeq, m.revealSess = 0, ""
 			}
-			m.setFlash(msg.where + " failed: " + msg.err.Error())
+			m.fail(msg.where + " failed: " + msg.err.Error())
 			// A failed tail snapshot has to re-arm [t] and leave the paged window
 			// described as it stands, rather than stranding the operator on a middle
 			// page whose footer claims a refresh is under way.
@@ -2343,7 +2343,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			)
 			if mErr != nil {
 				if bg {
-					m.setFlash("hot-reload failed: " + reason + "; rollback build failed too")
+					m.fail("hot-reload failed: " + reason + "; rollback build failed too")
 					m.editState = editState{phase: editPhaseDone}
 					return m, nil
 				}
@@ -2374,10 +2374,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		rbTarget := describeTarget(m.editState.store)
 		if bg {
 			if msg.Err != nil {
-				m.setFlash("hot-reload failed: " + msg.ReloadErr +
+				m.fail("hot-reload failed: " + msg.ReloadErr +
 					"; rollback failed: " + msg.Err.Error())
 			} else {
-				m.setFlash("hot-reload failed: " + msg.ReloadErr +
+				m.fail("hot-reload failed: " + msg.ReloadErr +
 					"; rolled back to previous " + rbTarget.Noun)
 			}
 			m.editState = editState{phase: editPhaseDone}

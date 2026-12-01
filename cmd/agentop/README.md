@@ -848,6 +848,11 @@ Layered on top of all of them:
   which `g`/`G` and the pinned close hint are what make affordable. The
   overlay is the one surface with no width or height budget to defend,
   so it is where completeness belongs.
+- **Footer notices**: a refused key says why in amber, and a failed action
+  says so in red. Both stay until the next key and at least three seconds,
+  cut in the middle when too long. A yank's path and a server switch's result
+  stay until the next key. Other notices, including a failed settings save,
+  last three seconds.
 
 ## Keybindings
 
@@ -881,7 +886,7 @@ Layered on top of all of them:
 | `↑` `↓` / `k` `j` | timeline | scroll the agent rows, then the host rows, when they do not all fit |
 | `Enter` | timeline | open the events pane at the cursor's first tool |
 | `Esc` | timeline | back to the pane it was opened from |
-| `$` | every pane except the two pickers, usage and timeline | expand the band into a breakdown — where the money went by rate tier, and who spent it by model, endpoint or agent — in place, so the table stays on screen. `$` again closes it; `Esc` does not, so it always backs out of the pane in one press. Needs 27 rows; refuses on the two pickers (nothing is connected yet), on the usage pane, which is already a breakdown with its own cycles, and on the timeline, whose `w` is its window. On the agents pane the breakdown — and the band above it, and the title — is scoped to the highlighted row, the same agent `↵` would scope to, read but never committed, and follows the cursor; leaving the pane returns both to the committed scope |
+| `$` | every pane except the two pickers, usage and timeline | expand the band into a breakdown — where the money went by rate tier, and who spent it by model, endpoint or agent — in place, so the table stays on screen. `$` again closes it; `Esc` does not, so it always backs out of the pane in one press. Needs 29 rows; refuses on the two pickers (nothing is connected yet), on the usage pane, which is already a breakdown with its own cycles, and on the timeline, whose `w` is its window. On the agents pane the breakdown — and the band above it, and the title — is scoped to the highlighted row, the same agent `↵` would scope to, read but never committed, and follows the cursor; leaving the pane returns both to the committed scope |
 | `a` | while the breakdown is open | cycle the axis: model / endpoint / agent. Not `g`, which is the global "jump to top" |
 | `w` | while the breakdown is open | cycle the span: the band's four — last 1h / today / 7 days / month. Without a cost ledger only the hour is distinct; see [Spans and the cost ledger](#spans-and-the-cost-ledger) |
 | `w` | agents | cycle the pane's window, drawer open or not: the rows, the title and the breakdown move together through the same four spans. Opens on today; the drawer's own span on other panes is left alone |
