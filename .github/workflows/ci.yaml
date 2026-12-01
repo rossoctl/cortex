@@ -50,8 +50,83 @@ jobs:
         env:
           SKIP: ai-assisted-by-trailer
 
+  # Which jobs a PR needs. On a PR, a job runs only when the PR changes a file that the job
+  # reads. A push (main, release-*) runs every job, so each merge result is still tested in
+  # full. A change to this workflow or to go.work also runs every job. A skipped job reports
+  # success, so it does not block a merge. A failure here fails the run. Pre-commit, plugin
+  # profiles, Python tests and the tidy check read files from the whole repo, so they always run.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core: ${{ steps.paths.outputs.core }}
+      cmd: ${{ steps.paths.outputs.cmd }}
+      laptop: ${{ steps.paths.outputs.laptop }}
+      cpex: ${{ steps.paths.outputs.cpex }}
+      readme: ${{ steps.paths.outputs.readme }}
+      sparc: ${{ steps.paths.outputs.sparc }}
+      proxyinit: ${{ steps.paths.outputs.proxyinit }}
+      installsh: ${{ steps.paths.outputs.installsh }}
+      installps1: ${{ steps.paths.outputs.installps1 }}
+      notes: ${{ steps.paths.outputs.notes }}
+      promote: ${{ steps.paths.outputs.promote }}
+      linkage: ${{ steps.paths.outputs.linkage }}
+      central: ${{ steps.paths.outputs.central }}
+    steps:
+      # A PR run checks out the PR's merge commit. Depth 2 gives its first parent, the base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Match the changed files to jobs
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          all=false
+          files=
+          if [ "$EVENT" = pull_request ]; then
+            # --no-renames: a file moved out of core/ must count as a core/ change too.
+            files=$(git diff --no-renames --name-only HEAD^1 HEAD)
+            printf '%s\n' "$files"
+            if grep -qE '^(\.github/workflows/ci\.yaml|go\.work(\.sum)?)$' <<<"$files"; then all=true; fi
+          else
+            all=true
+          fi
+          want() {
+            local v=false
+            if [ "$all" = true ] || grep -qE "$2" <<<"$files"; then v=true; fi
+            echo "$1=$v" | tee -a "$GITHUB_OUTPUT"
+          }
+          want core '^core/'
+          want laptop '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/'
+          want cpex '^(core|cmd/cortex|cmd/cortex-cpex|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$'
+          want readme '^(core|cmd/agentop|scripts/readme-demo|docs/assets)/'
+          want sparc '^deploy/sparc-service/'
+          want proxyinit '^deploy/proxy-init/'
+          want installsh '^scripts/install(_test)?\.sh$|^\.github/workflows/release-binaries\.yaml$|^Makefile$'
+          want installps1 '^scripts/install(_test)?\.ps1$'
+          want notes '^scripts/release_notes'
+          want promote '^scripts/release_promote|^\.github/workflows/release-'
+          want linkage '^scripts/check-gateway-linkage'
+          want central '^deploy/central/'
+          # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
+          # on scripts/dev/, for go-test-shards.sh. The profile builds read scripts/profile-tags.
+          cmd=()
+          for b in cortex cortex-envoy agentop; do
+            extra='scripts/profile-tags'
+            [ "$b" = agentop ] && extra='scripts/dev'
+            if [ "$all" = true ] || grep -qE "^(core|cmd/${b}|${extra})/" <<<"$files"; then cmd+=("\"${b}\""); fi
+          done
+          echo "cmd=[$(IFS=,; echo "${cmd[*]}")]" | tee -a "$GITHUB_OUTPUT"
+
   go-ci-core:
     name: Go CI (core)
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -88,6 +163,8 @@ jobs:
   # code. The Linux job above covers the /proc implementation.
   go-ci-core-macos:
     name: Go CI (core peerproc, macOS)
+    needs: changes
+    if: needs.changes.outputs.laptop == 'true'
     runs-on: macos-latest
     # Each go test below has a -timeout well inside this, so a hung test fails its step
     # with the name of the test and every goroutine's stack. Without one, go test's 10m
@@ -167,6 +244,8 @@ jobs:
   # No -race: the race detector needs cgo and a C toolchain on the runner.
   go-ci-windows:
     name: Go CI (Windows build, archive and ledger)
+    needs: changes
+    if: needs.changes.outputs.laptop == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -276,6 +355,8 @@ jobs:
   # and only when a PR touches the code or pins it depends on.
   go-ci-cpex:
     name: Go CI (cpex plugin, cgo)
+    needs: changes
+    if: needs.changes.outputs.cpex == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
@@ -288,46 +369,25 @@ jobs:
       GOTOOLCHAIN: auto
       CGO_ENABLED: "1"
     steps:
-      # bash and git first: checkout needs git for the history the change
-      # check reads, and every run step uses bash.
+      # bash first: every run step uses it. git gives checkout a real clone.
       - name: Install build tools
         shell: sh
         run: apk add --no-cache bash git gcc musl-dev curl cosign
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Check for cpex changes
-        id: changes
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          pattern='^(core/|cmd/cortex/|cmd/cortex-cpex/|scripts/profile-tags/|scripts/fetch-cpex-ffi\.sh$|\.github/workflows/ci\.yaml$)'
-          if git diff --name-only "$BASE_SHA" HEAD | grep -qE "$pattern"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "No cpex-related changes; skipping."
-          fi
-
       - name: Fetch the pinned CPEX FFI
-        if: steps.changes.outputs.run == 'true'
         run: |
           set -euo pipefail
+          # The container's user does not own the checkout. Without this, git (and go build's
+          # VCS stamp) refuses the repo.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           dir=$(CPEX_FFI_TARGET=linux-amd64-musl CPEX_FFI_DEST="$RUNNER_TEMP/cpex-ffi" bash scripts/fetch-cpex-ffi.sh)
           echo "CGO_LDFLAGS=-L${dir} -lcpex_ffi -lm" >> "$GITHUB_ENV"
 
       - name: Download modules
-        if: steps.changes.outputs.run == 'true'
         working-directory: .
         run: |
           for m in core cmd/cortex; do
@@ -335,7 +395,6 @@ jobs:
           done
 
       - name: Vet and test core/plugins/cpex
-        if: steps.changes.outputs.run == 'true'
         working-directory: core
         run: |
           go vet -tags cpex ./plugins/cpex/...
@@ -344,7 +403,6 @@ jobs:
       # cmd/cortex is the binary for both cpex artifacts: the authbridge-cpex
       # image (the `cpex` profile) and full plus cpex (`fullcpex`).
       - name: Vet, build and test cmd/cortex with cpex
-        if: steps.changes.outputs.run == 'true'
         working-directory: cmd/cortex
         run: |
           set -euo pipefail
@@ -406,6 +464,8 @@ jobs:
   # core/storage/redis is its own module, so `go test ./...` in core/ skips it.
   go-ci-redis:
     name: Go CI (core/storage/redis)
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -440,6 +500,8 @@ jobs:
   # makes those settles miss.
   go-ci-readme-demo:
     name: Go CI (README demo, ${{ matrix.leg }})
+    needs: changes
+    if: needs.changes.outputs.readme == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -485,24 +547,25 @@ jobs:
 
   go-ci-authbridge-cmd:
     name: Go CI (authbridge ${{ matrix.binary }})
+    needs: changes
+    if: needs.changes.outputs.cmd != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # cortex, cortex-envoy and agentop: the changes job lists the ones a PR needs, and a
+      # push lists all three.
+      # agentop is published by release-binaries.yaml, so it has to build
+      # under GOWORK=off here too. Omitting it let a missing go.sum entry
+      # for a core transitive dep reach main: the workspace build used
+      # everywhere else resolved it, and the per-module release build did
+      # not — surfacing only when a tag was cut.
+      # Any cmd/* module absent from every workflow drifts this way: the
+      # workspace hides exactly this class of breakage. (cmd/cortex's cpex
+      # builds need CGO and libcpex_ffi.a from a pinned release, so
+      # go-ci-cpex covers them instead.)
       matrix:
-        binary:
-          - cortex
-          - cortex-envoy
-          # agentop is published by release-binaries.yaml, so it has to build
-          # under GOWORK=off here too. Omitting it let a missing go.sum entry
-          # for a core transitive dep reach main: the workspace build used
-          # everywhere else resolved it, and the per-module release build did
-          # not — surfacing only when a tag was cut.
-          - agentop
-          # Any cmd/* module absent from every workflow drifts this way: the
-          # workspace hides exactly this class of breakage. (cmd/cortex's cpex
-          # builds need CGO and libcpex_ffi.a from a pinned release, so
-          # go-ci-cpex covers them instead.)
+        binary: ${{ fromJSON(needs.changes.outputs.cmd) }}
     defaults:
       run:
         working-directory: cmd/${{ matrix.binary }}
@@ -609,6 +672,8 @@ jobs:
 
   proxy-init-iptables:
     name: proxy-init iptables rules
+    needs: changes
+    if: needs.changes.outputs.proxyinit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -664,6 +729,8 @@ jobs:
   # credentials.
   python-test-sparc:
     name: Python Tests (sparc-service)
+    needs: changes
+    if: needs.changes.outputs.sparc == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -688,6 +755,8 @@ jobs:
   # returning the OLDEST release shipped past it.
   install-script:
     name: install.sh tests
+    needs: changes
+    if: needs.changes.outputs.installsh == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -703,6 +772,8 @@ jobs:
   # install) and PowerShell 7 (from GitHub, as the one-liner does).
   install-ps1:
     name: install.ps1 tests
+    needs: changes
+    if: needs.changes.outputs.installps1 == 'true'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -731,6 +802,8 @@ jobs:
   # would otherwise surface as a release page missing its change list.
   release-notes-script:
     name: release_notes.sh tests
+    needs: changes
+    if: needs.changes.outputs.notes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -743,6 +816,8 @@ jobs:
   # regression would otherwise surface as a release that never becomes Latest.
   release-promote-script:
     name: release_promote.sh tests
+    needs: changes
+    if: needs.changes.outputs.promote == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -755,6 +830,8 @@ jobs:
   # regression in it would show only on a release.
   gateway-linkage-script:
     name: check-gateway-linkage.sh tests
+    needs: changes
+    if: needs.changes.outputs.linkage == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -768,6 +845,8 @@ jobs:
   # kubeconform. The live smoke test needs the cluster and is not run here.
   central-stack:
     name: Central metrics stack checks
+    needs: changes
+    if: needs.changes.outputs.central == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
