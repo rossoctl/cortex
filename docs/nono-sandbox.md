@@ -40,12 +40,20 @@ agentop server use gw1 --agent claude-code                                      
 agentop server                                                                      # lists the servers
 ```
 
-These gateways use HTTPS on port 443, which Cortex's TLS bridge decrypts by default.
-An HTTPS gateway on a port other than 443 or 8443, such as `:4000`, must have its port
-listed in `tls_bridge.ports` in `~/.cortex/config.yaml`, or move to one of the bridged
-ports. Otherwise Cortex keeps the connection as an opaque `CONNECT` tunnel and neither
-routes the request nor swaps in the key
-([details](agents/claude-code.md#router-behavior)).
+These gateways use HTTPS on port 443, which Cortex's TLS bridge decrypts by default,
+as it does 8443. An HTTPS gateway on another port, such as `:4000`, stays an opaque
+`CONNECT` tunnel: Cortex neither routes the request nor swaps in the key
+([details](agents/claude-code.md#router-behavior)). To have Cortex decrypt it, add
+`ports` to the `tls_bridge` block of `~/.cortex/config.yaml`. The list replaces the
+default ports, so keep 443 and 8443 in it:
+
+```yaml
+tls_bridge:
+  # ...the keys already here stay as they are
+  ports: [443, 8443, 4000]
+```
+
+Then run `agentop service restart`. Cortex reads `tls_bridge` only when it starts.
 
 To switch, run `agentop server use` again. New sessions go to the new server. See
 [Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server).
