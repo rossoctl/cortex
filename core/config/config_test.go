@@ -932,6 +932,7 @@ func TestConfig_TLSBridgeBlockDecodes(t *testing.T) {
 		"  mode: enabled\n" +
 		"  ca_dir: /etc/authbridge/tls-bridge-ca\n" +
 		"  passthrough_hosts: [\"pinned.example.com\"]\n" +
+		"  passthrough_hosts_extra: [\"github.example.com\", \"*.registry.example.com\"]\n" +
 		"  ports: [443, 9443]\n")
 	p := filepath.Join(t.TempDir(), "cfg.yaml")
 	if err := os.WriteFile(p, y, 0o600); err != nil {
@@ -946,6 +947,9 @@ func TestConfig_TLSBridgeBlockDecodes(t *testing.T) {
 	}
 	if len(cfg.TLSBridge.PassthroughHosts) != 1 || len(cfg.TLSBridge.Ports) != 2 {
 		t.Fatalf("passthrough_hosts/ports did not decode: %+v", cfg.TLSBridge)
+	}
+	if len(cfg.TLSBridge.PassthroughHostsExtra) != 2 || cfg.TLSBridge.PassthroughHostsExtra[0] != "github.example.com" {
+		t.Fatalf("passthrough_hosts_extra did not decode: %+v", cfg.TLSBridge.PassthroughHostsExtra)
 	}
 }
 

@@ -320,8 +320,15 @@ type TLSBridgeConfig struct {
 	UpstreamInsecure bool `yaml:"upstream_insecure" json:"upstream_insecure"`
 	// PassthroughHosts are hosts to tunnel (never intercept). Distinct from
 	// listener.skip_hosts, which bypasses the whole pipeline; these still run the
-	// egress gate, they just aren't TLS-terminated.
+	// egress gate, they just aren't TLS-terminated. Set, it replaces the built-in default
+	// list; `passthrough_hosts: []` intercepts every host but PassthroughHostsExtra.
 	PassthroughHosts []string `yaml:"passthrough_hosts" json:"passthrough_hosts"`
+	// PassthroughHostsExtra are more hosts to tunnel, added to whichever list applies:
+	// PassthroughHosts when set, the built-in default list otherwise (none under
+	// fail_closed). So passing one more host through, such as a GitHub Enterprise server
+	// or an internal registry, does not mean copying the default list into
+	// PassthroughHosts and keeping the copy current by hand (#2149).
+	PassthroughHostsExtra []string `yaml:"passthrough_hosts_extra" json:"passthrough_hosts_extra"`
 	// Ports is the set of TCP ports to intercept as TLS. Empty => {443, 8443}.
 	// Only HTTP(S)-bearing ports belong here: the bridge serves the decrypted
 	// stream as HTTP/1.1 or h2, so terminating a non-HTTP TLS protocol (LDAPS,

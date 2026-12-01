@@ -2,6 +2,7 @@ package tlsbridge
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,6 +24,12 @@ type DecisionOpts struct {
 	// vs `passthrough_hosts: []`), which is what makes the default overridable
 	// without a second config field.
 	SkipHosts []string
+	// ExtraSkipHosts (passthrough_hosts_extra) are host patterns tunnelled in addition to
+	// whichever list applies: SkipHosts when set, DefaultPassthroughHosts otherwise (none
+	// under FailClosed). An operator who needs one more host, a GitHub Enterprise server
+	// say, lists only that host, instead of copying the defaults into SkipHosts and keeping
+	// the copy in step with each release (#2149).
+	ExtraSkipHosts []string
 	// FailClosed drops DefaultPassthroughHosts: a nil SkipHosts tunnels nothing.
 	FailClosed bool
 }
@@ -33,7 +40,8 @@ type Decision struct {
 }
 
 // DefaultPassthroughHosts are the hosts the bridge does not intercept unless the
-// operator sets passthrough_hosts explicitly.
+// operator sets passthrough_hosts explicitly. passthrough_hosts_extra adds to them
+// without replacing them.
 //
 // Every entry is developer tooling, and the reasoning is the same for all of
 // them: no plugin can read this traffic. inference-parser, the MCP/A2A parsers
@@ -140,7 +148,14 @@ func NewDecision(o DecisionOpts) (*Decision, error) {
 	if patterns == nil && !o.FailClosed {
 		patterns = DefaultPassthroughHosts
 	}
-	m, err := skiphost.New(patterns)
+	// The extra list is checked on its own first, so an error names the key the bad
+	// pattern is in.
+	if _, err := skiphost.New(o.ExtraSkipHosts); err != nil {
+		return nil, fmt.Errorf("tlsbridge: passthrough_hosts_extra: %w", err)
+	}
+	// A new slice, so neither DefaultPassthroughHosts nor the caller's SkipHosts is
+	// written to.
+	m, err := skiphost.New(slices.Concat(patterns, o.ExtraSkipHosts))
 	if err != nil {
 		return nil, fmt.Errorf("tlsbridge: passthrough_hosts: %w", err)
 	}

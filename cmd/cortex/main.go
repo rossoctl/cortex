@@ -1058,19 +1058,10 @@ func main() {
 			slog.Warn("tls-bridge: re-origination does NOT verify the upstream TLS cert", "upstream_insecure", true)
 		}
 		minter := tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})
-		var ports map[int]bool // nil => NewDecision defaults to {443, 8443}
-		if len(cfg.TLSBridge.Ports) > 0 {
-			ports = make(map[int]bool, len(cfg.TLSBridge.Ports))
-			for _, p := range cfg.TLSBridge.Ports {
-				ports[p] = true
-			}
-		}
 		// A bad passthrough pattern is fatal rather than ignored: silently not
 		// matching presents as "the bridge broke my tool", with nothing tying the
 		// symptom back to the typo.
-		decision, derr := tlsbridge.NewDecision(tlsbridge.DecisionOpts{
-			Ports: ports, SkipHosts: cfg.TLSBridge.PassthroughHosts, FailClosed: cfg.TLSBridge.FailClosed,
-		})
+		decision, derr := tlsbridge.NewDecision(bridgeDecisionOpts(cfg.TLSBridge))
 		if derr != nil {
 			fatalf("tls-bridge: %v", derr)
 		}
