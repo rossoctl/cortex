@@ -674,14 +674,6 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// contract (agent/agent.go) is that a host removes them before it forwards a request. Deferred,
 	// so this call reads them first (agentall.IsClientCompaction reads x-context-guru-request-kind).
 	defer stripOwnHeaders(pctx)
-	// x-context-guru-bypass skips the whole pipeline and forwards the request unchanged,
-	// the same check the context-guru proxy and the bifrost adapter use (apply.Bypassed).
-	// The deferred stripOwnHeaders above still removes the header before the request goes
-	// upstream.
-	if apply.Bypassed(pctx.Headers) {
-		pctx.Skip("bypass")
-		return cont
-	}
 	if !p.gated(pctx.Path) {
 		return cont
 	}
@@ -709,6 +701,15 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			p.keeper.Arrive(key)
 			pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
 		}
+	}
+	// x-context-guru-bypass skips the rewrite steps and forwards the request unchanged, the
+	// same check the context-guru proxy and the bifrost adapter use (apply.Bypassed). The
+	// thread resolution and keeper Arrive above still run, like the proxy's lifecycle.Prepare,
+	// so a bypassed request still keeps its thread's keep-alive accounting in balance; only
+	// the deferred stripOwnHeaders and this early return skip the rewrite.
+	if apply.Bypassed(pctx.Headers) {
+		pctx.Skip("bypass")
+		return cont
 	}
 	if p.pipe == nil || len(pctx.Body) == 0 {
 		return cont
