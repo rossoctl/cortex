@@ -112,11 +112,11 @@ To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_M
 
 ## Update
 
-`agentop update` does not run on Windows yet. To update:
+`agentop update` does not run on Windows yet. To update, run the install one-liner again. Then restart `cortex --local` (`Ctrl-C` in its terminal, and start it again in a new terminal) to run the new version.
 
-1. Stop `cortex` and `agentop observe` (`Ctrl-C` in their terminals). Windows cannot replace a program while it runs.
-2. Run the install one-liner again.
-3. Start `cortex --local` again in a new terminal.
+You don't need to stop anything first. Windows cannot write over a program while it runs, but it can rename one: so the installer renames a `cortex.exe` or `agentop.exe` that is in use to `<name>.exe.old-<time>` and puts the new one in its place. What is running, such as an `agentop exec` session or `agentop observe`, keeps running on the old copy until it exits; what starts next gets the new version. The next install deletes the old copies that nothing uses any more.
+
+If the installer says `Could not replace ...: another program holds it open`, another program holds the file open without letting it be renamed (an antivirus scan, for example). Close it, or wait, and run the installer again: nothing was changed.
 
 ## Uninstall
 
@@ -124,7 +124,7 @@ To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_M
 
 1. Disconnect each agent you connected: `agentop configure <agent> disable`. Then restart the agent.
 2. Stop the proxy: `Ctrl-C` in its terminal.
-3. Delete `agentop.exe` and `cortex.exe`, and remove their folder from your user `Path` if you added it only for them.
+3. Delete `agentop.exe` and `cortex.exe` (and any `agentop.exe.old-*` or `cortex.exe.old-*` an update left beside them), and remove their folder from your user `Path` if you added it only for them.
 4. Optional, and separate: delete `~/.cortex`. That deletes everything Cortex kept, including the session archive, the cost ledger and the TLS bridge's CA.
 
 ## Not on Windows yet

@@ -20,7 +20,8 @@
 # macOS and Linux, and shows what that config's metrics push sends and how to stop it.
 # -NoMetricsPush writes it with the push off. A config that is there already is kept as it is. It
 # needs no administrator rights and changes nothing machine-wide. Running it again installs over
-# the same files. Works in Windows PowerShell 5.1 and PowerShell 7.
+# the same files, while cortex or agentop is running too: a file in use is renamed aside
+# (<name>.exe.old-<time>) and removed by a later run. Works in Windows PowerShell 5.1 and PowerShell 7.
 #
 # Not done on Windows yet (#1520): a background service, `agentop setup`, `update` and
 # `uninstall`. See docs/windows.md.
@@ -182,6 +183,98 @@ param(
         if (-not $NoBroadcast -and -not (Test-PathHasDir $env:Path $Dir)) { $env:Path = $env:Path.TrimEnd(';') + ';' + $Dir }
     }
 
+    # Test-Writable reports whether File can be opened for writing with no one else sharing it:
+    # whether Copy-Item could replace it in place.
+    function Test-Writable([string]$File) {
+        try { [IO.File]::Open($File, 'Open', 'ReadWrite', 'None').Dispose(); return $true } catch { return $false }
+    }
+
+    # Remove-OldCopy deletes what Install-Executable left in Dir on an earlier run and nothing uses
+    # any more: the old copies (<name>.exe.old-<17 digits>), and a new file a run that died left
+    # unplaced (<name>.exe.new-<17 digits>). Only agentop's and cortex's: the folder is shared
+    # (~\.local\bin holds other tools' files), so nothing else is touched. One still in use stays.
+    function Remove-OldCopy([string]$Dir) {
+        if (-not (Test-Path -LiteralPath $Dir)) { return }
+        foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File)) {
+            if ($f.Name -match '^(agentop|cortex)\.exe\.(old|new)-\d{17}$') {
+                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { }
+            }
+        }
+    }
+
+    # Install-Executable puts each staged exe in Dir and returns the names of the targets that were
+    # in use or could not be written. Windows will not write over a running program, but it does
+    # rename one, so the install is done with renames only:
+    #   1. each new file is copied beside its target as <name>.exe.new-<time>;
+    #   2. each target is renamed aside to <name>.exe.old-<time>, and its new file takes its name;
+    #   3. the old copies nothing holds are deleted; one still in use (an agentop.exe that an
+    #      `agentop exec` session runs) stays, and a later install removes it.
+    # What runs keeps running from its old copy, and what starts next gets the new version. A
+    # failure at any step undoes every step before it, so no target is ever missing, half written,
+    # or of a different version than the other: a target held open without sharing delete (an
+    # antivirus scan) cannot be renamed, and stops the install with nothing changed.
+    function Install-Executable([IO.FileInfo[]]$Exe, [string]$Dir) {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        # One stamp for the run, that no file in Dir already has.
+        $t = Get-Date
+        do {
+            $stamp = $t.ToString('yyyyMMddHHmmssfff')
+            $t = $t.AddMilliseconds(1)
+            $taken = @($Exe | Where-Object {
+                (Test-Path -LiteralPath (Join-Path $Dir "$($_.Name).old-$stamp")) -or (Test-Path -LiteralPath (Join-Path $Dir "$($_.Name).new-$stamp"))
+            })
+        } while ($taken.Count)
+        $plan = @(foreach ($e in $Exe) {
+            $dest = Join-Path $Dir $e.Name
+            [pscustomobject]@{
+                Name = $e.Name; Source = $e.FullName; Dest = $dest; New = "$dest.new-$stamp"; Aside = "$dest.old-$stamp"
+                Existed = (Test-Path -LiteralPath $dest); Busy = $false; MovedAside = $false; InPlace = $false
+            }
+        })
+        try {
+            foreach ($p in $plan) {
+                try { Copy-Item -LiteralPath $p.Source -Destination $p.New -ErrorAction Stop }
+                catch { throw "Could not write $($p.New) ($($_.Exception.Message)). Nothing was changed." }
+                Unblock $p.New
+            }
+            foreach ($p in $plan) {
+                if ($p.Existed) {
+                    $p.Busy = -not (Test-Writable $p.Dest)
+                    try { [IO.File]::Move($p.Dest, $p.Aside) }
+                    catch { throw "Could not replace $($p.Dest): another program holds it open and does not let it be renamed (an antivirus scan, say). Close that program, or stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
+                    $p.MovedAside = $true
+                }
+                try { [IO.File]::Move($p.New, $p.Dest) }
+                catch { throw "Could not put the new $($p.Name) in place ($($_.Exception.Message)). Nothing was changed." }
+                $p.InPlace = $true
+            }
+        } catch {
+            $err = $_.Exception.Message
+            # Undone in reverse: each new file out of its target's name, each old one back under it.
+            $lost = @()
+            $rev = @($plan)
+            [array]::Reverse($rev)
+            foreach ($p in $rev) {
+                try {
+                    if ($p.InPlace) { [IO.File]::Delete($p.Dest); $p.InPlace = $false }
+                    if ($p.MovedAside) { [IO.File]::Move($p.Aside, $p.Dest); $p.MovedAside = $false }
+                } catch { $lost += "$($p.Aside) (rename it to $($p.Name))" }
+            }
+            foreach ($p in $plan) { Remove-Item -LiteralPath $p.New -Force -ErrorAction SilentlyContinue }
+            if ($lost) {
+                throw ($err.Replace(' Nothing was changed.', '') + " Putting the old files back failed too; do it by hand: " + ($lost -join '; ') + '.')
+            }
+            throw $err
+        }
+        foreach ($p in $plan) {
+            if ($p.MovedAside -and -not $p.Busy) {
+                try { [IO.File]::Delete($p.Aside) } catch { $p.Busy = $true }
+            }
+            Write-Step "Installed $($p.Dest)"
+        }
+        return @($plan | Where-Object { $_.Busy } | ForEach-Object { $_.Name })
+    }
+
     # Initialize-CortexConfig has the installed cortex write ~/.cortex/config.yaml under
     # CortexHome (cortex reads the home folder from USERPROFILE), as agentop setup does on macOS
     # and Linux. Otherwise the first cortex --local writes it and starts pushing metrics, and the
@@ -300,23 +393,9 @@ param(
                 if (-not ($exes | Where-Object Name -eq $want)) { throw "The release has no ${want}: nothing was installed." }
             }
 
-            # Check that every file can be replaced before replacing any: a running cortex.exe
-            # would otherwise fail after agentop.exe was already new, leaving two versions.
-            foreach ($exe in $exes) {
-                $dest = Join-Path $InstallDir $exe.Name
-                if (Test-Path -LiteralPath $dest) {
-                    try { [IO.File]::Open($dest, 'Open', 'ReadWrite', 'None').Dispose() }
-                    catch { throw "Could not write ${dest}: is it running? Stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
-                }
-            }
-
-            New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-            foreach ($exe in $exes) {
-                $dest = Join-Path $InstallDir $exe.Name
-                Copy-Item -LiteralPath $exe.FullName -Destination $dest -Force
-                Unblock $dest
-                Write-Step "Installed $dest"
-            }
+            $inUse = @(Install-Executable $exes $InstallDir)
+            # After the install, so a refused one has deleted nothing.
+            Remove-OldCopy $InstallDir
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -327,6 +406,15 @@ param(
             Add-ToUserPath $InstallDir
         }
 
+        if ($inUse -contains 'cortex.exe') {
+            Write-Step 'cortex.exe was in use or could not be written. A cortex that is running is still the old version: restart it to run the new one (Ctrl-C in its terminal, then cortex --local).'
+        }
+        if ($inUse -contains 'agentop.exe') {
+            Write-Step 'agentop.exe was in use or could not be written. What runs it now (an agentop exec session, agentop observe) keeps the old version until it exits; what starts next gets the new one.'
+        }
+        if ($inUse) {
+            Write-Step "Their old copies stay in $InstallDir as <name>.exe.old-<time>; a later install removes them once nothing uses them."
+        }
         Initialize-CortexConfig (Join-Path $InstallDir 'cortex.exe') $env:USERPROFILE -NoMetricsPush:$NoMetricsPush
 
         Write-Host ''

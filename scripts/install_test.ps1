@@ -131,6 +131,126 @@ try {
         }
     }
 
+    # The install's file step, on staged files. A running program is held the way Windows holds
+    # one: writes refused, a rename allowed (FileShare Read and Delete).
+    $exeFunctions = 'Write-Step', 'Unblock', 'Test-Writable', 'Remove-OldCopy', 'Install-Executable'
+    function New-ExeSet([string]$Dir, [string]$Text) {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        foreach ($n in 'agentop.exe', 'cortex.exe') { [IO.File]::WriteAllText((Join-Path $Dir $n), "$Text $n") }
+        return @(Get-ChildItem -LiteralPath $Dir -Filter '*.exe')
+    }
+
+    Check 'replaces an exe that is running by renaming it aside, and a later run removes the old copy' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'busy'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'busy-stage') 'new'
+        $running = [IO.File]::Open((Join-Path $dir 'agentop.exe'), 'Open', 'Read', 'Read, Delete')
+        try {
+            $inUse = @(Install-Executable $new $dir 6>$null)
+            if (($inUse -join ',') -ne 'agentop.exe') { throw "in use: '$($inUse -join ',')', want agentop.exe" }
+            foreach ($n in 'agentop.exe', 'cortex.exe') {
+                $got = [IO.File]::ReadAllText((Join-Path $dir $n))
+                if ($got -ne "new $n") { throw "$n holds '$got' after the install" }
+            }
+            $aside = @(Get-ChildItem -LiteralPath $dir -Filter 'agentop.exe.old-*')
+            if ($aside.Count -ne 1) { throw "$($aside.Count) old copies of agentop.exe, want 1" }
+            $buf = New-Object byte[] 64
+            $n = $running.Read($buf, 0, 64)
+            if ([Text.Encoding]::UTF8.GetString($buf, 0, $n) -ne 'old agentop.exe') { throw 'the running program no longer reads its own file' }
+        } finally { $running.Dispose() }
+        Remove-OldCopy $dir
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after it was released' }
+    }
+
+    Check 'replaces a program that is really running, which goes on running' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'real'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'real-stage') 'new'
+        # A real program under the target's name: ping, which waits out its count. Windows holds a
+        # running image's file from the moment the process exists, so no wait is needed.
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $dir 'agentop.exe') -Force
+        $p = Start-Process -FilePath (Join-Path $dir 'agentop.exe') -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+        try {
+            if (Test-Writable (Join-Path $dir 'agentop.exe')) { throw 'a running program could be written: the check proves nothing here' }
+            $inUse = @(Install-Executable $new $dir 6>$null)
+            if (($inUse -join ',') -ne 'agentop.exe') { throw "in use: '$($inUse -join ',')', want agentop.exe" }
+            if ([IO.File]::ReadAllText((Join-Path $dir 'agentop.exe')) -ne 'new agentop.exe') { throw 'agentop.exe was not replaced' }
+            if ($p.HasExited) { throw 'the running program stopped' }
+            Remove-OldCopy $dir
+            if (@(Get-ChildItem -LiteralPath $dir -Filter 'agentop.exe.old-*').Count -ne 1) { throw 'the old copy of a running program was deleted, or never made' }
+        } finally {
+            if (-not $p.HasExited) { $p.Kill() }
+            $p.WaitForExit()
+        }
+        Remove-OldCopy $dir
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after the program exited' }
+    }
+
+    Check 'a new file that cannot be written changes nothing' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'nocopy'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'nocopy-stage') 'new'
+        # cortex.exe's new file cannot be read (as on a full disk, its copy fails), after agentop's.
+        $unreadable = [IO.File]::Open((Join-Path $root 'nocopy-stage\cortex.exe'), 'Open', 'Read', 'None')
+        $stopped = $false
+        try { Install-Executable $new $dir 6>$null | Out-Null } catch { $stopped = $true } finally { $unreadable.Dispose() }
+        if (-not $stopped) { throw 'it went on past a new file it could not write' }
+        foreach ($n in 'agentop.exe', 'cortex.exe') {
+            $got = [IO.File]::ReadAllText((Join-Path $dir $n))
+            if ($got -ne "old $n") { throw "$n holds '$got', want it unchanged: the two would differ in version" }
+        }
+        $left = @(Get-ChildItem -LiteralPath $dir -File | Where-Object Name -notin 'agentop.exe', 'cortex.exe')
+        if ($left) { throw "it left $($left.Name -join ', ')" }
+    }
+
+    Check 'cleans up only its own copies, in a folder other tools share' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'shared'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $ours = 'agentop.exe.old-20260101000000000', 'cortex.exe.new-20260101000000000'
+        $theirs = 'python.exe.old-backup', 'uv.exe.old-1', 'mytool.exe.old-20260101000000000', 'agentop.exe.old-keep', 'cortex.exe.old-2026'
+        foreach ($n in $ours + $theirs) { [IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
+        Remove-OldCopy $dir
+        foreach ($n in $ours) { if (Test-Path -LiteralPath (Join-Path $dir $n)) { throw "$n was left" } }
+        foreach ($n in $theirs) { if (-not (Test-Path -LiteralPath (Join-Path $dir $n))) { throw "$n, not the installer's, was deleted" } }
+    }
+
+    Check 'keeps an old copy that is still in use' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'kept'
+        New-ExeSet $dir 'x' | Out-Null
+        $old = Join-Path $dir 'agentop.exe.old-20260101000000000'
+        [IO.File]::WriteAllText($old, 'old')
+        $held = [IO.File]::Open($old, 'Open', 'Read', 'Read') # held: it cannot be deleted
+        try { Remove-OldCopy $dir } finally { $held.Dispose() }
+        if (-not (Test-Path -LiteralPath $old)) { throw 'an old copy still in use was deleted' }
+    }
+
+    Check 'a target that cannot be renamed either stops the install, with nothing changed' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'stuck'
+        New-ExeSet $dir 'old' | Out-Null
+        $new = New-ExeSet (Join-Path $root 'stuck-stage') 'new'
+        $running = [IO.File]::Open((Join-Path $dir 'agentop.exe'), 'Open', 'Read', 'Read, Delete') # renamed first
+        $held = [IO.File]::Open((Join-Path $dir 'cortex.exe'), 'Open', 'Read', 'Read') # no rename
+        $stopped = $false
+        try {
+            Install-Executable $new $dir 6>$null | Out-Null
+        } catch {
+            if ($_.Exception.Message -notmatch 'does not let it be renamed') { throw "stopped for another reason: $($_.Exception.Message)" }
+            $stopped = $true
+        } finally { $running.Dispose(); $held.Dispose() }
+        if (-not $stopped) { throw 'it went on past a file it could neither write nor rename' }
+        foreach ($n in 'agentop.exe', 'cortex.exe') {
+            $got = [IO.File]::ReadAllText((Join-Path $dir $n))
+            if ($got -ne "old $n") { throw "$n holds '$got', want it unchanged" }
+        }
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'a rename was left behind' }
+    }
+
     Check 'writes a new config with cortex, and shows its metrics push notice' {
         . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
         $fake = New-FakeCortex (Join-Path $root 'fake-on')
@@ -255,16 +375,17 @@ try {
             Assert-Installed (Join-Path $root 'relative-bin')
         }
 
-        Check 'refuses to replace a running binary, and changes nothing' {
+        Check 'refuses a binary held open without sharing, and changes nothing' {
             $dir = Join-Path $root 'twice'
             $agentop = Join-Path $dir 'agentop.exe'
             $before = (Get-Item -LiteralPath $agentop).LastWriteTimeUtc
-            $lock = [IO.File]::Open((Join-Path $dir 'cortex.exe'), 'Open', 'Read', 'Read') # as a running exe holds it
+            # Held as a scanner might hold it: no write, and no rename either (no FILE_SHARE_DELETE).
+            $lock = [IO.File]::Open((Join-Path $dir 'cortex.exe'), 'Open', 'Read', 'Read')
             $refused = $false
             try {
                 & $script -Version $Version -InstallDir $dir -NoPath -BaseUrl $url | Out-Null
             } catch {
-                if ($_.Exception.Message -notmatch 'is it running') { throw "stopped for another reason: $($_.Exception.Message)" }
+                if ($_.Exception.Message -notmatch 'does not let it be renamed') { throw "stopped for another reason: $($_.Exception.Message)" }
                 $refused = $true
             } finally { $lock.Dispose() }
             if (-not $refused) { throw 'it replaced a file that is in use' }
