@@ -85,35 +85,58 @@ func TestHighlight_KeepsTheColorsEitherSide(t *testing.T) {
 // every range, which took 1.5s on a 36KB line — per keystroke, in message detail.
 //
 // GROWTH, NOT A TIME, for the reason TestSearchDoc_RenderIsLinearInALongLine gives: CI's -race
-// is ~20x slower than a laptop. Four times the line is about four times the work when Highlight
-// is linear, about sixteen when it is quadratic.
+// is ~20x slower than a laptop. And the same method (#2176): eight times the line is about eight
+// times the work when Highlight is linear and about sixty-four when it is quadratic, so a bound
+// of 24 sits about 3x above the one and well below the other. The two sizes are timed in turn,
+// best of 5 each, so both see the same load, and the ratio is logged on every run.
 func TestHighlight_IsLinearInTheLine(t *testing.T) {
 	restore := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(restore) })
 
 	hl := lipgloss.NewStyle().Background(lipgloss.Color("#00ff00"))
-	highlight := func(n int) time.Duration {
+	type input struct {
+		plain, line string
+		spans       []find.Styled
+	}
+	build := func(n int) input {
 		plain := strings.Repeat("filler words here ", n)
-		line := lipgloss.NewStyle().Foreground(lipgloss.Color("#ff0000")).Render(plain)
-		var spans []find.Styled
+		in := input{plain: plain, line: lipgloss.NewStyle().Foreground(lipgloss.Color("#ff0000")).Render(plain)}
 		for _, r := range find.Ranges(plain, "filler") {
-			spans = append(spans, find.Styled{Range: r, Style: hl})
+			in.spans = append(in.spans, find.Styled{Range: r, Style: hl})
 		}
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			start := time.Now()
-			out := find.Highlight(line, spans)
-			best = min(best, time.Since(start)) // timing: measures how the cost scales
-			if ansi.Strip(out) != plain {
+		return in
+	}
+	// A call too quick for the clock is repeated: Windows' clock moves in steps of about 0.5 ms,
+	// near the small line's time there. Each sample runs Highlight as many times as make it last
+	// 20 ms and counts the time per call. The ratio is of times per call, so it is the same either way.
+	highlight := func(in input, n int) time.Duration {
+		start := time.Now()
+		for range n {
+			if out := find.Highlight(in.line, in.spans); ansi.Strip(out) != in.plain {
 				t.Fatal("the text changed")
 			}
 		}
-		return best
+		return time.Since(start) / time.Duration(n) // timing: measures how the cost scales
 	}
-	small, large := highlight(500), highlight(2000)
-	if growth := float64(large) / float64(small); growth > 8 {
-		t.Errorf("4x the line took %.1fx the time (%v → %v): Highlight is not linear", growth, small, large)
+	calls := func(in input) (n int, took time.Duration) {
+		for n = 1; ; n *= 2 {
+			if took = highlight(in, n); took*time.Duration(n) >= 20*time.Millisecond || n >= 1<<16 {
+				return n, took
+			}
+		}
+	}
+	smallIn, largeIn := build(250), build(2000)
+	ns, small := calls(smallIn) // the first sample of each
+	nl, large := calls(largeIn)
+	for range 4 {
+		small = min(small, highlight(smallIn, ns))
+		large = min(large, highlight(largeIn, nl))
+	}
+	growth := float64(large) / float64(max(small, time.Nanosecond))
+	t.Logf("8x the line took %.1fx the time (%v → %v)", growth, small, large)
+	if growth > 24 {
+		t.Errorf("8x the line took %.1fx the time (%v → %v): Highlight is not linear", growth, small, large)
 	}
 }
 

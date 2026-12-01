@@ -7,7 +7,6 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
-	"time"
 )
 
 // pngHeader is the 8-byte signature every PNG file starts with.
@@ -470,16 +469,15 @@ func sameShape(a, b any, key string) bool {
 }
 
 // An image-heavy request costs time in proportion to its size: its base64 is skipped unread. The
-// test compares 10 MB with 40 MB, a ratio, not a wall-clock bound, so the race detector and a
-// slow runner slow both alike. BenchmarkJSONImage40MB measures the speed itself.
+// test compares 5 MB with 40 MB, a ratio, not a wall-clock bound, so the race detector and a
+// slow runner slow both alike: 8 times the body, timed as growth says, within maxGrowth (#2176).
+// BenchmarkJSONImage40MB measures the speed itself.
 func TestJSON_ImageBodyIsLinear(t *testing.T) {
-	small, large := []byte(randomImageJSON(10<<20)), []byte(randomImageJSON(40<<20))
-	ds, dl := bestOf(2, func() { New().JSON(small) }), bestOf(2, func() { New().JSON(large) })
-	// timing: compares the cost at two sizes; only their ratio is asserted
-	ratio := float64(dl) / float64(max(ds, time.Microsecond))
-	t.Logf("image body: %v at 10 MB, %v at 40 MB (x%.1f)", ds, dl, ratio)
-	if ratio > 10 && dl > 50*time.Millisecond {
-		t.Errorf("image body: %v at 10 MB but %v at 40 MB, x%.1f for 4 times the input: not linear", ds, dl, ratio)
+	small, large := []byte(randomImageJSON(5<<20)), []byte(randomImageJSON(40<<20))
+	ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) })
+	t.Logf("image body: %v at 5 MB, %v at 40 MB (x%.1f)", ds, dl, ratio)
+	if ratio > maxGrowth {
+		t.Errorf("image body: %v at 5 MB but %v at 40 MB, x%.1f for 8 times the input: not linear", ds, dl, ratio)
 	}
 }
 
