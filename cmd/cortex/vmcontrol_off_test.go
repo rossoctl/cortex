@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func TestResolveControlConfigIgnoresMocaEnv(t *testing.T) {
 	if err != nil || cc.Socket != "" {
 		t.Fatalf("got %+v, %v; want the channel off and no error", cc, err)
 	}
-	if _, ok, _ := builtinConfig(getenv, net.InterfaceAddrs); ok {
+	if _, ok, _ := builtinConfig(getenv, os.Environ, net.InterfaceAddrs); ok {
 		t.Fatal("offered a built-in config, so --config would not be required")
 	}
 	if !strings.Contains(buf.String(), "hostegress") {

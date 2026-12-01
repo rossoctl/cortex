@@ -33,6 +33,6 @@ func startVMControl(controlConfig, *forwardproxy.Server) vmControlServer { retur
 func checkVMControlStarted(controlConfig, vmControlServer) {}
 
 // builtinConfig has no config to offer, so --config stays required.
-func builtinConfig(func(string) string, func() ([]net.Addr, error)) ([]byte, bool, error) {
+func builtinConfig(func(string) string, func() []string, func() ([]net.Addr, error)) ([]byte, bool, error) {
 	return nil, false, nil
 }

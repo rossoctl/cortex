@@ -468,7 +468,7 @@ func main() {
 	var builtin []byte
 	configName := *configPath
 	if *configPath == "" {
-		b, ok, err := builtinConfig(os.Getenv, net.InterfaceAddrs)
+		b, ok, err := builtinConfig(os.Getenv, os.Environ, net.InterfaceAddrs)
 		if !ok {
 			log.Fatal("--config is required (or use --local for a built-in local config)")
 		}

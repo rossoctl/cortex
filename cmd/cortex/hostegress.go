@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
 	"strings"
 )
 
@@ -17,8 +16,9 @@ var hostEgressConfig []byte
 // builtinConfig is the config for a start with no --config: hostegress.yaml when
 // MOCA_EGRESS_CONTROL_SOCK is set, which is how moca starts its egress proxy. As
 // moca's proxy does, it needs MOCA_EGRESS_ALLOW, and it needs the host's own
-// addresses, which the egress guard refuses as destinations.
-func builtinConfig(getenv func(string) string, interfaceAddrs func() ([]net.Addr, error)) ([]byte, bool, error) {
+// addresses, which the egress guard refuses as destinations. It warns about the
+// MOCA_EGRESS_ variables in environ it does not read.
+func builtinConfig(getenv func(string) string, environ func() []string, interfaceAddrs func() ([]net.Addr, error)) ([]byte, bool, error) {
 	if strings.TrimSpace(getenv(envControlSock)) == "" {
 		return nil, false, nil
 	}
@@ -28,7 +28,7 @@ func builtinConfig(getenv func(string) string, interfaceAddrs func() ([]net.Addr
 	if _, err := interfaceAddrs(); err != nil {
 		return nil, true, fmt.Errorf("the egress guard cannot read this host's addresses: %w", err)
 	}
-	if ignored := unreadMocaEnv(os.Environ()); len(ignored) > 0 {
+	if ignored := unreadMocaEnv(environ()); len(ignored) > 0 {
 		slog.Warn("the built-in host-egress config reads none of these; set what they configure in a --config", "vars", ignored)
 	}
 	return hostEgressConfig, true, nil
