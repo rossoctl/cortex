@@ -125,6 +125,13 @@ updates:
       - dependency-type: direct
       - dependency-name: openssl-src
         dependency-type: indirect
+    ignore:
+      # praxis/filters must use the praxis-policy version that praxis-proxy uses.
+      # Two versions give two PluginFactory traits, and cortex-gateway does not
+      # compile (#2267). praxis-proxy 0.8.0 uses 0.6.0. Remove this rule when a
+      # praxis-proxy release uses 0.7.
+      - dependency-name: "praxis-policy"
+        versions: [">=0.7.0"]
 
   # Python - root (tests)
   - package-ecosystem: pip
