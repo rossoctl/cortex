@@ -18,6 +18,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 )
 
 // fakeEvolveServer serves the evolve MCP tools the plugin calls, with canned
@@ -62,7 +63,7 @@ func (f *fakeEvolveServer) record(req mcp.CallToolRequest) {
 
 func (f *fakeEvolveServer) start(t *testing.T) string {
 	t.Helper()
-	ts := server.NewTestServer(f.mcpServer())
+	ts := servertest.NewTestServer(f.mcpServer())
 	t.Cleanup(ts.Close)
 	return ts.URL + "/sse"
 }
