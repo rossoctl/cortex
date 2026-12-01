@@ -104,9 +104,10 @@ jobs:
           }
           # Some tests read files outside their module. Each rule below lists them too:
           # core's doc tests read these docs, and core/audits and core/plugins read cmd/ source.
-          # agentop's tests read the Makefile and these docs.
+          # agentop's tests read the Makefile, these docs and cmd/cortex/local.go (the migration
+          # blocks must match the built-in config).
           core_docs='^docs/(session-api|session-export|troubleshooting|cpex-plugin)\.md$|^docs/litellm-budget'
-          agentop_files='^Makefile$|^docs/(laptop-service|troubleshooting)\.md$|^docs/agents/opencode\.md$'
+          agentop_files='^Makefile$|^docs/(laptop-service|troubleshooting)\.md$|^docs/agents/opencode\.md$|^cmd/cortex/local\.go$'
           want core '^core/'
           want corecmd "^(core|cmd)/|${core_docs}"
           want laptop "^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/|${agentop_files}"
