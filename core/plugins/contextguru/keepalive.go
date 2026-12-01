@@ -1,8 +1,6 @@
 package contextguru
 
 import (
-	"time"
-
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/agent"
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -30,29 +28,18 @@ import (
 // Configure defaults cache.strategy to "auto" itself when the operator's engine: YAML has no
 // cache: key at all (see injectDefaultCacheStrategy), which is what keeps keep-alive "on by
 // default on every install" true without this function carrying its own default.
+//
+// This used to resolve every field from cache.Resolved() itself, a second copy of
+// keepalive.FromConfig's own mapping (cortex#2254). The copy had drifted: a parked policy
+// (keepalive/head_ttl_1h/keepalive_one_hour_always all off) came back with every resolved
+// default filled in, instead of only the wait plan and the memory guards that FromConfig's doc
+// comment says a parked policy keeps; and HeadTTLMinBytes was never zeroed when head_ttl_1h is
+// off, where FromConfig's own headTTLMin keeps it at zero so a host that never asked for the
+// 1-hour head TTL asks for nothing. FromConfig's doc comment: "Every host that reads the
+// document builds its account policy here, so they all resolve the same defaults." This host
+// now does too; the wrapper stays named so the many call sites below need no further change.
 func cachePolicy(cache cgconfig.CacheConfig) keepalive.Policy {
-	resolved := cache.Resolved()
-	return keepalive.Policy{
-		KeepAlive:            resolved.KeepAlive,
-		Idle:                 time.Duration(resolved.KeepAliveIdleSeconds) * time.Second,
-		OpenAIIdle:           time.Duration(resolved.KeepAliveOpenAIIdleSeconds) * time.Second,
-		MaxPings:             resolved.KeepAliveMaxPings,
-		Idle1h:               time.Duration(resolved.KeepAliveIdleSeconds1h) * time.Second,
-		MaxPings1h:           resolved.KeepAliveMaxPings1h,
-		MaxUSDPerPing:        resolved.KeepAliveMaxUSDPerPing,
-		MaxBodyBytes:         resolved.KeepAliveMaxBodyBytes,
-		MinPrefixTokens:      resolved.KeepAliveMinPrefixTokens,
-		HeadTTL1h:            resolved.HeadTTL1h,
-		HeadTTLMinBytes:      resolved.HeadTTLMinBytes,
-		WaitPlan:             resolved.WaitPlanOn(),
-		OneHourOnWait:        resolved.KeepAliveOneHourOnWait,
-		OneHourRebuildTokens: resolved.KeepAliveOneHourRebuildTokens,
-		OneHourAlways:        resolved.KeepAliveOneHourAlways,
-		ToolWaitMaxPings:     resolved.KeepAliveToolWaitMaxPings,
-		ToolWaitMinPrefix:    resolved.KeepAliveToolWaitMinPrefixTokens,
-		BackgroundExtraPings: resolved.KeepAliveBackgroundExtraPings,
-		HumanExtraPings:      resolved.KeepAliveHumanExtraPings,
-	}
+	return keepalive.FromConfig(cache)
 }
 
 // agentThreadPrefix marks a keeper thread that one named agent owns. It is the core's own form —
