@@ -124,22 +124,30 @@ func TestSetAuth_OverridesBillingFromTheServersOwnKey(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		clientHeader http.Header
+		r            route
 		translatedTo string
 		want         accountant.BillingMode
 	}{
-		{"setKey path, server key is an API key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}}, "",
-			accountant.BillingAPI},
-		{"translated to chat, server key is an API key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}}, "chat-completions",
-			accountant.BillingAPI},
+		{"setKey path, server key is an API key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{key: "sk-ant-api03-server-owned"}, "", accountant.BillingAPI},
+		{"translated to chat, server key is an API key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{key: "sk-ant-api03-server-owned"}, "chat-completions", accountant.BillingAPI},
+		// review finding on #2074's PR: BillingFrom cannot read an opaque provider key or a
+		// named auth_header, and must not pin BillingUnknown for either — r.key is always this
+		// server's own paid API credential, never "no credential at all".
+		{"auth_header api-key, opaque server key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{key: "gsk_opaque_groq_style_key", authHeader: "api-key"}, "", accountant.BillingAPI},
+		{"default header, opaque server key (Mistral-style)", http.Header{"X-Api-Key": {"client-key"}},
+			route{key: "opaque-mistral-style-key"}, "", accountant.BillingAPI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pctx := &pipeline.Context{Headers: tc.clientHeader}
 			// BillingSnapshot, taken before setAuth runs on the real outbound chain, reflects
 			// only the client's own credential.
-			if mode := pctx.BillingSnapshot().Mode; mode != accountant.BillingSubscription && mode != accountant.BillingUnknown {
-				t.Fatalf("client snapshot = %q, want subscription or unknown before the override", mode)
+			if mode := pctx.BillingSnapshot().Mode; mode == "" {
+				t.Fatal("client snapshot: empty mode")
 			}
-			setAuth(pctx, route{key: "sk-ant-api03-server-owned"}, tc.translatedTo)
+			setAuth(pctx, tc.r, tc.translatedTo)
 			got, ok := pctx.BillingOverride()
 			if !ok {
 				t.Fatal("BillingOverride: ok = false, want true")

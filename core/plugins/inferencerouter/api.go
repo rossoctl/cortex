@@ -107,8 +107,21 @@ var authHeaderNames = []string{"Authorization", "X-Api-Key", "Api-Key"}
 // overrides the accountant's billing basis with what r.key implies (pctx.SetBillingOverride):
 // pctx.BillingSnapshot was taken from the client's credential before this ran, which would
 // otherwise misclassify every routed request's savings (rossoctl/cortex#2074).
+//
+// The override falls back to BillingAPI when accountant.BillingFrom cannot read the shape it
+// landed on: a named auth_header (api-key, a custom name) or an opaque provider key (Groq,
+// Mistral, Azure) reads as BillingUnknown, which BillingFrom also gives a request with NO
+// credential at all. r.key is never that — it is the API key this server's config names for
+// every request routed to it — so BillingUnknown here would drop the saving out of the dollar
+// totals on exactly the routes the fix is for (review finding on #2074's PR).
 func setAuth(pctx *pipeline.Context, r route, translatedTo string) {
-	defer func() { pctx.SetBillingOverride(accountant.BillingFrom(pctx.Headers).Mode) }()
+	defer func() {
+		mode := accountant.BillingFrom(pctx.Headers).Mode
+		if mode == accountant.BillingUnknown && r.key != "" {
+			mode = accountant.BillingAPI
+		}
+		pctx.SetBillingOverride(mode)
+	}()
 	name := r.authHeader
 	switch {
 	case name == "" && translatedTo == translate.Chat:
