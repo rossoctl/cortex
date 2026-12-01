@@ -56,9 +56,10 @@ effort: it finds secrets by format and by name, not every secret in free text. I
 audio and documents are not read. Treat an export as sensitive: it holds the prompts and
 the answers.
 
-The ids a client puts in its requests to name the person or the machine (Claude Code's
-metadata.user_id with its device and account, OpenAI's user field) are replaced with
-pseudonyms drawn for this export: the same within it, different in the next one. So are the
+The ids a client puts in its requests to name the person or the machine (the device id in
+Claude Code's metadata.user_id, whose account and email are emptied; OpenAI's user field)
+are replaced with pseudonyms drawn for this export: the same within it, different in the
+next one. So are the
 user's name in home paths (any user), the local user and host names, and internal host
 names (IBM domains by default); email addresses become markers, except an agent's own
 vendor and no-reply ones. Your own display name is removed where it is written as a name
@@ -93,6 +94,9 @@ in "cortex.redactedThinking", and a replay must drop those blocks before resendi
 
 A session that asked not to be recorded exports nothing after its opt-out. A call recorded
 without its content is a line marked "cortex.capture": "missing".
+
+Every key of a line, what the redaction covers, and how to join this export with
+"cortex export" are in Cortex's docs/content-export.md.
 
 Flags:
 `)
