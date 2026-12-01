@@ -323,3 +323,57 @@ func TestWrite_Sessions(t *testing.T) {
 		t.Errorf("unknown session: %v, %q", err, out.String())
 	}
 }
+
+// The refusal of an unknown session fits what agentop reads of a 400 (512 bytes, as the session
+// API sends it), however many sessions the archive holds, and still names the unknown id: a
+// message past that is cut, and agentop then shows no ids at all (from the hostile review).
+func TestUnknownSessionsError_FitsTheClientsRead(t *testing.T) {
+	var known []string
+	for i := range 40 {
+		known = append(known, fmt.Sprintf("%08x-1b3d-4e5f-8a9b-0c1d2e3f4a5b", i))
+	}
+	msg := (&UnknownSessionsError{Requested: []string{"0a7c2f4e-typo"}, Known: known}).Error()
+	b, _ := json.Marshal(msg)
+	body := `{"error":` + string(b) + `}`
+	if len(body) > 512 || !strings.Contains(msg, "0a7c2f4e-typo") || !strings.HasPrefix(msg, "contentexport: ") {
+		t.Errorf("%d bytes: %s", len(body), body)
+	}
+}
+
+// A tool's name in cortex.toolCalls is redacted as the body's copy of it is: an MCP server named
+// for the user is not hidden in the response and kept in toolCalls (from the hostile review).
+func TestWrite_ToolCallNamesAreRedacted(t *testing.T) {
+	const tool = "mcp__bobsmith-notes__lookup"
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	a := withArchive(t, func(s *session.Store) {
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: t0, Direction: model.Outbound, Phase: pipeline.SessionRequest,
+			RequestID: "r1", HTTPPath: "/v1/messages", Inference: &pipeline.InferenceExtension{Model: "claude-x",
+				AgentRole: model.AgentRoleMain, Tools: []pipeline.InferenceTool{{Name: tool}}}},
+			&pipeline.RequestCapture{Forwarded: []byte(`{"messages":[]}`)})
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: t0.Add(time.Second), Direction: model.Outbound,
+			Phase: pipeline.SessionResponse, RequestID: "r1", Duration: time.Second, Inference: &pipeline.InferenceExtension{
+				Model: "claude-x", ToolCalls: []pipeline.InferenceToolCall{{ID: "t1", Name: tool}}}},
+			&pipeline.RequestCapture{Response: &pipeline.ResponseCapture{Status: 200,
+				Header: http.Header{"Content-Type": {"application/json"}},
+				Body:   []byte(`{"content":[{"type":"tool_use","id":"t1","name":"` + tool + `","input":{}}]}`)}})
+	})
+	var out bytes.Buffer
+	if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: IdentityConfig{Users: []string{"bobsmith"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var line struct {
+		Response struct {
+			Content []struct{ Name string } `json:"content"`
+		} `json:"response"`
+		Cortex Cortex `json:"cortex"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &line); err != nil {
+		t.Fatal(err)
+	}
+	if len(line.Cortex.ToolCalls) != 1 || len(line.Response.Content) != 1 {
+		t.Fatalf("want one tool call and one content block: %s", out.String())
+	}
+	if strings.Contains(out.String(), "bobsmith") || line.Cortex.ToolCalls[0].Tool != line.Response.Content[0].Name {
+		t.Errorf("toolCalls tool %q, the body's %q: %s", line.Cortex.ToolCalls[0].Tool, line.Response.Content[0].Name, out.String())
+	}
+}

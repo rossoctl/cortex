@@ -135,6 +135,23 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 	if resp != nil {
 		line.Cortex.ResponseSeq = resp.Seq
 		line.Cortex.ToolCalls = asked[resp.Seq]
+		if !f.Raw && len(line.Cortex.ToolCalls) > 0 {
+			// A tool's name is redacted here as the body's copy of it is, by the rules the path
+			// and the model id take: an MCP server named for a user, a host or a term would
+			// otherwise be hidden in the body and kept in toolCalls (from the hostile review).
+			calls := make([]ToolCall, len(line.Cortex.ToolCalls))
+			copy(calls, line.Cortex.ToolCalls)
+			for i := range calls {
+				if out, st := red.String(calls[i].Tool); len(st) > 0 {
+					calls[i].Tool = out
+					addStats(meta, st)
+				}
+				if ps.idn != nil {
+					calls[i].Tool = ps.idn.applyMeta(calls[i].Tool, meta)
+				}
+			}
+			line.Cortex.ToolCalls = calls
+		}
 	}
 	capture, ok, err := a.Capture(id, req.Seq)
 	if err != nil || !ok || capture == nil {

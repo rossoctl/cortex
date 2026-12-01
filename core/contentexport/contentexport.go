@@ -21,7 +21,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -33,6 +32,7 @@ import (
 	"github.com/rossoctl/cortex/core/session"
 	"github.com/rossoctl/cortex/core/session/archive"
 	"github.com/rossoctl/cortex/core/session/toolpair"
+	"github.com/rossoctl/cortex/core/sessionexport"
 )
 
 // Filter selects what Write exports.
@@ -71,8 +71,12 @@ type Stats struct {
 // UnknownSessionsError names the requested ids the archive does not hold, and the ones it does.
 type UnknownSessionsError struct{ Requested, Known []string }
 
+// Error is bounded as the content-free export's is, and by its code: the session API sends it as
+// a 400 and agentop reads 512 bytes of one, so an archive of many sessions must not push the
+// message past what the client reads (it then shows no ids at all; from the hostile review).
 func (e *UnknownSessionsError) Error() string {
-	return fmt.Sprintf("unknown session(s) %s; archived: %s", strings.Join(e.Requested, ", "), strings.Join(e.Known, ", "))
+	msg := (&sessionexport.UnknownSessionsError{Requested: e.Requested, Known: e.Known}).Error()
+	return "contentexport" + strings.TrimPrefix(msg, "sessionexport") // the same length: the budget holds
 }
 
 // ErrNoSessions is Write's answer to a Filter that names no session: version 1 exports named
