@@ -144,7 +144,8 @@ func TestHost_ReadOnlyTurnKeepsTheThreadsBilledTier(t *testing.T) {
 	}
 }
 
-// billedOneHour's rule, case by case.
+// billedOneHour's rule, case by case. A mixed write (cortex#2259) keeps the 1-hour tier: the
+// head, which a later request reads first, was written at 1h regardless of what the tail got.
 func TestHost_BilledOneHour(t *testing.T) {
 	key := threadBillingKey{session: "s1", thread: "main"}
 	h := newHost(t)
@@ -173,7 +174,7 @@ func TestHost_BilledOneHour(t *testing.T) {
 		{"read before any write keeps the ask", true, 0, 0, true, false},
 		{"write billed 5m", true, 100, 0, false, true},
 		{"read keeps 5m", true, 0, 0, false, true},
-		{"part of the write at 1h is 5m", true, 100, 40, false, true},
+		{"part of the write at 1h keeps the 1h head", true, 100, 40, true, true},
 		{"write billed 1h", true, 100, 100, true, true},
 		{"read keeps 1h", false, 0, 0, true, true},
 	} {
