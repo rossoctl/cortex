@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
@@ -62,6 +64,37 @@ func TestLongError_KeepsItsStartAndEnd(t *testing.T) {
 	}
 	if strings.Contains(line, "● connected") {
 		t.Errorf("the connection state takes room the error needs: %q", line)
+	}
+}
+
+// On a picker an error too long for the bar keeps its start and its end too.
+func TestPickerError_KeepsItsStartAndEnd(t *testing.T) {
+	pm := newPickerModel(context.Background(), &fakeLister{namespaces: fixtureNamespaces}, nil)
+	updated, _ := pm.Update(pm.Init()())
+	m := updated.(*model)
+	m.width, m.height = 80, 24
+	m.fail(catalogErr)
+
+	view := strings.Split(m.View(), "\n")
+	line := ansi.Strip(view[len(view)-1])
+	for _, want := range []string{"catalog fetch failed: Get", "connect: connection refused"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the error lost %q: %q", want, line)
+		}
+	}
+}
+
+// A sticky note keeps the connection state: at 100 columns a yank's path fits alone but not
+// beside it, and is cut from the left.
+func TestStickyNote_KeepsTheConnectionState(t *testing.T) {
+	const path = "/Users/you/.cortex/agentop-events/20260910-223650-80907711.json"
+	m := newTestDetailModel(t)
+	m.width = 100
+	m.connState = connStateInfo{phase: connOpen}
+	m.setStickyFlash("yanked → " + path)
+
+	if line := barLine(t, m, "note 100"); !strings.Contains(line, "● connected") || !strings.Contains(line, "80907711.json") {
+		t.Errorf("the note dropped the connection state or its filename: %q", line)
 	}
 }
 

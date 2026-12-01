@@ -84,8 +84,7 @@ func (m *model) footerView() string {
 		}
 		status := ""
 		room := statusRoom - lipgloss.Width(conn) - 3
-		fitsAlone := lipgloss.Width(m.flash) <= statusRoom
-		if room >= 2 && (lipgloss.Width(m.flash) <= room || (!fitsAlone && !alone)) {
+		if room >= 2 && (!alone || lipgloss.Width(m.flash) <= room) {
 			status = conn + barInk(styleMuted).Render("   ") + flash.Render(fit(m.flash, room))
 		} else if statusRoom >= 1 {
 			status = flash.Render(fit(m.flash, statusRoom))
@@ -183,7 +182,12 @@ func (m *model) connStatus() string {
 
 // pickerStatus is the status of the Namespaces and Pods bars: the search status, the
 // error and a flash. A picker has no connection to the session API, so no connection state.
+// A refusal or an error takes the status alone and is cut in the middle, as in footerView.
 func (m *model) pickerStatus() string {
+	if m.flash != "" && m.flashTone != toneNote && m.flashTakesBar() {
+		statusRoom := m.width - lipgloss.Width("… "+barEssentialHints) - 2
+		return m.flashTone.ink().Render(fitFlashMiddle(m.flash, statusRoom))
+	}
 	var parts []string
 	if st := m.searchStatus(m.pane); st != "" {
 		parts = append(parts, barInk(styleWarn).Render(st))
