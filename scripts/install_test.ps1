@@ -133,7 +133,7 @@ try {
 
     # The install's file step, on staged files. A running program is held the way Windows holds
     # one: writes refused, a rename allowed (FileShare Read and Delete).
-    $exeFunctions = 'Write-Step', 'Unblock', 'Test-Writable', 'Remove-OldCopy', 'Install-Executable'
+    $exeFunctions = 'Write-Step', 'Unblock', 'Test-Writable', 'Remove-OldCopy', 'Write-KeptCopy', 'Install-Executable'
     function New-ExeSet([string]$Dir, [string]$Text) {
         New-Item -ItemType Directory -Force -Path $Dir | Out-Null
         foreach ($n in 'agentop.exe', 'cortex.exe') { [IO.File]::WriteAllText((Join-Path $Dir $n), "$Text $n") }
@@ -159,7 +159,7 @@ try {
             $n = $running.Read($buf, 0, 64)
             if ([Text.Encoding]::UTF8.GetString($buf, 0, $n) -ne 'old agentop.exe') { throw 'the running program no longer reads its own file' }
         } finally { $running.Dispose() }
-        Remove-OldCopy $dir
+        Remove-OldCopy $dir | Out-Null
         if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after it was released' }
     }
 
@@ -178,13 +178,13 @@ try {
             if (($inUse -join ',') -ne 'agentop.exe') { throw "in use: '$($inUse -join ',')', want agentop.exe" }
             if ([IO.File]::ReadAllText((Join-Path $dir 'agentop.exe')) -ne 'new agentop.exe') { throw 'agentop.exe was not replaced' }
             if ($p.HasExited) { throw 'the running program stopped' }
-            Remove-OldCopy $dir
+            Remove-OldCopy $dir | Out-Null
             if (@(Get-ChildItem -LiteralPath $dir -Filter 'agentop.exe.old-*').Count -ne 1) { throw 'the old copy of a running program was deleted, or never made' }
         } finally {
             if (-not $p.HasExited) { $p.Kill() }
             $p.WaitForExit()
         }
-        Remove-OldCopy $dir
+        Remove-OldCopy $dir | Out-Null
         if (@(Get-ChildItem -LiteralPath $dir -Filter '*.old-*').Count) { throw 'the old copy was left after the program exited' }
     }
 
@@ -213,7 +213,7 @@ try {
         $ours = 'agentop.exe.old-20260101000000000', 'cortex.exe.new-20260101000000000'
         $theirs = 'python.exe.old-backup', 'uv.exe.old-1', 'mytool.exe.old-20260101000000000', 'agentop.exe.old-keep', 'cortex.exe.old-2026'
         foreach ($n in $ours + $theirs) { [IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
-        Remove-OldCopy $dir
+        Remove-OldCopy $dir | Out-Null
         foreach ($n in $ours) { if (Test-Path -LiteralPath (Join-Path $dir $n)) { throw "$n was left" } }
         foreach ($n in $theirs) { if (-not (Test-Path -LiteralPath (Join-Path $dir $n))) { throw "$n, not the installer's, was deleted" } }
     }
@@ -224,9 +224,44 @@ try {
         New-ExeSet $dir 'x' | Out-Null
         $old = Join-Path $dir 'agentop.exe.old-20260101000000000'
         [IO.File]::WriteAllText($old, 'old')
+        $free = Join-Path $dir 'cortex.exe.old-20260101000000000'
+        [IO.File]::WriteAllText($free, 'old')
         $held = [IO.File]::Open($old, 'Open', 'Read', 'Read') # held: it cannot be deleted
-        try { Remove-OldCopy $dir } finally { $held.Dispose() }
+        try { $kept = @(Remove-OldCopy $dir) } finally { $held.Dispose() }
         if (-not (Test-Path -LiteralPath $old)) { throw 'an old copy still in use was deleted' }
+        # The install names what stays from this list, so it holds the copy that stayed and not the
+        # one that was deleted (a target found in use whose copy cleanup then removed).
+        if (($kept -join ',') -ne 'agentop.exe.old-20260101000000000') { throw "kept: '$($kept -join ',')', want only the copy still in use" }
+        Remove-OldCopy $dir | Out-Null
+    }
+
+    # From #2206's review: agentop running through two installs. The second finds its target (the
+    # first install's new file) free, so nothing is in use, but the first install's old copy is
+    # still held and stays. The note must name it.
+    Check 'names an old copy kept from an earlier install, when nothing is in use now' {
+        . Import-InstallFunction $exeFunctions
+        $dir = Join-Path $root 'twice'
+        New-ExeSet $dir 'v1' | Out-Null
+        # A real running image, as in the check above: it can be renamed, not deleted.
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $dir 'agentop.exe') -Force
+        $p = Start-Process -FilePath (Join-Path $dir 'agentop.exe') -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+        try {
+            $first = @(Install-Executable (New-ExeSet (Join-Path $root 'twice-stage1') 'v2') $dir 6>$null)
+            if (($first -join ',') -ne 'agentop.exe') { throw "first install, in use: '$($first -join ',')', want agentop.exe" }
+            Remove-OldCopy $dir | Out-Null
+            $second = @(Install-Executable (New-ExeSet (Join-Path $root 'twice-stage2') 'v3') $dir 6>$null)
+            if ($second.Count) { throw "second install, in use: '$($second -join ',')', want none" }
+            $kept = @(Remove-OldCopy $dir)
+            $printed = Write-KeptCopy $dir $kept 6>&1 | Out-String
+            $held = @(Get-ChildItem -LiteralPath $dir -Filter 'agentop.exe.old-*')
+            if ($held.Count -ne 1) { throw "$($held.Count) old copies of agentop.exe, want the one still running" }
+            if ($printed -notmatch [regex]::Escape($held[0].Name)) { throw "the note does not name $($held[0].Name): '$printed'" }
+        } finally {
+            if (-not $p.HasExited) { $p.Kill() }
+            $p.WaitForExit()
+        }
+        Remove-OldCopy $dir | Out-Null
+        if ((Write-KeptCopy $dir @() 6>&1 | Out-String).Trim()) { throw 'a note with nothing kept' }
     }
 
     Check 'a target that cannot be renamed either stops the install, with nothing changed' {

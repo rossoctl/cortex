@@ -124,7 +124,7 @@ If the installer says `Could not replace ...: another program holds it open`, an
 
 1. Disconnect each agent you connected: `agentop configure <agent> disable`. Then restart the agent.
 2. Stop the proxy: `Ctrl-C` in its terminal.
-3. Delete `agentop.exe` and `cortex.exe` (and any `agentop.exe.old-*` or `cortex.exe.old-*` an update left beside them), and remove their folder from your user `Path` if you added it only for them.
+3. Delete `agentop.exe` and `cortex.exe` (and any `agentop.exe.old-*`, `cortex.exe.old-*`, `agentop.exe.new-*` or `cortex.exe.new-*` an update left beside them), and remove their folder from your user `Path` if you added it only for them.
 4. Optional, and separate: delete `~/.cortex`. That deletes everything Cortex kept, including the session archive, the cost ledger and the TLS bridge's CA.
 
 ## Not on Windows yet

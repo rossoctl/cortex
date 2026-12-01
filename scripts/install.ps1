@@ -192,13 +192,33 @@ param(
     # Remove-OldCopy deletes what Install-Executable left in Dir on an earlier run and nothing uses
     # any more: the old copies (<name>.exe.old-<17 digits>), and a new file a run that died left
     # unplaced (<name>.exe.new-<17 digits>). Only agentop's and cortex's: the folder is shared
-    # (~\.local\bin holds other tools' files), so nothing else is touched. One still in use stays.
+    # (~\.local\bin holds other tools' files), so nothing else is touched. One that cannot be
+    # deleted (still in use, say) stays, and its name is returned, so the install can say what
+    # stays without guessing why.
+    #
+    # KNOWN LIMIT: two installs into the same folder at the same time can delete each other's
+    # .new- or .old- files. A lost .new- file only makes that run fail and undo its steps; a lost
+    # .old- file means that run, if it then fails, cannot put its old file back. Such runs are
+    # unlikely, so there is no lock; a lock file in Dir is the fix if they become a problem.
     function Remove-OldCopy([string]$Dir) {
-        if (-not (Test-Path -LiteralPath $Dir)) { return }
+        if (-not (Test-Path -LiteralPath $Dir)) { return @() }
+        $kept = @()
         foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File)) {
             if ($f.Name -match '^(agentop|cortex)\.exe\.(old|new)-\d{17}$') {
-                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { }
+                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { $kept += $f.Name }
             }
+        }
+        return $kept
+    }
+
+    # Write-KeptCopy says which of the installer's files stay in Dir after the cleanup, as
+    # Remove-OldCopy returns them: not one per target found in use. An old copy can stay from an
+    # earlier install (agentop running through two installs finds its target free the second
+    # time), and one found in use here may have been deleted after all. It says what stays, not
+    # why.
+    function Write-KeptCopy([string]$Dir, [string[]]$Kept) {
+        if ($Kept) {
+            Write-Step "Files from this or an earlier install stay in ${Dir}: $($Kept -join ', '). A later install removes them once nothing uses them."
         }
     }
 
@@ -395,7 +415,7 @@ param(
 
             $inUse = @(Install-Executable $exes $InstallDir)
             # After the install, so a refused one has deleted nothing.
-            Remove-OldCopy $InstallDir
+            $kept = @(Remove-OldCopy $InstallDir)
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -412,9 +432,7 @@ param(
         if ($inUse -contains 'agentop.exe') {
             Write-Step 'agentop.exe was in use or could not be written. What runs it now (an agentop exec session, agentop observe) keeps the old version until it exits; what starts next gets the new one.'
         }
-        if ($inUse) {
-            Write-Step "Their old copies stay in $InstallDir as <name>.exe.old-<time>; a later install removes them once nothing uses them."
-        }
+        Write-KeptCopy $InstallDir $kept
         Initialize-CortexConfig (Join-Path $InstallDir 'cortex.exe') $env:USERPROFILE -NoMetricsPush:$NoMetricsPush
 
         Write-Host ''
