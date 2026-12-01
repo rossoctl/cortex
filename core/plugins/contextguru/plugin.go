@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"github.com/rossoctl/cortex/core/plugins"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -1185,13 +1187,38 @@ func modelFromBody(body []byte) string {
 	return m.Model
 }
 
-// sessionID keys per-session engine state to the conversation: the A2A contextId
-// when present, else the caller subject for multi-tenant isolation. Returns ""
-// when neither is available; OnRequest treats that as "skip compaction" rather
-// than sharing one store key across unrelated callers.
+// sessionID keys per-session engine state to the conversation. It defers to
+// context-guru's one documented order via apply.ExplicitSessionFor, so every
+// host resolves the same id: (1) the x-context-guru-session header, (2) the
+// request body's own ids, (3) the route agent's id — Cortex has no route agent,
+// so it passes nil — and (4) the client's own id from its headers (agent.Identify:
+// Codex session-id, OpenCode x-opencode-session-id).
+//
+// Cortex's own session id (pctx.SessionID: the A2A contextId, or a header named
+// in session.id_headers) is not in that list. apply.ExplicitSessionFor's doc
+// comment says a host passes it as the x-context-guru-session header value when
+// that header is otherwise unset. This keeps pctx.SessionID at the top of the
+// order (below only an explicit x-context-guru-session header), so the one case
+// that worked before — Claude Code, whose id arrives in pctx.SessionID — keeps
+// resolving the same id.
+//
+// When context-guru resolves nothing, it falls back to the caller subject for
+// multi-tenant store-key isolation. Returns "" when neither is available;
+// OnRequest treats that as "skip compaction" rather than sharing one store key
+// across unrelated callers.
 func sessionID(pctx *pipeline.Context) string {
-	if pctx.SessionID != "" {
-		return pctx.SessionID
+	h := pctx.Headers
+	if h == nil {
+		h = http.Header{}
+	}
+	// Pass Cortex's own session id as the x-context-guru-session header value when
+	// the request did not carry that header, exactly as ExplicitSessionFor documents.
+	if pctx.SessionID != "" && h.Get(apply.SessionHeader) == "" {
+		h = h.Clone()
+		h.Set(apply.SessionHeader, pctx.SessionID)
+	}
+	if sid := apply.ExplicitSessionFor(h, nil, agent.Identify(h), pctx.Body); sid != "" {
+		return sid
 	}
 	if pctx.Identity != nil {
 		return pctx.Identity.Subject()

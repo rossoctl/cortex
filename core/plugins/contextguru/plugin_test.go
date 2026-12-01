@@ -363,6 +363,48 @@ func TestOnRequest_NoSession_Skips(t *testing.T) {
 	}
 }
 
+// TestSessionID_ResolvesContextGuruOrder pins issue #2241: Cortex takes the
+// session id in context-guru's documented order. Before the fix, a Pi/OpenCode
+// request (id only in x-context-guru-session) and a Codex request (id only in
+// the session-id header) resolved to "" and skipped compaction, because sessionID
+// read pctx.SessionID and the identity subject only. Now both resolve an id.
+func TestSessionID_ResolvesContextGuruOrder(t *testing.T) {
+	piHeaders := http.Header{}
+	piHeaders.Set(apply.SessionHeader, "pi-sess-1") // x-context-guru-session
+
+	codexHeaders := http.Header{}
+	codexHeaders.Set("User-Agent", "codex_cli_rs/1.0.0 (x)")
+	codexHeaders.Set("session-id", "codex-sess-1")
+
+	cgSession := http.Header{}
+	cgSession.Set(apply.SessionHeader, "explicit-header")
+
+	cases := []struct {
+		name    string
+		headers http.Header
+		pctxSID string
+		body    []byte
+		want    string
+	}{
+		{"pi_x-context-guru-session_header", piHeaders, "", chatBody("x"), "pi-sess-1"},
+		{"codex_session-id_header", codexHeaders, "", chatBody("x"), "codex-sess-1"},
+		// pctx.SessionID (Cortex's A2A contextId / configured id_headers) still wins
+		// when no request carries an explicit x-context-guru-session header: the one
+		// case that worked before must not regress.
+		{"cortex_session_id_preserved", http.Header{}, "cortex-sess", chatBody("x"), "cortex-sess"},
+		// An explicit x-context-guru-session header beats pctx.SessionID.
+		{"explicit_header_beats_cortex_session_id", cgSession, "cortex-sess", chatBody("x"), "explicit-header"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pctx := &pipeline.Context{Headers: tc.headers, SessionID: tc.pctxSID, Body: tc.body}
+			if got := sessionID(pctx); got != tc.want {
+				t.Fatalf("sessionID() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConfigure_RejectsBadCacheMode(t *testing.T) {
 	if err := New().Configure(json.RawMessage(`{"cache_mode":"always"}`)); err == nil {
 		t.Fatal("expected error for cache_mode \"always\"")
