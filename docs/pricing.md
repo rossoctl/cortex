@@ -737,7 +737,7 @@ the reason, in `savings_withheld` and in the `reason` label of
 |---|---|
 | `check_sum`, `check_unique_change`, `check_spans`, `check_other` | a fatal accountant check (`CheckFailure.Fatal`). The list of operations or their attribution is wrong. For example, two operators claim the same removal, and the figure would count it twice. A plugin that changes the body and reports no op (today `evolve`, `inference-router`, `script` and `cpex`) makes the `sum` check fail for that section. If no op claims that section, the request is not withheld: the other operators' savings stay. If an op of another operator claims the same section, `check_sum` withholds every saving on the request |
 | `unpriced` | the accountant did not price an operation, or a cache effect has a kind the library does not know. `penalty_unknown` is the exception: the figure is booked and marked `estimated` (see below) |
-| `size_unknown` | an operation saved tokens, but the prompt size before the change is unknown. Cortex gives the accountant no size of its own (see `implausible_size` below), so this reason does not occur for Cortex's own requests |
+| `size_unknown` | historical only, in records written before accountant v0.11.0: an operation saved tokens, but the prompt size before the change was unknown. Accountant v0.11.0 removed the gate that produced this reason, and v0.14.0 removed the size argument that fed it (accountant#143), so it does not occur today |
 | `implausible_size` | the operations saved more client-message tokens than the accountant's own measure of the client messages (`Result.MessageTokens`), plus the tokens they caused (an operation can remove what an earlier one inserted). The accountant measures this itself, at its own request ratio, from the client messages only — tool declarations and the system are not in it, so pruning them cannot trip this gate, and dense removed content (hex, code) is not withheld for its density either (accountant design §6.7, accountant#126) |
 
 **`penalty_unknown` is booked, as an estimate.** The accountant sets it when it priced every
@@ -863,8 +863,8 @@ includes either.
 **A figure that fails a gate is withheld** ([Withheld savings](#withheld-savings)). The counters then book
 only the spends of that request. They add 1 to `llm.savings.withheld{reason}` and count the request as
 `result="withheld"` in `llm.savings.requests`. Cortex gives the library its size of the client's body, so
-the counters use the same size gate as the ledger. When Cortex cannot know the size, the ledger
-withholds the request as `size_unknown`, and the counters skip the size gate.
+the counters use the same size gate as the ledger. Before accountant v0.11.0, when Cortex could not
+know the size, the ledger withheld the request as `size_unknown`; that reason no longer occurs.
 
 `llm.savings.requests` and `llm.savings.estimated` count each result the accountant sink sees.
 That is each priced request, and also each priced keep-alive ping and each detached model call

@@ -15,7 +15,6 @@ const (
 	WithheldCheckSpans        = accountant.WithheldCheckSpans
 	WithheldCheckOther        = accountant.WithheldCheckOther
 	WithheldUnpriced          = accountant.WithheldUnpriced
-	WithheldSizeUnknown       = accountant.WithheldSizeUnknown
 	WithheldImplausibleSize   = accountant.WithheldImplausibleSize
 )
 
