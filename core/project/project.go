@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -49,11 +50,23 @@ func Root(dir, home string) string {
 		}
 		level = parent
 	}
-	if home != "" && root == filepath.Clean(home) {
+	if home != "" && samePath(root, filepath.Clean(home)) {
 		return dir
 	}
 	return root
 }
+
+// samePath reports whether a and b name the same path as written: on Windows without regard to
+// case, as its file system has it ("c:\Users\Dana" is "C:\users\dana").
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// isSeparator reports whether c ends a path element: "/" anywhere, and on Windows "\" too.
+func isSeparator(c byte) bool { return c == '/' || c == filepath.Separator }
 
 // mainRepo reads the .git file at level and returns the main repo of a linked worktree, or "".
 func mainRepo(level string) string {
@@ -96,19 +109,39 @@ func firstLine(path string) string {
 }
 
 // Label turns a repo root into a display label: the home prefix becomes "~", control runes
-// are replaced, and the result is capped at MaxLabelLen runes. A non-empty label starts
-// with "/" or "~".
+// are replaced, and the result is capped at MaxLabelLen runes. Its separator is "/", on Windows
+// too, so agentop splits every label the same way. A non-empty label starts with "/" or "~", or
+// on Windows with a drive ("D:/work/repo") for a root outside the home folder.
+//
+// On Windows home is matched without case and before either separator, and a long-path prefix
+// (\\?\) is read past, so a project under C:\Users\<name> is "~/src/repo": the full path put the
+// person's account name in every label. KNOWN LIMITS: the folder's 8.3 short name
+// (C:\Users\DANA~1) and a home reached another way (a UNC share) are not matched.
 func Label(root, home string) string {
 	if root == "" {
 		return ""
 	}
-	switch {
-	case home != "" && root == home:
-		root = "~"
-	case home != "" && strings.HasPrefix(root, home+"/"):
-		root = "~" + root[len(home):]
+	root = withoutLongPathPrefix(root)
+	home = strings.TrimRight(home, `/`+string(filepath.Separator))
+	// Not a home that is a whole volume ("C:\" trimmed to "C:"): that would make every path on
+	// the drive a "~".
+	if n := len(home); home != "" && home != filepath.VolumeName(home) && len(root) >= n &&
+		samePath(root[:n], home) && (len(root) == n || isSeparator(root[n])) {
+		root = "~" + root[n:]
 	}
-	return clip(model.SanitizeControlRunes(root))
+	return clip(model.SanitizeControlRunes(filepath.ToSlash(root)))
+}
+
+// withoutLongPathPrefix is a Windows path without its \\?\ prefix, which some programs write
+// (a canonicalized cwd): \\?\C:\x is C:\x and \\?\UNC\server\share is \\server\share.
+func withoutLongPathPrefix(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	if rest, ok := strings.CutPrefix(p, `\\?\UNC\`); ok {
+		return `\\` + rest
+	}
+	return strings.TrimPrefix(p, `\\?\`)
 }
 
 // clip keeps the last MaxLabelLen runes, then drops the runes before the first "/" so the

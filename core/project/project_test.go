@@ -111,6 +111,10 @@ func TestLabel(t *testing.T) {
 	if got := Label(h+"/p", ""); got != h+"/p" {
 		t.Errorf("no home: Label = %q", got)
 	}
+	// A home given with a trailing slash ($HOME=/Users/alice/) still becomes "~".
+	if got := Label(h+"/p", h+"/"); got != "~/p" {
+		t.Errorf("home with a trailing slash: Label = %q", got)
+	}
 
 	got := Label(long, h)
 	if n := utf8.RuneCountInString(got); n > MaxLabelLen {
