@@ -462,19 +462,26 @@ func (h *Host) setThreadBilling(session, thread string, mode accountant.BillingM
 // usage of its response and the thread's last write (#2136). A gateway can bill a 1h ask as 5m,
 // and the request's facts hold only the ask.
 //
-//   - A response that wrote to the cache bills its tier on the tokens it wrote: 1h only when all
-//     of them are 1h. The thread remembers that tier.
+//   - A response that wrote to the cache bills its tier on the tokens it wrote: 1h when ANY of
+//     them are 1h, not only when all of them are (cortex#2259). A cache write is sequential --
+//     breakpoints apply from the start of the context -- so a mixed write (part 1h, part 5m) has
+//     a 1h HEAD and a 5m tail: the tokens before the later breakpoint, which a later request
+//     reads first, were written at 1h regardless of what the tail got. The thread remembers that
+//     tier.
 //   - A response that wrote nothing keeps the thread's last billed tier.
 //   - A thread with no write yet keeps asked1h, the tier the request asked for.
 //
-// This is context-guru's rule (accrec.BilledTTL, keepalive.BilledOneHour). A thread whose entry
-// was trimmed meets the asked tier again on its next read-only turn.
+// This is context-guru's rule for the SAME decision: accrec.BilledTTL calls
+// keepalive.HeadLifetimeOneHour, not keepalive.BilledOneHour -- a same-named sibling that answers
+// a different question (whether the WHOLE write billed at 1h) for context-guru's own dashboard
+// reporting, with no caller on this decision's path. A thread whose entry was trimmed meets the
+// asked tier again on its next read-only turn.
 func (h *Host) billedOneHour(key threadBillingKey, asked1h bool, cacheWrite, cacheWrite1h int) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	e, ok := h.threadBilling[key]
 	if cacheWrite > 0 {
-		oneHour := cacheWrite1h >= cacheWrite
+		oneHour := cacheWrite1h > 0
 		// Only an entry RequestEnd made is updated: one trimmed since has no mode to keep.
 		if ok {
 			e.tierKnown, e.billed1h = true, oneHour
