@@ -13,6 +13,7 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/apply"
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
@@ -329,6 +330,36 @@ func TestOnFinishHoldsTheCredentialOnlyForATrackedRequest(t *testing.T) {
 	p.OnFinish(t.Context(), bad)
 	if n := heldCount(p); n != 0 {
 		t.Fatalf("held credentials after a 401 = %d, want 0", n)
+	}
+}
+
+// TestOnFinishTracksAPiStyleRequest pins issue #2241's keeper-side half: a
+// Pi/OpenCode request's id arrives only in the x-context-guru-session header,
+// with no pctx.SessionID and no identity. OnFinish must resolve the SAME id
+// OnRequest arrived the keeper on, not a fresh one under a header set that
+// OnRequest's own deferred stripOwnHeaders has, by OnFinish time, already
+// emptied of x-context-guru-session — which would resolve "" and leave the
+// arrival open forever (review finding; see resolvedSessionStateKey).
+func TestOnFinishTracksAPiStyleRequest(t *testing.T) {
+	p := keepAlivePlugin(t)
+	piTurn := func() *pipeline.Context {
+		pctx := finishedPctx(200, pipeline.AgentRoleMain)
+		pctx.SessionID = ""
+		pctx.Headers.Set(apply.SessionHeader, "pi-sess-1")
+		return pctx
+	}
+	// Turn 0 is counted but never tracked (the engine's first-request gate; see
+	// TestOnFinishHoldsTheCredentialOnlyForATrackedRequest).
+	for i := 0; i < 2; i++ {
+		pctx := piTurn()
+		invokeReq(p, pctx)
+		p.OnFinish(t.Context(), pctx)
+	}
+	if n := p.keeper.Stats().Live; n != 1 {
+		t.Fatalf("live entries = %d, want 1", n)
+	}
+	if n := heldCount(p); n != 1 {
+		t.Fatalf("held credentials = %d, want 1", n)
 	}
 }
 
