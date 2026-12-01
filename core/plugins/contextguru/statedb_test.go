@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -88,6 +89,39 @@ func TestStateDB_FailsOpenToMemory(t *testing.T) {
 	p.store.Put(cgstore.SumPrefix+"s-mem", []byte("X"))
 	if got, ok := p.store.Get(cgstore.SumPrefix + "s-mem"); !ok || string(got) != "X" {
 		t.Errorf("in-memory store = %q, %v; want X", got, ok)
+	}
+}
+
+// config.state_db_path, when set, overrides the default location entirely: the database lands
+// where the operator named, not under ~/.cortex or the OS cache directory.
+func TestStateDB_PathOverride(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "custom-state.db")
+	p := New()
+	cfg := `{"state_db_path":` + strconv.Quote(want) + `}`
+	if err := p.Configure([]byte(cfg)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	if p.statePath != want {
+		t.Errorf("statePath = %q, want %q", p.statePath, want)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Errorf("database not created at state_db_path: %v", err)
+	}
+}
+
+// Unlike the default path, an explicit state_db_path that cannot be opened is a Configure error,
+// not a silent fallback to memory: an operator who names a path wants proof the write happened.
+func TestStateDB_PathOverrideThatFailsIsAConfigureError(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(blocker, stateDBFileName)
+	p := New()
+	cfg := `{"state_db_path":` + strconv.Quote(bad) + `}`
+	if err := p.Configure([]byte(cfg)); err == nil {
+		t.Fatal("Configure succeeded with an unusable state_db_path, want an error")
 	}
 }
 

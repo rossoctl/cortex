@@ -96,21 +96,33 @@ func openStateDB(path string) (*sql.DB, error) {
 
 // stateDBFor opens the database a plugin instance keeps its session state in, and returns nil
 // when there is none. It starts no goroutine: the handle is shared and lives for the process, so a
-// Configure that later fails, or a pipeline that is never started, holds nothing. It FAILS OPEN:
-// with no usable file the state stays in memory, as before, with one WARN.
-func stateDBFor(local bool) (*sql.DB, string) {
-	path, err := stateDBPathFor(local)
-	if err != nil {
-		slog.Warn("context-guru: session state stays in memory; no place for its database", "error", err)
-		return nil, ""
+// Configure that later fails, or a pipeline that is never started, holds nothing.
+//
+// overridePath is config.state_db_path. Empty means the default (stateDBPathFor): it FAILS OPEN,
+// with no usable file the state stays in memory, as before, with one WARN. A non-empty
+// overridePath FAILS CLOSED instead, with an error Configure returns: an operator who names a path
+// (for example because the default locations are not writable in their sandbox) wants proof the
+// write happened, not a silent fallback to memory.
+func stateDBFor(local bool, overridePath string) (*sql.DB, string, error) {
+	path := overridePath
+	if path == "" {
+		var err error
+		path, err = stateDBPathFor(local)
+		if err != nil {
+			slog.Warn("context-guru: session state stays in memory; no place for its database", "error", err)
+			return nil, "", nil
+		}
 	}
 	db, err := openStateDB(path)
 	if err != nil {
+		if overridePath != "" {
+			return nil, "", fmt.Errorf("state_db_path %q could not be opened: %w", path, err)
+		}
 		slog.Warn("context-guru: session state stays in memory; its database could not be opened",
 			"path", path, "error", err)
-		return nil, ""
+		return nil, "", nil
 	}
-	return db, path
+	return db, path, nil
 }
 
 // attachStateDB gives st a disk copy of its session state on db, so the state survives a restart

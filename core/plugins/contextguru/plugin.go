@@ -155,6 +155,11 @@ type contextGuruConfig struct {
 	// CACHE_MODE environment variable, so a value means the same thing in both. "" behaves as
 	// "auto", exactly as an unset CacheMode always has. Validated at Configure.
 	CacheMode string `json:"cache_mode"`
+	// StateDBPath overrides where the session-state database is kept (stateDBFor). "" keeps the
+	// default: ~/.cortex on a local install, otherwise os.UserCacheDir(). Set this when the default
+	// locations are not writable, for example in a sandboxed or embedded host. Unlike the default,
+	// a path set here that cannot be opened is a Configure error, not a silent fallback to memory.
+	StateDBPath string `json:"state_db_path"`
 }
 
 // inferencePaths are the request paths this plugin acts on. Hardcoded, not configurable:
@@ -460,7 +465,10 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	// Opening starts nothing; Init attaches the disk copy.
 	p.stateDB, p.statePath = nil, ""
 	if cfg.Store.Enabled == nil || *cfg.Store.Enabled {
-		p.stateDB, p.statePath = stateDBFor(p.localInstall)
+		p.stateDB, p.statePath, err = stateDBFor(p.localInstall, p.cfg.StateDBPath)
+		if err != nil {
+			return fmt.Errorf("context-guru config: %w", err)
+		}
 		if p.stateDB != nil && cfg.Store.StateTTLSeconds == 0 {
 			cfg.Store.StateTTLSeconds = int(stateTTLDefault / time.Second)
 		}
