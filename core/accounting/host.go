@@ -403,6 +403,12 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	if b := pipeline.GetState[accountant.Billing](pctx, billingKey); b != nil {
 		billing = *b
 	}
+	// A plugin that put its own credential on the outbound request (inference-router's setAuth)
+	// says what that credential implies, overriding the client's snapshot: that is the credential
+	// the destination actually bills (rossoctl/cortex#2074).
+	if mode, ok := pctx.BillingOverride(); ok {
+		billing.Mode = mode
+	}
 	meta := accountant.RequestMeta{
 		RequestID: pctx.RequestID(),
 		Session:   pctx.SessionID,
@@ -748,6 +754,11 @@ func (h *Host) bill(pctx *pipeline.Context) {
 	billing := accountant.Billing{Mode: accountant.BillingUnknown}
 	if b := pipeline.GetState[accountant.Billing](pctx, billingKey); b != nil {
 		billing = *b
+	}
+	// Same override RequestEnd applies: the credential a plugin put on the wire, not the
+	// client's, is what the destination bills (rossoctl/cortex#2074).
+	if mode, ok := pctx.BillingOverride(); ok {
+		billing.Mode = mode
 	}
 	// RequestID is never empty here: an empty one marks a keep-alive ping.
 	meta := accountant.RequestMeta{RequestID: pctx.RequestID(), Session: pctx.SessionID, Model: inf.Model,
