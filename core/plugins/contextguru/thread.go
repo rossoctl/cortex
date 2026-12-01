@@ -59,17 +59,8 @@ func (p *ContextGuru) resolveThread(pctx *pipeline.Context, scope string, body [
 		// "unknown" (as in context-guru's proxy).
 		pctx.SetClientCompaction(accountant.CompactionUnknown)
 	}
-	pipeline.SetState(pctx, reqThreadStateKey, &reqThread{res: res, compactionCall: compactionCall})
+	pipeline.SetState(pctx, reqThreadStateKey, &reqThread{res: res})
 	return res, true
-}
-
-// requestIsCompactionCall reports whether this request is the client's own compaction call, the
-// one resolveThread fed to ResolveSession as its comp argument. The tracker marks AfterCompaction
-// on the NEXT request, the one that holds the summary (see resolveThread) -- not on this one, so
-// prefixRewritten (keepalive.go) must read this flag too to cover the compaction call itself.
-func requestIsCompactionCall(pctx *pipeline.Context) bool {
-	rt := pipeline.GetState[reqThread](pctx, reqThreadStateKey)
-	return rt != nil && rt.compactionCall
 }
 
 // requestThread is the thread resolveThread kept on pctx, and false when it did not run (no
@@ -94,9 +85,6 @@ func threadOfFor(pctx *pipeline.Context) func(session string) thread.Result {
 // reqThread holds, on pctx, the thread resolveThread found for this request.
 type reqThread struct {
 	res thread.Result
-	// compactionCall is true when this request IS the client's own compaction call (see
-	// requestIsCompactionCall).
-	compactionCall bool
 }
 
 // reqThreadStateKey is this plugin's key for reqThread (see pipeline.SetState).
