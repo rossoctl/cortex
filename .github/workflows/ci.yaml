@@ -13,6 +13,9 @@ on:
   push:
     branches:
       - main
+      # A release tag goes on the branch tip that a backport PR's merge made. The release
+      # skill tags a commit only after CI passed on that exact commit.
+      - "release-*"
 
 # Cancel a PR run that a newer push to the same PR replaced: its head is stale, and it would
 # otherwise hold one of the org's shared runner slots until it finished. Push, tag and dispatch runs
