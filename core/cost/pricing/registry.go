@@ -48,6 +48,14 @@ func (r *Registry) Resolve(endpoint, model string, promptTotal int) (Rates, Prov
 	return r.tab.Load().Resolve(endpoint, model, promptTotal)
 }
 
+// ResolveRaw delegates to the live table's ResolveRaw. Same nil posture as Resolve.
+func (r *Registry) ResolveRaw(endpoint, model string) (Rates, Provenance) {
+	if r == nil {
+		return Rates{}, ProvNone
+	}
+	return r.tab.Load().ResolveRaw(endpoint, model)
+}
+
 // CurrencyFor delegates to the live table, defaulting to CurrencyUSD for a nil Registry.
 //
 // Same posture as Resolve above: a binary built without pricing wiring must report the default

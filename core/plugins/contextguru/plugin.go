@@ -750,20 +750,30 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// Taken BEFORE the pipeline: the clear below must spare a keep-alive candidate this request's
 	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
 	startedAt := time.Now()
+	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
+	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
 	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
-		Provider:        provider,
-		Body:            pctx.Body,
-		API:             api,
-		Session:         sid,
-		Models:          models,
-		Window:          window,
-		WindowExact:     exact,
-		PrefixAsk:       asker,
-		CacheMode:       p.cfg.CacheMode,
-		HeadTTL1h:       p.kaPol.HeadTTL1h,
-		HeadTTLMinBytes: p.kaPol.HeadTTLMinBytes,
-		OneHourFirst:    p.oneHourFirstFor(pctx, provider, pctx.Host),
-		ThreadOf:        threadOfFor(pctx),
+		Provider:    provider,
+		Body:        pctx.Body,
+		API:         api,
+		Session:     sid,
+		Models:      models,
+		Window:      window,
+		WindowExact: exact,
+		// Without these, a component scales against the window instead of where the client's
+		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
+		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566
+		// part 2 — both now resolved through the library's own entry points).
+		CompactionPoint:       compactionPoint,
+		CompactionPointSource: compactionPointSource,
+		SelfRates:             selfRates,
+		RatesFor:              ratesFor,
+		PrefixAsk:             asker,
+		CacheMode:             p.cfg.CacheMode,
+		HeadTTL1h:             p.kaPol.HeadTTL1h,
+		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
+		OneHourFirst:          p.oneHourFirstFor(pctx, provider, pctx.Host),
+		ThreadOf:              threadOfFor(pctx),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
 		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
 		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because

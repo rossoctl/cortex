@@ -538,6 +538,16 @@ func hostRowBeats(r, best *row) bool {
 // resolves to ProvNone rather than panicking: a binary built without pricing
 // wiring must report traffic as unpriced, not crash on the response path.
 func (t *Table) Resolve(endpoint, model string, promptTotal int) (Rates, Provenance) {
+	rates, prov := t.ResolveRaw(endpoint, model)
+	return rates.At(promptTotal), prov
+}
+
+// ResolveRaw is Resolve without the promptTotal flattening: the rates as the table itself
+// holds them, Thresholds included, with the endpoint's multiplier (if any) already applied —
+// see Rates.scale's own doc on why a multiplier must scale the threshold tiers too, not only
+// Base. A caller that needs the tier boundaries themselves (rather than the one tier a known
+// prompt size picks) uses this instead of Resolve; everyone else keeps using Resolve.
+func (t *Table) ResolveRaw(endpoint, model string) (Rates, Provenance) {
 	if t == nil {
 		return Rates{}, ProvNone
 	}
@@ -545,7 +555,7 @@ func (t *Table) Resolve(endpoint, model string, promptTotal int) (Rates, Provena
 	if best == nil {
 		return Rates{}, ProvNone
 	}
-	rates, prov := best.rates.At(promptTotal), best.prov
+	rates, prov := best.rates, best.prov
 	// A scaled figure reports the STRONGER of its two sources: bundled x bundled stays
 	// bundled, but either half configured makes the result configured.
 	//
