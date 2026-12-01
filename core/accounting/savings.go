@@ -462,6 +462,11 @@ func (h *Host) Savings(pctx *pipeline.Context) ([]event.Saving, Extras, bool) {
 	if b := pipeline.GetState[accountant.Billing](pctx, billingKey); b != nil {
 		mode = b.Mode
 	}
+	// A plugin that put its own credential on the wire (inference-router's setAuth) overrides
+	// the client's snapshot with what that credential implies (rossoctl/cortex#2074).
+	if override, ok := pctx.BillingOverride(); ok {
+		mode = override
+	}
 	// An operator's model call is a request of its own: its prompt tiers and its output price at
 	// its own prompt size, so a small call never takes the request's long-context premium. Its
 	// currency is its own host's, which can differ from the primary request's (a credits-billed

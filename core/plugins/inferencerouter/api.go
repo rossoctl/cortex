@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/parse/inference"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/translate"
@@ -101,7 +102,13 @@ var authHeaderNames = []string{"Authorization", "X-Api-Key", "Api-Key"}
 // setAuth puts r's key on the request (rule C2). translatedTo is the target protocol,
 // "" when the request is not translated. With no auth_header and no translation, it
 // is setKey: the header the agent used.
+//
+// r.key, not the client's own credential, is what this server actually bills, so setAuth also
+// overrides the accountant's billing basis with what r.key implies (pctx.SetBillingOverride):
+// pctx.BillingSnapshot was taken from the client's credential before this ran, which would
+// otherwise misclassify every routed request's savings (rossoctl/cortex#2074).
 func setAuth(pctx *pipeline.Context, r route, translatedTo string) {
+	defer func() { pctx.SetBillingOverride(accountant.BillingFrom(pctx.Headers).Mode) }()
 	name := r.authHeader
 	switch {
 	case name == "" && translatedTo == translate.Chat:

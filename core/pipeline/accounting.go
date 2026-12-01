@@ -265,6 +265,31 @@ func (c *Context) ClientCompaction() accountant.CompactionTrigger {
 	return c.clientCompaction
 }
 
+// SetBillingOverride tells the accountant to price this request on mode instead of the client's
+// own credential (BillingSnapshot), because a plugin has replaced the outbound credential with
+// one of its own. inference-router's setAuth calls it with the destination server's own key's
+// mode on every request it routes: that key, not the client's, is what the server actually
+// bills, and BillingSnapshot was taken before setAuth ran (rossoctl/cortex#2074). An empty mode
+// is ignored, so a plugin that could not classify its own credential leaves an earlier override,
+// or the client's snapshot, in place. The LAST call before RequestEnd wins, so a request routed
+// more than once is billed on the credential that actually went out.
+//
+// token-exchange and tokenbroker rewrite Authorization too, but to a credential they hold on the
+// CLIENT's behalf, not one of their own — the client still pays for it — so neither calls this.
+func (c *Context) SetBillingOverride(mode accountant.BillingMode) {
+	if mode == "" {
+		return
+	}
+	c.billingOverride, c.billingOverrideSet = mode, true
+}
+
+// BillingOverride returns the mode SetBillingOverride pinned, with ok false when no plugin
+// called it — the common case, where the client's own credential (BillingSnapshot) is the one
+// that reaches the destination unchanged.
+func (c *Context) BillingOverride() (mode accountant.BillingMode, ok bool) {
+	return c.billingOverride, c.billingOverrideSet
+}
+
 // BillingSnapshot returns accountant.BillingFrom(c.Headers) as it stood the FIRST time this pctx
 // was handed to a Pipeline.Run — before any plugin, inbound or outbound, can have rewritten the
 // credential header BillingFrom reads. Computed and cached lazily, so a caller that reaches it

@@ -495,6 +495,9 @@ type Context struct {
 	accountingThreadSet bool
 	// clientCompaction holds SetClientCompaction's verdict: "" or an accountant.CompactionTrigger.
 	clientCompaction accountant.CompactionTrigger
+	// billingOverride and billingOverrideSet hold SetBillingOverride's pin.
+	billingOverride    accountant.BillingMode
+	billingOverrideSet bool
 	// billing and billingSet hold BillingSnapshot's answer, captured once by the FIRST
 	// Pipeline.Run call on this pctx (inbound or outbound, whichever runs first) — before any
 	// plugin, inbound or outbound, can rewrite the credential header accountant.BillingFrom
