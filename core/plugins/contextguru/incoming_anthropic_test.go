@@ -435,6 +435,35 @@ func TestAnthropicIncomingCallIsSpendOp(t *testing.T) {
 	}
 }
 
+// A call made with a context-guru.BilledElsewhere ctx reports no op: the keeper already books it
+// on the ping row it replaced (a summary or sweep substitute), so meteredDispatcher must not book
+// it again (rossoctl/cortex#2199).
+func TestAnthropicIncomingBilledElsewhereCallReportsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"model":"claude-sonnet-5-20261101","content":[{"type":"text","text":"ok"}],`+
+			`"usage":{"input_tokens":7,"cache_read_input_tokens":90,"cache_creation_input_tokens":30,`+
+			`"cache_creation":{"ephemeral_1h_input_tokens":10},"output_tokens":5}}`)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	p := configured(t, `{`+offline+`}}`)
+	pctx := anthropicPctx(u.Host, pipeline.AgentRoleMain)
+	pctx.Scheme = "http"
+	pctx.SetCurrentPlugin(pluginName, pipeline.InvocationPhaseRequest)
+	defer pctx.ClearCurrentPlugin()
+	cli, ok := p.anthropicIncoming(pctx)
+	if !ok {
+		t.Fatal("no incoming model")
+	}
+	ctx := cgcomponents.WithBilledElsewhere(context.Background())
+	if _, err := cli.Complete(ctx, "summarize this"); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if ops := pctx.ReportedOps(); len(ops) != 0 {
+		t.Fatalf("reported ops = %+v, want none for a call billed elsewhere", ops)
+	}
+}
+
 // A refused call bills nothing, so it reports no op.
 func TestAnthropicIncomingRefusedCallReportsNothing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

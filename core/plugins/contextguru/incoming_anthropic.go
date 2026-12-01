@@ -199,6 +199,10 @@ func hasCredential(pctx *pipeline.Context) bool {
 // cgModel, it captures pctx, dryRun and the late-drop counter on the request goroutine. A call
 // that returns after the request was accounted is booked by the accountant as a detached spend
 // (pipeline.LateOpsAccountant); one that it cannot book is counted in lateDropped.
+//
+// A call made with a context-guru.BilledElsewhere ctx (rossoctl/cortex#2199) is skipped here: the
+// keeper already books it on the ping row it replaces (a summary or sweep substitute), so
+// reporting it again here would book it twice.
 type meteredDispatcher struct {
 	*cortexDispatcher
 	host, model string
@@ -209,6 +213,9 @@ type meteredDispatcher struct {
 func (m meteredDispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
 	resp, err := m.cortexDispatcher.Do(ctx, req)
 	if err != nil || resp.Status < 200 || resp.Status > 299 {
+		return resp, err
+	}
+	if cgcomponents.BilledElsewhere(ctx) {
 		return resp, err
 	}
 	if call, ok := anthropicCall(resp.Body, m.host, m.model); ok {
