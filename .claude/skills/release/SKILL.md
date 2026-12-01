@@ -43,7 +43,7 @@ keep a patch small was a freeze on `main`, and 40 PRs waited.
 4. **Merge a fix to `main` first.** Then cherry-pick it with `-x`. If you do not do
    this, the next minor release has the bug again.
 5. **Use only two tag forms:** `vX.Y.Z` and `vX.Y.Z-rc.N`. A tag with a different
-   suffix publishes an ordinary release that takes Latest.
+   suffix stays a prerelease forever, because promote accepts only `vX.Y.Z`.
 6. **Do not delete or move a published tag.** Install stats and the auto-updater read
    it. Make a new patch.
 7. **Do not run `scripts/install.sh` or `agentop setup` on this machine to test.** They
@@ -79,7 +79,9 @@ Do these steps for each mode.
    ```
 
    Expected: `"conclusion":"success"`. If the list is empty, CI did not run on that
-   commit. Do not tag it.
+   commit. Do not tag it. A PR run does not count: it tests the PR head, not the
+   commit that the merge made. CI runs on a push to `release-X.Y` only if the
+   branch's `ci.yaml` lists `release-*` under `push:`.
 
 4. Make an annotated tag, in the same form as the earlier tags:
 
@@ -153,6 +155,14 @@ Do these steps for each mode.
    Three SHAs in the output means a merge commit. Use `git cherry-pick -x -s -m 1 <sha>`.
    Two SHAs means a squash commit. Use `git cherry-pick -x -s <sha>`.
 
+   If the branch's `ci.yaml` has no `release-*` under `push:`, also cherry-pick the
+   merge commit of PR #2251. Without it, CI does not run on the merged tip, and step 5
+   stops. Look at the `push:` block:
+
+   ```bash
+   git show refs/base/release-X.Y:.github/workflows/ci.yaml | sed -n '/^  push:/,/^[^ ]/p'
+   ```
+
 4. Run the checks in CLAUDE.md ("Checks before you push") for each module that the
    fixes touch. Push the branch to your fork. Open one PR to `release-X.Y`:
    - Title: `Fix: Backport #A, #B to release-X.Y`.
@@ -175,14 +185,18 @@ promote`. A new stable release stays a prerelease until both smoke tests pass.
    gh run list -R rossoctl/cortex -w release-binaries.yaml -b vX.Y.Z
    ```
 
-2. Watch the smoke tests and the promotion. Their titles contain `for vX.Y.Z`:
+2. Watch the smoke tests and the promotion. Their titles contain `for vX.Y.Z,`:
 
    ```bash
-   gh run list -R rossoctl/cortex -w release-promote.yaml -L 10 --json displayTitle,conclusion --jq '.[] | select(.displayTitle | contains("vX.Y.Z"))'
+   gh run list -R rossoctl/cortex -w release-promote.yaml -L 100 --json displayTitle,conclusion --jq '.[] | select(.displayTitle | contains("for vX.Y.Z,"))'
    ```
 
+   Each merge to `main` also starts two promote runs, so a small `-L` loses a release
+   within hours. The comma stops `v0.10.1` from matching `v0.10.10`.
+
    A `skipped` run is normal. Two runs start for each release, one for each smoke
-   test. Only the run after the second smoke test does the promotion.
+   test. Only the run after the second smoke test does the promotion. A re-run of a
+   smoke test adds one more promote run.
 
 3. Check the result:
 
@@ -242,12 +256,28 @@ On invocation:
 
 **Symptom**: The release stays a prerelease. Promote does not run.
 **Fix**: Read the smoke log. If the release has the bug, fix it and make the next
-patch. If the cause is not the release (for example, a runner outage), promote by hand.
-This step does not check the smoke tests:
+patch. If the cause is not the release (for example, a runner outage), re-run the
+failed jobs first. A pass then promotes the release:
+
+```bash
+gh run rerun <run-id> -R rossoctl/cortex --failed
+```
+
+Promote by hand only if the release is still a prerelease after the re-run passes.
+Ask the user first. This step does not check the smoke tests:
 
 ```bash
 gh workflow run release-promote.yaml -R rossoctl/cortex -f tag=vX.Y.Z
 ```
+
+CONTRIBUTING.md, "A release is tested before it is Latest", is the source for this
+procedure.
+
+### A bad release is already Latest
+
+**Fix**: Do not delete or move its tag. Follow CONTRIBUTING.md, "Stopping a bad
+release": mark the previous release Latest, then make the next patch. Ask the user
+before you change a release's flags.
 
 ### The cherry-pick has a conflict
 
