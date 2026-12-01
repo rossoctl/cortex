@@ -60,17 +60,23 @@ func pickerBar(t *testing.T, w, h int, setup func(m *model)) string {
 	return ansi.Strip(view[len(view)-1])
 }
 
+// localErr is what the picker shows when this machine's Cortex is not answering.
+const localErr = "localhost:9094: dial tcp [::1]:9094: connect: connection refused"
+
 // An error too long for the bar stands alone, on a pane or a picker, and keeps what failed and
-// why: its start and its end.
+// why: its start and its end. The picker's own error gives it the room.
 func TestLongError_KeepsItsStartAndEnd(t *testing.T) {
 	m := newTestDetailModel(t)
 	m.width = 80
 	m.connState = connStateInfo{phase: connOpen}
 	m.fail(catalogErr)
 
+	withPickerErr := func(m *model) { m.fail(catalogErr); m.pickerErr = localErr }
 	for label, line := range map[string]string{
-		"pane":   barLine(t, m, "long error 80"),
-		"picker": pickerBar(t, 80, 24, func(m *model) { m.fail(catalogErr) }),
+		"pane":                           barLine(t, m, "long error 80"),
+		"picker":                         pickerBar(t, 80, 24, func(m *model) { m.fail(catalogErr) }),
+		"picker beside its error at 100": pickerBar(t, 100, 30, withPickerErr),
+		"picker beside its error at 120": pickerBar(t, 120, 30, withPickerErr),
 	} {
 		for _, want := range []string{"catalog fetch failed: Get", "connect: connection refused"} {
 			if !strings.Contains(line, want) {

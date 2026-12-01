@@ -183,7 +183,7 @@ func (m *model) connStatus() string {
 // pickerStatus is the status of the Namespaces and Pods bars: the search status, the
 // error and a flash. A picker has no connection to the session API, so no connection state.
 // A refusal or an error takes the search status's place and is cut in the middle, as in
-// footerView, and the picker's error stays in front of it while there is room for both.
+// footerView. The picker's error stays in front of it when the notice fits whole beside it.
 func (m *model) pickerStatus() string {
 	pickerErr := ""
 	if m.pickerErr != "" {
@@ -192,8 +192,8 @@ func (m *model) pickerStatus() string {
 	if m.flash != "" && m.flashTone != toneNote && m.flashTakesBar() {
 		statusRoom := m.width - lipgloss.Width("… "+barEssentialHints) - 2
 		room := statusRoom - lipgloss.Width(pickerErr) - 3
-		if pickerErr != "" && room >= 2 {
-			return pickerErr + barInk(styleMuted).Render("   ") + m.flashTone.ink().Render(fitFlashMiddle(m.flash, room))
+		if pickerErr != "" && lipgloss.Width(m.flash) <= room {
+			return pickerErr + barInk(styleMuted).Render("   ") + m.flashTone.ink().Render(m.flash)
 		}
 		return m.flashTone.ink().Render(fitFlashMiddle(m.flash, statusRoom))
 	}
