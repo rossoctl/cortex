@@ -205,8 +205,8 @@ github.com/rossoctl/accountant v0.15.0 h1:RnakoQojTYaX9PmLqANxzgK3uZKmoVVLypKQfc
 github.com/rossoctl/accountant v0.15.0/go.mod h1:AA9aM/QvO3AksXUGjOJiunMSxiZ1PqRsCxqKvq4IsrI=
 github.com/rossoctl/accountant/metrics v0.15.0 h1:qHkc2drF1adNgKvRUNkip029ZFkMB0rug2jzuvPrOes=
 github.com/rossoctl/accountant/metrics v0.15.0/go.mod h1:OtEYvVnZhMepTLXLTAXTFxf8fRAib/41vehHWKYO99o=
-github.com/rossoctl/context-guru v0.7.12 h1:xXNg12hiTefdCR/6uTVVU1MHRa0cIozqRcTKQMcGuDo=
-github.com/rossoctl/context-guru v0.7.12/go.mod h1:Da2UludQTpqu1PxrVQ5We/c5R2IrHTrsR+xbX9dS4nY=
+github.com/rossoctl/context-guru v0.7.13 h1:fgXr3ZMOJUAkYJplRcFRB/NPDCX7MYopL/EBaEFq4y0=
+github.com/rossoctl/context-guru v0.7.13/go.mod h1:Da2UludQTpqu1PxrVQ5We/c5R2IrHTrsR+xbX9dS4nY=
 github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=
 github.com/segmentio/asm v1.2.1/go.mod h1:BqMnlJP91P8d+4ibuonYZw9mfnzI9HfxselHZr5aAcs=
 github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBBo=
