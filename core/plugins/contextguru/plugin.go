@@ -235,6 +235,10 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if m.onAcquire != nil {
 		m.onAcquire()
 	}
+	// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is billed on the
+	// ping row it replaces when it commits, same as meteredDispatcher. See that type's doc
+	// comment for the gap this does not cover (a marked call that does not replace the ping).
+	billedElsewhere := cgcomponents.BilledElsewhere(ctx)
 	resp, err := m.c.CallRaw(ctx, &llmclient.ChatRequest{
 		Temperature: 0,
 		MaxTokens:   m.maxTokens,
@@ -243,7 +247,7 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if err != nil {
 		// The server answered, so the call may be billed: report it with its cost unknown. Any
 		// other error may come before the request was sent, and a call never sent costs nothing.
-		if errors.Is(err, llmclient.ErrResponded) {
+		if errors.Is(err, llmclient.ErrResponded) && !billedElsewhere {
 			m.spend(accountant.CallUsage{})
 		}
 		return "", err
@@ -260,7 +264,9 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 		}
 	}
 	// With no usage block, usage stays zero, which the accountant reads as "sent, cost unknown".
-	m.spend(usage)
+	if !billedElsewhere {
+		m.spend(usage)
+	}
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("contextguru: model returned no choices")
 	}

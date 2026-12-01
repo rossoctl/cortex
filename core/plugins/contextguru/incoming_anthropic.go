@@ -36,7 +36,8 @@ import (
 //     to the previous turn's FORWARDED body, so the provider's prompt cache serves the whole
 //     transcript. The plugin keeps that body in a sentStash.
 //   - Each call is reported to the request it was made for as a KindSpend op, as cgModel does
-//     for the OpenAI path (meteredDispatcher).
+//     for the OpenAI path (meteredDispatcher) — except a call the keeper already books on a ping
+//     row, which neither reports (rossoctl/cortex#2199).
 
 // incomingHoldTTL is how long a caller's credential stays held after the last request that used
 // it. Matches the engine proxy's IncomingRefTTL.
@@ -199,6 +200,12 @@ func hasCredential(pctx *pipeline.Context) bool {
 // cgModel, it captures pctx, dryRun and the late-drop counter on the request goroutine. A call
 // that returns after the request was accounted is booked by the accountant as a detached spend
 // (pipeline.LateOpsAccountant); one that it cannot book is counted in lateDropped.
+//
+// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is not booked here:
+// when it replaces a ping (a committed summary substitute, a sweep question that renewed the
+// cache), the keeper books it on that ping row, and booking it here too would count it twice. A
+// marked call that does NOT replace the ping is booked by nobody: a known, accepted gap
+// (rossoctl/context-guru#1590).
 type meteredDispatcher struct {
 	*cortexDispatcher
 	host, model string
@@ -209,6 +216,9 @@ type meteredDispatcher struct {
 func (m meteredDispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
 	resp, err := m.cortexDispatcher.Do(ctx, req)
 	if err != nil || resp.Status < 200 || resp.Status > 299 {
+		return resp, err
+	}
+	if cgcomponents.BilledElsewhere(ctx) {
 		return resp, err
 	}
 	if call, ok := anthropicCall(resp.Body, m.host, m.model); ok {
