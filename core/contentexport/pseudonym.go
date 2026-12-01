@@ -31,6 +31,8 @@ type pseudonyms struct {
 	// idn redacts the identities in the content (identity.go) with this run's pseudonyms; nil
 	// for a raw export.
 	idn *identity
+	// toolNames are the tool names redacted so far in this run (toolnames.go).
+	toolNames map[string]namedTool
 }
 
 func newPseudonyms() *pseudonyms {
