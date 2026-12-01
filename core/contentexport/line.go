@@ -136,19 +136,13 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		line.Cortex.ResponseSeq = resp.Seq
 		line.Cortex.ToolCalls = asked[resp.Seq]
 		if !f.Raw && len(line.Cortex.ToolCalls) > 0 {
-			// A tool's name is redacted here as the body's copy of it is, by the rules the path
-			// and the model id take: an MCP server named for a user, a host or a term would
-			// otherwise be hidden in the body and kept in toolCalls (from the hostile review).
+			// A tool's name is redacted as the body's copy of it is (toolnames.go): an MCP server
+			// named for a user, a host or a term, or with a token in it, would otherwise be
+			// hidden in the body and kept in toolCalls (from the hostile review).
 			calls := make([]ToolCall, len(line.Cortex.ToolCalls))
 			copy(calls, line.Cortex.ToolCalls)
 			for i := range calls {
-				if out, st := red.String(calls[i].Tool); len(st) > 0 {
-					calls[i].Tool = out
-					addStats(meta, st)
-				}
-				if ps.idn != nil {
-					calls[i].Tool = ps.idn.applyMeta(calls[i].Tool, meta)
-				}
+				calls[i].Tool = toolName(calls[i].Tool, red, ps, meta)
 			}
 			line.Cortex.ToolCalls = calls
 		}
@@ -175,7 +169,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 	counts := meta
 	reqOut := body
 	if !f.Raw {
-		out, js := red.JSON(body)
+		out, js := red.JSON(toolNamesIn(body, toolNamesOf(req, resp), red, ps, counts))
 		reqOut = out
 		addStats(counts, js.Redacted)
 		if js.SkippedBinary > 0 {
@@ -235,8 +229,9 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		// reassembled, and the SSE layer redacts a body with no data: line as text.
 		stream := isEventStream(r) || !json.Valid(body)
 		if !f.Raw {
+			named := toolNamesIn(body, toolNamesOf(req, resp), red, ps, counts) // the tool names, as toolCalls has them
 			if stream {
-				out, ss := red.SSE(body)
+				out, ss := red.SSE(named)
 				respOut = out
 				addStats(counts, ss.Redacted)
 				thinking = ss.ThinkingRedacted
@@ -246,7 +241,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 				st.SkippedBinary += ss.SkippedBinary
 				st.SkippedBinaryBytes += ss.SkippedBinaryBytes
 			} else {
-				out, js := red.JSON(body)
+				out, js := red.JSON(named)
 				respOut = out
 				addStats(counts, js.Redacted)
 				if js.SkippedBinary > 0 {
