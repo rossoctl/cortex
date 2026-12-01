@@ -53,7 +53,9 @@ on a loopback port the kernel picks. Any local process can reach that forward
 proxy, beside the VM listeners. On `SIGTERM` it stops at once, as moca's
 egress proxy does: it closes every listener and open connection, then exits 0.
 The socket, the uids and the allow list have no defaults here, so whatever
-starts it sets each one explicitly.
+starts it sets each one explicitly. It warns at startup naming any other
+`MOCA_EGRESS_` variable that is set, such as moca's resolver or permitted
+CIDRs, since this config reads none of them.
 
 Every `cortex` build sends systemd `READY=1` once it serves, when
 `NOTIFY_SOCKET` is set, so it can run as a `Type=notify` unit. Under

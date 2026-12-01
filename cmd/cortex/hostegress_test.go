@@ -57,10 +57,10 @@ func TestHostEgressBuiltinConfig(t *testing.T) {
 	}
 }
 
-// Started as moca starts its egress proxy: no arguments, and an environment of the
-// control socket's variables and the allow list alone, with no PATH and no HOME. It tells
-// systemd it is ready, accepts on the control socket, and on SIGTERM stops at once,
-// without a drain, and exits 0.
+// Started as moca starts its egress proxy: no arguments, and an environment of moca's
+// variables alone, with no PATH and no HOME. It warns about the moca variables it does not
+// read, tells systemd it is ready, accepts on the control socket, and on SIGTERM stops at
+// once, without a drain, and exits 0.
 func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	// Under /tmp: a socket path has a limit near 104 bytes, and t.TempDir on macOS is long.
 	dir, err := os.MkdirTemp("/tmp", "hostegress")
@@ -81,6 +81,7 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 		envControlSock + "=" + ctrlPath,
 		envControlUIDs + "=" + strconv.Itoa(os.Getuid()),
 		envEgressAllow + "=api.github.com:443",
+		"MOCA_EGRESS_RESOLVER=127.0.0.53:53",
 		"NOTIFY_SOCKET=" + notifyPath,
 	})
 	ready := make(chan string, 1)
@@ -112,7 +113,11 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	if err := c.wait(); err != nil {
 		t.Fatalf("exit after SIGTERM: %v", err)
 	}
-	if out := c.out.String(); !strings.Contains(out, "drain=false") {
+	out := c.out.String()
+	if !strings.Contains(out, "drain=false") {
 		t.Errorf("the shutdown is not logged as drain=false:\n%s", out)
+	}
+	if !strings.Contains(out, "vars=[MOCA_EGRESS_RESOLVER]") {
+		t.Errorf("no warning names only the unread MOCA_EGRESS_RESOLVER:\n%s", out)
 	}
 }

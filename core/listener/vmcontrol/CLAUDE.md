@@ -22,7 +22,8 @@ set, that build needs no `--config`: it starts from
 `cmd/cortex/hostegress.yaml` (see
 [`cmd/README.md`](../../../cmd/README.md#configuration)). It reads none of
 the moca conformance harness's other variables (`MOCA_EGRESS_RESOLVER`,
-`MOCA_EGRESS_PERMIT_CIDRS`, the timeouts).
+`MOCA_EGRESS_PERMIT_CIDRS`, the timeouts), and warns at startup naming each
+`MOCA_EGRESS_` variable it finds set but does not read.
 
 **Environment (env-only for now — the conformance harness's channel; operator
 YAML follows when there is an operator to configure it):**
