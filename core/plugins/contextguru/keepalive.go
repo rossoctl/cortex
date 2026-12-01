@@ -156,15 +156,14 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 	// Cred is the caller's own credential as an opaque per-process id (credID), so a refusal marks
 	// that credential dead instead of tripping the route for every caller of the endpoint.
 	rec := keepalive.Record{
-		Key:             key,
-		Cred:            credID(pctx.Headers),
-		StartedAt:       pctx.StartedAt,
-		Body:            pctx.Body,
-		Provider:        provider,
-		Endpoint:        pctx.Host,
-		Route:           pctx.Path,
-		Status:          pctx.StatusCode,
-		PrefixRewritten: prefixRewritten(pctx),
+		Key:       key,
+		Cred:      credID(pctx.Headers),
+		StartedAt: pctx.StartedAt,
+		Body:      pctx.Body,
+		Provider:  provider,
+		Endpoint:  pctx.Host,
+		Route:     pctx.Path,
+		Status:    pctx.StatusCode,
 		Usage: keepalive.Usage{FreshInput: int64(inf.InputTokens), CacheRead: int64(inf.CacheReadTokens),
 			CacheWrite: int64(inf.CacheWriteTokens), CacheWrite1h: int64(inf.CacheWrite1hTokens),
 			Output: int64(inf.OutputTokens), StopReason: inf.FinishReason},
@@ -199,25 +198,4 @@ func openTasks(provider bschemas.ModelProvider, body []byte, identity agent.Clie
 		return nil
 	}
 	return &keepalive.TaskCounts{Background: s.OpenBackground, Teammate: s.OpenTeammate}
-}
-
-// prefixRewritten reports whether this request's prefix is not the one the thread sent before: the
-// client's own compaction, or a fork or rewind that continues another thread's history. Either way a
-// cold return here proves nothing about the 1-hour grant (keepalive.Record.PrefixRewritten), so the
-// 1-hour probe (resolveOneHourProbe) must not count it as a failure.
-//
-// The compaction CALL itself is the request that resolves the probe (resolveOneHourProbe runs on
-// the first Record of the probe's key and releases it unconditionally), not the post-compaction
-// request AfterCompaction marks: requestIsCompactionCall covers that call too, or the probe is
-// resolved cold one request early and the post-compaction return proves nothing.
-func prefixRewritten(pctx *pipeline.Context) bool {
-	if requestIsCompactionCall(pctx) {
-		return true
-	}
-	res, ok := requestThread(pctx)
-	if !ok {
-		return false
-	}
-	_, inherits := res.InheritsFrom()
-	return res.AfterCompaction || inherits
 }
