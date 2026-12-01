@@ -323,6 +323,30 @@ func TestOnRequest_SentinelHeader_ShortCircuits(t *testing.T) {
 	}
 }
 
+// TestOnRequest_BypassHeader_PassesThroughByteForByte covers cortex#2240: the
+// context-guru proxy and the bifrost adapter both honor x-context-guru-bypass
+// (apply.Bypassed), but Cortex used to ignore it and always ran the pipeline.
+// A caller that sets the header must get its body back unchanged, and the
+// header itself must still be stripped before the request goes upstream.
+func TestOnRequest_BypassHeader_PassesThroughByteForByte(t *testing.T) {
+	p := configured(t, collapseEngine)
+	body := chatBody(bigToolOutput())
+	pctx := inferencePctx("/v1/chat/completions", body)
+	pctx.Headers.Set(apply.BypassHeader, "true")
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	if pctx.BodyMutated() {
+		t.Fatal("bypassed request must not be compacted")
+	}
+	if !bytes.Equal(pctx.Body, body) {
+		t.Fatalf("bypassed body changed: got %s, want %s", pctx.Body, body)
+	}
+	if pctx.Headers.Get(apply.BypassHeader) != "" {
+		t.Fatal("x-context-guru-bypass must be stripped before the request goes upstream")
+	}
+}
+
 // TestOnRequest_NoSession_Skips verifies that a request with neither session nor
 // identity is passed through untouched, so sessionless callers can't share one
 // empty engine-store key.
