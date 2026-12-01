@@ -200,6 +200,8 @@ Usage:
   cortex report <action>     the viewer's panes as plain text: sessions, events
   cortex export              the archive as content-free NDJSON (--out, --session,
                              --since)
+  cortex export-content      a session's model calls with their content, redacted
+                             (--session, --out, --raw)
   cortex import              import agent transcripts into Cortex (--help)
   cortex norecord SESSION    stop recording a session and erase what Cortex
                              holds of it (--yes; --help)
