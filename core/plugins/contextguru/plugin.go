@@ -334,7 +334,10 @@ type ContextGuru struct {
 	//
 	// It has no last-seen lookup (modes.Tracker.SetLastSeen). After a restart or a reload, the
 	// tracker's start-time rule answers for a thread it has not seen yet, and the engine still reads
-	// the thread's last request from the on-disk store, so the cold verdict holds across it.
+	// the thread's last request from the on-disk store, so the cold verdict holds across it. The two
+	// can disagree: on a 1-hour entry whose request body asks for 5 minutes, a request 5 to 60 minutes
+	// after a restart reads as warm with no cached prefix, so the engine may rewrite a prefix the
+	// provider still holds (opt-in 1-hour strategies only; rossoctl/cortex#2281).
 	cache *modes.Tracker
 	// now is the engine's clock (apply.Opts.Now). Nil means time.Now. A test sets it to move a thread
 	// past its cache lifetime without waiting.
