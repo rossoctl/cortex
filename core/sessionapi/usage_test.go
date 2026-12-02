@@ -13,15 +13,11 @@ import (
 	"testing"
 	"time"
 
-	// EMBEDDED TZDATA, so mustZone can treat a load failure as a test failure rather than a
-	// skip. A scratch CI container may carry no zone database, and a skip there would report
-	// success for the one assertion in this file that needs a zone whose offset CHANGES.
-	_ "time/tzdata"
-
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/ledger"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/cost/usage"
+	"github.com/rossoctl/cortex/core/internal/tztest"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -426,20 +422,16 @@ func insideTodayAt(start, now time.Time, into time.Duration) time.Time {
 	return at
 }
 
-// mustZone loads a real zone, FAILING rather than skipping when it cannot.
+// mustZone loads a real zone, FAILING rather than skipping when it cannot, from the tz release
+// pinned in internal/tztest, not the host's: the DST cases here and in dst_test.go are
+// measured against that release, and a runner with a newer one broke them.
 //
 // t.Fatalf, deliberately: a skip would report success for a test that never ran the code it
 // exists to cover, which is how the local-midnight bound survived a suite whose only
 // non-UTC zone was a transition-free time.FixedZone.
 func mustZone(t *testing.T, name string) *time.Location {
 	t.Helper()
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		t.Fatalf("LoadLocation(%q): %v — this file embeds time/tzdata precisely so this "+
-			"cannot happen; a failure here means the import was dropped, not that the host "+
-			"lacks a zone database", name, err)
-	}
-	return loc
+	return tztest.Load(t, name)
 }
 
 // TestStartOfToday_TheFixtureAnchorLandsInsideTheWindowItIsQueriedWith is the assertion

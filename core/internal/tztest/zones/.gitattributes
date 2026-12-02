@@ -1,0 +1,3 @@
+# The zone files are TZif binaries: never converted, diffed or merged as text.
+* binary
+.gitattributes text diff merge

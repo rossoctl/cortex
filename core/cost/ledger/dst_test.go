@@ -8,23 +8,17 @@ import (
 	"testing"
 	"time"
 
-	// EMBEDDED TZDATA, and it is the point of this file rather than a convenience.
-	//
-	// Every test here needs a zone whose UTC offset CHANGES, because the defect they
-	// pin is a local midnight that does not exist — and a time.FixedZone has no
-	// transitions, so it cannot express one at all. Real zones come from tzdata, which
-	// a scratch container may not carry: time.LoadLocation would then fail, and the
-	// obvious response — t.Skip — would turn the whole file into a green pass that
-	// asserted nothing, on exactly the platform (CI) where nobody looks. Linking the
-	// database into the test binary removes that failure mode: LoadLocation cannot
-	// fail for want of files, so mustZone can treat an error as a test failure.
-	_ "time/tzdata"
-
 	"github.com/rossoctl/cortex/core/cost/event"
+	"github.com/rossoctl/cortex/core/internal/tztest"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // mustZone loads a real zone, FAILING rather than skipping when it cannot.
+//
+// Every test here needs a zone whose UTC offset CHANGES, because the defect they pin is a
+// local midnight that does not exist, and a time.FixedZone has no transitions. The zone
+// comes from the tz release pinned in internal/tztest, not the host's: the fixtures below are
+// measured against that release, and a runner with a newer one broke them.
 //
 // t.Fatalf, deliberately. A skip here would report success for a test that never ran
 // the code it exists to cover, which is the failure mode that let the local-midnight
@@ -32,13 +26,7 @@ import (
 // meant nothing about any zone that shifts.
 func mustZone(t *testing.T, name string) *time.Location {
 	t.Helper()
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		t.Fatalf("LoadLocation(%q): %v — this package embeds time/tzdata precisely so this "+
-			"cannot happen; a failure here means the import was dropped, not that the host "+
-			"lacks a zone database", name, err)
-	}
-	return loc
+	return tztest.Load(t, name)
 }
 
 // dstDay is one zone's DST transition, and what the ledger must do with it.
