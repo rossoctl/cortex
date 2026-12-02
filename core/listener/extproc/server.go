@@ -1042,9 +1042,9 @@ func (s *Server) handleResponseBody(ctx context.Context, body []byte, pctx *pipe
 		// AND IT IS NOT A ONE-WORD CHANGE, if anyone wants the whole turn here: appending to this
 		// field instead of replacing it duplicates the straddling bytes, because the joined value
 		// already carries them (measured: data: {"seq":2,"ta then data: {"seq":2,"tail":"x"}).
-		pctx.ResponseBody = appendBoundedBody(nil, withCarriedSSETail(pctx, body), s.bodyLimit())
+		pctx.ResponseBody = appendBoundedBody(nil, withCarriedSSETail(pctx, body), s.BodyLimit())
 	} else {
-		pctx.ResponseBody = appendBoundedBody(pctx.ResponseBody, body, s.bodyLimit())
+		pctx.ResponseBody = appendBoundedBody(pctx.ResponseBody, body, s.BodyLimit())
 	}
 
 	p := s.OutboundPipeline

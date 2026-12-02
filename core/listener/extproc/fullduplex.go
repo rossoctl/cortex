@@ -18,7 +18,7 @@ import (
 // The full_duplex body mode (listener.ext_proc_body_mode: full_duplex). Envoy sends the body
 // in FULL_DUPLEX_STREAMED chunks and does not hold it in its own buffer. When the pipeline
 // needs the body, this listener holds the header reply, collects the chunks up to
-// bodyLimit(), runs the buffered handlers once on the whole body, and then sends the header
+// BodyLimit(), runs the buffered handlers once on the whole body, and then sends the header
 // reply, the body in chunks of streamChunkMax or less, and the trailers reply, in that order.
 // Header mutations go into the header reply, because in this mode Envoy completes header
 // processing before a body mutation comes back. When the pipeline does not need the body,
@@ -52,9 +52,9 @@ type fullDuplexState struct {
 	respOverCap bool
 }
 
-// bodyLimit is the most body bytes the listener holds: maxBodySize in buffered mode, the
+// BodyLimit is the most body bytes the listener holds: maxBodySize in buffered mode, the
 // full_duplex cap in full_duplex mode.
-func (s *Server) bodyLimit() int {
+func (s *Server) BodyLimit() int {
 	if !s.FullDuplex {
 		return maxBodySize
 	}
@@ -85,10 +85,10 @@ func (s *Server) fullDuplexStep(stream extprocv3.ExternalProcessor_ProcessServer
 			return nil
 		case !fd.reqCollect:
 			return streamedChunks(requestPhase, body, eos)
-		case len(fd.reqBody)+len(body) > s.bodyLimit():
+		case len(fd.reqBody)+len(body) > s.BodyLimit():
 			size := len(fd.reqBody) + len(body)
 			slog.Warn("ext_proc: request body over the full_duplex limit", "direction", fd.direction,
-				"limit", s.bodyLimit(), "have", size)
+				"limit", s.BodyLimit(), "have", size)
 			s.recordOverCapRequest(fd, size)
 			fd.reqHeaders, fd.reqBody, fd.reqCollect, fd.reqDone = nil, nil, false, true
 			return []*extprocv3.ProcessingResponse{immediateResponse(http.StatusRequestEntityTooLarge, "request body too large")}
@@ -131,9 +131,9 @@ func (s *Server) fullDuplexStep(stream extprocv3.ExternalProcessor_ProcessServer
 			return s.fdPassTruncated(fd, nil, body, eos)
 		case !fd.respCollect:
 			return streamedChunks(responsePhase, body, eos)
-		case len(fd.respBody)+len(body) > s.bodyLimit():
+		case len(fd.respBody)+len(body) > s.BodyLimit():
 			slog.Warn("ext_proc: response body over the full_duplex limit; it goes to the client unread",
-				"direction", fd.direction, "limit", s.bodyLimit())
+				"direction", fd.direction, "limit", s.BodyLimit())
 			pipeline.SetState(fd.pctx, responseTruncatedKey, &responseTruncatedMark{})
 			fd.pctx.ResponseBody = nil
 			held := append(fd.respBody, body...)
@@ -283,7 +283,7 @@ func (s *Server) recordOverCapRequest(fd *fullDuplexState, size int) {
 	req.BytesUp = int64(size)
 	resp := sessionevent.Response(pctx, dir, http.StatusRequestEntityTooLarge, &pipeline.EventError{
 		Kind:    "proxy_error",
-		Message: fmt.Sprintf("request body over the %d-byte buffer limit", s.bodyLimit()),
+		Message: fmt.Sprintf("request body over the %d-byte buffer limit", s.BodyLimit()),
 	})
 	if dir == pipeline.Outbound {
 		req.Stamped, resp.Stamped = stamped(pctx), stamped(pctx)
