@@ -904,7 +904,7 @@ func TestRecordOutboundSession_SnapshotsInferenceAgainstLaterMutation(t *testing
 	pctx := &pipeline.Context{
 		Extensions: pipeline.Extensions{Inference: inf},
 	}
-	s.recordOutboundSession(pctx)
+	s.recordOutboundSession(pctx, "")
 
 	// Simulate OnResponse mutating the live extension after the request
 	// event was recorded.
@@ -936,7 +936,7 @@ func TestRecordOutboundSession_SnapshotsMCPAgainstLaterMutation(t *testing.T) {
 	pctx := &pipeline.Context{
 		Extensions: pipeline.Extensions{MCP: mcp},
 	}
-	s.recordOutboundSession(pctx)
+	s.recordOutboundSession(pctx, "")
 
 	// Simulate OnResponse attaching a Result.
 	mcp.Result = map[string]any{"content": "ok"}

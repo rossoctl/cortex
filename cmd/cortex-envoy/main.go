@@ -340,7 +340,18 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
 	var grpcServers []*grpc.Server
-	grpcServers = append(grpcServers, startGRPCExtProc(inboundH, outboundH, sessions, store, skipHosts, cfg.Listener.ExtProcAddr))
+	extProcSrv := &extproc.Server{
+		InboundPipeline:  inboundH,
+		OutboundPipeline: outboundH,
+		Sessions:         sessions,
+		Shared:           store,
+		SkipHosts:        skipHosts,
+		// The raw field, not SessionIDHeaders(): nil keeps the active-session filing.
+		SessionIDHeaders: cfg.Session.IDHeaders,
+		IdentityHeader:   cfg.Listener.ExtProcIdentityHeader,
+		OutboundOnly:     cfg.Listener.ExtProcOutboundOnly,
+	}
+	grpcServers = append(grpcServers, startGRPCExtProc(extProcSrv, cfg.Listener.ExtProcAddr))
 
 	statsProvider := func() *auth.Stats {
 		sources := plugins.CollectStats(inboundH.Load())
@@ -436,22 +447,16 @@ func main() {
 // listening socket: options cannot be added to a grpc.Server after
 // construction, so pinning this function pins the binary's receive limit.
 // TestStartGRPCExtProcKeepsDefaultRecvLimit does exactly that.
-func newExtProcServer(inbound, outbound *pipeline.Holder, sessions *session.Store, store pipeline.SharedStore, skipHosts *skiphost.Matcher) *grpc.Server {
+func newExtProcServer(es *extproc.Server) *grpc.Server {
 	srv := grpc.NewServer()
-	extprocv3.RegisterExternalProcessorServer(srv, &extproc.Server{
-		InboundPipeline:  inbound,
-		OutboundPipeline: outbound,
-		Sessions:         sessions,
-		Shared:           store,
-		SkipHosts:        skipHosts,
-	})
+	extprocv3.RegisterExternalProcessorServer(srv, es)
 	registerHealth(srv)
 	reflection.Register(srv)
 	return srv
 }
 
-func startGRPCExtProc(inbound, outbound *pipeline.Holder, sessions *session.Store, store pipeline.SharedStore, skipHosts *skiphost.Matcher, addr string) *grpc.Server {
-	srv := newExtProcServer(inbound, outbound, sessions, store, skipHosts)
+func startGRPCExtProc(es *extproc.Server, addr string) *grpc.Server {
+	srv := newExtProcServer(es)
 
 	go func() {
 		lis, err := net.Listen("tcp", addr)
