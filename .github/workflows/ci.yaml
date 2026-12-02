@@ -913,3 +913,51 @@ jobs:
             exit 1
           fi
           exit $fail
+
+  # The one check that branch protection requires. A required check that never reports
+  # keeps the merge button grey, so a PR head that CI never ran on cannot merge (#2293).
+  # A skipped job passes: the changes job skips the jobs that a PR does not touch.
+  ci-result:
+    name: CI result
+    if: always()
+    needs:
+      - pre-commit
+      - changes
+      - go-ci-core
+      - go-ci-core-macos
+      - go-ci-windows
+      - go-ci-cpex
+      - go-ci-profile-tags
+      - go-ci-redis
+      - go-ci-readme-demo
+      - go-ci-authbridge-cmd
+      - proxy-init-iptables
+      - python-test
+      - python-test-sparc
+      - install-script
+      - install-ps1
+      - release-notes-script
+      - release-promote-script
+      - gateway-linkage-script
+      - central-stack
+      - go-tidy-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: .github/workflows/ci.yaml
+          sparse-checkout-cone-mode: false
+      - name: Every job passed or was skipped, and every job is in needs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          missing=$(comm -23 \
+            <(yq -r '.jobs | keys | .[] | select(. != "ci-result")' .github/workflows/ci.yaml | sort) \
+            <(jq -r 'keys[]' <<<"$NEEDS" | sort))
+          if [ -n "$missing" ]; then
+            echo "::error::add these ci.yaml jobs to ci-result's needs: $missing"
+            exit 1
+          fi
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null
