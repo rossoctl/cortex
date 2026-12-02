@@ -134,6 +134,12 @@ type Server struct {
 	// SessionIDHeaders and SessionIDHeadersFor for the defaults and how to turn it off.
 	SessionIDHeaders []string
 
+	// StampAttribution sets the X-Cortex-* attribution headers on each plain and
+	// bridged request, so that a recorder behind this proxy can file it (#2214
+	// part D). The praxis hop and CONNECT tunnels carry none. false sends none;
+	// see config.ListenerConfig.StampAttribution.
+	StampAttribution bool
+
 	// ClientAffinity files a request that carries no session header under the newest
 	// session of the SAME coding agent, instead of under ActiveSession() — the one
 	// global "most recently updated" id, which with two agents running files each
@@ -285,12 +291,18 @@ type Option func(*options)
 type options struct {
 	egress *egressguard.Guard
 	self   *egressguard.Self
+	stamp  bool
 }
 
 // WithSelf refuses every connection the proxy dials that reached this process's own
 // listeners; see Server.Self. A nil Self refuses nothing.
 func WithSelf(s *egressguard.Self) Option {
 	return func(o *options) { o.self = s }
+}
+
+// WithStampAttribution sets Server.StampAttribution.
+func WithStampAttribution(on bool) Option {
+	return func(o *options) { o.stamp = on }
 }
 
 // WithEgressGuard arms the SSRF dial guard (#1484): every destination the
@@ -360,6 +372,7 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 		Sessions:         sessions,
 		EgressGuard:      o.egress,
 		Self:             o.self,
+		StampAttribution: o.stamp,
 		Client: &http.Client{
 			// No Client.Timeout — Go applies that to the entire
 			// request lifecycle including body read, which kills
@@ -876,6 +889,9 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			return
 		}
 	} else {
+		if s.StampAttribution {
+			stampAttribution(r.Header, pctx)
+		}
 		resp, err = client.Do(r)
 	}
 	// A Resender reads refused answers, and a 101 is not one — it is the upgrade
@@ -1405,6 +1421,10 @@ func (s *Server) resendIfAsked(r *http.Request, pctx *pipeline.Context, client *
 		// 101 branch in serveOutbound skips resendIfAsked entirely, and only that
 		// branch leaves the headers unstripped.
 		stripForUpstream(again, ownEncoding, false)
+		if s.StampAttribution {
+			// SyncRequestHeaders above removed the stamp: pctx.Headers never holds it.
+			stampAttribution(again.Header, pctx)
+		}
 		var err error
 		if resp, err = client.Do(again); err != nil {
 			return nil, err

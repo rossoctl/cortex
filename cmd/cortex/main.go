@@ -1179,7 +1179,8 @@ func main() {
 		gatewayToken = t
 	}
 	if roles[config.RoleForward] {
-		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self))
+		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self),
+			forwardproxy.WithStampAttribution(cfg.Listener.StampAttribution))
 		if ferr != nil {
 			fatalf("creating forward proxy: %v", ferr)
 		}
