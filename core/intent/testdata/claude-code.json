@@ -1,0 +1,25 @@
+{
+  "model": "claude-opus-4-5",
+  "system": [{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.0; cc_entrypoint=cli;"}, {"type": "text", "text": "You are Claude Code."}],
+  "tools": [{"name": "Bash", "input_schema": {"type": "object"}}, {"name": "Skill", "input_schema": {"type": "object"}}, {"name": "AskUserQuestion", "input_schema": {"type": "object"}}],
+  "messages": [
+    {"role": "user", "content": [
+      {"type": "text", "text": "<system-reminder>\nContents of CLAUDE.md (project instructions):\nRun go vet before you push.\n\ngitStatus: Current branch: main\n</system-reminder>"},
+      {"type": "text", "text": "Fix the flaky test in cmd/agentop and open a PR."}
+    ]},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Skill", "input": {"skill": "tdd"}}]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "toolu_1", "content": "Launching skill: tdd"},
+      {"type": "text", "text": "Base directory for this skill: /home/me/.claude/skills/tdd\n\nAlways write the failing test first."}
+    ]},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": {"command": "go test ./..."}}]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "toolu_2", "content": "ok"},
+      {"type": "text", "text": "The user sent a new message while you were working:\nAlso bump the timeout."}
+    ]},
+    {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_3", "name": "AskUserQuestion", "input": {"questions": [{"question": "Push to the existing branch?", "header": "Push", "options": [{"label": "yes"}, {"label": "no"}]}]}}]},
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_3", "content": "yes"}]},
+    {"role": "assistant", "content": [{"type": "text", "text": "I will push when the tests pass."}]},
+    {"role": "user", "content": "go ahead"}
+  ]
+}

@@ -270,10 +270,10 @@ func TestPromptsInterruptThinkTimeAndPhantoms(t *testing.T) {
 // line, so the text after it is no prompt; and two prompts that start at the same instant each
 // keep their own calls, told apart by the request sequence.
 func TestPromptsInlineInterruptAndEqualStarts(t *testing.T) {
-	if got := afterInterrupt("Troubleshooting [Request interrupted by user for tool use]\nstep two of the skill"); got != "" {
+	if got := AfterInterrupt("Troubleshooting [Request interrupted by user for tool use]\nstep two of the skill"); got != "" {
 		t.Errorf("an inline marker started a prompt: %q", got)
 	}
-	if got := afterInterrupt("Tool loaded.\n  [Request interrupted by user for tool use]\nkeep going"); got != "keep going" {
+	if got := AfterInterrupt("Tool loaded.\n  [Request interrupted by user for tool use]\nkeep going"); got != "keep going" {
 		t.Errorf("an interrupt line (indented): %q", got)
 	}
 	var r rec
@@ -296,27 +296,27 @@ func TestHumanTextReview2(t *testing.T) {
 		"[Image: original 2100x200, displayed at 2000x190]":               "",
 		"[Image: a typed caption]":                                        "[Image: a typed caption]",
 	} {
-		if got := humanText(in); got != want {
-			t.Errorf("humanText(%q) = %q, want %q", in, got, want)
+		if got := HumanText(in); got != want {
+			t.Errorf("HumanText(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := queuedText("Tool loaded."); got != "" {
-		t.Errorf("queuedText without the wrapper = %q", got)
+	if got := QueuedText("Tool loaded."); got != "" {
+		t.Errorf("QueuedText without the wrapper = %q", got)
 	}
-	if got := queuedText(queuedIntro + "\n  check lint \n"); got != "check lint" {
-		t.Errorf("queuedText = %q", got)
+	if got := QueuedText(queuedIntro + "\n  check lint \n"); got != "check lint" {
+		t.Errorf("QueuedText = %q", got)
 	}
 }
 
-// humanText's cost on many reminders after some text, and on many stray closes: both a single
+// HumanText's cost on many reminders after some text, and on many stray closes: both a single
 // pass. A benchmark, not a test: time is not asserted (go test -bench HumanText).
 func BenchmarkHumanText(b *testing.B) {
 	many := "hi " + strings.Repeat("<system-reminder>x</system-reminder>", 24000)
 	stray := "<system-reminder>" + strings.Repeat("x</system-reminder>", 24000)
 	b.ResetTimer()
 	for range b.N {
-		humanText(many)
-		humanText(stray)
+		HumanText(many)
+		HumanText(stray)
 	}
 }
 
@@ -411,8 +411,8 @@ func TestHumanText(t *testing.T) {
 		// a compaction summary behind a reminder is still a summary
 		"<system-reminder>The date changed.</system-reminder>\n" + compactionSummary + " that ran out of context.": "",
 	} {
-		if got := humanText(in); got != want {
-			t.Errorf("humanText(%q) = %q, want %q", in, got, want)
+		if got := HumanText(in); got != want {
+			t.Errorf("HumanText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
