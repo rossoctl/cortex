@@ -38,4 +38,4 @@ upstream_unverified_502 # #2088
 # Its audit event is #2089's, but net/http first answers its Host header,
 # which carries userinfo, 400 before the proxy sees the request. No issue
 # covers that yet.
-audit_query_removed # #2089, and the 400
+audit_query_removed # #2089, then rossoctl/moca#1108
