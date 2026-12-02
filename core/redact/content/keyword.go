@@ -27,7 +27,7 @@ import (
 // words, then classified whole.
 var keywordTriggers = []string{"pass", "pwd", "secret", "token", "credential", "auth", "cookie", "key",
 	// The names namedSecret checks, which hold none of the words above.
-	"sessionid", "sessid", "connect.sid", "mnemonic", "seed"}
+	"sessionid", "sessid", "connect.sid", "mnemonic", "seed", "recovery"}
 
 // valueChars is a bare value's character: no whitespace, quote, backtick, backslash, or the
 // punctuation that ends a value in JSON, code, a shell or a query string.
@@ -348,6 +348,7 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			ve = dollarValueEnd(text, ve)
 			matchEnd = max(matchEnd, ve)
 		}
+		cutVe := ve // where the value pattern stopped, before an env line's stretch
 		if mode == valueBare && envAssignment(text, s, s+m[3], vs) {
 			ve = envValueEnd(text, vs, ve)
 			matchEnd = max(matchEnd, ve)
@@ -367,15 +368,27 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			covered = ce
 			continue
 		}
-		t := nameTier(name)
-		shaped := t != tierNone && secretShaped(t, text[vs:ve], mode)
-		if !shaped {
-			if nt, ok := namedSecret(name, text[vs:ve]); ok {
-				t, shaped = nt, true
+		check := func(ve int) (tier, bool) {
+			t := nameTier(name)
+			shaped := t != tierNone && secretShaped(t, text[vs:ve], mode)
+			if !shaped {
+				if nt, ok := namedSecret(name, text[vs:ve]); ok {
+					t, shaped = nt, true
+				}
+			}
+			return t, shaped &&
+				!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
+		}
+		t, ok := check(ve)
+		if !ok && ve > cutVe && cutVe > vs {
+			// The line's stretch was rejected: the value as the pattern cut it is checked on its
+			// own, so a stretch never keeps what the cut redacts. A shell's next command
+			// ("export DB_PASSWORD=Hnt7rQx2Lp9;echo>example.log") is not part of the value.
+			if ct, cok := check(cutVe); cok {
+				t, ok, ve = ct, true, cutVe
+				matchEnd = max(s+m[1], cutVe) // the triggers after it on the line are still tried
 			}
 		}
-		ok := shaped &&
-			!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
 		if !ok {
 			// A rejected value covers only what the pattern matched, not its stretch to the end
 			// of an env line: the triggers further along the line are still tried.

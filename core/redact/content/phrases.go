@@ -79,10 +79,12 @@ var phrases = []phrase{
 		re: regexp.MustCompile(`(?i)^machine\s+\S+(?:\s+(?:login|account|port)\s+\S+)*\s+password\s+([^\s"']\S*)`)},
 	{triggers: []string{"env "}, name: 1, val: 2, lineStart: true,
 		re: regexp.MustCompile(`^ENV[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+([^\s"'=]\S*)[ \t]*(?:\r?\n|$)`)},
+	// A double-quoted value is taken whole, blanks and all (group val), else a bare one (val+1):
+	// requirepass's bare value may still have a lone quote, clipped text's "pw with no pair.
 	{triggers: []string{"requirepass", "masterauth"}, val: 1, tier: tierPassword, lineStart: true,
-		re: regexp.MustCompile(`(?i)^(?:requirepass|masterauth)[ \t]+"?([^\s"]+)"?[ \t]*(?:\r?\n|$)`)},
+		re: regexp.MustCompile(`(?i)^(?:requirepass|masterauth)[ \t]+(?:"([^"\r\n]+)"|"?([^\s"]+)"?)[ \t]*(?:\r?\n|$)`)},
 	{triggers: []string{"setx "}, name: 1, val: 2,
-		re: regexp.MustCompile(`(?i)^setx[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+"?([^\s"]+)"?`)},
+		re: regexp.MustCompile(`(?i)^setx[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+(?:"([^"\r\n]+)"|([^\s"]+))`)},
 	{triggers: []string{"password", "passwd", "secret", "token"}, name: 1, val: 2, lineStart: true, start: keywordStart,
 		re: regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)[ \t]+([^\s=:"']\S*)[ \t]*(?:\r?\n|$)`)},
 	// MySQL 8 names the plugin first: IDENTIFIED WITH caching_sha2_password BY 'pw'.

@@ -104,7 +104,9 @@ func (j *jsonScan) key(key string) keyInfo {
 		case t != tierNone:
 			k = keyInfo{named: true, minNum: 16}
 		case namedKey(key):
-			k = keyInfo{named: true, minNum: 4} // a pin or otp is 4 to 8 digits
+			// A session cookie, a seed phrase or a TOTP seed: a number of 4 digits or more under
+			// one reaches namedSecret's value check, which decides.
+			k = keyInfo{named: true, minNum: 4}
 		}
 		if j.keys == nil {
 			j.keys = map[string]keyInfo{}
