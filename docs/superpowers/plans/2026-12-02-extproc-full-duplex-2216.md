@@ -119,13 +119,13 @@ Depends on: T2. Estimate: 850 lines (about 350 code, 500 tests).
   - `TestFullDuplex_ResponseOverCapPassesTruncated`: `newStreamedServer`, `MaxBodyBytes: 1 << 20`; a JSON response of 2 MiB in 64 KiB chunks. Assert: the chunks echoed back join to the 2 MiB original; the recorded response row has `Truncated == true` and `BytesDown == 2<<20`; there is exactly one response row.
   - `TestFullDuplex_SSEMatchesBuffered`: run `splitStreamRequests()` content once with `FullDuplex: false` as one `ResponseBody` (`EndOfStream: true`) and once with `FullDuplex: true` with the SSE body cut into 7-byte chunks. Assert the two response rows have the same cost record (`event.Record`: `CostUSD == streamedWholeUSD`, same `Source`) and the same `Inference` token counts.
   - `TestFullDuplex_ChunkBoundaries`: table for `streamedChunks` with body sizes 0, 1, `64<<10`, `128<<10`, `128<<10 + 1`: count of chunks 1, 1, 1, 2, 3; each `<= 64<<10`; only the last carries the given `endOfStream`.
-  - `TestFullDuplex_EchoWhenNoBodyNeeded`: a header-only plugin (no `ReadsBody`); assert the `RequestHeaders` reply comes before any body message is read (compare `len(stream.responses)` after each `Recv` with a mock that records it), and each body chunk gets one streamed echo with the same bytes and `EndOfStream`.
+  - `TestFullDuplex_EchoWhenNoBodyNeeded`: a header-only plugin (no `ReadsBody`); assert the `RequestHeaders` reply comes before any body message is read. Define in the test file `type recvCountStream struct{ *mockStream; sentAtRecv []int }` whose `Recv` appends `len(m.responses)` to `sentAtRecv` and then calls `mockStream.Recv`; assert `sentAtRecv[1] == 1` (one reply sent before the first body message is read), and each body chunk gets one streamed echo with the same bytes and `EndOfStream`.
   - `TestFullDuplex_TrailersEndTheBody`: request body chunks with no `EndOfStream`, then a `RequestTrailers` message. Assert the order: headers reply, chunks (last `EndOfStream: false`), `RequestTrailers` reply. Same for the response side.
   - `TestFullDuplex_RejectSendsOnlyImmediate`: a body-reading plugin that rejects with `pipeline.Deny`; assert the only response after the body end is one `ImmediateResponse`, and no `RequestHeaders` reply was sent.
   - `TestFullDuplex_ResponseRewrite`: a `WritesResponseBody` plugin sets a body of a different length; assert the `ResponseHeaders` reply sets `content-length` to the new length and removes `content-encoding`, and the chunks join to the new body.
   - `TestBufferedModeStillOverridesMode`: `FullDuplex: false`; the request-headers reply for a body request has `ModeOverride.RequestBodyMode == BUFFERED`, and the response-headers reply has `ResponseBodyMode == BUFFERED`.
 - [ ] **Step 2: Run** `GOWORK=off go -C core test ./listener/extproc/ -run 'FullDuplex|BufferedModeStill'`. Expected: FAIL (fields undefined).
-- [ ] **Step 3: Implement** per Decisions 1-7, 9 and 11. In `handleResponseHeaders`, return the deferral reply without `ModeOverride` when `s.FullDuplex`. In `requestBodyResponse`'s caller, use `passResponse()`-shaped held state instead of the `ModeOverride` reply when `s.FullDuplex`. Set `ev.Truncated` in both response recorders from a pctx state key `extproc.response-truncated` that the over-cap path sets. Copy chunk bytes into the collect buffer (`append`), because the protobuf message's slice does not outlive the call.
+- [ ] **Step 3: Implement** per Decisions 1-7, 9 and 11. In `handleResponseHeaders`, return the deferral reply without `ModeOverride` when `s.FullDuplex`. In full-duplex mode, `RequestHeaders` with `p.NeedsBody() && requestHasBody(headers)` sends nothing: it stores the headers and direction in `fullDuplexState` and returns zero responses (it does not call `requestBodyResponse()`). The held header reply is built at body end by `splitForFullDuplex`. Do not apply the per-message `len(body) > maxBodySize` check of the buffered `RequestBody` case to full-duplex chunks; the only request cap is `s.bodyLimit()` on the collected bytes. Set `ev.Truncated` in both response recorders from a pctx state key `extproc.response-truncated` that the over-cap path sets. Copy chunk bytes into the collect buffer (`append`), because the protobuf message's slice does not outlive the call.
 - [ ] **Step 4: Run** `GOWORK=off go -C core test -race ./listener/extproc/ ./listener/parity/...`. Expected: PASS, with every existing test unchanged.
 - [ ] **Step 5: Mutation check:** change the chunk cap to `128 << 10` and confirm `TestFullDuplex_ChunkBoundaries` and `TestFullDuplex_LargeRequestReachesPipelineOnce` fail; remove the `Truncated` set and confirm `TestFullDuplex_ResponseOverCapPassesTruncated` fails. Put the code back.
 - [ ] **Step 6: Commit** `feat(extproc): assemble FULL_DUPLEX_STREAMED bodies in full_duplex mode`.
@@ -185,6 +185,16 @@ Write these facts, and no others:
 - [ ] **Step 3: Commit** `docs: give the Envoy config for ext_proc full_duplex mode`.
 
 ---
+
+## Gate
+
+Run from the worktree root:
+
+```sh
+(cd core && GOWORK=off go vet ./... && GOWORK=off go test -race ./config/... ./model/... ./pipeline/... ./sessionapi/... ./reloader/... ./listener/...) && (cd cmd/cortex-envoy && GOWORK=off go vet ./... && GOWORK=off go test ./...) && test -z "$(gofmt -l core cmd/cortex-envoy)" && pre-commit run --from-ref 0e5a726b503b2a966de88c5186f986f2aeb0c4f0 --to-ref HEAD
+```
+
+Checked on the base (2026-12-02): `gofmt -l core cmd/cortex-envoy` prints nothing, and `go vet ./...` passes in `core` and in `cmd/cortex-envoy`. No step was changed.
 
 ## For a human after review
 
