@@ -1,0 +1,107 @@
+package content
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+// Narrow leaks from the review of #2274: forms next to the round-2 to round-5 rules whose
+// value came through.
+func TestRound6_NarrowLeaks(t *testing.T) {
+	pw := hntPassword()
+	long := mixed(1100) // one unbroken token, longer than envLineMax
+	quoted := strings.Repeat(pw+"9", 28)
+	words := "abandon ability able about above absent absorb abstract absurd abuse access accident"
+	checkCases(t, []struct{ in, secret string }{
+		// A next-line value longer than the line scan's bound is covered to its end.
+		{"password:\n  " + long + "\n", long[len(long)-40:]},
+		// Longer than any rule takes: redacted whole, not kept (base64 of a 4096-bit key is 4.3 KiB).
+		{"client_key:\n  " + mixed(5000) + "\n", mixed(5000)[4900:4940]},
+		{"token:\r\n  " + mixed(9000) + "\r\n", mixed(9000)[100:140]},
+		// TOML's closing """ right after the value, on its line.
+		{"password = \"\"\"\n" + pw + "\"\"\"\n", pw},
+		// A quoted value past the first window, after a fullwidth colon or a subscript.
+		{"password：\"" + quoted + "\"", quoted[200:240]},
+		{`cfg["password"] = "` + quoted + `"`, quoted[200:240]},
+		// Hex in mixed case under a key's name.
+		{"HMAC_KEY=" + strings.Repeat("9F3a1C7e", 4), "9F3a1C7e9F3a"},
+		{"WEBHOOK_SECRET=" + strings.Repeat("aB3dE5f7", 5), "aB3dE5f7aB3d"},
+		// Basic credentials with a UTF-8 password, and unpadded.
+		{"Basic " + base64.StdEncoding.EncodeToString([]byte("alice:pässword1")), base64.StdEncoding.EncodeToString([]byte("alice:pässword1"))[:12]},
+		{"Basic " + base64.RawStdEncoding.EncodeToString([]byte("alice:Hnt7rQx2Lp9")), base64.RawStdEncoding.EncodeToString([]byte("alice:Hnt7rQx2Lp9"))[:12]},
+		// A seed phrase with a comment after it.
+		{"mnemonic: " + words + " # backup\n", "absurd abuse"},
+		{"recovery_phrase: " + words + "  # paper copy\n", "absurd abuse"},
+	}, nil)
+}
+
+// A sibling label naming a seed phrase does not take the password rule away from a value
+// labeled as a password.
+func TestRound6_SiblingLabelKeepsThePasswordRule(t *testing.T) {
+	pw := hntPassword() + "9"
+	for _, in := range []string{
+		`{"type":"seed_phrase","name":"password","value":"` + pw + `"}`,
+		`{"name":"password","type":"seed_phrase","value":"` + pw + `"}`,
+		// Two secret words: the widest rule, whatever the order (from the hostile review).
+		`{"key":"token","type":"password","value":"` + pw + `"}`,
+		`{"type":"password","key":"token","value":"` + pw + `"}`,
+	} {
+		if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), pw) {
+			t.Errorf("%s: leaked: %s", in, out)
+		}
+	}
+}
+
+// A one-word value longer than 4 KiB under a secret's JSON key is redacted whole; under another
+// key, or with blanks in it, it is not.
+func TestRound6_LongJSONValueUnderASecretKey(t *testing.T) {
+	v := mixed(5000)
+	for _, in := range []string{`{"password":"` + v + `"}`, `{"client_key":"` + v + `"}`, `{"auth":{"token":"` + v + `"}}`} {
+		if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), v[4900:4940]) {
+			t.Errorf("%.40s: leaked", in)
+		}
+	}
+	for _, in := range []string{`{"data":"` + v + `"}`, `{"password":"` + strings.Repeat("word ", 1000) + `"}`} {
+		if out, _ := New().JSON([]byte(in)); string(out) != in {
+			t.Errorf("%.40s: changed", in)
+		}
+	}
+}
+
+// A next-line value is read to its line's end, and each line once: linear in the input.
+func TestRound6_LongNextLineValuesAreLinear(t *testing.T) {
+	in := func(n int) string {
+		return strings.Repeat("password:\n  "+mixed(5000)+"\ntoken:\npassword:\n", n)
+	}
+	small, large := in(16), in(128)
+	ds, dl, ratio := growth(func() { New().String(small) }, func() { New().String(large) })
+	if ratio > maxGrowth {
+		t.Errorf("%v at %d bytes but %v at %d, x%.1f for 8 times the input: not linear", ds, len(small), dl, len(large), ratio)
+	}
+}
+
+// A Cookie label beside another secret word still splits its value into pairs.
+func TestRound6_CookieLabelBesideAToken(t *testing.T) {
+	sid := mixed(32)
+	for _, in := range []string{
+		`{"key":"token","name":"Cookie","value":"sid=` + sid + `; theme=dark"}`,
+		`{"name":"Cookie","key":"token","value":"sid=` + sid + `; theme=dark"}`,
+	} {
+		if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), sid) || !strings.Contains(string(out), "theme=dark") {
+			t.Errorf("%s: became %s", in, out)
+		}
+	}
+}
+
+// What the round-6 fixes must keep.
+func TestRound6_Kept(t *testing.T) {
+	checkCases(t, nil, []string{
+		"Basic usage: see the basic section",
+		"Basic " + base64.StdEncoding.EncodeToString([]byte("no colon here at all")),
+		"commit_sha=" + strings.Repeat("9F3a1C7e", 5),
+		"cache_key=" + strings.Repeat("9F3a1C7e", 4),
+		"mnemonic: see the vault # not here",
+		"password = \"\"\"\nchangeme\"\"\"\n",
+	})
+}
