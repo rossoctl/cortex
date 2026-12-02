@@ -180,7 +180,7 @@ agent by itself, so run each agent's `agentop configure <agent> enable` again, o
 opencode service get env             # if you use OpenCode: none of it should point at Cortex
 grep '\.cortex/' ~/.claude/settings.json # should print nothing: Cortex's CA variables are gone
 ls ~/.local/bin/agentop ~/.local/bin/cortex 2>/dev/null # should print nothing
-pgrep -lf 'cortex( -.*)?$'       # should print nothing
+pgrep -lf '^([^ ]*/)?cortex( -.*)?$'       # should print nothing
 ls ~/.cortex 2>/dev/null             # should print nothing, after --purge
 ```
 

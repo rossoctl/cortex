@@ -53,7 +53,7 @@ agentop                      # the viewer, as usual
 ```
 
 What you give up that way: no restart after a crash, and nothing brings it back at
-login. Stop it with `kill $(pgrep -f 'cortex( -.*)?$')` — there is no service to stop.
+login. Stop it with `kill $(pgrep -f '^([^ ]*/)?cortex( -.*)?$')` — there is no service to stop.
 The pattern matches the proxy and not an `agentop` command. Since the binaries merged,
 every agentop command runs as `cortex agentop <sub>` — so matching the binary name
 alone would also kill your viewer or an `agentop exec` session.

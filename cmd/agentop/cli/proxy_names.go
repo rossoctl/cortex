@@ -21,10 +21,25 @@ const (
 	// (or, after `kill $(...)`, stops) the user's own viewer as though it were a stray
 	// proxy.
 	//
-	// The pattern works on what follows the binary name: a proxy takes flags, so
-	// "cortex" is followed by " -…" to the end of the line, while an agentop command is
-	// followed by " agentop …". docs/troubleshooting.md and docs/laptop-service.md use
-	// this same string; a change here has to reach them, which is why it is a constant
-	// rather than four literals.
-	pgrepProxyPattern = `'cortex( -.*)?$'`
+	// Two halves, and both are load-bearing.
+	//
+	// ^([^ ]*/)? anchors on the PROGRAM word: cortex, optionally behind a path, at the
+	// start of the command line. Without the anchor the pattern matched any command
+	// line ENDING in "cortex" — `tmux new -s cortex`, `nvim ~/src/cortex`,
+	// `tail -f /var/log/cortex`, even `/usr/bin/notcortex --config` — and
+	// docs/troubleshooting.md pipes this into `kill`, so a user with a checkout or a
+	// tmux session of that name would have lost their editor or their tmux server.
+	// `pgrep -x cortex` matched on the process NAME and so never had this problem;
+	// dropping to -f is what opened it.
+	//
+	// ( -.*)?$ then separates a proxy from an agentop command: a proxy takes flags, so
+	// "cortex" is followed by " -…" to end of line, while a command is followed by
+	// " agentop …".
+	//
+	// It misses a proxy whose own path contains a space. Accepted: this is a remedy a
+	// human runs and reads, not a programmatic probe.
+	//
+	// docs/troubleshooting.md and docs/laptop-service.md embed this same string, and
+	// TestDocsUseTheProxyPgrepPattern fails if they drift.
+	pgrepProxyPattern = `'^([^ ]*/)?cortex( -.*)?$'`
 )

@@ -41,22 +41,44 @@ func TestDocsUseTheProxyPgrepPattern(t *testing.T) {
 }
 
 // TestPgrepPatternSeparatesProxiesFromCommands is the pattern's whole job, checked
-// against the command lines both halves actually produce.
+// against the command lines both halves actually produce — AND against command lines
+// that merely contain the word.
+//
+// The second group is the one that matters. The first version of this test had only
+// the six `cortex …` cases, so it proved the proxy/agentop distinction and nothing
+// about the much larger surface the pattern had opened: with no start anchor it also
+// matched `tmux new -s cortex`, `nvim ~/src/cortex` and `/usr/bin/notcortex --config`,
+// and docs/troubleshooting.md pipes this pattern into `kill`. Testing the distinction
+// being fixed, rather than the thing being matched, is how that shipped.
 func TestPgrepPatternSeparatesProxiesFromCommands(t *testing.T) {
 	re := regexp.MustCompile(strings.Trim(pgrepProxyPattern, "'"))
 	for _, tc := range []struct {
 		cmdline string
 		want    bool
+		why     string
 	}{
-		{"/u/.local/bin/cortex --config /u/.cortex/config.yaml", true},
-		{"/u/.local/bin/cortex --supervise --config /u/.cortex/config.yaml", true},
-		{"/u/.local/bin/cortex --local", true},
-		{"/u/.local/bin/cortex agentop observe", false},
-		{"/u/.local/bin/cortex agentop exec -- claude", false},
-		{"/u/.local/bin/cortex agentop service status", false},
+		// The proxy, in every shape it is started in.
+		{"/u/.local/bin/cortex --config /u/.cortex/config.yaml", true, "service"},
+		{"/u/.local/bin/cortex --supervise --config /u/.cortex/config.yaml", true, "supervisor"},
+		{"/u/.local/bin/cortex --local", true, "by hand"},
+		{"cortex --local", true, "by hand, on PATH"},
+		{"./bin/cortex --local", true, "from a build tree"},
+
+		// The agentop commands, which run as `cortex agentop <sub>` since the merge.
+		{"/u/.local/bin/cortex agentop observe", false, "the viewer"},
+		{"/u/.local/bin/cortex agentop exec -- claude", false, "an exec session"},
+		{"/u/.local/bin/cortex agentop service status", false, "a service query"},
+
+		// Anything that merely mentions cortex. These are what the missing anchor
+		// matched, and `kill` is what troubleshooting.md does with the result.
+		{"tmux new -s cortex", false, "a tmux session named cortex"},
+		{"nvim /home/u/src/rossoctl/cortex", false, "an editor on a checkout"},
+		{"code /home/u/src/cortex", false, "an editor on a checkout"},
+		{"tail -f /var/log/cortex", false, "a log tail"},
+		{"/usr/bin/notcortex --config x", false, "a different program ending in cortex"},
 	} {
 		if got := re.MatchString(tc.cmdline); got != tc.want {
-			t.Errorf("match(%q) = %v, want %v", tc.cmdline, got, tc.want)
+			t.Errorf("match(%q) = %v, want %v (%s)", tc.cmdline, got, tc.want, tc.why)
 		}
 	}
 }
