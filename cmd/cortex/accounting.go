@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/accounting/eventsexport"
 	"github.com/rossoctl/cortex/core/accounting/push"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
@@ -66,4 +68,34 @@ func startMetricsPush(c *config.Config, rates pricing.Resolver) (*accounting.Sin
 		return nil, nil, func(context.Context) error { return nil }
 	}
 	return accounting.NewSink(mp, rates), mp, shutdown
+}
+
+// startEventsExport starts the structural-events export from c's events block, with the EVENTS_*
+// environment applied, and returns the events.Emitter and the function that flushes and stops the
+// export. Both are nil / a no-op when nothing is exported: no URL, disabled, or a block
+// eventsexport.Start refuses — the export fails open, so a bad block costs the events, not the
+// process.
+//
+// The export reuses the SAME machine id the metrics push keeps (~/.cortex/machine-id on a local
+// install, per process in a cluster), so one process is one service.instance.id across both the
+// metrics and the events signal.
+//
+// Sub-plan A: the Emitter is constructed and its shutdown is wired, but no code emits a real event
+// through it yet. Later sub-plans hand the Emitter to the request and keep-alive paths.
+func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context) error) {
+	idPath := ""
+	if localInstall {
+		if dir, err := defaultCortexDir(); err == nil {
+			idPath = filepath.Join(dir, machineIDFile)
+		}
+	}
+	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(os.Getenv), version, idPath)
+	// The YAML block was already validated by config.Load, so a refusal here comes from the
+	// EVENTS_* environment or the hash key file: runtime input, so a WARN and no export, never a
+	// failed start.
+	if err != nil {
+		slog.Warn("events export off — the events block was refused", "error", err)
+		return nil, func(context.Context) error { return nil }
+	}
+	return emitter, shutdown
 }

@@ -61,6 +61,14 @@ func Validate(cfg *Config) error {
 			return err
 		}
 	}
+	// The events block as written, the same as metrics_push: the EVENTS_* overrides and the hash
+	// key file are checked again at boot by eventsexport.Start, where a bad value only WARNs and
+	// turns the export off (EventsConfig.Validate).
+	if cfg.Events != nil {
+		if err := cfg.Events.Validate(); err != nil {
+			return err
+		}
+	}
 	return validatePricing(cfg)
 }
 

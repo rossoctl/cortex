@@ -12,6 +12,7 @@ require (
 	github.com/maximhq/bifrost/core v1.7.15
 	github.com/open-policy-agent/opa v1.23.0
 	github.com/rossoctl/accountant v0.16.0
+	github.com/rossoctl/accountant/events v0.0.0-20261202142237-4b7b74ff3b9f
 	github.com/rossoctl/accountant/metrics v0.16.0
 	github.com/rossoctl/context-guru v0.7.14
 	github.com/spiffe/go-spiffe/v2 v2.10.0
@@ -19,10 +20,12 @@ require (
 	github.com/tidwall/sjson v1.2.11
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	go.opentelemetry.io/otel v1.47.0
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.23.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
+	go.opentelemetry.io/otel/sdk/log v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
 	golang.org/x/net v0.63.0

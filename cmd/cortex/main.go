@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/accounting/reqstats"
 	"github.com/rossoctl/cortex/core/auth"
@@ -589,6 +590,9 @@ func main() {
 	// reqStats below (core/accounting/reqstats) so both tiers push through the same provider. Nil
 	// on every no-push path, same as stopMetricsPush being a no-op on those paths.
 	var pushMP metric.MeterProvider
+	// stopEventsExport flushes and stops the structural-events export (core/accounting/eventsexport),
+	// started with the host beside the metrics push. A no-op when nothing is exported.
+	stopEventsExport := func(context.Context) error { return nil }
 	buildPipelines := func() (*pipeline.Pipeline, *pipeline.Pipeline, *config.Config, error) {
 		c, err := loadConfig()
 		if err != nil {
@@ -635,6 +639,13 @@ func main() {
 				var sink *accounting.Sink
 				sink, pushMP, stopMetricsPush = startMetricsPush(c, pricingRegistry)
 				acctHost = newAccountingHost(c, pricingRegistry, sink)
+				// The structural-events export runs beside the metrics push: both describe the
+				// accountant's work. Sub-plan A constructs the Emitter and wires its shutdown; no
+				// code emits a real event through it yet, so the Emitter is held only for the
+				// later sub-plans that hand it to the request and keep-alive paths.
+				var eventsEmitter *events.Emitter
+				eventsEmitter, stopEventsExport = startEventsExport(c)
+				_ = eventsEmitter
 			} else if c.MetricsPush.Resolve(os.Getenv).On() {
 				slog.Info("metrics push off — accounting is off, so there are no savings counters to push")
 			}
@@ -1506,6 +1517,12 @@ func main() {
 		metricsBudget = time.Second
 	}
 	metricsCtx, metricsCancel := context.WithTimeout(context.Background(), metricsBudget)
+	// The events export shares the metrics budget: its final flush (Emitter.Close, then the
+	// LoggerProvider's Shutdown) carries the last stats snapshot, and a collector that does not
+	// answer delays nothing above, the same as the metrics push.
+	if err := stopEventsExport(metricsCtx); err != nil {
+		slog.Warn("events export: the final flush failed", "error", err)
+	}
 	if err := stopMetricsPush(metricsCtx); err != nil {
 		slog.Warn("metrics push: the final push failed", "error", err)
 	}
