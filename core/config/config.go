@@ -1254,7 +1254,27 @@ type ListenerConfig struct {
 	// authorizer before ext_proc always overwrites or removes the client's copy.
 	// Cortex cannot check who set the header. Restart-only.
 	ExtProcIdentityHeader string `yaml:"ext_proc_identity_header,omitempty" json:"ext_proc_identity_header,omitempty"`
+
+	// ExtProcBodyMode sets how the ext_proc listener gets request and response
+	// bodies from Envoy: "buffered" (the default, also when empty) asks Envoy for
+	// BUFFERED bodies through mode_override, and Envoy's buffer limit applies.
+	// "full_duplex" expects FULL_DUPLEX_STREAMED in the Envoy filter config: the
+	// listener sends no mode_override and collects the body chunks itself, up to
+	// ExtProcMaxBodyBytes. Cortex refuses any other value. Restart-only.
+	ExtProcBodyMode string `yaml:"ext_proc_body_mode,omitempty" json:"ext_proc_body_mode,omitempty"`
+
+	// ExtProcMaxBodyBytes is the largest body that the ext_proc listener collects
+	// in full_duplex mode. 0 means 32 MiB. It applies only with ext_proc_body_mode:
+	// full_duplex; Cortex refuses it with buffered, and refuses a negative value.
+	// Restart-only.
+	ExtProcMaxBodyBytes int `yaml:"ext_proc_max_body_bytes,omitempty" json:"ext_proc_max_body_bytes,omitempty"`
 }
+
+// Values of ListenerConfig.ExtProcBodyMode.
+const (
+	ExtProcBodyModeBuffered   = "buffered"
+	ExtProcBodyModeFullDuplex = "full_duplex"
+)
 
 // EgressGuardConfig configures the forward proxy's SSRF dial guard.
 type EgressGuardConfig struct {
