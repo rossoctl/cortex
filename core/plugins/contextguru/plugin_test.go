@@ -179,7 +179,11 @@ func TestOnRequest_CompactsAResponsesBody(t *testing.T) {
 		`{"type":"message","role":"user","content":"run it"},` +
 		`{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},` +
 		`{"type":"function_call_output","call_id":"c1","output":` + strconv.Quote(bigToolOutput()) + `}]}`)
+	// Not inferencePctx's shared "s1": the restart-grace record (rossoctl/cortex#2277 item 1) now
+	// persists on disk for the life of the whole test binary, keyed by session, and many unrelated
+	// tests ping "s1". A session unique to this test keeps it from reading another test's record.
 	pctx := inferencePctx("/v1/responses", body)
+	pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: "s-responses-compaction-2277"}, "s-responses-compaction-2277"
 	invokeReq(p, pctx)
 	if len(pctx.Body) >= len(body) {
 		t.Fatalf("Responses body not compacted: %d >= %d bytes", len(pctx.Body), len(body))

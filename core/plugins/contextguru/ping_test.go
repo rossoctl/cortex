@@ -260,17 +260,20 @@ func TestPingEmitter_PassesATimeoutWithItsProjectedCost(t *testing.T) {
 // request: KeepAlivePing calls markSeen with the report's own session/thread, under the exact key
 // lastThreadSeen later answers modes.Tracker.SetLastSeen with.
 func TestPingEmitter_SeedsTheRestartGrace(t *testing.T) {
+	// Not "s1": the restart-grace record (rossoctl/cortex#2277 item 1) now persists on disk for
+	// the life of the whole test binary, keyed by session, and many unrelated tests ping "s1".
+	const session = "s2277-pingemitter-seeds-grace"
 	p := configured(t, collapseEngine)
 	pctx := finishedPctx(200, pipeline.AgentRoleMain)
-	em := p.pingEmitter(pctx, "s1").(cgcomponents.KeepAliveEmitter)
+	em := p.pingEmitter(pctx, session).(cgcomponents.KeepAliveEmitter)
 
 	ts := time.Now().Add(-5 * time.Second)
-	em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5",
+	em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: session, Model: "claude-sonnet-5",
 		CacheRead: 48_000, Output: 1, Status: 200, TS: ts.UnixMilli(), Window: ts})
 
-	at, known, have := p.lastThreadSeen(thread.Key("s1", ""))
+	at, known, have := p.lastThreadSeen(thread.Key(session, ""))
 	if !have || !known {
-		t.Fatalf("lastThreadSeen(%q) = known=%v have=%v, want both true after a ping", thread.Key("s1", ""), known, have)
+		t.Fatalf("lastThreadSeen(%q) = known=%v have=%v, want both true after a ping", thread.Key(session, ""), known, have)
 	}
 	if got := time.UnixMilli(at); got.Before(ts.Add(-time.Second)) || got.After(ts.Add(time.Second)) {
 		t.Errorf("lastThreadSeen recorded %v, want close to the ping's start %v", got, ts)

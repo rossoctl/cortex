@@ -28,7 +28,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1366,42 +1365,48 @@ func (p *ContextGuru) wallNow() time.Time {
 	return time.Now()
 }
 
-// cxLastSeenPrefix records a thread's last real activity (a finished request or a keep-alive
-// ping) so lastThreadSeen can answer modes.Tracker.SetLastSeen after a restart (rossoctl/cortex#2277
-// item 1). Not one of context-guru's own store prefixes -- those are all "cg:" -- because this
-// record is Cortex's own; the library neither reads nor writes it.
-const cxLastSeenPrefix = "cx:seen:"
-
 // lastThreadSeen is modes.Tracker's SetLastSeen lookup (wired in Configure). key is exactly
 // thread.Key(session, threadID), built the same way markThreadSeen built it when it wrote the
 // record: the Tracker itself builds this key (apply.go's turnKey/graceAliasKey) from a session id
 // (or, for a headerless turn, the content alias) and the thread id, so no translation happens
-// here. have=false for a key markThreadSeen never wrote reads as "really new thread," same as
-// having no lookup at all (modes.Tracker's #759 start-time rule then answers instead, inside
-// lastThreadSeen's own fail-open contract).
+// here. have=false for a key markThreadSeen never wrote, or with no state database to read from,
+// reads as "really new thread," same as having no lookup at all (modes.Tracker's #759 start-time
+// rule then answers instead, inside lastThreadSeen's own fail-open contract).
+//
+// This reads p.stateDB directly, not p.store: context-guru's own store.Disk refuses any key
+// outside its fixed prefix allowlist (store.StatePrefixes), so a key under this plugin's own
+// prefix would stay in memory only and never survive a restart or a config reload -- the one
+// thing this lookup exists for (review finding on #2295). p.stateDB is the same SQLite file
+// context-guru's own session_state table lives in, in a table of this plugin's own that
+// context-guru never reads or writes.
 func (p *ContextGuru) lastThreadSeen(key string) (atMs int64, known, have bool) {
-	if p.store == nil {
+	if p.stateDB == nil || !ensureThreadSeenTable(p.stateDB) {
 		return 0, false, false
 	}
-	b, ok := p.store.Get(cxLastSeenPrefix + key)
-	if !ok {
-		return 0, false, false
-	}
-	at, err := strconv.ParseInt(string(b), 10, 64)
-	if err != nil {
+	var at int64
+	if err := p.stateDB.QueryRow(`SELECT at_ms FROM `+threadSeenTable+` WHERE thread_key = ?`, key).Scan(&at); err != nil {
 		return 0, false, false
 	}
 	return at, true, true
 }
 
 // markThreadSeen records that session's threadID thread was active at t -- the fact
-// lastThreadSeen reads back after a restart. session is the id the Tracker itself keyed the
-// thread under for this request or ping: OnFinish passes the session cgThread recorded
-// (res.Trace.Session, set in OnRequest from the engine's own apply.Trace), and a keep-alive ping
-// passes its own KeepAliveReport.Session, the id its Record was filed under.
+// lastThreadSeen reads back after a restart or a config reload. session is the id the Tracker
+// itself keyed the thread under for this request or ping: OnFinish passes the session cgThread
+// recorded (res.Trace.Session, set in OnRequest from the engine's own apply.Trace), and a
+// keep-alive ping passes its own KeepAliveReport.Session, the id its Record was filed under.
+//
+// The write is monotone (MAX, never a plain overwrite): a slower ping landing after a newer real
+// request already wrote a later time must not move the clock backwards. With no state database
+// the record cannot survive a restart anyway, so nothing is written; the Tracker's own in-memory
+// record already covers this process's own lifetime.
 func (p *ContextGuru) markThreadSeen(session, threadID string, t time.Time) {
-	if p.store == nil || session == "" || t.IsZero() {
+	if p.stateDB == nil || session == "" || t.IsZero() || !ensureThreadSeenTable(p.stateDB) {
 		return
 	}
-	p.store.Put(cxLastSeenPrefix+thread.Key(session, threadID), []byte(strconv.FormatInt(t.UnixMilli(), 10)))
+	if _, err := p.stateDB.Exec(`INSERT INTO `+threadSeenTable+`(thread_key, at_ms) VALUES (?, ?)
+		ON CONFLICT(thread_key) DO UPDATE SET at_ms = MAX(at_ms, excluded.at_ms)`,
+		thread.Key(session, threadID), t.UnixMilli()); err != nil {
+		slog.Warn("context-guru: could not record the thread's restart-grace activity", "error", err)
+	}
 }

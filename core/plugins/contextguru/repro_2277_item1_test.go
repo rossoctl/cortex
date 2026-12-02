@@ -92,3 +92,50 @@ func TestLastThreadSeenDeclinesAnUnknownKey(t *testing.T) {
 		t.Error("lastThreadSeen answered have=true for a key markThreadSeen never wrote")
 	}
 }
+
+// The record itself survives an actual restart (a fresh plugin instance over the same on-disk
+// state database), not just a round trip inside one instance (review finding on #2295: the first
+// version of this fix kept the record in p.store, which context-guru's own store.Disk never
+// persists for a prefix outside its fixed allowlist). first pings a thread 30 s before the
+// "restart"; second, whose Tracker has been up for 2 h (long past any grace on the process
+// clock), still reads that thread's prefix as cached on its very first request.
+func TestThreadSeenSurvivesARealRestart(t *testing.T) {
+	const session = "s2277-item1-restart"
+	body := cachedAnthropicBody(t, 3)
+	now := time.Now()
+
+	first := freshPlugin(t) // Configure and Init: Init attaches the on-disk state database
+	if first.stateDB == nil {
+		t.Fatal("fixture: no state database attached; the test needs p.stateDB")
+	}
+	first.markThreadSeen(session, "", now.Add(-30*time.Second))
+	if err := first.Shutdown(context.Background()); err != nil { // the restart; flushes
+		t.Fatal(err)
+	}
+
+	cacheProbeMu.Lock()
+	cacheProbeSeen = nil
+	cacheProbeMu.Unlock()
+	second := freshPlugin(t)
+	t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
+	second.pipe = cgcomponents.NewPipeline([]cgcomponents.Component{cacheProbe{}}, nil)
+	second.cache.SetStartedAt(now.Add(-2 * time.Hour).UnixMilli())
+	second.now = func() time.Time { return now }
+	invokeReq(second, &pipeline.Context{
+		Direction: pipeline.Outbound, Method: "POST", Scheme: "https",
+		Host: "api.anthropic.com", Path: "/v1/messages", Headers: http.Header{},
+		Body:    body,
+		Session: &pipeline.SessionView{ID: session}, SessionID: session,
+	})
+
+	cacheProbeMu.Lock()
+	seen := append([]cacheSeen(nil), cacheProbeSeen...)
+	cacheProbeMu.Unlock()
+	if len(seen) != 1 {
+		t.Fatalf("the probe ran %d times, want 1: %+v", len(seen), seen)
+	}
+	want := 2*3 + 1 - 1 // cachedAnthropicBody(t, 3): 1 start message + 3 turns of 2 messages each
+	if got := seen[0].maxCachedIdx; got != want {
+		t.Errorf("after a real restart, maxCachedIdx = %d, want %d", got, want)
+	}
+}
