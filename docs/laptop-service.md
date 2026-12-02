@@ -593,7 +593,8 @@ incomplete. A WebSocket turn's response is the origin's messages for the turn, o
 config inside `~/.cortex`, which is what `agentop service install` and `--local` produce. A
 config outside `~/.cortex` runs the archive only when it names a `dir`. Without one the archive
 is off, and `enabled: true` is refused with a WARN naming the reason. So a cluster cannot start
-it by mounting a volume over `~/.cortex`.
+it by mounting a volume over `~/.cortex`. A sidecar (`cortex-envoy`) keeps an archive only when
+`session.archive.dir` is set. The laptop archive does not change.
 
 Where it can run, it is on by default only while `listener.bind_loopback_only` is true, as the
 generated config sets it. That is the one setting under which [clearing it](#clearing-it) works.
