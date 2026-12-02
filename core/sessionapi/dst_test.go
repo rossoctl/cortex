@@ -5,11 +5,6 @@ import (
 	"testing"
 	"time"
 
-	// EMBEDDED TZDATA. mustZone treats a load failure as a test failure, so the database has
-	// to be in the binary; see the same import in cost/usage/dst_test.go and cost/ledger/dst_test.go
-	// for why a skip here would be worse than no test.
-	_ "time/tzdata"
-
 	"github.com/rossoctl/cortex/core/cost/ledger"
 	"github.com/rossoctl/cortex/core/cost/usage"
 )
