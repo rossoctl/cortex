@@ -1417,6 +1417,11 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   replacement. Everywhere else the three listeners count the same figure for
   the same response; `core/listener/internal/bodycount` and the parity
   fixtures hold that line.
+- `truncated` — `true` on an `ext_proc` response row
+  (`listener.ext_proc_body_mode: full_duplex`) whose body was over
+  `listener.ext_proc_max_body_bytes`. The body went to the client unread: no
+  plugin saw it, so the row has no parsed usage. `bytesDown` still counts every
+  byte.
 - `tunnel`, `tunnelReason` — an opaque CONNECT (or transparent-redirect) tunnel
   records two rows sharing a `requestId`: the open (`phase: "request"`,
   `tunnelReason` saying why the bytes stayed opaque) and the close (`phase:

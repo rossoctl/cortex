@@ -113,3 +113,29 @@ func TestSessionEvent_ParentFieldsRoundTrip(t *testing.T) {
 		t.Errorf("JSON %s has a parent key, want none", b)
 	}
 }
+
+// TestSessionEvent_TruncatedRoundTrip pins the truncated wire key: present and
+// true when set, absent when false, and decoded back into the field.
+func TestSessionEvent_TruncatedRoundTrip(t *testing.T) {
+	b, err := json.Marshal(SessionEvent{Truncated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"truncated":true`) {
+		t.Fatalf("marshal = %s, want \"truncated\":true", b)
+	}
+	var got SessionEvent
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated {
+		t.Fatalf("unmarshal(%s).Truncated = false, want true", b)
+	}
+	zero, err := json.Marshal(SessionEvent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(zero), `"truncated"`) {
+		t.Fatalf("zero event marshal = %s, want no truncated key", zero)
+	}
+}

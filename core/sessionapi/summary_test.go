@@ -106,6 +106,7 @@ func fullEvent() pipeline.SessionEvent {
 		Source:        "imported:claude-code",
 		NoRecord:      true,
 		Stamped:       true,
+		Truncated:     true,
 	}
 }
 
@@ -258,6 +259,9 @@ func TestSummarizeEvent_DropsPayloadsKeepsTimelineFields(t *testing.T) {
 	}
 	if got.Stamped != full.Stamped {
 		t.Errorf("stamped = %v, want %v", got.Stamped, full.Stamped)
+	}
+	if got.Truncated != full.Truncated {
+		t.Errorf("truncated = %v, want %v", got.Truncated, full.Truncated)
 	}
 	if got.Direction != full.Direction || got.Phase != full.Phase {
 		t.Error("direction/phase did not survive")
@@ -478,7 +482,9 @@ func TestSummarizeEvent_ShapeIsGuarded(t *testing.T) {
 		// scalar, so the struct copy keeps it; asserted above.
 		// 41 since Stamped, TIMELINE data: it marks a row that an X-Cortex-Session stamp named
 		// (#2214). A scalar, so the struct copy keeps it; asserted above.
-		{"SessionEvent", reflect.TypeOf(pipeline.SessionEvent{}), 41},
+		// 42 since Truncated, TIMELINE data: it marks an ext_proc response relayed unread
+		// (#2216). A scalar, so the struct copy keeps it; asserted above.
+		{"SessionEvent", reflect.TypeOf(pipeline.SessionEvent{}), 42},
 		// 25 since AgentRole, which is TIMELINE data: agentop's CONTEXT gauge reads it on every
 		// row the timeline serves. It needs no assertion of its own in the projection test
 		// beyond the equality one there — a scalar survives the struct copy, unlike the two
