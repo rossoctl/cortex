@@ -61,6 +61,13 @@ jobs:
             context: .
             dockerfile: cmd/cortex-envoy/Dockerfile
 
+          # cortex-envoy alone (ext_proc, envoy profile) on distroless
+          # static, for a platform that runs its own Envoy. No Envoy,
+          # no shell.
+          - name: cortex-extproc
+            context: .
+            dockerfile: cmd/cortex-envoy/Dockerfile.extproc
+
           # AuthBridge proxy-sidecar combined image (default mode) —
           # cortex (full plugin set, includes parsers).
           # No Envoy, no gRPC. SVIDs are fetched in-process over the
@@ -187,7 +194,7 @@ jobs:
                 echo "EOF"
               } >> "$GITHUB_OUTPUT"
               ;;
-            authbridge-envoy)
+            authbridge-envoy|cortex-extproc)
               {
                 echo "args<<EOF"
                 echo "GO_BUILD_TAGS=$(profile_tags envoy)"
