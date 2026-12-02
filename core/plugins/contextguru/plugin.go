@@ -317,9 +317,12 @@ type ContextGuru struct {
 
 	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
 	// the last forwarded body the summarizer's prefix ask appends to; see incoming_anthropic.go.
-	// Separate from disp, which belongs to the keep-alive.
-	holds *credHolds
-	stash *sentStash
+	// Separate from disp, which belongs to the keep-alive. subagentStash is the matching store
+	// for Task subagent threads (cortex#2289), kept apart so subagent churn cannot evict the
+	// main thread's entry out of stash.
+	holds         *credHolds
+	stash         *sentStash
+	subagentStash *sentStash
 
 	// windows resolves a model's context window; see windows.go.
 	windows models.Resolver
@@ -601,7 +604,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	hd := newCortexDispatcher(newPingClient(p.localInstall))
 	hd.sentinel = p.sentinel
 	hd.rates = func() pricing.Resolver { return p.rates }
-	p.holds, p.stash = newCredHolds(hd), newSentStash()
+	p.holds, p.stash, p.subagentStash = newCredHolds(hd), newSentStash(), newSubagentSentStash()
 	slog.Info("context-guru configured",
 		"paths", inferencePaths, "modelConfigured", p.static != nil,
 		"engineBytes", len(engine), "stateDB", p.statePath)
@@ -779,22 +782,21 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	var asker cgcomponents.PrefixAsker
 	if cli, ok := models.Incoming.(cheapmodel.Anthropic); ok {
 		cli.MaxTokens = cheapmodel.PrefixAskMaxTokens
-		asker = prefixAsker{stash: p.stash, cli: cli}
-		if !isSubagent(pctx) {
-			// The body as this plugin received it, kept on THIS request's own pctx, not in a
-			// map keyed by session (review finding): Claude Code sends one-shot calls (title,
-			// permission monitor) under the same session id as the main turn, so two requests
-			// on one session can overlap in flight. A session-keyed map let the later Store
-			// win regardless of which request it belonged to, so OnFinish could pair one
-			// request's received body with a DIFFERENT, concurrent request's forwarded body —
-			// silent context loss once the summarizer spliced the mismatched pair into the
-			// conversation. pctx is single-threaded per request (SetState's doc), so keying on
-			// it instead makes the pairing exact by construction. SetBody replaces pctx.Body
-			// rather than writing into it, so this snapshot is unaffected by what BodyOpts
-			// does below. OnFinish reads it back and stashes it beside the body that went
-			// upstream.
-			pipeline.SetState(pctx, pendingBodyStateKey, &pendingBody{body: pctx.Body})
-		}
+		asker = prefixAsker{stash: p.stash, subagentStash: p.subagentStash, cli: cli}
+		// The body as this plugin received it, kept on THIS request's own pctx, not in a
+		// map keyed by session (review finding): Claude Code sends one-shot calls (title,
+		// permission monitor) under the same session id as the main turn, so two requests
+		// on one session can overlap in flight. A session-keyed map let the later Store
+		// win regardless of which request it belonged to, so OnFinish could pair one
+		// request's received body with a DIFFERENT, concurrent request's forwarded body —
+		// silent context loss once the summarizer spliced the mismatched pair into the
+		// conversation. pctx is single-threaded per request (SetState's doc), so keying on
+		// it instead makes the pairing exact by construction. SetBody replaces pctx.Body
+		// rather than writing into it, so this snapshot is unaffected by what BodyOpts
+		// does below. OnFinish reads it back and stashes it beside the body that went
+		// upstream — in subagentStash for a Task subagent request (cortex#2289), so the
+		// sweep's ping-time question finds a prefix on a subagent thread too.
+		pipeline.SetState(pctx, pendingBodyStateKey, &pendingBody{body: pctx.Body})
 	}
 	// HeadTTL1h/HeadTTLMinBytes are cache.strategy: 1-hour-head's whole effect (cachePolicy):
 	// without them here, that strategy resolved a policy nothing read, and OnRequest asked for
