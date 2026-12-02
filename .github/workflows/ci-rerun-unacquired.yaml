@@ -1,0 +1,78 @@
+# CI rerun for jobs that got no runner
+#
+# When GitHub has no free hosted runner (macos-latest arm64 is the usual case), it
+# fails the job after about 15 minutes in the queue with the annotation "The job
+# was not acquired by Runner of type hosted even after multiple attempts". No
+# workflow setting makes GitHub wait longer, and timeout-minutes starts only when a
+# runner takes the job. This workflow runs after each failed CI run. When every
+# failed job in it got no runner, it reruns the failed jobs.
+#
+# It does not rerun:
+# - a run where a job failed for a different reason. A real failure needs a fix.
+# - a run at attempt 4 or higher. 3 automatic reruns are sufficient for a short
+#   capacity gap, and GitHub allows only 50 attempts for each run.
+# - a PR run that a newer run of the same branch replaced. A rerun of the old run
+#   joins the PR's concurrency group in ci.yaml, and cancels the newer run.
+name: CI rerun unacquired jobs
+run-name: CI rerun after ${{ github.event.workflow_run.display_title }}
+
+on:
+  workflow_run:
+    # Must be byte-identical to ci.yaml's `name:`.
+    workflows: ["CI"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun jobs that got no runner
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # gh run rerun.
+      actions: write
+      # Read the annotations of each failed job.
+      checks: read
+    steps:
+      # No checkout: the run executes no code from the PR.
+      - name: Rerun when every failed job got no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -eu
+          if [ "$EVENT" = pull_request ]; then
+            latest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
+              -f branch="$BRANCH" -f event=pull_request -f per_page=1 --jq '.workflow_runs[0].id')
+            if [ "$latest" != "$RUN_ID" ]; then
+              echo "Run $latest replaced run $RUN_ID. No rerun."
+              exit 0
+            fi
+          fi
+          failed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          unacquired=0
+          for job in $failed; do
+            if gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' \
+                | grep -q 'not acquired by Runner'; then
+              unacquired=$((unacquired + 1))
+            else
+              echo "Job $job failed for a different reason. No rerun."
+              exit 0
+            fi
+          done
+          if [ "$unacquired" -eq 0 ]; then
+            echo "No failed job got no runner. No rerun."
+            exit 0
+          fi
+          echo "$unacquired job(s) got no runner. Rerunning the failed jobs of run $RUN_ID."
+          gh run rerun "$RUN_ID" -R "$REPO" --failed

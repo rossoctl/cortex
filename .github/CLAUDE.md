@@ -16,6 +16,7 @@ including the PR title format and the Go checks that CI gates on, are in the roo
 | `scorecard.yaml` | Weekly / push to main | OpenSSF Scorecard security health metrics |
 | `praxis-latest.yaml` | Weekly (Monday), manual | Builds and tests `cortex-gateway` against the newest Praxis on crates.io. On failure it opens one issue, or comments on the open one. It blocks nothing |
 | `release-binaries.yaml` | Tag push (`v*`), manual; push to main publishes the main-latest channel when `MAIN_CHANNEL_ENABLED` is set | Release tarballs — see [Release binaries](#release-binaries) |
+| `ci-rerun-unacquired.yaml` | `workflow_run` after a failed `ci.yaml` run | Reruns the failed jobs when every failed job got no hosted runner (GitHub gives up after about 15 minutes, mostly on `macos-latest`). It stops at attempt 4, and it skips a PR run that a newer run replaced, because that rerun cancels the newer run |
 | `pr-verifier.yml` | PR | PR title check |
 | `spellcheck_action.yml` | PR | Spellcheck on markdown files — **disabled** (`if: false`) |
 | `site-dispatch.yaml` | Push to main on `scripts/install.sh`, manual | Sends `docs-updated` to `rossoctl/.github`, so the site's `/cortex/install.sh` copy updates in minutes, not at its daily schedule. Needs the `SITE_DISPATCH_TOKEN` secret; without it, a warning only |
