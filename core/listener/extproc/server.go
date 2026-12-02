@@ -672,12 +672,17 @@ func (s *Server) prepareOutbound(pctx *pipeline.Context, strip []string) string 
 			pctx.SessionSource = pipeline.SessionSourceHeader
 			pctx.SessionHeader = header
 		}
+		none := pipeline.SessionFact{State: pipeline.FactNone}
+		v, f := (*pipeline.SessionView)(nil), pipeline.SessionFacts{LastIntent: none, LastInference: none}
 		if s.Sessions != nil {
-			if v, f := s.Sessions.ViewFacts(sid); v != nil {
-				pctx.Session, pctx.SessionID = v, sid
-				pctx.SetSessionFacts(f)
-			}
+			v, f = s.Sessions.ViewFacts(sid)
 		}
+		if v == nil {
+			// An ID-only view, as forwardproxy's sessionViewFor: an empty id skips sessionbudget.
+			v = &pipeline.SessionView{ID: sid}
+		}
+		pctx.Session, pctx.SessionID = v, sid
+		pctx.SetSessionFacts(f)
 	}
 	if s.IdentityHeader != "" && pctx.Identity == nil {
 		// A claim of the authorizer before ext_proc; a value of the wrong shape names nobody.

@@ -2,6 +2,7 @@ package extproc
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -101,5 +102,44 @@ func TestOutbound_SessionIDIsTheViewID(t *testing.T) {
 				t.Errorf("InferenceHosts rows = %d, want %d (-1: unknown)", probe.hosts[0], wantHosts)
 			}
 		})
+	}
+}
+
+// With SessionIDHeaders set, plugins see the session that the request files under on each
+// request, also when the store holds no view for it yet. sessionIDProbe records no event, so
+// the store never gets one: an empty id here lets sessionbudget skip a rotating client.
+func TestOutbound_HeaderSessionIDWithoutView(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, value, want string
+	}{
+		{"plain header", "x-gateway-session", "brand-new", "brand-new"},
+		{"stamp", "x-cortex-session", "brand-new", "brand-new"},
+		{"no header: default session", "x-gateway-session", "", session.DefaultSessionID},
+	} {
+		for _, ph := range phases {
+			t.Run(tc.name+"/"+ph.name, func(t *testing.T) {
+				probe := &sessionIDProbe{}
+				out, err := pipeline.New([]pipeline.Plugin{probe})
+				if err != nil {
+					t.Fatal(err)
+				}
+				empty, _ := pipeline.New(nil)
+				store := session.New(0, 100, 100)
+				t.Cleanup(store.Close)
+				srv := &Server{OutboundPipeline: pipeline.NewHolder(out), InboundPipeline: pipeline.NewHolder(empty),
+					Sessions: store, SessionIDHeaders: []string{tc.header}}
+				kv := outboundKV()
+				if tc.value != "" {
+					kv = outboundKV(tc.header, tc.value)
+				}
+				for range 3 {
+					runExchange(srv, ph.body, kv...)
+				}
+				want := []string{tc.want, tc.want, tc.want}
+				if !slices.Equal(probe.view, want) || !slices.Equal(probe.id, want) {
+					t.Errorf("views %q, SessionIDs %q; want %q for both", probe.view, probe.id, want)
+				}
+			})
+		}
 	}
 }
