@@ -178,21 +178,21 @@ func outboundKV(kv ...string) []string {
 	return append([]string{"x-authbridge-direction", "outbound", ":method", "POST", ":path", "/v1", ":authority", "api.example.com"}, kv...)
 }
 
-func explicitList(s *Server) { s.SessionIDHeaders = []string{"x-platform-session"} }
+func explicitList(s *Server) { s.SessionIDHeaders = []string{"x-gateway-session"} }
 
 func TestExtProc_HeaderSessionsSeparate(t *testing.T) {
 	for _, ph := range phases {
 		t.Run(ph.name, func(t *testing.T) {
 			srv, out, _, store := newPinServer(t, explicitList)
-			runExchange(srv, ph.body, outboundKV("x-platform-session", "a")...)
-			runExchange(srv, ph.body, outboundKV("x-platform-session", "b")...)
+			runExchange(srv, ph.body, outboundKV("x-gateway-session", "a")...)
+			runExchange(srv, ph.body, outboundKV("x-gateway-session", "b")...)
 			for _, id := range []string{"a", "b"} {
 				req, resp := rows(store, id, pipeline.SessionRequest), rows(store, id, pipeline.SessionResponse)
 				if len(req) != 1 || len(resp) != 1 {
 					t.Fatalf("session %s: %d request and %d response rows, want 1 and 1", id, len(req), len(resp))
 				}
-				if req[0].SessionHeader != "x-platform-session" {
-					t.Errorf("session %s: sessionHeader %q, want x-platform-session", id, req[0].SessionHeader)
+				if req[0].SessionHeader != "x-gateway-session" {
+					t.Errorf("session %s: sessionHeader %q, want x-gateway-session", id, req[0].SessionHeader)
 				}
 			}
 			for i, src := range out.sources {
@@ -208,7 +208,7 @@ func TestExtProc_HeaderSessionFirstEvent(t *testing.T) {
 	for _, ph := range phases {
 		t.Run(ph.name, func(t *testing.T) {
 			srv, _, _, store := newPinServer(t, explicitList)
-			runExchange(srv, ph.body, outboundKV("x-platform-session", "a")...)
+			runExchange(srv, ph.body, outboundKV("x-gateway-session", "a")...)
 			if n := len(rows(store, "a", pipeline.SessionRequest)); n != 1 {
 				t.Errorf("session a holds %d request rows, want 1", n)
 			}
@@ -241,7 +241,7 @@ func TestExtProc_NilListKeepsOldBehaviour(t *testing.T) {
 		t.Run(ph.name, func(t *testing.T) {
 			srv, out, _, store := newPinServer(t, nil)
 			store.Append("act", pipeline.SessionEvent{Direction: pipeline.Outbound, Phase: pipeline.SessionRequest})
-			resp := runExchange(srv, ph.body, outboundKV("x-platform-session", "a", "x-cortex-session", "s1")...)
+			resp := runExchange(srv, ph.body, outboundKV("x-gateway-session", "a", "x-cortex-session", "s1")...)
 			if store.View("a") != nil {
 				t.Error("with no explicit list a header named the session")
 			}
@@ -263,8 +263,8 @@ func TestExtProc_ResponseFilesUnderPinnedSession(t *testing.T) {
 		t.Run(ph.name, func(t *testing.T) {
 			srv, _, _, store := newPinServer(t, explicitList)
 			first := startStream(srv)
-			first.request(ph.body, outboundKV("x-platform-session", "a")...)
-			runExchange(srv, ph.body, outboundKV("x-platform-session", "b")...)
+			first.request(ph.body, outboundKV("x-gateway-session", "a")...)
+			runExchange(srv, ph.body, outboundKV("x-gateway-session", "b")...)
 			if got := store.ActiveSession(); got != "b" {
 				t.Fatalf("active session %q, want b", got)
 			}
@@ -323,7 +323,7 @@ func TestExtProc_DenyFilesUnderPinnedSession(t *testing.T) {
 			srv.OutboundPipeline = pipeline.NewHolder(p)
 			store.Append("act", pipeline.SessionEvent{Direction: pipeline.Outbound, Phase: pipeline.SessionRequest})
 			c := startStream(srv)
-			if c.request(ph.body, outboundKV("x-platform-session", "a")...).GetImmediateResponse() == nil {
+			if c.request(ph.body, outboundKV("x-gateway-session", "a")...).GetImmediateResponse() == nil {
 				t.Fatal("the request was not rejected")
 			}
 			close(c.in)

@@ -14,7 +14,7 @@ func TestValidate_UpstreamProxy(t *testing.T) {
 		mtls bool
 		ok   bool
 	}{
-		{"http://100.96.0.1:3128", false, true},
+		{"http://192.0.2.1:3128", false, true},
 		{"http://proxy:8080/", false, true},
 		{"https://p:1", false, false},
 		{"socks5://p:1", false, false},
@@ -51,8 +51,8 @@ func TestValidate_ExtProcIdentityHeader(t *testing.T) {
 		{"bad header", nil, false},
 		{"x-cortex-who", nil, false},
 		{"X-Cortex-Who", nil, false},
-		{"x-platform-session", []string{"x-platform-session"}, false},
-		{"X-Platform-Session", []string{"x-platform-session"}, false},
+		{"x-gateway-session", []string{"x-gateway-session"}, false},
+		{"X-Gateway-Session", []string{"x-gateway-session"}, false},
 	} {
 		c := &Config{Mode: ModeEnvoySidecar, Session: SessionConfig{IDHeaders: tc.idHeaders}}
 		c.Listener.ExtProcIdentityHeader = tc.header

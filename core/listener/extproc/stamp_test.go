@@ -10,14 +10,14 @@ import (
 	"github.com/rossoctl/cortex/core/session"
 )
 
-// stampServer lists x-cortex-session before x-platform-session, caps new stamped
+// stampServer lists x-cortex-session before x-gateway-session, caps new stamped
 // sessions at 2 a minute, and reads the clock from *clock.
 func stampServer(t *testing.T) (srv *Server, store *session.Store, clock *time.Time) {
 	t.Helper()
 	clock = new(time.Time)
 	*clock = time.Unix(1_800_000_000, 0)
 	srv, _, _, store = newPinServer(t, func(s *Server) {
-		s.SessionIDHeaders = []string{"x-cortex-session", "x-platform-session"}
+		s.SessionIDHeaders = []string{"x-cortex-session", "x-gateway-session"}
 		s.StampMaxNewPerMinute = 2
 		s.now = func() time.Time { return *clock }
 	})
@@ -58,9 +58,9 @@ func TestStamp_BadProcAndChainDropped(t *testing.T) {
 
 func TestStamp_ShapeRule(t *testing.T) {
 	srv, store, _ := stampServer(t)
-	runExchange(srv, false, outboundKV("x-cortex-session", strings.Repeat("a", 129), "x-platform-session", "plat")...)
-	if r := rows(store, "plat", pipeline.SessionRequest); len(r) != 1 || r[0].Stamped || r[0].SessionHeader != "x-platform-session" {
-		t.Fatalf("a 129-byte stamp: rows in plat %+v, want one unstamped row named by x-platform-session", r)
+	runExchange(srv, false, outboundKV("x-cortex-session", strings.Repeat("a", 129), "x-gateway-session", "plat")...)
+	if r := rows(store, "plat", pipeline.SessionRequest); len(r) != 1 || r[0].Stamped || r[0].SessionHeader != "x-gateway-session" {
+		t.Fatalf("a 129-byte stamp: rows in plat %+v, want one unstamped row named by x-gateway-session", r)
 	}
 	if n := srv.StampStats()["stamp_rejected"]; n != 1 {
 		t.Errorf("stamp_rejected %d, want 1", n)
@@ -113,7 +113,7 @@ func TestStamp_CapNewSessions(t *testing.T) {
 
 func TestStamp_UnstampedRowHasNoField(t *testing.T) {
 	srv, store, _ := stampServer(t)
-	runExchange(srv, false, outboundKV("x-platform-session", "plat")...)
+	runExchange(srv, false, outboundKV("x-gateway-session", "plat")...)
 	r := rows(store, "plat", pipeline.SessionRequest)
 	if len(r) != 1 {
 		t.Fatalf("%d rows, want 1", len(r))
