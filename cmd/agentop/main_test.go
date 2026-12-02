@@ -12,6 +12,28 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/internal/shimenv"
 )
 
+// realTempDir is t.TempDir() with every symlink resolved.
+//
+// Needed because resolveCortex and invokedAs resolve symlinks — correctly, so that an
+// agentop reached through a link looks for cortex where the real binary lives — while
+// t.TempDir() hands back the UNRESOLVED path. On macOS those differ: TMPDIR is under
+// /var, and /var is a symlink to /private/var, so every path comparison in this file
+// failed on a real macOS runner while passing in a sandbox whose TMPDIR is a plain
+// directory. Windows can do the same with a short 8.3 TEMP path.
+//
+// So the fixture resolves, and production is left alone. Reproduce the original failure
+// with any symlinked TMPDIR:
+//
+//	mkdir /tmp/real && ln -s /tmp/real /tmp/link && TMPDIR=/tmp/link go test .
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 // writeExecutable makes a file at dir/name with mode and returns its path.
 func writeExecutable(t *testing.T, dir, name string, mode os.FileMode) string {
 	t.Helper()
@@ -27,7 +49,7 @@ func writeExecutable(t *testing.T, dir, name string, mode os.FileMode) string {
 func notOnPath(string) (string, error) { return "", exec.ErrNotFound }
 
 func TestResolveCortex_PrefersTheOneBesideTheShim(t *testing.T) {
-	stage := t.TempDir()
+	stage := realTempDir(t)
 	beside := writeExecutable(t, stage, cortexBinary(), 0o755)
 	self := filepath.Join(stage, "agentop")
 
@@ -36,7 +58,7 @@ func TestResolveCortex_PrefersTheOneBesideTheShim(t *testing.T) {
 	// and runs the staged agentop from inside it while an older install may still
 	// be on PATH: taking the PATH one there would hand a new install to an old
 	// proxy.
-	onPath := writeExecutable(t, t.TempDir(), cortexBinary(), 0o755)
+	onPath := writeExecutable(t, realTempDir(t), cortexBinary(), 0o755)
 	got, err := resolveCortex(
 		func() (string, error) { return self, nil },
 		func(string) (string, error) { return onPath, nil },
@@ -50,8 +72,8 @@ func TestResolveCortex_PrefersTheOneBesideTheShim(t *testing.T) {
 }
 
 func TestResolveCortex_FallsBackToPATH(t *testing.T) {
-	stage := t.TempDir() // no cortex beside
-	onPath := writeExecutable(t, t.TempDir(), cortexBinary(), 0o755)
+	stage := realTempDir(t) // no cortex beside
+	onPath := writeExecutable(t, realTempDir(t), cortexBinary(), 0o755)
 
 	got, err := resolveCortex(
 		func() (string, error) { return filepath.Join(stage, "agentop"), nil },
@@ -74,11 +96,11 @@ func TestResolveCortex_FollowsASymlinkToTheRealBinary(t *testing.T) {
 	// /usr/local/bin/agentop -> ~/.local/bin/agentop is a shape people really
 	// create. Without EvalSymlinks the shim would look for cortex in
 	// /usr/local/bin, where setup never put one, and fall through to PATH.
-	real := t.TempDir()
+	real := realTempDir(t)
 	beside := writeExecutable(t, real, cortexBinary(), 0o755)
 	realShim := writeExecutable(t, real, "agentop", 0o755)
 
-	linkDir := t.TempDir()
+	linkDir := realTempDir(t)
 	link := filepath.Join(linkDir, "agentop")
 	if err := os.Symlink(realShim, link); err != nil {
 		t.Skipf("cannot make a symlink here: %v", err)
@@ -97,9 +119,9 @@ func TestResolveCortex_SkipsANonExecutableNeighbour(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no execute bit on Windows: the extension is the contract")
 	}
-	stage := t.TempDir()
+	stage := realTempDir(t)
 	writeExecutable(t, stage, cortexBinary(), 0o644) // there, but not runnable
-	onPath := writeExecutable(t, t.TempDir(), cortexBinary(), 0o755)
+	onPath := writeExecutable(t, realTempDir(t), cortexBinary(), 0o755)
 
 	got, err := resolveCortex(
 		func() (string, error) { return filepath.Join(stage, "agentop"), nil },
@@ -114,11 +136,11 @@ func TestResolveCortex_SkipsANonExecutableNeighbour(t *testing.T) {
 }
 
 func TestResolveCortex_SkipsADirectoryNamedCortex(t *testing.T) {
-	stage := t.TempDir()
+	stage := realTempDir(t)
 	if err := os.Mkdir(filepath.Join(stage, cortexBinary()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	onPath := writeExecutable(t, t.TempDir(), cortexBinary(), 0o755)
+	onPath := writeExecutable(t, realTempDir(t), cortexBinary(), 0o755)
 
 	got, err := resolveCortex(
 		func() (string, error) { return filepath.Join(stage, "agentop"), nil },
@@ -134,7 +156,7 @@ func TestResolveCortex_SkipsADirectoryNamedCortex(t *testing.T) {
 
 func TestResolveCortex_NamesTheInstallerWhenThereIsNoCortex(t *testing.T) {
 	_, err := resolveCortex(
-		func() (string, error) { return filepath.Join(t.TempDir(), "agentop"), nil },
+		func() (string, error) { return filepath.Join(realTempDir(t), "agentop"), nil },
 		notOnPath,
 	)
 	if err == nil {
@@ -152,7 +174,7 @@ func TestResolveCortex_NamesTheInstallerWhenThereIsNoCortex(t *testing.T) {
 func TestResolveCortex_StillUsesPATHWhenTheExecutableIsUnknown(t *testing.T) {
 	// os.Executable fails on some systems (a deleted binary, an exotic /proc).
 	// PATH is then the only answer left, and it is a good one.
-	onPath := writeExecutable(t, t.TempDir(), cortexBinary(), 0o755)
+	onPath := writeExecutable(t, realTempDir(t), cortexBinary(), 0o755)
 	got, err := resolveCortex(
 		func() (string, error) { return "", errors.New("no") },
 		func(string) (string, error) { return onPath, nil },
@@ -232,7 +254,7 @@ func buildShim(t *testing.T, dir string) string {
 // its path.
 func buildStubCortex(t *testing.T, dir string) string {
 	t.Helper()
-	src := t.TempDir()
+	src := realTempDir(t)
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -249,7 +271,7 @@ func buildStubCortex(t *testing.T, dir string) string {
 // `cortex agentop <the args it was given>`, with argv[0] the resolved cortex, and
 // gives back whatever cortex exited with.
 func TestShimHandsTheArgvToCortex(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	shim := buildShim(t, dir)
 	stub := buildStubCortex(t, dir)
 
@@ -278,7 +300,7 @@ func TestShimHandsTheArgvToCortex(t *testing.T) {
 // It also pins shimenv.InvokedAs, which is what lets a remedy agentop prints name the
 // command the user typed rather than the cortex the shim resolved.
 func TestShimMarksTheEnvironmentItExecsWith(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	shim := buildShim(t, dir)
 	buildStubCortex(t, dir)
 
@@ -300,7 +322,7 @@ func TestShimMarksTheEnvironmentItExecsWith(t *testing.T) {
 // A copy, not a link, so it works on Windows too — and because a copy is the mistake
 // people actually make (`cp agentop cortex`).
 func TestShimRefusesToExecItself(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	shim := buildShim(t, dir)
 	b, err := os.ReadFile(shim)
 	if err != nil {
@@ -339,7 +361,7 @@ func TestShimRefusesToExecItself(t *testing.T) {
 // test HANGS rather than fails, which is this repo's convention for a wait that
 // should not happen — go test's timeout ends it.
 func TestShimRefusesWhenTheMarkIsAlreadySetToSomethingElse(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	shim := buildShim(t, dir)
 	b, err := os.ReadFile(shim)
 	if err != nil {

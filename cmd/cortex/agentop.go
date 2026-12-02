@@ -3,7 +3,13 @@ package main
 import agentopcli "github.com/rossoctl/cortex/cmd/agentop/cli"
 
 // agentopSubcommand is the first argument that routes into agentop's commands.
-const agentopSubcommand = "agentop"
+//
+// Taken from the commands themselves, not spelled again here: the shim builds its argv
+// from the same constant (cmd/agentop/internal/shimenv.Namespace, which cli re-exports
+// because cmd/cortex cannot import an internal package). Two copies would be a silent
+// failure — cortex would not recognise the word, read it as a positional argument, and
+// start the proxy instead of running the command.
+const agentopSubcommand = agentopcli.Namespace
 
 // isAgentopInvocation reports whether args — os.Args — names the agentop namespace.
 //

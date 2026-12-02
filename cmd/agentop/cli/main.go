@@ -59,6 +59,15 @@ var version = "dev"
 // HEAD and dirty state.
 var revision string
 
+// Namespace is the subcommand that routes into these commands: `cortex agentop <sub>`.
+//
+// Re-exported from [github.com/rossoctl/cortex/cmd/agentop/internal/shimenv] rather
+// than spelled again, because cmd/cortex cannot import an internal package of this
+// module and would otherwise declare its own copy — and a drift between the word the
+// shim sends and the word cortex dispatches on is silent: cortex would read it as a
+// positional argument and start the proxy instead of running the command.
+const Namespace = shimenv.Namespace
+
 // SetVersion records the host binary's version and build revision, so that
 // `cortex agentop --version`, the service stamp and the viewer's title bar all name
 // the binary actually running.

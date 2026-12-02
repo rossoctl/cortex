@@ -19,7 +19,9 @@ import (
 //
 // Here rather than in each half, because a drift between them is silent and nasty:
 // cortex would not recognise the word, parse it as a positional argument, and start
-// the proxy instead of running the command.
+// the proxy instead of running the command. cmd/cortex cannot import this package —
+// it is internal to cmd/agentop — so cli re-exports the value as cli.Namespace and
+// cortex's agentopSubcommand is defined from that. One definition, two readers.
 const Namespace = "agentop"
 
 // Mark names a process the shim has exec'd, so that a "cortex" which is really

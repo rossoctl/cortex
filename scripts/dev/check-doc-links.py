@@ -22,7 +22,8 @@ KEPT_PATHS = [
     (
         "docs/praxis-policy.md",
         "move-from-the-cpex-plugin",
-        "cmd/agentop/cli/cmd_update.go, cmd/agentop/cli/setup_step_binaries.go, cmd/cortex/praxis.go, scripts/install.sh",
+        "cmd/agentop/cli/cmd_update.go, cmd/agentop/cli/setup_step_binaries.go, "
+        "cmd/cortex/praxis.go, scripts/install.sh",
     ),
     ("docs/session-export.md", "", "cmd/agentop/cli/cmd_export.go"),
     ("docs/inference-servers.md", "", "cmd/agentop/cli/cmd_server.go"),

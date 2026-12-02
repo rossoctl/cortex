@@ -556,7 +556,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	if running, why := supervisorRunning(runtime.GOOS, p); !running {
 		fmt.Fprintf(stderr, "agentop: the unit loaded but the supervisor does not report it running (%s).\n"+
 			"  Something else may hold the ports — check for a Cortex you started by hand:\n"+
-			"    pgrep -lx cortex\n"+
+			"    pgrep -lf "+pgrepProxyPattern+"\n"+
 			"  Last log lines:\n", why)
 		for _, line := range lastLines(p.logFile, 5) {
 			fmt.Fprintf(stderr, "    %s\n", line)
@@ -1073,7 +1073,7 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 		}
 		if running, why := supervisorRunning(runtime.GOOS, p); !running {
 			fmt.Fprintf(stderr, "agentop: Cortex proxy %s, but the supervisor does not report it running (%s).\n"+
-				"  Check for a Cortex started by hand holding the ports: pgrep -lx cortex\n", did, why)
+				"  Check for a Cortex started by hand holding the ports: pgrep -lf "+pgrepProxyPattern+"\n", did, why)
 			for _, line := range lastLines(p.logFile, 5) {
 				fmt.Fprintf(stderr, "    %s\n", line)
 			}
