@@ -608,7 +608,10 @@ func main() {
 		if err := checkScriptSlots(c); err != nil {
 			return nil, nil, nil, err
 		}
-		config.WarnEmptyPipelines(c, slog.Default())
+		// The built-in config's empty pipelines and unpinned rates are by design.
+		if builtin == nil {
+			config.WarnEmptyPipelines(c, slog.Default())
+		}
 		// Rates reload with the rest of the config. Swapped BEFORE the pipelines are
 		// built so a plugin's Configure sees the new table, and swapped in place so
 		// the usage aggregator — which holds this same registry from before the
@@ -673,7 +676,7 @@ func main() {
 			live.Swap(c.Pricing, pendingPricing)
 		}
 		pendingPricing = nil
-		if c != nil {
+		if c != nil && builtin == nil {
 			c.Pricing.WarnIfUnpinned(slog.Default())
 		}
 	}

@@ -59,6 +59,9 @@ printf 'PASS conn_ok\n' >"${TMP}/passed"
 run_check "" 1 "${TMP}/passed"
 expect exit_without_failure_fails 1 "do not match"
 
+run_check "$(printf 'cred_inject\naudit_query\n')" 0
+expect exit0_with_failures_fails 1 "do not match"
+
 run_check "$(printf 'cred_inject\naudit_query\n')" 2
 expect runner_error_fails 1 "exited 2"
 

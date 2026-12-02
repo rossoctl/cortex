@@ -864,7 +864,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.moca == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       GOWORK: "off"
     steps:
@@ -881,6 +881,7 @@ jobs:
       - name: Build hostegress
         working-directory: cmd/cortex
         run: |
+          n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
           TAGS=$(go -C ../../scripts/profile-tags run . hostegress)
           go build -tags "${TAGS}" -o "${RUNNER_TEMP}/cortex-hostegress" .
 
@@ -893,13 +894,16 @@ jobs:
           git fetch -q --depth 1 https://github.com/rossoctl/moca.git "$(cat "${GITHUB_WORKSPACE}/scripts/moca-conformance/MOCA_COMMIT")"
           git checkout -q FETCH_HEAD
           cd remote-worker
+          n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
           go build -o "${RUNNER_TEMP}/moca-egress-conformance" ./cmd/moca-egress-conformance
 
-      # The output streams, so a job that times out still shows the case it hung on.
+      # The output streams, so a job that times out still shows the case it hung on. A
+      # passing case finishes well inside 15s, so 30 cases that all hang still end in time
+      # for check.sh to list them.
       - name: Run the suite
         run: |
           { code=0
-            "${RUNNER_TEMP}/moca-egress-conformance" -bin "${RUNNER_TEMP}/cortex-hostegress" 2>&1 || code=$?
+            "${RUNNER_TEMP}/moca-egress-conformance" -bin "${RUNNER_TEMP}/cortex-hostegress" -timeout 15s 2>&1 || code=$?
             echo "${code}" >"${RUNNER_TEMP}/conformance.code"
           } | tee "${RUNNER_TEMP}/conformance.txt"
           sh scripts/moca-conformance/check.sh scripts/moca-conformance/known-failures.txt \
