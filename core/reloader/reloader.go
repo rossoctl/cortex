@@ -699,6 +699,12 @@ func validateReloadable(active, next *config.Config) error {
 	if !reflect.DeepEqual(active.MetricsPush, next.MetricsPush) {
 		diffs = append(diffs, "metrics_push.*")
 	}
+	// events.* too: the export (core/accounting/eventsexport.Start) is started once at boot, with
+	// its URL, token and hash key. Compared as written; the EVENTS_* overrides do not change under
+	// a running process. Only the block's name is reported, never the token.
+	if !reflect.DeepEqual(active.Events, next.Events) {
+		diffs = append(diffs, "events.*")
+	}
 	if len(diffs) > 0 {
 		return fmt.Errorf("unreloadable field changed, pod restart required: %v", diffs)
 	}

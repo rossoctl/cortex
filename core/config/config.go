@@ -77,6 +77,10 @@ type Config struct {
 	// MetricsPush says where the accountant's llm.savings.* counters are pushed. Absent, or
 	// with no URL, nothing is pushed. See MetricsPushConfig.
 	MetricsPush *MetricsPushConfig `yaml:"metrics_push,omitempty" json:"metrics_push,omitempty"`
+	// Events says where the accountant's structural events are exported (one OTel log record for
+	// each request and each keep-alive ping). Absent, or with no URL, nothing is exported. See
+	// EventsConfig.
+	Events *EventsConfig `yaml:"events,omitempty" json:"events,omitempty"`
 }
 
 // CostLedgerConfig configures the durable cost ledger.
