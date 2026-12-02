@@ -1045,6 +1045,10 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 		return
 	}
 	recorded = true
+	// Store carries the thread's 1-hour state (keepalive.Keeper.OneHourFirstStore,
+	// oneHourFirstFor above) across a restart: Record's write-through keeps it current (context-
+	// guru#1597).
+	r.Store = p.store
 	p.keeper.Record(r)
 	// Updates the open-task tracker with THIS response's own body, strictly after Record: Record's
 	// own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks) for this
@@ -1103,11 +1107,17 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 // nil when there is no keeper: apply.go's own doc says nil never relabels, the same contract
 // context-guru-proxy's keepalive.Handler.oneHourFirstFor relies on.
 //
-// keepalive.Keeper.OneHourFirst takes a tenant id this single-process plugin has no equivalent
-// of (one process, one deployment, not the proxy's multi-tenant registry), passed "". route is
-// pctx.Path, the same value recordFor gives keepalive.Record.Route (keepalive.go), so
+// keepalive.Keeper.OneHourFirstStore takes a tenant id this single-process plugin has no
+// equivalent of (one process, one deployment, not the proxy's multi-tenant registry), passed "".
+// route is pctx.Path, the same value recordFor gives keepalive.Record.Route (keepalive.go), so
 // oneHourRoute keys this call's st.off/st.costly lookups the same way the keeper's own
 // bookkeeping does.
+//
+// p.store is the same store OnFinish puts on Record.Store, just before p.keeper.Record(r)
+// (recordFor itself does not set it), so a thread's 1-hour state survives a restart:
+// OneHourFirstStore reads it back the first time this process sees the thread, and Record's own
+// write-through (via Record.Store) keeps it current after that. OneHourFirst (no store) would
+// leave every thread cold again after each restart (context-guru#1597).
 //
 // threadID is the keeper's key for this request (keeperKey: the thread resolveThread found), not
 // the library's threadID argument, so this call's Key{Thread:...} keys the same entry as the
@@ -1122,7 +1132,7 @@ func (p *ContextGuru) oneHourFirstFor(pctx *pipeline.Context, sid string, provid
 	threadID := key.Thread
 	route := pctx.Path
 	return func(session, _ /* the same thread; see threadID above */, model string, toolsDeclared bool) bool {
-		return p.keeper.OneHourFirst("", session, threadID, provider, endpoint, route, model, toolsDeclared, mode)
+		return p.keeper.OneHourFirstStore(p.store, "", session, threadID, provider, endpoint, route, model, toolsDeclared, mode)
 	}
 }
 

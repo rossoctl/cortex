@@ -46,10 +46,13 @@ var trimSnapshotFn = trimSnapshot
 
 // snapshotFile is the file's form. State is accountant.Trackers.Snapshot's JSON, which encoding/json
 // writes as base64 for a []byte. SavedAt is checked, not the file's mtime: a copy or a restore
-// from backup changes the mtime and leaves the content's age as it was.
+// from backup changes the mtime and leaves the content's age as it was. Siblings is
+// siblingStore.export's own JSON (sibling.go): hashes, sizes, times and lifetimes only, no
+// content (R2), so a sibling known before a restart is still known after one (context-guru#1603).
 type snapshotFile struct {
-	SavedAt time.Time `json:"savedAt"`
-	State   []byte    `json:"state"`
+	SavedAt  time.Time                         `json:"savedAt"`
+	State    []byte                            `json:"state"`
+	Siblings map[string]map[string]siblingWire `json:"siblings,omitempty"`
 }
 
 // saveLoop saves the state every snapshotEvery until Close.
@@ -77,13 +80,45 @@ func (h *Host) saveLoop() {
 
 // save writes the snapshot atomically: a temp file in the same directory, synced, then a rename,
 // so a reader never sees half a file. Mode 0600: the state holds no content, but it holds session ids.
+//
+// The siblings are budgeted BEFORE the tracker state, not after (review finding): the state
+// reaches snapshotMaxBytes on ordinary long-running use (snapshotMaxBytes's own doc comment), and
+// trimSnapshot packs it right up to whatever budget it is given, so a state-first order would
+// starve the siblings of almost every byte as soon as the state is over the cap — the steady
+// state the cap exists for, not a corner case. export already keeps only entries a breakpoint
+// could still credit (siblingOneHourTTL), which bounds them to about an hour of activity rather
+// than by thread count; siblingsShareCap below is a second, hard bound (half the file) in case
+// even that is large.
 func (h *Host) save() error {
+	now := h.now()
+	siblings := h.siblings.export(now)
+	siblingsRaw, serr := json.Marshal(siblings)
+	if serr != nil {
+		return serr
+	}
+	siblingsShareCap := max(0, (snapshotMaxBytes-snapshotFileOverhead)/2)
+	if len(siblingsRaw) > siblingsShareCap {
+		trimmed, dropped := trimSiblingsWire(siblings, siblingsShareCap)
+		if !h.siblingsTooBig {
+			h.siblingsTooBig = true
+			slog.Warn("accounting: the sibling store is over its share of the snapshot's size limit; the siblings seen longest ago are left out of the saved file",
+				"path", h.snapshotPath, "bytes", len(siblingsRaw), "limit", siblingsShareCap, "siblingsLeftOut", dropped)
+		}
+		siblings = trimmed
+		if siblingsRaw, serr = json.Marshal(siblings); serr != nil {
+			return serr
+		}
+	} else {
+		h.siblingsTooBig = false
+	}
+
 	state, err := h.trackers.Snapshot()
 	if err != nil {
 		return err
 	}
-	if budget := snapshotStateBudget(snapshotMaxBytes); len(state) > budget {
-		trimmed, dropped, terr := trimSnapshotFn(state, budget)
+	stateBudget := base64.StdEncoding.DecodedLen(max(0, snapshotMaxBytes-snapshotFileOverhead-len(siblingsRaw)))
+	if len(state) > stateBudget {
+		trimmed, dropped, terr := trimSnapshotFn(state, stateBudget)
 		if terr != nil {
 			// A format this code does not know: no guess at its shape. Remove the old file so a
 			// restart does not load out-of-date state; the restart starts fresh.
@@ -107,7 +142,7 @@ func (h *Host) save() error {
 	} else {
 		h.snapshotTooBig = false
 	}
-	data, err := json.Marshal(snapshotFile{SavedAt: h.now().UTC(), State: state})
+	data, err := json.Marshal(snapshotFile{SavedAt: now.UTC(), State: state, Siblings: siblings})
 	if err != nil {
 		return err
 	}
@@ -172,5 +207,9 @@ func (h *Host) restoreFrom(data []byte) error {
 	if age > snapshotMaxAge {
 		return fmt.Errorf("saved %s ago, older than %s: every cache it describes has expired", age.Round(time.Second), snapshotMaxAge)
 	}
-	return h.trackers.Restore(f.State)
+	if err := h.trackers.Restore(f.State); err != nil {
+		return err
+	}
+	h.siblings.importFrom(f.Siblings, h.now())
+	return nil
 }

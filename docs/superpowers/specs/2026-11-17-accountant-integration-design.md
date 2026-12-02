@@ -401,17 +401,49 @@ build. The builder decides which of #1412's commits those are. Its pricing of pi
 ping does not get credit for it.
 
 - `core/accounting` keeps each `(session, thread)`'s last request: its time (`RequestMeta.At`),
-  its forwarded `Body` and its breakpoints. Hashes and sizes only (R2). `sibling.go` holds it.
+  its forwarded `Body`, its breakpoints and its own TTL. Hashes and sizes only (R2). `sibling.go`
+  holds it (`enter`, the host-facing `sharedWarm` is a thin wrapper for tests).
 - At `EndRequest`, if the request carries ping facts, it sets `EntryFacts.SharedWarm` to
-  `accountant.SharedWarmFrom(forwarded, siblings)`. A sibling is another thread of the session, on the
-  same model, whose last request was not after this one and was inside the TTL before it. The
-  provider caches each model apart. If either model is unknown, the thread counts. The rescue leaves that
+  `accountant.SharedWarmFrom(forwarded, siblings)`. A sibling is another thread of the session, on
+  the same model, whose last request was not after this one and is inside ITS OWN lifetime: a
+  breakpoint that asked for the 1-hour tier lives an hour regardless of the sibling's own TTL
+  (`bpLife`); every other breakpoint lives the sibling's own TTL (context-guru#1603). The provider
+  caches each model apart. If either model is unknown, the thread counts. The rescue leaves that
   prefix out.
+- `enter` returns a `siblingRef` with the written entry, so the host can correct or withdraw it
+  once the request's own usage is known:
+  - **`overruleSibling`** (`Host.compute`, before `billedOneHour`'s `LowerTTL`): if this request's
+    own usage shows it WROTE part of the prefix `EntryFacts.SharedWarm` credited, the sibling's
+    write was not readable to it yet (the two started almost together), and it paid for the prefix
+    itself. The credit is cleared and the library gets the request again with `EndRequest`
+    (`req.EndRequest`, same thread, body and breakpoints, `SharedWarm` nil).
+  - **`lowerOneHour`** (`Host.compute`, when `billedOneHour` proves a 1-hour ask was billed at 5
+    minutes): the request's own entry's 1-hour breakpoints are downgraded to 5 minutes too, and its
+    TTL capped at 5 minutes, so a later sibling lookup does not credit an hour this entry never got.
+  - **`forget`** (`Host.release`, only for `rejected_status`): a rejected response wrote nothing, so
+    it is no sibling; the thread's entry reverts to whatever it held before (one level, `prev`).
+    Other skip reasons (a deferral that could not be placed, several upstream rounds, a timeout)
+    leave the entry: the request still went upstream and most likely wrote the cache. `forget` is
+    best-effort when the response is rejected before the record's own goroutine (`Host.end`) has
+    closed `pending.done`; see `Host.release`'s own comment.
 - The store has the same limits as `threadBilling`: 10,000 entries, trimmed to 9,000 by age. A
   session keeps at most 64 threads; past that it drops its oldest, which can still be warm under a
-  1h TTL. The store is not in the snapshot.
-- A sibling that is missed (its record has not ended yet, or the process restarted) overstates the
-  rescue. A sibling whose request failed understates it. Both are accepted.
+  1h TTL. The store is in the Host's snapshot (`export`/`importFrom`, hashes/sizes/times/TTLs
+  only, R2), so a sibling known before a restart is still known after one. `export` keeps only an
+  entry a breakpoint could still credit (age at most `siblingOneHourTTL`), which bounds the
+  siblings to about an hour of activity rather than by thread count.
+- The siblings are budgeted BEFORE the tracker state in the snapshot file, not after
+  (`Host.save`): the state reaches `snapshotMaxBytes` on ordinary long-running use
+  (`snapshotMaxBytes`'s own doc comment), and `trimSnapshot` packs it right up to whatever budget
+  it is given, so budgeting the state first would starve the siblings of almost every byte as soon
+  as the state is over the cap — the steady state the cap exists for, not a corner case. The
+  siblings get a hard share cap too (half the file, `trimSiblingsWire`), in case even the live set
+  is large; the state gets whatever is left after them and the file's own overhead. Past either
+  budget, the entries (siblings) or threads (state) seen longest ago are left out of the file, the
+  same way; both stay in memory.
+- A sibling that is missed (its record has not ended yet, or the process restarted before this
+  store was in the snapshot) overstates the rescue. `overruleSibling` and `forget` are the
+  corrections for a sibling the store should not have credited.
 - Not covered: a ping on a sibling thread also refreshes the shared prefix, and the store does not
   record pings. Neither does R54 cover the `ttlRescue` of a head held at 1h.
 
