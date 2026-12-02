@@ -168,3 +168,17 @@ func TestMainTurn(t *testing.T) {
 		t.Error("IsMainTurnEvent(response) = true")
 	}
 }
+
+func TestClaudeCode_AfterToolCall(t *testing.T) {
+	const call = `{"role":"user","content":"edit the config"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{}}]},`
+	interrupt := parse(t, messagesPath, `{"model":"m","messages":[`+call+`
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"interrupted"},
+			{"type":"text","text":"[Request interrupted by user for tool use]\nuse the other file"}]}]}`)
+	check(t, Prompts("claude-code", interrupt), []Prompt{typed("edit the config"), typed("use the other file")})
+
+	rejected := parse(t, messagesPath, `{"model":"m","messages":[`+call+`
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,
+			"content":"The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\nno, run lint first"}]}]}`)
+	check(t, Prompts("claude-code", rejected), []Prompt{typed("edit the config"), typed("no, run lint first")})
+}
