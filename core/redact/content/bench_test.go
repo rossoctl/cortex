@@ -140,13 +140,14 @@ const (
 // in turn lets both see the same load, where timing one five times and then the other would let
 // a burst of load land on one size only (#2176). No retries: a ratio over the bound fails.
 //
-// A CALL TOO QUICK FOR THE CLOCK is repeated: Windows' clock moves in steps of about 0.5 ms, so
-// a 16 KiB input there times as 0s. Each sample runs its call as many times as make it last
-// minSample, and counts the time per call. The ratio is of times per call, so a call repeated at
-// one size and not the other compares the same thing.
+// A CALL TOO QUICK FOR THE CLOCK is repeated: Windows' clock moves in steps of 0.5 ms to 15.6 ms,
+// so a 16 KiB input there times as 0s. Each sample runs its call as many times as make it last
+// sampleFor's time, and counts the time per call. The ratio is of times per call, so a call
+// repeated at one size and not the other compares the same thing.
 func growth(small, large func()) (ds, dl time.Duration, ratio float64) {
-	ns, ds := callsFor(small) // the first sample of each
-	nl, dl := callsFor(large)
+	least := sampleFor(clockStep())
+	ns, ds := callsFor(small, least) // the first sample of each
+	nl, dl := callsFor(large, least)
 	for range 4 {
 		ds = min(ds, perCall(small, ns))
 		dl = min(dl, perCall(large, nl))
@@ -154,14 +155,53 @@ func growth(small, large func()) (ds, dl time.Duration, ratio float64) {
 	return ds, dl, float64(dl) / float64(max(ds, time.Nanosecond))
 }
 
-// minSample is how long one timed sample lasts at least: many steps of a coarse clock.
+// minSample is how long one timed sample lasts at least, on a fine clock.
 const minSample = 20 * time.Millisecond
 
-// callsFor is how many calls of f last minSample, 1 for a slow call and doubled until enough for
-// a quick one, and the time per call of the last try, which is a sample of n calls.
-func callsFor(f func()) (n int, took time.Duration) {
+// sampleFor is how long one timed sample lasts at least on a clock that moves in steps of step:
+// minSample, or 4 steps when those are longer. With a step of 15.6 ms (Windows when no program
+// has asked for a finer one), a 20 ms sample is one or two steps: a sample of n calls that take
+// 5 ms reads 15.6 ms and passes, and a later one of the same n reads 0s. On Linux the step is
+// well under a microsecond, so the sample is minSample, as it was.
+func sampleFor(step time.Duration) time.Duration { return max(minSample, 4*step) }
+
+// A sample is minSample on a fine clock, as before, and 4 steps of a coarse one.
+func TestSampleFor(t *testing.T) {
+	for _, tc := range []struct{ step, want time.Duration }{
+		{100 * time.Nanosecond, minSample},
+		{500 * time.Microsecond, minSample},
+		{5 * time.Millisecond, minSample},
+		{15625 * time.Microsecond, 62500 * time.Microsecond},
+	} {
+		if got := sampleFor(tc.step); got != tc.want {
+			t.Errorf("sampleFor(%v) = %v, want %v", tc.step, got, tc.want)
+		}
+	}
+	if s := clockStep(); s <= 0 || s > time.Second {
+		t.Errorf("clockStep() = %v", s)
+	}
+}
+
+// clockStep is the longest of three steps of time.Now: how far it jumps when it moves. It is
+// measured at each growth call, as a Windows program can change the clock's step at any time.
+func clockStep() time.Duration {
+	var step time.Duration
+	for range 3 {
+		t0 := time.Now()
+		t1 := time.Now()
+		for t1.Equal(t0) {
+			t1 = time.Now()
+		}
+		step = max(step, t1.Sub(t0))
+	}
+	return step
+}
+
+// callsFor is how many calls of f last least, 1 for a slow call and doubled until enough for a
+// quick one, and the time per call of the last try, which is a sample of n calls.
+func callsFor(f func(), least time.Duration) (n int, took time.Duration) {
 	for n = 1; ; n *= 2 {
-		if took = perCall(f, n); took*time.Duration(n) >= minSample || n >= 1<<20 {
+		if took = perCall(f, n); took*time.Duration(n) >= least || n >= 1<<20 {
 			return n, took
 		}
 	}
