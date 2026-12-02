@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
@@ -170,6 +171,10 @@ func TestConfigure_DefaultPathsIncludeResponses(t *testing.T) {
 
 func TestOnRequest_CompactsAResponsesBody(t *testing.T) {
 	p := configured(t, collapseEngine)
+	// A plugin just configured is inside its cache clock's restart grace: a thread it has not seen
+	// reads as all cached, so its first request is not edited (modes.Tracker, rossoctl/cortex#2277).
+	// This test is about the Responses dialect, so it runs as a process that started two hours ago, past any cache lifetime.
+	p.cache.SetStartedAt(time.Now().Add(-2 * time.Hour).UnixMilli())
 	body := []byte(`{"model":"gpt-5.6","input":[` +
 		`{"type":"message","role":"user","content":"run it"},` +
 		`{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},` +

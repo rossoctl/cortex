@@ -115,6 +115,12 @@ The accountant thread follows from it:
 
 The plugin finds the thread once, at the start of `OnRequest`. The keep-alive keeper, the 1-hour cache choice, the engine, the accountant and `OnFinish` all use that one thread. After the pipeline, the plugin clears a stale keep-alive candidate on that thread, as `context-guru-proxy` does (`offload.ClearStaleKeepAliveCandidate`). The thread state is in memory, one tracker per plugin instance. A config hot-reload drops it.
 
+The plugin also gives the engine a cache clock (`apply.Opts.Tracker`, a `modes.Tracker`, one per plugin instance). With it the engine knows how long each thread was idle and when its cache expired, so it can tell a cold request from a warm one. The sweep needs that to apply a held answer on a cold request. Without the clock, every request read as warm (`IdleMs` -1, `ColdCache` false) and no held answer was applied ([#2277](https://github.com/rossoctl/cortex/issues/2277), [context-guru#1611](https://github.com/rossoctl/context-guru/issues/1611)).
+
+- The clock has no last-seen lookup (`modes.Tracker.SetLastSeen`). `context-guru-proxy` reads that time from its dashboard database. Cortex has no such database.
+- So after a restart or a config hot-reload, the tracker's start-time rule answers for a thread it has not seen yet. For one cache lifetime (5 minutes, or 1 hour on a 1-hour cache), the first request on a new thread reads as fully cached, and the engine does not edit it. The rule is safe for a thread that was warm before the restart: its cached prefix is not broken.
+- The cold verdict itself survives a restart: the engine also reads the thread's last request time from its own store, which is on disk when `stateDB` is set.
+
 After each response, `OnFinish` runs context-guru's `lifecycle.Finish`, with the session and thread that the engine used on the request. It does these steps:
 
 1. It releases a `cache_aware_summarizer` summary that the turn deferred. Without this step, the summary waits for the thread's next request or a fallback timer.
