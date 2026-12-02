@@ -953,6 +953,12 @@ func anyColumnSelected(sel map[eventColumnID]bool) bool {
 // row: text that no shown column holds goes in Dropped, so a search still finds it. The
 // preview is never shown, so it is always in Dropped.
 func toolCells(cols []eventColumn, cc cellContext, tr eventRow, now time.Time) (table.Row, table.SearchRow) {
+	return toolCellsAligned(cols, cc, tr, now, true)
+}
+
+// toolCellsAligned is toolCells, with each cell aligned the way its column declares when align is
+// set. A report aligns its own columns, so its cells are not.
+func toolCellsAligned(cols []eventColumn, cc cellContext, tr eventRow, now time.Time, align bool) (table.Row, table.SearchRow) {
 	t := tr.tool
 	// The model writes the name and the preview, so a control rune must not reach the terminal.
 	name, trailing := sanitizeLabel(t.Name), sanitizeLabel(t.trailing(now))
@@ -992,7 +998,10 @@ func toolCells(cols []eventColumn, cc cellContext, tr eventRow, now time.Time) (
 		if spanned {
 			break
 		}
-		row = append(row, c.align(v))
+		if align {
+			v = c.align(v)
+		}
+		row = append(row, v)
 	}
 	if !spanned && trailing != "" {
 		sr.Dropped = append(sr.Dropped, trailing)

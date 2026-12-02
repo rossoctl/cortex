@@ -315,6 +315,7 @@ For more detail, read [Keybindings](../cmd/agentop/README.md#keybindings).
 | `pipeline` | Shows the plugin pipeline that runs | `cortex pipeline get` | [pipeline](../cmd/agentop/README.md#the-pipeline-that-runs-cortex-pipeline-get) |
 | `pricing` | Shows the model rates that Cortex uses | `cortex pricing` | [Pricing](pricing.md) |
 | `cost` | Shows what your agents spent | `cortex cost --window month --by agent` | [cost](../cmd/agentop/README.md#what-your-agents-have-spent-cortex-cost) |
+| `report` | Prints the sessions pane or the events pane of one session as plain text | `cortex report events --session dfbc34d1` | [report](../cmd/agentop/README.md#the-viewers-panes-as-plain-text-cortex-report) |
 | `export` | Writes the archive as NDJSON with no content | `cortex export --out sessions.ndjson` | [Session export](session-export.md) |
 | `import` | Imports agent transcripts into Cortex | `cortex import --dry-run` | [import](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
 
