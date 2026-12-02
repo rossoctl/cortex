@@ -480,6 +480,9 @@ func (m *model) rebuildEventsTable() {
 		m.eventsTbl.SetColumns(newCols)
 		m.eventsTbl.SetRows(rows)
 	}
+	if m.searchDetails && q != "" {
+		full = m.detailMarks()
+	}
 	m.eventsTbl.SetSearch(q, full)
 
 	// Auto-follow: if user was at the bottom, stay at the bottom. Otherwise
