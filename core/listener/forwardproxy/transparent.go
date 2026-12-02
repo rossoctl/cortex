@@ -186,7 +186,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 		dialTarget = checked
 		pctx.DialedAddr = checked
 	}
-	upstream, err, memoized := s.dialUpstream(dialTarget, s.bridgeable(dst))
+	upstream, err, memoized := s.dialUpstream(dialTarget, s.bridgeable(dst), nil)
 	// dialFail remembers a pre-dial that failed where the bridge could take the
 	// connection: the connection continues with no upstream, because the bridge
 	// can still take it and a plugin redirect can send the decrypted request to a
@@ -289,7 +289,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 				// dialTarget: the checked address, never re-resolved — same rule as
 				// handleConnect's fall-open re-dial. freshDialFail, when set, skips
 				// the re-dial: the pre-dial already failed on a real dial.
-				s.tunnelOrDial(clientConn, dialTarget, tl, freshDialFail)
+				s.tunnelOrDial(clientConn, dialTarget, nil, tl, freshDialFail)
 				return
 			}
 			slog.Info("tls-bridge passthrough", "host", pipeline.SanitizeLogValue(key), "reason", reason)
@@ -301,7 +301,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 	// dial; a memo hit is up to dialFailMemoTTL old, and the origin may have
 	// come back.
 	if upstream == nil {
-		s.tunnelOrDial(clientConn, dialTarget, tl, freshDialFail)
+		s.tunnelOrDial(clientConn, dialTarget, nil, tl, freshDialFail)
 		return
 	}
 	sent, received := tunnel(clientConn, upstream)

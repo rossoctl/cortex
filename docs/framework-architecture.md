@@ -1044,6 +1044,66 @@ was dialed — the audit trail that pairs the name the client asked for with
 the address the proxy reached. Restart to apply, like every `listener.*`
 field. See `core/listener/egressguard` for the refusal set's exact rules.
 
+#### Sending Cortex's own egress through a parent proxy (`listener.upstream_proxy`)
+
+A string. The default is empty, which means off. Restart to apply. The value is
+an `http://host:port` URL.
+
+- Plain and bridged requests, CONNECT tunnels and the TLS bridge's origin probe
+  go through the parent.
+- The field is explicit. Cortex never reads it from `HTTPS_PROXY`, because on a
+  laptop `HTTPS_PROXY` points at Cortex itself.
+- Bypass: `NO_PROXY`, else `no_proxy`. Cortex reads it once at startup, with the
+  rules of `golang.org/x/net/http/httpproxy`. Loopback and `localhost` never go
+  through the parent.
+- Cortex refuses the field together with `mtls`.
+- With `egress_guard` on, the guard does not judge the dial to the parent. It
+  continues to judge every direct dial. `egress_allow_hosts` still applies.
+- The bridge's probe adds one `HEAD https://host/` per new host at the parent.
+- The transparent listener does not use the parent.
+
+#### Stamping attribution for a recorder behind the proxy (`listener.stamp_attribution`)
+
+A bool. The default is `false`. Restart to apply. When it is `true`, the forward
+proxy sets these headers on plain and bridged requests:
+
+- `X-Cortex-Session`, but not when the session is empty or `default`.
+- `X-Cortex-Proc`.
+- `X-Cortex-Agent`.
+- `X-Cortex-Chain-Session`.
+
+The praxis hop does not get these headers. It sends `X-Cortex-Attribution`.
+An opaque CONNECT tunnel cannot carry a header, so its traffic stays
+unattributed downstream. The TLS bridge tunnels the hosts in its passthrough
+list (`DefaultPassthroughHosts`: GitHub, the Go module proxy, package
+registries). To stamp them, set `tls_bridge.passthrough_hosts: []` and make the
+tools trust Cortex's CA (`SSL_CERT_FILE`, `GIT_SSL_CAINFO`,
+`NODE_EXTRA_CA_CERTS`).
+
+Trust rule: a stamp is a claim. Any process in the VM can write it. A stamp
+names a session only, and never sets the identity. The forward proxy always
+removes the client's own `X-Cortex-*` headers.
+
+#### Running every ext_proc request as outbound (`listener.ext_proc_outbound_only`)
+
+A bool. The default is `false`. Restart to apply. When it is `true`, every
+`ext_proc` request runs the outbound pipeline. The listener does not read
+`x-authbridge-direction`, and removes it from the upstream request. Cortex
+refuses the field together with a non-empty `pipeline.inbound`. Use it for an
+egress gateway that the agent cannot bypass.
+
+#### Reading the requester from a header (`listener.ext_proc_identity_header`)
+
+A string. The default is empty, which means off. Restart to apply. On the
+outbound path, a value of at most 128 bytes in `[A-Za-z0-9._:@-]` sets the
+requester (`identity.subject`). The listener removes the header from the
+upstream request. The header never overwrites an identity that is already set.
+
+Trust rule: set the field only when an authorizer before `ext_proc` always
+overwrites or removes the client's copy. An example is Envoy `ext_authz` that
+sets the header with `OVERWRITE_IF_EXISTS_OR_ADD`. Cortex cannot check who set
+the header.
+
 ---
 
 ## 10. Writing a plugin

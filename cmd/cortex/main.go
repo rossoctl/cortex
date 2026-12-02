@@ -980,8 +980,9 @@ func main() {
 	// A nil *Engine leaves today's blind-tunnel behavior intact.
 	// The bridge's re-origination client, and the praxis egress listener's, dial
 	// through the egress guard when one is armed, so a bridged request is checked
-	// exactly like a plaintext one. No option when the guard is off: nil
-	// DialContext is the transport's default dialer.
+	// exactly like a plaintext one. With listener.upstream_proxy they, and the
+	// forward proxy, send their egress through that parent. See
+	// bridgeUpstreamOptions.
 	//
 	// And always through the own-listener check (egressguard.Self), guard or no guard: the
 	// forward proxy, its bridge and the praxis egress listener never relay a client to this
@@ -989,11 +990,11 @@ func main() {
 	// the reserved sockets', as bound (an ephemeral
 	// port included), read before any server takes its socket.
 	self := egressguard.NewSelf(listeners.ports())
-	var guardDial func(ctx context.Context, network, addr string) (net.Conn, error)
-	if egress != nil {
-		guardDial = egress.DialContext
+	parent, perr := upstreamParent(cfg, os.Getenv)
+	if perr != nil {
+		fatalf("listener.upstream_proxy: %v", perr)
 	}
-	upOpts := []tlsbridge.UpstreamOption{tlsbridge.WithDialContext(self.WrapDialContext(guardDial))}
+	upOpts := bridgeUpstreamOptions(egress, parent, self)
 	var bridge *tlsbridge.Engine
 	if cfg.TLSBridge != nil && cfg.TLSBridge.Mode == "enabled" {
 		// CA is normally the operator-mounted cert-manager Secret (tls.crt/tls.key
@@ -1179,9 +1180,14 @@ func main() {
 		gatewayToken = t
 	}
 	if roles[config.RoleForward] {
-		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self))
+		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self),
+			forwardproxy.WithStampAttribution(cfg.Listener.StampAttribution), forwardproxy.WithUpstreamProxy(parent))
 		if ferr != nil {
 			fatalf("creating forward proxy: %v", ferr)
+		}
+		if parent != nil {
+			slog.Info("upstream proxy on: Cortex's own egress goes through the parent proxy",
+				"upstream_proxy", parent.Addr())
 		}
 		if egress != nil {
 			slog.Info("egress guard on: refusing loopback, link-local, private and host-local destinations",
