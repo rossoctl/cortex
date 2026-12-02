@@ -5,6 +5,7 @@ use (
 	./cmd/agentop
 	./cmd/cortex-envoy
 	./cmd/cortex
+	./cmd/mediated
 	./scripts/profile-tags
 	./scripts/readme-demo
 	./core/storage/redis

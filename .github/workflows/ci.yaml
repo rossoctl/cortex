@@ -125,7 +125,7 @@ jobs:
           # on scripts/dev/, for go-test-shards.sh, and on agentop_files. The profile builds read
           # scripts/profile-tags.
           cmd=()
-          for b in cortex cortex-envoy agentop; do
+          for b in cortex cortex-envoy agentop mediated; do
             extra='^scripts/profile-tags/'
             [ "$b" = agentop ] && extra="^scripts/dev/|${agentop_files}"
             if [ "$all" = true ] || grep -qE "^(core|cmd/${b})/|${extra}" <<<"$files"; then cmd+=("\"${b}\""); fi
