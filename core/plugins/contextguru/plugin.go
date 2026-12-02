@@ -292,9 +292,15 @@ func hostOf(baseURL string) string {
 // carries no pctx, since it is shared across requests — OnRequest copies it per
 // request with staticModelFor so Complete can report its spend op to the right one.
 type ContextGuru struct {
-	cfg   contextGuruConfig
-	pipe  *cgcomponents.Pipeline
-	store cgstore.Store
+	cfg  contextGuruConfig
+	pipe *cgcomponents.Pipeline
+	// subagentPipe is pipe with cache_aware_summarizer removed (cortex#2289): that component has
+	// no thread gate of its own, and the empty subagent stash used to be the only thing keeping
+	// it off a Task subagent's thread. A request on an isSubagent(pctx) thread runs this pipe
+	// instead, so the sweep still gets its subagent prefix (extract_llm_sweep, unaffected by the
+	// removal) while the summarizer stays main-only. Built once in Configure, alongside pipe.
+	subagentPipe *cgcomponents.Pipeline
+	store        cgstore.Store
 	// stateDB is the session-state database Configure opened (stateDBFor), nil when the state
 	// is in memory only; statePath is its file. The handle is shared and never closed.
 	stateDB   *sql.DB
@@ -491,6 +497,17 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	p.pipe = pipe
 	p.deferOn, _, _ = tooldefer.PipeOn(pipe)
 	warnDeferConfig(cfg.Preset, p.deferOn)
+	// subagentPipe (cortex#2289): same components, same per-component config, minus
+	// cache_aware_summarizer. cfg.Pipeline is already the preset-expanded name list by this
+	// point (LoadBytes' applyPreset), so WithComponent's removal is exactly what cfg.Build used
+	// above, less one name -- not a second, divergent config.
+	subagentCfg := *cfg
+	subagentCfg.Pipeline = cgconfig.WithComponent(cfg.Pipeline, "cache_aware_summarizer", false)
+	subagentPipe, err := subagentCfg.Build(logEmitter{})
+	if err != nil {
+		return fmt.Errorf("context-guru build subagent pipeline: %w", err)
+	}
+	p.subagentPipe = subagentPipe
 	// The database is opened here, before the store is built, so the state keys live a day in
 	// memory only when a database backs them, as in context-guru's own proxy: a session that
 	// returns later is loaded from the database. An explicit store.state_ttl_seconds wins.
@@ -765,7 +782,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		pctx.Skip("bypass")
 		return cont
 	}
-	if p.pipe == nil || len(pctx.Body) == 0 {
+	// cortex#2289: a subagent request runs subagentPipe, which lacks cache_aware_summarizer, so
+	// the summarizer never sees -- let alone splices -- a subagent's transcript. Everything else
+	// in the pipeline, including extract_llm_sweep, is unaffected: same components, same config.
+	pipe := p.pipe
+	if isSubagent(pctx) {
+		pipe = p.subagentPipe
+	}
+	if pipe == nil || len(pctx.Body) == 0 {
 		return cont
 	}
 	// The engine Store is keyed by session for per-caller isolation. With no
@@ -814,7 +838,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
-	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
+	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider:    provider,
 		Body:        pctx.Body,
 		API:         api,
