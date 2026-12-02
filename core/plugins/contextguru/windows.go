@@ -11,9 +11,22 @@ import (
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/models/litellm"
+	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
+
+// componentsModeFor maps the pipeline's error policy to context-guru's operating mode. A plugin
+// dispatched under on_error: observe runs on a copy whose output is discarded, so it reports
+// components.ModeObserve; otherwise the zero value, which the library reads as components.ModeSync.
+// It is set on apply.Opts (OnRequest) and lifecycle.Fin (finishEngine), the same detector the
+// plugin's other observe-mode branches use (cortex#2280 item 6).
+func componentsModeFor(pctx *pipeline.Context) cgcomponents.Mode {
+	if pctx.Observing() {
+		return cgcomponents.ModeObserve
+	}
+	return ""
+}
 
 // windowsConfig says where the plugin learns a model's context window. The engine needs it for
 // every fraction-of-window trigger — cache_aware_summarizer's shipped 0.9 among them — and
@@ -234,13 +247,28 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 		billed = int64(inf.InputTokens) + int64(inf.CacheReadTokens) + int64(inf.CacheWriteTokens)
 		cacheRead = inf.CacheReadTokens
 	}
+	// The request ratio the accountant priced this turn with, kept for the thread's next turn
+	// (cortex#2280 item 5). 0, 0 when the accountant booked no figure for the request (no usage,
+	// or a ratio out of range or capped): lifecycle.Finish then keeps the thread's last ratio.
+	ratio, _ := accounting.RequestRatioOf(pctx)
+	// Read back, not recomputed: componentsModeFor(pctx) would read pctx.Observing(), which is
+	// always false here. OnFinish dispatches with no policy of its own (dispatchFinish does not set
+	// pctx's currentPolicy), so a request actually running under on_error: observe would otherwise
+	// silently report ModeSync to lifecycle.Finish too (cortex#2280 item 6, must-fix review).
+	mode := cgcomponents.Mode("")
+	if m := pipeline.GetState[cgMode](pctx, cgModeStateKey); m != nil {
+		mode = m.mode
+	}
 	lifecycle.Finish(lifecycle.Fin{
-		Store:     p.store,
-		Session:   th.session,
-		ThreadID:  th.id,
-		UsageOK:   inf != nil && pctx.StatusCode < 400 && billed > 0,
-		Billed:    billed,
-		Forwarded: pctx.StatusCode >= 200 && pctx.StatusCode < 300,
-		CacheRead: cacheRead,
+		Store:       p.store,
+		Mode:        mode,
+		Session:     th.session,
+		ThreadID:    th.id,
+		UsageOK:     inf != nil && pctx.StatusCode < 400 && billed > 0,
+		Billed:      billed,
+		RatioTokens: ratio.Tokens,
+		RatioBytes:  ratio.Bytes,
+		Forwarded:   pctx.StatusCode >= 200 && pctx.StatusCode < 300,
+		CacheRead:   cacheRead,
 	})
 }

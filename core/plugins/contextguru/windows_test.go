@@ -2,10 +2,14 @@ package contextguru
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
 
+	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/models/litellm"
 	cgstore "github.com/rossoctl/context-guru/store"
@@ -85,6 +89,174 @@ func TestOnFinish_RecordsBilledInput(t *testing.T) {
 func TestOnFinish_SkipsAFailedRequest(t *testing.T) {
 	if session, _, ok := billedFor(t, 500, pipeline.AgentRoleMain, 0); ok {
 		t.Errorf("failed request: recorded billed input %q, want nothing", session)
+	}
+}
+
+// bigRatioBody is an Anthropic request with a text message large enough that the accountant
+// prices an in-range request ratio from the usage below (billed 1803 tokens over ~5 KB of text).
+func bigRatioBody() []byte {
+	msg := strings.Repeat("lorem ipsum dolor sit amet ", 200)
+	return []byte(`{"model":"claude-sonnet-5","max_tokens":10,"messages":[{"role":"user","content":[{"type":"text","text":"` +
+		msg + `","cache_control":{"type":"ephemeral"}}]}]}`)
+}
+
+// TestFinishEngine_RecordsRequestRatio: finishEngine takes the request ratio the accountant priced
+// this turn with (accounting.RequestRatioOf) to lifecycle.Fin.RatioTokens/RatioBytes, which the
+// engine keeps for the thread's next turn under RatioThreadPrefix (cortex#2280 item 5). This runs
+// the real accountant on the same pctx, the way the response phase does before OnFinish.
+func TestFinishEngine_RecordsRequestRatio(t *testing.T) {
+	p := configured(t, `{`+offline+`}}`)
+	pctx := inferencePctx("/v1/messages", bigRatioBody())
+	pctx.Host = "api.anthropic.com"
+	invokeReq(p, pctx)
+	th := pipeline.GetState[cgThread](pctx, cgThreadStateKey)
+	if th == nil {
+		t.Fatal("OnRequest did not record the engine's session and thread")
+	}
+
+	// Price the request with a real accountant on the same pctx, so its pending handle carries the
+	// request ratio finishEngine reads (RequestRatioOf).
+	h := accounting.New(accounting.Options{})
+	t.Cleanup(func() { _ = h.Close() })
+	acc, err := pipeline.New(nil, pipeline.WithAccountant(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-5", InputTokens: 3, CacheWriteTokens: 1800}
+	if act := acc.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("accountant pipeline action = %v", act.Type)
+	}
+	pctx.StatusCode = 200
+	if _, ok := h.Compute(pctx); !ok {
+		t.Fatal("precondition: the accountant should price this request")
+	}
+	ratio, ok := accounting.RequestRatioOf(pctx)
+	if !ok {
+		t.Fatal("precondition: the priced request should have a ratio in range")
+	}
+
+	p.OnFinish(context.Background(), pctx)
+	want := strconv.Itoa(ratio.Tokens) + ":" + strconv.Itoa(ratio.Bytes)
+	if got, present := p.store.Get(cgstore.RatioThreadPrefix + th.session); !present || string(got) != want {
+		t.Fatalf("stored ratio = %q (present=%v), want %q from the accountant's RequestRatioOf", got, present, want)
+	}
+}
+
+// TestFinishEngine_NoRatioWhenHostHasNone: a request the accountant priced no ratio for (here, none
+// ran at all) records none, so the thread keeps its last ratio rather than overwriting it with 0.
+func TestFinishEngine_NoRatioWhenHostHasNone(t *testing.T) {
+	p := configured(t, `{`+offline+`}}`)
+	pctx := modelPctx("claude-sonnet-5")
+	invokeReq(p, pctx)
+	th := pipeline.GetState[cgThread](pctx, cgThreadStateKey)
+	if th == nil {
+		t.Fatal("OnRequest did not record the engine's session and thread")
+	}
+	// No accountant ran on this pctx, so RequestRatioOf reports none.
+	fin := finishedPctx(200, pipeline.AgentRoleMain)
+	pctx.StatusCode, pctx.Headers, pctx.StartedAt = fin.StatusCode, fin.Headers, fin.StartedAt
+	pctx.Extensions.Inference = fin.Extensions.Inference
+	p.OnFinish(context.Background(), pctx)
+	if _, ok := p.store.Get(cgstore.RatioThreadPrefix + th.session); ok {
+		t.Fatal("recorded a ratio with no host ratio; want none kept for the thread")
+	}
+}
+
+// modeGrabber calls componentsModeFor inside OnRequest, as OnRequest and finishEngine do, and
+// keeps the result, so a test can read the mode the pipeline stamped on dispatch — a policy
+// invokeReq's bypass of SetCurrentPlugin cannot set.
+type modeGrabber struct{ out cgcomponents.Mode }
+
+func (g *modeGrabber) Name() string { return "context-guru" }
+func (g *modeGrabber) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{}
+}
+func (g *modeGrabber) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	g.out = componentsModeFor(pctx)
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (g *modeGrabber) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// TestComponentsModeFor maps the pipeline's error policy to context-guru's operating mode: observe
+// to ModeObserve, every other policy to the zero value (which the library reads as ModeSync). It is
+// the helper both the apply.Opts (OnRequest) and the lifecycle.Fin (finishEngine) literals use
+// (cortex#2280 item 6).
+func TestComponentsModeFor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy pipeline.ErrorPolicy
+		want   cgcomponents.Mode
+	}{
+		{"observe", pipeline.ErrorPolicyObserve, cgcomponents.ModeObserve},
+		{"enforce", pipeline.ErrorPolicyEnforce, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grab := &modeGrabber{}
+			pl, err := pipeline.New([]pipeline.Plugin{grab}, pipeline.WithPolicies(tc.policy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if act := pl.Run(context.Background(), inferencePctx("/v1/messages", nil)); act.Type != pipeline.Continue {
+				t.Fatalf("action = %v", act.Type)
+			}
+			if grab.out != tc.want {
+				t.Errorf("componentsModeFor under %v = %q, want %q", tc.policy, grab.out, tc.want)
+			}
+		})
+	}
+}
+
+// TestFinishEngine_ModeSurvivesIntoOnFinish: OnFinish dispatches with no policy of its own
+// (pipeline.Pipeline.dispatchFinish does not set pctx's currentPolicy), so pctx.Observing() is
+// always false by the time finishEngine would run. componentsModeFor(pctx), called fresh there,
+// would silently report ModeSync even for a request OnRequest actually ran under on_error:
+// observe. OnRequest must stash what it saw (cgModeStateKey) for finishEngine to read back
+// instead (cortex#2280 item 6, must-fix review). This runs the real plugin's OnRequest through
+// RunFinish, the way the production pipeline does, and checks what survives to be read in
+// OnFinish's own context — not componentsModeFor(pctx) called again there, which this test would
+// not catch going wrong.
+func TestFinishEngine_ModeSurvivesIntoOnFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy pipeline.ErrorPolicy
+		want   cgcomponents.Mode
+	}{
+		{"observe", pipeline.ErrorPolicyObserve, cgcomponents.ModeObserve},
+		{"enforce", pipeline.ErrorPolicyEnforce, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := configured(t, `{`+offline+`}}`)
+			pl, err := pipeline.New([]pipeline.Plugin{p}, pipeline.WithPolicies(tc.policy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pctx := modelPctx("claude-sonnet-5")
+			if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+				t.Fatalf("request pass action = %v", act.Type)
+			}
+			// By the time RunFinish dispatches OnFinish, pctx.Observing() is already false
+			// regardless of tc.policy (see the doc comment above): what finishEngine must use is
+			// what cgModeStateKey already holds from OnRequest, not a fresh read of pctx here.
+			pl.RunFinish(context.Background(), pctx, pipeline.Outcome{FinalAction: pipeline.OutcomeAllow, StatusCode: 200})
+			// Confirms the premise: by now pctx.Observing() is false even under tc.policy ==
+			// observe, so a finishEngine that called componentsModeFor(pctx) fresh here — instead
+			// of reading cgModeStateKey back — would always get "" (ModeSync), regardless of
+			// tc.policy. If this assertion ever starts failing (the pipeline begins setting a
+			// policy around OnFinish after all), the fix in finishEngine becomes unnecessary but
+			// still harmless; it would not make this test wrong.
+			if pctx.Observing() {
+				t.Fatalf("pctx.Observing() = true after RunFinish under %v; the no-policy-in-OnFinish premise this fix relies on no longer holds", tc.policy)
+			}
+			m := pipeline.GetState[cgMode](pctx, cgModeStateKey)
+			if m == nil {
+				t.Fatal("OnRequest did not stash cgMode for OnFinish to read back")
+			}
+			if m.mode != tc.want {
+				t.Errorf("stashed mode under %v = %q, want %q", tc.policy, m.mode, tc.want)
+			}
+		})
 	}
 }
 
