@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -136,6 +138,55 @@ func TestSharedCallersResolverServesEveryCaller(t *testing.T) {
 		if !ok || len(cred.Headers) != 1 || cred.Headers[0].Value != "Bearer shared" {
 			t.Fatalf("session %s: cred = %+v ok = %v", session, cred, ok)
 		}
+	}
+}
+
+// TestPerClientCredentialsIsolateTenants pins the per-client mode's core
+// property: a session's placeholder resolves to that session's secret,
+// and another session's placeholder in the same slot fails closed rather
+// than borrowing a neighbor's credential.
+func TestPerClientCredentialsIsolateTenants(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "creds.json")
+	creds := map[string]map[string]string{
+		"sbx-000001": {"api.example.com": "Bearer s-000001"},
+		"sbx-000002": {"api.example.com": "Bearer s-000002"},
+	}
+	b, _ := json.Marshal(creds)
+	os.WriteFile(file, b, 0o644)
+
+	resolver, err := loadCredentialsFile(file)
+	if err != nil {
+		t.Fatalf("loadCredentialsFile: %v", err)
+	}
+	if resolver.Len() != 2 {
+		t.Fatalf("len = %d, want 2", resolver.Len())
+	}
+
+	// Each session resolves to its own secret.
+	for _, session := range []string{"sbx-000001", "sbx-000002"} {
+		cred, ok := resolver.ResolveCredential(nil, mediate.Caller{SessionID: session}, "api.example.com")
+		if !ok {
+			t.Fatalf("%s: no credential", session)
+		}
+		want := "Bearer s-" + session[len(session)-6:]
+		if got := cred.Headers[0].Value; got != want {
+			t.Fatalf("%s: credential = %q, want %q", session, got, want)
+		}
+	}
+
+	// An unknown session presenting a placeholder fails closed.
+	h := testHandler(t, nil, resolver, 0)
+	req := mediateRequest{
+		Method:  "GET",
+		URL:     "https://api.example.com/",
+		Headers: map[string]string{"Authorization": "abph_sbx-000003"},
+		Caller:  mediateCaller{SessionID: "sbx-000003"},
+	}
+	body, _ := json.Marshal(req)
+	_, out := postMediate(t, h, string(body))
+	if out.Action != "refuse" || out.Code != "unresolved_credential" {
+		t.Fatalf("unknown session: action/code = %q/%q, want refuse/unresolved_credential", out.Action, out.Code)
 	}
 }
 

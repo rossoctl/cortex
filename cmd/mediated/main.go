@@ -93,6 +93,7 @@ func main() {
 	flag.Var(&allowList, "allow", "egress allowlist entry host:port (repeatable)")
 	flag.Var(&credList, "credential", "credential host=value for Authorization (repeatable)")
 	resolverMode := flag.String("resolver-mode", "map", "resolver mode: map or miss")
+	credentialsFile := flag.String("credentials-file", "", "per-client credentials JSON: {session: {host: value}} (map mode only)")
 	cap := flag.Int("cap", 0, "per-session request cap (0 disables)")
 	flag.Parse()
 
@@ -120,6 +121,20 @@ func main() {
 	var resolver mediate.Resolver
 	switch *resolverMode {
 	case "map":
+		if *credentialsFile != "" {
+			// Per-client mode: each session's requests resolve to that
+			// session's own secret — the (caller, host) keying the core
+			// prescribes, with real map breadth. A request from client A
+			// carrying A's placeholder must never resolve to B's secret.
+			m, err := loadCredentialsFile(*credentialsFile)
+			if err != nil {
+				log.Error("credentials file", "err", err)
+				os.Exit(1)
+			}
+			resolver = m
+			log.Info("per-client credentials loaded", "path", *credentialsFile, "sessions", m.Len())
+			break
+		}
 		// One credential shared by every caller: the throughput mode.
 		// The resolver seam stays (caller, host)-keyed in core; the
 		// sharing is this host's choice, made by mapping every caller
@@ -221,6 +236,34 @@ func newHandler(policy mediate.Policy, deps mediate.Deps, log *slog.Logger) http
 		}
 	})
 	return mux
+}
+
+// loadCredentialsFile reads the per-client credentials JSON:
+//
+//	{"sbx-000001": {"api.example.com": "Bearer s-000001"}, ...}
+//
+// Each session gets its own Authorization value for each host it may
+// reach: the (caller, host) keying the core prescribes, with the breadth
+// a many-client deployment really has.
+func loadCredentialsFile(path string) (*mediate.MapResolver, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var perClient map[string]map[string]string
+	if err := json.Unmarshal(b, &perClient); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	m := mediate.NewMapResolver()
+	for session, hosts := range perClient {
+		for host, value := range hosts {
+			m.Add(session, host, mediate.Credential{
+				Name:    "per-client",
+				Headers: []mediate.HeaderRule{{Name: "Authorization", Value: value}},
+			})
+		}
+	}
+	return m, nil
 }
 
 // parseRequestURL parses and sanity-checks the request's URL. The policy

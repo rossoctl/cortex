@@ -82,6 +82,14 @@ func (m *MapResolver) ResolveCredential(_ context.Context, c Caller, host string
 	return cred, ok
 }
 
+// Len reports how many (session, host) entries the resolver holds — the
+// map breadth a host logged at load time.
+func (m *MapResolver) Len() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.creds)
+}
+
 // MissResolver answers "no credential" for every lookup. It is the
 // benchmark's always-miss mode: every request pays the full resolve path
 // and a presented placeholder fails closed, with no cache to warm.
