@@ -85,11 +85,14 @@ type Row []string
 // entry is the cell's value as it would read with unlimited room, for a cell the pane cut
 // before handing it over, and "" for a cell that is already whole. Dropped is the full
 // values of columns the pane had no room to show. NoMatch marks a row that no search
-// matches, such as the events pane's older-events row.
+// matches, such as the events pane's older-events row. Marked marks a row that the pane
+// found to match by itself: its cells are not searched, and it is drawn whole in
+// Styles.Marked.
 type SearchRow struct {
 	Cells   []string
 	Dropped []string
 	NoMatch bool
+	Marked  bool
 }
 
 // Column defines the table structure.
@@ -450,8 +453,8 @@ func (m *Model) fullCell(r, i int) string {
 }
 
 func (m *Model) rowMatches(r int) bool {
-	if r < len(m.full) && m.full[r].NoMatch {
-		return false
+	if r < len(m.full) && (m.full[r].NoMatch || m.full[r].Marked) {
+		return m.full[r].Marked
 	}
 	for i := range m.rows[r] {
 		if find.Contains(m.fullCell(r, i), m.query) {
@@ -471,6 +474,9 @@ func (m *Model) rowMatches(r int) bool {
 // cellSpans is where to highlight cell i of row r, drawn as text: each occurrence of the
 // query in it, or, when only the full value holds one, the "…" that stands for the rest.
 func (m *Model) cellSpans(r, i int, text string) []find.Range {
+	if r < len(m.full) && m.full[r].Marked {
+		return nil
+	}
 	if spans := find.Ranges(text, m.query); len(spans) > 0 {
 		return spans
 	}
