@@ -54,6 +54,20 @@ func jsonString(raw json.RawMessage) string {
 // rawStringLen is the length of the JSON string raw, or 0 when it is not a string.
 func rawStringLen(raw json.RawMessage) int { return len(jsonString(raw)) }
 
+// responseOpaque is the opaque string of one RESPONSE content block, for InferenceThinking.Opaques:
+// a "thinking" block's signature, a "redacted_thinking" block's data, else "". It decodes the JSON
+// string the same way accountant.OpaqueKey reads it from a later request, so the two hash equal and
+// the recorded count is found again (accountant design D16). Any other block type has no opaque.
+func responseOpaque(typ string, signature, data json.RawMessage) string {
+	switch typ {
+	case "thinking":
+		return jsonString(signature)
+	case "redacted_thinking":
+		return jsonString(data)
+	}
+	return ""
+}
+
 // anthropicTool is an Anthropic tool definition. The schema lives under
 // input_schema (vs OpenAI's nested function.parameters).
 type anthropicTool struct {
@@ -341,6 +355,7 @@ func parseAnthropicJSON(body []byte, ext *model.InferenceExtension) {
 	var thinking model.InferenceThinking
 	for _, blk := range resp.Content {
 		thinking.Add(blk.Type, rawStringLen(blk.Thinking), rawStringLen(blk.Signature), rawStringLen(blk.Data))
+		thinking.AddOpaque(responseOpaque(blk.Type, blk.Signature, blk.Data))
 		switch blk.Type {
 		case "text":
 			if blk.Text != "" {
@@ -516,6 +531,15 @@ func foldAnthropicFrame(frame []byte, state *inferenceStreamState, ext *model.In
 		// A thinking block's text and signature follow as deltas, which add only bytes.
 		if ev.ContentBlock != nil {
 			state.thinking.Add(ev.ContentBlock.Type, 0, 0, rawStringLen(ev.ContentBlock.Data))
+			// Start accumulating the block's opaque string for pricing when the client sends it
+			// back: a redacted_thinking block's data is whole here, a thinking block's signature
+			// follows as signature_delta frames (addThinkSignature).
+			switch ev.ContentBlock.Type {
+			case "thinking":
+				state.openThinkBlock(ev.Index, "")
+			case "redacted_thinking":
+				state.openThinkBlock(ev.Index, jsonString(ev.ContentBlock.Data))
+			}
 		}
 	case "content_block_delta":
 		if ev.Delta == nil {
@@ -532,6 +556,7 @@ func foldAnthropicFrame(frame []byte, state *inferenceStreamState, ext *model.In
 			state.thinking.TextBytes += rawStringLen(ev.Delta.Thinking)
 		case "signature_delta":
 			state.thinking.SignatureBytes += rawStringLen(ev.Delta.Signature)
+			state.addThinkSignature(ev.Index, jsonString(ev.Delta.Signature))
 		}
 	case "content_block_stop":
 		state.closeAnthropicTool()
