@@ -913,8 +913,7 @@ func (a *Archive) renameEntry(s *sessionState, oldID, newID, newDir string, afte
 	renewed := s.meta.UpdatedAt // a withheld session's last event, which wrote no segment
 	if noRec {
 		ns.meta.Summary.MarkNoRecord()
-		// The marker lives retainDays after the session's last event (keepMarker), not after its
-		// last segment.
+		// UpdatedAt is the session's last event, not its last segment.
 		ns.meta.UpdatedAt = later(ns.meta.UpdatedAt, renewed)
 	}
 	// session.json first: a crash before a segment moves leaves it listed where it is not, which
@@ -1068,7 +1067,7 @@ func (a *Archive) prune(now time.Time) {
 		if s.w != nil || len(s.meta.Segments) > 0 {
 			continue
 		}
-		if keepMarker(s, now, a.retainDays) {
+		if keepMarker(s) {
 			a.markerOnly(s) // its history expired: keep the mark, not the history's fold
 			continue
 		}

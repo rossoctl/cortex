@@ -41,9 +41,9 @@ Claude Code it is Claude Code's own session id. Inside Claude Code:
 
 Cortex erases the session, in memory and on disk, as the Sessions pane's x does, and keeps
 none of its later calls in the session archive: the session's next requests are still
-answered, and shown live, but not recorded. That lasts for the archive's retention_days
-after the session's last call, also across a restart, and an "agentop import" refuses the
-session meanwhile. The cost ledger and usage totals are kept: they hold no content.
+answered, and shown live, but not recorded. That lasts, also across a restart and however
+long the session waits, until the session is erased again (x) or all sessions are cleared
+(X), and an "agentop import" refuses the session meanwhile. The cost ledger and usage totals are kept: they hold no content.
 
 Not erased: the agent's own transcript (Claude Code's ~/.claude/projects/.../<id>.jsonl)
 is the agent's file, not Cortex's.

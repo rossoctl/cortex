@@ -72,14 +72,8 @@ func (s *Store) DeleteAndWithhold(sessionID string) bool {
 			w.Withhold(sessionID)
 		}
 	}
-	// The next entry under the id shows the opt-out at once: its rows carry no flag, and the
-	// archive's mark is not read back for an entry numbered from the start.
-	if s.withheld == nil {
-		s.withheld = map[string]bool{}
-	}
-	if len(s.withheld) < maxWithheld {
-		s.withheld[sessionID] = true
-	}
+	// The next entry under the id shows the opt-out at once: its rows carry no flag.
+	s.rememberWithheldLocked(sessionID)
 	return held
 }
 
@@ -88,6 +82,7 @@ func (s *Store) DeleteAndWithhold(sessionID string) bool {
 // stopping its recording would mark an id no call is filed under.
 func ValidSessionID(id string) bool { return validHeaderSessionID(id) }
 
-// maxWithheld bounds the ids DeleteAndWithhold remembers for the live view. Past it a new entry
-// shows no opt-out mark; the archive still withholds it.
+// maxWithheld bounds the opt-out ids the store remembers for the live view
+// (rememberWithheldLocked). Past it a new id is not remembered here; the archive still withholds
+// it and lists it (MarkKeeper).
 const maxWithheld = 4096

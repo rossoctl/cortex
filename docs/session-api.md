@@ -584,10 +584,13 @@ A client keeps its own session out of the session archive by sending
   process or client affinity. What it already held stays: the session-id header
   is client-asserted, so a request must not be able to erase another session's
   history by naming it.
-- **Sticky.** The archive keeps a content-free marker for the session, also
-  across a restart, for `retention_days` after its last event. A resumed session
-  without the header stays withheld, and sending `on` later does not resume
-  recording. An import refuses a withheld session. An opt-out that did not fit
+- **Sticky per session id.** The archive keeps a content-free marker for the
+  session, also across a restart. A marker does not expire with
+  `retention_days`: it stays until a delete or a clear. A session continued
+  without the header, under the same id (`claude --continue` after
+  `agentop exec --no-record`), stays withheld, also after a restart and however
+  long after, and is still listed with `noRecord`. Sending `on` later does not
+  resume recording. An import refuses a withheld session. An opt-out that did not fit
   while the archive was failed closed is not remembered across a restart: the
   session records again until it next sends the header.
 - **Only [`DELETE /v1/sessions/{id}`](#delete-v1sessionsid--erase-one-session)
@@ -597,7 +600,9 @@ A client keeps its own session out of the session archive by sending
   `?norecord=1` the delete keeps the session withheld instead: that is how a
   session already running stops its recording.
 - **What it does not cover.** The store holds the rows in memory as usual, and
-  the live streams carry them, flagged `noRecord`. The cost ledger and usage
+  the live streams carry them. A flagged request's rows carry `noRecord`; the
+  rows of a session continued without the header carry no flag, and the
+  session's list row shows `noRecord`. The cost ledger and usage
   totals count the session: their rows carry no content. Plugins with their own
   per-session state, such as context-guru's database, are not covered (#1962).
 
