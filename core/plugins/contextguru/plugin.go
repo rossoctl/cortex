@@ -794,6 +794,9 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	startedAt := time.Now()
 	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
 	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
+	// Hand the same window facts to the accountant's RequestEnd hook, which prices this request on
+	// a separate pipeline pass with no access to them (cortex#2280 item 3).
+	accounting.SetRequestWindow(pctx, accounting.RequestWindow{Window: window, Exact: exact, CompactionPoint: compactionPoint})
 	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
 		Provider:    provider,
 		Body:        pctx.Body,
@@ -802,6 +805,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		Models:      models,
 		Window:      window,
 		WindowExact: exact,
+		Mode:        componentsModeFor(pctx),
 		// Without these, a component scales against the window instead of where the client's
 		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
 		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566

@@ -44,6 +44,97 @@ const (
 // (accountant R2, and the global constraint that accounting never logs or stores one).
 const billingKey = "accounting.billing"
 
+// windowKey is the pctx carrier for a host's per-request window facts, from the host plugin's
+// request hook to the accountant's RequestEnd. The two run on separate pipeline passes with no
+// other shared state. The request ratio flows the other way — from Compute back to the plugin —
+// on the pending handle (RequestRatioOf), not on the pctx map, because Compute must not write that
+// map (see release's doc comment: a concurrent caller reads it unlocked).
+const windowKey = "accounting.window"
+
+// RequestWindow is a host's per-request window facts, which it stashes on pctx for RequestEnd to
+// read (cortex#2280 item 3). It carries the model's resolved context window and the client's own
+// compaction point to accountant.RequestMeta.Window and CompactionPoint. A request no host set it
+// on leaves both at 0: the library then uses its own default window for the model.
+type RequestWindow struct {
+	// Window is the model's context window in tokens, 0 when the host does not know it.
+	Window int
+	// Exact says Window is a figure published for THIS model, not a family guess. A guess is not
+	// handed to the library, which declines every fraction trigger on an inexact window anyway.
+	Exact bool
+	// CompactionPoint is where the client's own compaction acts, in provider-billed tokens; 0 when
+	// the host does not know it.
+	CompactionPoint int
+}
+
+// meta applies the host's window facts to accountant.RequestMeta.Window and CompactionPoint. It is
+// the rule context-guru's own accrec.ClientLimits uses, written here because it takes a
+// context-guru-internal type that core/accounting cannot import:
+//
+//   - Window is kept only when it is exact and positive; an inexact or absent window is 0.
+//   - CompactionPoint is never negative, and is dropped to 0 when the window is known and the point
+//     is at or past it (then the window itself is the lower bound the library already applies).
+func (w RequestWindow) meta() (window, compactionPoint int) {
+	if w.Exact && w.Window > 0 {
+		window = w.Window
+	}
+	compactionPoint = w.CompactionPoint
+	if compactionPoint < 0 {
+		compactionPoint = 0
+	}
+	if window > 0 && compactionPoint >= window {
+		compactionPoint = 0
+	}
+	return window, compactionPoint
+}
+
+// SetRequestWindow stashes a host's window facts on pctx for RequestEnd to read. A host that
+// resolves its model's context window calls it in its request hook; RequestEnd sets
+// accountant.RequestMeta.Window and CompactionPoint from it. Not called leaves both at 0.
+func SetRequestWindow(pctx *pipeline.Context, w RequestWindow) {
+	if pctx == nil {
+		return
+	}
+	pipeline.SetState(pctx, windowKey, &w)
+}
+
+// RequestRatio is the request ratio Compute priced pctx's request with: the provider's billed
+// tokens of the forwarded text and its bytes (accountant.Ratio.Text). A host reads it after
+// Compute and keeps it for the thread's next turn (lifecycle.Fin.RatioTokens/RatioBytes).
+type RequestRatio struct{ Tokens, Bytes int }
+
+// RequestRatioOf returns the request ratio Compute priced pctx's request with. ok is false when
+// Compute booked no figure for it (no record, no usage, or a ratio that was skipped, out of range
+// or capped): the host then keeps its last ratio rather than overwriting it with 0. It reads the
+// latched answer off the request's pending handle, under the same lock Compute sets it with, so a
+// call that races Compute reads either 0 or the final figure, never a half-written one. Call it
+// after Compute (lifecycle order: Compute runs in the response phase, this in OnFinish).
+func RequestRatioOf(pctx *pipeline.Context) (RequestRatio, bool) {
+	if pctx == nil {
+		return RequestRatio{}, false
+	}
+	p := pipeline.GetState[pending](pctx, pendingKey)
+	if p == nil {
+		return RequestRatio{}, false
+	}
+	p.computeMu.Lock()
+	defer p.computeMu.Unlock()
+	if p.ratioTokens <= 0 || p.ratioBytes <= 0 {
+		return RequestRatio{}, false
+	}
+	return RequestRatio{Tokens: p.ratioTokens, Bytes: p.ratioBytes}, true
+}
+
+// ratioText is the request ratio Compute priced res with, in the text counts a thread keeps
+// (lifecycle.Fin.RatioTokens/RatioBytes). It mirrors context-guru's accrec.RatioTextFor: 0, 0
+// (keep none) when the result has no ratio — nothing was priced, or the ratio is out of range —
+// and 0, 0 when the ratio is capped, because then its text ratio is only a floor.
+func ratioText(res accountant.Result) (tokens, bytes int) {
+	if res.Ratio == nil || res.Ratio.Capped() {
+		return 0, 0
+	}
+	return res.Ratio.Text()
+}
+
 // Options configure a Host.
 type Options struct {
 	// Resolver is the process rate table. Savings prices every Result with it (USD, TierUSD).
@@ -344,6 +435,12 @@ type pending struct {
 	// withheld is the W6.5 gate the Result failed (accountant.Withhold), or "": Host.Savings books
 	// no saving for a request with one. Set once, with result.
 	withheld string
+	// ratioTokens and ratioBytes are the request ratio Compute priced this request with, in the
+	// text counts a host keeps for the thread's next turn (RequestRatioOf, cortex#2280 item 5).
+	// Set with result, under computeMu, so RequestRatioOf reads them the same way withheld is read.
+	// 0, 0 when the request booked no figure or its ratio is not usable (ratioText).
+	ratioTokens int
+	ratioBytes  int
 }
 
 // RequestStart implements pipeline.RequestAccountant. It reads pctx.BillingSnapshot() — captured
@@ -434,6 +531,12 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 		// R55: the first request after a client compaction. The library records it in
 		// Result.Compaction and prices nothing from it.
 		Compaction: pctx.ClientCompaction(),
+	}
+	// The host's own window facts, if its request hook set them (SetRequestWindow). A request no
+	// context-guru hook ran on (not routed through the plugin) has none: both stay 0, and the
+	// library uses its default window for the model (cortex#2280 item 3).
+	if w := pipeline.GetState[RequestWindow](pctx, windowKey); w != nil {
+		meta.Window, meta.CompactionPoint = w.meta()
 	}
 	thread := ThreadOf(pctx)
 	seen := h.setThreadBilling(pctx.SessionID, thread.ID, billing.Mode)
@@ -734,6 +837,11 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		h.dropPing(p.ping.session, p.ping.thread, p.pingWindow)
 	}
 	if p.ok {
+		// The request ratio this result priced with, latched on the handle for the host to keep for
+		// the thread's next turn (RequestRatioOf; lifecycle.Fin.RatioTokens/RatioBytes; cortex#2280
+		// item 5). Under computeMu, which this call holds. ratioText gives 0, 0 when the ratio is
+		// not usable, and RequestRatioOf then reports none so the host keeps its last good ratio.
+		p.ratioTokens, p.ratioBytes = ratioText(p.result)
 		// Once per request: Compute is latched above. Priced at the endpoint and prompt total
 		// Host.Savings prices the ledger's figure at, so the two agree.
 		endpoint := pctx.Host
