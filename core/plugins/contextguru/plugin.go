@@ -51,6 +51,7 @@ import (
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/models"
+	"github.com/rossoctl/context-guru/modes"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
@@ -325,6 +326,22 @@ type ContextGuru struct {
 	// threads is the engine's thread resolver (thread.go's resolveThread), one per plugin instance
 	// because it holds each session's threads. Set by Configure.
 	threads *thread.Tracker
+	// cache is the engine's per-thread cache clock (apply.Opts.Tracker): the cached-prefix boundary
+	// and the time of each thread's last request. Without it the engine cannot tell how long a
+	// thread was idle, so it reads every request as warm (IdleMs -1, ColdCache false) and the
+	// sweep never applies a held answer (rossoctl/cortex#2277, rossoctl/context-guru#1611). One per
+	// plugin instance, like threads. Set by Configure.
+	//
+	// It has no last-seen lookup (modes.Tracker.SetLastSeen). After a restart or a reload, the
+	// tracker's start-time rule answers for a thread it has not seen yet, and the engine still reads
+	// the thread's last request from the on-disk store, so the cold verdict holds across it. The two
+	// can disagree: on a 1-hour entry whose request body asks for 5 minutes, a request 5 to 60 minutes
+	// after a restart reads as warm with no cached prefix, so the engine may rewrite a prefix the
+	// provider still holds (opt-in 1-hour strategies only; rossoctl/cortex#2281).
+	cache *modes.Tracker
+	// now is the engine's clock (apply.Opts.Now). Nil means time.Now. A test sets it to move a thread
+	// past its cache lifetime without waiting.
+	now func() time.Time
 
 	// Keep-alive, all nil/zero when keep_alive.enabled is false. The keeper decides when to ping; disp
 	// only sends and holds the credential.
@@ -423,6 +440,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	}
 	p.cfg = decoded
 	p.threads = thread.New()
+	p.cache = modes.NewTracker(0)
 
 	// Engine config: default to the xhigh preset when none is supplied. xhigh includes the
 	// model-calling components (cache_aware_summarizer, extract_llm, extract_llm_sweep). They act
@@ -798,6 +816,8 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
 		OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
 		ThreadOf:              threadOfFor(pctx),
+		Tracker:               p.cache,
+		Now:                   p.engineNow(),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
 		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
 		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because
@@ -1294,3 +1314,12 @@ var (
 	_ cgcomponents.KeepAliveEmitter = logEmitter{}
 	_ cgcomponents.KeepAliveEmitter = pingEmitter{}
 )
+
+// engineNow is the time BodyOpts reads as now: p.now when a test set it, else zero, which BodyOpts
+// reads as time.Now.
+func (p *ContextGuru) engineNow() time.Time {
+	if p.now == nil {
+		return time.Time{}
+	}
+	return p.now()
+}
