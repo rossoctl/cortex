@@ -49,16 +49,18 @@ func TestHost_RequestEndFillsWindowAndCompactionPoint(t *testing.T) {
 }
 
 // TestHost_RequestEndDropsInexactWindow: an inexact window is a family guess, so it is not handed
-// to the library (the library declines every fraction trigger on it anyway).
+// to the library (the library declines every fraction trigger on it anyway). The point is dropped
+// with it: the plugin's own compactionPointFor already collapsed the client's point and a
+// guessed-window fraction into one int, with no flag here to tell them apart, so a guessed window
+// must not come back as a hard cap (must-fix review; base sent 0 in every case).
 func TestHost_RequestEndDropsInexactWindow(t *testing.T) {
 	h := newHost(t)
 	meta := metaFor(t, h, &RequestWindow{Window: 200000, Exact: false, CompactionPoint: 50000})
 	if meta.Window != 0 {
 		t.Errorf("RequestMeta.Window = %d, want 0 (an inexact window is dropped)", meta.Window)
 	}
-	// The window is unknown, so the point is not clamped against it.
-	if meta.CompactionPoint != 50000 {
-		t.Errorf("RequestMeta.CompactionPoint = %d, want 50000", meta.CompactionPoint)
+	if meta.CompactionPoint != 0 {
+		t.Errorf("RequestMeta.CompactionPoint = %d, want 0 (an inexact window drops the point too)", meta.CompactionPoint)
 	}
 }
 
@@ -96,8 +98,8 @@ func TestRequestWindow_MetaRule(t *testing.T) {
 		win, comp int
 	}{
 		{"exact window and point", RequestWindow{Window: 200000, Exact: true, CompactionPoint: 180000}, 200000, 180000},
-		{"inexact window dropped", RequestWindow{Window: 200000, Exact: false, CompactionPoint: 180000}, 0, 180000},
-		{"zero window", RequestWindow{Window: 0, Exact: true, CompactionPoint: 7}, 0, 7},
+		{"inexact window drops the point too", RequestWindow{Window: 200000, Exact: false, CompactionPoint: 180000}, 0, 0},
+		{"zero window drops the point too", RequestWindow{Window: 0, Exact: true, CompactionPoint: 7}, 0, 0},
 		{"point at the window", RequestWindow{Window: 100000, Exact: true, CompactionPoint: 100000}, 100000, 0},
 		{"point past the window", RequestWindow{Window: 100000, Exact: true, CompactionPoint: 120000}, 100000, 0},
 		{"negative point", RequestWindow{Window: 100000, Exact: true, CompactionPoint: -5}, 100000, 0},

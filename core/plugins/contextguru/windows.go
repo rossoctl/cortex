@@ -251,9 +251,17 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 	// (cortex#2280 item 5). 0, 0 when the accountant booked no figure for the request (no usage,
 	// or a ratio out of range or capped): lifecycle.Finish then keeps the thread's last ratio.
 	ratio, _ := accounting.RequestRatioOf(pctx)
+	// Read back, not recomputed: componentsModeFor(pctx) would read pctx.Observing(), which is
+	// always false here. OnFinish dispatches with no policy of its own (dispatchFinish does not set
+	// pctx's currentPolicy), so a request actually running under on_error: observe would otherwise
+	// silently report ModeSync to lifecycle.Finish too (cortex#2280 item 6, must-fix review).
+	mode := cgcomponents.Mode("")
+	if m := pipeline.GetState[cgMode](pctx, cgModeStateKey); m != nil {
+		mode = m.mode
+	}
 	lifecycle.Finish(lifecycle.Fin{
 		Store:       p.store,
-		Mode:        componentsModeFor(pctx),
+		Mode:        mode,
 		Session:     th.session,
 		ThreadID:    th.id,
 		UsageOK:     inf != nil && pctx.StatusCode < 400 && billed > 0,

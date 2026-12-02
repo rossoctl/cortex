@@ -208,6 +208,58 @@ func TestComponentsModeFor(t *testing.T) {
 	}
 }
 
+// TestFinishEngine_ModeSurvivesIntoOnFinish: OnFinish dispatches with no policy of its own
+// (pipeline.Pipeline.dispatchFinish does not set pctx's currentPolicy), so pctx.Observing() is
+// always false by the time finishEngine would run. componentsModeFor(pctx), called fresh there,
+// would silently report ModeSync even for a request OnRequest actually ran under on_error:
+// observe. OnRequest must stash what it saw (cgModeStateKey) for finishEngine to read back
+// instead (cortex#2280 item 6, must-fix review). This runs the real plugin's OnRequest through
+// RunFinish, the way the production pipeline does, and checks what survives to be read in
+// OnFinish's own context — not componentsModeFor(pctx) called again there, which this test would
+// not catch going wrong.
+func TestFinishEngine_ModeSurvivesIntoOnFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		policy pipeline.ErrorPolicy
+		want   cgcomponents.Mode
+	}{
+		{"observe", pipeline.ErrorPolicyObserve, cgcomponents.ModeObserve},
+		{"enforce", pipeline.ErrorPolicyEnforce, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := configured(t, `{`+offline+`}}`)
+			pl, err := pipeline.New([]pipeline.Plugin{p}, pipeline.WithPolicies(tc.policy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pctx := modelPctx("claude-sonnet-5")
+			if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+				t.Fatalf("request pass action = %v", act.Type)
+			}
+			// By the time RunFinish dispatches OnFinish, pctx.Observing() is already false
+			// regardless of tc.policy (see the doc comment above): what finishEngine must use is
+			// what cgModeStateKey already holds from OnRequest, not a fresh read of pctx here.
+			pl.RunFinish(context.Background(), pctx, pipeline.Outcome{FinalAction: pipeline.OutcomeAllow, StatusCode: 200})
+			// Confirms the premise: by now pctx.Observing() is false even under tc.policy ==
+			// observe, so a finishEngine that called componentsModeFor(pctx) fresh here — instead
+			// of reading cgModeStateKey back — would always get "" (ModeSync), regardless of
+			// tc.policy. If this assertion ever starts failing (the pipeline begins setting a
+			// policy around OnFinish after all), the fix in finishEngine becomes unnecessary but
+			// still harmless; it would not make this test wrong.
+			if pctx.Observing() {
+				t.Fatalf("pctx.Observing() = true after RunFinish under %v; the no-policy-in-OnFinish premise this fix relies on no longer holds", tc.policy)
+			}
+			m := pipeline.GetState[cgMode](pctx, cgModeStateKey)
+			if m == nil {
+				t.Fatal("OnRequest did not stash cgMode for OnFinish to read back")
+			}
+			if m.mode != tc.want {
+				t.Errorf("stashed mode under %v = %q, want %q", tc.policy, m.mode, tc.want)
+			}
+		})
+	}
+}
+
 func hasLiteLLM(r models.Resolver) bool {
 	chain, ok := r.(models.Chain)
 	if !ok {

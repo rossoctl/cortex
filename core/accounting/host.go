@@ -71,17 +71,26 @@ type RequestWindow struct {
 // context-guru-internal type that core/accounting cannot import:
 //
 //   - Window is kept only when it is exact and positive; an inexact or absent window is 0.
-//   - CompactionPoint is never negative, and is dropped to 0 when the window is known and the point
-//     is at or past it (then the window itself is the lower bound the library already applies).
+//   - CompactionPoint is kept only when the window is also known (exact and positive). The
+//     plugin's own compactionPointFor already collapses the client's point and a guessed-window
+//     fraction into one int, with no flag left to tell them apart here; an inexact window must
+//     therefore be treated as "the point is unknown too", not "pass the guess through as a hard
+//     cap" — base sent 0 in every case, and a guessed-window fraction read as a real cap is a
+//     regression against that (must-fix review). CompactionPoint is also never negative, and is
+//     dropped to 0 when it is at or past a known window (the window itself is then the lower bound
+//     the library already applies).
 func (w RequestWindow) meta() (window, compactionPoint int) {
 	if w.Exact && w.Window > 0 {
 		window = w.Window
+	}
+	if window == 0 {
+		return 0, 0
 	}
 	compactionPoint = w.CompactionPoint
 	if compactionPoint < 0 {
 		compactionPoint = 0
 	}
-	if window > 0 && compactionPoint >= window {
+	if compactionPoint >= window {
 		compactionPoint = 0
 	}
 	return window, compactionPoint

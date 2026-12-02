@@ -797,6 +797,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// Hand the same window facts to the accountant's RequestEnd hook, which prices this request on
 	// a separate pipeline pass with no access to them (cortex#2280 item 3).
 	accounting.SetRequestWindow(pctx, accounting.RequestWindow{Window: window, Exact: exact, CompactionPoint: compactionPoint})
+	// Computed once, here, while pctx.Observing() still reflects this dispatch's real policy;
+	// stashed for finishEngine, which runs under OnFinish's no-policy-of-its-own context (see
+	// cgMode's doc comment).
+	mode := componentsModeFor(pctx)
+	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
 	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
 		Provider:    provider,
 		Body:        pctx.Body,
@@ -805,7 +810,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		Models:      models,
 		Window:      window,
 		WindowExact: exact,
-		Mode:        componentsModeFor(pctx),
+		Mode:        mode,
 		// Without these, a component scales against the window instead of where the client's
 		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
 		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566
@@ -1010,6 +1015,16 @@ type resolvedSession struct{ id string }
 
 // resolvedSessionStateKey is this plugin's key for resolvedSession.
 const resolvedSessionStateKey = "context-guru-session-id"
+
+// cgMode holds the operating mode OnRequest computed (componentsModeFor), for OnFinish to read
+// back. OnFinish runs with no policy of its own (dispatchFinish does not set pctx's currentPolicy),
+// so pctx.Observing() is always false there: calling componentsModeFor(pctx) again inside
+// finishEngine silently always answered sync, even for a request actually dispatched under
+// on_error: observe (cortex#2280 item 6, must-fix review).
+type cgMode struct{ mode cgcomponents.Mode }
+
+// cgModeStateKey is this plugin's key for cgMode.
+const cgModeStateKey = "context-guru-mode"
 
 // OnFinish hands the finished request to the keeper. Here and not in OnResponse: inference-parser
 // settles token counts after this plugin's response hook, and by OnFinish they are final and
