@@ -35,7 +35,6 @@ trace_refused_on_intercepted_conn # #2088
 upstream_dropped_after_injection_502 # #2088
 upstream_unverified_502 # #2088
 
-# Its audit event is #2089's, but net/http first answers its Host header,
-# which carries userinfo, 400 before the proxy sees the request. No issue
-# covers that yet.
+# net/http answers its Host header, which carries userinfo, 400 before the
+# proxy sees the request (rossoctl/moca#1108); its audit event is #2089's.
 audit_query_removed # #2089, then rossoctl/moca#1108

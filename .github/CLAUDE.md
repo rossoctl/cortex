@@ -31,16 +31,14 @@ The job builds moca's `moca-egress-conformance` runner from a clone of
 `rossoctl/moca` at the commit in `scripts/moca-conformance/MOCA_COMMIT`, runs
 it against the `hostegress` build, and hands the output to
 `scripts/moca-conformance/check.sh`. It passes while the failing cases are
-exactly those in `known-failures.txt`. A change that makes a case pass removes
-its line, and one that breaks a case fails the job. Add a name to the list only
-in a change that moves `MOCA_COMMIT`; anything else that breaks a case gets
-fixed instead.
+exactly those in `known-failures.txt`, so a fix removes its line. Add a name
+only in a change that moves `MOCA_COMMIT`; otherwise fix what broke the case.
 
 To move to a newer moca, set `MOCA_COMMIT` to that commit, build the runner
 and `hostegress` as the job does, and run
 `moca-egress-conformance -bin <cortex>` (its listeners bind `127.0.0.1:0`, so
-it leaves a running Cortex alone). Then update `known-failures.txt` to match:
-a new case starts listed under the issue that will make it pass.
+it leaves a running Cortex alone). List each new failure under the issue that
+will make it pass.
 
 ## Container Images
 

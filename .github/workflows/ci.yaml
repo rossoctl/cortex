@@ -856,9 +856,7 @@ jobs:
       - name: Run check-gateway-linkage.sh tests
         run: sh scripts/check-gateway-linkage_test.sh
 
-  # Runs moca's egress conformance suite, at the moca commit in MOCA_COMMIT,
-  # against the hostegress build. The job passes while the failing cases are
-  # exactly those in known-failures.txt.
+  # moca's egress conformance suite against the hostegress build (.github/CLAUDE.md).
   moca-conformance:
     name: moca egress conformance (hostegress)
     needs: changes
@@ -897,9 +895,8 @@ jobs:
           n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
           go build -o "${RUNNER_TEMP}/moca-egress-conformance" ./cmd/moca-egress-conformance
 
-      # The output streams, so a job that times out still shows the case it hung on. A
-      # passing case finishes well inside 15s, so 30 cases that all hang still end in time
-      # for check.sh to list them.
+      # Streamed, so a timeout still shows the case it hung on. At 15s a case, a run where
+      # every case hangs still ends in time for check.sh to name them.
       - name: Run the suite
         run: |
           { code=0
