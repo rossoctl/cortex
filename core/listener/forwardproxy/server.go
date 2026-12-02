@@ -36,6 +36,7 @@ import (
 	"github.com/rossoctl/cortex/core/tlsbridge"
 	authtls "github.com/rossoctl/cortex/core/tlsconfig"
 	"github.com/rossoctl/cortex/core/translate"
+	"github.com/rossoctl/cortex/core/upstreamproxy"
 )
 
 // maxRequestBodySize caps a buffered request body. It is separate from
@@ -175,6 +176,14 @@ type Server struct {
 	// redirects, and through the transport, plain and bridged requests). nil refuses nothing.
 	Self *egressguard.Self
 
+	// UpstreamProxy, when non-nil, is the parent proxy (listener.upstream_proxy)
+	// that the proxy's own egress goes through: plain requests by
+	// Transport.Proxy, CONNECT tunnels (not the transparent listener) by a
+	// CONNECT to the parent. A target that the parent bypasses (loopback,
+	// NO_PROXY) is dialed directly. The egress guard does not judge the parent
+	// or a target behind it: the parent owns that check. nil dials directly.
+	UpstreamProxy *upstreamproxy.Parent
+
 	// Hop, when non-nil, sends each recorded request to cortex-gateway at the dial
 	// (praxis mode, #1721). nil in direct mode, and then serveOutbound is as before.
 	Hop *Hop
@@ -292,6 +301,7 @@ type options struct {
 	egress *egressguard.Guard
 	self   *egressguard.Self
 	stamp  bool
+	parent *upstreamproxy.Parent
 }
 
 // WithSelf refuses every connection the proxy dials that reached this process's own
@@ -303,6 +313,12 @@ func WithSelf(s *egressguard.Self) Option {
 // WithStampAttribution sets Server.StampAttribution.
 func WithStampAttribution(on bool) Option {
 	return func(o *options) { o.stamp = on }
+}
+
+// WithUpstreamProxy sends the proxy's own egress through p (see
+// Server.UpstreamProxy). A nil p keeps every dial direct.
+func WithUpstreamProxy(p *upstreamproxy.Parent) Option {
+	return func(o *options) { o.parent = p }
 }
 
 // WithEgressGuard arms the SSRF dial guard (#1484): every destination the
@@ -363,6 +379,11 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 	} else if o.egress != nil {
 		transport.DialContext = o.egress.DialContext
 	}
+	if o.parent != nil {
+		transport.Proxy = o.parent.Proxy
+		// The dial to the parent itself skips the guard; every other dial keeps it.
+		transport.DialContext = o.parent.DialContext(transport.DialContext)
+	}
 	// After every other step of the dial: the check is on the connection's peer. Under mTLS a
 	// refused peer has had a TLS handshake, never a request.
 	transport.DialContext = o.self.WrapDialContext(transport.DialContext)
@@ -373,6 +394,7 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 		EgressGuard:      o.egress,
 		Self:             o.self,
 		StampAttribution: o.stamp,
+		UpstreamProxy:    o.parent,
 		Client: &http.Client{
 			// No Client.Timeout — Go applies that to the entire
 			// request lifecycle including body read, which kills

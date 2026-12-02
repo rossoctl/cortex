@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -16,7 +17,15 @@ import (
 type UpstreamOption func(*upstreamOptions)
 
 type upstreamOptions struct {
-	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
+	proxy func(*http.Request) (*url.URL, error)
+}
+
+// WithProxy sets the re-origination client's Transport.Proxy. cmd/cortex
+// passes the parent of listener.upstream_proxy here. With no option the
+// client never uses a proxy, whatever the environment says.
+func WithProxy(fn func(*http.Request) (*url.URL, error)) UpstreamOption {
+	return func(o *upstreamOptions) { o.proxy = fn }
 }
 
 // WithDialContext replaces the re-origination client's dialer. The forward
@@ -67,6 +76,7 @@ func NewUpstreamClient(extraRootsPEM []byte, insecure bool, opts ...UpstreamOpti
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: time.Second,
 			DialContext:           o.dial,
+			Proxy:                 o.proxy,
 		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
