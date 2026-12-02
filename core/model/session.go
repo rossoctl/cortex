@@ -501,6 +501,9 @@ type SessionEvent struct {
 	// the fold can tell which processes NAMED a session from those merely filed into it,
 	// which Link needs and the session's agent is decided by.
 	SessionHeader string
+	// Stamped is true on an ext_proc row whose session X-Cortex-Session named: a claim of the
+	// Cortex before the recorder. A row without it, where that Cortex stamps, was not stamped.
+	Stamped bool
 }
 
 // TunnelReason is why an opaque tunnel stayed opaque.
@@ -761,6 +764,8 @@ type sessionEventWire struct {
 	ParentSession LenientString `json:"parentSession,omitempty"`
 	ParentProject LenientString `json:"parentProject,omitempty"`
 	SessionHeader string        `json:"sessionHeader,omitempty"`
+	// omitempty: absent on every row but an ext_proc row that a stamp named.
+	Stamped LenientBool `json:"stamped,omitempty"`
 	// omitempty: absent on every row the egress guard did not dial for — it is
 	// off by default, so the common row costs nothing — and the same skew
 	// reason as TunnelReason above.
@@ -808,6 +813,7 @@ func (e SessionEvent) MarshalJSON() ([]byte, error) {
 		ParentSession:   LenientString(e.ParentSession),
 		ParentProject:   LenientString(e.ParentProject),
 		SessionHeader:   e.SessionHeader,
+		Stamped:         LenientBool(e.Stamped),
 		DialAddr:        e.DialAddr,
 	})
 }
@@ -860,6 +866,7 @@ func (e *SessionEvent) UnmarshalJSON(data []byte) error {
 		ParentSession:   string(w.ParentSession),
 		ParentProject:   string(w.ParentProject),
 		SessionHeader:   w.SessionHeader,
+		Stamped:         bool(w.Stamped),
 		DialAddr:        w.DialAddr,
 	}
 	return nil

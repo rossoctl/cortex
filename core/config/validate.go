@@ -4,10 +4,15 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -251,18 +256,65 @@ func validateListeners(cfg *Config) error {
 			return fmt.Errorf("tls_bridge requires the forward role (it only affects outbound traffic)")
 		}
 	}
+	return validateEgressFields(cfg)
+}
+
+// validateEgressFields checks the listener fields for an egress-proxy or a gateway ext_proc
+// deployment. Every check passes when the fields are unset.
+func validateEgressFields(cfg *Config) error {
+	l := cfg.Listener
+	if l.UpstreamProxy != "" {
+		u, err := url.Parse(l.UpstreamProxy)
+		if err != nil {
+			return fmt.Errorf("listener.upstream_proxy: %w", err)
+		}
+		if u.Scheme != "http" {
+			return fmt.Errorf("listener.upstream_proxy: %q must use the http scheme", l.UpstreamProxy)
+		}
+		if _, port, err := net.SplitHostPort(u.Host); err != nil || port == "" {
+			return fmt.Errorf("listener.upstream_proxy: %q must name a host and a port", l.UpstreamProxy)
+		}
+		if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return fmt.Errorf("listener.upstream_proxy: %q must be http://host:port, with no user, path, query or fragment", l.UpstreamProxy)
+		}
+		// The mTLS dialer would do a TLS handshake with the parent proxy.
+		if cfg.MTLS != nil {
+			return fmt.Errorf("listener.upstream_proxy cannot be used together with mtls")
+		}
+	}
+	if h := l.ExtProcIdentityHeader; h != "" {
+		if !httpguts.ValidHeaderFieldName(h) {
+			return fmt.Errorf("listener.ext_proc_identity_header: %q is not a valid header name", h)
+		}
+		if strings.HasPrefix(strings.ToLower(h), "x-cortex-") {
+			return fmt.Errorf("listener.ext_proc_identity_header: %q must not start with x-cortex-", h)
+		}
+		for _, id := range cfg.Session.IDHeaders {
+			if strings.EqualFold(h, id) {
+				return fmt.Errorf("listener.ext_proc_identity_header: %q is also in session.id_headers", h)
+			}
+		}
+	}
+	if l.ExtProcOutboundOnly && len(cfg.Pipeline.Inbound.Plugins) > 0 {
+		return fmt.Errorf("listener.ext_proc_outbound_only: true never runs pipeline.inbound, " +
+			"but pipeline.inbound has plugins: remove them, or drop listener.ext_proc_outbound_only")
+	}
 	return nil
 }
 
 // validateSession refuses a session.process_attribution other than auto, on and off. Read
 // as auto, a typo would leave attribution on or off by accident.
+// It also refuses a negative session.stamp_max_new_per_minute.
 func validateSession(cfg *Config) error {
 	switch cfg.Session.ProcessAttribution {
 	case "", ProcessAttributionAuto, ProcessAttributionOn, ProcessAttributionOff:
-		return nil
 	default:
 		return fmt.Errorf("session.process_attribution must be auto, on or off, got %q", cfg.Session.ProcessAttribution)
 	}
+	if cfg.Session.StampMaxNewPerMinute < 0 {
+		return fmt.Errorf("session.stamp_max_new_per_minute must be 0 (default 30) or more, got %d", cfg.Session.StampMaxNewPerMinute)
+	}
+	return nil
 }
 
 // validateSessionArchive refuses `session.archive.enabled: true` alongside `session.enabled:

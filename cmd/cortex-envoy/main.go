@@ -40,6 +40,7 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/memstore"
+	"github.com/rossoctl/cortex/core/observe"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/reloader"
@@ -315,6 +316,7 @@ func main() {
 	} else {
 		slog.Info("session tracking disabled")
 	}
+	arch := openEnvoyArchive(cfg, sessions)
 	// This binary builds a session store and stops there — no usage aggregator, no
 	// cost ledger — so a cost_ledger block in its config is loaded, validated, and
 	// thrown away. That is a deliberate absence (see the helper), but silence about
@@ -339,14 +341,27 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
 	var grpcServers []*grpc.Server
-	grpcServers = append(grpcServers, startGRPCExtProc(inboundH, outboundH, sessions, store, skipHosts, cfg.Listener.ExtProcAddr))
+	extProcSrv := &extproc.Server{
+		InboundPipeline:  inboundH,
+		OutboundPipeline: outboundH,
+		Sessions:         sessions,
+		Shared:           store,
+		SkipHosts:        skipHosts,
+		// The raw field, not SessionIDHeaders(): nil keeps the active-session filing.
+		SessionIDHeaders:     cfg.Session.IDHeaders,
+		IdentityHeader:       cfg.Listener.ExtProcIdentityHeader,
+		OutboundOnly:         cfg.Listener.ExtProcOutboundOnly,
+		StampMaxNewPerMinute: cfg.Session.StampNewPerMinute(),
+	}
+	grpcServers = append(grpcServers, startGRPCExtProc(extProcSrv, cfg.Listener.ExtProcAddr))
 
 	statsProvider := func() *auth.Stats {
 		sources := plugins.CollectStats(inboundH.Load())
 		sources = append(sources, plugins.CollectStats(outboundH.Load())...)
 		return auth.MergeStats(sources...)
 	}
-	statSrv, statErr := bootstrap.StartStatServer(cfg, rld.ConfigProvider(), statsProvider, rld.Handler(), pricingRegistry.Handler(), cfg.Stats.StatsAddress)
+	statSrv, statErr := bootstrap.StartStatServer(cfg, rld.ConfigProvider(), statsProvider, rld.Handler(), pricingRegistry.Handler(), cfg.Stats.StatsAddress,
+		observe.WithExtraStats("ext_proc", extProcSrv.StampStats))
 	if statErr != nil {
 		log.Fatalf("stat server listen: %v", statErr)
 	}
@@ -358,12 +373,14 @@ func main() {
 
 	var sessionAPISrv *sessionapi.Server
 	if cfg.Listener.SessionAPIAddr != "" && sessions != nil {
-		sessionAPISrv = sessionapi.New(
-			cfg.Listener.SessionAPIAddr,
-			sessions,
+		apiOpts := []sessionapi.Option{
 			sessionapi.WithPipelines(inboundH, outboundH),
 			sessionapi.WithCatalog(sessionapi.PluginsCatalog),
-		)
+		}
+		if arch != nil {
+			apiOpts = append(apiOpts, sessionapi.WithArchive(arch))
+		}
+		sessionAPISrv = sessionapi.New(cfg.Listener.SessionAPIAddr, sessions, apiOpts...)
 		go func() {
 			slog.Warn("session API listening — UNAUTHENTICATED; contains raw user content; never expose via ingress",
 				"addr", cfg.Listener.SessionAPIAddr)
@@ -405,6 +422,12 @@ func main() {
 	if sessions != nil {
 		sessions.Close()
 	}
+	// After the store, so the archive writes every event the store handed it.
+	if arch != nil {
+		if err := arch.Close(); err != nil {
+			slog.Warn("session archive: final flush failed", "error", err)
+		}
+	}
 
 	// The metrics push last, once the accountant has stopped observing: this flush carries
 	// every counter, and a collector that does not answer delays nothing above.
@@ -427,22 +450,16 @@ func main() {
 // listening socket: options cannot be added to a grpc.Server after
 // construction, so pinning this function pins the binary's receive limit.
 // TestStartGRPCExtProcKeepsDefaultRecvLimit does exactly that.
-func newExtProcServer(inbound, outbound *pipeline.Holder, sessions *session.Store, store pipeline.SharedStore, skipHosts *skiphost.Matcher) *grpc.Server {
+func newExtProcServer(es *extproc.Server) *grpc.Server {
 	srv := grpc.NewServer()
-	extprocv3.RegisterExternalProcessorServer(srv, &extproc.Server{
-		InboundPipeline:  inbound,
-		OutboundPipeline: outbound,
-		Sessions:         sessions,
-		Shared:           store,
-		SkipHosts:        skipHosts,
-	})
+	extprocv3.RegisterExternalProcessorServer(srv, es)
 	registerHealth(srv)
 	reflection.Register(srv)
 	return srv
 }
 
-func startGRPCExtProc(inbound, outbound *pipeline.Holder, sessions *session.Store, store pipeline.SharedStore, skipHosts *skiphost.Matcher, addr string) *grpc.Server {
-	srv := newExtProcServer(inbound, outbound, sessions, store, skipHosts)
+func startGRPCExtProc(es *extproc.Server, addr string) *grpc.Server {
+	srv := newExtProcServer(es)
 
 	go func() {
 		lis, err := net.Listen("tcp", addr)

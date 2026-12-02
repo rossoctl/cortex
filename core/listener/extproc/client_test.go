@@ -65,7 +65,7 @@ func TestExtProcRecordersCarryTheClient(t *testing.T) {
 	}{
 		{"recordInboundSession", func(s *Server, p *pipeline.Context) { s.recordInboundSession(p) },
 			pipeline.Inbound, pipeline.InvocationPhaseRequest},
-		{"recordOutboundSession", func(s *Server, p *pipeline.Context) { s.recordOutboundSession(p) },
+		{"recordOutboundSession", func(s *Server, p *pipeline.Context) { s.recordOutboundSession(p, "") },
 			pipeline.Outbound, pipeline.InvocationPhaseRequest},
 		{"recordInboundResponseSession", func(s *Server, p *pipeline.Context) { s.recordInboundResponseSession(p) },
 			pipeline.Inbound, pipeline.InvocationPhaseResponse},

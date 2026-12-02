@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/rossoctl/cortex/core/listener/extproc"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 )
@@ -65,7 +66,7 @@ func TestStartGRPCExtProcKeepsDefaultRecvLimit(t *testing.T) {
 	// Empty pipelines both ways and no session store: the refusal happens in the
 	// transport, before the handler reads a message, so nothing below depends on
 	// what the listener would have done with the body.
-	srv := newExtProcServer(pipeline.NewHolder(empty), pipeline.NewHolder(empty), nil, nil, nil)
+	srv := newExtProcServer(&extproc.Server{InboundPipeline: pipeline.NewHolder(empty), OutboundPipeline: pipeline.NewHolder(empty)})
 	t.Cleanup(srv.Stop)
 
 	// bufconn rather than startGRPCExtProc's own net.Listen. That function

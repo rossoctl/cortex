@@ -659,6 +659,20 @@ type SessionConfig struct {
 	// Archive is the session archive, which persists sessions to disk on a laptop install. Nil
 	// means the binary's default. See SessionArchiveConfig.
 	Archive *SessionArchiveConfig `yaml:"archive,omitempty" json:"archive,omitempty"`
+
+	// StampMaxNewPerMinute caps how many new sessions X-Cortex-Session stamps can
+	// create per minute in the ext_proc listener. Over the cap, a stamp is ignored and
+	// the request files as if it carried none. 0 means the default, 30 (see
+	// StampNewPerMinute). Below 0 is refused. Restart-only.
+	StampMaxNewPerMinute int `yaml:"stamp_max_new_per_minute,omitempty" json:"stamp_max_new_per_minute,omitempty"`
+}
+
+// StampNewPerMinute is StampMaxNewPerMinute with the default applied: 30 when unset.
+func (s SessionConfig) StampNewPerMinute() int {
+	if s.StampMaxNewPerMinute == 0 {
+		return 30
+	}
+	return s.StampMaxNewPerMinute
 }
 
 // ClientAffinityEnabled reports whether header-less requests are filed by coding agent.
@@ -1214,6 +1228,32 @@ type ListenerConfig struct {
 	// enabled: false, as SessionConfig.Enabled is. Listener.* field:
 	// changing it requires a restart, like every other listener knob.
 	EgressGuard *EgressGuardConfig `yaml:"egress_guard,omitempty" json:"egress_guard,omitempty"`
+
+	// UpstreamProxy is the parent proxy that the forward proxy sends its own egress
+	// through: an http://host:port URL, for a forward proxy in an agent VM whose only
+	// way out is an egress gateway. Empty (the default) dials every destination
+	// directly. It is explicit, and HTTPS_PROXY is never read in its place, because on
+	// a laptop HTTPS_PROXY points at Cortex itself. Restart-only.
+	UpstreamProxy string `yaml:"upstream_proxy,omitempty" json:"upstream_proxy,omitempty"`
+
+	// StampAttribution makes the forward proxy add the X-Cortex-* attribution headers
+	// to the requests it sends upstream, so that a Cortex at an egress gateway files
+	// them under the session this proxy resolved. Off by default: no X-Cortex-* header
+	// leaves the proxy. Restart-only.
+	StampAttribution bool `yaml:"stamp_attribution,omitempty" json:"stamp_attribution,omitempty"`
+
+	// ExtProcOutboundOnly makes the ext_proc listener run the outbound pipeline for
+	// every request and ignore x-authbridge-direction, for an ext_proc that sees only
+	// egress (a gateway pod). It is refused with inbound plugins configured, which
+	// would never run. Restart-only.
+	ExtProcOutboundOnly bool `yaml:"ext_proc_outbound_only,omitempty" json:"ext_proc_outbound_only,omitempty"`
+
+	// ExtProcIdentityHeader names the request header from which the ext_proc listener
+	// takes the requester's identity (the subject) on the outbound path. The listener
+	// removes the header before the request goes upstream. Set it only when an
+	// authorizer before ext_proc always overwrites or removes the client's copy.
+	// Cortex cannot check who set the header. Restart-only.
+	ExtProcIdentityHeader string `yaml:"ext_proc_identity_header,omitempty" json:"ext_proc_identity_header,omitempty"`
 }
 
 // EgressGuardConfig configures the forward proxy's SSRF dial guard.

@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/rossoctl/cortex/core/attribution"
 	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/listener/internal/sessionevent"
 	"github.com/rossoctl/cortex/core/listener/internal/sseframe"
@@ -54,6 +55,31 @@ type Server struct {
 	// motivating case (OTel-collector traffic evicting the inbound
 	// A2A intent from the session buffer's FIFO window).
 	SkipHosts *skiphost.Matcher
+
+	// SessionIDHeaders is the explicit session.id_headers list. When it is not
+	// nil, an outbound request files under the first listed header that names a
+	// session, else the active session, else the default session, and its
+	// response files under the same session. Every X-Cortex-* attribution
+	// header is removed before the pipeline runs and is not forwarded. nil
+	// keeps the active-session filing and forwards the headers.
+	SessionIDHeaders []string
+
+	// IdentityHeader names the header that an authorizer before ext_proc sets
+	// to the requester. An outbound request with a valid value gets it as
+	// pctx.Identity's subject. The header is not forwarded. "" reads none.
+	IdentityHeader string
+
+	// OutboundOnly runs every request through the outbound pipeline and does
+	// not read x-authbridge-direction, which it removes. For a gateway that
+	// sees only egress traffic.
+	OutboundOnly bool
+
+	// StampMaxNewPerMinute caps the sessions that X-Cortex-Session stamps may create
+	// per minute (session.stamp_max_new_per_minute). 0 means 30.
+	StampMaxNewPerMinute int
+
+	now    func() time.Time // the cap's clock; time.Now when nil
+	stamps stampState
 }
 
 // Process handles the bidirectional ext_proc stream.
@@ -195,7 +221,10 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		switch r := req.Request.(type) {
 		case *extprocv3.ProcessingRequest_RequestHeaders:
 			headers := r.RequestHeaders.Headers
-			direction := getHeader(headers, "x-authbridge-direction")
+			direction := ""
+			if !s.OutboundOnly {
+				direction = getHeader(headers, "x-authbridge-direction")
+			}
 
 			// The Envoy inbound listener APPENDS x-authbridge-direction (Lua
 			// headers():add), so a client that already sent one leaves two
@@ -203,7 +232,8 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			// "outbound" skip the inbound chain (jwt-validation) entirely. A
 			// request Envoy marked carries exactly one entry; more than that
 			// is a forgery, and there is no chain it can be safely routed to.
-			if countHeader(headers, "x-authbridge-direction") > 1 {
+			// OutboundOnly reads no direction, so there is nothing to forge.
+			if !s.OutboundOnly && countHeader(headers, "x-authbridge-direction") > 1 {
 				slog.Warn("ext_proc: rejecting request with duplicate x-authbridge-direction entries")
 				resp = immediateResponse(http.StatusBadRequest, "duplicate x-authbridge-direction header")
 				break
@@ -405,10 +435,11 @@ func (s *Server) recordInboundReject(pctx *pipeline.Context, action pipeline.Act
 // that guardrail plugins (rate-limit, policy, intent-based) depend on
 // to show operators what they blocked and why.
 //
-// Uses the same ActiveSession bucketing as recordOutboundSession: an
-// outbound call inherits the most-recently-updated session. When no
-// active session exists the event lands in DefaultSessionID. Matches
-// the correctness envelope of the accept path.
+// Files under pctx.OutboundSessionID when the listener pinned one
+// (SessionIDHeaders), else the same ActiveSession bucketing as
+// recordOutboundSession: an outbound call inherits the most-recently-updated
+// session. When no active session exists the event lands in
+// DefaultSessionID. Matches the correctness envelope of the accept path.
 //
 // Skips recording when no Invocations were appended — the deny came
 // from a plugin that didn't contribute diagnostic context, and a
@@ -417,11 +448,10 @@ func (s *Server) recordOutboundReject(pctx *pipeline.Context, action pipeline.Ac
 	if s.Sessions == nil || pctx.Extensions.Invocations == nil {
 		return
 	}
-	sid := s.Sessions.ActiveSession()
-	if sid == "" {
-		sid = session.DefaultSessionID
-	}
-	s.Sessions.Append(sid, sessionevent.Deny(pctx, action, pipeline.Outbound))
+	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
+	ev := sessionevent.Deny(pctx, action, pipeline.Outbound)
+	ev.Stamped = stamped(pctx)
+	s.Sessions.Append(sid, ev)
 }
 
 // recordInboundResponseSession appends a Phase:SessionResponse event for the
@@ -448,16 +478,16 @@ func (s *Server) recordInboundResponseSession(pctx *pipeline.Context) {
 
 // recordOutboundResponseSession appends a Phase:SessionResponse event for the
 // outbound direction, carrying whichever protocol extension the response
-// populated (MCP tool result, inference completion + token counts).
+// populated (MCP tool result, inference completion + token counts). It files
+// under the session the request pinned (pctx.OutboundSessionID), else the
+// active one.
 func (s *Server) recordOutboundResponseSession(pctx *pipeline.Context) {
 	if s.Sessions == nil {
 		return
 	}
-	sid := s.Sessions.ActiveSession()
-	if sid == "" {
-		sid = session.DefaultSessionID
-	}
+	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
 	ev := sessionevent.Response(pctx, pipeline.Outbound, pctx.StatusCode, nil)
+	ev.Stamped = stamped(pctx)
 	// Auth / Plugins alone qualify for recording; matches the widened
 	// gate in recordInboundSession so outbound denials and plugin-public
 	// observability aren't dropped just because the response carried no
@@ -482,15 +512,15 @@ func (s *Server) rekeyInboundSession(pctx *pipeline.Context, direction string) {
 	s.Sessions.Rekey(session.DefaultSessionID, sid)
 }
 
-func (s *Server) recordOutboundSession(pctx *pipeline.Context) {
+// recordOutboundSession appends the request event under pinned, the listener's
+// own resolution ("" when it resolved none), else the active session.
+func (s *Server) recordOutboundSession(pctx *pipeline.Context, pinned string) {
 	if s.Sessions == nil {
 		return
 	}
-	sid := s.Sessions.ActiveSession()
-	if sid == "" {
-		sid = session.DefaultSessionID
-	}
+	sid := attribution.FiledSession(pinned, s.Sessions.ActiveSession)
 	ev := sessionevent.Request(pctx, pipeline.Outbound)
+	ev.Stamped = stamped(pctx)
 	if ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
 		s.Sessions.Append(sid, ev)
 	}
@@ -513,6 +543,7 @@ func (s *Server) handleOutbound(stream extprocv3.ExternalProcessor_ProcessServer
 	// early return is one a later short-circuit can step in front of. The cost on a skipped host
 	// is one header lookup.
 	pctx.ResolveClient()
+	strip := s.headersToRemove(pctx.Headers)
 
 	// SkipHosts short-circuit: forward the request as a transparent
 	// proxy without running the pipeline or recording a session event.
@@ -522,29 +553,25 @@ func (s *Server) handleOutbound(stream extprocv3.ExternalProcessor_ProcessServer
 	if s.SkipHosts.Match(pctx.Host) {
 		// No pipeline ran, so pctx.Headers is its own original and only the X-Cortex-Record
 		// removal is emitted: the header is for Cortex only, also toward a skipped host (#1923).
-		return withHeaderMutation(passResponse(), pctx, pctx.Headers), nil
+		// The strip list is removed too, so a skipped host never gets a stamp or the identity header.
+		return withRemovedHeaders(withHeaderMutation(passResponse(), pctx, pctx.Headers), strip), nil
 	}
 
-	if s.Sessions != nil {
-		if aid := s.Sessions.ActiveSession(); aid != "" {
-			if v, f := s.Sessions.ViewFacts(aid); v != nil {
-				pctx.Session, pctx.SessionID = v, aid
-				pctx.SetSessionFacts(f)
-			}
-		}
-	}
+	sid := s.prepareOutbound(pctx, strip)
 
 	originalHeaders := pctx.Headers.Clone()
 	action := s.OutboundPipeline.Run(ctx, pctx)
+	// Assigned after Run, so a plugin's write is overwritten (see Context.OutboundSessionID).
+	pctx.OutboundSessionID = sid
 	if action.Type == pipeline.Reject {
 		s.recordOutboundReject(pctx, action)
 		s.OutboundPipeline.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
 		return rejectFromActionForRequest(action, pctx), nil
 	}
 
-	s.recordOutboundSession(pctx)
+	s.recordOutboundSession(pctx, sid)
 
-	return withHeaderMutation(passResponse(), pctx, originalHeaders), pctx
+	return withRemovedHeaders(withHeaderMutation(passResponse(), pctx, originalHeaders), strip), pctx
 }
 
 func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessServer, headers *corev3.HeaderMap, body []byte) (*extprocv3.ProcessingResponse, *pipeline.Context) {
@@ -563,6 +590,7 @@ func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessSe
 	// At construction, as in handleOutbound: this body-phase entry point builds its own Context
 	// and reaches the same outbound recorders.
 	pctx.ResolveClient()
+	strip := s.headersToRemove(pctx.Headers)
 
 	// SkipHosts short-circuit: see handleOutbound for rationale. The
 	// body-phase entry point needs the same gate because Envoy may
@@ -573,30 +601,125 @@ func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessSe
 	if pat, matched := s.SkipHosts.MatchPattern(pctx.Host); matched {
 		slog.Info("ext_proc: skip_hosts match (body phase) — bypassing pipeline + session recording",
 			"host", pipeline.SanitizeLogValue(pctx.Host), "pattern", pat, "path", pipeline.SanitizeLogValue(pctx.Path))
-		return withHeaderMutation(allowBodyResponse(), pctx, pctx.Headers), nil // as in handleOutbound
+		return withRemovedHeaders(withHeaderMutation(allowBodyResponse(), pctx, pctx.Headers), strip), nil // as in handleOutbound
 	}
 
-	if s.Sessions != nil {
-		if aid := s.Sessions.ActiveSession(); aid != "" {
-			if v, f := s.Sessions.ViewFacts(aid); v != nil {
-				pctx.Session, pctx.SessionID = v, aid
-				pctx.SetSessionFacts(f)
-			}
-		}
-	}
+	sid := s.prepareOutbound(pctx, strip)
 
 	originalHeaders := pctx.Headers.Clone()
 	action := s.OutboundPipeline.Run(ctx, pctx)
+	// Assigned after Run, so a plugin's write is overwritten (see Context.OutboundSessionID).
+	pctx.OutboundSessionID = sid
 	if action.Type == pipeline.Reject {
 		s.recordOutboundReject(pctx, action)
 		s.OutboundPipeline.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
 		return rejectFromActionForRequest(action, pctx), nil
 	}
 
-	s.recordOutboundSession(pctx)
+	s.recordOutboundSession(pctx, sid)
 
-	resp := withHeaderMutation(passBodyResponse(), pctx, originalHeaders)
+	resp := withRemovedHeaders(withHeaderMutation(passBodyResponse(), pctx, originalHeaders), strip)
 	return withBodyMutation(resp, pctx), pctx
+}
+
+// headersToRemove lists the headers of h that must not reach upstream or a plugin: the
+// X-Cortex-* attribution headers when SessionIDHeaders is set, IdentityHeader, and
+// x-authbridge-direction when OutboundOnly. Names are lowercase, as on the wire. With every
+// field unset it returns nil and does no other work.
+func (s *Server) headersToRemove(h http.Header) []string {
+	var names []string
+	if s.SessionIDHeaders != nil {
+		// attribution.Strip owns the list of attribution headers, so it decides which of the
+		// X-Cortex-* headers present is one. Keys are canonical (headerMapToHTTP uses Set).
+		for k := range h {
+			if !strings.HasPrefix(k, "X-Cortex-") {
+				continue
+			}
+			one := http.Header{k: nil}
+			if attribution.Strip(one); len(one) == 0 {
+				names = append(names, strings.ToLower(k))
+			}
+		}
+	}
+	if s.IdentityHeader != "" && h.Values(s.IdentityHeader) != nil {
+		names = append(names, strings.ToLower(s.IdentityHeader))
+	}
+	if s.OutboundOnly && h.Values("x-authbridge-direction") != nil {
+		names = append(names, "x-authbridge-direction")
+	}
+	return names
+}
+
+// prepareOutbound fills the outbound pctx before the pipeline runs and returns the session id
+// to pin ("" when SessionIDHeaders is nil, which keeps the active-session filing). It reads
+// the session and identity headers, then removes strip from pctx.Headers.
+func (s *Server) prepareOutbound(pctx *pipeline.Context, strip []string) string {
+	var sid string
+	if s.SessionIDHeaders == nil {
+		if s.Sessions != nil {
+			if aid := s.Sessions.ActiveSession(); aid != "" {
+				if v, f := s.Sessions.ViewFacts(aid); v != nil {
+					pctx.Session, pctx.SessionID = v, aid
+					pctx.SetSessionFacts(f)
+				}
+			}
+		}
+	} else {
+		var header string
+		sid, header = s.resolveOutboundSession(pctx)
+		if header != "" {
+			pctx.SetAttribution("", "", header)
+			pctx.SessionSource = pipeline.SessionSourceHeader
+			pctx.SessionHeader = header
+		}
+		if sid != session.DefaultSessionID { // the default bucket is for recording only
+			none := pipeline.SessionFact{State: pipeline.FactNone}
+			v, f := (*pipeline.SessionView)(nil), pipeline.SessionFacts{LastIntent: none, LastInference: none}
+			if s.Sessions != nil {
+				v, f = s.Sessions.ViewFacts(sid)
+			}
+			if v == nil {
+				// An ID-only view, as forwardproxy's sessionViewFor: an empty id skips sessionbudget.
+				v = &pipeline.SessionView{ID: sid}
+			}
+			pctx.Session, pctx.SessionID = v, sid
+			pctx.SetSessionFacts(f)
+		}
+	}
+	if s.IdentityHeader != "" && pctx.Identity == nil {
+		// A claim of the authorizer before ext_proc; a value of the wrong shape names nobody.
+		if v := pctx.Headers.Get(s.IdentityHeader); validStamp(v) {
+			pctx.Identity = pipeline.SubjectIdentity(v)
+		}
+	}
+	for _, k := range strip {
+		pctx.Headers.Del(k)
+	}
+	return sid
+}
+
+// resolveOutboundSession is the session an outbound request files under when
+// SessionIDHeaders is set: the first listed header with a usable id, else the active
+// session, else the default session. header is the listed name that named it, "" for a
+// fallback.
+func (s *Server) resolveOutboundSession(pctx *pipeline.Context) (sid, header string) {
+	for _, name := range s.SessionIDHeaders {
+		if http.CanonicalHeaderKey(name) == attribution.HeaderSession {
+			if id := s.acceptStamp(pctx, name); id != "" {
+				return id, name
+			}
+			continue
+		}
+		if id, _ := session.IDHeaderFrom(pctx.Headers, []string{name}); id != "" {
+			return id, name
+		}
+	}
+	if s.Sessions != nil {
+		if aid := s.Sessions.ActiveSession(); aid != "" {
+			return aid, ""
+		}
+	}
+	return session.DefaultSessionID, ""
 }
 
 // handleResponseHeaders runs the response phase off the headers alone.
@@ -1036,6 +1159,21 @@ func withHeaderMutation(resp *extprocv3.ProcessingResponse, pctx *pipeline.Conte
 	if len(set) == 0 && len(del) == 0 {
 		return resp
 	}
+	cr := commonResponse(resp)
+	if cr == nil {
+		return resp // ImmediateResponse or response-phase; nothing to forward.
+	}
+	// Append, never assign: composes with allowResponse's
+	// x-authbridge-direction removal.
+	cr.HeaderMutation.SetHeaders = append(cr.HeaderMutation.SetHeaders, set...)
+	cr.HeaderMutation.RemoveHeaders = append(cr.HeaderMutation.RemoveHeaders, del...)
+	return resp
+}
+
+// commonResponse is the CommonResponse of a request-phase response, created with its
+// HeaderMutation when absent. nil for any other response (an ImmediateResponse or a
+// response-phase one), which forwards no header change.
+func commonResponse(resp *extprocv3.ProcessingResponse) *extprocv3.CommonResponse {
 	var cr *extprocv3.CommonResponse
 	switch r := resp.Response.(type) {
 	case *extprocv3.ProcessingResponse_RequestHeaders:
@@ -1049,15 +1187,30 @@ func withHeaderMutation(resp *extprocv3.ProcessingResponse, pctx *pipeline.Conte
 		}
 		cr = r.RequestBody.Response
 	default:
-		return resp // ImmediateResponse or response-phase; nothing to forward.
+		return nil
 	}
 	if cr.HeaderMutation == nil {
 		cr.HeaderMutation = &extprocv3.HeaderMutation{}
 	}
-	// Append, never assign: composes with allowResponse's
-	// x-authbridge-direction removal.
-	cr.HeaderMutation.SetHeaders = append(cr.HeaderMutation.SetHeaders, set...)
-	cr.HeaderMutation.RemoveHeaders = append(cr.HeaderMutation.RemoveHeaders, del...)
+	return cr
+}
+
+// withRemovedHeaders adds names (lowercase) to the response's RemoveHeaders and drops any
+// SetHeaders entry for them, so a plugin that wrote one back cannot forward it. No-op for
+// an empty list.
+func withRemovedHeaders(resp *extprocv3.ProcessingResponse, names []string) *extprocv3.ProcessingResponse {
+	if len(names) == 0 {
+		return resp
+	}
+	cr := commonResponse(resp)
+	if cr == nil {
+		return resp
+	}
+	m := cr.HeaderMutation
+	m.SetHeaders = slices.DeleteFunc(m.SetHeaders, func(o *corev3.HeaderValueOption) bool {
+		return slices.Contains(names, strings.ToLower(o.GetHeader().GetKey()))
+	})
+	m.RemoveHeaders = append(m.RemoveHeaders, names...)
 	return resp
 }
 
