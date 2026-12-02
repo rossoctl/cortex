@@ -736,7 +736,7 @@ type sessionEventWire struct {
 	BytesUp   int64 `json:"bytesUp,omitempty"`
 	BytesDown int64 `json:"bytesDown,omitempty"`
 	// omitempty: absent on every row but an ext_proc full_duplex response over the cap.
-	Truncated bool `json:"truncated,omitempty"`
+	Truncated LenientBool `json:"truncated,omitempty"`
 	// omitempty for the same skew reason as TunnelReason above: an old agentop
 	// ignores keys it does not know, and a new agentop against a proxy that
 	// predates these fields sees "" and renders what it renders today.
@@ -805,7 +805,7 @@ func (e SessionEvent) MarshalJSON() ([]byte, error) {
 		TunnelReason:    e.TunnelReason,
 		BytesUp:         e.BytesUp,
 		BytesDown:       e.BytesDown,
-		Truncated:       e.Truncated,
+		Truncated:       LenientBool(e.Truncated),
 		HTTPMethod:      e.HTTPMethod,
 		HTTPPath:        e.HTTPPath,
 		UpgradeStripped: e.UpgradeStripped,
@@ -859,7 +859,7 @@ func (e *SessionEvent) UnmarshalJSON(data []byte) error {
 		TunnelReason:    w.TunnelReason,
 		BytesUp:         w.BytesUp,
 		BytesDown:       w.BytesDown,
-		Truncated:       w.Truncated,
+		Truncated:       bool(w.Truncated),
 		HTTPMethod:      w.HTTPMethod,
 		HTTPPath:        w.HTTPPath,
 		UpgradeStripped: w.UpgradeStripped,
