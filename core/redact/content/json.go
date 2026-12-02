@@ -171,14 +171,31 @@ func isPairLabel(s string) bool {
 	return len(s) <= 64 && len(strings.Fields(s)) <= 4
 }
 
-// pairKey is the first of labels that names a secret, or "".
+// pairKey is the label that names a secret whose rule takes the most, or "", whatever the
+// labels' order: a cookie's name (its value is a list of pairs), then a password's (the widest
+// rule), then another secret word's (token, key), then one only namedSecret checks (a seed
+// phrase, a TOTP seed). So {"type":"seed_phrase","name":"password","value":...} and
+// {"key":"token","type":"password","value":...} keep the password rule. Of equal ones, the first.
 func (j *jsonScan) pairKey(labels []string) string {
+	best, rank := "", -1
 	for _, l := range labels {
-		if j.key(l).named {
-			return l
+		if !j.key(l).named {
+			continue
+		}
+		r := 0
+		switch t := nameTier(l); {
+		case isCookieName(l):
+			r = 3
+		case t == tierPassword:
+			r = 2
+		case t != tierNone:
+			r = 1
+		}
+		if r > rank {
+			best, rank = l, r
 		}
 	}
-	return ""
+	return best
 }
 
 // literal is a string value in a document: doc[start:end], quotes included, and its key.
