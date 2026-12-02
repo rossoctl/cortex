@@ -162,6 +162,13 @@ type Server struct {
 	// config.ListenerConfig.EgressGuard.
 	EgressGuard *egressguard.Guard
 
+	// Self refuses every connection this proxy dials that reached this process's own
+	// listeners (egressguard.Self): the session API, health and stats ports, and the proxy's
+	// own. Always on, guard or no guard, and no permit opens it. Checked on each connection
+	// after the dial (CONNECT tunnels, transparent
+	// redirects, and through the transport, plain and bridged requests). nil refuses nothing.
+	Self *egressguard.Self
+
 	// Hop, when non-nil, sends each recorded request to cortex-gateway at the dial
 	// (praxis mode, #1721). nil in direct mode, and then serveOutbound is as before.
 	Hop *Hop
@@ -277,6 +284,13 @@ type Option func(*options)
 
 type options struct {
 	egress *egressguard.Guard
+	self   *egressguard.Self
+}
+
+// WithSelf refuses every connection the proxy dials that reached this process's own
+// listeners; see Server.Self. A nil Self refuses nothing.
+func WithSelf(s *egressguard.Self) Option {
+	return func(o *options) { o.self = s }
 }
 
 // WithEgressGuard arms the SSRF dial guard (#1484): every destination the
@@ -337,11 +351,15 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 	} else if o.egress != nil {
 		transport.DialContext = o.egress.DialContext
 	}
+	// After every other step of the dial: the check is on the connection's peer. Under mTLS a
+	// refused peer has had a TLS handshake, never a request.
+	transport.DialContext = o.self.WrapDialContext(transport.DialContext)
 
 	return &Server{
 		OutboundPipeline: outbound,
 		Sessions:         sessions,
 		EgressGuard:      o.egress,
+		Self:             o.self,
 		Client: &http.Client{
 			// No Client.Timeout — Go applies that to the entire
 			// request lifecycle including body read, which kills

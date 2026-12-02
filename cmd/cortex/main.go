@@ -982,10 +982,18 @@ func main() {
 	// through the egress guard when one is armed, so a bridged request is checked
 	// exactly like a plaintext one. No option when the guard is off: nil
 	// DialContext is the transport's default dialer.
-	var upOpts []tlsbridge.UpstreamOption
+	//
+	// And always through the own-listener check (egressguard.Self), guard or no guard: the
+	// forward proxy, its bridge and the praxis egress listener never relay a client to this
+	// process's own listeners: its API, health and stats ports are not upstreams. The ports are
+	// the reserved sockets', as bound (an ephemeral
+	// port included), read before any server takes its socket.
+	self := egressguard.NewSelf(listeners.ports())
+	var guardDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	if egress != nil {
-		upOpts = append(upOpts, tlsbridge.WithDialContext(egress.DialContext))
+		guardDial = egress.DialContext
 	}
+	upOpts := []tlsbridge.UpstreamOption{tlsbridge.WithDialContext(self.WrapDialContext(guardDial))}
 	var bridge *tlsbridge.Engine
 	if cfg.TLSBridge != nil && cfg.TLSBridge.Mode == "enabled" {
 		// CA is normally the operator-mounted cert-manager Secret (tls.crt/tls.key
@@ -1126,6 +1134,8 @@ func main() {
 				fatalf("creating transparent inbound proxy: %v", rerr)
 			}
 			rpSrv.Shared = sharedStore
+			// Never forwarded to this process's own listeners (egressguard.Self).
+			rpSrv.RefuseOwnListeners(self)
 			// Skipped for a local install: there is no iptables there, so nothing would
 			// ever be REDIRECTed to the listener and every request would fail closed.
 			if localInstall {
@@ -1140,6 +1150,7 @@ func main() {
 				fatalf("creating reverse proxy: %v", rerr)
 			}
 			rpSrv.Shared = sharedStore
+			rpSrv.RefuseOwnListeners(self)
 			httpServers = append(httpServers, bootstrap.ServeReverseProxyServer(
 				"reverse-proxy", rpSrv, listeners.take("reverse-proxy")))
 		}
@@ -1168,7 +1179,7 @@ func main() {
 		gatewayToken = t
 	}
 	if roles[config.RoleForward] {
-		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress))
+		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self))
 		if ferr != nil {
 			fatalf("creating forward proxy: %v", ferr)
 		}
