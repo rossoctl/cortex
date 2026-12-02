@@ -55,6 +55,10 @@ printf 'FAIL New-Case: boom\r\n' >"${TMP}/odd"
 run_check "" 1 "${TMP}/odd"
 expect any_name_fails 1 "New-Case"
 
+printf 'FAIL cred_inject: x\nFAIL odd_shape\n' >"${TMP}/shape"
+run_check "cred_inject" 1 "${TMP}/shape"
+expect fail_line_of_any_shape_fails 1 "odd_shape"
+
 printf 'PASS conn_ok\n' >"${TMP}/passed"
 run_check "" 1 "${TMP}/passed"
 expect exit_without_failure_fails 1 "do not match"

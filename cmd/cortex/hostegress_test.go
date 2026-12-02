@@ -75,8 +75,8 @@ func TestHostEgressBuiltinConfig(t *testing.T) {
 
 // Started as moca starts its egress proxy: no arguments, and an environment of moca's
 // variables alone, with no PATH and no HOME. It warns about the moca variables it does not
-// read but not about its empty pipelines or bundled rates, tells systemd it is ready, accepts on the control socket, and on SIGTERM stops at
-// once, without a drain, and exits 0.
+// read but not about its empty pipelines or bundled rates, tells systemd it is ready,
+// accepts on the control socket, and on SIGTERM stops at once, without a drain, and exits 0.
 func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	// Under /tmp: a socket path has a limit near 104 bytes, and t.TempDir on macOS is long.
 	dir, err := os.MkdirTemp("/tmp", "hostegress")

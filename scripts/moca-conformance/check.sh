@@ -21,8 +21,9 @@ trap 'rm -rf "${TMP}"' EXIT
 # One case name per line; # starts a comment.
 sed 's/#.*//; s/[[:space:]]//g; /^$/d' "${known}" | sort -u >"${TMP}/listed"
 tr -d '\r' <"${out}" >"${TMP}/out"
-sed -nE 's/^FAIL ([^ :]+):.*/\1/p' "${TMP}/out" | sort -u >"${TMP}/failed"
 sed -nE 's/^(PASS|FAIL) ([^ :]+).*/\2/p' "${TMP}/out" | sort -u >"${TMP}/ran"
+# Every case that ran and did not pass counts as failing, whatever its FAIL line looks like.
+sed -nE 's/^PASS ([^ :]+).*/\1/p' "${TMP}/out" | sort -u | comm -23 "${TMP}/ran" - >"${TMP}/failed"
 
 if [ ! -s "${TMP}/ran" ]; then
 	echo "moca-conformance: the runner reported no case" >&2
