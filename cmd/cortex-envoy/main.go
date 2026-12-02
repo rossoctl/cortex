@@ -315,6 +315,7 @@ func main() {
 	} else {
 		slog.Info("session tracking disabled")
 	}
+	arch := openEnvoyArchive(cfg, sessions)
 	// This binary builds a session store and stops there — no usage aggregator, no
 	// cost ledger — so a cost_ledger block in its config is loaded, validated, and
 	// thrown away. That is a deliberate absence (see the helper), but silence about
@@ -358,12 +359,14 @@ func main() {
 
 	var sessionAPISrv *sessionapi.Server
 	if cfg.Listener.SessionAPIAddr != "" && sessions != nil {
-		sessionAPISrv = sessionapi.New(
-			cfg.Listener.SessionAPIAddr,
-			sessions,
+		apiOpts := []sessionapi.Option{
 			sessionapi.WithPipelines(inboundH, outboundH),
 			sessionapi.WithCatalog(sessionapi.PluginsCatalog),
-		)
+		}
+		if arch != nil {
+			apiOpts = append(apiOpts, sessionapi.WithArchive(arch))
+		}
+		sessionAPISrv = sessionapi.New(cfg.Listener.SessionAPIAddr, sessions, apiOpts...)
 		go func() {
 			slog.Warn("session API listening — UNAUTHENTICATED; contains raw user content; never expose via ingress",
 				"addr", cfg.Listener.SessionAPIAddr)
@@ -404,6 +407,12 @@ func main() {
 
 	if sessions != nil {
 		sessions.Close()
+	}
+	// After the store, so the archive writes every event the store handed it.
+	if arch != nil {
+		if err := arch.Close(); err != nil {
+			slog.Warn("session archive: final flush failed", "error", err)
+		}
 	}
 
 	// The metrics push last, once the accountant has stopped observing: this flush carries
