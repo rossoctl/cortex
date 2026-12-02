@@ -295,3 +295,45 @@ func TestExtProc_AttributionHeadersStripped(t *testing.T) {
 		})
 	}
 }
+
+// denyProbe rejects every request and records an invocation, so the listener
+// files a deny row.
+type denyProbe struct{}
+
+func (denyProbe) Name() string { return "deny-probe" }
+func (denyProbe) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{ReadsBody: true}
+}
+func (denyProbe) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	pctx.Record(pipeline.Invocation{Plugin: "deny-probe", Action: pipeline.ActionDeny, Phase: pipeline.InvocationPhaseRequest})
+	return pipeline.Action{Type: pipeline.Reject, Violation: &pipeline.Violation{Code: "denied", Reason: "test"}}
+}
+func (denyProbe) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+func TestExtProc_DenyFilesUnderPinnedSession(t *testing.T) {
+	for _, ph := range phases {
+		t.Run(ph.name, func(t *testing.T) {
+			srv, _, _, store := newPinServer(t, explicitList)
+			p, err := pipeline.New([]pipeline.Plugin{denyProbe{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv.OutboundPipeline = pipeline.NewHolder(p)
+			store.Append("act", pipeline.SessionEvent{Direction: pipeline.Outbound, Phase: pipeline.SessionRequest})
+			c := startStream(srv)
+			if c.request(ph.body, outboundKV("x-platform-session", "a")...).GetImmediateResponse() == nil {
+				t.Fatal("the request was not rejected")
+			}
+			close(c.in)
+			<-c.done
+			if n := len(rows(store, "a", pipeline.SessionDenied)); n != 1 {
+				t.Errorf("session a holds %d deny rows, want 1", n)
+			}
+			if n := len(rows(store, "act", pipeline.SessionDenied)); n != 0 {
+				t.Errorf("the active session holds %d deny rows, want 0", n)
+			}
+		})
+	}
+}
