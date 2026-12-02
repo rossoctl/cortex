@@ -318,6 +318,18 @@ type pending struct {
 	// library (pipeline.Context.BilledBody): Compute books no figure (deferral_unplaced).
 	unplaced bool
 
+	// accThread, fwdBody, fwdBPs and facts are what the record's goroutine ended the library
+	// request with (req.EndRequest's own arguments): compute's own overruleSibling needs them to
+	// end the request again, with EntryFacts.SharedWarm cleared, when this request's own usage
+	// disproves the credit (context-guru#1603). siblingRef is the entry that same goroutine wrote
+	// to the sibling store (sibling.go, Host.siblings), for compute to correct (lowerOneHour) or
+	// release (forget).
+	accThread  accountant.Thread
+	fwdBody    accountant.Body
+	fwdBPs     []accountant.Breakpoint
+	facts      accountant.EntryFacts
+	siblingRef siblingRef
+
 	computeMu sync.Mutex
 	computed  bool
 	// released is set when Compute gave up on the request (a skip, a timeout, no record): the
@@ -581,14 +593,18 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	// The prefix another thread of the session kept warm: the ping did not keep it alive, so
 	// the rescue leaves it out (accountant R54, #2138). Every request is recorded; the bodies
 	// are compared only when this one carries ping facts, the only time the library reads it.
-	f.SharedWarm = h.siblings.sharedWarm(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
+	// p.siblingRef lets compute correct or release this request's own entry once its usage is
+	// known (overruleSibling, billedOneHour; context-guru#1603).
+	f.SharedWarm, p.siblingRef = h.siblings.enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
 	if h.factsHook != nil {
 		h.factsHook(f)
 	}
-	// What Compute needs to check the ask against the bill (billedOneHour, #2136).
+	// What Compute needs to check the ask against the bill (billedOneHour, #2136), and to end the
+	// request again if overruleSibling fires.
 	p.thread = threadBillingKey{session: meta.Session, thread: thread.ID}
 	p.tiered = f.Lifetime == accountant.LifetimeExact
 	p.asked1h = p.tiered && f.TTL >= time.Hour
+	p.accThread, p.fwdBody, p.fwdBPs, p.facts = thread, fwdBody, fwdBPs, f
 	req.EndRequest(thread, fwdBody, fwdBPs, f)
 	h.dirty.Store(true)
 	if h.onEnd != nil {
@@ -682,6 +698,11 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	if h.usageHook != nil {
 		h.usageHook(usage)
 	}
+	// This request's own usage can disprove the shared-warm credit it was given: it reads
+	// overruleSibling's own doc comment. It must run before billedOneHour's LowerTTL below: a
+	// second EndRequest (which overruleSibling may make) takes a fresh copy of the thread's
+	// state, so a lowering made before it would be lost (context-guru#1603).
+	h.overruleSibling(p, usage)
 	// THE BILLED TIER, NOT THE ASKED ONE. facts.For set the TTL from the marks before the
 	// response, so a 1h ask that a gateway billed as 5m still reads 1h. The library would then
 	// judge the next requests by a 1h entry (cortex-wiring.md W6.6, accountant#56). LowerTTL
@@ -695,6 +716,12 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 			p.req.LowerTTL(5 * time.Minute)
 			lowered = true
 		}
+	}
+	if lowered {
+		// The sibling store holds this request's own 1-hour breakpoints too: they live 5 minutes,
+		// like the request's own entry, so a sibling reading them after this point gets the same
+		// tier the gateway actually billed (context-guru#1603).
+		h.siblings.lowerOneHour(p.siblingRef)
 	}
 	p.result, p.ok = h.computeSafe(p.req, usage)
 	h.dirty.Store(true)
@@ -812,7 +839,77 @@ func (h *Host) release(p *pending, why string) {
 	// error in Go, not just a -race report. The handle stays in the map; the
 	// computed latch (set before any release) answers every later call with "no figure".
 	p.released = true
+	if why == "rejected_status" {
+		// A rejected response wrote nothing: it is no sibling (context-guru#1603). The record's
+		// goroutine (h.end) may still be running: siblingRef is one of the fields it writes
+		// before it closes p.done (pending's own doc comment), so this reads it only when that
+		// goroutine has already closed p.done. It normally has: h.end is a parse and two hashes,
+		// not an upstream call, so it finishes in milliseconds, long before a response (rejected
+		// or not) can return. On the rare chance it has not, this leaves the entry as it is
+		// rather than wait: release must not add a wait of its own (its own doc comment above).
+		select {
+		case <-p.done:
+			h.siblings.forget(p.siblingRef)
+		default:
+		}
+	}
 	slog.Debug("accounting: no figure for this request", "reason", why)
+}
+
+// sharedWriteMargin is the allowance for the byte-to-token estimate of a shared prefix, as a
+// divisor: see overruleSibling.
+const sharedWriteMargin = 16
+
+// overruleSibling reverses a SharedWarm credit that this request's own usage disproves
+// (context-guru#1603). p.facts.SharedWarm says a sibling kept a prefix of p.fwdBody warm (sibling.go,
+// Host.siblings.enter), and the library takes that prefix off the ping rescue. If the response
+// shows that the request WROTE part of that prefix, it read less of it than the prefix holds, the
+// sibling's write was not readable to it (the two started almost together) and the request paid for
+// the prefix itself. Then the sibling credits nothing: SharedWarm is cleared and the library gets
+// the request again with the same thread, body, breakpoints and facts otherwise unchanged.
+// EndRequest takes a new copy of the thread's state, which is the state as of this call.
+func (h *Host) overruleSibling(p *pending, usage accountant.Usage) {
+	w := p.facts.SharedWarm
+	if w == nil || usage.CacheWrite <= 0 {
+		return
+	}
+	billed := usage.Input + usage.CacheRead + usage.CacheWrite
+	if billed <= 0 {
+		return
+	}
+	ratio := accountant.NewRatio(billed, p.fwdBody)
+	if !ratio.InRange() {
+		return
+	}
+	var idx int
+	switch w.Section {
+	case accountant.SectionTools:
+		idx = 0
+	case accountant.SectionSystem:
+		idx = 1
+	case accountant.SectionMessages:
+		idx = 2
+	default:
+		return
+	}
+	last := p.fwdBody.Start[idx] + w.Index
+	if w.Index < 0 || last >= len(p.fwdBody.Pos) {
+		return
+	}
+	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the
+	// prefix. That biases the overrule to "keep the credit" (the safe direction).
+	text := 0
+	for _, pos := range p.fwdBody.Pos[:last+1] {
+		text += int(pos.Bytes - pos.Media - pos.Opaque)
+	}
+	shared := ratio.Tokens(text)
+	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read
+	// short by one step can be judged a miss. The over-credit is then bounded by one read step.
+	if usage.CacheRead >= shared-shared/sharedWriteMargin {
+		return
+	}
+	p.facts.SharedWarm = nil
+	p.req.EndRequest(p.accThread, p.fwdBody, p.fwdBPs, p.facts)
 }
 
 // computeSafe is the library's Compute under a recover, as the library asks a host to wrap it.

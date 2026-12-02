@@ -146,6 +146,26 @@ func TestSnapshot_CorruptIgnored(t *testing.T) {
 	}
 }
 
+// TestSnapshot_SiblingsSurviveARestart: a sibling known before a restart is still known after
+// one, from the snapshot file (context-guru#1603). Without it, a missed sibling overstates a
+// keep-alive rescue right after every restart.
+func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "accountant-state.json")
+	h := New(Options{SnapshotPath: path})
+	fwdB, bpsB := parsed(t, subagentBody("task B"))
+	h.siblings.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	again := New(Options{SnapshotPath: path})
+	t.Cleanup(func() { _ = again.Close() })
+	fwdA, bpsA := parsed(t, subagentBody("task A"))
+	if got := again.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+		t.Error("a restart lost b's sibling entry")
+	}
+}
+
 func TestSnapshot_MissingFileIsSilent(t *testing.T) {
 	logs := captureWarn(t)
 	h := New(Options{SnapshotPath: filepath.Join(t.TempDir(), "accountant-state.json")})

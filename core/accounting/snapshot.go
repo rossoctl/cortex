@@ -46,10 +46,13 @@ var trimSnapshotFn = trimSnapshot
 
 // snapshotFile is the file's form. State is accountant.Trackers.Snapshot's JSON, which encoding/json
 // writes as base64 for a []byte. SavedAt is checked, not the file's mtime: a copy or a restore
-// from backup changes the mtime and leaves the content's age as it was.
+// from backup changes the mtime and leaves the content's age as it was. Siblings is
+// siblingStore.export's own JSON (sibling.go): hashes, sizes, times and lifetimes only, no
+// content (R2), so a sibling known before a restart is still known after one (context-guru#1603).
 type snapshotFile struct {
-	SavedAt time.Time `json:"savedAt"`
-	State   []byte    `json:"state"`
+	SavedAt  time.Time                         `json:"savedAt"`
+	State    []byte                            `json:"state"`
+	Siblings map[string]map[string]siblingWire `json:"siblings,omitempty"`
 }
 
 // saveLoop saves the state every snapshotEvery until Close.
@@ -107,7 +110,7 @@ func (h *Host) save() error {
 	} else {
 		h.snapshotTooBig = false
 	}
-	data, err := json.Marshal(snapshotFile{SavedAt: h.now().UTC(), State: state})
+	data, err := json.Marshal(snapshotFile{SavedAt: h.now().UTC(), State: state, Siblings: h.siblings.export()})
 	if err != nil {
 		return err
 	}
@@ -172,5 +175,9 @@ func (h *Host) restoreFrom(data []byte) error {
 	if age > snapshotMaxAge {
 		return fmt.Errorf("saved %s ago, older than %s: every cache it describes has expired", age.Round(time.Second), snapshotMaxAge)
 	}
-	return h.trackers.Restore(f.State)
+	if err := h.trackers.Restore(f.State); err != nil {
+		return err
+	}
+	h.siblings.importFrom(f.Siblings)
+	return nil
 }
