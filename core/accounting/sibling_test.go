@@ -387,14 +387,49 @@ func TestSiblingStore_ExportImportRoundTrip(t *testing.T) {
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
 	var s siblingStore
 	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	wire := s.export()
+	wire := s.export(pingT0.Add(time.Minute))
 	if len(wire) != 1 || len(wire["s1"]) != 1 {
 		t.Fatalf("export = %+v, want one session with one thread", wire)
 	}
 	var s2 siblingStore
-	s2.importFrom(wire)
+	s2.importFrom(wire, pingT0.Add(time.Minute))
 	if got := s2.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
 		t.Error("imported store does not see b as a's sibling")
+	}
+}
+
+// TestSiblingStore_ExportDropsDeadEntries: an entry older than siblingOneHourTTL could not be a
+// live sibling again (bpLife lives at most an hour), so export leaves it out rather than spend
+// snapshot file bytes on it (context-guru#1603).
+func TestSiblingStore_ExportDropsDeadEntries(t *testing.T) {
+	fwdB, bpsB := parsed(t, subagentBody("task B"))
+	var s siblingStore
+	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	if wire := s.export(pingT0.Add(2 * time.Hour)); wire != nil {
+		t.Errorf("export at +2h = %+v, want nil (b's entry is long past its longest possible lifetime)", wire)
+	}
+	if wire := s.export(pingT0.Add(30 * time.Minute)); len(wire) != 1 {
+		t.Errorf("export at +30m = %+v, want b's entry still kept", wire)
+	}
+}
+
+// TestSiblingStore_ImportDropsDeadEntries: an entry that died between the save and the restore
+// (the process was down past siblingOneHourTTL) is dropped on import too, not just on export.
+func TestSiblingStore_ImportDropsDeadEntries(t *testing.T) {
+	fwdA, bpsA := parsed(t, subagentBody("task A"))
+	fwdB, bpsB := parsed(t, subagentBody("task B"))
+	var s siblingStore
+	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	wire := s.export(pingT0.Add(time.Minute))
+
+	var s2 siblingStore
+	s2.importFrom(wire, pingT0.Add(2*time.Hour))
+	if n := s2.len(); n != 0 {
+		t.Errorf("imported store holds %d entries, want 0 (the only entry was dead on import)", n)
+	}
+	// sharedWarm's own write (of a's entry) must not be confused with b's: b is still gone.
+	if got := s2.sharedWarm(rm("s1", pingT0.Add(2*time.Hour+time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
+		t.Errorf("sharedWarm after a dead import = %+v, want nil", *got)
 	}
 }
 
@@ -412,6 +447,9 @@ func TestHost_ReleaseRejectedStatusForgetsTheSiblingEntry(t *testing.T) {
 	h.release(p, "rejected_status")
 	if got := h.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
 		t.Errorf("sharedWarm after a rejected release = %+v, want nil", *got)
+	}
+	if !h.dirty.Load() {
+		t.Error("release did not mark the state dirty; the next periodic save would skip the forget")
 	}
 }
 
@@ -479,5 +517,47 @@ func TestHost_OverruleSibling_KeepsTheCreditWhenThereIsNoWrite(t *testing.T) {
 	h.overruleSibling(p, accountant.Usage{Input: 3, CacheRead: 2200})
 	if p.facts.SharedWarm == nil {
 		t.Error("overrule cleared a credit that a write-free usage could not disprove")
+	}
+}
+
+// TestHost_OverruleSibling_RescueCoversTheWrittenPrefix: through the full Compute path, not just
+// the EntryFacts field. b's own read at +6m would otherwise credit it as a's sibling for the
+// shared system prefix (as in TestSharedWarm_SiblingPrefixLeftOutOfRescue). a's own usage then
+// shows it WROTE that prefix itself, with only a 100-token cache read: the credited sibling's
+// write was not actually readable to it. If overruleSibling's own req.EndRequest call were
+// dropped, SharedWarm would stay set on the library's own record, the rescue would subtract the
+// (much larger) shared-equivalent from a's 100-token read and go negative, and rescuedTokens
+// would be 0 instead of reflecting that 100-token read.
+func TestHost_OverruleSibling_RescueCoversTheWrittenPrefix(t *testing.T) {
+	now := pingT0
+	h := clockHost(t, &now)
+	bodyA, bodyB := subagentBody("task A"), subagentBody("task B")
+
+	if _, ok := h.Compute(threadRequest(t, h, "a", bodyA, pipeline.InferenceExtension{InputTokens: 3, CacheWriteTokens: 2200})); !ok {
+		t.Fatal("a, first request: no Result")
+	}
+	if _, ok := h.Compute(threadRequest(t, h, "b", bodyB, pipeline.InferenceExtension{InputTokens: 3, CacheReadTokens: 1800, CacheWriteTokens: 400})); !ok {
+		t.Fatal("b, first request: no Result")
+	}
+	ping := accountant.Ping{
+		Session: "s1", ThreadID: "a", Model: "claude-sonnet-4-5", Host: "api.anthropic.com",
+		Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 1, CacheRead: 2200}, Output: 1},
+		At:    pingT0.Add(4 * time.Minute), Window: pingT0,
+	}
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", ping, okInfo()); !ok {
+		t.Fatal("ping refused")
+	}
+	now = pingT0.Add(6 * time.Minute)
+	if _, ok := h.Compute(threadRequest(t, h, "b", bodyB, pipeline.InferenceExtension{InputTokens: 3, CacheReadTokens: 2200})); !ok {
+		t.Fatal("b, second request: no Result")
+	}
+
+	now = pingT0.Add(8 * time.Minute)
+	res, ok := h.Compute(threadRequest(t, h, "a", bodyA, pipeline.InferenceExtension{InputTokens: 3, CacheReadTokens: 100, CacheWriteTokens: 1800}))
+	if !ok {
+		t.Fatal("a, second request: no Result")
+	}
+	if n := rescuedTokens(res); n <= 0 {
+		t.Errorf("rescue = %d tokens, want some credit for a's 100-token read (the overrule should have cleared the shared-warm credit before Compute ran)", n)
 	}
 }

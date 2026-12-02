@@ -1113,11 +1113,11 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 // oneHourRoute keys this call's st.off/st.costly lookups the same way the keeper's own
 // bookkeeping does.
 //
-// p.store is the same store recordFor's Record.Store carries (keepalive.go), so a thread's
-// 1-hour state survives a restart: OneHourFirstStore reads it back the first time this process
-// sees the thread, and Record's own write-through (via Record.Store) keeps it current after
-// that. OneHourFirst (no store) would leave every thread cold again after each restart (context-
-// guru#1597).
+// p.store is the same store OnFinish puts on Record.Store, just before p.keeper.Record(r)
+// (recordFor itself does not set it), so a thread's 1-hour state survives a restart:
+// OneHourFirstStore reads it back the first time this process sees the thread, and Record's own
+// write-through (via Record.Store) keeps it current after that. OneHourFirst (no store) would
+// leave every thread cold again after each restart (context-guru#1597).
 //
 // threadID is the keeper's key for this request (keeperKey: the thread resolveThread found), not
 // the library's threadID argument, so this call's Key{Thread:...} keys the same entry as the

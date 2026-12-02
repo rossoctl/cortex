@@ -311,8 +311,12 @@ type siblingWire struct {
 	TTL   time.Duration           `json:"ttl"`
 }
 
-// export returns the store for the snapshot file, session by session and thread by thread.
-func (s *siblingStore) export() map[string]map[string]siblingWire {
+// export returns the store for the snapshot file, session by session and thread by thread, at
+// the given time (the Host's own clock). An entry no breakpoint could still credit — its age is
+// already past siblingOneHourTTL, the longest any breakpoint lives (bpLife) — is left out: it
+// could never be a live sibling again, and keeping it would only cost the file bytes (review
+// finding on PR #2275, alongside the size cap trimSiblingsWire enforces).
+func (s *siblingStore) export(now time.Time) map[string]map[string]siblingWire {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.sessions) == 0 {
@@ -320,27 +324,41 @@ func (s *siblingStore) export() map[string]map[string]siblingWire {
 	}
 	out := make(map[string]map[string]siblingWire, len(s.sessions))
 	for sess, threads := range s.sessions {
-		if len(threads) == 0 {
-			continue
-		}
-		th := make(map[string]siblingWire, len(threads))
+		var th map[string]siblingWire
 		for id, e := range threads {
+			if now.Sub(e.at) > siblingOneHourTTL {
+				continue
+			}
+			if th == nil {
+				th = make(map[string]siblingWire, len(threads))
+			}
 			th[id] = siblingWire{At: e.at, Model: e.model, Fwd: e.fwd, BPs: e.bps, TTL: e.ttl}
 		}
-		out[sess] = th
+		if len(th) > 0 {
+			out[sess] = th
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
 
-// importFrom replaces the store with what export made. It keeps the same bounds as the live store:
-// at most siblingsCap entries over all sessions, and siblingThreadsCap threads of one session (the
-// newest ones); only a hand-edited file can exceed either, because export never does.
-func (s *siblingStore) importFrom(in map[string]map[string]siblingWire) {
+// importFrom replaces the store with what export made, at the given time (the Host's own clock
+// at restore). It drops an entry that died between the save and this restore (the same
+// siblingOneHourTTL rule export's own doc comment describes), and keeps the same bounds as the
+// live store otherwise: at most siblingsCap entries over all sessions, and siblingThreadsCap
+// threads of one session (the newest ones); only a hand-edited file can exceed either, because
+// export never does.
+func (s *siblingStore) importFrom(in map[string]map[string]siblingWire, now time.Time) {
 	sessions := map[string]map[string]siblingEntry{}
 	n, seq := 0, uint64(0)
 	for sess, th := range in {
 		threads := map[string]siblingEntry{}
 		for id, w := range th {
+			if now.Sub(w.At) > siblingOneHourTTL {
+				continue
+			}
 			seq++
 			threads[id] = siblingEntry{at: w.At, model: w.Model, fwd: w.Fwd, bps: w.BPs, ttl: w.TTL, seq: seq}
 			n++
@@ -382,14 +400,26 @@ func trimSiblingsWire(in map[string]map[string]siblingWire, max int) (out map[st
 	var all []aged
 	total := 0
 	for sess, threads := range in {
+		// encoding/json escapes a map key same as any string (<, >, &, control characters,
+		// U+2028/2029, invalid UTF-8: up to 6 bytes each), so its encoded length, not len(sess),
+		// is the key's real contribution. Session and thread ids are normally UUIDs, where the
+		// two are equal, but this must stay an upper bound regardless (review finding).
+		sessKey, err := json.Marshal(sess)
+		if err != nil {
+			continue
+		}
 		for id, w := range threads {
 			raw, err := json.Marshal(w)
 			if err != nil {
 				continue // defensive; export's own siblingWire values always marshal
 			}
-			// The entry's own bytes, plus its two keys (quoted) and the punctuation the two
+			idKey, err := json.Marshal(id)
+			if err != nil {
+				continue
+			}
+			// The entry's own bytes, plus its two encoded keys, and the punctuation the two
 			// nested objects and their separators add: room to spare, like snapshotFileOverhead.
-			n := len(raw) + len(sess) + len(id) + 16
+			n := len(raw) + len(sessKey) + len(idKey) + 16
 			all = append(all, aged{sess, id, w.At, n})
 			total += n
 		}

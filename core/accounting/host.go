@@ -854,6 +854,7 @@ func (h *Host) release(p *pending, why string) {
 		select {
 		case <-p.done:
 			h.siblings.forget(p.siblingRef)
+			h.dirty.Store(true) // the next periodic save persists the correction (review finding)
 		default:
 		}
 	}

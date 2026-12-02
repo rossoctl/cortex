@@ -429,11 +429,18 @@ ping does not get credit for it.
 - The store has the same limits as `threadBilling`: 10,000 entries, trimmed to 9,000 by age. A
   session keeps at most 64 threads; past that it drops its oldest, which can still be warm under a
   1h TTL. The store is in the Host's snapshot (`export`/`importFrom`, hashes/sizes/times/TTLs
-  only, R2), so a sibling known before a restart is still known after one. Its share of the
-  snapshot file is capped too (`trimSiblingsWire`, `Host.save`): the store's own bound is on entry
-  count, not size, and each entry holds a whole forwarded `Body`, so it could otherwise push the
-  file past `snapshotMaxBytes` on its own. Past its budget, the siblings seen longest ago are left
-  out of the file, the same way the tracker state's own trim works; both stay in memory.
+  only, R2), so a sibling known before a restart is still known after one. `export` keeps only an
+  entry a breakpoint could still credit (age at most `siblingOneHourTTL`), which bounds the
+  siblings to about an hour of activity rather than by thread count.
+- The siblings are budgeted BEFORE the tracker state in the snapshot file, not after
+  (`Host.save`): the state reaches `snapshotMaxBytes` on ordinary long-running use
+  (`snapshotMaxBytes`'s own doc comment), and `trimSnapshot` packs it right up to whatever budget
+  it is given, so budgeting the state first would starve the siblings of almost every byte as soon
+  as the state is over the cap — the steady state the cap exists for, not a corner case. The
+  siblings get a hard share cap too (half the file, `trimSiblingsWire`), in case even the live set
+  is large; the state gets whatever is left after them and the file's own overhead. Past either
+  budget, the entries (siblings) or threads (state) seen longest ago are left out of the file, the
+  same way; both stay in memory.
 - A sibling that is missed (its record has not ended yet, or the process restarted before this
   store was in the snapshot) overstates the rescue. `overruleSibling` and `forget` are the
   corrections for a sibling the store should not have credited.
