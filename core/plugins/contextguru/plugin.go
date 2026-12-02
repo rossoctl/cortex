@@ -689,6 +689,9 @@ func (p *ContextGuru) Init(context.Context) error {
 	if old := p.stateDisk.Swap(attachStateDB(p.store, p.stateDB, p.statePath)); old != nil {
 		_ = old.Close()
 	}
+	// Once per instance, not once per request: threadSeenTable only grows (one row per
+	// session-thread ever seen), and nothing else prunes it (review finding on #2295).
+	pruneThreadSeen(p.stateDB, p.wallNow().UnixMilli())
 	registerLive(p) // an erase now reaches this instance; see liveInstances
 	if p.keeper != nil {
 		p.keeper.Start()

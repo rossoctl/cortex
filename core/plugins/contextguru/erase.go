@@ -50,7 +50,11 @@ func eraseTargets(p *ContextGuru) []*ContextGuru {
 //     context-guru-state.db (store.Memory.EraseSession), with the session's rewind payloads that
 //     no other session owns;
 //   - the last forwarded body (sentStash);
-//   - the keep-alive entries, which hold the masked body a ping resends (Keeper.RetireSession).
+//   - the keep-alive entries, which hold the masked body a ping resends (Keeper.RetireSession);
+//   - the restart-grace record (threadSeenTable, rossoctl/cortex#2277 item 1): it lives in the
+//     same context-guru-state.db file, keyed by session, so an erase must remove it too, or a
+//     reused session id reads as recently seen and keeps its prefix frozen (review finding on
+//     #2295).
 //
 // It leaves the thread tracker (hashes and counts, no text), the incoming-model credential holds
 // (shared by every session on one credential) and the engine's content-keyed results, which name
@@ -70,13 +74,16 @@ func (p *ContextGuru) EraseSession(_ context.Context, sessionID string) error {
 		if q.keeper != nil {
 			q.keeper.RetireSession("", sessionID)
 		}
+		if err := eraseThreadSeen(q.stateDB, sessionID); err != nil {
+			errs = append(errs, fmt.Errorf("restart-grace record: %w", err))
+		}
 	}
 	return errors.Join(errs...)
 }
 
 // EraseAllSessions is EraseSession for every session: it empties the session state (memory and
-// context-guru-state.db, the content-keyed results included), the forwarded bodies and the
-// keep-alive entries, in every live instance.
+// context-guru-state.db, the content-keyed results included), the forwarded bodies, the
+// keep-alive entries and the restart-grace record, in every live instance.
 func (p *ContextGuru) EraseAllSessions(context.Context) error {
 	var errs []error
 	for _, q := range eraseTargets(p) {
@@ -88,6 +95,9 @@ func (p *ContextGuru) EraseAllSessions(context.Context) error {
 		q.stash.forgetAll()
 		if q.keeper != nil {
 			q.keeper.Forget("") // tenant "": one process, one deployment (keeperKey)
+		}
+		if err := eraseAllThreadSeen(q.stateDB); err != nil {
+			errs = append(errs, fmt.Errorf("restart-grace record: %w", err))
 		}
 	}
 	return errors.Join(errs...)

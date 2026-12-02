@@ -66,6 +66,9 @@ provider has cached stays the same.
 - Erase: `DELETE /v1/sessions/{id}` removes the session's rows, and `DELETE /v1/sessions`
   removes every row, together with what memory holds. See
   [session-api.md](session-api.md#delete-v1sessions).
+- The same file also holds the restart-grace record this section describes above
+  (`cortex_contextguru_thread_seen`, Cortex's own table, not context-guru's): the same erase and
+  the same 30-day retention reach it too, pruned once per instance rather than on every write.
 - Fails open: with no usable file, the plugin logs one WARN and keeps the state in memory only,
   where a key keeps the engine's default lifetime (10000s), not 24 hours. With
   `store.enabled: false` there is no state and no file.
