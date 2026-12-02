@@ -110,7 +110,23 @@ func (h *Host) save() error {
 	} else {
 		h.snapshotTooBig = false
 	}
-	data, err := json.Marshal(snapshotFile{SavedAt: h.now().UTC(), State: state, Siblings: h.siblings.export()})
+	// The sibling store's own share of the file is capped too (review finding): it is bounded by
+	// entry count (siblingsCap), not by size, and each entry holds a whole forwarded Body, so it
+	// can on its own push the file past snapshotMaxBytes even with an empty tracker state.
+	siblings := h.siblings.export()
+	siblingsBudget := max(0, snapshotMaxBytes-snapshotFileOverhead-base64.StdEncoding.EncodedLen(len(state)))
+	if raw, serr := json.Marshal(siblings); serr == nil && len(raw) > siblingsBudget {
+		trimmed, dropped := trimSiblingsWire(siblings, siblingsBudget)
+		if !h.siblingsTooBig {
+			h.siblingsTooBig = true
+			slog.Warn("accounting: the sibling store is over its share of the snapshot's size limit; the siblings seen longest ago are left out of the saved file",
+				"path", h.snapshotPath, "bytes", len(raw), "limit", siblingsBudget, "siblingsLeftOut", dropped)
+		}
+		siblings = trimmed
+	} else {
+		h.siblingsTooBig = false
+	}
+	data, err := json.Marshal(snapshotFile{SavedAt: h.now().UTC(), State: state, Siblings: siblings})
 	if err != nil {
 		return err
 	}

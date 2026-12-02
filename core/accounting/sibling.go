@@ -1,7 +1,9 @@
 package accounting
 
 import (
+	"encoding/json"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -363,4 +365,55 @@ func (s *siblingStore) importFrom(in map[string]map[string]siblingWire) {
 	s.mu.Lock()
 	s.sessions, s.n, s.seq = sessions, n, seq
 	s.mu.Unlock()
+}
+
+// trimSiblingsWire returns in with the entries seen longest ago left out, so its own marshaled
+// JSON is at most max bytes: export's own bound (siblingsCap entries, each holding a whole
+// forwarded Body) does not by itself keep the snapshot file under snapshotMaxBytes (review
+// finding). It keeps the newest entries; dropped is how many it left out. Each entry's own
+// marshaled size is computed once, the same approach trimSnapshot (snapshot_trim.go) uses for the
+// tracker state, rather than re-marshaling the whole map on every entry considered.
+func trimSiblingsWire(in map[string]map[string]siblingWire, max int) (out map[string]map[string]siblingWire, dropped int) {
+	type aged struct {
+		session, thread string
+		at              time.Time
+		size            int
+	}
+	var all []aged
+	total := 0
+	for sess, threads := range in {
+		for id, w := range threads {
+			raw, err := json.Marshal(w)
+			if err != nil {
+				continue // defensive; export's own siblingWire values always marshal
+			}
+			// The entry's own bytes, plus its two keys (quoted) and the punctuation the two
+			// nested objects and their separators add: room to spare, like snapshotFileOverhead.
+			n := len(raw) + len(sess) + len(id) + 16
+			all = append(all, aged{sess, id, w.At, n})
+			total += n
+		}
+	}
+	if total <= max {
+		return in, 0
+	}
+	// Newest first; equal ages keep the map's own (arbitrary) order, same as trimSnapshot.
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at.After(all[j].at) })
+	out = map[string]map[string]siblingWire{}
+	size := 0
+	kept := 0
+	for _, a := range all {
+		if size+a.size > max {
+			break
+		}
+		size += a.size
+		kept++
+		th := out[a.session]
+		if th == nil {
+			th = map[string]siblingWire{}
+			out[a.session] = th
+		}
+		th[a.thread] = in[a.session][a.thread]
+	}
+	return out, len(all) - kept
 }

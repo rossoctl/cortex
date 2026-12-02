@@ -166,6 +166,57 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	}
 }
 
+// TestSnapshot_SiblingsOverTheCapAreTrimmed: the sibling store is bounded by entry count
+// (siblingsCap), not by size, and each entry holds a whole forwarded Body, so it can push the
+// saved file past snapshotMaxBytes on its own, even with an empty tracker state (review finding
+// on PR #2275). save must trim it the same way it trims the tracker state, not skip the cap.
+func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	h := New(Options{SnapshotPath: path})
+	t.Cleanup(func() { _ = h.Close() })
+
+	fwd, bps := parsed(t, subagentBody("task"))
+	for i := range 20 {
+		h.siblings.enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, false)
+	}
+	full, err := json.Marshal(h.siblings.export())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logs := captureWarn(t)
+	prev := snapshotMaxBytes
+	// A file cap with room for only about half the siblings, on top of the (empty) tracker state.
+	snapshotMaxBytes = snapshotFileOverhead + len(full)/2
+	t.Cleanup(func() { snapshotMaxBytes = prev })
+	for i := 0; i < 3; i++ {
+		if err := h.save(); err != nil {
+			t.Fatalf("save over the siblings cap: %v", err)
+		}
+	}
+	if n := strings.Count(logs.String(), "over its share of the snapshot's size limit"); n != 1 {
+		t.Errorf("%d WARNs for three saves over the siblings cap, want 1:\n%s", n, logs)
+	}
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > int64(snapshotMaxBytes) {
+		t.Fatalf("the saved file is %d bytes, over the %d cap", fi.Size(), snapshotMaxBytes)
+	}
+
+	again := New(Options{SnapshotPath: path})
+	t.Cleanup(func() { _ = again.Close() })
+	if n := again.siblings.len(); n == 0 || n >= 20 {
+		t.Errorf("restored siblings = %d, want some but fewer than 20 (trimmed)", n)
+	}
+	// The host's own memory still holds every entry: only the file was trimmed.
+	if n := h.siblings.len(); n != 20 {
+		t.Errorf("host's own memory holds %d siblings, want all 20", n)
+	}
+}
+
 func TestSnapshot_MissingFileIsSilent(t *testing.T) {
 	logs := captureWarn(t)
 	h := New(Options{SnapshotPath: filepath.Join(t.TempDir(), "accountant-state.json")})

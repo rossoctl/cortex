@@ -94,6 +94,10 @@ type Host struct {
 	// crossing. Only save touches it, and saves are serialized: the saveLoop goroutine, then
 	// Close after saver.Wait.
 	snapshotTooBig bool
+	// siblingsTooBig is snapshotTooBig's own flag for the sibling store's share of the file
+	// (save, trimSiblingsWire): the two trims are independent, so each warns once per its own
+	// crossing.
+	siblingsTooBig bool
 	closeOnce      sync.Once
 	closeErr       error
 

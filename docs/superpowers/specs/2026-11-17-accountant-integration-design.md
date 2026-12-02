@@ -429,7 +429,11 @@ ping does not get credit for it.
 - The store has the same limits as `threadBilling`: 10,000 entries, trimmed to 9,000 by age. A
   session keeps at most 64 threads; past that it drops its oldest, which can still be warm under a
   1h TTL. The store is in the Host's snapshot (`export`/`importFrom`, hashes/sizes/times/TTLs
-  only, R2), so a sibling known before a restart is still known after one.
+  only, R2), so a sibling known before a restart is still known after one. Its share of the
+  snapshot file is capped too (`trimSiblingsWire`, `Host.save`): the store's own bound is on entry
+  count, not size, and each entry holds a whole forwarded `Body`, so it could otherwise push the
+  file past `snapshotMaxBytes` on its own. Past its budget, the siblings seen longest ago are left
+  out of the file, the same way the tracker state's own trim works; both stay in memory.
 - A sibling that is missed (its record has not ended yet, or the process restarted before this
   store was in the snapshot) overstates the rescue. `overruleSibling` and `forget` are the
   corrections for a sibling the store should not have credited.
