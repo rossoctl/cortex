@@ -114,7 +114,7 @@ func TestOutbound_HeaderSessionIDWithoutView(t *testing.T) {
 	}{
 		{"plain header", "x-gateway-session", "brand-new", "brand-new"},
 		{"stamp", "x-cortex-session", "brand-new", "brand-new"},
-		{"no header: default session", "x-gateway-session", "", session.DefaultSessionID},
+		{"no header: the default bucket is not a plugin session", "x-gateway-session", "", ""},
 	} {
 		for _, ph := range phases {
 			t.Run(tc.name+"/"+ph.name, func(t *testing.T) {
@@ -135,9 +135,15 @@ func TestOutbound_HeaderSessionIDWithoutView(t *testing.T) {
 				for range 3 {
 					runExchange(srv, ph.body, kv...)
 				}
-				want := []string{tc.want, tc.want, tc.want}
-				if !slices.Equal(probe.view, want) || !slices.Equal(probe.id, want) {
-					t.Errorf("views %q, SessionIDs %q; want %q for both", probe.view, probe.id, want)
+				wantView := tc.want
+				if wantView == "" {
+					wantView = "-"
+				}
+				if want := []string{wantView, wantView, wantView}; !slices.Equal(probe.view, want) {
+					t.Errorf("views %q, want %q", probe.view, want)
+				}
+				if want := []string{tc.want, tc.want, tc.want}; !slices.Equal(probe.id, want) {
+					t.Errorf("SessionIDs %q, want %q", probe.id, want)
 				}
 			})
 		}
