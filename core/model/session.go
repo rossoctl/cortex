@@ -765,7 +765,7 @@ type sessionEventWire struct {
 	ParentProject LenientString `json:"parentProject,omitempty"`
 	SessionHeader string        `json:"sessionHeader,omitempty"`
 	// omitempty: absent on every row but an ext_proc row that a stamp named.
-	Stamped bool `json:"stamped,omitempty"`
+	Stamped LenientBool `json:"stamped,omitempty"`
 	// omitempty: absent on every row the egress guard did not dial for — it is
 	// off by default, so the common row costs nothing — and the same skew
 	// reason as TunnelReason above.
@@ -813,7 +813,7 @@ func (e SessionEvent) MarshalJSON() ([]byte, error) {
 		ParentSession:   LenientString(e.ParentSession),
 		ParentProject:   LenientString(e.ParentProject),
 		SessionHeader:   e.SessionHeader,
-		Stamped:         e.Stamped,
+		Stamped:         LenientBool(e.Stamped),
 		DialAddr:        e.DialAddr,
 	})
 }
@@ -866,7 +866,7 @@ func (e *SessionEvent) UnmarshalJSON(data []byte) error {
 		ParentSession:   string(w.ParentSession),
 		ParentProject:   string(w.ParentProject),
 		SessionHeader:   w.SessionHeader,
-		Stamped:         w.Stamped,
+		Stamped:         bool(w.Stamped),
 		DialAddr:        w.DialAddr,
 	}
 	return nil

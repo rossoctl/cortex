@@ -22,7 +22,7 @@ type stampState struct {
 
 	mu          sync.Mutex
 	windowStart time.Time
-	newInWindow int
+	admitted    map[string]struct{} // stamped ids admitted as new in this window
 }
 
 // StampStats is the stamp counters for /stats.
@@ -49,7 +49,7 @@ func (s *Server) acceptStamp(pctx *pipeline.Context, name string) string {
 		return ""
 	}
 	if s.Sessions != nil {
-		if v, _ := s.Sessions.ViewFacts(id); v == nil && !s.admitNewStamp() {
+		if v, _ := s.Sessions.ViewFacts(id); v == nil && !s.admitNewStamp(id) {
 			s.stamps.capped.Add(1)
 			return ""
 		}
@@ -65,9 +65,9 @@ func (s *Server) acceptStamp(pctx *pipeline.Context, name string) string {
 	return id
 }
 
-// admitNewStamp takes one place in this minute's window of new stamped sessions, false when
-// the window is full.
-func (s *Server) admitNewStamp() bool {
+// admitNewStamp takes one place in this minute's window of new stamped sessions for id, false
+// when the window is full. An id already admitted in this window takes no second place.
+func (s *Server) admitNewStamp(id string) bool {
 	limit := s.StampMaxNewPerMinute
 	if limit <= 0 {
 		limit = defaultStampNewPerMinute
@@ -81,12 +81,18 @@ func (s *Server) admitNewStamp() bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if t.Sub(st.windowStart) >= time.Minute {
-		st.windowStart, st.newInWindow = t, 0
+		st.windowStart, st.admitted = t, nil
 	}
-	if st.newInWindow >= limit {
+	if _, ok := st.admitted[id]; ok {
+		return true
+	}
+	if len(st.admitted) >= limit {
 		return false
 	}
-	st.newInWindow++
+	if st.admitted == nil {
+		st.admitted = make(map[string]struct{})
+	}
+	st.admitted[id] = struct{}{}
 	return true
 }
 

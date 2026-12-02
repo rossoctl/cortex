@@ -174,3 +174,33 @@ func TestStamp_DenyRowStamped(t *testing.T) {
 		t.Errorf("deny rows in s1 %+v, want one stamped row", r)
 	}
 }
+
+// The cap counts new stamped sessions, not requests: a stamp that records no row (an empty
+// pipeline) and comes again in the same minute takes one place in the window.
+func TestStamp_CapCountsSessionsNotRequests(t *testing.T) {
+	empty, err := pipeline.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Unix(1_800_000_000, 0)
+	store := session.New(5*time.Minute, 100, 100)
+	t.Cleanup(store.Close)
+	srv := &Server{OutboundPipeline: pipeline.NewHolder(empty), InboundPipeline: pipeline.NewHolder(empty), Sessions: store,
+		SessionIDHeaders: []string{"x-cortex-session"}, StampMaxNewPerMinute: 2, now: func() time.Time { return clock }}
+	for range 3 {
+		runExchange(srv, false, outboundKV("x-cortex-session", "one-session")...)
+	}
+	runExchange(srv, false, outboundKV("x-cortex-session", "two")...)
+	if n := srv.StampStats()["stamp_sessions_capped"]; n != 0 {
+		t.Fatalf("stamp_sessions_capped %d, want 0: two sessions, cap 2", n)
+	}
+	runExchange(srv, false, outboundKV("x-cortex-session", "three")...)
+	if n := srv.StampStats()["stamp_sessions_capped"]; n != 1 {
+		t.Fatalf("stamp_sessions_capped %d, want 1: a third session, cap 2", n)
+	}
+	clock = clock.Add(61 * time.Second)
+	runExchange(srv, false, outboundKV("x-cortex-session", "three")...)
+	if n := srv.StampStats()["stamp_sessions_capped"]; n != 1 {
+		t.Errorf("stamp_sessions_capped %d, want still 1 after the window rolled", n)
+	}
+}
