@@ -165,9 +165,10 @@ the egress rewrite-and-decide function over HTTP
 listener, a config file or a deployment shape. It performs no
 authentication and its answers carry real credential values — loopback
 only, never exposed. The state capabilities are command-line simple
-(`--credential`, `--resolver-mode miss`, `--cap`, `--allow`), so a load
-harness in another repository can dial the workload axes without Go code
-in this one.
+(`--credential` for one shared secret, `--credentials-file` for
+per-client secrets as `{session: {host: value}}`, `--resolver-mode miss`,
+`--cap`, `--allow`), so a load harness in another repository can dial the
+workload axes without Go code in this one.
 
 ## cpex builds
 

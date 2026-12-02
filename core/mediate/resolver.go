@@ -28,8 +28,10 @@ type HeaderRule struct {
 // limits credentials (D7). TTL lives in the implementation's cache, not
 // here: by the time a Credential is returned it is valid now.
 type Credential struct {
-	// Name is the credential's name in the grant's egress list. Empty
-	// means the credential is not name-limited.
+	// Name is the credential's name in the grant's egress list. A
+	// caller whose Caller.Credentials is nil may use a credential of any
+	// name, including empty; a caller with a list may use only a named
+	// credential on it — an unnamed one is refused, fail closed.
 	Name string
 	// Headers are applied with Header.Set semantics; the request's own
 	// values for those names are replaced, and Authorization is always
@@ -66,20 +68,28 @@ func NewMapResolver() *MapResolver {
 }
 
 // Add registers cred for one caller's requests to host. The host is
-// matched exactly, lowercased, without a port — the same spelling
-// Mediate resolves (url.URL.Hostname).
+// normalized as egressallow normalizes its entries — lowercased, trimmed,
+// without a port or a trailing dot — so an allowlisted spelling and a
+// resolver key cannot disagree.
 func (m *MapResolver) Add(session, host string, cred Credential) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.creds[credKey{session: session, host: strings.ToLower(strings.TrimSpace(host))}] = cred
+	m.creds[credKey{session: session, host: normalizeHost(host)}] = cred
 }
 
 // ResolveCredential implements Resolver.
 func (m *MapResolver) ResolveCredential(_ context.Context, c Caller, host string) (Credential, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	cred, ok := m.creds[credKey{session: c.SessionID, host: strings.ToLower(strings.TrimSpace(host))}]
+	cred, ok := m.creds[credKey{session: c.SessionID, host: normalizeHost(host)}]
 	return cred, ok
+}
+
+// normalizeHost lowercases, trims, and drops a trailing dot — the same
+// normalization egressallow applies, so "api.example.com." and
+// "api.example.com" are one key.
+func normalizeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
 
 // Len reports how many (session, host) entries the resolver holds — the

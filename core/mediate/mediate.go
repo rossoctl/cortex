@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/cortex/core/auth"
 	"github.com/rossoctl/cortex/core/listener/egressallow"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/placeholder"
@@ -206,9 +207,13 @@ func Mediate(ctx context.Context, method string, u *url.URL, h http.Header, c Ca
 		}
 	}
 
-	// Credential resolution and rewrite.
-	auth := h.Get("Authorization")
-	hasPlaceholder := placeholder.IsPlaceholder(strings.TrimSpace(auth))
+	// Credential resolution and rewrite. A placeholder counts in either
+	// form a client sends it: the bare handle, or the bearer form
+	// tokenexchange reads (auth.ExtractBearer) — a miss on either must
+	// fail closed, never forward the handle upstream. Only Authorization
+	// is inspected; a handle in another header is the host's business.
+	authz := strings.TrimSpace(h.Get("Authorization"))
+	hasPlaceholder := placeholder.IsPlaceholder(authz) || placeholder.IsPlaceholder(auth.ExtractBearer(authz))
 	cred, ok := resolveCredential(ctx, d.Resolver, c, u.Hostname())
 	if !ok {
 		if hasPlaceholder {
@@ -245,16 +250,26 @@ func Mediate(ctx context.Context, method string, u *url.URL, h http.Header, c Ca
 	}
 
 	// Rewrite: the rules' headers are overwritten, and the guest's own
-	// Authorization is always removed — a model-influenced workload must
-	// not smuggle a credential of its choosing (#2042's injection rule).
+	// Authorization is removed — a model-influenced workload must not
+	// smuggle a credential of its choosing (#2042's injection rule).
+	// The removal only names Authorization when no rule sets it: a Set
+	// and a Strip naming the same header would make the apply order
+	// matter (strip-after-set deletes the injected credential), and the
+	// contract says it must not. staticinject applies the same rule.
 	audit.Outcome = "rewrite"
-	return Result{Action: Rewrite, Set: set, Strip: []string{"Authorization"}, Audit: audit}
+	res := Result{Action: Rewrite, Set: set, Audit: audit}
+	if _, ok := set["Authorization"]; !ok {
+		res.Strip = []string{"Authorization"}
+	}
+	return res
 }
 
 // literalAddr reports whether host is an IP literal, returning its
-// unmapped value. Bracketed IPv6 forms are accepted.
+// unmapped value. Bracketed IPv6 forms are accepted, and a trailing dot
+// is dropped first — without that, "127.0.0.1." is not an address to
+// netip and the SSRF check would skip the loopback it names.
 func literalAddr(host string) (netip.Addr, bool) {
-	h := strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	h := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), ".")
 	addr, err := netip.ParseAddr(h)
 	if err != nil {
 		return netip.Addr{}, false
@@ -267,8 +282,10 @@ func literalAddr(host string) (netip.Addr, bool) {
 // clearer than a map built per call.
 func nameAllowed(list []string, name string) bool {
 	if name == "" {
-		// An unnamed credential is not grant-limited; only a named one
-		// can match a name in the list.
+		// An unnamed credential cannot prove it is in the grant's list,
+		// so a caller that has a list may not use it (fail closed). Only
+		// a caller with no list at all (nil, no limit from the identity
+		// source) may use an unnamed credential.
 		return false
 	}
 	for _, n := range list {

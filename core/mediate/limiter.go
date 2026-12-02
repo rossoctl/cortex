@@ -19,6 +19,10 @@ type Limiter interface {
 // ready to use and caps nothing; set Cap to a positive N and the first N
 // requests of each session are allowed. Safe for concurrent use.
 //
+// It has no eviction: every distinct SessionID adds a map entry for the
+// life of the process, so a long-lived host that sees unbounded sessions
+// needs its own limiter (or an eviction policy) rather than this one.
+//
 // The cap is per process: in a shared host it is exact; across replicated
 // serving processes it is per-replica (the stated limit of G3 outside one
 // process — #2288's budget-in-grant mode exists to close that).

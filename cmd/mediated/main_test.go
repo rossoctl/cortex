@@ -37,8 +37,10 @@ func testHandler(t *testing.T, allow []string, resolver mediate.Resolver, cap in
 
 func postMediate(t *testing.T, h http.Handler, body string) (int, mediateResponse) {
 	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/mediate", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/v1/mediate", strings.NewReader(body)))
+	h.ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", resp.Code, resp.Body.String())
 	}
@@ -70,8 +72,8 @@ func TestMediateEndpointRewrites(t *testing.T) {
 	if out.Set["Authorization"] != "Bearer real" {
 		t.Fatalf("set = %v", out.Set)
 	}
-	if len(out.Strip) != 1 || out.Strip[0] != "Authorization" {
-		t.Fatalf("strip = %v", out.Strip)
+	if len(out.Strip) != 0 {
+		t.Fatalf("strip = %v, want none when the rule sets Authorization", out.Strip)
 	}
 	if out.Audit.SessionID != "s1" || out.Audit.Outcome != "rewrite" {
 		t.Fatalf("audit = %+v", out.Audit)
@@ -110,9 +112,11 @@ func TestMediateEndpointCap(t *testing.T) {
 
 func TestMediateEndpointRejectsRelativeURL(t *testing.T) {
 	h := testHandler(t, nil, mediate.MissResolver{}, 0)
+	req := httptest.NewRequest(http.MethodPost, "/v1/mediate",
+		strings.NewReader(`{"method":"GET","url":"/relative","caller":{"session":"s1"}}`))
+	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
-	h.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/v1/mediate",
-		strings.NewReader(`{"method":"GET","url":"/relative","caller":{"session":"s1"}}`)))
+	h.ServeHTTP(resp, req)
 	if resp.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", resp.Code)
 	}
@@ -152,8 +156,13 @@ func TestPerClientCredentialsIsolateTenants(t *testing.T) {
 		"sbx-000001": {"api.example.com": "Bearer s-000001"},
 		"sbx-000002": {"api.example.com": "Bearer s-000002"},
 	}
-	b, _ := json.Marshal(creds)
-	os.WriteFile(file, b, 0o644)
+	b, err := json.Marshal(creds)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(file, b, 0o644); err != nil {
+		t.Fatalf("write %s: %v", file, err)
+	}
 
 	resolver, err := loadCredentialsFile(file)
 	if err != nil {
@@ -175,18 +184,51 @@ func TestPerClientCredentialsIsolateTenants(t *testing.T) {
 		}
 	}
 
-	// An unknown session presenting a placeholder fails closed.
+	// An unknown session presenting a placeholder fails closed — in
+	// both forms a client sends it.
 	h := testHandler(t, nil, resolver, 0)
-	req := mediateRequest{
-		Method:  "GET",
-		URL:     "https://api.example.com/",
-		Headers: map[string]string{"Authorization": "abph_sbx-000003"},
-		Caller:  mediateCaller{SessionID: "sbx-000003"},
+	for _, authValue := range []string{"abph_sbx-000003", "Bearer abph_sbx-000003"} {
+		req := mediateRequest{
+			Method:  "GET",
+			URL:     "https://api.example.com/",
+			Headers: map[string]string{"Authorization": authValue},
+			Caller:  mediateCaller{SessionID: "sbx-000003"},
+		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		_, out := postMediate(t, h, string(body))
+		if out.Action != "refuse" || out.Code != "unresolved_credential" {
+			t.Fatalf("auth %q: action/code = %q/%q, want refuse/unresolved_credential", authValue, out.Action, out.Code)
+		}
 	}
-	body, _ := json.Marshal(req)
-	_, out := postMediate(t, h, string(body))
-	if out.Action != "refuse" || out.Code != "unresolved_credential" {
-		t.Fatalf("unknown session: action/code = %q/%q, want refuse/unresolved_credential", out.Action, out.Code)
+}
+
+// TestMediateEndpointRequiresJSONContentType pins the cross-origin guard.
+func TestMediateEndpointRequiresJSONContentType(t *testing.T) {
+	h := testHandler(t, nil, mediate.MissResolver{}, 0)
+	req := httptest.NewRequest(http.MethodPost, "/v1/mediate",
+		strings.NewReader(`{"method":"GET","url":"https://example.com/","caller":{"session":"s1"}}`))
+	req.Header.Set("Content-Type", "text/plain")
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, req)
+	if resp.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415", resp.Code)
+	}
+}
+
+// TestRequireLoopback pins the vehicle's loopback-only rule.
+func TestRequireLoopback(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:47701", "localhost:47701", "[::1]:47701", "127.0.0.1.:47701"} {
+		if err := requireLoopback(addr); err != nil {
+			t.Fatalf("addr %q: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"0.0.0.0:47701", "192.168.1.4:47701", "example.com:47701", ":47701"} {
+		if err := requireLoopback(addr); err == nil {
+			t.Fatalf("addr %q accepted, want refusal", addr)
+		}
 	}
 }
 

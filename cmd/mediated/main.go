@@ -29,6 +29,8 @@
 //	--credential host=value register a credential for every caller at
 //	                        host (Authorization: value), repeatable
 //	--resolver-mode map|miss
+//	--credentials-file path per-client credentials JSON,
+//	                        {session: {host: value}} (map mode only)
 //	--cap N                 per-session request cap; 0 disables
 package main
 
@@ -38,7 +40,9 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -99,6 +103,19 @@ func main() {
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("binary", "mediated")
 
+	// The vehicle answers carry real credential values and there is no
+	// authentication: it serves its driver and nothing else. Refuse the
+	// command lines that would quietly measure the wrong mode, and the
+	// addresses a driver could not reach.
+	if *credentialsFile != "" && (len(credList) > 0 || *resolverMode != "map") {
+		log.Error("--credentials-file excludes --credential and needs --resolver-mode map")
+		os.Exit(1)
+	}
+	if err := requireLoopback(*addr); err != nil {
+		log.Error("refusing non-loopback listen address", "addr", *addr, "err", err)
+		os.Exit(1)
+	}
+
 	if len(allowList) == 0 {
 		log.Warn("no --allow entries: the egress allowlist is OFF and every destination is allowed")
 	}
@@ -140,10 +157,12 @@ func main() {
 		// sharing is this host's choice, made by mapping every caller
 		// onto one session before the MapResolver sees it.
 		m := mediate.NewMapResolver()
-		for _, entry := range credList {
+		for i, entry := range credList {
 			host, value, ok := strings.Cut(entry, "=")
 			if !ok {
-				log.Error("--credential wants host=value", "entry", entry)
+				// The rejected argument may hold the secret itself, so
+				// the error names only the position and the format.
+				log.Error("--credential wants host=value", "arg", i)
 				os.Exit(1)
 			}
 			m.Add(sharedSession, host, mediate.Credential{
@@ -192,6 +211,13 @@ func newHandler(policy mediate.Policy, deps mediate.Deps, log *slog.Logger) http
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("POST /v1/mediate", func(w http.ResponseWriter, r *http.Request) {
+		// A simple cross-origin form post carries form content types,
+		// not application/json; refusing them keeps a local browser off
+		// the endpoint.
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			http.Error(w, "content-type must be application/json", http.StatusUnsupportedMediaType)
+			return
+		}
 		var req mediateRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		if err := dec.Decode(&req); err != nil {
@@ -236,6 +262,26 @@ func newHandler(policy mediate.Policy, deps mediate.Deps, log *slog.Logger) http
 		}
 	})
 	return mux
+}
+
+// requireLoopback answers whether addr binds loopback only. The vehicle
+// has no authentication and its answers carry real credential values.
+func requireLoopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "" {
+		return fmt.Errorf("no host in %q", addr)
+	}
+	if h := strings.TrimSuffix(host, "."); h == "localhost" {
+		return nil
+	}
+	ip, err := netip.ParseAddr(strings.TrimSuffix(host, "."))
+	if err != nil || !ip.IsLoopback() {
+		return fmt.Errorf("%q is not a loopback address", host)
+	}
+	return nil
 }
 
 // loadCredentialsFile reads the per-client credentials JSON:
