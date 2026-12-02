@@ -90,14 +90,30 @@ below is blocked on the accountant import; it can start now.
 
 ## Sub-plan B — timing points (smaller than context-guru's; most of the points exist)
 
-- [ ] Add a first-token capture point (the first streamed content delta) wherever the listener/
-      `inferenceparser` plugin currently recognizes a streamed response's content starting, if
-      such a point exists; otherwise this needs new instrumentation in the listener.
-- [ ] Investigate whether a "connect" (TCP/TLS) timestamp is available anywhere in the listener's
-      dial path; if not, scope whether it's worth adding.
-- [ ] Add per-thread memory of the previous request's `t0`/response end for the §6.4 gap fields,
-      scoped the same way `core/plugins/contextguru/thread.go`'s `thread.Tracker` already keys
-      per-thread state.
+- [x] First-token capture point added. `pipeline.Context.FirstTokenAt` is a new sibling of
+      `StartedAt`/`UpstreamSentAt`/`ResponseHeadersAt`, set once by `Context.MarkFirstToken`
+      (first write wins). `inference-parser`'s `OnResponseFrame` calls it on its first
+      non-terminal frame — the first streamed content delta, which no listener can see because it
+      relays SSE frames without parsing them. With `UpstreamSentAt` it gives §6.4
+      `time.first_token_ms`.
+- [x] "Connect" (TCP/TLS) timestamp: **investigated, not available, left out of this PR.** No
+      listener captures a dial/handshake timestamp. The forward proxy dials through
+      `mtlsDialFunc.DialContext` and the reverse proxy through `httputil.ReverseProxy`'s transport;
+      neither wires `httptrace.ClientTrace`. extproc cannot provide it at all — Envoy owns the dial.
+      Adding it means wiring `httptrace` (`ConnectStart`/`ConnectDone`, `TLSHandshakeStart`/`Done`)
+      into two of the three listeners, writing to `pctx` from a trace callback that runs on another
+      goroutine. `time.connect_ms` is optional and "absent when a pooled connection was used"
+      (§6.4), so leaving it absent is well-defined. Scope it as its own change if a connect figure
+      is wanted.
+- [x] Per-thread memory of the previous request's `t0`/response end added, host-level on the
+      accounting `Host` (`core/accounting/threadtiming.go`), keyed by `(session, thread)` and
+      bounded the same way as `threadBilling`. It is host-level, not in
+      `core/plugins/contextguru` (engine-specific), because timing is a host concern. `Compute`
+      records this request's timing and freezes the thread's previous timing on `pctx`;
+      `accounting.PreviousThreadTiming(pctx)` is the read seam for Sub-plan C. NB: the §6.4 gap
+      fields are NOT sent on the wire — the events `requests` view computes them downstream from
+      each request's own `at` + `time.total_ms` — so this store is the host-side seam the plan
+      asked for, not a wire requirement.
 
 ## Sub-plan C — HostFacts fill, Ping
 

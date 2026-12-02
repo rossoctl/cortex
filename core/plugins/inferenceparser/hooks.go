@@ -208,7 +208,12 @@ func (p *InferenceParser) OnResponseFrame(_ context.Context, pctx *pipeline.Cont
 	// unambiguously in how it calls: a non-terminal frame only ever comes from a per-frame
 	// dispatch. That evidence needs no header and cannot disagree with the caller.
 	if !last {
-		// Mid-stream. Lazily allocate the per-stream scratch and fold this frame into it;
+		// Mid-stream. A non-terminal frame only ever comes from a per-frame dispatch, so this
+		// is the first streamed content delta of the response the first time it runs — the
+		// §6.4 time.first_token_ms point, which no listener can see because it relays SSE frames
+		// without parsing them. MarkFirstToken keeps the first and ignores the rest.
+		pctx.MarkFirstToken()
+		// Lazily allocate the per-stream scratch and fold this frame into it;
 		// its existence is also what tells the terminal frame below that a stream ran.
 		getOrCreateStreamState(pctx).Fold(frame, ext)
 		return pipeline.Action{Type: pipeline.Continue}

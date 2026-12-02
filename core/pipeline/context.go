@@ -148,6 +148,26 @@ type Context struct {
 	// request never left (a denial, a refused destination).
 	UpstreamSentAt time.Time
 
+	// FirstTokenAt is the wall-clock time the FIRST streamed content delta of the
+	// response arrived — the first per-frame OnResponseFrame dispatch a plugin folds,
+	// as opposed to ResponseHeadersAt's response-headers arrival. Set once, by
+	// MarkFirstToken (first write wins), on the response path; left zero on a
+	// non-streamed response (a buffered JSON reply is delivered as one terminal
+	// frame, so there is no "first delta" before the end) and on a failed exchange.
+	//
+	// It is the one timing point pipeline.Context did not already carry: StartedAt
+	// (t0), UpstreamSentAt (forward) and ResponseHeadersAt (first response byte) are
+	// listener-set, but "first content delta" is recognized inside the response
+	// parser, not the listener — so inference-parser's OnResponseFrame marks it on
+	// its first non-terminal frame. With UpstreamSentAt it gives the accountant/events
+	// §6.4 time.first_token_ms (forward to the first content delta, stream only); see
+	// MarkFirstToken for why a plugin, not the listener, sets it.
+	//
+	// Exported so a §6.4 emit site can read it, like its sibling timing fields, but
+	// written only through MarkFirstToken so the first frame wins and the many later
+	// frames of the same stream cannot push it forward.
+	FirstTokenAt time.Time
+
 	// requestID backs RequestID(), which generates it on first use. See
 	// requestid.go for why it is lazy rather than a constructor argument.
 	requestID string
@@ -850,6 +870,31 @@ func (c *Context) MarkResponseDelivered() { c.responseDelivered = true }
 
 // ResponseDelivered reports whether the response has already gone downstream.
 func (c *Context) ResponseDelivered() bool { return c.responseDelivered }
+
+// MarkFirstToken stamps FirstTokenAt with the current time on the FIRST call and
+// is a no-op on every call after it: a streamed response is folded frame by frame,
+// so the parser reaches this once per frame, and only the first frame is the first
+// content delta. First-write-wins rather than a plain assignment for exactly that
+// reason — a later frame assigning the field would move "first token" to the middle
+// of the stream.
+//
+// A PLUGIN CALLS IT, not the listener, and that is the one difference from the
+// sibling timing fields (StartedAt, UpstreamSentAt, ResponseHeadersAt), which the
+// listener sets. "First content delta" is not a point the listener can see: it
+// relays opaque SSE frames and does not parse them, so it cannot tell a content
+// delta from a role-only or keep-alive event. inference-parser's OnResponseFrame is
+// the first code that recognizes a streamed response's content, so it is the right
+// home for the mark — see its first non-terminal-frame call. A non-streamed
+// response never reaches a non-terminal frame, so FirstTokenAt stays zero there,
+// which is correct: there is no first delta before the whole body arrives at once.
+//
+// Idempotent and monotonic in intent: the stored time is the earliest observed, and
+// a zero receiver is not expected on the response path, so this does not guard nil.
+func (c *Context) MarkFirstToken() {
+	if c.FirstTokenAt.IsZero() {
+		c.FirstTokenAt = time.Now()
+	}
+}
 
 // Record appends an Invocation to pctx under the current pipeline
 // direction and framework-stamped plugin + phase. The author supplies

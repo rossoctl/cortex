@@ -176,12 +176,13 @@ type Options struct {
 // nothing per thread beyond what accountant.Trackers keeps (the library bounds that to 10,000
 // threads) plus one BillingMode per (session, thread) in billingMode, for keep-alive pings
 // (design §5.7); one billed-tier bit per thread in tiers (accountant/host/record.TierStore,
-// cortex#2136); and one last forwarded body per (session, thread) in siblings, for
-// EntryFacts.SharedWarm. billingMode and siblings are bounded the same way
-// (threadBillingCap/threadBillingTrimTo); tiers keeps its own, separate bound
-// (record.TierStoreMax/TierStoreTrimTo) -- the two used to share one map and one trim (see
-// billingModeEntry's doc comment), split so each store's eviction no longer depends on the
-// other's.
+// cortex#2136); one last forwarded body per (session, thread) in siblings, for
+// EntryFacts.SharedWarm; and one last request timing per (session, thread) in threadTiming, for
+// the accountant/events §6.4 idle-gap fields (threadtiming.go). billingMode, siblings and
+// threadTiming are bounded the same way (threadBillingCap/threadBillingTrimTo); tiers keeps its
+// own, separate bound (record.TierStoreMax/TierStoreTrimTo) -- the two used to share one map and
+// one trim (see billingModeEntry's doc comment), split so each store's eviction no longer depends
+// on the other's.
 type Host struct {
 	trackers *accountant.Trackers
 	resolver pricing.Resolver
@@ -237,6 +238,10 @@ type Host struct {
 	// together, so they now live in two independently-bounded stores (billingModeEntry's doc
 	// comment). Never nil after New.
 	tiers *record.TierStore
+	// threadTiming holds each (session, thread)'s last request timing (t0, response end), so the
+	// next request on the thread can report the §6.4 idle gaps. Bounded like billingMode; see
+	// threadtiming.go. Process-local, not in the snapshot: a restart's first request has no previous.
+	threadTiming map[threadBillingKey]ThreadTiming
 	// pingListeners are the registered ping listeners (AddPingListener, AddKeyedPingListener),
 	// by registration id, which grows, so removal is exact and the newest of a key is the
 	// highest id.
@@ -488,6 +493,14 @@ type pending struct {
 	// 0, 0 when the request booked no figure or its ratio is not usable (ratioText).
 	ratioTokens int
 	ratioBytes  int
+	// prevTiming is the thread's PREVIOUS request timing, the one recordRequestTiming's insert
+	// replaced, and prevTimingHad is false when there was none. Set once under computeMu, like
+	// ratioTokens/ratioBytes, so PreviousThreadTiming reads them the same way RequestRatioOf reads
+	// those: off the pending handle, under the same lock Compute sets it with, never pctx state
+	// (cortex#2527 review finding -- a second SetState on pctx would race the pendingKey read every
+	// concurrent caller does before it can even reach computeMu). See threadtiming.go.
+	prevTiming    ThreadTiming
+	prevTimingHad bool
 }
 
 // RequestStart implements pipeline.RequestAccountant. It reads pctx.BillingSnapshot() — captured
@@ -861,6 +874,12 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		return p.result, p.ok
 	}
 	p.computed = true
+	// Remember this request's timing as its thread's newest, and freeze the thread's previous
+	// timing on p for PreviousThreadTiming to read (a §6.4 emit site). Runs exactly once per pctx,
+	// here and not before computeMu: a second SetState on pctx would race every concurrent
+	// caller's pendingKey read above, which happens before any caller can reach this lock. See
+	// threadtiming.go.
+	h.recordRequestTiming(p, pctx)
 
 	in := skip.Input{Status: pctx.StatusCode, Rounds: 1 + len(pctx.ResendReasons()), SessionID: pctx.SessionID,
 		UnplacedDeferral: p.unplaced}
