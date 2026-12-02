@@ -32,13 +32,17 @@ below is blocked on the accountant import; it can start now.
   `Start/Shutdown`-shaped pair; `noop` when disabled or unconfigured. A `LoggerProvider` builder
   for events can mirror this closely (periodic reader → OTLP/HTTP log exporter instead of metric
   exporter).
-- **A persisted `service.instance.id` already exists**: `push.MachineID(path)`
-  (`core/accounting/push/push.go:236`) makes a random id once, hex-encoded, and keeps it on disk.
-  `cmd/cortex/accounting.go`'s `machineIDFile` ("machine-id", under `~/.cortex` on a local
-  install, empty otherwise → per-process id) already wires it for the metrics push. The events
-  producer should use the **same id**, not a second one: one Cortex process is one
-  `service.instance.id` regardless of which exporter reads it. No new persisted-id mechanism
-  needed, just reusing the existing file/value.
+- **A persisted `service.instance.id` already exists, but only on a local install**:
+  `push.MachineID(path)` (`core/accounting/push/push.go:240`) makes a random id once,
+  hex-encoded, and keeps it on disk at `cmd/cortex/accounting.go`'s `machineIDFile`
+  ("machine-id", under `~/.cortex`). In a cluster, `startMetricsPush` passes `""`, and
+  `MachineID("")` **returns a new id on every call** (its own doc comment says so) — so a second,
+  independent `MachineID("")` call from the events builder would mint a *different* id than the
+  one `push.Start` already used for the metrics push, breaking "one process, one id" in cluster
+  mode. The fix is to resolve the id **once**, in `cmd/cortex`, and pass that string value to both
+  `push.Start` and the events builder — which means changing `push.Start` to accept the id value
+  instead of deriving it itself from a path. On a local install this is persisted as today; in a
+  cluster it stays per-process (no persistence there), unless a later item adds one.
 - **Most of the timing points already exist**, on `pipeline.Context` (`core/pipeline/context.go`):
   `StartedAt` (t0: when the listener constructed the context), `UpstreamSentAt` (forward: when
   the request was first handed to the upstream), `ResponseHeadersAt` (first-byte/TTFB: when the
@@ -74,12 +78,15 @@ below is blocked on the accountant import; it can start now.
       shape, its own `EVENTS_*` env family, and the not-hot-reloadable rule.
 - [ ] A new package (name TBD, avoid colliding with `accountant/events`) builds the
       `LoggerProvider` + OTLP/HTTP logs exporter + `events.NewProducer`/`ResourceAttributes`,
-      mirroring `core/accounting/push/push.go`'s `Start`/`Shutdown` shape, reusing
-      `push.MachineID`'s id (same file, same value) for `service.instance.id`. No-op when
-      disabled or unconfigured, same as `push.Start`.
-- [ ] `cmd/cortex/accounting.go`/`main.go`: add `startEventsExport`/`stopEventsExport` beside
-      `startMetricsPush`/`stopMetricsPush`, construct the `events.Emitter`, hook its `Close` into
-      the same shutdown sequence (`defer stopMetricsPush(...)`'s neighbor).
+      mirroring `core/accounting/push/push.go`'s `Start`/`Shutdown` shape. Takes the process's
+      single `service.instance.id` value as a parameter (resolved once in `cmd/cortex`, see the
+      "persisted `service.instance.id`" item above), not a path to derive it from again. No-op
+      when disabled or unconfigured, same as `push.Start`.
+- [ ] `cmd/cortex/accounting.go`/`main.go`: resolve the machine id once (`push.MachineID(idPath)`),
+      pass it to both `push.Start` (changed to take the id instead of a path) and the new events
+      builder; add `startEventsExport`/`stopEventsExport` beside `startMetricsPush`/
+      `stopMetricsPush`, construct the `events.Emitter`, hook its `Close` into the same shutdown
+      sequence (`defer stopMetricsPush(...)`'s neighbor).
 
 ## Sub-plan B — timing points (smaller than context-guru's; most of the points exist)
 
@@ -94,7 +101,21 @@ below is blocked on the accountant import; it can start now.
 
 ## Sub-plan C — HostFacts fill, Ping
 
-- [ ] Fill `events.HostFacts`/`PingHostFacts` from the facts already available at
+`events.HostFacts` is mostly host-level, not engine-level: `Identity`, `Route`, `Timing`,
+`Response`, `Limits`, `Structure*`, `ToolDecls`, `Cost`, `Cache`, `Plugins`. Only its `CG`
+sub-group (and `ConfigJSON`) comes from the context-guru engine, and a nil `CG` is documented as
+"the host has no engine". So this needs two separate items, not one:
+
+- [ ] **The host-level emit site.** `Emitter.Request(events.Request{...})` is not called
+      anywhere yet. It needs the `Result` from the accounting host's own `Compute`
+      (`core/accounting/host.go`'s `(h *Host) Compute(pctx *pipeline.Context)
+      (accountant.Result, bool)`) and the `SessionEvent` already built in
+      `core/listener/internal/sessionevent`: identity/request hashes, client, route, timing,
+      response, inference, tokens (accountant's §10 mapping table) and `plugins` from
+      `Invocations`. This call site covers every request, including one that never reaches the
+      context-guru plugin (plugin disabled, a non-inference route, or denied before it) — without
+      it, such a request gets no event at all.
+- [ ] **The `CG` sub-group fill**, from the facts already available at
       `core/plugins/contextguru/plugin.go`'s `OnRequest`/`reportResult` (`res apply.Result`,
       `res.Trace`, the ops it already reports via `pctx.ReportOps`) — the exact site the existing
       accounting wiring (step 7 of `cortex-wiring.md` §W9) already uses for
