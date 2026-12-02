@@ -207,5 +207,6 @@
   "parentSession": "s-parent",
   "parentProject": "~/src/parent",
   "sessionHeader": "x-session-id",
+  "stamped": true,
   "dialAddr": "203.0.113.7:443"
 }

@@ -70,3 +70,20 @@ func TestSessionEvent_NoRecordWire(t *testing.T) {
 		t.Fatalf("a recorded row carries the key: %s", got)
 	}
 }
+
+// A producer that sends stamped with the wrong type loses the flag, never the row.
+func TestSessionEvent_StampedIsLenient(t *testing.T) {
+	for _, v := range []string{`"yes"`, `"true"`, `1`, `0.5`, `null`, `{}`} {
+		var e SessionEvent
+		if err := e.UnmarshalJSON([]byte(`{"at":"2026-11-18T09:00:00Z","direction":"outbound","phase":"request","host":"h","stamped":` + v + `}`)); err != nil {
+			t.Fatalf("stamped=%s: %v, want the row decoded", v, err)
+		}
+		if e.Stamped || e.Host != "h" {
+			t.Fatalf("stamped=%s: Stamped=%v Host=%q, want false and the row's other fields", v, e.Stamped, e.Host)
+		}
+	}
+	var e SessionEvent
+	if err := e.UnmarshalJSON([]byte(`{"host":"h","stamped":true}`)); err != nil || !e.Stamped {
+		t.Fatalf("stamped=true: Stamped=%v err=%v, want true", e.Stamped, err)
+	}
+}

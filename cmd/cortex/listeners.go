@@ -77,6 +77,18 @@ func (r reservedListeners) claimed() error {
 	return fmt.Errorf("internal: reserved but never served: %s; the listener plan and main disagree", strings.Join(left, ", "))
 }
 
+// ports are the TCP ports of the sockets still reserved, as bound: an address that named port
+// 0 is its ephemeral port here.
+func (r reservedListeners) ports() []int {
+	var out []int
+	for _, ln := range r {
+		if a, ok := ln.Addr().(*net.TCPAddr); ok {
+			out = append(out, a.Port)
+		}
+	}
+	return out
+}
+
 func (r reservedListeners) closeAll() {
 	for name, ln := range r {
 		_ = ln.Close()

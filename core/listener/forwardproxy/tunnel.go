@@ -21,6 +21,7 @@ import (
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 	"github.com/rossoctl/cortex/core/tlsbridge"
+	"github.com/rossoctl/cortex/core/upstreamproxy"
 )
 
 // dialFailMemo is a memoized failed CONNECT pre-dial: the error and when it was
@@ -47,6 +48,27 @@ const dialFailMemoTTL = 30 * time.Second
 // dialTCP is net.DialTimeout; a variable so tests can count dials.
 var dialTCP = net.DialTimeout
 
+// parentProxyFor returns the parent proxy that a CONNECT to target goes through,
+// or nil when target is dialed directly (no parent, or the parent bypasses it).
+func (s *Server) parentProxyFor(target string) *upstreamproxy.Parent {
+	if s.UpstreamProxy == nil || s.UpstreamProxy.Bypass(target) {
+		return nil
+	}
+	return s.UpstreamProxy
+}
+
+// dialVia dials target directly, or through a CONNECT to parent when parent
+// is non-nil. Both go through the own-listener check (Server.Self); through a
+// parent, the peer that it checks is the parent.
+func (s *Server) dialVia(parent *upstreamproxy.Parent, target string) (net.Conn, error) {
+	if parent != nil {
+		return s.Self.WrapDialTimeout(func(_, addr string, timeout time.Duration) (net.Conn, error) {
+			return parent.DialTunnel(addr, timeout)
+		})("tcp", target, connectDialTimeout)
+	}
+	return s.Self.WrapDialTimeout(dialTCP)("tcp", target, connectDialTimeout)
+}
+
 // dialUpstream is a CONNECT's pre-dial, memoizing failures per target for
 // dialFailMemoTTL (#1595: a client that opens a CONNECT per request must not pay
 // a dead destination's dial timeout every time). bridgeable gates the memo: where
@@ -55,7 +77,8 @@ var dialTCP = net.DialTimeout
 // back. The final return says whether the failure came from the memo rather than
 // a dial this call made — a caller that would re-dial (tunnelOrDial) should not,
 // because a failure from its own dial is already the answer.
-func (s *Server) dialUpstream(dialTarget string, bridgeable bool) (net.Conn, error, bool) {
+// parent, when non-nil, is the parent proxy that the dial goes through.
+func (s *Server) dialUpstream(dialTarget string, bridgeable bool, parent *upstreamproxy.Parent) (net.Conn, error, bool) {
 	if bridgeable {
 		s.dialMu.Lock()
 		if s.dialFails == nil {
@@ -71,9 +94,13 @@ func (s *Server) dialUpstream(dialTarget string, bridgeable bool) (net.Conn, err
 		s.dialMu.Unlock()
 	}
 
-	conn, err := dialTCP("tcp", dialTarget, connectDialTimeout)
+	conn, err := s.dialVia(parent, dialTarget)
 	if err == nil {
 		return conn, nil, false
+	}
+	var ref *egressguard.Refusal
+	if errors.As(err, &ref) {
+		return nil, err, false // a refusal is no failure to remember, and no bridge may take it
 	}
 	if bridgeable {
 		s.dialMu.Lock()
@@ -92,20 +119,42 @@ func (s *Server) dialUpstream(dialTarget string, bridgeable bool) (net.Conn, err
 	return nil, err, false
 }
 
+// refuseConnect answers a CONNECT whose destination was refused, by the egress guard or by the
+// own-listener check (by names which, for the log), with 403 destination_private and its rows.
+func refuseConnect(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog, ref *egressguard.Refusal, by string) {
+	slog.Warn("forward-proxy: CONNECT destination refused by "+by,
+		// Sanitized like the Debug line in serveOutbound: r.Host is client-controlled and lands
+		// in a log file.
+		"host", pipeline.SanitizeLogValue(r.Host), "addr", ref.Addr.String())
+	// A policy answer, not a failed exchange. skip_hosts destinations are refused too (a bypass
+	// must not become an SSRF bypass), and tl's rows are no-ops for them, exactly as the dial
+	// failure's are.
+	httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
+		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
+	// The 426 rule again: a delivered 403 the Finisher reads as an allow, because the guard did
+	// what it was configured to.
+	pctx.StatusCode = http.StatusForbidden
+	tl.open(pipeline.TunnelDestPrivate)
+	tl.close(http.StatusForbidden, &pipeline.EventError{
+		Kind:    pipeline.ErrorKindDestinationPrivate,
+		Message: ref.Error(),
+	}, 0, 0)
+}
+
 // tunnelOrDial serves a tunnel whose pre-dialed upstream is gone — the bridge
 // declined the connection, or fell open after the origin probe failed — by dialing
 // fresh: a working dial tunnels normally, a failing one closes the client with the
 // dial error on the close row. The client already has its 200, so that stays the
 // status and the error says why the tunnel died. fail, when non-nil, is a failure
 // the pre-dial produced on a real dial: re-dialing would only repeat it, so the
-// tunnel closes with it instead.
-func (s *Server) tunnelOrDial(clientConn net.Conn, dialTarget string, tl *tunnelLog, fail error) {
+// tunnel closes with it instead. parent is as in dialUpstream.
+func (s *Server) tunnelOrDial(clientConn net.Conn, dialTarget string, parent *upstreamproxy.Parent, tl *tunnelLog, fail error) {
 	if fail != nil {
 		_ = clientConn.Close()
 		tl.close(http.StatusOK, dialError(fail), 0, 0)
 		return
 	}
-	up2, derr := dialTCP("tcp", dialTarget, connectDialTimeout)
+	up2, derr := s.dialVia(parent, dialTarget)
 	if derr != nil {
 		_ = clientConn.Close()
 		tl.close(http.StatusOK, dialError(derr), 0, 0)
@@ -387,28 +436,15 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	dialTarget := r.Host
 	bridgeable := s.bridgeable(r.Host)
 	var resolveErr error // a non-refusal CheckAddr failure: the name would not resolve
-	if s.EgressGuard != nil {
+	// A target behind the parent proxy is not checked here: its name may not
+	// resolve on this host, and the parent owns the check.
+	parent := s.parentProxyFor(r.Host)
+	if s.EgressGuard != nil && parent == nil {
 		checked, cerr := s.EgressGuard.CheckAddr(r.Context(), "tcp", r.Host)
 		if cerr != nil {
 			var ref *egressguard.Refusal
 			if errors.As(cerr, &ref) {
-				slog.Warn("forward-proxy: CONNECT destination refused by egress guard",
-					// Sanitized like the Debug line in serveOutbound: r.Host is
-					// client-controlled and lands in a log file.
-					"host", pipeline.SanitizeLogValue(r.Host), "addr", ref.Addr.String())
-				// A policy answer, not a failed exchange. skip_hosts destinations
-				// are refused too — a bypass must not become an SSRF bypass — and
-				// tl's rows are no-ops for them, exactly as the dial failure's are.
-				httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-					fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
-				// The 426 rule again: a delivered 403 the Finisher reads as an
-				// allow, because the guard did what it was configured to.
-				pctx.StatusCode = http.StatusForbidden
-				tl.open(pipeline.TunnelDestPrivate)
-				tl.close(http.StatusForbidden, &pipeline.EventError{
-					Kind:    pipeline.ErrorKindDestinationPrivate,
-					Message: ref.Error(),
-				}, 0, 0)
+				refuseConnect(w, r, pctx, tl, ref, "egress guard")
 				return
 			}
 			// Not a refusal: the name would not resolve. Same shape as a dial
@@ -439,7 +475,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	var memoized bool
 	err := resolveErr
 	if err == nil {
-		upstream, err, memoized = s.dialUpstream(dialTarget, bridgeable)
+		upstream, err, memoized = s.dialUpstream(dialTarget, bridgeable, parent)
 	}
 	// dialFail remembers a pre-dial that failed where the bridge could take the
 	// connection: the connection continues with no upstream, because the bridge
@@ -451,6 +487,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// connection made itself, not a memo hit: re-dialing would only repeat it
 	// behind the 200 the client already has, so tunnelOrDial closes with it.
 	var dialFail, freshDialFail error
+	if ref := (*egressguard.Refusal)(nil); errors.As(err, &ref) {
+		// This process's own listener (Server.Self): refused, and never handed to the bridge.
+		refuseConnect(w, r, pctx, tl, ref, "own-listener check")
+		return
+	}
 	if err != nil {
 		if !bridgeable {
 			slog.Warn("forward-proxy: CONNECT upstream dial failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
@@ -560,7 +601,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// was already checked once, and re-resolving here would reopen the
 			// rebinding window the check closed. freshDialFail, when set, skips the
 			// re-dial: the pre-dial already failed on a real dial of this target.
-			s.tunnelOrDial(clientConn, dialTarget, tl, freshDialFail)
+			s.tunnelOrDial(clientConn, dialTarget, parent, tl, freshDialFail)
 			return
 		}
 	}
@@ -580,7 +621,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		} else {
 			tl.open(reason)
 		}
-		s.tunnelOrDial(clientConn, dialTarget, tl, freshDialFail)
+		s.tunnelOrDial(clientConn, dialTarget, parent, tl, freshDialFail)
 		return
 	}
 	tl.open(reason)

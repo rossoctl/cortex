@@ -44,6 +44,106 @@ const (
 // (accountant R2, and the global constraint that accounting never logs or stores one).
 const billingKey = "accounting.billing"
 
+// windowKey is the pctx carrier for a host's per-request window facts, from the host plugin's
+// request hook to the accountant's RequestEnd. The two run on separate pipeline passes with no
+// other shared state. The request ratio flows the other way — from Compute back to the plugin —
+// on the pending handle (RequestRatioOf), not on the pctx map, because Compute must not write that
+// map (see release's doc comment: a concurrent caller reads it unlocked).
+const windowKey = "accounting.window"
+
+// RequestWindow is a host's per-request window facts, which it stashes on pctx for RequestEnd to
+// read (cortex#2280 item 3). It carries the model's resolved context window and the client's own
+// compaction point to accountant.RequestMeta.Window and CompactionPoint. A request no host set it
+// on leaves both at 0: the library then uses its own default window for the model.
+type RequestWindow struct {
+	// Window is the model's context window in tokens, 0 when the host does not know it.
+	Window int
+	// Exact says Window is a figure published for THIS model, not a family guess. A guess is not
+	// handed to the library, which declines every fraction trigger on an inexact window anyway.
+	Exact bool
+	// CompactionPoint is where the client's own compaction acts, in provider-billed tokens; 0 when
+	// the host does not know it.
+	CompactionPoint int
+}
+
+// meta applies the host's window facts to accountant.RequestMeta.Window and CompactionPoint. It is
+// the rule context-guru's own accrec.ClientLimits uses, written here because it takes a
+// context-guru-internal type that core/accounting cannot import:
+//
+//   - Window is kept only when it is exact and positive; an inexact or absent window is 0.
+//   - CompactionPoint is kept only when the window is also known (exact and positive). The
+//     plugin's own compactionPointFor already collapses the client's point and a guessed-window
+//     fraction into one int, with no flag left to tell them apart here; an inexact window must
+//     therefore be treated as "the point is unknown too", not "pass the guess through as a hard
+//     cap" — base sent 0 in every case, and a guessed-window fraction read as a real cap is a
+//     regression against that (must-fix review). CompactionPoint is also never negative, and is
+//     dropped to 0 when it is at or past a known window (the window itself is then the lower bound
+//     the library already applies).
+func (w RequestWindow) meta() (window, compactionPoint int) {
+	if w.Exact && w.Window > 0 {
+		window = w.Window
+	}
+	if window == 0 {
+		return 0, 0
+	}
+	compactionPoint = w.CompactionPoint
+	if compactionPoint < 0 {
+		compactionPoint = 0
+	}
+	if compactionPoint >= window {
+		compactionPoint = 0
+	}
+	return window, compactionPoint
+}
+
+// SetRequestWindow stashes a host's window facts on pctx for RequestEnd to read. A host that
+// resolves its model's context window calls it in its request hook; RequestEnd sets
+// accountant.RequestMeta.Window and CompactionPoint from it. Not called leaves both at 0.
+func SetRequestWindow(pctx *pipeline.Context, w RequestWindow) {
+	if pctx == nil {
+		return
+	}
+	pipeline.SetState(pctx, windowKey, &w)
+}
+
+// RequestRatio is the request ratio Compute priced pctx's request with: the provider's billed
+// tokens of the forwarded text and its bytes (accountant.Ratio.Text). A host reads it after
+// Compute and keeps it for the thread's next turn (lifecycle.Fin.RatioTokens/RatioBytes).
+type RequestRatio struct{ Tokens, Bytes int }
+
+// RequestRatioOf returns the request ratio Compute priced pctx's request with. ok is false when
+// Compute booked no figure for it (no record, no usage, or a ratio that was skipped, out of range
+// or capped): the host then keeps its last ratio rather than overwriting it with 0. It reads the
+// latched answer off the request's pending handle, under the same lock Compute sets it with, so a
+// call that races Compute reads either 0 or the final figure, never a half-written one. Call it
+// after Compute (lifecycle order: Compute runs in the response phase, this in OnFinish).
+func RequestRatioOf(pctx *pipeline.Context) (RequestRatio, bool) {
+	if pctx == nil {
+		return RequestRatio{}, false
+	}
+	p := pipeline.GetState[pending](pctx, pendingKey)
+	if p == nil {
+		return RequestRatio{}, false
+	}
+	p.computeMu.Lock()
+	defer p.computeMu.Unlock()
+	if p.ratioTokens <= 0 || p.ratioBytes <= 0 {
+		return RequestRatio{}, false
+	}
+	return RequestRatio{Tokens: p.ratioTokens, Bytes: p.ratioBytes}, true
+}
+
+// ratioText is the request ratio Compute priced res with, in the text counts a thread keeps
+// (lifecycle.Fin.RatioTokens/RatioBytes). It mirrors context-guru's accrec.RatioTextFor: 0, 0
+// (keep none) when the result has no ratio — nothing was priced, or the ratio is out of range —
+// and 0, 0 when the ratio is capped, because then its text ratio is only a floor.
+func ratioText(res accountant.Result) (tokens, bytes int) {
+	if res.Ratio == nil || res.Ratio.Capped() {
+		return 0, 0
+	}
+	return res.Ratio.Text()
+}
+
 // Options configure a Host.
 type Options struct {
 	// Resolver is the process rate table. Savings prices every Result with it (USD, TierUSD).
@@ -80,6 +180,12 @@ type Host struct {
 	now      func() time.Time
 	weights  config.SubscriptionWeights
 	sink     *Sink
+	// thinking holds the token count of each thinking block a response made, by its signature's
+	// (or redacted_thinking data's) accountant.OpaqueKey. Compute records a response's blocks
+	// (recordThinking); end's wire.ParseCounted reads them when the client sends the blocks back,
+	// so the accountant prices each at its own count instead of the fixed price (design D16, #2280
+	// item 4). Bounded and process-wide; see thinkingCounts.
+	thinking *thinkingCounts
 	// observing counts the sink observations still running (observe); Close waits for them.
 	observing sync.WaitGroup
 
@@ -94,6 +200,10 @@ type Host struct {
 	// crossing. Only save touches it, and saves are serialized: the saveLoop goroutine, then
 	// Close after saver.Wait.
 	snapshotTooBig bool
+	// siblingsTooBig is snapshotTooBig's own flag for the sibling store's share of the file
+	// (save, trimSiblingsWire): the two trims are independent, so each warns once per its own
+	// crossing.
+	siblingsTooBig bool
 	closeOnce      sync.Once
 	closeErr       error
 
@@ -225,6 +335,7 @@ func New(o Options) *Host {
 		stop:         make(chan struct{}),
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
+		thinking:     newThinkingCounts(0),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
@@ -318,6 +429,18 @@ type pending struct {
 	// library (pipeline.Context.BilledBody): Compute books no figure (deferral_unplaced).
 	unplaced bool
 
+	// accThread, fwdBody, fwdBPs and facts are what the record's goroutine ended the library
+	// request with (req.EndRequest's own arguments): compute's own overruleSibling needs them to
+	// end the request again, with EntryFacts.SharedWarm cleared, when this request's own usage
+	// disproves the credit (context-guru#1603). siblingRef is the entry that same goroutine wrote
+	// to the sibling store (sibling.go, Host.siblings), for compute to correct (lowerOneHour) or
+	// release (forget).
+	accThread  accountant.Thread
+	fwdBody    accountant.Body
+	fwdBPs     []accountant.Breakpoint
+	facts      accountant.EntryFacts
+	siblingRef siblingRef
+
 	computeMu sync.Mutex
 	computed  bool
 	// released is set when Compute gave up on the request (a skip, a timeout, no record): the
@@ -328,6 +451,12 @@ type pending struct {
 	// withheld is the W6.5 gate the Result failed (accountant.Withhold), or "": Host.Savings books
 	// no saving for a request with one. Set once, with result.
 	withheld string
+	// ratioTokens and ratioBytes are the request ratio Compute priced this request with, in the
+	// text counts a host keeps for the thread's next turn (RequestRatioOf, cortex#2280 item 5).
+	// Set with result, under computeMu, so RequestRatioOf reads them the same way withheld is read.
+	// 0, 0 when the request booked no figure or its ratio is not usable (ratioText).
+	ratioTokens int
+	ratioBytes  int
 }
 
 // RequestStart implements pipeline.RequestAccountant. It reads pctx.BillingSnapshot() — captured
@@ -418,6 +547,12 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 		// R55: the first request after a client compaction. The library records it in
 		// Result.Compaction and prices nothing from it.
 		Compaction: pctx.ClientCompaction(),
+	}
+	// The host's own window facts, if its request hook set them (SetRequestWindow). A request no
+	// context-guru hook ran on (not routed through the plugin) has none: both stay 0, and the
+	// library uses its default window for the model (cortex#2280 item 3).
+	if w := pipeline.GetState[RequestWindow](pctx, windowKey); w != nil {
+		meta.Window, meta.CompactionPoint = w.meta()
 	}
 	thread := ThreadOf(pctx)
 	seen := h.setThreadBilling(pctx.SessionID, thread.ID, billing.Mode)
@@ -545,7 +680,12 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 		p.serverHeld = true
 		return
 	}
-	clientBody, clientBPs, err := wire.Parse(format, client)
+	// ParseCounted, not Parse: a thinking block the client sends back is priced at the token count
+	// its response reported (h.thinking, recorded in Compute), not the fixed price (#2280 item 4).
+	// Lookup is nil-safe, so a block never seen keeps the fixed price. Both the client body and the
+	// forwarded (billed) body read the same counts, like the context-guru proxy's accrec.Recorder.
+	count := h.thinking.Lookup
+	clientBody, clientBPs, err := wire.ParseCounted(format, client, count)
 	if err != nil {
 		slog.Debug("accounting: client body not parsed; no record", "error", err)
 		return
@@ -553,7 +693,7 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	fwdBody, fwdBPs := clientBody, clientBPs
 	// A request no plugin changed is not hashed twice: a large body costs milliseconds.
 	if !bytes.Equal(client, forwarded) {
-		if fwdBody, fwdBPs, err = wire.Parse(format, forwarded); err != nil {
+		if fwdBody, fwdBPs, err = wire.ParseCounted(format, forwarded, count); err != nil {
 			slog.Debug("accounting: forwarded body not parsed; no record", "error", err)
 			return
 		}
@@ -581,14 +721,18 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	// The prefix another thread of the session kept warm: the ping did not keep it alive, so
 	// the rescue leaves it out (accountant R54, #2138). Every request is recorded; the bodies
 	// are compared only when this one carries ping facts, the only time the library reads it.
-	f.SharedWarm = h.siblings.sharedWarm(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
+	// p.siblingRef lets compute correct or release this request's own entry once its usage is
+	// known (overruleSibling, billedOneHour; context-guru#1603).
+	f.SharedWarm, p.siblingRef = h.siblings.enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
 	if h.factsHook != nil {
 		h.factsHook(f)
 	}
-	// What Compute needs to check the ask against the bill (billedOneHour, #2136).
+	// What Compute needs to check the ask against the bill (billedOneHour, #2136), and to end the
+	// request again if overruleSibling fires.
 	p.thread = threadBillingKey{session: meta.Session, thread: thread.ID}
 	p.tiered = f.Lifetime == accountant.LifetimeExact
 	p.asked1h = p.tiered && f.TTL >= time.Hour
+	p.accThread, p.fwdBody, p.fwdBPs, p.facts = thread, fwdBody, fwdBPs, f
 	req.EndRequest(thread, fwdBody, fwdBPs, f)
 	h.dirty.Store(true)
 	if h.onEnd != nil {
@@ -612,11 +756,42 @@ func (h *Host) Compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	if h == nil || pctx == nil {
 		return accountant.Result{}, false
 	}
+	// Record this response's thinking blocks before pricing, so a later request on any thread that
+	// sends them back is priced at their real count (#2280 item 4). Done here, not in compute, so a
+	// skipped or failed-to-price request still contributes its counts; latched so a repeated settle
+	// records once.
+	h.recordThinking(pctx)
 	res, ok := h.compute(pctx)
 	if !ok {
 		h.bill(pctx)
 	}
 	return res, ok
+}
+
+// thinkingRecordedKey latches recordThinking to once per pctx: Compute is called more than once
+// for a request (Savings, then a repeated settle), and the counts must not be recorded twice.
+const thinkingRecordedKey = "accounting.thinkingRecorded"
+
+type thinkingRecorded struct{}
+
+// recordThinking stores this response's thinking blocks in h.thinking, keyed by each block's
+// opaque OpaqueKey, with the response's reasoning tokens split between them by length
+// (accountant.SplitOpaqueTokens). The signatures came off the response in the inference parser
+// (model.InferenceThinking.Opaques); ReasoningTokens is the response's thinking_tokens total. A
+// response with no blocks or no reasoning tokens records nothing. Latched per pctx.
+func (h *Host) recordThinking(pctx *pipeline.Context) {
+	if h == nil || h.thinking == nil {
+		return
+	}
+	inf := pctx.Extensions.Inference
+	if inf == nil || inf.ResponseThinking == nil || len(inf.ResponseThinking.Opaques) == 0 {
+		return
+	}
+	if pipeline.GetState[thinkingRecorded](pctx, thinkingRecordedKey) != nil {
+		return
+	}
+	pipeline.SetState(pctx, thinkingRecordedKey, &thinkingRecorded{})
+	h.thinking.record(inf.ResponseThinking.Opaques, inf.ReasoningTokens)
 }
 
 // compute is Compute without the Tier 1 booking of a request it gives no Result.
@@ -682,6 +857,11 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	if h.usageHook != nil {
 		h.usageHook(usage)
 	}
+	// This request's own usage can disprove the shared-warm credit it was given: it reads
+	// overruleSibling's own doc comment. It must run before billedOneHour's LowerTTL below: a
+	// second EndRequest (which overruleSibling may make) takes a fresh copy of the thread's
+	// state, so a lowering made before it would be lost (context-guru#1603).
+	h.overruleSibling(p, usage)
 	// THE BILLED TIER, NOT THE ASKED ONE. facts.For set the TTL from the marks before the
 	// response, so a 1h ask that a gateway billed as 5m still reads 1h. The library would then
 	// judge the next requests by a 1h entry (cortex-wiring.md W6.6, accountant#56). LowerTTL
@@ -696,6 +876,12 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 			lowered = true
 		}
 	}
+	if lowered {
+		// The sibling store holds this request's own 1-hour breakpoints too: they live 5 minutes,
+		// like the request's own entry, so a sibling reading them after this point gets the same
+		// tier the gateway actually billed (context-guru#1603).
+		h.siblings.lowerOneHour(p.siblingRef)
+	}
 	p.result, p.ok = h.computeSafe(p.req, usage)
 	h.dirty.Store(true)
 	p.req = nil
@@ -703,6 +889,11 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		h.dropPing(p.ping.session, p.ping.thread, p.pingWindow)
 	}
 	if p.ok {
+		// The request ratio this result priced with, latched on the handle for the host to keep for
+		// the thread's next turn (RequestRatioOf; lifecycle.Fin.RatioTokens/RatioBytes; cortex#2280
+		// item 5). Under computeMu, which this call holds. ratioText gives 0, 0 when the ratio is
+		// not usable, and RequestRatioOf then reports none so the host keeps its last good ratio.
+		p.ratioTokens, p.ratioBytes = ratioText(p.result)
 		// Once per request: Compute is latched above. Priced at the endpoint and prompt total
 		// Host.Savings prices the ledger's figure at, so the two agree.
 		endpoint := pctx.Host
@@ -812,7 +1003,78 @@ func (h *Host) release(p *pending, why string) {
 	// error in Go, not just a -race report. The handle stays in the map; the
 	// computed latch (set before any release) answers every later call with "no figure".
 	p.released = true
+	if why == "rejected_status" {
+		// A rejected response wrote nothing: it is no sibling (context-guru#1603). The record's
+		// goroutine (h.end) may still be running: siblingRef is one of the fields it writes
+		// before it closes p.done (pending's own doc comment), so this reads it only when that
+		// goroutine has already closed p.done. It normally has: h.end is a parse and two hashes,
+		// not an upstream call, so it finishes in milliseconds, long before a response (rejected
+		// or not) can return. On the rare chance it has not, this leaves the entry as it is
+		// rather than wait: release must not add a wait of its own (its own doc comment above).
+		select {
+		case <-p.done:
+			h.siblings.forget(p.siblingRef)
+			h.dirty.Store(true) // the next periodic save persists the correction (review finding)
+		default:
+		}
+	}
 	slog.Debug("accounting: no figure for this request", "reason", why)
+}
+
+// sharedWriteMargin is the allowance for the byte-to-token estimate of a shared prefix, as a
+// divisor: see overruleSibling.
+const sharedWriteMargin = 16
+
+// overruleSibling reverses a SharedWarm credit that this request's own usage disproves
+// (context-guru#1603). p.facts.SharedWarm says a sibling kept a prefix of p.fwdBody warm (sibling.go,
+// Host.siblings.enter), and the library takes that prefix off the ping rescue. If the response
+// shows that the request WROTE part of that prefix, it read less of it than the prefix holds, the
+// sibling's write was not readable to it (the two started almost together) and the request paid for
+// the prefix itself. Then the sibling credits nothing: SharedWarm is cleared and the library gets
+// the request again with the same thread, body, breakpoints and facts otherwise unchanged.
+// EndRequest takes a new copy of the thread's state, which is the state as of this call.
+func (h *Host) overruleSibling(p *pending, usage accountant.Usage) {
+	w := p.facts.SharedWarm
+	if w == nil || usage.CacheWrite <= 0 {
+		return
+	}
+	billed := usage.Input + usage.CacheRead + usage.CacheWrite
+	if billed <= 0 {
+		return
+	}
+	ratio := accountant.NewRatio(billed, p.fwdBody)
+	if !ratio.InRange() {
+		return
+	}
+	var idx int
+	switch w.Section {
+	case accountant.SectionTools:
+		idx = 0
+	case accountant.SectionSystem:
+		idx = 1
+	case accountant.SectionMessages:
+		idx = 2
+	default:
+		return
+	}
+	last := p.fwdBody.Start[idx] + w.Index
+	if w.Index < 0 || last >= len(p.fwdBody.Pos) {
+		return
+	}
+	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the
+	// prefix. That biases the overrule to "keep the credit" (the safe direction).
+	text := 0
+	for _, pos := range p.fwdBody.Pos[:last+1] {
+		text += int(pos.Bytes - pos.Media - pos.Opaque)
+	}
+	shared := ratio.Tokens(text)
+	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read
+	// short by one step can be judged a miss. The over-credit is then bounded by one read step.
+	if usage.CacheRead >= shared-shared/sharedWriteMargin {
+		return
+	}
+	p.facts.SharedWarm = nil
+	p.req.EndRequest(p.accThread, p.fwdBody, p.fwdBPs, p.facts)
 }
 
 // computeSafe is the library's Compute under a recover, as the library asks a host to wrap it.

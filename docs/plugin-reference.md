@@ -1286,8 +1286,9 @@ agree. When it returns a nil view, both facts are `FactNone`. A zero
 - The forward proxy then gives plugins an empty view with the session id
   (`sessionViewFor`), with `FactNone` facts. It keeps the table that
   `ViewFacts` gave: with no entry, the archive's table.
-- ext_proc sets `pctx.Session` and the facts only with a view. With no view,
-  the facts read `FactNoSession`.
+- ext_proc with `session.id_headers` set does the same.
+- ext_proc without `session.id_headers` sets `pctx.Session` and the facts only
+  with a view. With no view, the facts read `FactNoSession`.
 
 ### The hosts fact
 

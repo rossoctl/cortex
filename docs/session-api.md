@@ -140,7 +140,8 @@ knowing by name:
   bucket linked to two sessions, or with calls after its process's last claim,
   stays a row of its own.
 - **`?archived=true`** adds history where the proxy runs a session archive
-  (`session.archive`, laptop only): every session the archive holds and memory
+  (`session.archive`: a local install, or a `cortex-envoy` with
+  `session.archive.dir` set): every session the archive holds and memory
   does not, marked `resident: false`, plus a top-level `archive` object —
   `{bytes, maxBytes, retentionDays}` and, only when nonzero, `droppedEvents`,
   `writeErrors`, `droppedRenames`, `droppedCaptures`, `paused`, `failedClosed`, any of which means the history has
@@ -515,6 +516,33 @@ see [`laptop-service.md`](laptop-service.md) for the user-facing story.
 The next `agentop import` brings an erased session back from its transcript, as
 an imported session. Its cost is not counted again: the erase kept the ledger
 rows, and a forget record tells the import which turns those rows hold.
+
+## Sessions by header in ext_proc
+
+The `ext_proc` listener (`cortex-envoy`) reads only an explicit
+`session.id_headers` list. Without a list, it does not read session headers,
+because an A2A sidecar must keep its outbound calls in the inbound session that
+IBAC reads. With a list:
+
+- The request and response rows file under the session that the request named.
+  Else they file under the active session, else under `default`.
+- The listener removes the `X-Cortex-*` headers before the request goes upstream.
+
+**Stamps at the recorder.** A Cortex in front of the recorder can stamp
+`X-Cortex-Session` on its requests (`listener.stamp_attribution`, see
+[`framework-architecture.md`](framework-architecture.md)). To file by the stamp,
+list `x-cortex-session` first in `id_headers`.
+
+- The listener ignores a value over 128 bytes or outside `[A-Za-z0-9._:@-]`.
+  It counts the value in `ext_proc.stamp_rejected` on `/stats`.
+- The listener makes at most `session.stamp_max_new_per_minute` (default 30)
+  new sessions from stamps per minute. Over the cap, the row files as
+  unstamped, and `ext_proc.stamp_sessions_capped` increases.
+
+**Archive.** `cortex-envoy` keeps a session archive only when
+`session.archive.dir` is set, and `session.archive.enabled` is not `false`. It
+serves `?archived=true` and `?raw=1`. It does no usage replay and no claim
+restore.
 
 ## Keeping a session out of the archive
 
@@ -1110,6 +1138,11 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   [Keeping a session out of the archive](#keeping-a-session-out-of-the-archive)).
   Absent otherwise, and on every row of `default` and of a pending bucket. Such
   rows are in the store and on the live streams as usual; the archive keeps none.
+- `stamped` — `true` on a row that `X-Cortex-Session` named (see
+  [Sessions by header in ext_proc](#sessions-by-header-in-ext_proc)). Absent
+  when false. In a deployment where the VM Cortex stamps, a row without it
+  means that the VM Cortex was stopped or bypassed. It is a signal, never a
+  decision.
 - `a2a` / `mcp` / `inference` — protocol parser payloads (one at most).
 - `invocations` — per-plugin invocation records for every plugin that ran on
   the pipeline pass, structured `{inbound: [...], outbound: [...]}`. Each entry

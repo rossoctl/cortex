@@ -48,6 +48,8 @@ pub const NOT_SET_IN_PRAXIS_MODE: &[&str] = &[
     "source",
     // Cortex marks the session before the hop (Store.MarkNoRecord), so the gateway never sets it.
     "noRecord",
+    // Only the ext_proc listener sets it, from an X-Cortex-Session stamp.
+    "stamped",
     // Added times Cortex's own request-side pipeline (body rewrites, header sync) between
     // listener entry and the request reaching the upstream. The gateway's Row has no second
     // timestamp for "handed to upstream" distinct from "first byte back" (start/ttfb only,

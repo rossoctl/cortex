@@ -4,36 +4,24 @@ import (
 	"testing"
 	"time"
 
-	// EMBEDDED TZDATA, and it is the point of this file rather than a convenience.
-	//
-	// Every test here needs a zone whose UTC offset CHANGES, because the defect they pin is
-	// a local midnight that does not exist — and a time.FixedZone has no transitions, so it
-	// cannot express one at all. Real zones come from tzdata, which a scratch container may
-	// not carry: time.LoadLocation would then fail, and the obvious response — t.Skip —
-	// would turn the whole file into a green pass that asserted nothing, on exactly the
-	// platform (CI) where nobody looks. Linking the database into the test binary removes
-	// that failure mode, so mustZone can treat an error as a test failure.
-	//
-	// The same import for the same reason is in cost/ledger's dst_test.go. That package
-	// shipped this bug under a commit titled "Pin a non-UTC zone, so the local-midnight
-	// guard actually guards" — the zone it pinned was a FixedZone.
-	_ "time/tzdata"
+	"github.com/rossoctl/cortex/core/internal/tztest"
 )
 
 // mustZone loads a real zone, FAILING rather than skipping when it cannot.
+//
+// Every test here needs a zone whose UTC offset CHANGES, because the defect they pin is a
+// local midnight that does not exist, and a time.FixedZone has no transitions. The zone comes
+// from the tz release pinned in internal/tztest, not the host's: the cases below are measured
+// against that release, and a runner with a newer one broke them. cost/ledger's dst_test.go
+// does the same. That package shipped this bug under a commit titled "Pin a non-UTC zone, so
+// the local-midnight guard actually guards"; the zone it pinned was a FixedZone.
 //
 // t.Fatalf, deliberately. A skip here would report success for a test that never ran the
 // code it exists to cover, which is the failure mode that let the local-midnight bug ship
 // one layer down.
 func mustZone(t *testing.T, name string) *time.Location {
 	t.Helper()
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		t.Fatalf("LoadLocation(%q): %v — this package embeds time/tzdata precisely so this "+
-			"cannot happen; a failure here means the import was dropped, not that the host "+
-			"lacks a zone database", name, err)
-	}
-	return loc
+	return tztest.Load(t, name)
 }
 
 // dayStartCase is one zone-and-date and the instant its local day actually begins at.
@@ -162,7 +150,7 @@ func TestStartOfLocalDay_IsTheFirstInstantOnTheDateInEveryZone(t *testing.T) {
 			// The zone must be the one asked for. A name that silently resolved to UTC would
 			// make every case below vacuous, which is how this bug shipped one layer down.
 			if got := loc.String(); got != c.zone {
-				t.Fatalf("LoadLocation(%q) returned zone %q", c.zone, got)
+				t.Fatalf("mustZone(%q) returned zone %q", c.zone, got)
 			}
 			want := mustInstant(t, c.wantStart, loc)
 			got := StartOfLocalDay(afternoonOn(t, loc, c.date))

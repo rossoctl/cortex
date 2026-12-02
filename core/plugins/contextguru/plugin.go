@@ -51,6 +51,7 @@ import (
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/models"
+	"github.com/rossoctl/context-guru/modes"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
@@ -325,6 +326,22 @@ type ContextGuru struct {
 	// threads is the engine's thread resolver (thread.go's resolveThread), one per plugin instance
 	// because it holds each session's threads. Set by Configure.
 	threads *thread.Tracker
+	// cache is the engine's per-thread cache clock (apply.Opts.Tracker): the cached-prefix boundary
+	// and the time of each thread's last request. Without it the engine cannot tell how long a
+	// thread was idle, so it reads every request as warm (IdleMs -1, ColdCache false) and the
+	// sweep never applies a held answer (rossoctl/cortex#2277, rossoctl/context-guru#1611). One per
+	// plugin instance, like threads. Set by Configure.
+	//
+	// It has no last-seen lookup (modes.Tracker.SetLastSeen). After a restart or a reload, the
+	// tracker's start-time rule answers for a thread it has not seen yet, and the engine still reads
+	// the thread's last request from the on-disk store, so the cold verdict holds across it. The two
+	// can disagree: on a 1-hour entry whose request body asks for 5 minutes, a request 5 to 60 minutes
+	// after a restart reads as warm with no cached prefix, so the engine may rewrite a prefix the
+	// provider still holds (opt-in 1-hour strategies only; rossoctl/cortex#2281).
+	cache *modes.Tracker
+	// now is the engine's clock (apply.Opts.Now). Nil means time.Now. A test sets it to move a thread
+	// past its cache lifetime without waiting.
+	now func() time.Time
 
 	// Keep-alive, all nil/zero when keep_alive.enabled is false. The keeper decides when to ping; disp
 	// only sends and holds the credential.
@@ -423,6 +440,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	}
 	p.cfg = decoded
 	p.threads = thread.New()
+	p.cache = modes.NewTracker(0)
 
 	// Engine config: default to the xhigh preset when none is supplied. xhigh includes the
 	// model-calling components (cache_aware_summarizer, extract_llm, extract_llm_sweep). They act
@@ -776,6 +794,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	startedAt := time.Now()
 	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
 	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
+	// Hand the same window facts to the accountant's RequestEnd hook, which prices this request on
+	// a separate pipeline pass with no access to them (cortex#2280 item 3).
+	accounting.SetRequestWindow(pctx, accounting.RequestWindow{Window: window, Exact: exact, CompactionPoint: compactionPoint})
+	// Computed once, here, while pctx.Observing() still reflects this dispatch's real policy;
+	// stashed for finishEngine, which runs under OnFinish's no-policy-of-its-own context (see
+	// cgMode's doc comment).
+	mode := componentsModeFor(pctx)
+	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
 	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
 		Provider:    provider,
 		Body:        pctx.Body,
@@ -784,6 +810,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		Models:      models,
 		Window:      window,
 		WindowExact: exact,
+		Mode:        mode,
 		// Without these, a component scales against the window instead of where the client's
 		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
 		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566
@@ -798,6 +825,8 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
 		OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
 		ThreadOf:              threadOfFor(pctx),
+		Tracker:               p.cache,
+		Now:                   p.engineNow(),
 		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
 		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
 		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because
@@ -987,6 +1016,16 @@ type resolvedSession struct{ id string }
 // resolvedSessionStateKey is this plugin's key for resolvedSession.
 const resolvedSessionStateKey = "context-guru-session-id"
 
+// cgMode holds the operating mode OnRequest computed (componentsModeFor), for OnFinish to read
+// back. OnFinish runs with no policy of its own (dispatchFinish does not set pctx's currentPolicy),
+// so pctx.Observing() is always false there: calling componentsModeFor(pctx) again inside
+// finishEngine silently always answered sync, even for a request actually dispatched under
+// on_error: observe (cortex#2280 item 6, must-fix review).
+type cgMode struct{ mode cgcomponents.Mode }
+
+// cgModeStateKey is this plugin's key for cgMode.
+const cgModeStateKey = "context-guru-mode"
+
 // OnFinish hands the finished request to the keeper. Here and not in OnResponse: inference-parser
 // settles token counts after this plugin's response hook, and by OnFinish they are final and
 // pctx.Body still holds the compacted bytes that went upstream. A mapping and one Record call —
@@ -1045,6 +1084,10 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 		return
 	}
 	recorded = true
+	// Store carries the thread's 1-hour state (keepalive.Keeper.OneHourFirstStore,
+	// oneHourFirstFor above) across a restart: Record's write-through keeps it current (context-
+	// guru#1597).
+	r.Store = p.store
 	p.keeper.Record(r)
 	// Updates the open-task tracker with THIS response's own body, strictly after Record: Record's
 	// own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks) for this
@@ -1103,11 +1146,17 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 // nil when there is no keeper: apply.go's own doc says nil never relabels, the same contract
 // context-guru-proxy's keepalive.Handler.oneHourFirstFor relies on.
 //
-// keepalive.Keeper.OneHourFirst takes a tenant id this single-process plugin has no equivalent
-// of (one process, one deployment, not the proxy's multi-tenant registry), passed "". route is
-// pctx.Path, the same value recordFor gives keepalive.Record.Route (keepalive.go), so
+// keepalive.Keeper.OneHourFirstStore takes a tenant id this single-process plugin has no
+// equivalent of (one process, one deployment, not the proxy's multi-tenant registry), passed "".
+// route is pctx.Path, the same value recordFor gives keepalive.Record.Route (keepalive.go), so
 // oneHourRoute keys this call's st.off/st.costly lookups the same way the keeper's own
 // bookkeeping does.
+//
+// p.store is the same store OnFinish puts on Record.Store, just before p.keeper.Record(r)
+// (recordFor itself does not set it), so a thread's 1-hour state survives a restart:
+// OneHourFirstStore reads it back the first time this process sees the thread, and Record's own
+// write-through (via Record.Store) keeps it current after that. OneHourFirst (no store) would
+// leave every thread cold again after each restart (context-guru#1597).
 //
 // threadID is the keeper's key for this request (keeperKey: the thread resolveThread found), not
 // the library's threadID argument, so this call's Key{Thread:...} keys the same entry as the
@@ -1122,7 +1171,7 @@ func (p *ContextGuru) oneHourFirstFor(pctx *pipeline.Context, sid string, provid
 	threadID := key.Thread
 	route := pctx.Path
 	return func(session, _ /* the same thread; see threadID above */, model string, toolsDeclared bool) bool {
-		return p.keeper.OneHourFirst("", session, threadID, provider, endpoint, route, model, toolsDeclared, mode)
+		return p.keeper.OneHourFirstStore(p.store, "", session, threadID, provider, endpoint, route, model, toolsDeclared, mode)
 	}
 }
 
@@ -1284,3 +1333,12 @@ var (
 	_ cgcomponents.KeepAliveEmitter = logEmitter{}
 	_ cgcomponents.KeepAliveEmitter = pingEmitter{}
 )
+
+// engineNow is the time BodyOpts reads as now: p.now when a test set it, else zero, which BodyOpts
+// reads as time.Now.
+func (p *ContextGuru) engineNow() time.Time {
+	if p.now == nil {
+		return time.Time{}
+	}
+	return p.now()
+}

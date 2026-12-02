@@ -105,6 +105,7 @@ func fullEvent() pipeline.SessionEvent {
 		ParentProject: "~/src/parent",
 		Source:        "imported:claude-code",
 		NoRecord:      true,
+		Stamped:       true,
 	}
 }
 
@@ -174,8 +175,8 @@ func TestSummarizeEvent_DropsPayloadsKeepsTimelineFields(t *testing.T) {
 			gi.ThinkingType, gi.ThinkingDisplay, gi.Effort, gi.AnthropicBeta,
 			fi.ThinkingType, fi.ThinkingDisplay, fi.Effort, fi.AnthropicBeta)
 	}
-	if gi.HistoryThinking == nil || *gi.HistoryThinking != *fi.HistoryThinking ||
-		gi.ResponseThinking == nil || *gi.ResponseThinking != *fi.ResponseThinking {
+	if gi.HistoryThinking == nil || !reflect.DeepEqual(*gi.HistoryThinking, *fi.HistoryThinking) ||
+		gi.ResponseThinking == nil || !reflect.DeepEqual(*gi.ResponseThinking, *fi.ResponseThinking) {
 		t.Errorf("history/response thinking = %+v/%+v, want %+v/%+v",
 			gi.HistoryThinking, gi.ResponseThinking, fi.HistoryThinking, fi.ResponseThinking)
 	}
@@ -254,6 +255,9 @@ func TestSummarizeEvent_DropsPayloadsKeepsTimelineFields(t *testing.T) {
 	// withholds (#1923).
 	if got.NoRecord != full.NoRecord {
 		t.Errorf("noRecord = %v, want %v", got.NoRecord, full.NoRecord)
+	}
+	if got.Stamped != full.Stamped {
+		t.Errorf("stamped = %v, want %v", got.Stamped, full.Stamped)
 	}
 	if got.Direction != full.Direction || got.Phase != full.Phase {
 		t.Error("direction/phase did not survive")
@@ -472,7 +476,9 @@ func TestSummarizeEvent_ShapeIsGuarded(t *testing.T) {
 		// row under RollupProject (#1991). Scalars, so the struct copy keeps them; asserted above.
 		// 40 since NoRecord, TIMELINE data: it marks a row of a withheld session (#1923). A
 		// scalar, so the struct copy keeps it; asserted above.
-		{"SessionEvent", reflect.TypeOf(pipeline.SessionEvent{}), 40},
+		// 41 since Stamped, TIMELINE data: it marks a row that an X-Cortex-Session stamp named
+		// (#2214). A scalar, so the struct copy keeps it; asserted above.
+		{"SessionEvent", reflect.TypeOf(pipeline.SessionEvent{}), 41},
 		// 25 since AgentRole, which is TIMELINE data: agentop's CONTEXT gauge reads it on every
 		// row the timeline serves. It needs no assertion of its own in the projection test
 		// beyond the equality one there — a scalar survives the struct copy, unlike the two

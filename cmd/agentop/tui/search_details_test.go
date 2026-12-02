@@ -765,3 +765,26 @@ func TestDetailSearch_ARowTheProxyReadFirstSearchesOnlyWhenReached(t *testing.T)
 		t.Errorf("searches %d, want 2: the step reached the new row", s)
 	}
 }
+
+// With the box on, the table marks the rows the answer matched and nothing else: the rows n and
+// N visit (#2179). "e3" is in a column of row 3, which the summary check also finds.
+func TestDetailSearch_TheTableMarksTheRowsNVisits(t *testing.T) {
+	m := searchModel(t, 10, &fakeSearch{answer: map[string][]uint64{"s": {8}}})
+	detailsQuery(m, "e3")
+	if got := m.eventsTbl.Matches(); len(got) != 0 {
+		t.Errorf("while typing with the box on, the table matched %v, want none", got)
+	}
+	runAll(m, enter(m))
+	if got, want := m.eventsTbl.Matches(), m.detailMatchRows(); !slices.Equal(got, want) || !slices.Equal(got, []int{3, 7}) {
+		t.Errorf("table matches %v, details rows %v, want both [3 7]", got, want)
+	}
+	typeKeys(m, "/")
+	if got := m.eventsTbl.Matches(); len(got) != 0 {
+		t.Errorf("a new prompt kept the marks %v", got)
+	}
+	press(m, tea.KeyTab) // box off: the column search
+	typeKeys(m, "e3")
+	if got := m.eventsTbl.Matches(); !slices.Equal(got, []int{3}) {
+		t.Errorf("box off: table matches %v, want the column match [3]", got)
+	}
+}

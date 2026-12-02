@@ -11,6 +11,7 @@ import (
 
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/cmd/agentop/tui/find"
+	"github.com/rossoctl/cortex/cmd/agentop/tui/table"
 )
 
 // THE EVENTS PANE'S `details` BOX (#1680). With the box on, Enter, n and N find the next row
@@ -172,6 +173,7 @@ func (m *model) applyDetailSearch(msg detailSearchMsg) {
 	}
 	d.cancel()
 	d.hits, d.last, d.oldest, d.newest, d.older, d.state = msg.hits, msg.last, msg.oldest, msg.newest, msg.older, searchReady
+	m.eventsTbl.SetSearch(m.search[paneEvents], m.detailMarks())
 	m.stepDetailMatch(d.forward, d.inclusive)
 }
 
@@ -182,6 +184,21 @@ func (m *model) detailMatchRows() []int {
 		if r.event != nil && m.detailSearch.hits[keyOf(r.event)] {
 			out = append(out, i)
 		}
+	}
+	return out
+}
+
+// detailMarks is the events table's search rows while the box is on (#2179): the rows the
+// answer for the current query matched are marked, and no other row matches. So the table
+// marks what n and N visit, and draws no column match while the prompt is open or a search
+// runs.
+func (m *model) detailMarks() []table.SearchRow {
+	d := m.detailSearch
+	ready := d != nil && d.state == searchReady && d.query == m.searchQuery(paneEvents)
+	out := make([]table.SearchRow, len(m.visibleRows))
+	for i, r := range m.visibleRows {
+		hit := ready && r.event != nil && d.hits[keyOf(r.event)]
+		out[i] = table.SearchRow{Marked: hit, NoMatch: !hit}
 	}
 	return out
 }

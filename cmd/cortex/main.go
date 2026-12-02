@@ -983,12 +983,21 @@ func main() {
 	// A nil *Engine leaves today's blind-tunnel behavior intact.
 	// The bridge's re-origination client, and the praxis egress listener's, dial
 	// through the egress guard when one is armed, so a bridged request is checked
-	// exactly like a plaintext one. No option when the guard is off: nil
-	// DialContext is the transport's default dialer.
-	var upOpts []tlsbridge.UpstreamOption
-	if egress != nil {
-		upOpts = append(upOpts, tlsbridge.WithDialContext(egress.DialContext))
+	// exactly like a plaintext one. With listener.upstream_proxy they, and the
+	// forward proxy, send their egress through that parent. See
+	// bridgeUpstreamOptions.
+	//
+	// And always through the own-listener check (egressguard.Self), guard or no guard: the
+	// forward proxy, its bridge and the praxis egress listener never relay a client to this
+	// process's own listeners: its API, health and stats ports are not upstreams. The ports are
+	// the reserved sockets', as bound (an ephemeral
+	// port included), read before any server takes its socket.
+	self := egressguard.NewSelf(listeners.ports())
+	parent, perr := upstreamParent(cfg, os.Getenv)
+	if perr != nil {
+		fatalf("listener.upstream_proxy: %v", perr)
 	}
+	upOpts := bridgeUpstreamOptions(egress, parent, self)
 	var bridge *tlsbridge.Engine
 	if cfg.TLSBridge != nil && cfg.TLSBridge.Mode == "enabled" {
 		// CA is normally the operator-mounted cert-manager Secret (tls.crt/tls.key
@@ -1129,6 +1138,8 @@ func main() {
 				fatalf("creating transparent inbound proxy: %v", rerr)
 			}
 			rpSrv.Shared = sharedStore
+			// Never forwarded to this process's own listeners (egressguard.Self).
+			rpSrv.RefuseOwnListeners(self)
 			// Skipped for a local install: there is no iptables there, so nothing would
 			// ever be REDIRECTed to the listener and every request would fail closed.
 			if localInstall {
@@ -1143,6 +1154,7 @@ func main() {
 				fatalf("creating reverse proxy: %v", rerr)
 			}
 			rpSrv.Shared = sharedStore
+			rpSrv.RefuseOwnListeners(self)
 			httpServers = append(httpServers, bootstrap.ServeReverseProxyServer(
 				"reverse-proxy", rpSrv, listeners.take("reverse-proxy")))
 		}
@@ -1171,9 +1183,14 @@ func main() {
 		gatewayToken = t
 	}
 	if roles[config.RoleForward] {
-		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress))
+		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self),
+			forwardproxy.WithStampAttribution(cfg.Listener.StampAttribution), forwardproxy.WithUpstreamProxy(parent))
 		if ferr != nil {
 			fatalf("creating forward proxy: %v", ferr)
+		}
+		if parent != nil {
+			slog.Info("upstream proxy on: Cortex's own egress goes through the parent proxy",
+				"upstream_proxy", parent.Addr())
 		}
 		if egress != nil {
 			slog.Info("egress guard on: refusing loopback, link-local, private and host-local destinations",

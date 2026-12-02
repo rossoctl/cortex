@@ -940,7 +940,7 @@ func TestDialUpstream_SweepsExpiredMemoEntries(t *testing.T) {
 	}
 	t.Cleanup(func() { dialTCP = inner })
 
-	if _, err, _ := s.dialUpstream("other:1", true); err == nil {
+	if _, err, _ := s.dialUpstream("other:1", true, nil); err == nil {
 		t.Fatal("dialUpstream succeeded against a failing dial")
 	}
 

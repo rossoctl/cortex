@@ -220,3 +220,30 @@ func TestRenderRow_TheCursorRowDrawsACellAndItsPaddingAsOneRun(t *testing.T) {
 		t.Errorf("after a highlight, the rest of the cell and its padding are separate runs: %q", l)
 	}
 }
+
+// TestSetSearch_AMarkedRowIsMarkedWhole: a row the pane marks matches with no match in its
+// cells, and its cells carry no highlight, here where r2's own cell holds the query (#2179).
+func TestSetSearch_AMarkedRowIsMarkedWhole(t *testing.T) {
+	s := searchStyles(t)
+	tb := twoColTable([]table.Row{{"r0", "q"}, {"r1", "q"}, {"r2", "q"}}, 4, 6)
+	tb.SetStyles(s)
+	tb.SetCursor(0)
+	tb.SetSearch("q", []table.SearchRow{{NoMatch: true}, {NoMatch: true}, {Marked: true}})
+	if got := tb.Matches(); !reflect.DeepEqual(got, []int{2}) {
+		t.Fatalf("Matches = %v, want [2]", got)
+	}
+	if l := lineFor(t, tb, "r2"); !strings.Contains(l, esc(s.Marked)) || strings.Contains(l, esc(s.Match)) {
+		t.Errorf("r2 is not marked only: %q", l)
+	}
+	if l := lineFor(t, tb, "r1"); strings.Contains(l, esc(s.Match)) || strings.Contains(l, esc(s.Marked)) {
+		t.Errorf("r1 holds the query but is NoMatch, and is drawn as a match: %q", l)
+	}
+	tb.SetSearch("q", []table.SearchRow{{}, {}, {Marked: true}})
+	if l := lineFor(t, tb, "r1"); strings.Contains(l, esc(s.Marked)) {
+		t.Errorf("r1's cell holds the query: it is highlighted, not marked: %q", l)
+	}
+	tb.SetSearch("zzz", []table.SearchRow{{}, {}, {Marked: true}})
+	if got := tb.Matches(); !reflect.DeepEqual(got, []int{2}) {
+		t.Errorf("no cell holds zzz: Matches = %v, want the marked row [2]", got)
+	}
+}
