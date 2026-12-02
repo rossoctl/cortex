@@ -37,7 +37,8 @@
 9. **Defaults that measurement can change later:** `intent_recent_prompts: 5`, `intent_max_chars: 4000`, each entry capped at 1000 runes.
 10. **Setup writes:** `judge_endpoint: http://127.0.0.1:11434` (Ollama), `judge_model: granite4.2:8b`, `judge_tool_calls: true`, `on_error: observe`, inserted before the `context-guru` entry (a body reader must come before every body mutator, `core/pipeline/pipeline.go:820`). One flag, `--ibac`. Users change the model in the config (pipeline changes hot-reload).
 11. **Agent tests use synthetic request bodies** in the shapes the issue measured, parsed through the real `inference.ParseRequest`. Real captures hold private prompts and are not in the repo. A human can add sanitized captures later.
-12. **Two PRs.** The estimate is 2055 counted lines, over the 2000 limit. PR 2 (setup and docs) stacks on PR 1, so the docs land with the flag they describe.
+12. **Two PRs.** The estimate is 2055 counted lines, over the 2000 limit. T4 and T5 share no code with T1 to T3 (`config.Load` does not decode plugin configs), so T4 and T5 can start at once. PR 2 still stacks on PR 1 for merge order: the `ibac` plugin's strict decoder refuses `judge_tool_calls` until T3 merges, so a P2 merged alone would make `agentop setup --ibac` write a config that `cortex` refuses.
+13. **Build profile.** The `ibac` plugin is in the `full` profile (release tarballs, `make dev-install`) and not in the `local` profile (`scripts/profile-tags/profiles.go`). The docs say so.
 
 ## Review Focus
 
@@ -121,7 +122,7 @@ func Prompts(client string, inf *model.InferenceExtension) []Prompt
 **Files:**
 - Modify: `core/model/facts.go` — add `LastMainTurn SessionFact // the newest event that intent.IsMainTurnEvent accepts` to `SessionFacts`.
 - Modify: `core/session/store.go` — entry field `lastMainTurn uint64` beside `lastIntent, lastInference`; in the append path, `if intent.IsMainTurnEvent(&event) { sess.lastMainTurn = event.Seq }`; `ViewFacts` sets `LastMainTurn: factAt(v.Events, sess.lastMainTurn)` and `FactNone` on the no-entry return.
-- Modify: `core/listener/forwardproxy/identity.go` `sessionViewFor`: add `LastMainTurn: none` to the initial facts.
+- Modify: `core/listener/forwardproxy/identity.go` `sessionViewFor` (line 326) and `core/listener/extproc/server.go` (line 677): add `LastMainTurn: none` to the initial facts. `core/session/store.go` line 895 (the no-entry return): add `LastMainTurn: model.SessionFact{State: model.FactNone}`.
 - Modify: `core/pipeline/context.go` — add `TypedPrompts`.
 - Test: `core/session/facts_test.go`, `core/pipeline/facts_test.go`.
 
@@ -180,6 +181,7 @@ The client name of the current request is `c.ClientInfo()` (nil-safe: nil gives 
 [asked]          Push to the existing branch?   [answered] yes
 [latest prompt]  go ahead
 ```
+- Lines are joined by "\n", with no trailing newline. An asked line is the label, the question, three spaces, `[answered] `, then the answer.
 - Typed prompts are numbered from 1 among typed prompts only. The first typed prompt is `[first prompt]`, the newest is `[latest prompt]`, others are `[prompt N]`. With one typed prompt, it is `[latest prompt]`.
 - Keep: the first typed prompt, the newest `recent` typed prompts, every asked entry. Others are dropped. Order stays oldest first.
 - While the joined text is over `maxChars` runes, drop the oldest kept entry that is not the first typed prompt and not the latest typed prompt. If it is still over, `preview` the whole text to `maxChars`.
@@ -192,7 +194,7 @@ The client name of the current request is `c.ClientInfo()` (nil-safe: nil gives 
 2. `!last`: fold `frame` into the scratch stream kept under state key `"ibac.toolcalls"` (create with `inference.NewStream(path)`, path is `pctx.Path` cut at `?`), with a scratch `*pipeline.InferenceExtension` kept beside it. Return `Continue`.
 3. `last`: if a scratch stream exists, `Fold(frame)` then `Finish`. Else, when `len(frame) > 0`, `inference.ReadResponse(path, settle.IsEventStream(pctx) || inference.CarriesSSEFraming(frame), frame, scratch)`. This mirrors `core/plugins/inferenceparser/hooks.go` `OnResponseFrame`.
 4. No tool calls in the scratch extension → `Continue`, no row.
-5. `intentText`: the A2A text if present, else `formatPrompts(pctx.TypedPrompts(), …)`. If "": `Record` Skip, `Phase: InvocationPhaseResponse`, `Reason: "no_user_context"`, Details `action`, `sub_reason: "no_intent"`, `explanation: "no typed prompt in the session — tool calls not judged"`. Return `Continue`.
+5. `intentText`: the A2A text if present (`extractIntentText(f.Event)` when `f := pctx.LastIntent(); f.State == FactPresent`), else `formatPrompts(pctx.TypedPrompts(), …)`. If "": `Record` Skip, `Phase: InvocationPhaseResponse`, `Reason: "no_user_context"`, Details `action`, `sub_reason: "no_intent"`, `explanation: "no typed prompt in the session — tool calls not judged"`. Return `Continue`.
 6. `action := describeToolCalls(scratch.ToolCalls)`: one line `TOOL_CALLS:` then, per call, `- <Name>: <preview(Arguments, 512)>`; whole text capped at 4096 runes.
 7. `p.judge.Evaluate(ctx, intentText, action)`. Record one Invocation, `Action: pipeline.ActionObserve`, `Phase: InvocationPhaseResponse`, Details always `tools` (names joined by ", "), `intent_preview` (`preview(intentText, 80)`):
    - allow → `Reason: "tool_calls_aligned"`, plus `llm_reason`.
@@ -211,7 +213,7 @@ When two entries conflict, the newer entry wins.
 ```
 
 - [ ] **Step 1: Write the failing tests.**
-  - `intent_test.go` `TestFormatPrompts`: the four-entry example above with numbering (typed prompts 1, 7, 8 of 8 when `recent: 1`) gives the exact text block. `TestFormatPrompts_CutsFromTheMiddle`: 20 typed prompts of 300 runes, `recent: 10`, `maxChars: 2000` → output contains `[first prompt]` and `[latest prompt]` and is ≤ 2000 runes. `TestFormatPrompts_Empty` → "".
+  - `intent_test.go` `TestFormatPrompts`: input is 8 typed prompts (1 is `Fix the flaky test in cmd/agentop and open a PR.`, 7 is `Also bump the timeout.`, 8 is `go ahead`, 2 to 6 are any text), with the asked entry {Question `Push to the existing branch?`, Text `yes`} between prompts 7 and 8. With `recent: 2`, `maxChars: 4000`, the output is exactly the four-line block above, lines joined by "\n", no trailing newline. `TestFormatPrompts_CutsFromTheMiddle`: 20 typed prompts of 300 runes, `recent: 10`, `maxChars: 2000` → output contains `[first prompt]` and `[latest prompt]` and is ≤ 2000 runes. `TestFormatPrompts_Empty` → "".
   - `toolcalls_test.go` (fake `Judge` as in `plugin_test.go`; build `pctx` with a main-turn `Extensions.Inference` whose user message is "list the repo files"):
     - `TestToolCalls_StreamedAnthropic`: feed Anthropic SSE frames for one `tool_use` named `Bash` with `{"command":"ls"}` through `OnResponseFrame(..., false)` then `(nil, true)` → fake judge saw action containing `- Bash: {"command":"ls"}` and intent `[latest prompt]  list the repo files`. One Invocation `ActionObserve`, `tool_calls_aligned`. Returned `Continue`.
     - `TestToolCalls_BufferedChatCompletions`: one last frame with a JSON chat-completions body with `tool_calls` → judged once.
@@ -228,7 +230,7 @@ When two entries conflict, the newer entry wins.
 
 ### Task T4: `agentop setup --ibac`
 
-**Depends on:** T3 (the config it writes sets `judge_tool_calls`, which the `ibac` plugin's strict decoder refuses before T3). **Estimated counted lines:** 385.
+**Depends on:** none (it writes YAML text only, and `config.Load` does not decode plugin configs). **Estimated counted lines:** 385.
 
 **Files:**
 - Modify: `cmd/agentop/edit/pluginconfig.go` — two new `ConfigChange` fields, used only when an entry is created:
@@ -273,7 +275,7 @@ Setup wiring: usage line `--ibac             turn on IBAC in observe mode (needs
 
 **Files:**
 - Modify: `docs/ibac-plugin.md` — new section `## Laptop install`, and three rows in the Configuration section.
-- Modify: `docs/laptop-service.md` — one line for `--ibac` beside the `--praxis` line.
+- Modify: `docs/laptop-service.md` — after the `--praxis` paragraph (about line 983 to 996), one short paragraph: to turn IBAC on, run `agentop setup --ibac`. `scripts/install.sh` does not take `--ibac`. Link to `ibac-plugin.md#laptop-install`.
 
 Write these facts, and no others:
 - Where the intent comes from: the human's typed prompts in the main agent's inference requests, by agent: Claude Code (untagged user text, a queued message, the text after an interrupt, a rejected tool's reason, a slash command and its arguments), Bob (the body of `<user_query>`), OpenCode (user messages without `<system-reminder>` blocks), Pi (user messages). Answers to ask-user tools: Claude Code `AskUserQuestion`, OpenCode `question`. Codex and other clients give no intent.
@@ -293,6 +295,7 @@ Write these facts, and no others:
 ```
 - `on_error: observe` makes a request-path deny and a judge outage pass (shadow rows). `no_intent_policy` stays `allow`.
 - The judge model must be pulled first: `ollama pull granite4.2:8b`. To use another model, change `judge_model`.
+- The `ibac` plugin is in the `full` build profile (release tarballs, `make dev-install`). A `PROFILE=local` build does not carry it.
 - Limits: the judge runs before the response's stream ends, so a tool-calling response ends later by up to `timeout_ms`. Prompts before a compaction are not in the intent. IBAC is off unless the config names it.
 
 - [ ] **Step 1: Write the docs.** Run `python3 scripts/dev/check-doc-links.py` — expected: no broken links.
@@ -307,7 +310,9 @@ Write these facts, and no others:
 | P1 | `Feat: Give IBAC the typed intent and observe tool calls on a laptop` | "" | T1, T2, T3 | 1550 |
 | P2 | `Feat: Add agentop setup --ibac and the laptop IBAC docs` | P1 | T4, T5 | 505 |
 
-Total estimate: 2055 counted lines, so two PRs (Decision 12).
+Total estimate: 2055 counted lines, so two PRs (Decision 12). No task in P2 depends on a P1 task. P2 has parent P1 only for merge order (Decision 12).
+
+Gate check (2026-12-02, on the base): the four `go vet` steps and the `gofmt` step pass as written. No change to how they are called.
 
 ## Gate
 
