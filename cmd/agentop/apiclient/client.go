@@ -261,6 +261,51 @@ func (c *Client) ContentExport(ctx context.Context, sessions []string, since str
 	return c.getBody(ctx, "/v1/content-export?"+q.Encode())
 }
 
+// SessionLabels is one session's model calls and labels, from GET /v1/content-labels.
+type SessionLabels struct {
+	Calls  int      `json:"calls"`
+	Labels []string `json:"labels,omitempty"`
+}
+
+// ContentLabels is GET /v1/content-labels: which label checks are on, and each session's model
+// calls and labels, read from the content without exporting it.
+type ContentLabels struct {
+	GatewayCheck bool                     `json:"gatewayCheck"`
+	MarkerCheck  bool                     `json:"markerCheck"`
+	ClientCheck  bool                     `json:"clientCheck"`
+	Sessions     map[string]SessionLabels `json:"sessions"`
+}
+
+// ContentLabels fetches the labels of sessions (every archived one when sessions is empty), over
+// the calls within since ("" for all), as an export with the same since would hold them. It
+// reads the archive's content, so it can take a while on a large one; the proxy answers only a
+// caller on its own machine. A proxy from before the route is ErrNotFound.
+func (c *Client) ContentLabels(ctx context.Context, sessions []string, since string) (ContentLabels, error) {
+	q := url.Values{}
+	for _, id := range sessions {
+		if id != "" {
+			q.Add("session", id)
+		}
+	}
+	if since != "" {
+		q.Set("since", since)
+	}
+	path := "/v1/content-labels"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	body, err := c.getBody(ctx, path)
+	if err != nil {
+		return ContentLabels{}, err
+	}
+	defer body.Close()
+	var out ContentLabels
+	if err := json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&out); err != nil {
+		return ContentLabels{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return out, nil
+}
+
 // ContentExportLabelsTrailer is the trailer a content export ends on: the labelled sessions and
 // whether the gateway check was on (ExportLabels).
 const ContentExportLabelsTrailer = "Cortex-Export-Labels"

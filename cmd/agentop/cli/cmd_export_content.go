@@ -13,7 +13,11 @@ import (
 	"slices"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/term"
+
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
+	"github.com/rossoctl/cortex/cmd/agentop/exportpick"
 )
 
 // runExportContent is `cortex export-content`: one session's model calls WITH THEIR CONTENT, as
@@ -31,6 +35,8 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	since := fs.String("since", "", "export only calls newer than this far back, such as 168h or 7d")
 	raw := fs.Bool("raw", false, "export the content UNREDACTED (only this machine can ask for it)")
 	endpoint := fs.String("endpoint", "", "session API URL of the proxy (default: the Cortex installed on this machine)")
+	list := fs.Bool("list", false, "list the sessions you can export, with their project, calls, tokens and labels, and exit")
+	choose := fs.Bool("choose", false, "choose the sessions on a screen, then export them to --out")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `cortex export-content — a session's model calls with their content
 
@@ -39,6 +45,14 @@ Usage:
   cortex export-content --session ID --out F      write to a file; --force overwrites
   cortex export-content --session ID --gzip --out F.gz
   cortex export-content --session ID --raw        unredacted (see below)
+  cortex export-content --choose --out F          choose the sessions on a screen, then export
+  cortex export-content --list                    the sessions you can export, one per line
+
+--choose lists the sessions the archive holds, grouped by the folder they ran in, each with
+its date, length, model calls, tokens and labels (! marks a labelled one). Nothing is chosen
+at first: space chooses a session, or every session of a project; enter shows what will be
+exported, and y exports it. A subagent's session goes with the session that started it. --list
+prints the same rows as tab-separated text, for choosing the ids by hand.
 
 Each line is one model call as Inference-Perf's wire format reads it: the forwarded
 request, the response as the upstream sent it (a stream stays a stream, event by event),
@@ -124,10 +138,7 @@ Flags:
 		fmt.Fprintf(stderr, "cortex export-content: unexpected argument %q — write the export to a file with --out\n", fs.Arg(0))
 		return 2
 	}
-	if len(sessions.ids) == 0 {
-		fmt.Fprintln(stderr, "cortex export-content: name a session with --session; `cortex export` lists every session's events")
-		return 2
-	}
+	// The output flags are checked first, so --choose never asks for a choice it cannot write.
 	if *force && *out == "" {
 		fmt.Fprintln(stderr, "cortex export-content: --force is for --out")
 		return 2
@@ -139,6 +150,81 @@ Flags:
 	}
 	if !*gzipOut && gzNamed {
 		fmt.Fprintf(stderr, "cortex export-content: %s ends in .gz; add --gzip, or drop the suffix\n", *out)
+		return 2
+	}
+	if *list || *choose {
+		switch {
+		case *list && *choose:
+			fmt.Fprintln(stderr, "cortex export-content: --list and --choose are two ways to pick; use one")
+			return 2
+		case len(sessions.ids) > 0:
+			fmt.Fprintln(stderr, "cortex export-content: --list and --choose pick the sessions themselves; drop --session")
+			return 2
+		case *list && (*out != "" || *gzipOut || *force || *raw):
+			fmt.Fprintln(stderr, "cortex export-content: --list writes no export; drop --out, --gzip, --force and --raw")
+			return 2
+		case *choose && *out == "":
+			fmt.Fprintln(stderr, "cortex export-content: --choose writes to a file; give it with --out")
+			return 2
+		case *choose && !chooseOnTerminal():
+			fmt.Fprintln(stderr, "cortex export-content: --choose needs a terminal; use --list, then --session")
+			return 2
+		}
+		if _, err := os.Lstat(*out); *choose && !*force && err == nil {
+			fmt.Fprintf(stderr, "cortex export-content: %s already exists; --force overwrites it\n", *out)
+			return 1
+		}
+	}
+	if *list || *choose {
+		target := *endpoint
+		if target == "" {
+			target = localSessionEndpoint()
+		}
+		if target == "" {
+			fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
+			return 1
+		}
+		groups, checksOff, clientHint, err := exportGroups(apiclient.New(target), *since, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+			if errors.Is(err, apiclient.ErrNotFound) {
+				fmt.Fprintln(stderr, "  this proxy has no session archive, or predates /v1/content-labels (`cortex update`)")
+			}
+			return 1
+		}
+		if *list {
+			if err := exportpick.WriteList(stdout, groups); err != nil {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+				return 1
+			}
+			if checksOff != "" {
+				fmt.Fprintln(stderr, "  "+checksOff)
+			}
+			if clientHint != "" {
+				fmt.Fprintln(stderr, "  "+clientHint)
+			}
+			return 0
+		}
+		pm := exportpick.New(groups, checksOff, *out).WithHint(clientHint)
+		if *since != "" {
+			pm = pm.WithWarnings("Only the calls of the last " + *since + " are exported (--since); the counts and labels are for those.")
+		}
+		if *raw {
+			pm = pm.WithWarnings("UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine.")
+		}
+		picked, err := runPicker(pm)
+		if err != nil {
+			fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+			return 1
+		}
+		if !picked.Confirmed() {
+			fmt.Fprintln(stderr, "  nothing exported")
+			return 0
+		}
+		sessions.ids = picked.Chosen()
+	}
+	if len(sessions.ids) == 0 {
+		fmt.Fprintln(stderr, "cortex export-content: name a session with --session, or pick them with --choose or --list")
 		return 2
 	}
 	if *raw {
@@ -218,6 +304,50 @@ Flags:
 		fmt.Fprintln(stderr, "  label summary unavailable (an older Cortex, or something on the way dropped it); each line's labels are in cortex.labels")
 	}
 	return 0
+}
+
+// exportGroups fetches the sessions the archive holds and their labels, for --list and --choose.
+// The labels are read from the content, which takes a while on a large archive, so it says so.
+//
+// clientHint is "" when client names are set, and otherwise where to add them: each person keeps
+// their own list, on their own machine.
+func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups []exportpick.Group, checksOff, clientHint string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+	defer cancel()
+	list, err := c.ListSessionsArchived(ctx)
+	if err != nil {
+		return nil, "", "", err
+	}
+	fmt.Fprintln(stderr, "  checking each session's labels…")
+	labels, err := c.ContentLabels(ctx, nil, since)
+	if err != nil {
+		return nil, "", "", err
+	}
+	home, _ := os.UserHomeDir()
+	if !labels.ClientCheck {
+		path := "~/.cortex/export-clients.txt"
+		if home != "" {
+			path = filepath.Join(home, ".cortex", "export-clients.txt")
+		}
+		clientHint = exportpick.ClientHint(path)
+	}
+	return exportpick.Build(list.Sessions, labels, home), exportpick.ChecksOff(labels.GatewayCheck, labels.MarkerCheck, labels.ClientCheck), clientHint, nil
+}
+
+// chooseOnTerminal reports whether --choose can draw its screen: stdin and stderr are terminals.
+// A var so tests can say yes.
+var chooseOnTerminal = func() bool {
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd())
+}
+
+// runPicker runs the picker on the terminal, drawn on stderr, and returns it as it ended. A var
+// so tests can drive it without a terminal.
+var runPicker = func(m exportpick.Model) (exportpick.Model, error) {
+	final, err := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithAltScreen()).Run()
+	if err != nil {
+		return m, err
+	}
+	return final.(exportpick.Model), nil
 }
 
 // printExportLabels says which exported sessions are labelled, and by what, and when the gateway

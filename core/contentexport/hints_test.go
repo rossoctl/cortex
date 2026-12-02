@@ -3,6 +3,7 @@ package contentexport
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -86,5 +87,33 @@ func TestWrite_ALongSessionIsLabelledTruncated(t *testing.T) {
 		if want := i < 2; slices.Contains(ls, LabelTruncated) != want {
 			t.Errorf("line %d labels %v: truncated should be %v", i, ls, want)
 		}
+	}
+}
+
+// Scan gives a session the labels Write gives its lines, imported and truncated included, so the
+// picker and --list show them.
+func TestScan_ImportedAndTruncatedLabels(t *testing.T) {
+	old := maxEvents
+	maxEvents = 4
+	t.Cleanup(func() { maxEvents = old })
+	a := withArchive(t, func(s *session.Store) {
+		importedCall(s, sessA, "i1", `{"messages":[]}`)
+		for _, id := range []string{"r1", "r2", "r3"} {
+			call(s, sessB, id, `{"messages":[]}`, `{"content":[]}`)
+		}
+		call(s, sessC, "c1", `{"messages":[]}`, `{"content":[]}`)
+	})
+	res, err := Scan(context.Background(), a, Filter{Sessions: []string{sessA, sessB, sessC}, Identity: testConfig(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls := res.Sessions[sessA].Labels; !slices.Contains(ls, LabelImported) {
+		t.Errorf("A %v: want imported", ls)
+	}
+	if ls := res.Sessions[sessB].Labels; !slices.Contains(ls, LabelTruncated) {
+		t.Errorf("B %v: want truncated", ls)
+	}
+	if ls := res.Sessions[sessC].Labels; slices.Contains(ls, LabelImported) || slices.Contains(ls, LabelTruncated) {
+		t.Errorf("C %v: want neither", ls)
 	}
 }
