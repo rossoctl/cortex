@@ -12,6 +12,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins/inferenceparser"
 	"github.com/rossoctl/cortex/core/session"
 )
 
@@ -515,5 +516,59 @@ func TestBufferedModeStillOverridesMode(t *testing.T) {
 	}
 	if rs[2].GetModeOverride().GetResponseBodyMode() != extprocfilterv3.ProcessingMode_BUFFERED {
 		t.Errorf("response headers ModeOverride = %v, want BUFFERED", rs[2].ModeOverride)
+	}
+}
+
+// A stream that ends in the middle of a collected response (no end_of_stream, no trailers)
+// gives the teardown flush the bytes that arrived: the row has their usage and BytesDown.
+func TestFullDuplex_TornCollectedResponseRecordsCollectedBody(t *testing.T) {
+	srv, store := newStreamedServer(t)
+	srv.FullDuplex = true
+	reqs := tornStreamRequests()
+	body := reqs[len(reqs)-1].GetResponseBody().Body
+	reqs = append(reqs[:len(reqs)-1], fdChunks(body, 7, false, fdResponseBody)...)
+
+	runFD(t, srv, reqs)
+
+	ev := responseEvent(t, store)
+	if ev == nil {
+		t.Fatal("no response row for a torn collected response")
+	}
+	if ev.BytesDown != int64(len(body)) {
+		t.Errorf("BytesDown = %d, want %d", ev.BytesDown, len(body))
+	}
+	if ev.Inference == nil || ev.Inference.InputTokens != 1000 {
+		t.Errorf("Inference = %+v, want the collected body's 1000 input tokens", ev.Inference)
+	}
+	if ev.Truncated {
+		t.Error("Truncated = true on a response under the cap")
+	}
+}
+
+// A stream that ends in the middle of an over-cap response records one Truncated row and
+// runs no response phase: the body went out unread.
+func TestFullDuplex_TornOverCapResponseRecordsTruncatedRow(t *testing.T) {
+	counter := &responseCounter{}
+	srv, store := fdServer(t, inferenceparser.NewInferenceParser(), counter)
+	srv.MaxBodyBytes = 1 << 20
+	body := bytes.Repeat([]byte("a"), 2<<20)
+	reqs := append(splitStreamRequests()[:2],
+		fdResponseHeaders(":status", "200", "content-type", "application/json"))
+	reqs = append(reqs, fdChunks(body, 64<<10, false, fdResponseBody)...)
+
+	runFD(t, srv, reqs)
+
+	ev := responseEvent(t, store)
+	if ev == nil {
+		t.Fatal("no response row for a torn over-cap response")
+	}
+	if !ev.Truncated {
+		t.Error("Truncated = false")
+	}
+	if ev.BytesDown != 2<<20 {
+		t.Errorf("BytesDown = %d, want %d", ev.BytesDown, 2<<20)
+	}
+	if got := counter.count(); got != 0 {
+		t.Errorf("response phases = %d, want 0 for a body relayed unread", got)
 	}
 }

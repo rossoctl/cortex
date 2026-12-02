@@ -232,14 +232,16 @@ func (s *Server) fdPassTruncated(fd *fullDuplexState, head *extprocv3.Processing
 }
 
 // tornStream gives a response that was being collected when the stream ended its collected
-// bytes, so the flush in Process finalizes over the body that arrived. nil-safe.
-func (fd *fullDuplexState) tornStream(pctx *pipeline.Context) {
+// bytes, so the flush in Process finalizes over the body that arrived. It reports whether it
+// did: no frame of that body has been dispatched yet. nil-safe.
+func (fd *fullDuplexState) tornStream(pctx *pipeline.Context) bool {
 	if fd == nil || !fd.respCollect {
-		return
+		return false
 	}
 	pctx.ResponseBody = fd.respBody
 	pctx.ResponseBytes += int64(len(fd.respBody))
 	fd.respBody, fd.respCollect = nil, false
+	return true
 }
 
 // recordOverCapRequest records the request row and the 413 response row of a request over

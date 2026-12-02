@@ -133,7 +133,7 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		if requestDirection == "inbound" {
 			p = s.InboundPipeline
 		}
-		fd.tornStream(pctx)
+		torn := fd.tornStream(pctx)
 		// THE FALLBACK FOR A RESPONSE WHOSE LAST BODY MESSAGE NEVER SAID end_of_stream, and the
 		// reason gating on that flag is safe at all: Envoy omits it when TRAILERS follow, and this
 		// server asks for no trailer phase, so it can legitimately never arrive. Without this such
@@ -217,6 +217,10 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 				// only the terminal frame, since its frames went out per message.
 				finalCtx, cancelFinal := httpx.TeardownContext(ctx)
 				defer cancelFinal()
+				if torn {
+					// full_duplex collected the SSE events unread: dispatch the complete ones first.
+					_ = dispatchBufferedFrames(finalCtx, p, pctx, false)
+				}
 				dispatchTerminalFrame(finalCtx, p, pctx)
 			}
 			s.recordResponseSession(pctx, requestDirection)
