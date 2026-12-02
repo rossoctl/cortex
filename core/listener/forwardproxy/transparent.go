@@ -195,6 +195,16 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 	// itself, not a memo hit: a re-dial would only repeat it, so tunnelOrDial
 	// closes with it instead.
 	var dialFail, freshDialFail error
+	if ref := (*egressguard.Refusal)(nil); errors.As(err, &ref) {
+		// This process's own listener (Server.Self): refused, and never handed to the bridge.
+		// As the guard's refusal above: recorded, with no status sent on this path.
+		slog.Warn("transparent-proxy: destination refused by own-listener check", "host", pipeline.SanitizeLogValue(host),
+			"dst", dst, "addr", ref.Addr.String())
+		pctx.StatusCode = http.StatusForbidden
+		tl.open(pipeline.TunnelDestPrivate)
+		tl.close(http.StatusForbidden, &pipeline.EventError{Kind: pipeline.ErrorKindDestinationPrivate, Message: ref.Error()}, 0, 0)
+		return
+	}
 	if err != nil {
 		if !s.bridgeable(dst) {
 			slog.Warn("transparent-proxy: upstream dial failed", "host", pipeline.SanitizeLogValue(host), "dst", dst, "error", err)

@@ -71,9 +71,13 @@ func (s *Server) dialUpstream(dialTarget string, bridgeable bool) (net.Conn, err
 		s.dialMu.Unlock()
 	}
 
-	conn, err := dialTCP("tcp", dialTarget, connectDialTimeout)
+	conn, err := s.Self.WrapDialTimeout(dialTCP)("tcp", dialTarget, connectDialTimeout)
 	if err == nil {
 		return conn, nil, false
+	}
+	var ref *egressguard.Refusal
+	if errors.As(err, &ref) {
+		return nil, err, false // a refusal is no failure to remember, and no bridge may take it
 	}
 	if bridgeable {
 		s.dialMu.Lock()
@@ -92,6 +96,28 @@ func (s *Server) dialUpstream(dialTarget string, bridgeable bool) (net.Conn, err
 	return nil, err, false
 }
 
+// refuseConnect answers a CONNECT whose destination was refused, by the egress guard or by the
+// own-listener check (by names which, for the log), with 403 destination_private and its rows.
+func refuseConnect(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog, ref *egressguard.Refusal, by string) {
+	slog.Warn("forward-proxy: CONNECT destination refused by "+by,
+		// Sanitized like the Debug line in serveOutbound: r.Host is client-controlled and lands
+		// in a log file.
+		"host", pipeline.SanitizeLogValue(r.Host), "addr", ref.Addr.String())
+	// A policy answer, not a failed exchange. skip_hosts destinations are refused too (a bypass
+	// must not become an SSRF bypass), and tl's rows are no-ops for them, exactly as the dial
+	// failure's are.
+	httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
+		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
+	// The 426 rule again: a delivered 403 the Finisher reads as an allow, because the guard did
+	// what it was configured to.
+	pctx.StatusCode = http.StatusForbidden
+	tl.open(pipeline.TunnelDestPrivate)
+	tl.close(http.StatusForbidden, &pipeline.EventError{
+		Kind:    pipeline.ErrorKindDestinationPrivate,
+		Message: ref.Error(),
+	}, 0, 0)
+}
+
 // tunnelOrDial serves a tunnel whose pre-dialed upstream is gone — the bridge
 // declined the connection, or fell open after the origin probe failed — by dialing
 // fresh: a working dial tunnels normally, a failing one closes the client with the
@@ -105,7 +131,7 @@ func (s *Server) tunnelOrDial(clientConn net.Conn, dialTarget string, tl *tunnel
 		tl.close(http.StatusOK, dialError(fail), 0, 0)
 		return
 	}
-	up2, derr := dialTCP("tcp", dialTarget, connectDialTimeout)
+	up2, derr := s.Self.WrapDialTimeout(dialTCP)("tcp", dialTarget, connectDialTimeout)
 	if derr != nil {
 		_ = clientConn.Close()
 		tl.close(http.StatusOK, dialError(derr), 0, 0)
@@ -392,23 +418,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if cerr != nil {
 			var ref *egressguard.Refusal
 			if errors.As(cerr, &ref) {
-				slog.Warn("forward-proxy: CONNECT destination refused by egress guard",
-					// Sanitized like the Debug line in serveOutbound: r.Host is
-					// client-controlled and lands in a log file.
-					"host", pipeline.SanitizeLogValue(r.Host), "addr", ref.Addr.String())
-				// A policy answer, not a failed exchange. skip_hosts destinations
-				// are refused too — a bypass must not become an SSRF bypass — and
-				// tl's rows are no-ops for them, exactly as the dial failure's are.
-				httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-					fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
-				// The 426 rule again: a delivered 403 the Finisher reads as an
-				// allow, because the guard did what it was configured to.
-				pctx.StatusCode = http.StatusForbidden
-				tl.open(pipeline.TunnelDestPrivate)
-				tl.close(http.StatusForbidden, &pipeline.EventError{
-					Kind:    pipeline.ErrorKindDestinationPrivate,
-					Message: ref.Error(),
-				}, 0, 0)
+				refuseConnect(w, r, pctx, tl, ref, "egress guard")
 				return
 			}
 			// Not a refusal: the name would not resolve. Same shape as a dial
@@ -451,6 +461,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// connection made itself, not a memo hit: re-dialing would only repeat it
 	// behind the 200 the client already has, so tunnelOrDial closes with it.
 	var dialFail, freshDialFail error
+	if ref := (*egressguard.Refusal)(nil); errors.As(err, &ref) {
+		// This process's own listener (Server.Self): refused, and never handed to the bridge.
+		refuseConnect(w, r, pctx, tl, ref, "own-listener check")
+		return
+	}
 	if err != nil {
 		if !bridgeable {
 			slog.Warn("forward-proxy: CONNECT upstream dial failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
