@@ -18,6 +18,12 @@ replay or a benchmark. Inference-Perf ignores the `cortex` object.
 **Treat an export as sensitive.** Redaction removes secrets and the identities listed below,
 but the export still holds what was asked and what was answered.
 
+**What is default.** Every requested session and every model call in it is exported, and
+redaction is the only change made to the content. Nothing is left out to suit a later use:
+the export [labels](#labels) what someone building a dataset may want to filter (a call outside
+the approved gateways, a confidentiality marking, an imported call, a long session), and that
+filtering happens later, outside Cortex. Which sessions to export is your own choice.
+
 - [Export a session](#export-a-session)
 - [What a line contains](#what-a-line-contains)
 - [The `cortex` object](#the-cortex-object)
@@ -111,6 +117,8 @@ not tell the two apart.
 | `capture` | Set when the content is not all here: `missing` (no capture), `missing-response` (the request only), `undecodable` (an encoding Cortex does not read) |
 | `responseTruncated` | `true` when the response was captured cut short |
 | `raw` | `true` when the line was exported without redaction |
+| `labels` | The label checks the call failed: `outside-gateway`, `confidential-marker`, `client-name`, `imported`, `truncated`. Never what matched. Absent when none did. See [Labels](#labels) |
+| `gateway` | The entry of `export-gateways.txt` that approved the call's host, as listed (not the host itself, which can be under the entry). Absent when the gateway check is off or the host is not approved |
 
 The three prompt token counts are a split, not a total. Add them for the whole prompt.
 
@@ -207,6 +215,72 @@ A replay to the same provider must drop those blocks before it resends the call.
 **`--raw` turns all of this off.** Each line then says `"raw": true`, and the command warns on
 stderr. Use it only for a file that stays on this machine.
 
+## Labels
+
+The export labels a call that went outside the gateways you approve, or whose content holds a
+confidentiality marking or a client's name. A label never leaves a call out. It is there for
+whoever builds a dataset from the export to decide on. A session is labelled when any of its
+calls is, and `cortex export-content` lists the labelled sessions when it ends.
+
+The checks come from three lists, beside the redact lists in the `~/.cortex` of the account
+Cortex runs as, one entry per line, with `#` starting a comment:
+
+| File | Holds | Label |
+|---|---|---|
+| `export-gateways.txt` | The approved gateways' hosts, such as `gateway.example.com`. A host under a listed domain is approved too | `outside-gateway` |
+| `export-markers.txt` | Confidentiality markings, as phrases, such as `Example Confidential` | `confidential-marker` |
+| `export-clients.txt` | Client and customer names | `client-name` |
+
+As with the redact lists, only the files count. None has a default. With no entry in a list its check is off, and `cortex export-content` says
+so. A list that cannot be read stops the export.
+
+Two labels need no list:
+
+- `imported`: an import wrote the call (`cortex import`, from a transcript on disk), so Cortex
+  never saw its traffic and has no gateway for it.
+- `truncated`: the call's session is longer than the export reads (see
+  [its limits](#what-it-leaves-out-and-its-limits)), so the session's oldest calls are not in
+  the export. Every exported line of that session carries it.
+
+**Your client names stay on your machine.** Add the clients and customers you work with to
+`export-clients.txt` in the `.cortex` folder of your home folder (on Windows,
+`%USERPROFILE%\.cortex\export-clients.txt`), or of the account Cortex runs as if that is another
+one. One name per line, such as `Globex Holdings`, in any case. A line starting with `#` is a
+comment. The file is UTF-8, or UTF-16 with a byte-order mark. Only the Cortex on this machine
+reads it, at each export:
+
+- the file and its names never leave this machine;
+- the export carries only the label `client-name`, never the name that matched;
+- warnings about the list do not name an entry.
+
+A listed client's name is labelled, not replaced: to also replace it in the export, add it to
+`redact-terms.txt` too.
+
+- **The checks read the content as recorded**, before redaction. So a client's name that the
+  terms list also replaces still labels its call, and a raw export is labelled as a redacted one
+  is.
+- **A phrase matches in any case, as whole words.** Between its words may stand any white space
+  or Unicode space, a line break included, a hyphen, and light markup (`**`, `_`, `&nbsp;`, a
+  short HTML tag). The text is compatibility-folded first, so a ligature or a full-width letter
+  matches, and a zero-width space or soft hyphen inside a word is ignored. A phrase of two
+  characters, such as a client named `HP`, matches only as written. One of one character is
+  ignored.
+- **A streamed response is also read as its deltas joined**, so a phrase that the model sent
+  across events still matches.
+- **The gateway is the host the call was sent to.** A call with no recorded host is outside. A
+  name entry approves itself and the hosts under it, and an address entry only that address. An
+  entry with no dot, such as `com`, is ignored with a warning. The entry that approved a call is
+  kept in `cortex.gateway`, so a receiver can check it again.
+- **Not read:** images, audio and documents (a marking inside a PDF or an image), text encoded
+  some other way (base64), the request's path and query, and look-alike letters from another
+  script. A call whose content was not captured is checked for its gateway only.
+
+Over HTTP, the export ends on a `Cortex-Export-Labels` trailer: JSON with `gatewayCheck`,
+`markerCheck`, `clientCheck`, `labelled` (how many sessions are labelled), `truncatedSessions`
+(how many sessions are longer than the export reads; absent when none), and `sessions`, the
+labels of as many of them as fit in about 3 KB, with `truncated` set when some are left out.
+Every line's labels are in the export itself.
+
 ## Join it with the content-free export
 
 The two exports describe the same calls, and they share keys:
@@ -244,7 +318,8 @@ when it was taken, and a session's calls past its limits. See
   archived before it exports as usual.
 - **A call recorded without its content** is a line marked in `cortex.capture`, never left out.
 - **A long session.** Cortex reads at most the newest 200,000 events of one session, so the
-  oldest calls of a longer session are not exported. Nothing in the output says so yet.
+  oldest calls of a longer session are not exported. Its lines are labelled `truncated`, and
+  `cortex export-content` says how many sessions were.
 - **Redaction is best effort**, as above. Read an export before you share it. These forms are
   known to keep an owner or a repository:
   - A repository name written again without its owner, such as a checkout's folder name, is

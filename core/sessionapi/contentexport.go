@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/rossoctl/cortex/core/contentexport"
@@ -80,6 +82,8 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 	// Content: never kept by a browser or a cache, never sniffed as something else.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// The label summary comes after the lines, as a trailer: it is known only once every line is.
+	w.Header().Set("Trailer", labelsTrailer)
 	cw := &flushWriter{ResponseWriter: w}
 	st, err := contentexport.Write(s.archive, cw, f)
 	if err != nil {
@@ -107,6 +111,54 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 	if len(st.Withheld) > 0 {
 		slog.Info("sessionapi: content export: sessions withheld by their opt-out", "sessions", st.Withheld)
 	}
+	w.Header().Set(labelsTrailer, labelsSummary(st))
+}
+
+// labelsTrailer is the trailer the content export ends on: its label summary (labelsSummary).
+const labelsTrailer = "Cortex-Export-Labels"
+
+// maxTrailerBytes bounds the label summary. Go's client reads a chunked body's trailer into a
+// 4 KiB buffer and fails the whole body past it ("suspiciously long trailer"), so the summary
+// stays well under that: the counts always, and as many sessions as fit.
+const maxTrailerBytes = 3000
+
+// labelsSummary is the label summary as JSON: which checks were on, how many sessions are
+// labelled, and the labels of as many of them, by id, as fit in maxTrailerBytes; truncated is set
+// when some are left out. Every line's labels are in the export itself. truncatedSessions counts
+// the sessions longer than the export reads, whose oldest calls are not in it (their lines carry
+// the truncated label); truncated is about this summary, not about them.
+func labelsSummary(st contentexport.Stats) string {
+	sum := struct {
+		GatewayCheck      bool                `json:"gatewayCheck"`
+		MarkerCheck       bool                `json:"markerCheck"`
+		ClientCheck       bool                `json:"clientCheck"`
+		Labelled          int                 `json:"labelled"`
+		TruncatedSessions int                 `json:"truncatedSessions,omitempty"`
+		Sessions          map[string][]string `json:"sessions,omitempty"`
+		Truncated         bool                `json:"truncated,omitempty"`
+	}{GatewayCheck: st.GatewayCheck, MarkerCheck: st.MarkerCheck, ClientCheck: st.ClientCheck, Labelled: len(st.LabelledSessions),
+		TruncatedSessions: len(st.Truncated)}
+	sum.Truncated = len(st.LabelledSessions) > 0 // set until every session fits
+	b, _ := json.Marshal(sum)
+	for _, id := range slices.Sorted(maps.Keys(st.LabelledSessions)) {
+		if sum.Sessions == nil {
+			sum.Sessions = map[string][]string{}
+		}
+		sum.Sessions[id] = st.LabelledSessions[id]
+		sum.Truncated = len(sum.Sessions) < len(st.LabelledSessions)
+		next, _ := json.Marshal(sum)
+		if len(next) > maxTrailerBytes {
+			delete(sum.Sessions, id)
+			sum.Truncated = true
+			break
+		}
+		b = next
+	}
+	if len(sum.Sessions) == 0 {
+		sum.Sessions = nil
+		b, _ = json.Marshal(sum)
+	}
+	return string(b)
 }
 
 // contentExportLocal answers only a caller on this machine, whatever the server is bound to
