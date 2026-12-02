@@ -44,7 +44,15 @@ type Cortex struct {
 	// toolCall records give this call's tool calls as callSeq, so a tool call that export has
 	// keeps the same session id, seq and callIndex in both. Absent when the call has no response record
 	// (aborted, or failed before one was recorded). Seqs start at 1, so 0 is never a real one.
-	ResponseSeq      uint64 `json:"responseSeq,omitempty"`
+	ResponseSeq uint64 `json:"responseSeq,omitempty"`
+	// Prompt is the number of the human instruction this call serves, as the session API's
+	// timeline numbers its prompts (Turn.Prompt, from 1): a prompt's tool loop, subagents and
+	// retries share it. Counted over the calls the export read: with since, or in a session cut
+	// at maxEvents, from the first prompt kept; the session API's timeline reads fewer events
+	// (50,000), so past that the two count from different starts. Absent for a call before the
+	// first prompt, a suggestion-mode or side call, and a client whose prompts are not derived
+	// (only Claude Code's are).
+	Prompt           int    `json:"promptIndex,omitempty"`
 	TtfbMs           int64  `json:"ttfbMs,omitempty"`
 	AgentRole        string `json:"agentRole,omitempty"`
 	Client           string `json:"client,omitempty"`
