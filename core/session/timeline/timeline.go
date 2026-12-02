@@ -107,6 +107,9 @@ type Turn struct {
 	// LiveTokens is an estimate of the tokens an open response has streamed until now. Only
 	// FillLive sets it.
 	LiveTokens int `json:"liveTokens,omitempty"`
+	// Prompt is the Index of the prompt the call belongs to (prompts.go). Absent for a call before
+	// the first prompt, a suggestion-mode call, and a session with no prompts (another agent's).
+	Prompt int `json:"prompt,omitempty"`
 
 	requestID string // pairs an open turn with its live stream in FillLive
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/rossoctl/cortex/core/redact/content"
 	"github.com/rossoctl/cortex/core/session"
 	"github.com/rossoctl/cortex/core/session/archive"
+	"github.com/rossoctl/cortex/core/session/timeline"
 	"github.com/rossoctl/cortex/core/session/toolpair"
 	"github.com/rossoctl/cortex/core/sessionexport"
 )
@@ -153,6 +154,18 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		st.Truncated = append(st.Truncated, id)
 	}
 	slices.Reverse(events) // Earlier walks newest first
+	// Each call's prompt, from the timeline, which wants the events in seq order: before the
+	// sort by time below.
+	prompts := map[uint64]int{} // by request seq
+	var last time.Time
+	if len(events) > 0 {
+		last = events[len(events)-1].At
+	}
+	for _, tu := range timeline.Build(id, events, last).Turns {
+		if tu.Prompt > 0 {
+			prompts[tu.Seq] = tu.Prompt
+		}
+	}
 	slices.SortStableFunc(events, func(x, y model.SessionEvent) int {
 		if c := x.At.Compare(y.At); c != 0 {
 			return c
@@ -181,6 +194,7 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		if err != nil {
 			return n, err
 		}
+		line.Cortex.Prompt = prompts[req.Seq]
 		if err := enc.Encode(line); err != nil {
 			return n, err
 		}
