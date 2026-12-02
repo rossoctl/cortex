@@ -1712,16 +1712,23 @@ each column is as wide as its widest cell. Each cell is the value that the `/` s
 the pane finds. The viewer draws the same value cut to its column. Two cells show more
 than the pane does: SESSION is the full id, and UNITS adds the API-equivalent dollars.
 
-The first line names the report and ends with the time at which the report read its
-data. A relative time such as `2h ago` in UPDATED is relative to that time. The first
-line of an events report also gives the lifetime cost of the session: the COST cell of
-the session on the sessions pane.
+A sessions report is the table alone. An events report starts with one line that names
+the session and gives its lifetime cost, the COST cell of the session on the sessions
+pane. The line ends with the time at which the report read its data. A relative time
+such as `2h ago` in UPDATED is relative to when the report ran.
 
 `agentop report sessions` prints every session that the proxy holds, the archive
 included. Its flags:
 
 - `--agent <name>`: only the sessions that the viewer lists under that agent scope, for
   example `claude-code`. `Other` lists the sessions that name no agent.
+- `--columns <list>`: the columns to print, comma-separated, in that order. The default
+  is the columns that the viewer shows for the list. A column prints when you name it,
+  even one that the viewer leaves out, such as AGENT when the list holds one agent.
+  `SAVED` names SAVED~, and `CTX` names CTX(1M), whose parentheses a shell would read as
+  a pattern. `--columns list` names every column.
+- `--sort <column>[:asc|:desc]`: order the rows by that column, ascending by default. A
+  figure sorts as a number, and UPDATED sorts by time. Ties keep the order of the viewer.
 - `--endpoint <URL>`: ask this proxy, as for `agentop cost`.
 - `--skip-claude-metadata`: do not read the transcripts of Claude Code for titles, as for
   `agentop observe`. Without it, the report waits for that read, which is about 0.7s on a
@@ -1743,6 +1750,7 @@ an open block does in the viewer. Its flags:
   on it.
 - `--no-tools`: print no tool rows. The report then does not ask for the timeline of the
   session.
+- `--skip-summary`: print the table alone, without the first line.
 - `--endpoint` and `--skip-claude-metadata`, as for `report sessions`.
 
 A wrong flag, an unknown column or an ambiguous `--session` exits 2. A request that the
@@ -1755,6 +1763,7 @@ report shows no prompt and no completion.
 
 ```sh
 agentop report sessions > sessions.txt
+agentop report sessions --columns session,title,updated,cost --sort cost:desc
 agentop report events --session dfbc34d1 --sort cost:desc
 agentop report events --session dfbc34d1 --columns '#,time,method,tokens,cost' --no-tools
 ```

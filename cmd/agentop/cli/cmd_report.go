@@ -16,9 +16,10 @@ import (
 const reportUsage = `agentop report — the viewer's panes as plain text
 
 Usage:
-  agentop report sessions [--agent NAME] [--endpoint URL] [--skip-claude-metadata]
+  agentop report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
+                          [--endpoint URL] [--skip-claude-metadata]
   agentop report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]
-                        [--no-tools] [--endpoint URL] [--skip-claude-metadata]
+                        [--no-tools] [--skip-summary] [--endpoint URL] [--skip-claude-metadata]
 
 "sessions" prints the sessions pane of ` + "`agentop observe`" + `: every session the proxy
 holds, its archive's included, with the pane's columns. "events" prints one session's
@@ -27,8 +28,8 @@ rows and its subagents' rows.
 
 Nothing is cut to fit: ids, titles, hosts and model names print whole, and the columns
 are as wide as they need to be. There is no colour and no terminal is needed, so the
-output can go to a file, a diff or an issue. The first line says when the report read
-its data, which is what a time such as "2h ago" in the UPDATED column is relative to.
+output can go to a file, a diff or an issue. A time such as "2h ago" in the UPDATED
+column is relative to when the report ran.
 
 A sessions report carries each session's title, and a title comes from what was typed
 into the agent: the same text the viewer shows. An events report shows no prompt or
@@ -109,7 +110,7 @@ func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, 
 		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
 		return tui.ReportOptions{}, 1
 	}
-	o := tui.ReportOptions{Client: apiclient.New(target), Version: displayVersion()}
+	o := tui.ReportOptions{Client: apiclient.New(target)}
 	if !*f.skipMetadata {
 		o.Harvest = claudeHarvester(stderr)
 	}
@@ -124,16 +125,27 @@ func reportSessions(args []string, stdout, stderr io.Writer) int {
 	agent := fs.String("agent", "",
 		"only this agent's sessions, as the viewer's agent scope lists them (claude-code, codex, …; "+
 			"Other for the sessions no agent is named for)")
+	columns := fs.String("columns", "",
+		"comma-separated `list` of columns to print, in that order (default: the viewer's); "+
+			"--columns list names them")
+	sortBy := fs.String("sort", "",
+		"order rows by this `column`, ascending, or COLUMN:desc (default: the viewer's order)")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `agentop report sessions — the sessions pane as plain text
 
 Usage:
-  agentop report sessions [--agent NAME] [--endpoint URL] [--skip-claude-metadata]
+  agentop report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
+                          [--endpoint URL] [--skip-claude-metadata]
+  agentop report sessions --columns list
 
-Columns: SESSION, TITLE, AGENT, SERVER, UPDATED, EVENTS, TOKENS, COST, SAVED~, UNITS,
-CTX(1M). AGENT, SERVER and UNITS print when the viewer would show them: AGENT when the
-list holds two agents, SERVER when the proxy routes between servers, UNITS when a session
-on a subscription saved usage-limit units. SESSION is the full id.
+The report is the table alone. Its columns are the viewer's: SESSION, TITLE, AGENT,
+SERVER, UPDATED, EVENTS, TOKENS, COST, SAVED~, UNITS, CTX(1M). AGENT, SERVER and UNITS
+print when the viewer would show them: AGENT when the list holds two agents, SERVER when
+the proxy routes between servers, UNITS when a session on a subscription saved
+usage-limit units. --columns prints any of them. SESSION is the full id.
+
+Column names are case-insensitive. SAVED names SAVED~, and CTX names CTX(1M). --sort
+orders numbers as numbers and UPDATED by time. Ties keep the viewer's order.
 
 Flags:
 `)
@@ -142,14 +154,34 @@ Flags:
 	if code, done := parseReportFlags(fs, args, name, stderr); done {
 		return code
 	}
+	if *columns == "list" {
+		if err := tui.WriteSessionColumns(stdout); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
+			return 1
+		}
+		return 0
+	}
+	report := tui.SessionsReport{Agent: *agent, Columns: splitColumns(*columns), Sort: *sortBy}
+	// Before the endpoint, so a wrong column is a flag error on a machine with no Cortex too.
+	if err := tui.CheckSessionsReport(report); err != nil {
+		return reportExit(name, err, stderr)
+	}
 	opts, code := common.options(name, stderr)
 	if code != 0 {
 		return code
 	}
+	report.ReportOptions = opts
 	ctx, cancel := context.WithTimeout(context.Background(), reportTimeout)
 	defer cancel()
-	err := tui.WriteSessionsReport(ctx, stdout, tui.SessionsReport{ReportOptions: opts, Agent: *agent})
-	return reportExit(name, err, stderr)
+	return reportExit(name, tui.WriteSessionsReport(ctx, stdout, report), stderr)
+}
+
+// splitColumns is a --columns value as names, nil for "".
+func splitColumns(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
 
 func reportEvents(args []string, stdout, stderr io.Writer) int {
@@ -166,12 +198,14 @@ func reportEvents(args []string, stdout, stderr io.Writer) int {
 		"order rows by this `column`, ascending, or COLUMN:desc (default: arrival order)")
 	noTools := fs.Bool("no-tools", false,
 		"print no tool rows, and do not ask the proxy for the session's timeline")
+	skipSummary := fs.Bool("skip-summary", false,
+		"print the table alone, without the first line that names the session, its cost and the read time")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `agentop report events — a session's events pane as plain text
 
 Usage:
   agentop report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]
-                        [--no-tools] [--endpoint URL] [--skip-claude-metadata]
+                        [--no-tools] [--skip-summary] [--endpoint URL] [--skip-claude-metadata]
   agentop report events --columns list
 
 One row per exchange, a request with its response, as the viewer shows them, and under
@@ -181,7 +215,7 @@ and a tool row stays under its exchange. Ties keep arrival order. # is the arriv
 order, so it cannot be sorted on.
 
 The first line names the session, then its lifetime cost (the sessions pane's COST),
-then when the report read its data.
+then when the report read its data. --skip-summary leaves it out.
 
 Flags:
 `)
@@ -201,11 +235,8 @@ Flags:
 		fmt.Fprintf(stderr, "%s: --session is required; `agentop report sessions` lists them\n", name)
 		return 2
 	}
-	var cols []string
-	if *columns != "" {
-		cols = strings.Split(*columns, ",")
-	}
-	report := tui.EventsReport{Session: *sessionID, Columns: cols, Sort: *sortBy, NoTools: *noTools, Warn: stderr}
+	report := tui.EventsReport{Session: *sessionID, Columns: splitColumns(*columns), Sort: *sortBy,
+		NoTools: *noTools, SkipSummary: *skipSummary, Warn: stderr}
 	// Before the endpoint, so a wrong column is a flag error on a machine with no Cortex too.
 	if err := tui.CheckEventsReport(report); err != nil {
 		return reportExit(name, err, stderr)

@@ -97,8 +97,8 @@ func rowsAsStrings(rows []table.Row) [][]string {
 func TestReportSessions_EachCellIsThePanesFullCell(t *testing.T) {
 	pane := reportSessionsModel()
 	pane.search = map[paneID]string{paneSessions: "a query that matches nothing"}
-	paneBuilt := pane.buildSessionsRows(0, false)
-	report := reportSessionsModel().buildSessionsRows(0, true)
+	paneBuilt := pane.buildSessionsRows(sessionsLayout{})
+	report := reportSessionsModel().buildSessionsRows(sessionsLayout{whole: true})
 
 	if !slices.EqualFunc(paneBuilt.cols, report.cols, func(a, b table.Column) bool { return a.Title == b.Title }) {
 		t.Fatalf("columns differ:\npane   %v\nreport %v", paneBuilt.cols, report.cols)
@@ -218,7 +218,23 @@ func reportLines(t *testing.T, out string) (title string, lines []string) {
 	return all[0], all[2:]
 }
 
-func TestWriteSessionsReport_WholeCellsAndTheReadTime(t *testing.T) {
+// sessionsLines is a sessions report's lines: the table, with no line above it.
+func sessionsLines(out string) []string {
+	return strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+}
+
+// writeSessions is the sessions report of r against api.
+func writeSessions(t *testing.T, api *fakeSessionAPI, r SessionsReport) []string {
+	t.Helper()
+	r.ReportOptions = reportOptions(t, api)
+	var out bytes.Buffer
+	if err := WriteSessionsReport(context.Background(), &out, r); err != nil {
+		t.Fatal(err)
+	}
+	return sessionsLines(out.String())
+}
+
+func TestWriteSessionsReport_WholeCellsAndNoTitleLine(t *testing.T) {
 	api := &fakeSessionAPI{sessions: reportSessionsFixture()}
 	var out bytes.Buffer
 	if err := WriteSessionsReport(context.Background(), &out, SessionsReport{ReportOptions: reportOptions(t, api)}); err != nil {
@@ -227,9 +243,9 @@ func TestWriteSessionsReport_WholeCellsAndTheReadTime(t *testing.T) {
 	if bytes.IndexByte(out.Bytes(), 0x1b) >= 0 {
 		t.Fatalf("an ESC byte in the report:\n%q", out.String())
 	}
-	title, lines := reportLines(t, out.String())
-	if want := " · sessions · " + reportReadAt(tlAt(0)); !strings.HasSuffix(title, want) {
-		t.Errorf("title = %q, want it to end %q", title, want)
+	lines := sessionsLines(out.String())
+	if !strings.HasPrefix(lines[0], "SESSION ") {
+		t.Errorf("first line = %q, want the table's header", lines[0])
 	}
 	var main string
 	for _, l := range lines {
@@ -260,12 +276,9 @@ func TestWriteSessionsReport_AgentScope(t *testing.T) {
 		SessionsReport{ReportOptions: reportOptions(t, api), Agent: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	title, lines := reportLines(t, out.String())
-	if !strings.Contains(title, " · agent=codex · ") {
-		t.Errorf("title = %q, want the scope", title)
-	}
-	if len(lines) != 2 || !strings.HasPrefix(lines[1], "0a1b2c3d-imported ") {
-		t.Errorf("rows = %q, want the codex session alone", lines)
+	lines := sessionsLines(out.String())
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "SESSION ") || !strings.HasPrefix(lines[1], "0a1b2c3d-imported ") {
+		t.Errorf("report = %q, want the header and the codex session alone", lines)
 	}
 
 	out.Reset()
@@ -273,8 +286,8 @@ func TestWriteSessionsReport_AgentScope(t *testing.T) {
 		SessionsReport{ReportOptions: reportOptions(t, api), Agent: "nobody"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, lines := reportLines(t, out.String()); !slices.Equal(lines, []string{"No session belongs to nobody."}) {
-		t.Errorf("body = %q", lines)
+	if lines := sessionsLines(out.String()); !slices.Equal(lines, []string{"No session belongs to nobody."}) {
+		t.Errorf("report = %q", lines)
 	}
 }
 
@@ -352,8 +365,9 @@ func TestWriteEventsReport_HeaderToolsAndCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	title, lines := reportLines(t, out.String())
-	if want := "a session (sess-1) · SESSION $32.16 · " + reportReadAt(tlAt(0)); !strings.HasSuffix(title, want) {
-		t.Errorf("title = %q, want it to end %q", title, want)
+	// The pane's header, without the viewer's name and version.
+	if want := "a session (sess-1) · SESSION $32.16 · " + reportReadAt(tlAt(0)); title != want {
+		t.Errorf("title = %q, want %q", title, want)
 	}
 	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "┗⚒") && strings.Contains(l, "Bash") }) {
 		t.Errorf("no tool row:\n%s", out.String())
@@ -562,5 +576,178 @@ func TestWriteReportTable(t *testing.T) {
 	}, "\n")
 	if out.String() != want {
 		t.Errorf("table =\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+// The sessions report's catalog is the pane's columns, in the pane's order. A pane column missing
+// here could not be asked for, and would drop out of the default report.
+func TestSessionsReportColumns_AreThePanes(t *testing.T) {
+	built := reportSessionsModel().buildSessionsRows(sessionsLayout{whole: true, every: true})
+	var pane, catalog []string
+	for _, c := range built.cols {
+		pane = append(pane, headerTitle(c))
+	}
+	for _, c := range sessionsReportColumns {
+		catalog = append(catalog, c.title)
+	}
+	if !slices.Equal(pane, catalog) {
+		t.Errorf("columns:\npane    %v\ncatalog %v", pane, catalog)
+	}
+}
+
+// Without --columns the report is the pane's table: building every column to choose from changes
+// no cell, and the columns the pane leaves out for this list (SERVER) stay out.
+func TestWriteSessionsReport_DefaultIsThePanesTable(t *testing.T) {
+	m := reportSessionsModel()
+	def := m.buildSessionsRows(sessionsLayout{whole: true})
+	cols := make([]reportColumn, len(def.cols))
+	for i, c := range def.cols {
+		cols[i] = reportColumn{title: strings.TrimSpace(c.Title), right: sessionsRightAligned[headerTitle(c)]}
+	}
+	var want, got bytes.Buffer
+	if err := writeReportTable(&want, cols, def.rows); err != nil {
+		t.Fatal(err)
+	}
+	every := m.buildSessionsRows(sessionsLayout{whole: true, every: true})
+	if err := writeSessionsTable(&got, every, m.paneSessionsColumns(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != want.String() {
+		t.Errorf("report =\n%s\nwant the pane's table\n%s", got.String(), want.String())
+	}
+	if strings.Contains(sessionsLines(got.String())[0], "SERVER") {
+		t.Errorf("header = %q, want no SERVER: the proxy routes between no servers", sessionsLines(got.String())[0])
+	}
+}
+
+// --columns prints the columns named, in that order, one the pane leaves out included. --sort
+// orders a figure as a number and UPDATED by time, whether or not the column prints, and ties keep
+// the pane's order in either direction.
+func TestWriteSessionsReport_ColumnsAndSort(t *testing.T) {
+	api := &fakeSessionAPI{sessions: []session.SessionSummary{
+		{ID: "aaaa", Agent: "claude-code", UpdatedAt: tlAt(-90), TotalTokens: 9_000, CostMicros: 120_000},
+		{ID: "bbbb", Agent: "claude-code", UpdatedAt: tlAt(-7200), TotalTokens: 41_200_000, CostMicros: 32_150_000},
+		{ID: "cccc", Agent: "claude-code", UpdatedAt: tlAt(-5), TotalTokens: 950_000, CostMicros: 7_000_000},
+		{ID: "dddd", Agent: "claude-code", UpdatedAt: tlAt(-30), TotalTokens: 950_000, CostMicros: 7_000_000},
+	}}
+	for _, tc := range []struct {
+		name    string
+		columns []string
+		sort    string
+		// head is the header's names, nil for any; ids the rows' sessions, nil for the pane's order.
+		head, ids []string
+	}{
+		{"the pane's columns and order", nil, "", nil, nil},
+		// "$7.00" sorts above "$32.15" as text. cccc and dddd tie.
+		{"cost, descending", []string{"session", "COST", "tokens"}, "cost:desc",
+			[]string{"SESSION", "COST▼", "TOKENS"}, []string{"bbbb", "cccc", "dddd", "aaaa"}},
+		// "41.2M" sorts below "9.0k" as text.
+		{"tokens, which do not print", []string{"session"}, "tokens",
+			[]string{"SESSION"}, []string{"aaaa", "cccc", "dddd", "bbbb"}},
+		// "5s ago" sorts above "2h ago" as text, and so does "30s ago" above "1m ago".
+		{"updated", []string{"session", "updated"}, "UPDATED:desc",
+			[]string{"SESSION", "UPDATED▼"}, []string{"cccc", "dddd", "aaaa", "bbbb"}},
+		// One agent, so the pane shows no AGENT.
+		{"agent, which the pane leaves out", []string{"agent", "session"}, "",
+			[]string{"AGENT", "SESSION"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := writeSessions(t, api, SessionsReport{Columns: tc.columns, Sort: tc.sort})
+			head := strings.Fields(lines[0])
+			if tc.head != nil && !slices.Equal(head, tc.head) {
+				t.Errorf("header = %q, want %q", head, tc.head)
+			}
+			if tc.columns == nil && slices.Contains(head, "AGENT") {
+				t.Errorf("header = %q: the pane shows AGENT only for two agents", head)
+			}
+			at := slices.IndexFunc(head, func(h string) bool { return strings.HasPrefix(h, "SESSION") })
+			var ids []string
+			for _, l := range lines[1:] {
+				ids = append(ids, strings.Fields(l)[at])
+			}
+			want := tc.ids
+			if want == nil {
+				want = []string{"aaaa", "bbbb", "cccc", "dddd"}
+			}
+			if !slices.Equal(ids, want) {
+				t.Errorf("rows = %q, want %q\n%s", ids, want, strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+func TestCheckSessionsReport_RefusesAWrongRequest(t *testing.T) {
+	for _, tc := range []struct {
+		r  SessionsReport
+		in string
+	}{
+		{SessionsReport{Columns: []string{"session", "nope"}}, `unknown column "nope"; the columns are SESSION, TITLE,`},
+		{SessionsReport{Columns: []string{"cost", "COST"}}, "column COST is named twice"},
+		{SessionsReport{Columns: []string{"saved", "SAVED~"}}, "column SAVED is named twice"},
+		{SessionsReport{Sort: "cost:down"}, "the direction is asc or desc"},
+		{SessionsReport{Sort: "nope:desc"}, `--sort: unknown column "nope"`},
+	} {
+		err := CheckSessionsReport(tc.r)
+		var usage *ReportUsageError
+		if !errors.As(err, &usage) || !strings.Contains(err.Error(), tc.in) {
+			t.Errorf("%+v: err = %v, want a usage error saying %q", tc.r, err, tc.in)
+		}
+	}
+	// The names a shell passes as typed: CTX for CTX(1M), and SAVED for SAVED~.
+	for _, r := range []SessionsReport{
+		{Columns: []string{"ctx", "saved"}, Sort: "Ctx:desc"},
+		{Columns: []string{"CTX(1M)", "SAVED~"}, Sort: "saved~"},
+	} {
+		if err := CheckSessionsReport(r); err != nil {
+			t.Errorf("%+v: %v", r, err)
+		}
+	}
+}
+
+// --skip-summary prints the table alone.
+func TestWriteEventsReport_SkipSummary(t *testing.T) {
+	api := &fakeSessionAPI{sessions: []session.SessionSummary{{ID: "sess-1"}},
+		events: map[string][]pipeline.SessionEvent{"sess-1": exchanges(t, 2)}}
+	var out bytes.Buffer
+	err := WriteEventsReport(context.Background(), &out, EventsReport{ReportOptions: reportOptions(t, api),
+		Session: "sess-1", NoTools: true, SkipSummary: true, Columns: []string{"#", "method"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "#  METHOD") {
+		t.Errorf("report =\n%s\nwant the header and two rows", out.String())
+	}
+}
+
+// A row's sort figures are the ones its cells show, the bucket folded into a session included,
+// and every row has them: the pending buckets, which print last, too.
+func TestBuildSessionsRows_KeysAreTheRowsFigures(t *testing.T) {
+	built := reportSessionsModel().buildSessionsRows(sessionsLayout{whole: true, every: true})
+	if len(built.keys) != len(built.rows) {
+		t.Fatalf("%d keys for %d rows", len(built.keys), len(built.rows))
+	}
+	at := func(id string) sessionKeys {
+		t.Helper()
+		i := slices.Index(built.ids, id)
+		if i < 0 {
+			t.Fatalf("no row for %s", id)
+		}
+		return built.keys[i]
+	}
+	// $32.16 and 41.2M: the session's own, and the cent and 100 tokens of its folded bucket.
+	main := at("f3617c19-7424-4008-8224-7f90dfbc34d1")
+	if !main.updated.Equal(tlAt(-2*3600)) || main.events != 1366 || main.tokens != 41_200_100 ||
+		main.cost != 32_160_000 || main.saved != 1_250_000 || main.prompt != 120_000 {
+		t.Errorf("main = %+v", main)
+	}
+	if u := at("33333333-units").units; u != 963_200 {
+		t.Errorf("units = %d, want 963,200", u)
+	}
+	if b := at("pending:claude-code@4242.1700000000"); b.events != 3 {
+		t.Errorf("the pending bucket's events = %d, want 3", b.events)
+	}
+	if c := at("44444444-cached"); c.events != len(trExchange(1, -400, "")) || !c.updated.IsZero() {
+		t.Errorf("the cached row = %+v, want its held events and no update time", c)
 	}
 }

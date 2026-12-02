@@ -245,7 +245,7 @@ func (m *model) rebuildSessionsTable() {
 	if c := m.sessionsTbl.Cursor(); c >= 0 && c < len(m.sessionRowIDs) {
 		prev = m.sessionRowIDs[c]
 	}
-	built := m.buildSessionsRows(m.innerWidth(), false)
+	built := m.buildSessionsRows(sessionsLayout{bodyW: m.innerWidth()})
 	want, rows, ids, full := built.cols, built.rows, built.ids, built.full
 	q := m.searchQuery(paneSessions)
 	// ONLY WHEN THE HEADER ACTUALLY CHANGES. SetRows(nil)
@@ -286,22 +286,41 @@ func (m *model) rebuildSessionsTable() {
 
 // sessionsBuild is the sessions table one build produced: the header and the rows, made together.
 // ids is the session of each row, and full each row's text for the pane's search, nil while none
-// is set.
+// is set. keys is each row's figures, for a report's sort; only a whole build has them.
 type sessionsBuild struct {
 	cols []table.Column
 	rows []table.Row
 	ids  []string
 	full []table.SearchRow
+	keys []sessionKeys
 }
 
-// buildSessionsRows builds the sessions table for a body bodyW columns wide: the header fitted to
-// it, and a row for each listed session. The pane installs the result. `agentop report sessions`
-// prints it.
-//
-// whole is the report's form. Each cell the pane cuts to its column holds its full value instead,
-// the value the pane's search reads, and the drawn cells are not padded. bodyW is 0 then, which
-// asks for no fitting: every column the list asks for is seated, and none is dropped.
-func (m *model) buildSessionsRows(bodyW int, whole bool) sessionsBuild {
+// sessionsLayout is what buildSessionsRows builds for.
+type sessionsLayout struct {
+	// bodyW is the pane body's width. 0 asks for no fitting: every column the list asks for is
+	// seated, and none is dropped.
+	bodyW int
+	// whole is the report's form. Each cell the pane cuts to its column holds its full value
+	// instead, the value the pane's search reads, and the drawn cells are not padded. bodyW is 0.
+	whole bool
+	// every seats AGENT, SERVER and UNITS whatever the list holds, so a report can print or sort
+	// on a column the pane would not show.
+	every bool
+}
+
+// sessionKeys is a sessions row's figures as numbers, for `agentop report sessions --sort`: what
+// its UPDATED, EVENTS, TOKENS, COST, SAVED, UNITS and CTX(1M) cells show. A cell that shows "—"
+// or "cached" has 0, or the zero time.
+type sessionKeys struct {
+	updated                time.Time
+	events, tokens, prompt int
+	cost, saved, units     int64
+}
+
+// buildSessionsRows builds the sessions table l asks for: the header fitted to l.bodyW, and a row
+// for each listed session. The pane installs the result. `agentop report sessions` prints it.
+func (m *model) buildSessionsRows(l sessionsLayout) sessionsBuild {
+	bodyW, whole := l.bodyW, l.whole
 	now := m.clock()
 	// ONE FUNCTION SETS THE HEADER AND THE ROWS, and it is this one. They have to change
 	// together — the money columns come and go with the terminal width — and anything that
@@ -347,8 +366,9 @@ func (m *model) buildSessionsRows(bodyW int, whole bool) sessionsBuild {
 	router, showServer := m.sessionsShowServer()
 	// AGENT and SERVER are asked for by what is listed, then dropped whole when the terminal has
 	// no room. Kept, so the search can still read a dropped one.
-	twoAgents := m.sessionsListTwoAgents(scope, project)
-	hasUnits := m.sessionsListHasUnits(scope, project)
+	twoAgents := l.every || m.sessionsListTwoAgents(scope, project)
+	hasUnits := l.every || m.sessionsListHasUnits(scope, project)
+	showServer = showServer || l.every
 	want := alignSessionsHeaders(fitTableColumns(withSessionsIDWidth(
 		sessionsColumnsWith(gateW, twoAgents, showServer, hasUnits, m.sessionsListHasCostAside(scope, project)), idW), bodyW))
 	unitsW := sessionsColumnWidth(want, unitsColumnTitle)
@@ -373,11 +393,15 @@ func (m *model) buildSessionsRows(bodyW int, whole bool) sessionsBuild {
 	var full, bucketFull []table.SearchRow
 	var bucketRows []table.Row
 	var bucketIDs []string
-	emit := func(id string, b rowBuilder) {
+	var keys, bucketKeys []sessionKeys
+	emit := func(id string, b rowBuilder, k sessionKeys) {
 		if _, _, ok := pendingBucket(id); ok {
 			bucketRows = append(bucketRows, b.row)
 			bucketIDs = append(bucketIDs, id)
 			bucketFull = append(bucketFull, b.searchRow())
+			if whole {
+				bucketKeys = append(bucketKeys, k)
+			}
 			return
 		}
 		rows = append(rows, b.row)
@@ -386,6 +410,9 @@ func (m *model) buildSessionsRows(bodyW int, whole bool) sessionsBuild {
 		// says in full.
 		ids = append(ids, id)
 		full = append(full, b.searchRow())
+		if whole {
+			keys = append(keys, k)
+		}
 	}
 	q := ""
 	if !whole {
@@ -495,8 +522,11 @@ func (m *model) buildSessionsRows(bodyW int, whole bool) sessionsBuild {
 		// The server's published figure is merged with agentop's own — see sessionContextFor for
 		// why neither source dominates. It is what lets a row idle since before agentop attached
 		// draw a gauge on the first poll, with nothing opened.
-		b.right(contextGauge(m.sessionContextFor(s.ID, s.PromptContext), contextW), contextW)
-		emit(s.ID, b)
+		prompt := m.sessionContextFor(s.ID, s.PromptContext)
+		b.right(contextGauge(prompt, contextW), contextW)
+		emit(s.ID, b, sessionKeys{updated: s.UpdatedAt, events: s.EventCount,
+			tokens: sessionTokenCount(s.TotalTokens, m.events[s.ID]), prompt: prompt,
+			cost: spend, saved: net, units: s.AvoidedUnits - s.PenaltyUnits})
 	}
 	// Sessions whose events agentop still holds but the server no longer lists.
 	// Retaining the events (#870) is only half a fix if there is no row to
@@ -562,16 +592,20 @@ func (m *model) buildSessionsRows(bodyW int, whole bool) sessionsBuild {
 		// possible source: the server has forgotten the session, so nothing else could answer.
 		// It does not list these rows at all, so there is no summary and no published figure —
 		// hence the nil, which is the merge's identity.
-		b.right(contextGauge(m.sessionContextFor(id, nil), contextW), contextW)
-		emit(id, b)
+		prompt := m.sessionContextFor(id, nil)
+		b.right(contextGauge(prompt, contextW), contextW)
+		emit(id, b, sessionKeys{events: len(cached), tokens: sessionTokenCount(0, cached), prompt: prompt})
 	}
 	rows, ids = append(rows, bucketRows...), append(ids, bucketIDs...)
+	if whole {
+		keys = append(keys, bucketKeys...)
+	}
 	if q == "" {
 		full = nil
 	} else {
 		full = append(full, bucketFull...)
 	}
-	return sessionsBuild{cols: want, rows: rows, ids: ids, full: full}
+	return sessionsBuild{cols: want, rows: rows, ids: ids, full: full, keys: keys}
 }
 
 // cachedOnlySessionIDs lists sessions agentop has events for that the server's
@@ -861,8 +895,17 @@ func relTime(now, t time.Time) string {
 // the server returned zero (older authbridge server without token
 // aggregation). Returns "—" when neither source has data.
 func sessionTokens(serverTotal int, cached []pipeline.SessionEvent) string {
+	total := sessionTokenCount(serverTotal, cached)
+	if total == 0 {
+		return "—"
+	}
+	return formatCompact(float64(total))
+}
+
+// sessionTokenCount is the count sessionTokens shows, 0 when it shows "—".
+func sessionTokenCount(serverTotal int, cached []pipeline.SessionEvent) int {
 	if serverTotal > 0 {
-		return formatCompact(float64(serverTotal))
+		return serverTotal
 	}
 	var total int
 	for i := range cached {
@@ -874,10 +917,7 @@ func sessionTokens(serverTotal int, cached []pipeline.SessionEvent) string {
 		}
 		total += cached[i].Inference.TotalTokens
 	}
-	if total == 0 {
-		return "—"
-	}
-	return formatCompact(float64(total))
+	return total
 }
 
 // selectedSessionID returns the cursor row's session ID, or "".

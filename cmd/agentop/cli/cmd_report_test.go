@@ -70,6 +70,12 @@ func TestRunReport_Exits(t *testing.T) {
 		{"sessions", []string{"sessions", "--endpoint", srv.URL, "--skip-claude-metadata"}, 0, "sess-abcd1234  a report fixture"},
 		{"events by the end of an id", []string{"events", "--endpoint", srv.URL, "--session", "abcd1234", "--skip-claude-metadata"},
 			0, "SESSION $1.50"},
+		{"sessions --columns list", []string{"sessions", "--columns", "list"}, 0, "CTX(1M)"},
+		// Refused before the endpoint is looked for, as for events.
+		{"a sessions column unknown", []string{"sessions", "--columns", "session,nope"}, 2, `unknown column "nope"`},
+		{"a sessions sort direction unknown", []string{"sessions", "--sort", "cost:down"}, 2, "asc or desc"},
+		{"sessions by columns and sort", []string{"sessions", "--endpoint", srv.URL, "--columns", "session,cost",
+			"--sort", "cost:desc", "--skip-claude-metadata"}, 0, "SESSION        COST▼\nsess-abcd1234  $1.50"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errOut := runReportArgs(t, tc.args...)
@@ -78,6 +84,28 @@ func TestRunReport_Exits(t *testing.T) {
 			}
 			if !strings.Contains(out+errOut, tc.in) {
 				t.Errorf("output lacks %q\nstdout:\n%s\nstderr:\n%s", tc.in, out, errOut)
+			}
+		})
+	}
+}
+
+// Neither report starts with the viewer's name, and --skip-summary takes the events report's
+// first line away.
+func TestRunReport_FirstLines(t *testing.T) {
+	srv := reportServer(t)
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		first string
+	}{
+		{"sessions", []string{"sessions"}, "SESSION  "},
+		{"events", []string{"events", "--session", "abcd1234"}, "a report fixture (sess-abcd1234) · SESSION $1.50 · as of "},
+		{"events --skip-summary", []string{"events", "--session", "abcd1234", "--skip-summary"}, "#  "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := runReportArgs(t, append(tc.args, "--endpoint", srv.URL, "--skip-claude-metadata")...)
+			if code != 0 || !strings.HasPrefix(out, tc.first) {
+				t.Errorf("exit = %d, want 0 and stdout starting %q\nstdout:\n%s\nstderr:\n%s", code, tc.first, out, errOut)
 			}
 		})
 	}

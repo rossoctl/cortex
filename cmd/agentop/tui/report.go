@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,10 +30,8 @@ type ReportOptions struct {
 	// report waits for it. Nil reads only ~/.cortex/session-metadata.json and the titles the
 	// proxy serves.
 	Harvest HarvestFunc
-	// Version names this build on the first line, as on the viewer's title bar.
-	Version string
 	// Now is the clock, nil for time.Now. The report reads it once, and every relative time it
-	// prints is relative to that instant, which its first line names.
+	// prints is relative to that instant, which an events report's first line names.
 	Now func() time.Time
 
 	// metadata replaces the metadata file, for tests.
@@ -44,6 +43,10 @@ type SessionsReport struct {
 	ReportOptions
 	// Agent narrows the list as the viewer's agent scope does: one agent's sessions, or Other's.
 	Agent string
+	// Columns names the columns to print, in order. Nil prints the ones the pane shows.
+	Columns []string
+	// Sort is "", for the pane's order, or COLUMN, COLUMN:asc or COLUMN:desc.
+	Sort string
 }
 
 // EventsReport is `agentop report events`.
@@ -57,6 +60,8 @@ type EventsReport struct {
 	Sort string
 	// NoTools prints no tool rows, and asks for no timeline.
 	NoTools bool
+	// SkipSummary prints the table alone, without the line that names the session.
+	SkipSummary bool
 	// Warn is where the report says it printed no tool rows because the timeline failed.
 	Warn io.Writer
 }
@@ -94,7 +99,6 @@ func newReportModel(o ReportOptions) (*model, time.Time) {
 		events:        make(map[string][]pipeline.SessionEvent),
 		eventColumns:  defaultColumnSelection(),
 		sessionsData:  meta,
-		version:       o.Version,
 		noTitleScroll: true,
 	}
 	if o.Harvest != nil {
@@ -105,14 +109,32 @@ func newReportModel(o ReportOptions) (*model, time.Time) {
 	return m, read
 }
 
-// reportReadAt is how the first line of a report names the instant it read its data.
+// reportReadAt is how the first line of an events report names the instant it read its data.
 func reportReadAt(t time.Time) string {
 	return "as of " + t.Format("2006-01-02 15:04:05 MST")
 }
 
-// WriteSessionsReport writes the sessions pane to w.
+// CheckSessionsReport returns the ReportUsageError WriteSessionsReport would for r's columns and
+// sort, without a request, so a caller can refuse them before it looks for a proxy.
+func CheckSessionsReport(r SessionsReport) error {
+	if _, err := reportSessionsColumns(r.Columns); err != nil {
+		return err
+	}
+	_, _, err := reportSessionsSort(r.Sort)
+	return err
+}
+
+// WriteSessionsReport writes the sessions pane to w: the table, with no line above it.
 func WriteSessionsReport(ctx context.Context, w io.Writer, r SessionsReport) error {
-	m, read := newReportModel(r.ReportOptions)
+	picked, err := reportSessionsColumns(r.Columns)
+	if err != nil {
+		return err
+	}
+	sortBy, desc, err := reportSessionsSort(r.Sort)
+	if err != nil {
+		return err
+	}
+	m, _ := newReportModel(r.ReportOptions)
 	list, err := m.client.ListSessionsArchived(ctx)
 	if err != nil {
 		return fmt.Errorf("list sessions: %w", err)
@@ -124,21 +146,103 @@ func WriteSessionsReport(ctx context.Context, w io.Writer, r SessionsReport) err
 		m.pipeline = pv
 	}
 	m.agentScope = r.Agent
-	built := m.buildSessionsRows(0, true)
-	title := fmt.Sprintf("%s · %s · sessions", m.appName(), m.endpoint) +
-		m.scopeSuffix(m.agentScope, m.projectScope) + " · " + reportReadAt(read)
-	if _, err := fmt.Fprintf(w, "%s\n\n", title); err != nil {
-		return err
-	}
+	// Every column, so --columns and --sort can name one the pane leaves out for this list.
+	built := m.buildSessionsRows(sessionsLayout{whole: true, every: true})
 	if sentence := m.sessionsEmptySentence(len(built.ids)); sentence != "" {
 		_, err := fmt.Fprintln(w, sentence)
 		return err
 	}
-	cols := make([]reportColumn, len(built.cols))
-	for i, c := range built.cols {
-		cols[i] = reportColumn{title: strings.TrimSpace(c.Title), right: sessionsRightAligned[headerTitle(c)]}
+	if picked == nil {
+		picked = m.paneSessionsColumns()
 	}
-	return writeReportTable(w, cols, built.rows)
+	return writeSessionsTable(w, built, picked, sortBy, desc)
+}
+
+// paneSessionsColumns is the columns the sessions pane shows for the list m holds, given room:
+// AGENT, SERVER and UNITS only under the pane's conditions.
+func (m *model) paneSessionsColumns() []sessionsReportColumn {
+	var out []sessionsReportColumn
+	for _, c := range m.buildSessionsRows(sessionsLayout{whole: true}).cols {
+		if rc, ok := sessionsReportColumnNamed(headerTitle(c)); ok {
+			out = append(out, rc)
+		}
+	}
+	return out
+}
+
+// writeSessionsTable writes the picked columns of built, in the pane's row order or sorted on
+// sortBy.
+func writeSessionsTable(w io.Writer, built sessionsBuild, picked []sessionsReportColumn,
+	sortBy *sessionsReportColumn, desc bool) error {
+	at := make(map[string]int, len(built.cols))
+	for i, c := range built.cols {
+		at[headerTitle(c)] = i
+	}
+	from := make([]int, len(picked))
+	cols := make([]reportColumn, len(picked))
+	for i, p := range picked {
+		j, ok := at[p.title]
+		if !ok {
+			return fmt.Errorf("the sessions table has no %s column", p.title)
+		}
+		from[i] = j
+		// The pane's heading: SAVED~, not SAVED.
+		title := strings.TrimSpace(built.cols[j].Title)
+		if sortBy != nil && sortBy.title == p.title {
+			title += sortGlyph(desc)
+		}
+		cols[i] = reportColumn{title: title, right: sessionsRightAligned[p.title]}
+	}
+	order := sessionsOrder(built, at, sortBy, desc)
+	rows := make([]table.Row, len(order))
+	for r, i := range order {
+		row := make(table.Row, len(from))
+		for c, j := range from {
+			row[c] = rowCell(built.rows[i], j)
+		}
+		rows[r] = row
+	}
+	return writeReportTable(w, cols, rows)
+}
+
+// sessionsOrder is the order built's rows print in: the pane's, or sorted on by's key. Ties keep
+// the pane's order, in either direction.
+func sessionsOrder(built sessionsBuild, at map[string]int, by *sessionsReportColumn, desc bool) []int {
+	order := make([]int, len(built.rows))
+	for i := range order {
+		order[i] = i
+	}
+	if by == nil || len(built.keys) != len(built.rows) {
+		return order
+	}
+	keys := make([]sortValue, len(built.rows))
+	for i, row := range built.rows {
+		keys[i] = by.key(rowCell(row, at[by.title]), built.keys[i])
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		ka, kb := keys[order[a]], keys[order[b]]
+		if desc {
+			return kb.less(ka)
+		}
+		return ka.less(kb)
+	})
+	return order
+}
+
+// rowCell is row's cell i, "" past its end.
+func rowCell(row table.Row, i int) string {
+	if i < 0 || i >= len(row) {
+		return ""
+	}
+	return row[i]
+}
+
+// sortGlyph is the mark a sorted column's heading carries, as on the events pane.
+func sortGlyph(desc bool) string {
+	if desc {
+		return sortGlyphDesc
+	}
+	return sortGlyphAsc
 }
 
 // CheckEventsReport returns the ReportUsageError WriteEventsReport would for r's columns and
@@ -193,10 +297,14 @@ func WriteEventsReport(ctx context.Context, w io.Writer, r EventsReport) error {
 	m.sortCol, m.sortDesc = sortCol, desc
 	built := m.buildEventsRows(events, eventsLayout{whole: true, cols: cols})
 
-	head, label, tail := m.sessionHeaderParts(id, "")
-	title := head + label + tail + " · SESSION " + m.reportSessionCost(id) + " · " + reportReadAt(read)
-	if _, err := fmt.Fprintf(w, "%s\n\n", title); err != nil {
-		return err
+	if !r.SkipSummary {
+		// The pane's header without the viewer's name and version, which it shares with the title
+		// bar.
+		_, label, tail := m.sessionHeaderParts(id, "")
+		title := label + tail + " · SESSION " + m.reportSessionCost(id) + " · " + reportReadAt(read)
+		if _, err := fmt.Fprintf(w, "%s\n\n", title); err != nil {
+			return err
+		}
 	}
 	heads := tableColumns(cols, sortCol, desc)
 	rcols := make([]reportColumn, len(cols))
@@ -209,7 +317,7 @@ func WriteEventsReport(ctx context.Context, w io.Writer, r EventsReport) error {
 // reportSessionCost is the session's COST cell on the sessions pane: its lifetime cost, with the
 // buckets folded into it. An em dash when the list does not show the session.
 func (m *model) reportSessionCost(id string) string {
-	built := m.buildSessionsRows(0, true)
+	built := m.buildSessionsRows(sessionsLayout{whole: true})
 	at := slices.Index(built.ids, id)
 	col := slices.IndexFunc(built.cols, func(c table.Column) bool { return headerTitle(c) == "COST" })
 	if at < 0 || col < 0 || col >= len(built.rows[at]) {
@@ -310,19 +418,28 @@ func reportEventColumns(names []string) ([]eventColumn, error) {
 	return out, nil
 }
 
-// reportSort parses COLUMN, COLUMN:asc or COLUMN:desc into the column the table sorts on.
-func reportSort(spec string) (eventColumnID, bool, error) {
+// parseReportSort splits --sort's COLUMN, COLUMN:asc or COLUMN:desc. ok is false for "", which
+// asks for no sort.
+func parseReportSort(spec string) (name string, desc, ok bool, err error) {
 	if spec == "" {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	name, dir, _ := strings.Cut(spec, ":")
-	desc := false
 	switch strings.ToLower(dir) {
 	case "", "asc":
 	case "desc":
 		desc = true
 	default:
-		return "", false, usageErrorf("--sort %q: the direction is asc or desc", spec)
+		return "", false, false, usageErrorf("--sort %q: the direction is asc or desc", spec)
+	}
+	return name, desc, true, nil
+}
+
+// reportSort parses COLUMN, COLUMN:asc or COLUMN:desc into the column the events table sorts on.
+func reportSort(spec string) (eventColumnID, bool, error) {
+	name, desc, ok, err := parseReportSort(spec)
+	if err != nil || !ok {
+		return "", false, err
 	}
 	c, ok := eventColumnNamed(name)
 	if !ok {
@@ -359,6 +476,118 @@ func WriteEventColumns(w io.Writer) error {
 	rows := make([]table.Row, len(eventColumns))
 	for i, c := range eventColumns {
 		rows[i] = table.Row{string(c.id), c.desc}
+	}
+	return writeReportTable(w, []reportColumn{{title: "COLUMN"}, {title: "DESCRIPTION"}}, rows)
+}
+
+// sessionsReportColumn is a column `agentop report sessions` can print: the pane's heading (its
+// headerTitle, so SAVED rather than SAVED~), what it shows, and what --sort orders it by. key
+// reads the row's cell for a text column and the row's figures for a number.
+type sessionsReportColumn struct {
+	title string
+	desc  string
+	key   func(cell string, k sessionKeys) sortValue
+}
+
+// sessionsReportColumns is the sessions pane's columns, in its order. The pane has no column
+// struct to carry a description or a sort key (see sessionsRightAligned), so they are here.
+// TestSessionsReportColumns_AreThePanes holds the list to the pane's.
+var sessionsReportColumns = []sessionsReportColumn{
+	{title: "SESSION", desc: "the session's full id", key: textKey},
+	{title: "TITLE", desc: "its title, after a mark: (not recorded), (*) for an imported session, ↳ for one another session started",
+		key: textKey},
+	{title: "AGENT", desc: "the agent it belongs to; the viewer shows it when the list holds two", key: textKey},
+	{title: "SERVER", desc: "the inference server its calls last went to, or (host) for a host no server has; " +
+		"the viewer shows it when the router routes between servers", key: textKey},
+	{title: "UPDATED", desc: "how long ago it last changed, as of the report",
+		key: func(_ string, k sessionKeys) sortValue {
+			if k.updated.IsZero() {
+				return numKey(0)
+			}
+			return numKey(k.updated.UnixMilli())
+		}},
+	{title: "EVENTS", desc: "the events the proxy recorded for it",
+		key: func(_ string, k sessionKeys) sortValue { return numKey(k.events) }},
+	{title: "TOKENS", desc: "its tokens over its lifetime",
+		key: func(_ string, k sessionKeys) sortValue { return numKey(k.tokens) }},
+	{title: "COST", desc: "its lifetime cost, the pending calls folded into it included",
+		key: func(_ string, k sessionKeys) sortValue { return numKey(k.cost) }},
+	{title: "SAVED", desc: "what the context operators saved, net of what they caused and of keeping caches warm; an estimate",
+		key: func(_ string, k sessionKeys) sortValue { return numKey(k.saved) }},
+	{title: unitsColumnTitle, desc: "the usage-limit units saved on a subscription, net, and their API-equivalent dollars; " +
+		"the viewer shows it when a session has some",
+		key: func(_ string, k sessionKeys) sortValue { return numKey(k.units) }},
+	{title: contextColumnTitle, desc: "how full its context was on its latest turn, of a 1M-token window",
+		key: func(_ string, k sessionKeys) sortValue { return numKey(k.prompt) }},
+}
+
+// textKey sorts a column on its cell.
+func textKey(cell string, _ sessionKeys) sortValue { return strKey(cell) }
+
+// sessionsReportColumnNamed is the sessions column called name, ignoring case. SAVED~ is SAVED,
+// and CTX is CTX(1M), whose parentheses a shell reads as a pattern.
+func sessionsReportColumnNamed(name string) (sessionsReportColumn, bool) {
+	n := strings.TrimSuffix(strings.TrimSpace(name), inexactMarker)
+	if strings.EqualFold(n, "CTX") {
+		n = contextColumnTitle
+	}
+	for _, c := range sessionsReportColumns {
+		if strings.EqualFold(c.title, n) {
+			return c, true
+		}
+	}
+	return sessionsReportColumn{}, false
+}
+
+// reportSessionsColumns is the sessions columns names asks for, in its order, or nil, for the
+// pane's, when it is empty.
+func reportSessionsColumns(names []string) ([]sessionsReportColumn, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	out := make([]sessionsReportColumn, 0, len(names))
+	for _, n := range names {
+		c, ok := sessionsReportColumnNamed(n)
+		if !ok {
+			return nil, usageErrorf("unknown column %q; the columns are %s", n, sessionsReportColumnNames())
+		}
+		if slices.ContainsFunc(out, func(o sessionsReportColumn) bool { return o.title == c.title }) {
+			return nil, usageErrorf("column %s is named twice", c.title)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// reportSessionsSort parses COLUMN, COLUMN:asc or COLUMN:desc into the sessions column to sort on,
+// nil for "".
+func reportSessionsSort(spec string) (*sessionsReportColumn, bool, error) {
+	name, desc, ok, err := parseReportSort(spec)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	c, ok := sessionsReportColumnNamed(name)
+	if !ok {
+		return nil, false, usageErrorf("--sort: unknown column %q; the columns are %s", name, sessionsReportColumnNames())
+	}
+	return &c, desc, nil
+}
+
+// sessionsReportColumnNames is every sessions column name, comma-separated, in the pane's order.
+func sessionsReportColumnNames() string {
+	names := make([]string, len(sessionsReportColumns))
+	for i, c := range sessionsReportColumns {
+		names[i] = c.title
+	}
+	return strings.Join(names, ", ")
+}
+
+// WriteSessionColumns writes each sessions column's name and what it shows, for
+// `agentop report sessions --columns list`.
+func WriteSessionColumns(w io.Writer) error {
+	rows := make([]table.Row, len(sessionsReportColumns))
+	for i, c := range sessionsReportColumns {
+		rows[i] = table.Row{c.title, c.desc}
 	}
 	return writeReportTable(w, []reportColumn{{title: "COLUMN"}, {title: "DESCRIPTION"}}, rows)
 }
