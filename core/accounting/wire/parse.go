@@ -194,7 +194,7 @@ func (sec sections) responsesSections() sections {
 
 // AllMarksAsk1h reports whether raw has at least one cache_control mark and every one of them
 // asks for the 1h tier. It answers the question the context-guru proxy's
-// apply.AllBreakpointsAskExtendedTTL (apply/apply.go) answers, and facts.For uses it for the same
+// apply.AllBreakpointsAskExtendedTTL (apply/apply.go) answers, and providerfacts.For uses it for the same
 // "is this whole entry 1h" question W6.4's entryFacts answers. It counts raw marks, not merged
 // positions: a position with two marks (a 5m one and a 1h one) counts as two marks here, unlike
 // breakpointsOf's one merged Breakpoint per position. That is why this exists apart from the

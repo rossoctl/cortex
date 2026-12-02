@@ -189,6 +189,8 @@ github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWb
 github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
 github.com/rossoctl/accountant v0.16.0 h1:TVBEmASoozlzSfePQGq3lEBLxhhygg41zkpBGBvOFYU=
 github.com/rossoctl/accountant v0.16.0/go.mod h1:AA9aM/QvO3AksXUGjOJiunMSxiZ1PqRsCxqKvq4IsrI=
+github.com/rossoctl/accountant/host v0.18.0 h1:1+4NNUtL9s1SCmEKeYf/H0tEd0gX/PgM6noRmCaakPs=
+github.com/rossoctl/accountant/host v0.18.0/go.mod h1:FZpk77PXZtynOYiLMI4u0laNq3+GkaBKkFDTje6oJTw=
 github.com/rossoctl/accountant/metrics v0.16.0 h1:rwqmsdCxng3bvNxHpr9UdvrFvTrGhd9Mzd4/39G/QDE=
 github.com/rossoctl/accountant/metrics v0.16.0/go.mod h1:OtEYvVnZhMepTLXLTAXTFxf8fRAib/41vehHWKYO99o=
 github.com/rossoctl/context-guru v0.7.14 h1:EVFgqPbpb8y64wcNlbXGt5q6Y69WYO4HF1d0yKDALDg=
