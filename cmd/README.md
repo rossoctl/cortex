@@ -1,6 +1,7 @@
 # Cortex binaries
 
-Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` TUI.
+Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` TUI
+and the `mediated` test vehicle.
 The table below shows which are published.
 Proxy and envoy each pin one deployment shape and refuse a mismatching
 `mode:` at boot. Mode is selected at
@@ -154,6 +155,19 @@ when `MOCA_EGRESS_CONTROL_SOCK` is set. Every other `cortex` build ignores
 the VM control channel's variables (`MOCA_EGRESS_CONTROL_*`, `MOCA_TENANCY`,
 `MOCA_EGRESS_MAX_*`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
 set.
+
+## mediated (test vehicle)
+
+[`mediated/`](mediated/) is not a proxy and not published. It is the
+reference host for [`core/mediate`](../core/mediate) (#2288): it serves
+the egress rewrite-and-decide function over HTTP
+(`POST /v1/mediate`) so the function can be driven and measured without a
+listener, a config file or a deployment shape. It performs no
+authentication and its answers carry real credential values — loopback
+only, never exposed. The state capabilities are command-line simple
+(`--credential`, `--resolver-mode miss`, `--cap`, `--allow`), so a load
+harness in another repository can dial the workload axes without Go code
+in this one.
 
 ## cpex builds
 

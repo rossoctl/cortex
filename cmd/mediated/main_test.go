@@ -1,0 +1,154 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/rossoctl/cortex/core/listener/egressallow"
+	"github.com/rossoctl/cortex/core/listener/egressguard"
+	"github.com/rossoctl/cortex/core/mediate"
+)
+
+func testHandler(t *testing.T, allow []string, resolver mediate.Resolver, cap int) http.Handler {
+	t.Helper()
+	var m *egressallow.Matcher
+	if len(allow) > 0 {
+		var err error
+		m, err = egressallow.New(allow)
+		if err != nil {
+			t.Fatalf("egressallow: %v", err)
+		}
+	}
+	guard, err := egressguard.New(nil)
+	if err != nil {
+		t.Fatalf("egressguard: %v", err)
+	}
+	policy := mediate.Policy{Allow: m, Guard: guard}
+	deps := mediate.Deps{Resolver: resolver, Limiter: &mediate.SessionLimiter{Cap: cap}}
+	return newHandler(policy, deps, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func postMediate(t *testing.T, h http.Handler, body string) (int, mediateResponse) {
+	t.Helper()
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/v1/mediate", strings.NewReader(body)))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", resp.Code, resp.Body.String())
+	}
+	var out mediateResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response %q: %v", resp.Body.String(), err)
+	}
+	return resp.Code, out
+}
+
+func TestMediateEndpointRewrites(t *testing.T) {
+	resolver := mediate.NewMapResolver()
+	resolver.Add("s1", "api.example.com", mediate.Credential{
+		Name:    "vehicle",
+		Headers: []mediate.HeaderRule{{Name: "Authorization", Value: "Bearer real"}},
+	})
+	h := testHandler(t, nil, resolver, 0)
+
+	body, _ := json.Marshal(mediateRequest{
+		Method:  "POST",
+		URL:     "https://api.example.com/v1/chat",
+		Headers: map[string]string{"Authorization": "abph_handle"},
+		Caller:  mediateCaller{SessionID: "s1"},
+	})
+	_, out := postMediate(t, h, string(body))
+	if out.Action != "rewrite" {
+		t.Fatalf("action = %q, want rewrite (body: %+v)", out.Action, out)
+	}
+	if out.Set["Authorization"] != "Bearer real" {
+		t.Fatalf("set = %v", out.Set)
+	}
+	if len(out.Strip) != 1 || out.Strip[0] != "Authorization" {
+		t.Fatalf("strip = %v", out.Strip)
+	}
+	if out.Audit.SessionID != "s1" || out.Audit.Outcome != "rewrite" {
+		t.Fatalf("audit = %+v", out.Audit)
+	}
+}
+
+func TestMediateEndpointRefuses(t *testing.T) {
+	h := testHandler(t, nil, mediate.MissResolver{}, 0)
+	body, _ := json.Marshal(mediateRequest{
+		Method:  "GET",
+		URL:     "https://api.example.com/",
+		Headers: map[string]string{"Authorization": "abph_handle"},
+		Caller:  mediateCaller{SessionID: "s1"},
+	})
+	_, out := postMediate(t, h, string(body))
+	if out.Action != "refuse" || out.Code != "unresolved_credential" {
+		t.Fatalf("action/code = %q/%q, want refuse/unresolved_credential", out.Action, out.Code)
+	}
+}
+
+func TestMediateEndpointCap(t *testing.T) {
+	resolver := mediate.NewMapResolver()
+	h := testHandler(t, nil, resolver, 1)
+	body, _ := json.Marshal(mediateRequest{
+		Method: "GET",
+		URL:    "https://example.com/",
+		Caller: mediateCaller{SessionID: "s1"},
+	})
+	if _, out := postMediate(t, h, string(body)); out.Action != "pass" {
+		t.Fatalf("first: action = %q, want pass", out.Action)
+	}
+	if _, out := postMediate(t, h, string(body)); out.Action != "refuse" || out.Code != "cap_exceeded" {
+		t.Fatalf("second: action/code = %q/%q, want refuse/cap_exceeded", out.Action, out.Code)
+	}
+}
+
+func TestMediateEndpointRejectsRelativeURL(t *testing.T) {
+	h := testHandler(t, nil, mediate.MissResolver{}, 0)
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/v1/mediate",
+		strings.NewReader(`{"method":"GET","url":"/relative","caller":{"session":"s1"}}`)))
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.Code)
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	h := testHandler(t, nil, mediate.MissResolver{}, 0)
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.Code)
+	}
+}
+
+func TestSharedCallersResolverServesEveryCaller(t *testing.T) {
+	m := mediate.NewMapResolver()
+	m.Add(sharedSession, "api.example.com", mediate.Credential{
+		Headers: []mediate.HeaderRule{{Name: "Authorization", Value: "Bearer shared"}},
+	})
+	r := sharedCallersResolver{m}
+	for _, session := range []string{"a", "b", "c"} {
+		cred, ok := r.ResolveCredential(nil, mediate.Caller{SessionID: session}, "api.example.com")
+		if !ok || len(cred.Headers) != 1 || cred.Headers[0].Value != "Bearer shared" {
+			t.Fatalf("session %s: cred = %+v ok = %v", session, cred, ok)
+		}
+	}
+}
+
+// TestParseRequestURL pins the URL sanity check the endpoint leans on.
+func TestParseRequestURL(t *testing.T) {
+	if _, err := parseRequestURL(""); err == nil {
+		t.Fatal("empty url accepted")
+	}
+	if _, err := parseRequestURL("/relative"); err == nil {
+		t.Fatal("relative url accepted")
+	}
+	u, err := parseRequestURL("https://example.com/path")
+	if err != nil || u.Host != "example.com" {
+		t.Fatalf("u = %v err = %v", u, err)
+	}
+}
