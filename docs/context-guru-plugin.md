@@ -119,7 +119,7 @@ The plugin also gives the engine a cache clock (`apply.Opts.Tracker`, a `modes.T
 
 - The clock has no last-seen lookup (`modes.Tracker.SetLastSeen`). `context-guru-proxy` reads that time from its dashboard database. Cortex has no such database.
 - So after a restart or a config hot-reload, the tracker's start-time rule answers for a thread it has not seen yet. For one cache lifetime (5 minutes, or 1 hour on a 1-hour cache), the first request on a new thread reads as fully cached, and the engine does not edit it. The rule is safe for a thread that was warm before the restart: its cached prefix is not broken.
-- The cold verdict itself survives a restart: the engine also reads the thread's last request time from its own store, which is on disk when `stateDB` is set.
+- The cold verdict itself survives a restart: the engine also reads the thread's last request time from its own store, which is on disk when the state database is attached. If the store is in memory only (the state database is off, or it failed open to memory), the first request after a restart has no idle time (`IdleMs` -1) and reads as warm.
 
 After each response, `OnFinish` runs context-guru's `lifecycle.Finish`, with the session and thread that the engine used on the request. It does these steps:
 

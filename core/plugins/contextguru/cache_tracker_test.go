@@ -1,8 +1,10 @@
 package contextguru
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -104,5 +106,64 @@ func TestTheEngineSeesIdleTimeAndAColdRequest(t *testing.T) {
 	if cold := seen[2]; !cold.cold || cold.idleMs != (65*time.Minute).Milliseconds() {
 		t.Errorf("request after 65 min idle: got cold=%v idleMs=%d, want cold=true idleMs=%d",
 			cold.cold, cold.idleMs, (65 * time.Minute).Milliseconds())
+	}
+}
+
+// The cold verdict survives a restart. The new instance has a fresh cache clock with no record of the
+// thread, so the engine reads the thread's last request time from its on-disk store
+// (rossoctl/cortex#2277). A request past the cache lifetime is cold; one inside it is warm, with the
+// idle time measured from the request before the restart.
+func TestTheColdVerdictSurvivesARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		gap      time.Duration
+		wantCold bool
+	}{
+		{"cold: 65 min after the last request", 65 * time.Minute, true},
+		{"warm: 20 s after the last request", 20 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := "s2277-restart-" + strconv.FormatInt(tc.gap.Milliseconds(), 10)
+			t0 := time.Now()
+			send := func(p *ContextGuru, at time.Time) {
+				t.Helper()
+				p.now = func() time.Time { return at }
+				invokeReq(p, &pipeline.Context{
+					Direction: pipeline.Outbound, Method: "POST", Scheme: "https",
+					Host: "api.anthropic.com", Path: "/v1/messages", Headers: http.Header{},
+					Body:    cachedAnthropicBody(t, 0),
+					Session: &pipeline.SessionView{ID: session}, SessionID: session,
+				})
+			}
+
+			first := freshPlugin(t) // Configure and Init: Init attaches the on-disk store
+			first.pipe = cgcomponents.NewPipeline([]cgcomponents.Component{cacheProbe{}}, nil)
+			if first.stateDisk.Load() == nil {
+				t.Fatal("fixture: no state database attached; the test needs the on-disk store")
+			}
+			send(first, t0)
+			if err := first.Shutdown(context.Background()); err != nil { // the restart; flushes to disk
+				t.Fatal(err)
+			}
+
+			cacheProbeMu.Lock()
+			cacheProbeSeen = nil
+			cacheProbeMu.Unlock()
+			second := freshPlugin(t)
+			t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
+			second.pipe = cgcomponents.NewPipeline([]cgcomponents.Component{cacheProbe{}}, nil)
+			send(second, t0.Add(tc.gap))
+
+			cacheProbeMu.Lock()
+			seen := append([]cacheSeen(nil), cacheProbeSeen...)
+			cacheProbeMu.Unlock()
+			if len(seen) != 1 {
+				t.Fatalf("the probe ran %d times after the restart, want 1: %+v", len(seen), seen)
+			}
+			if got := seen[0]; got.cold != tc.wantCold || got.idleMs != tc.gap.Milliseconds() {
+				t.Errorf("after a restart, %v later: got cold=%v idleMs=%d, want cold=%v idleMs=%d",
+					tc.gap, got.cold, got.idleMs, tc.wantCold, tc.gap.Milliseconds())
+			}
+		})
 	}
 }
