@@ -9,7 +9,7 @@ import (
 )
 
 // agentop decodes testdata/reload-status.json too (into edit.ReloadStatus, in
-// cmd/agentop/wire_fixture_test.go), so a renamed key on either side fails a test.
+// cmd/agentop/cli/wire_fixture_test.go), so a renamed key on either side fails a test.
 func TestStatusHandler_CoversTheWireFixture(t *testing.T) {
 	r := &Reloader{}
 	r.status.Store(&Status{})

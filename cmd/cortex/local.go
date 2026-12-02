@@ -191,8 +191,8 @@ func yamlSingleQuoted(s string) string {
 //
 // A config this function wrote is never rewritten, so an addition here reaches
 // existing installs only if agentop's migration adds it too. Two already do: the
-// listener pins (cmd/agentop/cmd_config_migrate.go) and the IBM Bob pricing entry
-// (cmd/agentop/cmd_config_migrate_pricing.go) — keep each in step with its copy.
+// listener pins (cmd/agentop/cli/cmd_config_migrate.go) and the IBM Bob pricing entry
+// (cmd/agentop/cli/cmd_config_migrate_pricing.go) — keep each in step with its copy.
 //
 // The YAML body is flush-left on purpose — a raw string literal preserves
 // leading whitespace, so indenting these lines in source would corrupt the YAML.

@@ -2,6 +2,11 @@
 
 Reference for `agentop`. For a first tour, read [Using agentop](../../docs/using-agentop.md).
 
+Every command here is also `cortex agentop <sub>`. The commands live in the `cortex`
+binary ([`cli/`](cli/)), and `agentop` is a shim ([`main.go`](main.go)) that execs
+`cortex agentop "$@"` — so there is one binary to install and one version number to
+keep current. Both spellings work and always will; this page uses the short one.
+
 `agentop` works with the local Cortex on a laptop, and with an AuthBridge sidecar in a cluster.
 It reads the proxy's [session API](../../docs/session-api.md).
 It shows the sessions, the live event stream of each session, and each event as JSON.
@@ -16,19 +21,22 @@ curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh
 
 [Getting started](../../docs/getting-started.md#install) tells what else the installer changes.
 
-Or download a prebuilt `agentop` for your platform (linux/macOS, amd64/arm64) from the
-[Releases page](https://github.com/rossoctl/cortex/releases) — see
+Or download the prebuilt `agentop` **and** `cortex` for your platform (linux/macOS,
+amd64/arm64) from the
+[Releases page](https://github.com/rossoctl/cortex/releases) — `agentop` alone does
+nothing without the `cortex` beside it, which is where the commands are — see
 [Download prebuilt binaries](../../CONTRIBUTING.md#prebuilt-release-binaries) for the download,
 checksum-verify, and macOS quarantine steps — and drop it on your PATH.
 
-Or build from source:
+Or build from source. The commands are in `cortex`, so build that one; build the shim
+too if you want to type `agentop`:
 
 ```sh
-cd cmd/agentop
-go build .
+make cortex agentop   # ./bin/cortex and ./bin/agentop
 ```
 
-Either way you get a single binary (~10 MB; the linux build is fully static).
+`agentop` looks for `cortex` beside itself first, then on `PATH`, so a `./bin` with
+both in it works with no install. The linux builds are fully static.
 
 ## Updating (`agentop update`)
 

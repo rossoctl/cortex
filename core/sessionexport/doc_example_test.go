@@ -63,7 +63,7 @@ func TestDocFieldCountMatchesRecord(t *testing.T) {
 		where, path, pattern string
 	}{
 		{"docs/session-export.md", docPath(), `A record holds (\d+) fields`},
-		{"cmd/agentop/cmd_export.go", filepath.Join("..", "..", "cmd", "agentop", "cmd_export.go"),
+		{"cmd/agentop/cli/cmd_export.go", filepath.Join("..", "..", "cmd", "agentop", "cli", "cmd_export.go"),
 			`reduced to (\d+) content-free scalars`},
 	} {
 		raw, err := os.ReadFile(c.path)

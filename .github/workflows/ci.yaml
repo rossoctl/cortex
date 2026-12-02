@@ -112,7 +112,7 @@ jobs:
           want core '^core/'
           want corecmd "^(core|cmd)/|${core_docs}"
           want laptop "^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/|${agentop_files}"
-          want cpex '^(core|cmd/cortex|cmd/cortex-cpex|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$|^docs/cpex-plugin\.md$'
+          want cpex '^(core|cmd/cortex|cmd/cortex-cpex|cmd/agentop|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$|^docs/cpex-plugin\.md$'
           want readme '^(core|cmd/agentop|scripts/readme-demo|docs/assets)/'
           want sparc '^deploy/sparc-service/'
           want proxyinit '^deploy/proxy-init/'
@@ -122,13 +122,15 @@ jobs:
           want promote '^scripts/release_promote|^\.github/workflows/release-'
           want linkage '^scripts/check-gateway-linkage'
           want central '^deploy/central/'
-          want moca '^(core|cmd/cortex|scripts/profile-tags|scripts/moca-conformance)/'
+          want moca '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags|scripts/moca-conformance)/'
           # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
           # on scripts/dev/, for go-test-shards.sh, and on agentop_files. The profile builds read
-          # scripts/profile-tags.
+          # scripts/profile-tags. cortex links cmd/agentop/cli — the agentop commands are in
+          # that binary — so a change there has to run cortex's leg too.
           cmd=()
           for b in cortex cortex-envoy agentop; do
             extra='^scripts/profile-tags/'
+            [ "$b" = cortex ] && extra="${extra}|^cmd/agentop/"
             [ "$b" = agentop ] && extra="^scripts/dev/|${agentop_files}"
             if [ "$all" = true ] || grep -qE "^(core|cmd/${b})/|${extra}" <<<"$files"; then cmd+=("\"${b}\""); fi
           done
@@ -335,7 +337,7 @@ jobs:
             TestAddRecordOff_RefusesAnUnreadableSettingsFile TestAddRecordOff_ChecksClaudeConfigDir
             TestAddRecordOff_RefusesAChildThatIsNotClaudeCode
             TestHomeIsIsolated TestSaveUserConfig_WhileAReaderHoldsTheFile"
-          go test -v -run "^($(echo ${tests} | tr ' ' '|'))\$" . | tee "${RUNNER_TEMP}/agentop-tests.txt"
+          go test -v -run "^($(echo ${tests} | tr ' ' '|'))\$" ./cli/ | tee "${RUNNER_TEMP}/agentop-tests.txt"
           for t in ${tests}; do
             grep -qE "^--- (PASS|SKIP): ${t} \(" "${RUNNER_TEMP}/agentop-tests.txt" \
               || { echo "::error::${t} did not run"; exit 1; }
@@ -347,6 +349,13 @@ jobs:
             || { echo "::error::TestLoadSessionMetadata_WhileASaveRenames did not run"; exit 1; }
           # The tests' home isolation itself (USERPROFILE as well as HOME), where it matters most.
           go test -v ./internal/testhome/
+          # The shim, whose root package IS the Windows-only hand-over: Windows has no
+          # exec that replaces a process, so handover_windows.go spawns cortex as a
+          # child, absorbs the console Ctrl-C so the shim does not die before it, and
+          # copies the child's exit code. None of that exists on Unix, so this is the
+          # only job that can run it. The whole package, not a named set: it is small,
+          # and every test in it is about this path.
+          go test -v ./
 
       # release-binaries.yaml builds every platform in one loop, so a Windows build break would
       # stop the Linux and macOS releases too, and main-latest on every merge. Build exactly its
@@ -665,7 +674,7 @@ jobs:
           XDG_RUNTIME_DIR="${rt}" systemctl --user show-environment || \
             echo "::warning::systemd --user session not reachable after enable-linger; the real-systemd tests will report why"
 
-      # agentop's root package and tui are the slow ones, so each runs in shards
+      # agentop's cli package and tui are the slow ones, so each runs in shards
       # (scripts/dev/go-test-shards.sh). The other packages run in one go test. The three
       # profiles are joined into one, so the last line is still one coverage total. bash -e
       # stops the step when a shard script fails.
@@ -674,10 +683,11 @@ jobs:
           AGENTOP_SYSTEMD_TESTS: ${{ matrix.binary == 'agentop' && 'required' || '' }}
         run: |
           if [ "${{ matrix.binary }}" = agentop ]; then
-            ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/root.out" .
+            ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/root.out" cli
             ../../scripts/dev/go-test-shards.sh -race -coverprofile "$RUNNER_TEMP/tui.out" tui
             # Read the list first: with no packages, go test would test the root again and pass.
-            pkgs=$(go list ./... | grep -v -e '/cmd/agentop$' -e '/cmd/agentop/tui$')
+            # The root package left here is the shim itself, which the rest group covers.
+            pkgs=$(go list ./... | grep -v -e '/cmd/agentop/cli$' -e '/cmd/agentop/tui$')
             [ -n "$pkgs" ] || { echo "::error::no other agentop packages listed"; exit 1; }
             go test -v -race -coverprofile="$RUNNER_TEMP/rest.out" $pkgs
             { cat "$RUNNER_TEMP/root.out"; tail -n +2 "$RUNNER_TEMP/tui.out"; tail -n +2 "$RUNNER_TEMP/rest.out"; } > cover.out

@@ -31,11 +31,12 @@ make dev-install           # runs ./bin/agentop setup --from ./bin --yes --no-mo
 Setup installs the binaries into `~/.local/bin` and does not edit your shell profile.
 It tells you when that directory is not on your `PATH`.
 
-Test `cmd/agentop` while you change code. `-short` skips the setup, service, doctor and
-uninstall scenes, so a run takes about 20 s:
+Test the agentop commands while you change code. They live in `cmd/agentop/cli`, which
+`cortex` links — `cmd/agentop` itself is the shim that execs `cortex agentop`. `-short`
+skips the setup, service, doctor and uninstall scenes, so a run takes about 20 s:
 
 ```bash
-scripts/dev/go-test-shards.sh -short cmd/agentop
+scripts/dev/go-test-shards.sh -short cmd/agentop/cli
 ```
 
 Test one module, from the module directory:
@@ -211,8 +212,9 @@ release GitHub marks **Latest**, which is never a prerelease. It reads that from
 60-requests-per-hour-per-IP limit, and from the releases API when the redirect does not
 answer.
 
-Each binary reports its own build: `agentop --version` → `main-a1b2c3d`. Quote that,
-not "main", in a bug report — the channel moves under you.
+The build reports itself as `main-a1b2c3d`, by `cortex --version` and by `agentop
+--version`, which asks the same binary. Quote that, not "main", in a bug report — the
+channel moves under you.
 
 Three things to know:
 
@@ -278,30 +280,35 @@ published.
 
 ## Prebuilt release binaries
 
-Prefer not to compile from source? Every `v*` release attaches prebuilt `agentop` (the
-session-inspector TUI) and `cortex` binaries for linux and macOS (amd64 +
-arm64) on the [Releases page](https://github.com/rossoctl/cortex/releases).
+Prefer not to compile from source? Every `v*` release attaches prebuilt `cortex` and
+`agentop` binaries for linux and macOS (amd64 + arm64) on the
+[Releases page](https://github.com/rossoctl/cortex/releases).
+
+**Take both.** `cortex` is the whole of Cortex — the proxy, and the agentop commands
+as `cortex agentop <sub>`. `agentop` is a shim that execs the `cortex` beside it or on
+`PATH`, so an `agentop` on its own exits 127 and answers nothing.
 
 ```sh
 VER=v0.9.0                 # a released tag
 OS=darwin ARCH=arm64       # one of: linux/darwin × amd64/arm64
 base="https://github.com/rossoctl/cortex/releases/download/${VER}"
 
-curl -fsSLO "${base}/agentop_${VER}_${OS}_${ARCH}.tar.gz"
+for b in cortex agentop; do curl -fsSLO "${base}/${b}_${VER}_${OS}_${ARCH}.tar.gz"; done
 curl -fsSLO "${base}/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing    # macOS: shasum -a 256 -c ... --ignore-missing
-tar xzf "agentop_${VER}_${OS}_${ARCH}.tar.gz"
-sudo mv agentop /usr/local/bin/                # onto PATH
-agentop --version
+for b in cortex agentop; do tar xzf "${b}_${VER}_${OS}_${ARCH}.tar.gz"; done
+sudo mv cortex agentop /usr/local/bin/         # onto PATH, into one directory
+agentop --version                              # the same version cortex --version prints
 ```
 
-`cortex` ships the same way (`cortex_${VER}_${OS}_${ARCH}.tar.gz`).
+One directory for both: the shim looks beside itself first, so splitting them is how
+you get an `agentop` driving a `cortex` of another version.
 
 - **Linux** binaries are fully static (`CGO_ENABLED=0`) — no libc dependency, run anywhere.
 - **macOS** binaries are portable but unsigned; after extracting, clear the Gatekeeper
-  quarantine once — `xattr -dr com.apple.quarantine ./agentop` (or `codesign --sign -
-  ./agentop`) — **before** `sudo mv` moves the binary out of the directory, while
-  `./agentop` still names it.
+  quarantine once — `xattr -dr com.apple.quarantine ./cortex ./agentop` (or
+  `codesign --sign - ./cortex ./agentop`) — **before** `sudo mv` moves them out of the
+  directory, while `./cortex` and `./agentop` still name them.
 
 `cortex` defaults to the `full` plugin profile when built with `make cortex`;
 pass `PROFILE=lite` or `local` for smaller sets. See
@@ -530,15 +537,17 @@ Smaller pull requests are typically easier to review and merge. If your pull req
 - If your change deletes a package or its last import of a dependency, also run
   `go mod tidy -diff` in every module — CI gates on it, and `build`/`vet`/`test`
   all pass while it fails.
-- A sequential run of the `cmd/agentop` tests takes about 6 minutes on a Mac.
+- A sequential run of the `cmd/agentop/cli` tests takes about 6 minutes on a Mac.
   `scripts/dev/go-test-shards.sh` runs them as parallel processes (about 2 minutes),
-  and tests only the root package. Before you push, and when you change the code that
+  and tests only that one package. Before you push, and when you change the code that
   the setup, service, doctor and uninstall scenes test, run
-  `scripts/dev/go-test-shards.sh -race cmd/agentop`. Then, from `cmd/agentop`, run
-  `go test -race $(go list ./... | grep -v 'agentop$')`. CI runs `cmd/agentop` and
-  `cmd/agentop/tui` through `scripts/dev/go-test-shards.sh -race`, and the other
-  agentop packages with `go test -race`. `-coverprofile FILE` writes one merged
-  coverage profile.
+  `scripts/dev/go-test-shards.sh -race cmd/agentop/cli`. Then, from `cmd/agentop`, run
+  `go test -race $(go list ./... | grep -v 'agentop/cli$')`. CI runs `cmd/agentop/cli`
+  and `cmd/agentop/tui` through `scripts/dev/go-test-shards.sh -race`, and the other
+  agentop packages — the shim included — with `go test -race`. `-coverprofile FILE`
+  writes one merged coverage profile.
+- A change under `cmd/agentop/` also changes `cortex`, which links `cmd/agentop/cli`.
+  Build and test `cmd/cortex` too; CI's `changes` job runs that leg for you.
 - Apache 2.0 license header in all Go files
 
 ### Tests and time

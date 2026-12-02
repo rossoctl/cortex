@@ -339,7 +339,7 @@ fi
 cat "${reinstall_out}"
 # install.sh hands off to `agentop setup`, which plans every step first. With nothing
 # to change it applies nothing and ends on its short-circuit line, "cortex <version>
-# is installed and healthy." (runSetup in cmd/agentop/cmd_setup.go), where a run that
+# is installed and healthy." (runSetup in cmd/agentop/cli/cmd_setup.go), where a run that
 # changed something ends on "cortex <version> ready." instead. So this line is the
 # no-op, and naming the version also ties it to the build under test.
 assert_contains "${reinstall_out}" "cortex ${expected_version} is installed and healthy\." \

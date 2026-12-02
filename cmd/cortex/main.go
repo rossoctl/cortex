@@ -82,7 +82,24 @@ import (
 
 // version is the cortex build version, overridden at release time
 // via -ldflags "-X main.version=<tag>". Defaults to "dev" for local builds.
+//
+// The one version number for the whole binary: runAgentop hands it to the agentop
+// commands, which used to be stamped separately in a binary of their own.
 var version = "dev"
+
+// revision is the commit a local build was made from, "+dirty" appended when its tree
+// had uncommitted changes. Set by `make cortex` via -ldflags "-X main.revision=...",
+// from git run in the tree being built; empty for any other build.
+//
+// Read only by the agentop commands, whose viewer shows it in the title bar so that
+// two local builds can be told apart — "dev" alone cannot. Not in versionLine: the
+// service unit records that string and compares against it, and a revision there
+// would make every rebuild look like a different install.
+//
+// Not taken from runtime/debug's VCS settings: Go recognises only a .git directory,
+// so a build in an in-repo worktree, whose .git is a file, is stamped with the
+// enclosing checkout's HEAD and dirty state.
+var revision string
 
 // versionLine is what --version prints: "cortex <version>", or
 // "cortex (cpex) <version>" for a cpex build. agentop and install.sh read the
@@ -363,6 +380,11 @@ func warnCostLedgerNeedsSessions(cfg *config.Config, defaultOn bool, logger *slo
 }
 
 func main() {
+	// Before every flag is declared, let alone parsed: `cortex agentop <sub>` is a
+	// different command line with its own flags. See runAgentop.
+	if code, handled := runAgentop(os.Args); handled {
+		os.Exit(code)
+	}
 	configPath := flag.String("config", "", "path to config YAML file")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	local := flag.Bool("local", false,
@@ -381,6 +403,24 @@ func main() {
 	metricsPush := flag.String("metrics-push", "",
 		"with -local, for a config it writes new: on (the built-in default) or off. An existing config is kept as it is")
 	flag.Parse()
+	// Positional words reach here only by mistake, and one of those mistakes is
+	// specific enough to name: a post-merge `agentop` shim handing `agentop <sub>`
+	// to a cortex from BEFORE the merge, which has no such namespace. runAgentop
+	// never saw it, flag.Parse stopped at it, and the proxy would otherwise start
+	// silently on the default config — so `agentop doctor` would START a Cortex
+	// instead of reporting on one.
+	//
+	// A warning rather than fatal, deliberately: entrypoint.sh forwards the
+	// container's args verbatim ("$@"), and those come from the operator's CRD, so
+	// refusing an unexpected word here could stop a pod that starts today. The
+	// warning is what this binary can say; an older cortex says nothing at all,
+	// which is why the shim's doc comment names the mixed pair as unresolvable from
+	// its side and install.sh and setup always install both together.
+	if flag.NArg() > 0 {
+		slog.Warn("ignoring arguments that are not flags",
+			"args", flag.Args(),
+			"hint", "if this was `cortex "+agentopSubcommand+" …`, this cortex predates the agentop commands: reinstall so both halves match")
+	}
 	// Whether --metrics-push was given at all, so an empty --metrics-push= is refused
 	// rather than read as the default.
 	metricsPushGiven := false

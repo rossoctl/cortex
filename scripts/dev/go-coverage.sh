@@ -5,12 +5,12 @@
 # Usage: scripts/dev/go-coverage.sh [-cover] [-race] [-short]
 #   -cover   write a profile per module and print the coverage of each group
 #   -race    build with the race detector (CI does; it is slower)
-#   -short   pass -short to go test. It skips cmd/agentop's setup, service, doctor
-#            and uninstall scenes, which take about 6 minutes on a Mac
+#   -short   pass -short to go test. It skips the setup, service, doctor and
+#            uninstall scenes in cmd/agentop/cli, about 6 minutes on a Mac
 #
-# This is behind `make test` and `make coverage`. Without -cover, cmd/agentop runs
+# This is behind `make test` and `make coverage`. Without -cover, cmd/agentop/cli runs
 # through scripts/dev/go-test-shards.sh. Two groups are reported:
-#   CLI    cmd/agentop
+#   CLI    cmd/agentop (the commands are in cmd/agentop/cli; the shim is the root package)
 #   proxy  core, core/storage/redis, cmd/cortex, cmd/cortex-envoy
 # The proxy's code lives mostly in core/, which the two cmd/ modules only wire up, so
 # the group is every module the proxy binaries are built from. cmd/cortex and
@@ -70,9 +70,9 @@ for entry in $modules; do
 	echo "→ $dir${profile:+ (profile $profile)}"
 	# GOWORK=off, as CI does, so the module resolves its own replace directives.
 	if [ "$dir" = cmd/agentop ] && [ -z "$cover" ]; then
-		# agentop's root package runs its tests one at a time, which is most of the
+		# agentop's cli package runs its tests one at a time, which is most of the
 		# time this script takes. go-test-shards.sh splits them across processes,
-		# but tests only the root package and writes no profile, so the other
+		# but tests only that one package and writes no profile, so the other
 		# packages run with plain go test, and -cover keeps the unsharded path.
 		shard_args=()
 		[ -n "$race" ] && shard_args+=(-race)
@@ -80,14 +80,14 @@ for entry in $modules; do
 		# Both run even when the first fails, so one run reports every failure. The
 		# package list is read first, so a failing go list fails the run instead of
 		# leaving go test with no packages. A loop, not mapfile: macOS ships bash 3.2.
-		if ! "$root/scripts/dev/go-test-shards.sh" ${shard_args[@]+"${shard_args[@]}"} "$root/$dir"; then
+		if ! "$root/scripts/dev/go-test-shards.sh" ${shard_args[@]+"${shard_args[@]}"} "$root/$dir/cli"; then
 			failed=1
 		fi
 		if pkgs=$(cd "$root/$dir" && GOWORK=off go list ./...); then
 			subpkgs=()
 			while IFS= read -r pkg; do
 				case "$pkg" in
-				*/agentop) ;; # the root package, sharded above
+				*/agentop/cli) ;; # the commands, sharded above
 				*) subpkgs+=("$pkg") ;;
 				esac
 			done <<<"$pkgs"

@@ -134,6 +134,7 @@ These are tracked in #1520:
 - A background service: `agentop service` refuses on Windows, so the proxy runs only while its terminal is open.
 - `agentop setup`, `agentop update` and `agentop uninstall` refuse and say so. Use the steps above.
 - Inside a session, tools other than Node (`git`, `curl`, Python) don't trust the TLS bridge yet, so their HTTPS requests through Cortex can fail certificate checks.
+- `agentop.exe` is a shim: the commands are in `cortex.exe`, and `agentop <sub>` runs `cortex.exe agentop <sub>`. On Unix the shim replaces itself with `cortex`; Windows has no such call, so it stays as the parent and Task Manager shows both. `agentop` passes the exit code through either way, and a console `Ctrl-C` reaches the child because Windows sends it to the whole group. Both `.exe` files have to be in the same folder, or `cortex.exe` on your `Path`.
 
 ## Troubleshooting
 

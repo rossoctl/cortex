@@ -17,19 +17,19 @@ KEPT_PATHS = [
     (
         "docs/pricing.md",
         "",
-        "cmd/agentop/cmd_config_migrate_pricing.go, cmd/agentop/cmd_service.go, cmd/cortex/local.go",
+        "cmd/agentop/cli/cmd_config_migrate_pricing.go, cmd/agentop/cli/cmd_service.go, cmd/cortex/local.go",
     ),
     (
         "docs/praxis-policy.md",
         "move-from-the-cpex-plugin",
-        "cmd/agentop/cmd_update.go, cmd/agentop/setup_step_binaries.go, cmd/cortex/praxis.go, scripts/install.sh",
+        "cmd/agentop/cli/cmd_update.go, cmd/agentop/cli/setup_step_binaries.go, cmd/cortex/praxis.go, scripts/install.sh",
     ),
-    ("docs/session-export.md", "", "cmd/agentop/cmd_export.go"),
-    ("docs/inference-servers.md", "", "cmd/agentop/cmd_server.go"),
+    ("docs/session-export.md", "", "cmd/agentop/cli/cmd_export.go"),
+    ("docs/inference-servers.md", "", "cmd/agentop/cli/cmd_server.go"),
     (
         "docs/laptop-service.md",
         "",
-        "comments in cmd/agentop/cmd_service.go and cmd/agentop/cmd_claudecode.go",
+        "comments in cmd/agentop/cli/cmd_service.go and cmd/agentop/cli/cmd_claudecode.go",
     ),
 ]
 

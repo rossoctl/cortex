@@ -14,7 +14,10 @@ curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh
 Setup lists what it will change and asks once (`Continue? [Y/n]`).
 It does these steps:
 
-- It installs `agentop` and `cortex` to `~/.local/bin`.
+- It installs `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
+  the proxy, and the `agentop` commands as `cortex agentop <sub>`. `agentop` is a small
+  shim that execs it, so both spellings do the same thing and there is one version to
+  keep current.
 - It adds `~/.local/bin` to `PATH` in your shell profile.
 - It writes `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
   savings counters, and no prompt, path, host, session or key, to a central collector. Setup
