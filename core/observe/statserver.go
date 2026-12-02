@@ -44,6 +44,8 @@ type statServerOpts struct {
 	tlsBridgeUnread http.Handler
 	pprof           bool
 	loopbackOnly    bool
+	extraName       string
+	extraStats      func() map[string]uint64
 }
 
 // WithReloadStatus registers a /reload/status handler (typically the
@@ -95,6 +97,12 @@ func WithLoopbackOnly(enabled bool) Option {
 	return func(o *statServerOpts) { o.loopbackOnly = enabled }
 }
 
+// WithExtraStats adds one top-level key name to the /stats document, with fn's map as its
+// value, read per request. Without it the document is the merged plugin stats alone.
+func WithExtraStats(name string, fn func() map[string]uint64) Option {
+	return func(o *statServerOpts) { o.extraName, o.extraStats = name, fn }
+}
+
 // NewStatServer builds the stat HTTP server. configProvider is
 // invoked per /config request and statsProvider per /stats request,
 // so both reflect current state rather than a snapshot captured at
@@ -108,7 +116,7 @@ func NewStatServer(addr string, configProvider ConfigProvider, statsProvider Sta
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/config", handleConfigFactory(configProvider))
-	mux.HandleFunc("/stats", handleStatsFactory(statsProvider))
+	mux.HandleFunc("/stats", handleStatsFactory(statsProvider, o.extraName, o.extraStats))
 	if o.reloadStatus != nil {
 		mux.Handle("/reload/status", o.reloadStatus)
 	}
@@ -172,7 +180,7 @@ func handleConfigFactory(provider ConfigProvider) func(http.ResponseWriter, *htt
 	}
 }
 
-func handleStatsFactory(provider StatsProvider) func(http.ResponseWriter, *http.Request) {
+func handleStatsFactory(provider StatsProvider, extraName string, extra func() map[string]uint64) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// Provider returns a freshly-merged *auth.Stats. Nil means
@@ -183,11 +191,38 @@ func handleStatsFactory(provider StatsProvider) func(http.ResponseWriter, *http.
 		if stats == nil {
 			stats = auth.NewStats()
 		}
-		err := json.NewEncoder(w).Encode(stats)
+		var doc any = stats
+		if extra != nil {
+			m, err := statsWithExtra(stats, extraName, extra())
+			if err != nil {
+				slog.Default().Info("Failed to marshal stats", "err", err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			doc = m
+		}
+		err := json.NewEncoder(w).Encode(doc)
 		if err != nil {
 			slog.Default().Info("Failed to send stats", "err", err)
 		}
 	}
+}
+
+// statsWithExtra is the stats document with one more top-level key.
+// RawMessage values keep the base document's numbers as written.
+func statsWithExtra(stats *auth.Stats, name string, extra map[string]uint64) (map[string]json.RawMessage, error) {
+	raw, err := json.Marshal(stats)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	if m[name], err = json.Marshal(extra); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 // Serve serves on an already-bound listener, letting the caller bind first (and

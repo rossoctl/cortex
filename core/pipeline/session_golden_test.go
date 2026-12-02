@@ -89,6 +89,7 @@ func goldenEvent() SessionEvent {
 		Source:          "imported:claude-code",
 		NoRecord:        true,
 		SessionHeader:   "x-session-id",
+		Stamped:         true,
 		DialAddr:        "203.0.113.7:443",
 	}
 }

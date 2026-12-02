@@ -40,6 +40,7 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/memstore"
+	"github.com/rossoctl/cortex/core/observe"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/reloader"
@@ -347,9 +348,10 @@ func main() {
 		Shared:           store,
 		SkipHosts:        skipHosts,
 		// The raw field, not SessionIDHeaders(): nil keeps the active-session filing.
-		SessionIDHeaders: cfg.Session.IDHeaders,
-		IdentityHeader:   cfg.Listener.ExtProcIdentityHeader,
-		OutboundOnly:     cfg.Listener.ExtProcOutboundOnly,
+		SessionIDHeaders:     cfg.Session.IDHeaders,
+		IdentityHeader:       cfg.Listener.ExtProcIdentityHeader,
+		OutboundOnly:         cfg.Listener.ExtProcOutboundOnly,
+		StampMaxNewPerMinute: cfg.Session.StampNewPerMinute(),
 	}
 	grpcServers = append(grpcServers, startGRPCExtProc(extProcSrv, cfg.Listener.ExtProcAddr))
 
@@ -358,7 +360,8 @@ func main() {
 		sources = append(sources, plugins.CollectStats(outboundH.Load())...)
 		return auth.MergeStats(sources...)
 	}
-	statSrv, statErr := bootstrap.StartStatServer(cfg, rld.ConfigProvider(), statsProvider, rld.Handler(), pricingRegistry.Handler(), cfg.Stats.StatsAddress)
+	statSrv, statErr := bootstrap.StartStatServer(cfg, rld.ConfigProvider(), statsProvider, rld.Handler(), pricingRegistry.Handler(), cfg.Stats.StatsAddress,
+		observe.WithExtraStats("ext_proc", extProcSrv.StampStats))
 	if statErr != nil {
 		log.Fatalf("stat server listen: %v", statErr)
 	}

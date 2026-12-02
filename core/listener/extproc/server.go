@@ -73,6 +73,13 @@ type Server struct {
 	// not read x-authbridge-direction, which it removes. For a gateway that
 	// sees only egress traffic.
 	OutboundOnly bool
+
+	// StampMaxNewPerMinute caps the sessions that X-Cortex-Session stamps may create
+	// per minute (session.stamp_max_new_per_minute). 0 means 30.
+	StampMaxNewPerMinute int
+
+	now    func() time.Time // the cap's clock; time.Now when nil
+	stamps stampState
 }
 
 // Process handles the bidirectional ext_proc stream.
@@ -442,7 +449,9 @@ func (s *Server) recordOutboundReject(pctx *pipeline.Context, action pipeline.Ac
 		return
 	}
 	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
-	s.Sessions.Append(sid, sessionevent.Deny(pctx, action, pipeline.Outbound))
+	ev := sessionevent.Deny(pctx, action, pipeline.Outbound)
+	ev.Stamped = stamped(pctx)
+	s.Sessions.Append(sid, ev)
 }
 
 // recordInboundResponseSession appends a Phase:SessionResponse event for the
@@ -478,6 +487,7 @@ func (s *Server) recordOutboundResponseSession(pctx *pipeline.Context) {
 	}
 	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
 	ev := sessionevent.Response(pctx, pipeline.Outbound, pctx.StatusCode, nil)
+	ev.Stamped = stamped(pctx)
 	// Auth / Plugins alone qualify for recording; matches the widened
 	// gate in recordInboundSession so outbound denials and plugin-public
 	// observability aren't dropped just because the response carried no
@@ -510,6 +520,7 @@ func (s *Server) recordOutboundSession(pctx *pipeline.Context, pinned string) {
 	}
 	sid := attribution.FiledSession(pinned, s.Sessions.ActiveSession)
 	ev := sessionevent.Request(pctx, pipeline.Outbound)
+	ev.Stamped = stamped(pctx)
 	if ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
 		s.Sessions.Append(sid, ev)
 	}
@@ -686,6 +697,12 @@ func (s *Server) prepareOutbound(pctx *pipeline.Context, strip []string) string 
 // fallback.
 func (s *Server) resolveOutboundSession(pctx *pipeline.Context) (sid, header string) {
 	for _, name := range s.SessionIDHeaders {
+		if http.CanonicalHeaderKey(name) == attribution.HeaderSession {
+			if id := s.acceptStamp(pctx, name); id != "" {
+				return id, name
+			}
+			continue
+		}
 		if id, _ := session.IDHeaderFrom(pctx.Headers, []string{name}); id != "" {
 			return id, name
 		}
