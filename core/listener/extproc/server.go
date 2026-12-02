@@ -215,12 +215,14 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 				// the accumulated body has never been dispatched, and a nil terminal frame
 				// would finalize the parsers over a body nothing ever read. The SSE arm sends
 				// only the terminal frame, since its frames went out per message.
-				finalCtx, cancelFinal := httpx.TeardownContext(ctx)
-				defer cancelFinal()
 				if torn {
 					// full_duplex collected the SSE events unread: dispatch the complete ones first.
-					_ = dispatchBufferedFrames(finalCtx, p, pctx, false)
+					tornCtx, cancelTorn := httpx.TeardownContext(ctx)
+					_ = dispatchBufferedFrames(tornCtx, p, pctx, false)
+					cancelTorn()
 				}
+				finalCtx, cancelFinal := httpx.TeardownContext(ctx)
+				defer cancelFinal()
 				dispatchTerminalFrame(finalCtx, p, pctx)
 			}
 			s.recordResponseSession(pctx, requestDirection)
