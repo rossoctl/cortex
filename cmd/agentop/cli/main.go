@@ -131,7 +131,7 @@ func displayVersionOf(version, revision string) string {
 // The deprecated "claude-code" alias still dispatches (its case stays in main)
 // but is intentionally omitted here: it is no longer advertised in the usage
 // block or the unknown-subcommand hint. Use "configure claude-code" instead.
-var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "import", "experimental"}
+var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "import", "norecord", "experimental"}
 
 // unknownSubcommandMessage is the error for an unrecognised first argument.
 func unknownSubcommandMessage(name string) string {
@@ -170,6 +170,8 @@ Usage:
   agentop export               the archive as content-free NDJSON (--out, --session,
                                --since)
   agentop import               import agent transcripts into Cortex (--help)
+  agentop norecord SESSION     stop recording a session and erase what Cortex
+                               holds of it (--yes; --help)
   agentop experimental <action>
                                unstable helpers: read-claude-sessions
 
@@ -247,6 +249,8 @@ func Main(prefix, args []string) int {
 			return runExport(args[1:], os.Stdout, os.Stderr)
 		case "import":
 			return runImport(args[1:], os.Stdout, os.Stderr)
+		case "norecord":
+			return runNoRecord(args[1:], os.Stdout, os.Stderr)
 		case "configure":
 			return runConfigure(args[1:], os.Stdout, os.Stderr)
 		case "claude-code":

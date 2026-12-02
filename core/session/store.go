@@ -251,6 +251,10 @@ type Store struct {
 	// AddRecorder, before the store serves traffic.
 	recorders []Recorder
 
+	// withheld are the ids DeleteAndWithhold stopped recording, so an entry created under one
+	// again starts marked noRecord. Protected by mu.
+	withheld map[string]bool
+
 	// streams holds the live byte counter of each open inference response, by
 	// request ID (see TrackStream). It has its own lock so that the hot path
 	// does not take mu.
@@ -581,6 +585,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 				// session had already been renamed and no candidate could ever beat it — the first
 				// prose message would be unnameable. rankNone is the "nothing has named it" rank.
 				titleRank: rankNone,
+				noRecord:  s.withheld[sessionID],
 			}
 			s.sessions[sessionID] = sess
 			s.entryStartedLocked(sessionID, seed)
