@@ -89,6 +89,15 @@ type sections struct {
 // provider itself will read. f stays a parameter for symmetry with FormatOf and for a caller that
 // wants to record which endpoint this body came from.
 func Parse(f Format, raw []byte) (accountant.Body, []accountant.Breakpoint, error) {
+	return ParseCounted(f, raw, nil)
+}
+
+// ParseCounted is Parse with the host's token count for each thinking block (accountant design
+// D16, rossoctl/cortex#2280 item 4). count looks up a block by its signature's (or
+// redacted_thinking data's) accountant.OpaqueKey; a block with a known count is priced at it, and
+// one with none keeps the fixed price. A nil count is Parse: no block is counted. The sizes and the
+// breakpoints do not depend on count.
+func ParseCounted(f Format, raw []byte, count accountant.OpaqueCount) (accountant.Body, []accountant.Breakpoint, error) {
 	if !json.Valid(raw) {
 		return accountant.Body{}, nil, fmt.Errorf("%w", errNotJSON)
 	}
@@ -110,7 +119,7 @@ func Parse(f Format, raw []byte) (accountant.Body, []accountant.Breakpoint, erro
 	}
 	sec.messages.ForEach(func(_, v gjson.Result) bool { add(&msgs, v); return true })
 
-	built := accountant.NewBody(tools, system, msgs)
+	built := accountant.NewBodyCounted(tools, system, msgs, count)
 	for i := range built.Pos {
 		built.Pos[i].Bytes = int32(sizes[i])
 	}

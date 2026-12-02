@@ -3,6 +3,7 @@ package inferenceparser
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func TestAnthropicRequestCountsHistoryThinking(t *testing.T) {
 		t.Fatal("request not parsed")
 	}
 	want := pipeline.InferenceThinking{Blocks: 3, Redacted: 1, TextBytes: 4, SignatureBytes: 6, RedactedBytes: 3}
-	if got := ext.HistoryThinking; got == nil || *got != want {
+	if got := ext.HistoryThinking; got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("HistoryThinking = %+v, want %+v", got, want)
 	}
 	// The thinking blocks add no text to the message they sit in.
@@ -139,8 +140,9 @@ func TestAnthropicBufferedResponseCountsThinking(t *testing.T) {
 		{"type":"thinking","thinking":"","signature":"sig1"},
 		{"type":"redacted_thinking","data":"zz"},
 		{"type":"text","text":"answer"}],"usage":{"input_tokens":1,"output_tokens":2}}`), ext)
-	want := pipeline.InferenceThinking{Blocks: 2, Redacted: 1, SignatureBytes: 4, RedactedBytes: 2}
-	if got := ext.ResponseThinking; got == nil || *got != want {
+	want := pipeline.InferenceThinking{Blocks: 2, Redacted: 1, SignatureBytes: 4, RedactedBytes: 2,
+		Opaques: []string{"sig1", "zz"}}
+	if got := ext.ResponseThinking; got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("ResponseThinking = %+v, want %+v", got, want)
 	}
 	if ext.Completion != "answer" {
@@ -177,8 +179,9 @@ func TestAnthropicStreamCountsThinking(t *testing.T) {
 	p.OnResponseFrame(context.Background(), pctx, nil, true)
 	p.OnResponseFrame(context.Background(), pctx, nil, true)
 	ext := pctx.Extensions.Inference
-	want := pipeline.InferenceThinking{Blocks: 2, Redacted: 1, TextBytes: 3, SignatureBytes: 9, RedactedBytes: 4}
-	if got := ext.ResponseThinking; got == nil || *got != want {
+	want := pipeline.InferenceThinking{Blocks: 2, Redacted: 1, TextBytes: 3, SignatureBytes: 9, RedactedBytes: 4,
+		Opaques: []string{"SIGNATURE", "RRRR"}}
+	if got := ext.ResponseThinking; got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("ResponseThinking = %+v, want %+v", got, want)
 	}
 	if ext.Completion != "hi" {

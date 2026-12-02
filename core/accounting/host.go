@@ -80,6 +80,12 @@ type Host struct {
 	now      func() time.Time
 	weights  config.SubscriptionWeights
 	sink     *Sink
+	// thinking holds the token count of each thinking block a response made, by its signature's
+	// (or redacted_thinking data's) accountant.OpaqueKey. Compute records a response's blocks
+	// (recordThinking); end's wire.ParseCounted reads them when the client sends the blocks back,
+	// so the accountant prices each at its own count instead of the fixed price (design D16, #2280
+	// item 4). Bounded and process-wide; see thinkingCounts.
+	thinking *thinkingCounts
 	// observing counts the sink observations still running (observe); Close waits for them.
 	observing sync.WaitGroup
 
@@ -229,6 +235,7 @@ func New(o Options) *Host {
 		stop:         make(chan struct{}),
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
+		thinking:     newThinkingCounts(0),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
@@ -561,7 +568,12 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 		p.serverHeld = true
 		return
 	}
-	clientBody, clientBPs, err := wire.Parse(format, client)
+	// ParseCounted, not Parse: a thinking block the client sends back is priced at the token count
+	// its response reported (h.thinking, recorded in Compute), not the fixed price (#2280 item 4).
+	// Lookup is nil-safe, so a block never seen keeps the fixed price. Both the client body and the
+	// forwarded (billed) body read the same counts, like the context-guru proxy's accrec.Recorder.
+	count := h.thinking.Lookup
+	clientBody, clientBPs, err := wire.ParseCounted(format, client, count)
 	if err != nil {
 		slog.Debug("accounting: client body not parsed; no record", "error", err)
 		return
@@ -569,7 +581,7 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	fwdBody, fwdBPs := clientBody, clientBPs
 	// A request no plugin changed is not hashed twice: a large body costs milliseconds.
 	if !bytes.Equal(client, forwarded) {
-		if fwdBody, fwdBPs, err = wire.Parse(format, forwarded); err != nil {
+		if fwdBody, fwdBPs, err = wire.ParseCounted(format, forwarded, count); err != nil {
 			slog.Debug("accounting: forwarded body not parsed; no record", "error", err)
 			return
 		}
@@ -632,11 +644,42 @@ func (h *Host) Compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	if h == nil || pctx == nil {
 		return accountant.Result{}, false
 	}
+	// Record this response's thinking blocks before pricing, so a later request on any thread that
+	// sends them back is priced at their real count (#2280 item 4). Done here, not in compute, so a
+	// skipped or failed-to-price request still contributes its counts; latched so a repeated settle
+	// records once.
+	h.recordThinking(pctx)
 	res, ok := h.compute(pctx)
 	if !ok {
 		h.bill(pctx)
 	}
 	return res, ok
+}
+
+// thinkingRecordedKey latches recordThinking to once per pctx: Compute is called more than once
+// for a request (Savings, then a repeated settle), and the counts must not be recorded twice.
+const thinkingRecordedKey = "accounting.thinkingRecorded"
+
+type thinkingRecorded struct{}
+
+// recordThinking stores this response's thinking blocks in h.thinking, keyed by each block's
+// opaque OpaqueKey, with the response's reasoning tokens split between them by length
+// (accountant.SplitOpaqueTokens). The signatures came off the response in the inference parser
+// (model.InferenceThinking.Opaques); ReasoningTokens is the response's thinking_tokens total. A
+// response with no blocks or no reasoning tokens records nothing. Latched per pctx.
+func (h *Host) recordThinking(pctx *pipeline.Context) {
+	if h == nil || h.thinking == nil {
+		return
+	}
+	inf := pctx.Extensions.Inference
+	if inf == nil || inf.ResponseThinking == nil || len(inf.ResponseThinking.Opaques) == 0 {
+		return
+	}
+	if pipeline.GetState[thinkingRecorded](pctx, thinkingRecordedKey) != nil {
+		return
+	}
+	pipeline.SetState(pctx, thinkingRecordedKey, &thinkingRecorded{})
+	h.thinking.record(inf.ResponseThinking.Opaques, inf.ReasoningTokens)
 }
 
 // compute is Compute without the Tier 1 booking of a request it gives no Result.

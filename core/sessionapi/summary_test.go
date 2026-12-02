@@ -174,8 +174,8 @@ func TestSummarizeEvent_DropsPayloadsKeepsTimelineFields(t *testing.T) {
 			gi.ThinkingType, gi.ThinkingDisplay, gi.Effort, gi.AnthropicBeta,
 			fi.ThinkingType, fi.ThinkingDisplay, fi.Effort, fi.AnthropicBeta)
 	}
-	if gi.HistoryThinking == nil || *gi.HistoryThinking != *fi.HistoryThinking ||
-		gi.ResponseThinking == nil || *gi.ResponseThinking != *fi.ResponseThinking {
+	if gi.HistoryThinking == nil || !reflect.DeepEqual(*gi.HistoryThinking, *fi.HistoryThinking) ||
+		gi.ResponseThinking == nil || !reflect.DeepEqual(*gi.ResponseThinking, *fi.ResponseThinking) {
 		t.Errorf("history/response thinking = %+v/%+v, want %+v/%+v",
 			gi.HistoryThinking, gi.ResponseThinking, fi.HistoryThinking, fi.ResponseThinking)
 	}
