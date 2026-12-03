@@ -153,7 +153,12 @@ func checkToolDeferConfig(env *setupEnv) *problem {
 		Engine struct {
 			Preset     string `json:"preset"`
 			Components struct {
-				Toolfilter struct {
+				// A pointer: an absent components.toolfilter block decodes to nil, and
+				// the preset's own toolfilter (defer: auto, for ultrahigh) applies, same
+				// as context-guru's Build. A value struct would decode a missing block
+				// to the zero Toolfilter{Defer: ""}, indistinguishable from a present
+				// block that has no defer key -- the exact case this check must flag.
+				Toolfilter *struct {
 					Defer string `json:"defer"`
 				} `json:"toolfilter"`
 			} `json:"components"`
@@ -164,7 +169,8 @@ func checkToolDeferConfig(env *setupEnv) *problem {
 			return nil
 		}
 	}
-	if cg.Engine.Preset != presetDefersTools || cg.Engine.Components.Toolfilter.Defer == "auto" {
+	tf := cg.Engine.Components.Toolfilter
+	if cg.Engine.Preset != presetDefersTools || tf == nil || tf.Defer == "auto" {
 		return nil
 	}
 	return &problem{reason: "context-guru's preset " + presetDefersTools + " defers tools, but its toolfilter block turns deferral off",

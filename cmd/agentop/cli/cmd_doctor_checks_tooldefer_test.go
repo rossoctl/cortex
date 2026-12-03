@@ -64,6 +64,28 @@ pipeline:
 	}
 }
 
+// TestCheckToolDeferConfig_UltrahighWithNoToolfilterBlockIsClean is the
+// reviewer's must-fix case: an operator who switches only `preset` to
+// ultrahigh and writes no components.toolfilter block at all gets the
+// preset's own toolfilter, defer: auto included, so deferral is already on.
+func TestCheckToolDeferConfig_UltrahighWithNoToolfilterBlockIsClean(t *testing.T) {
+	env := newTestSetupEnv(t)
+	writeTestConfig(t, env, `
+pipeline:
+  outbound:
+    plugins:
+      - name: inference-parser
+      - name: context-guru
+        on_error: enforce
+        config:
+          engine:
+            preset: ultrahigh
+`)
+	if prob := checkToolDeferConfig(env); prob != nil {
+		t.Fatalf("expected no problem with no toolfilter block, got %+v", prob)
+	}
+}
+
 // TestCheckToolDeferConfig_XhighWithRemoveOnlyIsClean is the built-in
 // template's own default (cmd/cortex/local.go): preset xhigh never defers, so
 // the same remove-only block is correct as written, not a bug.
