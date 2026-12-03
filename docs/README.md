@@ -10,7 +10,7 @@ holds the repo-level pieces; this file is the index.
 | Install Cortex, see it work, and undo it | [Getting started](getting-started.md) |
 | Install and run Cortex on Windows (preview) | [Cortex on Windows](windows.md) |
 | Route your agent through Cortex | [Claude Code](agents/claude-code.md), [Codex](agents/codex.md), [OpenCode](agents/opencode.md), [IBM Bob](agents/bob.md), [Pi](agents/pi.md), [any other agent](agents/any-agent.md) |
-| See what agentop can do, with a screen for each task | [Using agentop](using-agentop.md) |
+| See what `cortex` can do, with a screen for each task | [Using cortex](using-agentop.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
 
 ## Use Cortex every day
@@ -24,14 +24,14 @@ holds the repo-level pieces; this file is the index.
 | Run Cortex on a remote machine | [`remote.md`](remote.md) |
 | Run your agent in a nono sandbox | [`nono-sandbox.md`](nono-sandbox.md) |
 | Run Cortex with a DAM agent, in its VM, in its gateway, or both | [`dam.md`](dam.md) |
-| Add your agent's sessions from before Cortex | [`agentop import`](../cmd/agentop/README.md#importing-agent-history-agentop-import) |
-| Set model prices and gateway discounts | [`pricing.md`](pricing.md). To see the rates in effect, run `agentop pricing [--host <gateway>]` |
+| Add your agent's sessions from before Cortex | [`cortex import`](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
+| Set model prices and gateway discounts | [`pricing.md`](pricing.md). To see the rates in effect, run `cortex pricing [--host <gateway>]` |
 | Set a daily spend cap for your agents | [`litellm-budget-track`](litellm-budget-track-plugin.md) |
 | Use fewer tokens: remove the tools that your agent never calls | [`laptop-token-savings.md`](laptop-token-savings.md) |
 | Allow or block agent requests with a policy | [`opa`](opa-plugin.md), [a script plugin](script-plugin.md), or [`sparc`](sparc-plugin.md) to check tool calls |
 | Have more programs trust Cortex's CA, so that Cortex reads them | [`ca-trust.md`](ca-trust.md) |
 | Run, stop or remove the service | [`laptop-service.md`](laptop-service.md) |
-| Update Cortex, or turn automatic updates off | [Automatic updates](laptop-service.md#automatic-updates). To update now, run `agentop update` |
+| Update Cortex, or turn automatic updates off | [Automatic updates](laptop-service.md#automatic-updates). To update now, run `cortex update` |
 | Pause Cortex, or stop one agent from using it | [Three ways to turn it off](laptop-service.md#three-ways-to-turn-it-off) |
 | Find your session and cost history on disk, or clear it | [Where your data lives](laptop-service.md#where-your-data-lives) |
 | Apply policy to agent traffic in praxis mode | [`praxis-policy.md`](praxis-policy.md) |
@@ -87,7 +87,7 @@ Per-plugin reference docs: [a2a-parser](a2a-parser-plugin.md),
 |---|---|
 | Find where each config section is documented | [`configuration.md`](configuration.md) |
 | Read sessions and events over HTTP | [`session-api.md`](session-api.md) |
-| See what agentop and `install.sh` need from the local proxy | [`proxy-contract.md`](proxy-contract.md) |
+| See what `cortex` and `install.sh` need from the local proxy | [`proxy-contract.md`](proxy-contract.md) |
 
 ### Contracts for contributors and integrators
 
@@ -111,7 +111,7 @@ Per-plugin reference docs: [a2a-parser](a2a-parser-plugin.md),
 - [`proposals/`](proposals/) — design records for work that has since shipped.
   They are kept for the reasoning, not as current documentation; each carries a
   status line pointing at the doc that describes present behaviour.
-- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using agentop](using-agentop.md), made by `scripts/readme-demo`.
+- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-agentop.md), made by `scripts/readme-demo`.
 
 Dated implementation plans and design specs live in
 [`docs/superpowers/`](../docs/superpowers/).

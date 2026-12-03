@@ -284,7 +284,7 @@ Prefer not to compile from source? Every `v*` release attaches prebuilt `cortex`
 `agentop` binaries for linux and macOS (amd64 + arm64) on the
 [Releases page](https://github.com/rossoctl/cortex/releases).
 
-**Take both.** `cortex` is the whole of Cortex — the proxy, and the agentop commands
+**Take both.** `cortex` is the whole of Cortex — the proxy, and the commands
 as `cortex <command>`. `agentop` is a shim that execs the `cortex` beside it or on
 `PATH`, so an `agentop` on its own exits 127 and answers nothing.
 
@@ -322,13 +322,13 @@ start at all. What you find afterwards differs by platform: macOS restarts it
 indefinitely (the plist supervises the proxy, which backs off between attempts), while
 Linux gives up after five failures inside five minutes and leaves the unit `failed`, so
 there you get a stopped service rather than a looping one. Either way the proxy logs the
-missing plugin and the set it does have, and `agentop service status` shows the last log
+missing plugin and the set it does have, and `cortex service status` shows the last log
 lines; the default `full` avoids the question.
 
 ### A release is tested before it is Latest
 
 `release-binaries.yaml` publishes a new `vX.Y.Z` tag as a **prerelease**, so nothing
-installs it yet: the plain one-liner, `agentop update` and the auto-updater all follow
+installs it yet: the plain one-liner, `cortex update` and the auto-updater all follow
 GitHub's Latest badge, which a prerelease never has. Then:
 
 1. `release-smoke-linux.yaml` and `release-smoke-macos.yaml` install it the way a user
@@ -366,7 +366,7 @@ Things to know:
   For a candidate, tag a newer commit instead. For a backport, first cherry-pick the gate
   onto the branch, so the release is created as a prerelease. On `release-0.6` and
   `release-0.7` the smoke tests still cannot run: those branches have no smoke scripts,
-  and their binaries predate `agentop setup`. So the Linux run fails, and the release
+  and their binaries predate `cortex setup`. So the Linux run fails, and the release
   stays a prerelease until you promote it by hand. That is untested, but it keeps Latest
   on the highest version. If a backport has already taken Latest, mark the right release
   Latest again, as in [Stopping a bad release](#stopping-a-bad-release).
@@ -396,7 +396,7 @@ bad release.
 The go-back needs two things from the bad release:
 
 - Its proxy runs for 10 minutes, because only the running proxy starts the updater.
-- Its `agentop update --auto` works, because that command installs the older release.
+- Its `cortex update --auto` works, because that command installs the older release.
 
 A release that breaks either one does not go back by itself. Its users must run the
 one-liner again.

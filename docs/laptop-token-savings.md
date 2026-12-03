@@ -11,7 +11,7 @@ step is opt-in because it rewrites requests.
 ## Turn it on
 
 ```sh
-agentop tools scan --write ~/.cortex/config.yaml
+cortex tools scan --write ~/.cortex/config.yaml
 ```
 
 It proposes the tools you have not called in 30 days, prints them, and writes them
@@ -19,7 +19,7 @@ to the prune list: `remove:` under `engine.components.toolfilter` of the
 `context-guru` entry. Hot-reloaded — no restart. In this list, `mcp__<server>`
 removes every tool of that server. An older config that has a `tool-prune` entry
 and no `context-guru` entry gets the names in `tool-prune`'s `remove:` list.
-`agentop setup` moves that list into context-guru (see
+`cortex setup` moves that list into context-guru (see
 [the upgrade migrations](laptop-service.md#the-upgrade-migrations)).
 
 `--days N` changes the window, `--all` ignores it. **Wider is safer:** a longer
@@ -53,7 +53,7 @@ session. Two things move it, and neither is a defect:
 A single early turn can read ~24%, which is why a figure quoted from one request is
 not the number to plan with.
 
-Watch it live: run `agentop observe` (it finds the local proxy on its own), then the plugin
+Watch it live: run `cortex observe` (it finds the local proxy on its own), then the plugin
 pane's `context-guru` → `Metrics`, and the per-request saving in the events
 timeline's `TOKENS / SAVED` column. That column shows what the context operators
 saved.
@@ -79,7 +79,7 @@ identical saved bytes differ by more than 12x depending on cache state.
 
 The saving is Cortex's accountant figure: each removed tool is priced at the tier
 its position in the prompt landed in, and what a change caused (a re-written
-cached prefix) is a penalty beside it. agentop shows saved, penalty and net; the
+cached prefix) is a penalty beside it. The viewer shows saved, penalty and net; the
 net can be negative. Only a request billed per token (an API key) is counted in
 dollars. A request on a subscription login is shown in usage-limit units, with
 the API-equivalent dollars beside them, labelled so. See
@@ -117,7 +117,7 @@ merely a smaller saving. So:
 - **Re-run it occasionally** (monthly, or when your work changes shape):
 
   ```sh
-  agentop tools scan --write ~/.cortex/config.yaml
+  cortex tools scan --write ~/.cortex/config.yaml
   ```
 
   The proxy hot-reloads; no restart. `--days N` / `--all` set the window (see
@@ -128,7 +128,7 @@ merely a smaller saving. So:
 
 - **To try a list without committing to it**, set `on_error: observe` on the
   `context-guru` entry. It measures the saving and changes nothing. This applies
-  to every context-guru step, not only to the prune list. agentop marks those
+  to every context-guru step, not only to the prune list. The viewer marks those
   figures with `~` instead of `−`.
 
 ## What this does and does not change
@@ -145,17 +145,17 @@ client-side settings (`--allowedTools`, disabling unused MCP servers).
 
 - **Metrics pane empty, every event shows `tunnel`** — Claude Code is not trusting
   the bridge CA. Check what it is actually using with
-  `agentop configure claude-code status`; `NODE_EXTRA_CA_CERTS` must be the absolute
+  `cortex configure claude-code status`; `NODE_EXTRA_CA_CERTS` must be the absolute
   path to `~/.cortex/ca/ca.crt`. The proxy also warns about this in
   `~/.cortex/proxy.log` after a few requests, naming the path it expects.
-  `agentop configure claude-code enable` sets all six variables from your running
+  `cortex configure claude-code enable` sets all six variables from your running
   config, which is the reliable way to get them right.
 - **The prune list removes nothing** — expected until you opt in: the
-  default config has no `toolfilter` list. `agentop tools scan --write` creates one. Run the scan above. If it refuses, you have no
+  default config has no `toolfilter` list. `cortex tools scan --write` creates one. Run the scan above. If it refuses, you have no
   transcript history for it to reason from yet.
 - **The proxy won't start** — read `~/.cortex/proxy.log`; a port conflict is logged
   at `ERROR`. Every listener is pinned to loopback on 47600–47604, so a clash
-  usually means Cortex is already running (`agentop service status`).
+  usually means Cortex is already running (`cortex service status`).
 
 ## Turning it off
 

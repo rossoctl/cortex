@@ -5,7 +5,7 @@ you choose, with no change to the agent's own settings. One server is enough.
 
 1. **Set up the server.** Follow the section for your server in
    [Pick a server](#pick-a-server). Each section ends with an
-   `agentop server add` command. [What `add` does](#what-add-does) explains
+   `cortex server add` command. [What `add` does](#what-add-does) explains
    its flags.
 2. **Choose the server for an agent.** See
    [Choose the server for an agent](#choose-the-server-for-an-agent).
@@ -25,7 +25,7 @@ add or choose a server.
 | A name you choose | Any other gateway or model server | [Other servers](#other-servers) |
 
 Follow only the section for your server. To add more than one server, follow
-each section that applies. The first argument of `agentop server add` is a
+each section that applies. The first argument of `cortex server add` is a
 name that you choose. This guide uses the names in the first column.
 
 ### IBM LiteLLM gateways
@@ -42,13 +42,13 @@ Create an API key on the server's key page. Then run the command for that
 server:
 
 ```sh
-agentop server add ete-int https://ete-litellm.ai-models.vpc-int.res.ibm.com \
+cortex server add ete-int https://ete-litellm.ai-models.vpc-int.res.ibm.com \
   --main claude-opus-5-5 --helper claude-sonnet-5-5
 
-agentop server add ete-ext https://ete-litellm.ai-models.vpc.res.ibm.com \
+cortex server add ete-ext https://ete-litellm.ai-models.vpc.res.ibm.com \
   --main claude-opus-4-6 --helper claude-sonnet-4-6
 
-agentop server add cb https://litellm.cb.ete.res.ibm.com \
+cortex server add cb https://litellm.cb.ete.res.ibm.com \
   --main glm --helper NVIDIA-Nemotron-3-Ultra-550B-A55B-NVFP4
 ```
 
@@ -57,7 +57,7 @@ agentop server add cb https://litellm.cb.ete.res.ibm.com \
 Create a static API key at <https://bob.ibm.com/admin/apikeys>. Then run:
 
 ```sh
-agentop server add bob https://api.us-east.bob.ibm.com/inference \
+cortex server add bob https://api.us-east.bob.ibm.com/inference \
   --main premium-ide --helper fast \
   --auth-header x-api-key --header User-Agent=bob-shell
 ```
@@ -88,7 +88,7 @@ turns on hard work. It keeps you working. It does not replace your provider.
    `granite` can pick `granite3.3` if you pulled that model too.
 
    ```sh
-   echo ollama | agentop server add ollama http://localhost:11434 \
+   echo ollama | cortex server add ollama http://localhost:11434 \
      --main granite4.2:3b --helper granite4.2:3b --key-stdin
    ```
 
@@ -233,7 +233,7 @@ for a LiteLLM gateway at `https://litellm.example.com` that serves Claude
 models:
 
 ```sh
-agentop server add team-gateway https://litellm.example.com \
+cortex server add team-gateway https://litellm.example.com \
   --main claude-opus --helper claude-haiku
 ```
 
@@ -241,7 +241,7 @@ agentop server add team-gateway https://litellm.example.com \
   [Local model servers](../cmd/agentop/README.md#local-model-servers).
 - For a gateway that needs its own headers, see `--auth-header` and `--header`
   in the
-  [`add` reference](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server).
+  [`add` reference](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).
 
 ## What `add` does
 
@@ -287,7 +287,7 @@ To change the API key or a model, run the same `add` command again.
 
 ## Choose the server for an agent
 
-You can choose a server in agentop or from the command line. Both ways write
+You can choose a server in the viewer or from the command line. Both ways write
 the same change to `~/.cortex/config.yaml`.
 
 - New sessions go to the chosen server. A running session stays on its server
@@ -297,9 +297,9 @@ the same change to `~/.cortex/config.yaml`.
 - If the server stops, its sessions' requests fail. Nothing fails over on its
   own.
 
-### In agentop
+### In the viewer
 
-Run `agentop observe`.
+Run `cortex observe`.
 
 **To choose the server for an agent's new sessions:**
 
@@ -319,7 +319,7 @@ The agents pane's `SERVER` column shows the server of each agent.
 **To move one running session:**
 
 1. In the sessions list, move the cursor to the session, and press `S`.
-2. Select a server, or the agent's own provider. agentop tells you what the
+2. Select a server, or the agent's own provider. The viewer tells you what the
    move costs before it moves the session.
 
 When you have more than one server, the sessions table's `SERVER` column shows
@@ -328,20 +328,20 @@ the server of each session.
 ### From the command line
 
 ```sh
-agentop server use ete-ext --agent claude-code   # new Claude Code sessions → ete-ext
-agentop server move <session-id> bob             # one running session → bob
-agentop server reset --agent claude-code         # back to Claude Code's own provider
+cortex server use ete-ext --agent claude-code   # new Claude Code sessions → ete-ext
+cortex server move <session-id> bob             # one running session → bob
+cortex server reset --agent claude-code         # back to Claude Code's own provider
 ```
 
-`--agent` takes the agent's name as agentop shows it, such as `claude-code` or
+`--agent` takes the agent's name as the viewer shows it, such as `claude-code` or
 `bob`.
 
 For every form of the command, see
-[Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server).
+[Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).
 
 ## Check that it works
 
-1. Run `agentop server`. It lists each server, the model that each value
+1. Run `cortex server`. It lists each server, the model that each value
    picks, and the agents that use each server. It never shows an API key.
 
    ```
@@ -350,9 +350,9 @@ For every form of the command, see
      ete-int   ete-litellm.ai-models.vpc-int.res.ibm.com   main claude-opus-5-5 · helper claude-sonnet-5-5 (model list unavailable: could not reach the server: context deadline exceeded)
    ```
 
-   `model list unavailable` means that agentop cannot reach the server.
+   `model list unavailable` means that `cortex` cannot reach the server.
 
 2. Start a new session in the agent.
-3. In `agentop observe`, find the session. When you have more than one
+3. In `cortex observe`, find the session. When you have more than one
    server, the sessions table has a `SERVER` column that names the server of
    each session.

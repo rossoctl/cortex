@@ -2,9 +2,9 @@
 
 This page lists problems that a laptop install can have, and the fix for each.
 
-## Run `agentop doctor` first
+## Run `cortex doctor` first
 
-`agentop doctor` runs the checks that setup runs, and checks of its own.
+`cortex doctor` runs the checks that setup runs, and checks of its own.
 It changes nothing.
 It prints the fix for each problem that it finds.
 Exit status 0 means that there is nothing to fix.
@@ -12,8 +12,9 @@ Exit status 1 means that there is something to fix.
 
 ## Install
 
-### `agentop: command not found`
+### `cortex: command not found`
 
+The same answer covers `agentop: command not found`.
 Setup puts both binaries in `~/.local/bin`. If that is not on your PATH, adding it to
 your shell profile is one of the changes its consent screen lists: `~/.zshrc` for zsh,
 and for bash the first of `~/.bash_profile`, `~/.bashrc` and `~/.profile` that exists
@@ -28,7 +29,7 @@ With `--no-modify-path`, or a shell it has no profile for (fish, sh), setup edit
 nothing and prints an `export PATH=` line for you to add yourself.
 
 To undo, delete the two lines setup marked in your profile (the first starts
-`# added by Cortex`). `agentop uninstall` removes them too, unless other tools in
+`# added by Cortex`). `cortex uninstall` removes them too, unless other tools in
 `~/.local/bin` still need them.
 
 ### Restricted environments (sandboxes, no launchd session)
@@ -40,23 +41,23 @@ where it cannot be used, runs the proxy in the background instead, as
 `unsupervised · won't restart after a reboot — launchd can't be used here`.
 `--no-service` makes the same choice on purpose. The `--supervise` parent restarts the
 proxy after a crash, but nothing brings it back at login. Setup's last lines name the
-stop command, `kill $(cat ~/.cortex/proxy.pid)`, and `agentop uninstall` stops it too.
+stop command, `kill $(cat ~/.cortex/proxy.pid)`, and `cortex uninstall` stops it too.
 
-`agentop service install`, run there by hand, detects this before writing anything and
+`cortex service install`, run there by hand, detects this before writing anything and
 tells you so, rather than failing at `launchctl bootstrap` with `Input/output error`.
 
 You can also run Cortex in a terminal of its own, unsupervised:
 
 ```sh
-cortex --local               # in its own terminal, or backgrounded
-agentop                      # the viewer, as usual
+cortex serve --local         # in its own terminal, or backgrounded
+cortex                       # the viewer, as usual
 ```
 
 What you give up that way: no restart after a crash, and nothing brings it back at
 login. Stop it with `kill $(pgrep -f '^([^ ]*/)?cortex( serve( .*)?| -.*)$')` — there is no service to stop.
-The pattern matches the proxy and not an `agentop` command. Since the binaries merged,
-every agentop command runs as `cortex <command>` — so matching the binary name
-alone would also kill your viewer or an `agentop exec` session.
+The pattern matches the proxy and not a command. Every command runs as
+`cortex <command>` now, and a bare `cortex` is the viewer — so matching the binary
+name alone would also kill your viewer or a `cortex exec` session.
 
 Two assumptions that do not hold in such environments, and what happens:
 
@@ -65,9 +66,9 @@ Two assumptions that do not hold in such environments, and what happens:
 | `launchctl` can manage the user domain | Setup runs the proxy in the background, as above. `service install` stops early and prints the command above |
 | `$HOME` is your login home | launchd never scans `$HOME/Library/LaunchAgents`, so the service cannot start at login. `service install`, and setup through it, warn and continue; crash recovery still works while you are logged in |
 
-## My agent does not show in agentop
+## My agent does not show in the viewer
 
-### Why traffic disappears from `agentop`
+### Why traffic disappears from the viewer
 
 One limit by default, and it is not a clock:
 
@@ -88,7 +89,7 @@ One limit by default, and it is not a clock:
   stored once per session rather than once per turn, which cut heap by 10.4x on a
   300-turn measurement — so "5000 events" costs far less than multiplying by a request
   size suggests, but it is not free.
-- `agentop` fetches the **most recent** 500 events of a session, not all of them, and says
+- The viewer fetches the **most recent** 500 events of a session, not all of them, and says
   so in the events footer (`· N older not fetched`). A session's whole history can be a
   gigabyte of JSON; asking for it took 17s and timed out at 10, which showed up as an
   events pane holding only what arrived after you opened it.
@@ -101,7 +102,7 @@ One limit by default, and it is not a clock:
 - `max_sessions` is **reachable in normal use**, which it effectively was not before.
   Every `claude` invocation mints a new bucket, so the 101st session on a busy machine
   evicts the least-recently-updated one — whole session and all. If an older session has
-  vanished from `agentop` entirely rather than just losing its oldest rows, this is why.
+  vanished from the viewer entirely rather than just losing its oldest rows, this is why.
   Raise `session.max_sessions` if you work across many sessions and want them to stay.
 
   This cap is also the only thing bounding the churn described above: because bucket names
@@ -121,7 +122,7 @@ local install so do the sessions themselves, in the session archive. See [Cost h
 
 ### Everything shows as `tunnel` and no plugin ever runs
 
-`agentop observe` shows rows like this, with `tunnel` in ACTION and no method:
+`cortex observe` shows rows like this, with `tunnel` in ACTION and no method:
 
 ```
 18:00:02  out  req  tunnel  client-rejected-ca   ete-litellm.example.com
@@ -170,7 +171,7 @@ wrappers that set `HOME=$PWD` each get their own CA. Point every environment at 
 CA instead:
 
 ```sh
-cortex --local --ca-dir /Users/you/.cortex/ca
+cortex serve --local --ca-dir /Users/you/.cortex/ca
 ```
 
 `--ca-dir` moves only the CA; the config stays at its usual path. On startup the
@@ -209,7 +210,7 @@ working as intended or point somewhere other than your agents — which is why t
 is worth reading before acting on it.
 
 `program-refused` and `os-trust-only` are about a program rather than a host, so Cortex
-also keeps them as a list, which `agentop doctor` prints and the stats listener serves:
+also keeps them as a list, which `cortex doctor` prints and the stats listener serves:
 
 ```sh
 curl -s http://127.0.0.1:47602/tls-bridge/unread
@@ -272,7 +273,7 @@ no error anywhere to notice it by.
 
 ### Go tools on macOS are passed through unread
 
-`SSL_CERT_FILE` — the Go one, covering `go`, `gh`, `helm` and `agentop` itself — **does
+`SSL_CERT_FILE` — the Go one, covering `go`, `gh`, `helm` and `cortex` itself — **does
 nothing on macOS**. Go's `crypto/x509` honours it only in `root_unix.go`, which is built
 for `linux || freebsd || …` and excludes darwin; on darwin verification is handed to
 Security.framework, which consults the keychain alone. No environment variable can change
@@ -312,9 +313,9 @@ connection fails, and Cortex passes the program through as `program-refused` for
 `git`, `curl` and Python are **not** affected on macOS: they read the CA variables on
 every platform. (Apple's curl and git, and pip, also read the keychain.) On Linux
 `SSL_CERT_FILE` works normally, so a Go program there is read like any other.
-`agentop configure claude-code enable` prints a short form of this note on macOS
+`cortex configure claude-code enable` prints a short form of this note on macOS
 when it changes your settings (not on a re-run that finds them already enabled).
-Setup does not print it. `agentop doctor` lists every program Cortex is passing through
+Setup does not print it. `cortex doctor` lists every program Cortex is passing through
 unread, and why, from the proxy's `/tls-bridge/unread` report; on macOS it adds the
 command above when Go programs are among them.
 
@@ -358,7 +359,7 @@ on the proxy's address while no proxy is running, so that you get this message i
 of a bare connection error that names nothing:
 
 ```
-API Error: 502 Cortex is routed in this environment (HTTPS_PROXY) but is not serving — run: agentop service start
+API Error: 502 Cortex is routed in this environment (HTTPS_PROXY) but is not serving — run: cortex service start
 ```
 
 (One line; wrapped here only if your terminal is narrow.)
@@ -375,8 +376,8 @@ it could not, the same line hands you the `lsof` to find it yourself:
 lsof -nP -iTCP:47600 -sTCP:LISTEN
 ```
 
-The fix is the one in the message. If `agentop service start` does not take, run
-`agentop doctor`, which names the reason, and read `~/.cortex/proxy.log` for what the
+The fix is the one in the message. If `cortex service start` does not take, run
+`cortex doctor`, which names the reason, and read `~/.cortex/proxy.log` for what the
 proxy said as it failed.
 
 No single response field reaches every client, so the response sets two: the reason
@@ -395,7 +396,7 @@ it is down — failing closed buys legibility, not speed. And the message is not
 prompt: against Claude Code it took three retries and over two minutes before this
 surfaced, so allow a couple of minutes before concluding the fix did not work.
 
-This does **not** appear after `agentop service stop`, which stops the supervisor
+This does **not** appear after `cortex service stop`, which stops the supervisor
 too — nothing is left to answer on the address, so a stopped Cortex still looks like
 a bare connection error, and `stop` already tells you how many connections it cut.
 
@@ -403,7 +404,7 @@ The supervisor reads the address once, at its own start. If you edit
 `listener.forward_proxy_addr`, restart the service rather than only the proxy — the same
 rule every other `listener.*` field follows.
 
-**macOS only, in practice.** The supervisor exists only where `agentop` installs it
+**macOS only, in practice.** The supervisor exists only where `cortex` installs it
 with `--supervise`, which is the launchd path. The systemd unit deliberately does not
 pass `--supervise` — it relies on `Restart=on-failure` instead — so on Linux there is
 no supervisor to hold the address, and a Linux local install still gets a bare

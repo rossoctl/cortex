@@ -14,12 +14,12 @@ please add them.
 1. Install nono 0.81.0 or later, then pull its Claude Code package:
    `nono pull nolabs-ai/claude`.
 2. Install Cortex without `--claude-code`. See [Getting started](getting-started.md).
-   Check that `agentop doctor` shows ✓ for `installed`, `started` and `CA`, and that
-   `agentop service status` says Cortex is healthy.
+   Check that `cortex doctor` shows ✓ for `installed`, `started` and `CA`, and that
+   `cortex service status` says Cortex is healthy.
 3. Don't point Claude Code at Cortex yourself; nono's proxy takes care of that. Skip
-   `agentop configure claude-code enable` and `agentop setup --claude-code`: both set
+   `cortex configure claude-code enable` and `cortex setup --claude-code`: both set
    `HTTPS_PROXY` in `~/.claude/settings.json`, which overrides nono's proxy. If you've
-   already run one, undo it with `agentop configure claude-code disable`.
+   already run one, undo it with `cortex configure claude-code disable`.
    `disable` removes only the keys that `enable` added, so an `HTTPS_PROXY` you set
    yourself, such as a corporate proxy, stays. Before you start `claude`, check the
    `env` block of `~/.claude/settings.json` for an `HTTPS_PROXY`, and remove it or
@@ -34,10 +34,10 @@ please add them.
 Add servers to Cortex:
 
 ```sh
-agentop server add gw1 https://gateway-one.example.com --main opus --helper haiku   # asks for the key
-agentop server add gw2 https://gateway-two.example.com --main opus --helper haiku
-agentop server use gw1 --agent claude-code                                          # set the default
-agentop server                                                                      # lists the servers
+cortex server add gw1 https://gateway-one.example.com --main opus --helper haiku   # asks for the key
+cortex server add gw2 https://gateway-two.example.com --main opus --helper haiku
+cortex server use gw1 --agent claude-code                                          # set the default
+cortex server                                                                      # lists the servers
 ```
 
 These gateways use HTTPS on port 443, which Cortex's TLS bridge decrypts by default,
@@ -53,10 +53,10 @@ tls_bridge:
   ports: [443, 8443, 4000]
 ```
 
-Then run `agentop service restart`. Cortex reads `tls_bridge` only when it starts.
+Then run `cortex service restart`. Cortex reads `tls_bridge` only when it starts.
 
-To switch, run `agentop server use` again. New sessions go to the new server. See
-[Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server).
+To switch, run `cortex server use` again. New sessions go to the new server. See
+[Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).
 
 ## Write the nono profile
 
@@ -118,7 +118,7 @@ cd ~/some-project
 nono run --profile claude-cortex --allow-cwd -- claude
 ```
 
-Check: in another terminal, run `agentop observe`, send one prompt, and find a
+Check: in another terminal, run `cortex observe`, send one prompt, and find a
 `claude-code` row.
 
 ## Other agents
@@ -126,13 +126,13 @@ Check: in another terminal, run `agentop observe`, send one prompt, and find a
 If you're adapting this for another agent, `upstream_proxy`, the CA variables and the
 `filesystem` block carry over unchanged. Swap out the parts that name Claude Code: the
 `extends` profile, the `ANTHROPIC_*` variables, `--agent claude-code` and the `claude`
-command. And as with Claude Code, don't run `agentop configure <agent> enable`, since
+command. And as with Claude Code, don't run `cortex configure <agent> enable`, since
 it can send the agent around nono's proxy.
 
 ## Known issues
 
-- **`agentop doctor` suggests `agentop setup --claude-code` on the `routed` row.**
+- **`cortex doctor` suggests `cortex setup --claude-code` on the `routed` row.**
   Do not run it. It writes `HTTPS_PROXY` to `~/.claude/settings.json` again,
   and Claude Code then skips nono's proxy. If the row is a `✗` rather than a
   faint `·`, the record from an earlier `enable` is left over. Run
-  `agentop configure claude-code disable` to clear it.
+  `cortex configure claude-code disable` to clear it.

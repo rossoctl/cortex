@@ -13,7 +13,7 @@ To build and test `cortex-gateway`, read [`praxis/README.md`](../praxis/README.m
    cortex-gateway build for <os>/<arch>`, add `--ref=main` to install the channel
    build, which has the gateway, or build it from source
    ([`laptop-service.md`](laptop-service.md)). On a machine that already has
-   `cortex-gateway`, `agentop setup --praxis` sets the flag without a download. Without
+   `cortex-gateway`, `cortex setup --praxis` sets the flag without a download. Without
    the binary, setup stops and gives the installer one-liner as the fix.
 2. Write the policy file, for example `~/.cortex/policy.yaml`. Copy one of the examples
    below.
@@ -27,7 +27,7 @@ praxis:
     config_path: /Users/you/.cortex/policy.yaml
 ```
 
-4. Run `agentop service restart`. The supervisor reads `praxis.*` only when it starts,
+4. Run `cortex service restart`. The supervisor reads `praxis.*` only when it starts,
    so a save alone changes nothing.
 5. Edit the policy file later without a restart. The gateway reloads it. A file that
    does not parse keeps the last good policy.

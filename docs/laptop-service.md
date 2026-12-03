@@ -3,33 +3,33 @@
 New to Cortex? Start with [Getting started](getting-started.md). For problems, see [Troubleshooting](troubleshooting.md).
 
 Cortex runs as a service, so there is nothing to launch by hand and nothing to keep
-in a terminal. Everything below is `agentop service`; run it with no action to see the
+in a terminal. Everything below is `cortex service`; run it with no action to see the
 list.
 
 ```sh
-agentop service status      # is it running, and is it answering?
-agentop service start       # start it
-agentop service stop        # stop it, and keep it stopped
-agentop service restart     # stop and start
-agentop service install     # set it up in the first place (agentop setup does this)
-agentop service uninstall   # stop it and remove the service
+cortex service status      # is it running, and is it answering?
+cortex service start       # start it
+cortex service stop        # stop it, and keep it stopped
+cortex service restart     # stop and start
+cortex service install     # set it up in the first place (cortex setup does this)
+cortex service uninstall   # stop it and remove the service
 ```
 
-Two commands cover the whole install rather than just the service. `agentop doctor`
+Two commands cover the whole install rather than just the service. `cortex doctor`
 runs setup's checks, and its own of the CA and of the programs Cortex is not reading,
 without changing anything — the binaries, PATH, the config, the service, Claude Code's
-routing — and ends each problem with the command that fixes it, usually `agentop setup`.
-`agentop uninstall` removes it, and `~/.cortex` too with `--purge`, as
+routing — and ends each problem with the command that fixes it, usually `cortex setup`.
+`cortex uninstall` removes it, and `~/.cortex` too with `--purge`, as
 [Remove it](#remove-it) describes.
 
 **Never use `kill` or `pkill` to stop it.** The proxy is supervised, so killing it gets
 it restarted within a couple of seconds, which looks like a process refusing to die.
-`agentop service stop` is the stop that works.
+`cortex service stop` is the stop that works.
 
 ## Is it working?
 
 ```sh
-agentop service status
+cortex service status
 ```
 
 `installed:` names the unit file, `Cortex is healthy according to` names the endpoint
@@ -40,19 +40,19 @@ On Linux, when nothing answers, status asks systemd why, and says which of these
 
 | Status says | What happened | Exit |
 |---|---|---|
-| `Cortex is stopped, and stays stopped` | Stopped and disabled, as `agentop service stop` leaves it. It stays stopped across logins and reboots until `agentop service start` | 0 |
+| `Cortex is stopped, and stays stopped` | Stopped and disabled, as `cortex service stop` leaves it. It stays stopped across logins and reboots until `cortex service start` | 0 |
 | `Cortex is stopped, but still enabled` | Stopped some other way, such as `systemctl --user stop`; it starts again at the next login or boot | 1 |
 | `it exited … and systemd is restarting it` | It crashed, and systemd brings it back within 10 seconds | 1 |
-| `systemd stopped restarting it` | It crashed five times in five minutes, so systemd gave up. Fix the cause in the log, then `agentop service restart` | 1 |
+| `systemd stopped restarting it` | It crashed five times in five minutes, so systemd gave up. Fix the cause in the log, then `cortex service restart` | 1 |
 
 On macOS, status asks launchd instead:
 
 | Status says | What happened | Exit |
 |---|---|---|
-| `Cortex is stopped, and stays stopped` | Stopped and disabled, as `agentop service stop` leaves it. It stays stopped across logins and reboots until `agentop service start` | 0 |
+| `Cortex is stopped, and stays stopped` | Stopped and disabled, as `cortex service stop` leaves it. It stays stopped across logins and reboots until `cortex service start` | 0 |
 | `Cortex is stopped, but not disabled` | Taken out of launchd some other way, such as `launchctl bootout`; it starts again at the next login | 1 |
-| `launchd has its job loaded but not running` | launchd is holding its start back, as it does for a while after every login, or waiting out its 10 seconds between restarts. `agentop service restart` starts it now | 1 |
-| `you are not logged in to this Mac's desktop` | Cortex runs only in your desktop session, and you have none: nobody is at the screen, or someone else is. It starts at your next login there, or at boot with automatic login, unless `agentop service stop` stopped it, which status cannot check without the session. An SSH login does not start it | 1 |
+| `launchd has its job loaded but not running` | launchd is holding its start back, as it does for a while after every login, or waiting out its 10 seconds between restarts. `cortex service restart` starts it now | 1 |
+| `you are not logged in to this Mac's desktop` | Cortex runs only in your desktop session, and you have none: nobody is at the screen, or someone else is. It starts at your next login there, or at boot with automatic login, unless `cortex service stop` stopped it, which status cannot check without the session. An SSH login does not start it | 1 |
 
 A stopped Cortex exits 0, like a healthy one, because a stop is not a failure. So in a
 script, the exit code alone does not say Cortex is serving: check for
@@ -60,7 +60,7 @@ script, the exit code alone does not say Cortex is serving: check for
 exited 1.
 
 On macOS, `service stop` and `service uninstall` return only once launchd has taken
-Cortex down, so nothing still holds its ports when they say it is stopped. (`agentop
+Cortex down, so nothing still holds its ports when they say it is stopped. (`cortex
 uninstall` already waited.) If launchd takes longer than 30 seconds, they say it is still
 shutting down, and exit 1.
 
@@ -76,15 +76,15 @@ the built-in health address, `127.0.0.1:47604`, since the file that names the re
 cannot be read; if your config had moved `health_addr`, silence there does not mean
 Cortex is stopped. Nothing can start from the file until it loads again, so
 `service start` and `service restart` refuse until then, as `service install` and
-`agentop setup` do. Status exits 1 while the file is broken, even if a proxy is serving.
+`cortex setup` do. Status exits 1 while the file is broken, even if a proxy is serving.
 
-To see traffic rather than status, run `agentop observe`.
+To see traffic rather than status, run `cortex observe`.
 
 ## Start and stop
 
 ```sh
-agentop service start
-agentop service stop
+cortex service start
+cortex service stop
 ```
 
 A stop persists: Cortex stays down across logouts and reboots until you start it
@@ -93,7 +93,7 @@ worse than none.
 
 `stop` also reports how many connections it cut, because until Cortex is back those
 clients have nowhere to go: `HTTPS_PROXY` is fixed in each one's environment when it
-starts, so none of them can fall back to a direct connection. Run `agentop service start`
+starts, so none of them can fall back to a direct connection. Run `cortex service start`
 and they reconnect on their next request — the sessions themselves do not need
 restarting.
 
@@ -104,29 +104,29 @@ They are different, so pick deliberately:
 ### Pause it
 
 ```sh
-agentop service stop
+cortex service stop
 ```
 
 Claude Code fails while Cortex is stopped, because its settings still point at the
-proxy. So does OpenCode once `agentop configure opencode enable` has configured it,
+proxy. So does OpenCode once `cortex configure opencode enable` has configured it,
 because its background service's environment points there too. Either start Cortex
 again or unwire them: Claude Code as below, OpenCode with
-`agentop configure opencode disable`.
+`cortex configure opencode disable`.
 
 **A running session cannot route around a stopped Cortex.** `HTTPS_PROXY` is fixed in
 its environment when it starts, so it has no way to fall back to a direct connection,
-and `agentop configure claude-code disable` cannot reach it — that only affects
-sessions started afterwards. What it needs is Cortex back: `agentop service start`,
+and `cortex configure claude-code disable` cannot reach it — that only affects
+sessions started afterwards. What it needs is Cortex back: `cortex service start`,
 after which it reconnects on its next request without being restarted. `service
 stop` tells you how many connections it cut, for exactly this reason.
 
-Use `agentop service stop`, not `kill` or `pkill` — the supervisor restarts the
+Use `cortex service stop`, not `kill` or `pkill` — the supervisor restarts the
 process within seconds, which looks like it refusing to die.
 
 ### Unwire Claude Code
 
 ```sh
-agentop configure claude-code disable
+cortex configure claude-code disable
 ```
 
 This removes only the keys Cortex added to `~/.claude/settings.json`
@@ -137,20 +137,20 @@ straight to the API again. Restart `claude` to pick it up.
 
 [The Claude Code guide](agents/claude-code.md) tells which keys `disable` leaves, and why.
 
-Cortex keeps running; nothing sends traffic to it. `agentop configure claude-code
+Cortex keeps running; nothing sends traffic to it. `cortex configure claude-code
 enable` puts it back.
 
-[Running one command through Cortex](agents/any-agent.md#running-one-command-through-cortex-agentop-exec) tells why `NODE_EXTRA_CA_CERTS` gets `ca.crt` and the other CA variables get `bundle.crt`.
+[Running one command through Cortex](agents/any-agent.md#running-one-command-through-cortex-cortex-exec) tells why `NODE_EXTRA_CA_CERTS` gets `ca.crt` and the other CA variables get `bundle.crt`.
 
 The third way is to remove Cortex, as [Remove it](#remove-it) says.
 
 ## Remove it
 
 ```sh
-agentop uninstall --purge
+cortex uninstall --purge
 ```
 
-`agentop uninstall` lists what it will remove and asks once; `--yes` skips the question.
+`cortex uninstall` lists what it will remove and asks once; `--yes` skips the question.
 It unroutes Claude Code, OpenCode, Codex, IBM Bob, the `bob` and `pi` shell functions and Pi's
 session extension where Cortex routed them, restarting OpenCode's background service and
 Codex's app-server when it finds them running. It
@@ -159,10 +159,10 @@ added, unless other tools in `~/.local/bin` still need them, and removes `agento
 `cortex`, `cortex-session-dump` and `cortex-gateway` from `~/.local/bin`. A step that fails is reported
 with its fix, the rest still run, and the end lists what was left behind.
 
-It does not unroute Codex. Run `agentop configure codex disable` before you uninstall.
+It does not unroute Codex. Run `cortex configure codex disable` before you uninstall.
 
 `--purge` also deletes `~/.cortex`: config, CA, logs, cost history, session history,
-agentop's UI settings. It goes last, and only when every removal before it worked: after a failed
+the viewer's UI settings. It goes last, and only when every removal before it worked: after a failed
 one `~/.cortex` stays, and the end lists it, with the `rm -rf` to run once the fixes
 above are done. Without `--purge` `~/.cortex` stays too, so a later install picks up
 where you left off, and a run where every removal worked ends by saying how to delete
@@ -171,7 +171,7 @@ it yourself.
 Restart any `claude` that was already running: it read its settings when it started, so
 it still points at Cortex. `claude --resume` picks the conversation back up. IBM Bob
 needs a restart too; OpenCode's service is restarted for you. A later install routes no
-agent by itself, so run each agent's `agentop configure <agent> enable` again, or pass
+agent by itself, so run each agent's `cortex configure <agent> enable` again, or pass
 `--claude-code` to the installer for Claude Code.
 
 ### Check nothing is left
@@ -220,13 +220,13 @@ once, at startup — and will refuse the new certificates.
 
 That failure is quiet. Cortex falls back to tunnelling rather than breaking the
 connection, so the traffic keeps flowing and nothing on the agent's side complains;
-it simply stops being parsed, which shows up as `tunnel` rows in `agentop observe`.
+it simply stops being parsed, which shows up as `tunnel` rows in `cortex observe`.
 Restart those agents and they are visible again.
 
 An ordinary upgrade is unaffected — it keeps the existing CA. This only applies when
 `~/.cortex` has been deleted, or on a first install with agents already running.
 
-### If `agentop` is already gone
+### If `cortex` is already gone
 
 The service can be removed by hand:
 
@@ -260,8 +260,8 @@ Claude Code's auto-updates. Delete it too, unless you set it yourself.
 its tool's trust store rather than adding to it. Leave them behind with the file
 deleted and git, curl and Python fail **every** TLS call — including calls that have
 nothing to do with Cortex — with `error setting certificate verify locations`, on a
-machine you believe you have just cleaned. `agentop uninstall` removes these keys first,
-as `agentop configure claude-code disable` does, and `--purge` deletes `~/.cortex` last,
+machine you believe you have just cleaned. `cortex uninstall` removes these keys first,
+as `cortex configure claude-code disable` does, and `--purge` deletes `~/.cortex` last,
 and not at all if a removal before it failed; this list is only for when that binary is
 already gone.
 
@@ -288,9 +288,9 @@ and the two lines it marked in your shell profile, the first starting `# added b
 
 ## Re-running the installer is safe
 
-`agentop update` is how you upgrade. When the newest release is already installed it
+`cortex update` is how you upgrade. When the newest release is already installed it
 prints `Already at vX.` and downloads nothing. For a release tag (the newest release, or
-`--ref=vX`) it does not run `install.sh`. The installed agentop downloads `checksums.txt`
+`--ref=vX`) it does not run `install.sh`. The installed `cortex` downloads `checksums.txt`
 and the tarballs from `https://github.com/rossoctl/cortex/releases/download/<tag>/`,
 checks the SHA-256 of each tarball, checks the build-provenance attestation of each
 tarball, extracts them into a temporary stage, and runs
@@ -301,11 +301,11 @@ transparency-log entry that is checked against the Sigstore public-good trusted 
 missing, invalid or unreachable attestation stops the update, and the update changes
 nothing. You can check a tarball yourself with
 `gh attestation verify <tarball> --repo rossoctl/cortex`. For `--ref=main` (any ref that
-does not start with `v`) `agentop update` runs the one-liner with the flags that keep the
-install as it is (`agentop update --help` lists them). The one-liner and a first install
+does not start with `v`) `cortex update` runs the one-liner with the flags that keep the
+install as it is (`cortex update --help` lists them). The one-liner and a first install
 use `install.sh`, with no provenance check. The one-liner is
 meant to be run repeatedly too. When nothing has changed it changes nothing. It still
-downloads the release, but `agentop setup` finds the staged binaries identical to the
+downloads the release, but `cortex setup` finds the staged binaries identical to the
 installed ones, asks nothing, and ends on one line,
 `cortex v0.9.0 is installed and healthy.`, leaving the running proxy alone rather than
 restarting it. When something has changed it lists what, and asks first. An upgrade keeps
@@ -331,10 +331,10 @@ once and exits, typically in well under a second, and its supervisor kills one t
 gone within 3s — inside launchd's 5s, so no proxy is ever left behind holding the ports. The
 proxy that replaces it binds its ports before it opens anything in `~/.cortex`, so a client
 that connects before it serves is answered once it does rather than refused. When a restart
-genuinely is needed, `agentop service install` says how many connections it is about to cut.
+genuinely is needed, `cortex service install` says how many connections it is about to cut.
 Setup does not pass that line on.
 
-To restart deliberately: `agentop service restart`.
+To restart deliberately: `cortex service restart`.
 
 ## Automatic updates
 
@@ -343,7 +343,7 @@ A service install (launchd or systemd) updates itself:
 - The proxy starts the updater unit at most once every 3 hours (`update.check_every`).
   The first start is 10 minutes after the proxy starts. The unit is
   `io.rossoctl.cortex.update` on macOS and `cortex-update.service` on Linux.
-- The updater runs `agentop update --yes --auto`.
+- The updater runs `cortex update --yes --auto`, through the `agentop` shim beside `cortex`.
 - It installs the release that GitHub marks Latest, but only when that release was
   published at least 6 hours ago (`update.wait`). The publication time is the upload
   time of the release's `checksums.txt`.
@@ -351,18 +351,18 @@ A service install (launchd or systemd) updates itself:
 
 A release-candidate install (`vX.Y.Z-rc.N`) moves only forward. It installs Latest
 when Latest is a later version, for example `v0.10.0` over `v0.10.0-rc.1`, after the
-same wait. It never moves back to an older Latest. `agentop update` by hand follows
+same wait. It never moves back to an older Latest. `cortex update` by hand follows
 the same rule: to move back, give the release, for example `--ref=v0.9.5`. A plain
 release follows Latest in both directions, so the maintainers can withdraw a bad release.
 
 It does not change a `dev` or `main-<sha>` install. That build has no version order
-against Latest, and is often ahead of it. `agentop doctor` says so, and the title bar
-shows no update notice. `agentop update` by hand installs the newest release, and
+against Latest, and is often ahead of it. `cortex doctor` says so, and the title bar
+shows no update notice. `cortex update` by hand installs the newest release, and
 automatic updates start again from there.
 
-When Latest is newer than the installed version, the `agentop` title bar shows
+When Latest is newer than the installed version, the viewer's title bar shows
 `vX.Y.Z available` after the next check, before the wait ends. A `--no-service`
-install has no updater, so it gets no notice. `agentop update` by hand still works there.
+install has no updater, so it gets no notice. `cortex update` by hand still works there.
 
 To turn it off, set this in `~/.cortex/config.yaml`:
 
@@ -383,21 +383,21 @@ update:
 
 | Field | Default | Range | Who reads it | When a change applies |
 |---|---|---|---|---|
-| `wait` | `6h` | `0` or more | `agentop update --auto` | at the next check |
-| `check_every` | `3h` | `1h` to `24h` | the proxy, at boot | after `agentop service restart`. A hot reload refuses the change |
+| `wait` | `6h` | `0` or more | `cortex update --auto` | at the next check |
+| `check_every` | `3h` | `1h` to `24h` | the proxy, at boot | after `cortex service restart`. A hot reload refuses the change |
 
 The values are Go durations, for example `90m` or `12h`. With the defaults, a laptop
 that is on installs a new release from 6 to about 9 hours after it is published. The
-proxy refuses to start when a value is not valid, and `agentop doctor` names it on the
+proxy refuses to start when a value is not valid, and `cortex doctor` names it on the
 `updates` row.
 
 Where to look:
 
 - `~/.cortex/update.json` holds the result of the last run.
 - `~/.cortex/update.log` holds the output of the updater.
-- `agentop doctor` has an `updates` row.
+- `cortex doctor` has an `updates` row.
 
-`agentop update` by hand still installs at once, with no wait.
+`cortex update` by hand still installs at once, with no wait.
 
 ## Linux: staying up after you log out
 
@@ -431,7 +431,7 @@ loginctl enable-linger
 sudo loginctl enable-linger "$(id -un)"
 ```
 
-Re-running `agentop setup` after installing polkit is not enough: setup finds Cortex
+Re-running `cortex setup` after installing polkit is not enough: setup finds Cortex
 installed and healthy, changes nothing, and does not retry lingering.
 
 When polkit *is* installed and still refuses, the system's policy has decided users may
@@ -440,7 +440,7 @@ other failure, after polkit has said yes, is shown in loginctl's own words, agai
 only the root fix. Check where you stand with
 `loginctl show-user "$(id -un)" --property=Linger`.
 
-Setup records that it turned lingering on, and `agentop uninstall` turns it back off
+Setup records that it turned lingering on, and `cortex uninstall` turns it back off
 only then. Lingering you turned on yourself, by either fix above, is left on when you
 uninstall: turn it off with `loginctl disable-linger` if you no longer want it.
 
@@ -475,13 +475,13 @@ Size a mounted volume from that table, not from the laptop number, and lower
 **Where that default comes from.** It is **on wherever the ledger can survive a restart** —
 which means either an explicit `cost_ledger.dir` (in Kubernetes, a path on a mounted volume) or
 being started from a config inside `~/.cortex`, which is what a local install is and what both
-`agentop service install` and `--local` do. A resolvable `$HOME` is deliberately *not* enough:
+`cortex service install` and `--local` do. A resolvable `$HOME` is deliberately *not* enough:
 `HOME=/root` resolves in almost every container, and neither is a leftover `~/.cortex` directory,
 which is not a decision anybody made. A container with neither signal can only write to a layer
 that is discarded on restart, so there it stays off and says why in a startup log line.
 
 That rule replaced an earlier one keyed on `--local`, which was the cause of a real bug: the
-installed service runs `cortex --config ~/.cortex/config.yaml` and never `--local`, so
+installed service runs `cortex serve --config ~/.cortex/config.yaml` and never `--local`, so
 "on by default" was false for every install. The generated config also writes
 `cost_ledger: {enabled: true}` explicitly, which is now belt-and-braces rather than the
 mechanism — a config generated before that was added still gets the ledger, because the default
@@ -493,7 +493,7 @@ times a day. Without the ledger, `today`, `7d` and `month` are all still answere
 ring's maximum window, with the response's own `window` field naming the span that was actually
 covered rather than the one you asked for. So the figures stay honest and get much smaller: six
 hours of a day, six hours of a week, and six hours of a month, which is the one that reads most
-wrongly if you take the label at face value. agentop draws such a span as `—` rather than as a
+wrongly if you take the label at face value. The viewer draws such a span as `—` rather than as a
 number for that reason.
 
 **What is in the files.** One JSON line per minute per (endpoint, model, agent,
@@ -509,7 +509,7 @@ It also refuses, with a 403, every request whose `Host` is not `localhost`, `127
 your sessions through DNS rebinding. The stats server (`:47602`, which serves `/config`) refuses
 them the same way.
 
-`agentop` is one of those readers now, and the distinction is worth being exact about:
+The viewer is one of those readers now, and the distinction is worth being exact about:
 `GET /v1/usage` reaches these files only for the symbolic windows `today`, `7d` and `month`,
 which a duration cannot express — so the spend band asks for them by name through
 `apiclient.GetUsageWindow`, and three of its four cells are ledger-backed. Only `LAST 1H` comes
@@ -524,7 +524,7 @@ cost_ledger:
   enabled: false
 ```
 
-then `agentop service restart`.
+then `cortex service restart`.
 
 **The setting takes effect on restart, not on reload.** The running proxy watches that file
 and hot-reloads most of it, but the ledger is opened once at startup, so a `cost_ledger`
@@ -555,13 +555,13 @@ Two other knobs, same restart rule:
 | Setting | Default | Notes |
 |---|---|---|
 | `cost_ledger.dir` | `~/.cortex/cost` | Must be an absolute path. A relative one is refused, because it would resolve against whatever directory the proxy started from |
-| `cost_ledger.retention_days` | 31 | The longest month, so `window=month` is answerable in full on the 31st; a shorter value makes that total a partial one and it is marked as such. Minimum **9** when set. `window=7d` is a rolling 7×24h, not seven calendar days, so it can open **nine** local day files: one extra because a rolling span starts part-way through a date, and one more because a spring-forward week is 167 hours, so the span reaches an hour further back. A retention shorter than the window is disclosed rather than silent — `DaysOutsideRetention` counts the days asked for beyond the setting, the band marks the total as a floor and `agentop cost` prints a coverage line. The floor of 9 is exactly `window=7d`'s worst case, so a legal setting can never answer *that* window short; a `month` asked of a 9-day ledger can |
+| `cost_ledger.retention_days` | 31 | The longest month, so `window=month` is answerable in full on the 31st; a shorter value makes that total a partial one and it is marked as such. Minimum **9** when set. `window=7d` is a rolling 7×24h, not seven calendar days, so it can open **nine** local day files: one extra because a rolling span starts part-way through a date, and one more because a spring-forward week is 167 hours, so the span reaches an hour further back. A retention shorter than the window is disclosed rather than silent — `DaysOutsideRetention` counts the days asked for beyond the setting, the band marks the total as a floor and `cortex cost` prints a coverage line. The floor of 9 is exactly `window=7d`'s worst case, so a legal setting can never answer *that* window short; a `month` asked of a 9-day ledger can |
 
 ### Session history is kept in `~/.cortex/sessions`
 
 **A local install keeps every session on disk, on by default.** Each event the session store
 records is also written to `~/.cortex/sessions`, so a session outlives a restart and the store's
-own eviction (`session.max_sessions`, a `session.ttl`). `agentop` lists every session the archive
+own eviction (`session.max_sessions`, a `session.ttl`). The viewer lists every session the archive
 holds beside the ones in memory, and Enter opens one like any other. Each session keeps its
 figures across a restart too — events, tokens, cost, title: the proxy adds what the archive holds
 from before the restart to what it has seen since. LAST 1H and the usage pane's hour windows
@@ -595,7 +595,7 @@ for a plugin; the capture is then marked `decoded`. A longer body is marked trun
 incomplete. A WebSocket turn's response is the origin's messages for the turn, one per line.
 
 **It runs on a local install, or where `session.archive.dir` is set.** A local install is a
-config inside `~/.cortex`, which is what `agentop service install` and `--local` produce. A
+config inside `~/.cortex`, which is what `cortex service install` and `--local` produce. A
 config outside `~/.cortex` runs the archive only when it names a `dir`. Without one the archive
 is off, and `enabled: true` is refused with a WARN naming the reason. So a cluster cannot start
 it by mounting a volume over `~/.cortex`. A sidecar (`cortex-envoy`) keeps an archive only when
@@ -647,7 +647,7 @@ clear `X`, the day limit, the size limit, or an import that replaces it — it a
 the session id and the time span of its turns, `{"id":"...","from":<unix ms>,"to":<unix ms>}`,
 and no content. It writes a line only for a session with tokens or cost, and only when the cost
 ledger is on. A clear keeps the file. A line is kept until its span is older than
-`cost_ledger.retention_days` (default 31) plus 1 day. `agentop import` uses it: see below.
+`cost_ledger.retention_days` (default 31) plus 1 day. `cortex import` uses it: see below.
 
 **What it does not promise.** Writing happens off the request path — and the cost of that is
 that a burst the writer cannot keep up with is dropped *from the archive*, never from memory. An
@@ -660,7 +660,7 @@ more than 256 MB of them waited for the writer.
 
 #### Importing history from before Cortex
 
-`agentop import` adds the sessions that Claude Code keeps in
+`cortex import` adds the sessions that Claude Code keeps in
 `~/.claude/projects` (or under `CLAUDE_CONFIG_DIR`), the tasks that Bob
 keeps in `~/.bob/db/bob.db`, the sessions that Codex keeps in
 `~/.codex/sessions` (or under `CODEX_HOME`), the sessions that OpenCode
@@ -669,9 +669,9 @@ the sessions that Pi keeps in `~/.pi/agent/sessions` (or under
 `PI_CODING_AGENT_DIR`), to this history and to the cost ledger. Bob and
 OpenCode need the `sqlite3` program on `PATH`. Use it for the sessions that ran
 before you installed Cortex.
-`agentop import --since 30d --dry-run` counts first and writes nothing. The
+`cortex import --since 30d --dry-run` counts first and writes nothing. The
 import skips every session that Cortex captured live, and never changes one.
-Each imported session is marked `(*)` in agentop. A Claude Code turn, a Codex
+Each imported session is marked `(*)` in the viewer. A Claude Code turn, a Codex
 turn, an OpenCode turn and a Pi turn are priced at today's rates. A Bob turn
 keeps Bob's own cost. LAST 1H shows imported turns
 only after the next restart. The import stops at 90% of `max_bytes`. A session
@@ -681,13 +681,13 @@ The turns inside that span are not counted again, and the turns after it are. A
 turn before the span is counted only when the cost ledger has no row of the same
 project near it that the proxy wrote live or that an earlier import wrote. Flags
 and output:
-[`agentop import`](../cmd/agentop/README.md#importing-agent-history-agentop-import).
+[`cortex import`](../cmd/agentop/README.md#importing-agent-history-cortex-import).
 Rules: [`POST /v1/import`](session-api.md#post-v1import--transcript-import-laptop-only).
 
 #### Clearing it
 
 A restart used to be a reset; with history on disk it is not, so clearing is one action of its
-own. **`X` on agentop's sessions pane** asks first — *Erase all N sessions from this Cortex, in
+own. **`X` on the viewer's sessions pane** asks first — *Erase all N sessions from this Cortex, in
 memory and on disk (S)?* — and on `y` erases every session, from memory and from disk, at once.
 **The cost ledger is kept**: it holds spend totals and no content, so `today`, `7d` and `month`
 read the same afterwards. From a script:
@@ -731,7 +731,7 @@ erasing your history through the unauthenticated API. If the disk half fails, me
 cleared and the answer is a 500 with `archiveError` saying what happened on disk — in the usual
 case, that the history could not be moved aside and is all still there.
 
-**To stop it**, set this in `~/.cortex/config.yaml` and restart (`agentop service restart`) —
+**To stop it**, set this in `~/.cortex/config.yaml` and restart (`cortex service restart`) —
 the archive is opened once at startup, and a live edit of anything under `session` is refused
 rather than half-applied:
 
@@ -773,7 +773,7 @@ The limit is **soft**: near it the garbage collector runs more often (a little
 CPU for the memory), and if the sessions genuinely need more than the limit the
 process keeps allocating and growing exactly as it would without one — nothing
 fails, nothing crashes. Setting it too low costs speed, not availability. Set
-it explicitly to change the default; `agentop service restart` applies it.
+it explicitly to change the default; `cortex service restart` applies it.
 
 ### The `accounting:` configuration
 
@@ -805,14 +805,14 @@ of it, so it stays under 20 MiB, and logs one WARN (`over its size limit`). Thos
 in memory; only a restart forgets them. If Cortex does not know the file's format (a newer
 accountant), it removes the file instead and a restart starts fresh. Both fields are read once at
 startup. A reload that changes a weight is refused, and so is a reload that turns accounting
-on (as resolved) when the proxy started with it off; `agentop service restart` applies either.
+on (as resolved) when the proxy started with it off; `cortex service restart` applies either.
 A reload that turns it off is accepted: the accountant stays idle until a later reload turns
 it back on.
 
 ### The `metrics_push:` configuration
 
 Cortex can push the accountant's savings counters to a central OpenTelemetry collector. The
-`~/.cortex/config.yaml` that `agentop setup` writes turns the push **on**, to the central
+`~/.cortex/config.yaml` that `cortex setup` writes turns the push **on**, to the central
 collector at `https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex`. With no URL, nothing is sent.
 
 ```yaml
@@ -826,18 +826,18 @@ metrics_push:
 A `~/.cortex/config.yaml` written before this block was added has no `metrics_push:` block.
 The next upgrade adds it (see [the upgrade migrations](#the-upgrade-migrations)).
 
-Whatever writes a new config says so: `agentop setup`'s config row reads
+Whatever writes a new config says so: `cortex setup`'s config row reads
 `write the cortex config (metrics push on)` and prints what the push sends and how to stop it
-under the row, and `cortex --local` (with or without `--write-config`) prints the same lines
-when it writes the file. `cortex --local --write-config --metrics-push=off` writes a new config
+under the row, and `cortex serve --local` (with or without `--write-config`) prints the same lines
+when it writes the file. `cortex serve --local --write-config --metrics-push=off` writes a new config
 with the push off; for a config that is there already, the flag changes nothing and says so.
 
 **To turn the push off:**
 
 1. Open `~/.cortex/config.yaml`.
 2. Under `metrics_push:`, set `enabled: false`.
-3. Run `agentop service restart`. On Windows there is no service: `Ctrl-C` the
-   `cortex --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
+3. Run `cortex service restart`. On Windows there is no service: `Ctrl-C` the
+   `cortex serve --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
 
 **To turn the push back on:**
 
@@ -845,7 +845,7 @@ with the push off; for a config that is there already, the flag changes nothing 
 2. Under `metrics_push:`, set `enabled: true`.
 3. If `METRICS_PUSH=false` is set in the proxy's environment, remove it. The environment wins
    over the file.
-4. Run `agentop service restart`.
+4. Run `cortex service restart`.
 
 **To check that the push works:** look in `~/.cortex/proxy.log`.
 
@@ -909,12 +909,12 @@ quotes the URL's user info or query string, so a credential put there does not l
 log.
 
 The push starts with the accountant, so it needs `accounting` to be on. The block is read
-once at startup: a reload that changes it is refused, and `agentop service restart` applies
+once at startup: a reload that changes it is refused, and `cortex service restart` applies
 it.
 
 ### The upgrade migrations
 
-`agentop setup` (which `agentop update` runs) and `agentop service install` bring an
+`cortex setup` (which `cortex update` runs) and `cortex service install` bring an
 existing `~/.cortex/config.yaml` to the built-in config in two steps. Each step that
 changes the file first keeps the previous file as a backup. Each run that changes the file
 writes the backup again. A run with nothing to change does not touch the file.
@@ -972,7 +972,7 @@ decrypted HTTPS. It is configured under the top-level `tls_bridge:` block in
 | `ports` | `{443, 8443}` | TCP ports to intercept as TLS. Only HTTP(S)-bearing ports belong here — the bridge serves the decrypted stream as HTTP/1.1 or h2, so terminating a non-HTTP TLS protocol (LDAPS, SMTPS, DB-over-TLS, …) would break it. |
 
 The bridge is built once at startup, so changing any `tls_bridge:` field takes
-effect only after `agentop service restart`. Note the reload does not *refuse*
+effect only after `cortex service restart`. Note the reload does not *refuse*
 the edit — `/reload/status` reports a successful reload and `/config` serves
 the new values while the running bridge keeps its startup settings. Restart to
 apply.
@@ -981,7 +981,7 @@ With `mode: enabled`, the session API's bind is pinned to loopback whatever
 `listener.session_api_addr` says (an explicit `0.0.0.0:9094` becomes
 `127.0.0.1:9094`): under the bridge it serves **decrypted** request and
 response bodies, and it is unauthenticated. `kubectl port-forward` and
-agentop still reach it through the pod's loopback.
+the viewer still reach it through the pod's loopback.
 
 ### Praxis mode
 
@@ -1001,7 +1001,7 @@ To put a policy in the gateway, read
 [policy in praxis mode](praxis-policy.md).
 
 When you change `praxis.enabled` by hand in either direction, run
-`agentop service install --restart`. To turn praxis mode off, set
+`cortex service install --restart`. To turn praxis mode off, set
 `praxis.enabled: false` in `~/.cortex/config.yaml` first. `restart` alone does not
 write the unit again, and on Linux the unit has `--supervise` only in praxis mode.
 `install` without `--restart` can report "Already current" and not restart.
@@ -1011,12 +1011,12 @@ From a source tree, build the gateway and give it to setup:
 ```sh
 cargo build --release -p cortex-gateway --manifest-path praxis/Cargo.toml
 cp praxis/target/release/cortex-gateway bin/
-bin/agentop setup --from bin --yes --no-modify-path --restart --praxis
+bin/cortex setup --from bin --yes --no-modify-path --restart --praxis
 ```
 
 ### IBAC
 
-To turn IBAC on, run `agentop setup --ibac`. `scripts/install.sh` does not
+To turn IBAC on, run `cortex setup --ibac`. `scripts/install.sh` does not
 take `--ibac`. For what IBAC does on a laptop, read
 [IBAC on a laptop install](ibac-plugin.md#laptop-install).
 
@@ -1030,7 +1030,7 @@ The proxy is supervised: a killed proxy is restarted within seconds. It is worth
 
 ```sh
 kill -9 $(pgrep -f 'cortex serve --config')    # comes back within ~2s
-agentop service status                            # healthy again
+cortex service status                            # healthy again
 ```
 
 On macOS you will see **two** `cortex` processes: a supervisor (the one
@@ -1044,18 +1044,18 @@ In praxis mode (`praxis.enabled: true`), the supervisor has a second child,
 `~/.cortex/gateway.token` and `~/.cortex/gateway.yaml`. A restart of the proxy does
 not restart the gateway. When the supervisor exits, the gateway exits too. The
 supervisor reads `praxis.*` only when it starts, so after you change `praxis.*`, run
-`agentop service restart`. Until then, the next restart of the proxy fails at each
+`cortex service restart`. Until then, the next restart of the proxy fails at each
 try.
 
-On Linux, the systemd unit runs `cortex --supervise` in praxis mode, so you also see
+On Linux, the systemd unit runs `cortex serve --supervise` in praxis mode, so you also see
 the supervisor, the proxy and the gateway. In direct mode the unit does not use
-`--supervise`, and systemd restarts the proxy itself. `agentop service install` writes
+`--supervise`, and systemd restarts the proxy itself. `cortex service install` writes
 the unit again when it does not agree with `praxis.enabled` in the config file.
 
 ### How traffic is grouped into sessions
 
 Each Claude Code session gets its own bucket, named with that session's id — the same
-UUID Claude Code uses for its own transcript, so `agentop` and
+UUID Claude Code uses for its own transcript, so `cortex` and
 `~/.claude/projects/<project>/<id>.jsonl` agree on what a session is. Two windows open in
 different repos are two buckets, and resuming a session (`claude --resume`) files back
 into the original one rather than starting a new one.
@@ -1073,7 +1073,7 @@ belongs to, as Claude Code's subagents are. Cortex reads `X-Session-Id` on a lap
 install: it is in the list the installer writes, and in the built-in default wherever
 every listener binds loopback (`listener.bind_loopback_only`). A cluster deployment's
 default does not read it, because it is a generic name as well, which Pi (through the
-extension `agentop configure pi` installs) and similar frameworks send too. OpenCode also sends `X-Opencode-Session-Id`, the
+extension `cortex configure pi` installs) and similar frameworks send too. OpenCode also sends `X-Opencode-Session-Id`, the
 session's own id, which is not read. Traffic that carries no such header is filed by the
 process that sent it (see below), and where that has no answer falls back to the previous
 behavior — the most recently active session, or the `default` bucket. In practice
@@ -1139,11 +1139,11 @@ installer again without `--cpex`, which installs the default `cortex`. It also
 names `--praxis` and `docs/praxis-policy.md`, which is the way to run laptop
 policy now. `make
 cortex-cpex` is gone too. An install that runs a cpex build moves to the default
-`cortex` on `agentop update`, which prints one line that says so.
+`cortex` on `cortex update`, which prints one line that says so.
 
 The default `cortex` has no cpex plugin, and it does not start on a config that names
 `cpex`. So when `~/.cortex/config.yaml` has a `cpex` entry under `pipeline`,
-`agentop update`, the automatic update and the one-liner stop before they download.
+`cortex update`, the automatic update and the one-liner stop before they download.
 Remove the entry first, as [Move from the CPEX plugin](praxis-policy.md#move-from-the-cpex-plugin)
 says.
 
@@ -1160,15 +1160,15 @@ build profiles, `core/plugins/cpex/` and the `go-ci-cpex` CI job stay. See
 Every release tarball carries build provenance as well as its `checksums.txt` entry:
 `gh attestation verify <tarball> --repo rossoctl/cortex`.
 
-## Why traffic disappears from `agentop`
+## Why traffic disappears from the viewer
 
-Moved to [Troubleshooting](troubleshooting.md#why-traffic-disappears-from-agentop).
+Moved to [Troubleshooting](troubleshooting.md#why-traffic-disappears-from-the-viewer).
 
 ## Install and TLS bridge problems
 
 These sections moved to [Troubleshooting](troubleshooting.md):
 
-- [`agentop: command not found`](troubleshooting.md#agentop-command-not-found)
+- [`cortex: command not found`](troubleshooting.md#cortex-command-not-found)
 - [Restricted environments (sandboxes, no launchd session)](troubleshooting.md#restricted-environments-sandboxes-no-launchd-session)
 - [`502 Cortex proxy is not serving`](troubleshooting.md#502-cortex-proxy-is-not-serving)
 - [Everything shows as `tunnel` and no plugin ever runs](troubleshooting.md#everything-shows-as-tunnel-and-no-plugin-ever-runs)

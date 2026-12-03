@@ -47,7 +47,7 @@ and `hostegress` as the job does, and run
 it leaves a running Cortex alone). List each new failure under the issue that
 will make it pass.
 
-## `cortex` carries the agentop commands
+## `cortex` carries the commands
 
 `cmd/cortex` imports `cmd/agentop/cli`, so one binary is both the proxy and
 `cortex <command>`; `cmd/agentop` itself is a shim that execs it. Three
@@ -106,7 +106,7 @@ writes `cortex-cpex_*` tarballs for darwin/arm64 and linux/amd64/arm64, as copie
 the `cortex_*` ones: an agentop from before the removal asks for that name, and the copy
 lets it move a cpex install to the default build. `install.sh --cpex` exits with an error that
 names `--praxis` and `docs/praxis-policy.md`. An install that runs a cpex build moves to
-the default `cortex` on `agentop update`, which prints one line that says so. When
+the default `cortex` on `cortex update`, which prints one line that says so. When
 its config names the `cpex` plugin, the update stops before it downloads, because the
 default `cortex` does not start on that config. The `authbridge-cpex` image is unchanged.
 

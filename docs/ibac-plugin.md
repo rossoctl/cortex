@@ -313,7 +313,7 @@ response. It records one timeline row on the response phase:
 
 ### Turn it on
 
-Run `agentop setup --ibac`. It adds this entry to `pipeline.outbound`, directly after
+Run `cortex setup --ibac`. It adds this entry to `pipeline.outbound`, directly after
 the last protocol parser. If the chain already has an `ibac` entry, setup keeps that entry.
 When the kept entry is off or does not judge tool calls, setup says so.
 The change hot-reloads.
@@ -336,7 +336,7 @@ model, change `judge_model`.
 
 The `ibac` plugin is in the `full` build profile (release tarballs and
 `make dev-install`). A `PROFILE=local` build does not have it, and its
-`agentop setup --ibac` refuses to run.
+`cortex setup --ibac` refuses to run.
 
 ### Limits
 

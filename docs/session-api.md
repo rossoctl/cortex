@@ -4,7 +4,7 @@ When `session.enabled` is true (the default) and `listener.session_api_addr`
 is non-empty (default `:9094`; `:47601` on a local install), the proxy exposes
 the captured session store over HTTP. Intended for operators debugging the
 plugin pipeline — via `kubectl port-forward` in a cluster, or directly on a
-laptop — and for the `agentop` TUI.
+laptop — and for the viewer.
 
 **Trust model:** no authentication. Bind only on in-cluster addresses, never
 behind ingress. Payloads may contain raw user messages, LLM completions, and
@@ -28,9 +28,9 @@ through DNS rebinding. The stats server applies the same check.
 | `DELETE /v1/sessions/{id}` | `application/json` | Erase one session: the store's entry and, where the archive runs, its files (see below) |
 | `GET /v1/events` | `text/event-stream` | SSE stream of new events; `?session=<id>` filters to one session. Heartbeat every 30s |
 | `GET /v1/export` | `application/x-ndjson` | The session archive as content-free records, one per event — the export for offline analysis; `?session=<id>` and `?since=<duration>` select. A walk that dies past its first record resets the connection rather than ending the body cleanly, so a truncated export reaches a client as an error ([`session-export.md`](session-export.md)) |
-| `GET /v1/pipeline` | `application/json` | Active pipeline composition, per plugin: name, direction, position, capabilities, runtime `config`. `onError` is sent only when it is not the default — in practice `observe`, since an `on_error: off` plugin is not built. A plugin under observe runs and records, but its rejections, body writes and redirects are dropped (header writes still apply), so its `config` says what it would do. agentop renders this as the Pipeline pane (`P`) |
-| `GET /v1/plugins` | `application/json` | Catalog of every registered plugin, active or not. 404 when the binary built its session API without `WithCatalog`. agentop renders this as the Catalog pane (`C`) |
-| `GET /v1/usage` | `application/json` | Windowed usage aggregation — the aggregate behind `agentop cost`; parameters and semantics in [`pricing.md`](pricing.md#reading-usage-over-http) |
+| `GET /v1/pipeline` | `application/json` | Active pipeline composition, per plugin: name, direction, position, capabilities, runtime `config`. `onError` is sent only when it is not the default — in practice `observe`, since an `on_error: off` plugin is not built. A plugin under observe runs and records, but its rejections, body writes and redirects are dropped (header writes still apply), so its `config` says what it would do. The viewer renders this as the Pipeline pane (`P`) |
+| `GET /v1/plugins` | `application/json` | Catalog of every registered plugin, active or not. 404 when the binary built its session API without `WithCatalog`. The viewer renders this as the Catalog pane (`C`) |
+| `GET /v1/usage` | `application/json` | Windowed usage aggregation — the aggregate behind `cortex cost`; parameters and semantics in [`pricing.md`](pricing.md#reading-usage-over-http) |
 | `POST /v1/import` | `application/json`, or `application/x-ndjson` with `progress` | Laptop only: import agent transcripts from disk into the archive and the cost ledger (see below). 404 otherwise |
 | `POST /v1/ingest` | NDJSON in, `204` out | Praxis mode only: rows that `cortex-gateway` records (see below). 404 otherwise |
 | `GET /v1/ingest/stats` | `application/json` | Praxis mode only: the ingestion counters (see below). 404 otherwise |
@@ -59,22 +59,22 @@ knowing by name:
   own events (a `/rename`, else a `<user_query>`, else ordinary user prose,
   with `<system-reminder>` blocks excised). Folded at append time and
   first-wins, except that a `/rename` always overrides. Nothing addresses a
-  session by its title. agentop's `TITLE` column uses it only as a fallback,
+  session by its title. The viewer's `TITLE` column uses it only as a fallback,
   after a harvested Claude Code transcript title. For its re-harvest backoff,
-  agentop still treats a row with only a served title as unnamed, so it keeps
+  the viewer still treats a row with only a served title as unnamed, so it keeps
   looking for the harvested title.
 - **`inferenceHost`** — the host of the session's most recent request that
   carried an inference parse; after a redirect, the server it was sent to
   rather than the host the client named. Folded at append time, latest wins.
   Tunnel rows, MCP calls, responses and denials leave it as it was: an event
-  with no inference parse must not clear it. agentop's sessions-table `SERVER`
+  with no inference parse must not clear it. The viewer's sessions-table `SERVER`
   column reads it, and so do the count of running sessions on `S`'s result line
-  and the warnings from `agentop server remove` and `agentop server rename`.
+  and the warnings from `cortex server remove` and `cortex server rename`.
   `inferenceHostFromHistory` is
   `true` when that host came only from the archive's fold, because no request
   the proxy's current entry for the session holds has set it. On a local install
   the inference-router keeps its pins in the plugin store
-  (`~/.cortex/plugin-state.json`), which a restart keeps, so both of agentop's
+  (`~/.cortex/plugin-state.json`), which a restart keeps, so both of the viewer's
   counts include such a resumed session.
 - **`avoidedMicros`** and **`penaltyMicros`** — what the session's context
   operators saved and what they caused, priced by the accountant, basis `usd`
@@ -94,7 +94,7 @@ knowing by name:
   does not refresh `updatedAt` or make the session active. `costMicros` is money
   only: `costApiEquivalentMicros` and `costUnknownMicros` are the cost of the
   session's requests on a subscription login (at API rates) and of unknown
-  billing. agentop's COST column shows `costMicros + keepAliveMicros`, or, for a
+  billing. The viewer's COST column shows `costMicros + keepAliveMicros`, or, for a
   session with no money, that cost and its pings' labelled `API equiv` or
   `unknown billing`.
   Its SAVED column is net of `keepAliveMicros`. These figures are the resident
@@ -139,7 +139,7 @@ knowing by name:
   session gets **`linkedTo`** — the sessions it named that its calls belong to,
   each with the `first` and `last` request that named it; a call belongs to the
   first session its process named at or after it — and **`linkedAll`** when every
-  request in it falls before one of them. A response goes where its request went. agentop hides a
+  request in it falls before one of them. A response goes where its request went. The viewer hides a
   `linkedAll` bucket that links to one session and shows its calls inside it; a
   bucket linked to two sessions, or with calls after its process's last claim,
   stays a row of its own.
@@ -178,7 +178,7 @@ than encoded whole, so serving it costs the proxy heap proportional to one
 event — but a client that reads it all still pays for all of it. Page with
 `before` rather than raising `limit`.
 
-**`?view=summary` omits the large payloads.** agentop sends it on each session page fetch (the
+**`?view=summary` omits the large payloads.** The viewer sends it on each session page fetch (the
 events table). It does not send it on `GET /v1/sessions/{id}/timeline`. The script SDK (`core/plugins/script/sdk/cortex.py`) sends it too. The
 proxy then removes these fields from each event in the response:
 
@@ -239,7 +239,7 @@ the events, so neither needs the message bodies — reach for this rather than a
 `cortex-session-dump --full`, which does carry them. Worked queries are under
 [Reading timings out](#reading-timings-out) below.
 
-The session's history as spans, for agentop's Timeline pane. Computed from the
+The session's history as spans, for the viewer's Timeline pane. Computed from the
 whole session: memory first, then the archive behind it (a 6,000-event session
 takes a few milliseconds; reading one that is only on disk takes over a second).
 The result is cached per session until its newest event changes, however long
@@ -346,7 +346,7 @@ has no spawn link: nothing on the wire names the call that started it.
   of the previous prompt's last main-agent call to this one's start. It is absent
   on the first prompt. No prompt text is carried. Computed on each build, never
   stored, so an older session gains prompts when the rules improve. Omitted when
-  empty, so an older agentop decodes the timeline unchanged.
+  empty, so an older viewer decodes the timeline unchanged.
 - A **tool** runs from the response that requested it to the agent's first
   request carrying its result (`inference.toolResults[].toolUseId`). A tool
   Claude Code started while the response was still streaming can have its
@@ -390,8 +390,8 @@ minutes old.
 
 ## `GET /v1/sessions/{id}/search` — find the events whose bodies hold a text
 
-agentop's events pane uses this for its `details` search. The events list carries
-`view=summary`, which drops the bodies, so agentop checks the summaries it holds, and this
+The viewer's events pane uses this for its `details` search. The events list carries
+`view=summary`, which drops the bodies, so the viewer checks the summaries it holds, and this
 route checks what the summary drops.
 
 ```sh
@@ -405,7 +405,7 @@ curl -s 'localhost:9094/v1/sessions/<id>/search?q=retry%20budget'
 - `seqs` is ascending: every event of the session that matches, in memory and in the archive.
   `lastSeq` is the newest seq the pass read. A client that holds a newer event asks again.
 - The match is a case-insensitive substring, folded rune by rune with `unicode.ToLower`, as
-  agentop's `/` folds.
+  the viewer's `/` folds.
 - **What it reads**, only where the event detail view shows it for the event's phase
   (`sessionapi.DetailKeys`):
   - request: `inference.messages`, `inference.tools` (a tool's `parameters` as JSON),
@@ -418,7 +418,7 @@ curl -s 'localhost:9094/v1/sessions/<id>/search?q=retry%20budget'
     its text when not), the keys and values between blocks, the headers, the query, and a response's
     status. Image and document blocks and binary bodies are skipped: the view shows them as
     labels.
-- **It does not read** the fields the summary keeps (agentop checks those), the labels agentop
+- **It does not read** the fields the summary keeps (the viewer checks those), the labels the viewer
   writes itself in the `raw` part (`forwarded as sent`, `[image … KB]`), a match that spans a
   key and its value, or the quotes and punctuation the view draws around the keys and values
   it reads.
@@ -431,7 +431,7 @@ curl -s 'localhost:9094/v1/sessions/<id>/search?q=retry%20budget'
   One plain read of the same archive peaks at about 130 MB. The pass keeps a result for each long
   string that the events of one segment share, and drops it at the next segment. It keeps none
   for a capture's text, which no two events share. The pass stops when the client closes
-  the connection, and agentop closes it when its search is dropped.
+  the connection, and the viewer closes it when its search is dropped.
 
 ## `DELETE /v1/sessions`
 
@@ -452,7 +452,7 @@ preflight this server never approves), a loopback `Host` (`localhost`,
 the server must have been built with clearing allowed
 (`listener.bind_loopback_only` on a local install). A refusal is a 403
 `{"error": ...}`. Each guard is pinned by its own test in
-`core/sessionapi/clear_test.go`. agentop's `X` drives it.
+`core/sessionapi/clear_test.go`. The viewer's `X` drives it.
 
 **The accountant's per-session state is not cleared** by either `DELETE` route.
 That is the Tracker state (in memory, and in `~/.cortex/accountant-state.json` on
@@ -496,7 +496,7 @@ What it keeps:
 A request of the erased session that arrives during the erase is new traffic, and the plugin
 keeps what it writes after the erase, as the session store does.
 
-An erased session comes back on the next `agentop import` while its transcript
+An erased session comes back on the next `cortex import` while its transcript
 is still on disk. It comes back as an imported session. The erase keeps a
 forget record of the session, so the import does not count its cost again.
 This applies to both `DELETE` routes. See
@@ -515,9 +515,9 @@ plugin's file can hold a session that neither one holds. **500** with
 `archiveError` when the disk half failed, or with `pluginErrors` when a plugin
 failed (the rest is erased regardless). The cost ledger, usage totals and inference-router pins are
 kept. An agent still using the session brings it back with its next request.
-agentop's `x` drives it, one request per session for an agent-wide erase —
+The viewer's `x` drives it, one request per session for an agent-wide erase —
 see [`laptop-service.md`](laptop-service.md) for the user-facing story.
-The next `agentop import` brings an erased session back from its transcript, as
+The next `cortex import` brings an erased session back from its transcript, as
 an imported session. Its cost is not counted again: the erase kept the ledger
 rows, and a forget record tells the import which turns those rows hold.
 
@@ -537,7 +537,7 @@ records again. The same four guards apply, and the same trust: the person at
 the machine may erase any session, so this may erase what came before, which
 the header may not. Not for the `default` or a pending bucket, which hold other
 clients' calls: for those it is a plain erase, without `noRecord`.
-`agentop norecord` and the Sessions pane's `R` drive it. The agent's own
+`cortex norecord` and the Sessions pane's `R` drive it. The agent's own
 transcript is not touched.
 
 ## Sessions by header in ext_proc
@@ -592,7 +592,7 @@ A client keeps its own session out of the session archive by sending
   session, also across a restart. A marker does not expire with
   `retention_days`: it stays until a delete or a clear. A session continued
   without the header, under the same id (`claude --continue` after
-  `agentop exec --no-record`), stays withheld, also after a restart and however
+  `cortex exec --no-record`), stays withheld, also after a restart and however
   long after, and is still listed with `noRecord`. Sending `on` later does not
   resume recording. An import refuses a withheld session. An opt-out that did not fit
   while the archive was failed closed is not remembered across a restart: the
@@ -600,7 +600,7 @@ A client keeps its own session out of the session archive by sending
 - **Only [`DELETE /v1/sessions/{id}`](#delete-v1sessionsid--erase-one-session)
   erases**, and `DELETE /v1/sessions` (which also clears the markers). After a
   delete, the session records again unless it still sends the header, and the
-  next `agentop import` can bring it back from its transcript. With
+  next `cortex import` can bring it back from its transcript. With
   `?norecord=1` the delete keeps the session withheld instead: that is how a
   session already running stops its recording.
 - **What it does not cover.** The store holds the rows in memory as usual, and
@@ -618,9 +618,9 @@ holds, 4096 by default), it records no conversation until a restart and reports
 ## `POST /v1/import` — transcript import (laptop only)
 
 Reads the transcripts that an agent keeps on disk, and writes each session into
-the session archive and the cost ledger. The sessions then show in agentop as
-ordinary sessions with an imported mark. `agentop import` drives this route
-(see [`cmd/agentop/README.md`](../cmd/agentop/README.md#importing-agent-history-agentop-import)).
+the session archive and the cost ledger. The sessions then show in the viewer as
+ordinary sessions with an imported mark. `cortex import` drives this route
+(see [`cmd/agentop/README.md`](../cmd/agentop/README.md#importing-agent-history-cortex-import)).
 
 **The route exists only when the archive is on and the session API is
 loopback-only** (`listener.bind_loopback_only`, as on a local install).
@@ -826,7 +826,7 @@ the proxy's environment.
 
 - One Pi session file is one session. The session id is the `id` of the
   file's `session` header line. It is the same id that the extension from
-  `agentop configure pi` sends as `x-session-id`.
+  `cortex configure pi` sends as `x-session-id`.
 - A file with no `session` header is counted as `unreadable`.
 - A fork (a header with `parentSession`) is its own session. The import does
   not follow `parentSession`.
@@ -927,7 +927,7 @@ as `POST /v1/ingest`; no token.
 
 ## Quick examples
 
-The `agentop` TUI handles port-forward + connection automatically — pick a
+The viewer handles port-forward + connection automatically — pick a
 pod from the Namespaces → Pods picker. For raw HTTP exploration, set up your
 own port-forward first:
 
@@ -1301,7 +1301,7 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   body unseen, and ttfb is left absent there rather than reported as a figure
   equal to the whole duration. Absent when the exchange failed
   before headers (the 502 cases above), on request rows, and on tunnel rows —
-  an opaque tunnel has no headers to time. agentop's detail pane renders the
+  an opaque tunnel has no headers to time. The viewer's detail pane renders the
   split as a `timing:` line.
 - `addedMs` — on a delivered response row, the wall time from request entry to
   the request being handed to the upstream: what the proxy's own request-side
@@ -1338,7 +1338,7 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   `bedrock/us.anthropic.claude-opus-4-6-v1` for `claude-opus-4-6`), else the
   response body's own `model` field (a provider's dated version). Absent when
   the upstream answered under the requested name, as Ollama does. For display
-  only: pricing still follows `inference.model`. agentop's detail pane shows it
+  only: pricing still follows `inference.model`. The viewer's detail pane shows it
   on a `served:` line.
 - `inference.messages` — the conversation the request sent, in order. Each
   item has a `role` and a `content`. An Anthropic request's top-level system
@@ -1571,7 +1571,7 @@ Use `reason` to discriminate within an action — `skip/path_bypass` vs
 `skip/no_matching_route` tell different stories at the detail-pane level but
 both scan as "skip" in the at-a-glance timeline.
 
-agentop's ACTION column adds two values that are rendering, not plugin output:
+The viewer's ACTION column adds two values that are rendering, not plugin output:
 `—` when nothing acted, and `tunnel` for an opaque CONNECT. Neither is ever
 emitted by a plugin, and neither is a verdict on the request.
 

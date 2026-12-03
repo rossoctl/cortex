@@ -2,24 +2,24 @@
 
 [Pi](https://pi.dev) ([earendil-works/pi](https://github.com/earendil-works/pi)) is a
 supported agent. Cortex recognises its User-Agent, gives each Pi session its own row, and
-parses and prices its inference on the API formats Cortex reads. `agentop configure pi`
+parses and prices its inference on the API formats Cortex reads. `cortex configure pi`
 routes it through Cortex and takes that out again.
 
 ## Use it
 
-1. Enable: `agentop configure pi enable`. It adds a `pi` shell function and Pi's session
+1. Enable: `cortex configure pi enable`. It adds a `pi` shell function and Pi's session
    extension, under one confirmation. `--yes` skips the confirmation.
 2. Open a new terminal, then run `pi` as usual. It needs Cortex running. A Pi that runs
    already does not go through Cortex: quit it, and start it in the new terminal.
-3. Check: run `agentop observe`, send one prompt in Pi, and see a row for Pi.
-   `agentop configure pi status` shows what is in place.
-4. Undo: `agentop configure pi disable` (`--yes` skips the confirmation), then open a new
+3. Check: run `cortex observe`, send one prompt in Pi, and see a row for Pi.
+   `cortex configure pi status` shows what is in place.
+4. Undo: `cortex configure pi disable` (`--yes` skips the confirmation), then open a new
    terminal.
 
 ## What you see
 
 - **Agent `pi`**, with the version from `pi/1.4.0 (darwin; node/v24.3.0; arm64)`. Pi has
-  its own row in the Agents pane and its own spend, and `agentop server use <name> --agent
+  its own row in the Agents pane and its own spend, and `cortex server use <name> --agent
   pi` pins its new sessions to a server.
 - **One session per Pi session**, titled from its first prompt. Its id is Pi's own session
   id, the one Pi's `/session` shows and its `--session-id` flag takes.
@@ -28,7 +28,7 @@ routes it through Cortex and takes that out again.
 
 ## Import history
 
-`agentop import --agent pi` adds the Pi sessions from before Cortex to the
+`cortex import --agent pi` adds the Pi sessions from before Cortex to the
 session history and the cost ledger. It reads
 `~/.pi/agent/sessions/<dir>/<time>_<id>.jsonl`, or
 `$PI_CODING_AGENT_DIR/sessions/` when that variable is set in the proxy's
@@ -72,7 +72,7 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
 - **The CA has to be in Pi's environment when it starts.** Pi is a Node program, and Node
   takes an extra CA only from `NODE_EXTRA_CA_CERTS`, read once at startup. Pi has no CA
   setting, and its `httpProxy` setting sets the proxy alone. So `enable` defines a `pi`
-  shell function that starts Pi under `agentop exec`, the same approach as the `bob`
+  shell function that starts Pi under `cortex exec`, the same approach as the `bob`
   shell function.
 - **Pi sends no session id by default.** Without one, every Pi conversation lands in one
   bucket. Pi's extension API can add a header to every request, on every provider, so
@@ -81,9 +81,9 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
 ### Enable and revert
 
 ```sh
-agentop configure pi enable    # route Pi through Cortex
-agentop configure pi status    # what is in place
-agentop configure pi disable   # take it out again
+cortex configure pi enable    # route Pi through Cortex
+cortex configure pi status    # what is in place
+cortex configure pi disable   # take it out again
 ```
 
 Then open a new terminal and run `pi` as usual. It needs Cortex running.
@@ -92,7 +92,7 @@ Then open a new terminal and run `pi` as usual. It needs Cortex running.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Shell function | `~/.zshrc` or `~/.bashrc`, picked from `$SHELL` | `pi() { agentop exec -- pi "$@"; }` and `export CORTEX_PI=1`, between marker lines |
+| Shell function | `~/.zshrc` or `~/.bashrc`, picked from `$SHELL` | `pi() { agentop exec -- pi "$@"; }` and `export CORTEX_PI=1`, between marker lines. The `agentop` text is frozen: `status` and `disable` match the block byte for byte, and the shim runs `cortex` |
 | Extension | `~/.pi/agent/extensions/cortex-session.ts`, or under `$PI_CODING_AGENT_DIR` | Sends Pi's session id as `x-session-id` |
 
 The extension, as written:
@@ -106,9 +106,9 @@ export default function (pi: any) {
 }
 ```
 
-**Ownership.** Both pieces are fixed text, so agentop recognises them exactly:
+**Ownership.** Both pieces are fixed text, so `cortex` recognises them exactly:
 
-- `enable` never overwrites. A file at the extension's path that agentop did not write is
+- `enable` never overwrites. A file at the extension's path that Cortex did not write is
   left alone and reported, and `enable` exits 1.
 - `disable` removes only what `enable` wrote. An edited block, or one there twice, gets
   "remove it by hand between the markers" instead.
@@ -117,7 +117,7 @@ export default function (pi: any) {
   printed for you to place. See [bob.md's shell half](bob.md#which-file-it-writes),
   including the bash-on-macOS login-shell case.
 
-`agentop uninstall` removes both pieces by the same rules.
+`cortex uninstall` removes both pieces by the same rules.
 
 **`status`** says `enabled` when both pieces are in place, and `partly enabled` with the
 missing piece named when only one is. Unlike the bob function's status, it reads both
@@ -128,12 +128,12 @@ so open a new one. As with bob, the variable is only evidence: `type pi` in a sh
 
 #### Without the shell function
 
-`agentop exec -- pi` does the same as the function for one run. Put the extension in place
+`cortex exec -- pi` does the same as the function for one run. Put the extension in place
 by hand, or run `enable` and delete the block, to keep the session ids.
 
 #### Undoing it by hand
 
-Without `agentop`: delete the lines between `# >>> cortex agentop (pi) >>>` and
+Without `cortex`: delete the lines between `# >>> cortex agentop (pi) >>>` and
 `# <<< cortex agentop (pi) <<<` in your rc file, and delete the extension.
 
 ```sh
@@ -144,7 +144,7 @@ rm ~/.pi/agent/extensions/cortex-session.ts       # under $PI_CODING_AGENT_DIR i
 ### CA trust
 
 Cortex's TLS bridge decrypts Pi's HTTPS with certificates forged from its own CA, so Pi
-has to trust that CA. `agentop exec` sets `NODE_EXTRA_CA_CERTS` to `ca.crt`, which Node
+has to trust that CA. `cortex exec` sets `NODE_EXTRA_CA_CERTS` to `ca.crt`, which Node
 **adds** to its own roots, so hosts the bridge does not terminate still verify. Node reads
 it once at startup and Pi has no setting for it, which is why the routing is a shell
 function rather than a Pi setting. Pi's `httpProxy` setting alone would send traffic to

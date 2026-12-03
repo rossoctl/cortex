@@ -1,7 +1,7 @@
 # Export sessions for analysis
 
 `GET /v1/export` writes the session archive as NDJSON. One line per archived event. It is
-on the [Session Events API](session-api.md). `agentop export` is the same endpoint as a
+on the [Session Events API](session-api.md). `cortex export` is the same endpoint as a
 command.
 
 A month of traffic is a file a laptop can process. 30 days measured about 12 MB on the
@@ -10,7 +10,7 @@ install used for development. The same events as full snapshots are multiple gig
 Use it to post-process outside the tool. It answers questions that need a month of
 records: latency percentiles, token spend per model, agent-version adoption, cache-hit
 rates, tool failure rates. A live TUI cannot answer these.
-[`agentop cost`](pricing.md) answers a few of them inside the tool. This endpoint is the
+[`cortex cost`](pricing.md) answers a few of them inside the tool. This endpoint is the
 layer behind anything else.
 
 Every command on this page was run against a served archive. The record counts in the
@@ -33,7 +33,7 @@ what Cortex holds in memory. The **archive** is what Cortex has written to disk.
 - [What a record is](#what-a-record-is)
 - [Reading rules](#reading-rules)
 - [Selection](#selection)
-- [`agentop export`](#agentop-export)
+- [`cortex export`](#cortex-export)
 - [What it does not carry, and why](#what-it-does-not-carry-and-why)
 - [Truncation, not corruption](#truncation-not-corruption)
 - [See also](#see-also)
@@ -229,7 +229,7 @@ The third column is `resident`. Test it with `!= false`, not with `// true`. In 
 The values mean:
 
 - **`true`**, or the field is absent: the store still holds this session. You can read it
-  in the `agentop` viewer.
+  in the viewer.
 - **`false`**: the store has dropped this session, and the archive supplied this row. The
   viewer no longer shows it. The export still carries it.
 
@@ -286,7 +286,7 @@ a report, join the ids back to the titles yourself.
 ## Step 2: export
 
 ```sh
-agentop export --out usage.ndjson
+cortex export --out usage.ndjson
 ```
 
 ```
@@ -297,7 +297,7 @@ The summary goes to stderr. The records go to stdout. The two never mix, because
 can be the export itself:
 
 ```sh
-agentop export | jq -r '.model // empty' | sort | uniq -c
+cortex export | jq -r '.model // empty' | sort | uniq -c
 ```
 
 Each record is one event, reduced to numbers and short labels:
@@ -336,8 +336,8 @@ Look at what the record does not have. The source event held this message conten
 The command refuses to overwrite a file:
 
 ```sh
-$ agentop export --out usage.ndjson
-agentop export: usage.ndjson already exists; --force overwrites it
+$ cortex export --out usage.ndjson
+cortex export: usage.ndjson already exists; --force overwrites it
 ```
 
 Add `--force` to overwrite it.
@@ -345,7 +345,7 @@ Add `--force` to overwrite it.
 ### Write it gzip-compressed
 
 ```sh
-agentop export --gzip --out usage.ndjson.gz
+cortex export --gzip --out usage.ndjson.gz
 ```
 
 ```
@@ -369,30 +369,30 @@ A truncated gzip export is incomplete in a way every tool reports. Read
 Select by time:
 
 ```sh
-agentop export --since 7d
+cortex export --since 7d
 ```
 
 Select by session id. Get the id from
 [Step 1](#copy-the-id-you-need):
 
 ```sh
-agentop export --session 849102c5-e59f-404c-8b2e-3dde35e052bb
+cortex export --session 849102c5-e59f-404c-8b2e-3dde35e052bb
 ```
 
 Select more than one session. Repeat the flag, or separate the ids with commas and no
 spaces:
 
 ```sh
-agentop export --session 849102c5-… --session 59046505-…
-agentop export --session 849102c5-…,59046505-…
+cortex export --session 849102c5-… --session 59046505-…
+cortex export --session 849102c5-…,59046505-…
 ```
 
 A space after a comma needs quotes. Without them the shell splits the list, and the second
 id becomes a stray argument that the command refuses with exit 2:
 
 ```sh
-agentop export --session 'a, b'     # two sessions
-agentop export --session a, b       # exit 2: unexpected argument "b"
+cortex export --session 'a, b'     # two sessions
+cortex export --session a, b       # exit 2: unexpected argument "b"
 ```
 
 An id that the archive does not hold is a refusal, not an empty result. See
@@ -404,7 +404,7 @@ back from now.
 `--since` selects events, not sessions:
 
 ```sh
-$ agentop export --since 7d
+$ cortex export --since 7d
   4 records, 1.1kB → (stdout)
 ```
 
@@ -419,7 +419,7 @@ events from it. `--since 24h` excludes its older events.
 Add one record per tool call, paired with its result:
 
 ```sh
-agentop export --with-tool-calls
+cortex export --with-tool-calls
 ```
 
 Over HTTP, this is `?include=toolCalls`:
@@ -441,7 +441,7 @@ The export then carries two kinds of line, and every line says which it is:
 Select one kind with `jq`:
 
 ```sh
-agentop export --with-tool-calls | jq 'select(.kind == "toolCall")'
+cortex export --with-tool-calls | jq 'select(.kind == "toolCall")'
 ```
 
 Without the flag, the output is byte-for-byte what it was before tool-call records
@@ -514,9 +514,9 @@ To make new labels, delete the key — but **restart Cortex around the deletion*
 order:
 
 ```sh
-agentop service stop
+cortex service stop
 rm ~/.cortex/sessions/export-toolname-key
-agentop service start
+cortex service start
 ```
 
 A running proxy holds the key in memory after its first opted-in export, so deleting the
@@ -609,7 +609,7 @@ one turn's inference once per call in the batch:
 
 ```sh
 # Model time per session, counted once per asking response.
-agentop export --with-tool-calls \
+cortex export --with-tool-calls \
   | jq -r 'select(.kind == "toolCall") | [.sessionId, .callSeq, .modelMs] | @tsv' \
   | sort -u \
   | awk -F'\t' '{t[$1] += $3} END {for (s in t) print s, t[s]"ms"}'
@@ -625,7 +625,7 @@ Take the **longest** duration in each batch, once, and add the unbatched calls n
 
 ```sh
 # Tool time per session: a shared window once per batch, lone calls summed.
-agentop export --with-tool-calls \
+cortex export --with-tool-calls \
   | jq -s -r '[ .[] | select(.kind == "toolCall" and .durationMs != null) ]
       | group_by([.sessionId, .callSeq])
       | map({ sessionId: .[0].sessionId,
@@ -664,7 +664,7 @@ silence:
 Check for either before you publish a per-session total:
 
 ```sh
-agentop export --with-tool-calls | jq 'select(.kind == "toolCallsTruncated")'
+cortex export --with-tool-calls | jq 'select(.kind == "toolCallsTruncated")'
 ```
 
 A marker means that session's tool time is a **lower bound**, not a total. The event records
@@ -689,7 +689,7 @@ The export is NDJSON. One record per line. `jq` reads it directly.
 **Count tokens per model.** The `// 0` matters — see [Three traps](#three-traps):
 
 ```sh
-agentop export --since 30d \
+cortex export --since 30d \
   | jq -r 'select(.model) | [.model, (.inputTokens // 0), (.outputTokens // 0)] | @tsv' \
   | awk -F'\t' '{i[$1]+=$2; o[$1]+=$3}
                 END {for (m in i) printf "%-18s in=%-8d out=%d\n", m, i[m], o[m]}'
@@ -702,7 +702,7 @@ claude-opus-5      in=4860     out=198
 **Count requests per host:**
 
 ```sh
-agentop export | jq -r '.host // empty' | sort | uniq -c | sort -rn
+cortex export | jq -r '.host // empty' | sort | uniq -c | sort -rn
 ```
 
 ```
@@ -713,7 +713,7 @@ agentop export | jq -r '.host // empty' | sort | uniq -c | sort -rn
 **Find the slow requests:**
 
 ```sh
-agentop export --since 7d | jq -r '.durationMs // empty' | sort -n \
+cortex export --since 7d | jq -r '.durationMs // empty' | sort -n \
   | awk '{a[NR]=$1} END {printf "n=%d p50=%dms p95=%dms max=%dms\n",
           NR, a[int((NR-1)*0.5)+1], a[int((NR-1)*0.95)+1], a[NR]}'
 ```
@@ -747,7 +747,7 @@ That index arithmetic is awkward because the array starts at 1. For 100 values,
 **Query it with SQL.** DuckDB reads NDJSON directly:
 
 ```sh
-agentop export --since 30d --out usage.ndjson
+cortex export --since 30d --out usage.ndjson
 ```
 
 ```sh
@@ -822,7 +822,7 @@ Use each endpoint for what it holds:
 | You want | Use | Why |
 |---|---|---|
 | Token counts, latency, status | the export | It has all four token fields |
-| Tool names and durations, across every session | `agentop export --with-tool-calls` | One stream, no join by hand |
+| Tool names and durations, across every session | `cortex export --with-tool-calls` | One stream, no join by hand |
 | Tool spans for one session, with the tool-use id | the timeline | The export never carries that id |
 | Token counts beside tool calls | the export with `--with-tool-calls` | Join on `sessionId` **and** `callSeq` to `seq` — `seq` counts from 1 per session, so it is not unique on its own |
 
@@ -866,14 +866,14 @@ inference calls.
 This is the careless average:
 
 ```sh
-$ agentop export | jq -s 'map(.inputTokens) | add / length'
+$ cortex export | jq -s 'map(.inputTokens) | add / length'
 694.2857142857143
 ```
 
 This is the correct average:
 
 ```sh
-$ agentop export | jq -s 'map(select(.inputTokens)) | (map(.inputTokens) | add) / length'
+$ cortex export | jq -s 'map(select(.inputTokens)) | (map(.inputTokens) | add) / length'
 1215
 ```
 
@@ -884,7 +884,7 @@ A real `0` and an unrecorded field look the same in this format. To tell them ap
 for the field instead of its value:
 
 ```sh
-agentop export | jq -r 'select(has("inputTokens")) | .seq'
+cortex export | jq -r 'select(has("inputTokens")) | .seq'
 ```
 
 ### Trap 2: sort by `at`, then by `seq`
@@ -906,7 +906,7 @@ Sort on the parsed value, and use `seq` as the tiebreak:
 fraction. Strip it for the seconds, then add it back:
 
 ```sh
-agentop export \
+cortex export \
   | jq -rs 'def ts(s): (s | sub("\\.[0-9]+Z$";"Z") | fromdateiso8601)
                       + ((s | capture("\\.(?<f>[0-9]+)Z$") | .f // "0"
                              | "0." + . | tonumber) // 0);
@@ -935,7 +935,7 @@ Two ids are not units of work at all. `default` is the shared bucket. An id star
 Exclude both when you compute a figure per session. Neither one is a session:
 
 ```sh
-agentop export | jq -c 'select(.sessionId | startswith("pending:") or . == "default" | not)'
+cortex export | jq -c 'select(.sessionId | startswith("pending:") or . == "default" | not)'
 ```
 
 Keep them when you compute a total. The export does not link a bucket to the session it
@@ -953,7 +953,7 @@ Cortex has no field for "one sitting" yet
 
 ```sh
 # A gap of more than 30 minutes starts a new sitting.
-agentop export --session default \
+cortex export --session default \
   | jq -rs 'def ts(s): (s | sub("\\.[0-9]+Z$";"Z") | fromdateiso8601)
                       + ((s | capture("\\.(?<f>[0-9]+)Z$") | .f // "0"
                              | "0." + . | tonumber) // 0);
@@ -993,9 +993,9 @@ A reply of `null` means this proxy has no archive.
 An injected sidecar normally runs no archive. The endpoint then answers 404:
 
 ```sh
-$ agentop export --endpoint http://127.0.0.1:9094
-agentop export: /v1/export: apiclient: not found
-  this proxy has no session archive, or predates /v1/export (`agentop update`); a cluster sidecar never runs one
+$ cortex export --endpoint http://127.0.0.1:9094
+cortex export: /v1/export: apiclient: not found
+  this proxy has no session archive, or predates /v1/export (`cortex update`); a cluster sidecar never runs one
 ```
 
 The command exits 1. Over HTTP the same refusal looks like this:
@@ -1024,10 +1024,10 @@ kubectl port-forward -n team1 deploy/weather-agent 9094:9094 &
 Then export through it:
 
 ```sh
-agentop export --endpoint http://127.0.0.1:9094 --since 24h --out team1.ndjson
+cortex export --endpoint http://127.0.0.1:9094 --since 24h --out team1.ndjson
 ```
 
-If you have no `agentop` binary, call the endpoint directly:
+If you have no `cortex` binary, call the endpoint directly:
 
 ```sh
 curl -s 'http://127.0.0.1:9094/v1/export?since=24h' > team1.ndjson
@@ -1061,7 +1061,7 @@ These are the measured codes:
 fails part way through. The client then reports a read error:
 
 ```
-agentop export: unexpected EOF
+cortex export: unexpected EOF
   the walk failed part-way; usage.ndjson holds every complete record before it
 ```
 
@@ -1073,7 +1073,7 @@ Check the exit code. Do not check that the file is non-empty:
 ```sh
 set -euo pipefail
 
-if ! agentop export --since 7d --out "$OUT" --force; then
+if ! cortex export --since 7d --out "$OUT" --force; then
   echo "export incomplete; not publishing $OUT" >&2
   exit 1
 fi
@@ -1084,8 +1084,8 @@ arguments:
 
 ```sh
 $ WINDOW=""
-$ agentop export --since "$WINDOW"
-agentop export: --since needs a value, such as 168h or 7d; omit it to export every event
+$ cortex export --since "$WINDOW"
+cortex export: --since needs a value, such as 168h or 7d; omit it to export every event
 ```
 
 The command exits 2. It sends no request. An empty `--since` could mean "no floor", and
@@ -1101,8 +1101,8 @@ A large archive takes time to walk. The command waits up to ten minutes.
 **An unknown session.** The refusal names the sessions the archive does hold:
 
 ```
-$ agentop export --session nope
-agentop export: /v1/export?session=nope: apiclient: bad request: sessionexport: no archived session nope (archived: old-session, today-session)
+$ cortex export --session nope
+cortex export: /v1/export?session=nope: apiclient: bad request: sessionexport: no archived session nope (archived: old-session, today-session)
 ```
 
 The proxy refuses before it writes any record. A typo never creates your `--out` file. A
@@ -1122,8 +1122,8 @@ ids instead:
 **A malformed `--since`.** The refusal names the accepted forms:
 
 ```
-$ agentop export --session today-session --since bogus
-agentop export: /v1/export?session=today-session&since=bogus: apiclient: bad request: since must be a duration or Nd, e.g. 168h or 7d
+$ cortex export --session today-session --since bogus
+cortex export: /v1/export?session=today-session&since=bogus: apiclient: bad request: since must be a duration or Nd, e.g. 168h or 7d
 ```
 
 This refusal says nothing about sessions, because `--since` is the problem.
@@ -1139,7 +1139,7 @@ HTTP/1.1 400 Bad Request
 Content-Type: application/json
 ```
 
-Cortex never treats a broken filter as an absent filter. `agentop export` cannot produce
+Cortex never treats a broken filter as an absent filter. `cortex export` cannot produce
 this error, because it escapes its own query. A hand-written `curl` can.
 
 ## What a record is
@@ -1211,7 +1211,7 @@ long the ids are. The refusal lists as many ids as fit, then a count of the rest
 ([Step 3](#step-3-select-less-than-everything) has an example). Cortex skips a session that
 it last touched before the floor, and does not read its segments.
 
-## `agentop export`
+## `cortex export`
 
 The command wraps the endpoint for the shell. The parameters above become flags. The
 output goes to a file or to a pipe. A summary line goes to stderr, for example
@@ -1258,7 +1258,7 @@ NDJSON keeps every complete line valid, so a consumer keeps every record that ar
 read ends in an error, not in a clean end of body. A truncated export therefore cannot be
 mistaken for a whole one.
 
-`agentop export` turns that error into a non-zero exit. It also reports that the file holds
+`cortex export` turns that error into a non-zero exit. It also reports that the file holds
 every complete record written before the failure. A `curl > file` leaves the partial file
 and returns a non-zero exit of its own. The server logs the failure as
 `sessionapi: export truncated`.
@@ -1294,4 +1294,4 @@ therefore not a way to detect a corrupt archive
 - [`session-api.md`](session-api.md) — every endpoint, `GET /v1/export` included
 - [`session-dump.md`](session-dump.md) — use this when you want the content: prompts,
   completions and tool results
-- [`pricing.md`](pricing.md) — use `agentop cost` when the question is spend
+- [`pricing.md`](pricing.md) — use `cortex cost` when the question is spend

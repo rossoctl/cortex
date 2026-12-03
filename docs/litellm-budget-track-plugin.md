@@ -26,7 +26,7 @@ once the budget is exhausted.
 ## Architecture
 
 ```
-Agent → agentop exec / sidecar (litellm-budget-track) → LiteLLM upstream
+Agent → cortex exec / sidecar (litellm-budget-track) → LiteLLM upstream
                               │
                               ├── OnRequest: check if budget exceeded → 429
                               └── OnResponseFrame: load the cost record inference-parser
@@ -115,8 +115,8 @@ pipeline:
 The plugin is direction-agnostic — place it in whichever pipeline carries the LLM
 traffic: **`inbound`** when fronting the LLM endpoint (a reverse proxy the LLM requests
 arrive at, as shown above), **`outbound`** when hosting the agent via
-`agentop exec -- <agent>`, whose forward proxy runs the outbound pipeline on
-the agent's own egress to LiteLLM. In an `agentop exec` setup nothing reaches the
+`cortex exec -- <agent>`, whose forward proxy runs the outbound pipeline on
+the agent's own egress to LiteLLM. In a `cortex exec` setup nothing reaches the
 inbound pipeline, so a plugin left under `inbound:` there records `$0` — use `outbound:`.
 
 | Field | Type | Required | Description |
@@ -230,7 +230,7 @@ compile error rather than a silently blank column:
 - **The usage aggregator** (`core/cost/usage`) records `cost_usd` into
   `Counts.CostMicros` and increments `Counts.PricedRequests`, so `/v1/usage`
   reports the same figure this plugin enforces its budget against.
-- **`agentop`** renders the per-request figure in its events pane, and the window
+- **The viewer** renders the per-request figure in its events pane, and the window
   total plus coverage in the usage footer. Its `tui.costEvent` is a type *alias*
   for `event.Event`, not a copy.
 
@@ -295,7 +295,7 @@ go test -v ./...
 
 # Or build cortex with the plugin and test end-to-end, from the repo root:
 go build ./cmd/cortex/
-./cortex --config test-config.yaml
+./cortex serve --config test-config.yaml
 # Send requests with x-litellm-response-cost header in responses
 ```
 

@@ -33,7 +33,7 @@ A local-style install binds, on the remote machine's loopback:
 | Port | What it is |
 |---|---|
 | `47600` | Forward proxy — where agents point `HTTPS_PROXY` |
-| `47601` | Session API — what `agentop` reads |
+| `47601` | Session API — what the viewer reads |
 | `47602` | Stats — `/reload/status`, live config, pprof |
 | `47604` | Health |
 
@@ -51,7 +51,7 @@ As a systemd user service (verified on Ubuntu 24.04, aarch64):
 Description=Cortex
 
 [Service]
-ExecStart=%h/.local/bin/cortex --local
+ExecStart=%h/.local/bin/cortex serve --local
 Restart=on-failure
 
 [Install]
@@ -63,19 +63,19 @@ systemctl --user enable --now cortex.service
 loginctl enable-linger "$USER"   # keep it running after you log out
 ```
 
-Or skip the hand-written unit: `agentop service install` (with agentop installed on
+Or skip the hand-written unit: `cortex service install` (with Cortex installed on
 the server) writes and supervises an equivalent one, with quoted absolute paths and
 restart backoff. It writes to the same `~/.config/systemd/user/cortex.service`, so
 running it replaces a hand-written unit. In a container, run the binary with `HOME`
 pointed at a volume.
 
-## Connecting agentop
+## Connecting the viewer
 
-Forward the session API and point agentop at your end of the tunnel:
+Forward the session API and point the viewer at your end of the tunnel:
 
 ```sh
 ssh -N -L 47601:localhost:47601 you@server
-agentop observe --endpoint http://localhost:47601
+cortex observe --endpoint http://localhost:47601
 ```
 
 Everything works through the tunnel: the session list, the live event stream, the
@@ -115,7 +115,7 @@ variables add and which replace.
 
 Two caveats:
 
-- `agentop exec` assumes a local Cortex: pointed at a remote stats URL
+- `cortex exec` assumes a local Cortex: pointed at a remote stats URL
   (`--cortex-stats-url`) it fetches the remote config but prints the *server's*
   proxy address and CA path. Set the two variables by hand for this shape, or run
   `exec` on the server itself.
@@ -127,7 +127,7 @@ Two caveats:
 | Target | Tunnel |
 |---|---|
 | VM or server | `ssh -L` (above); `autossh` or SSH-over-Tailscale for a permanent one |
-| Kubernetes | `kubectl port-forward`, or agentop's Namespaces → Pods picker — see [`kubernetes.md`](kubernetes.md) |
+| Kubernetes | `kubectl port-forward`, or the viewer's Namespaces → Pods picker — see [`kubernetes.md`](kubernetes.md) |
 | OpenShift | one project per user, `oc port-forward` — project membership is the boundary; in a shared project, `edit` reaches every pod, so don't share |
 
 On OpenShift, note that Kata / sandboxed containers silently break `port-forward`

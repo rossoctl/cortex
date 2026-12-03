@@ -1,12 +1,12 @@
 # Codex
 
 [Codex](https://learn.chatgpt.com/docs/codex/cli) is a supported agent. Cortex recognises
-its User-Agent and parses its inference. `agentop configure codex` writes the routing into
+its User-Agent and parses its inference. `cortex configure codex` writes the routing into
 Codex's dotenv file, and removes it again.
 
 ## Use it
 
-1. Enable: `agentop configure codex enable`. It shows what it will change and asks first.
+1. Enable: `cortex configure codex enable`. It shows what it will change and asks first.
    `--yes` skips the question.
 2. Start Codex with `codex`. `enable` restarts a running background daemon for you. If it
    says that the restart failed, run `codex app-server daemon restart`. A restart
@@ -14,11 +14,11 @@ Codex's dotenv file, and removes it again.
    [Codex's background app-server](#codexs-background-app-server).
    If `enable` prints a `kill <pid> && … && codex app-server daemon restart` line for the
    auto-updater, run that line.
-3. Check: run `agentop observe`, send one prompt, and see a `codex` row with tokens. A
+3. Check: run `cortex observe`, send one prompt, and see a `codex` row with tokens. A
    `pending:codex@…` bucket with no tokens means that the daemon did not restart.
-   `agentop configure codex status` shows what is set, and if the daemon uses Cortex.
-4. Undo: `agentop configure codex disable`. It restarts the daemon in the same way.
-   `agentop uninstall` does the same undo for Codex before it removes Cortex. See
+   `cortex configure codex status` shows what is set, and if the daemon uses Cortex.
+4. Undo: `cortex configure codex disable`. It restarts the daemon in the same way.
+   `cortex uninstall` does the same undo for Codex before it removes Cortex. See
    [When you uninstall Cortex](#when-you-uninstall-cortex).
 
 ## On a Chat Completions server
@@ -28,9 +28,9 @@ llama-server. Add the server with `--api chat-completions=<path>`, and send Code
 it:
 
 ```sh
-agentop server add ollama http://127.0.0.1:11434 --main <model> --helper <model> \
+cortex server add ollama http://127.0.0.1:11434 --main <model> --helper <model> \
   --api chat-completions=/v1/chat/completions
-agentop server use ollama --agent codex
+cortex server use ollama --agent codex
 ```
 
 The [inference router](../inference-router-plugin.md#servers-that-serve-another-protocol)
@@ -60,7 +60,7 @@ to the server:
 | has `text.format` (structured output) | Cortex cannot translate structured output (text.format) yet. |
 | has an `input_file` part, or an image by `file_id` | this inference server cannot read files |
 | has a session that OpenAI compacted | This Codex session was compacted by OpenAI. Cortex cannot send it to another server. Start a new Codex session. |
-| is a `/compact` | Cortex cannot compact a Codex conversation on this server. Start a new Codex session, or move this agent to an OpenAI server with agentop server use. |
+| is a `/compact` | Cortex cannot compact a Codex conversation on this server. Start a new Codex session, or move this agent to an OpenAI server with cortex server use. |
 
 ## On an Anthropic Messages server
 
@@ -69,9 +69,9 @@ Codex can also use a server that serves only Anthropic Messages, such as
 and send Codex to it:
 
 ```sh
-agentop server add anthropic https://api.anthropic.com --main <model> --helper <model> \
+cortex server add anthropic https://api.anthropic.com --main <model> --helper <model> \
   --api anthropic-messages=/v1/messages
-agentop server use anthropic --agent codex
+cortex server use anthropic --agent codex
 ```
 
 The router translates each Responses request to Anthropic Messages, and each reply
@@ -102,7 +102,7 @@ Cortex refuses the same requests as for a Chat server (see the table above).
 ## What you see
 
 **Its own agent.** Codex sends four product tokens, all folded to the canonical agent name
-`codex`, so its traffic gets its own row in agentop's agents pane instead of sharing
+`codex`, so its traffic gets its own row in the viewer's agents pane instead of sharing
 `Other`:
 
 | User-Agent | Sent on |
@@ -134,7 +134,7 @@ because it decides how many rows a run leaves:
 
 | | Carries `Session-Id` | Rows per run |
 |---|---|---|
-| `codex exec` | its **inference** requests; the plugin-list and MCP chatter does not | **one** in agentop — the conversation under its real id. The chatter that arrived before anything named the session (15 events against 113, measured) is recorded in a `pending:codex@<pid>.<start>` bucket, which is linked to the session and shown inside it |
+| `codex exec` | its **inference** requests; the plugin-list and MCP chatter does not | **one** in the viewer — the conversation under its real id. The chatter that arrived before anything named the session (15 events against 113, measured) is recorded in a `pending:codex@<pid>.<start>` bucket, which is linked to the session and shown inside it |
 | the TUI (plain `codex`) | **also its chatter** — a TUI session was named with *zero* inference requests in it | **one** — everything lands in the named session, no pending bucket |
 
 Either way the tokens and cost are in the named session. Note that once a session is
@@ -218,7 +218,7 @@ Required** instead, which Codex reads as "this endpoint wants HTTP" and switches
 at once, for the rest of its session. That happens for a connection the bridge did not
 decrypt; a pipeline with a plugin that rewrites response bodies, since a live socket's
 frames are on their way to Codex before a whole response exists; and a pipeline with a
-plugin that sends requests elsewhere — `inference-router`, as `agentop server use` sets
+plugin that sends requests elsewhere — `inference-router`, as `cortex server use` sets
 up — since a turn rides a socket already connected to OpenAI, where over HTTPS each turn
 is its own request and can be routed. A reload that adds either kind of plugin while a
 socket is open ends that socket at its next turn with close code 1013, "try again later":
@@ -251,7 +251,7 @@ listener:
 `decline` keeps Codex on HTTPS with no delay. `forward` hands the socket across the way
 Cortex forwards every other WebSocket: it works, but its frames are opaque, so no turn on
 it is parsed, priced or recorded — the timeline shows only the handshake and a 101 when
-the socket ends. Then restart the proxy with `agentop service restart`. Unlike most of
+the socket ends. Then restart the proxy with `cortex service restart`. Unlike most of
 that file, a `listener:` edit is not picked up live, and the restart briefly disconnects
 every agent routed through Cortex.
 
@@ -303,14 +303,14 @@ figure is "what this would have cost via the API", which is useful for compariso
 wrong if read as spend. The same caveat applies to Claude Code on a Pro/Max subscription,
 which Cortex prices today without saying so; this is a subscription-vs-API distinction
 Cortex does not currently model for any agent, not something peculiar to Codex. Check the
-model name against `agentop pricing` or `unpricedBy` before copying the block — Codex
+model name against `cortex pricing` or `unpricedBy` before copying the block — Codex
 selects its own model and it changes between releases (`gpt-6.1-sol` has also been
 observed).
 
 **Tool pruning is unsupported**, for three independent reasons, any one of which is
 sufficient:
 
-1. `agentop tools scan` builds the `remove` list from Claude Code's transcripts
+1. `cortex tools scan` builds the `remove` list from Claude Code's transcripts
    (`~/.claude/projects/*.jsonl`) and proposes only Claude Code's hardcoded built-in tool
    names, so nothing builds a Codex list. `--dir PATH` repoints the scan, but the parser
    still expects Claude Code's `tool_use` JSONL schema and the built-in filter is
@@ -328,7 +328,7 @@ silent — the parser reads a Responses request that the pruner skips as "not in
 
 ## Import history
 
-`agentop import --agent codex` adds the Codex sessions from before Cortex to the
+`cortex import --agent codex` adds the Codex sessions from before Cortex to the
 session history and the cost ledger. It reads the rollout files under
 `~/.codex/sessions`, or under `$CODEX_HOME/sessions` when that variable is set
 in the proxy's environment.
@@ -339,7 +339,7 @@ in the proxy's environment.
 - A turn is priced at today's rates.
 
 Flags and output:
-[`agentop import`](../../cmd/agentop/README.md#importing-agent-history-agentop-import).
+[`cortex import`](../../cmd/agentop/README.md#importing-agent-history-cortex-import).
 Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-laptop-only).
 
 ## Known issues
@@ -348,7 +348,7 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
   change a file Codex's app-server daemon and auto-updater read only when they start, so
   they stop the updater and restart a running daemon, which interrupts running Codex turns for up to
   the daemon's shutdown grace (a minute by default). Changing
-  the file any other way — by hand, or with an older agentop — does not reach a
+  the file any other way — by hand, or with an older release — does not reach a
   running daemon until `codex app-server daemon restart`. See
   [Codex's background app-server](#codexs-background-app-server).
 - **Cost is blank where no list price reaches the model.** Two cases, and neither is
@@ -368,13 +368,13 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
   `input.inference.tool_calls[_].arguments` as a plain string, which is fine until a
   policy calls `json.unmarshal` on it — that is the author's to handle, and nothing in
   Cortex handles it for them.
-- **`CODEX_HOME` has to be set where `agentop` runs, not only where Codex runs.** agentop
+- **`CODEX_HOME` has to be set where `cortex` runs, not only where Codex runs.** `cortex`
   reads it from its own process environment, the same way Codex does, so the two agree
   whenever both are launched from the same shell — the normal case. They come apart if you
-  set it only for Codex, say in a wrapper script: agentop then writes `~/.codex/.env`,
+  set it only for Codex, say in a wrapper script: `cortex` then writes `~/.codex/.env`,
   Codex reads `$CODEX_HOME/.env`, and `status` reports `enabled` because it is reading the
   same wrong file `enable` wrote. Nothing can detect that from outside — there is no signal
-  distinguishing "`CODEX_HOME` is not in use" from "it is in use somewhere agentop cannot
+  distinguishing "`CODEX_HOME` is not in use" from "it is in use somewhere `cortex` cannot
   see". Pass `--env $CODEX_HOME/.env` explicitly if your setup is shaped that way.
 - **Rows that a Cortex with no Codex recognition recorded** keep the raw User-Agent as
   their label and show under `Other` until they age out.
@@ -386,7 +386,7 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
 Codex loads a dotenv file — `$CODEX_HOME/.env` when `CODEX_HOME` is set,
 otherwise `~/.codex/.env` — itself at process start,
 confirmed against the real Codex CLI (writing a dead proxy address there and running bare
-`codex exec`, with no `agentop` wrapper at all, broke both its websocket and its HTTPS
+`codex exec`, with no `cortex exec` wrapper at all, broke both its websocket and its HTTPS
 fallback transport). There is no settings JSON, so the routing goes into that file
 directly. **Every Codex process reads it once, when it starts** — and that includes
 Codex's own background server, which outlives the windows you type into; see
@@ -459,7 +459,7 @@ claude-code's and OpenCode's.
 ### What disable does
 
 `disable` removes the variables that still hold the value `enable` wrote, removes the
-`# Added by agentop configure codex enable` marker if it is still exactly as written, and
+`# Added by cortex configure codex enable` marker if it is still exactly as written, and
 deletes the record — so an `enable` / `disable` cycle is a round trip that leaves the file
 as it found it. A variable you changed after `enable`, such as to a company proxy or CA
 bundle, is left as it is, and `disable` names it, as Claude Code's `disable` does. It judges
@@ -491,7 +491,7 @@ and the `codex` you type into is only a screen that hands it each prompt: the da
 the model calls. It reads the dotenv file when it starts and never again, and it is shared
 by every Codex window, so it is often days old. A daemon started before `enable` keeps
 calling OpenAI directly — the window's own startup checks and telemetry reach Cortex, its
-prompts do not, and agentop shows Codex only as a small `pending:codex@…` bucket under
+prompts do not, and the viewer shows Codex only as a small `pending:codex@…` bucket under
 **codex**, with no tokens. `disable` has the mirror problem: the daemon keeps routing
 through Cortex, and Codex stops working if Cortex is then stopped.
 
@@ -515,24 +515,24 @@ stop` leaves the updater running. Comparing `ps` before and after, both processe
 updater will not stop, they name it and the command that replaces it.
 
 The updater is stopped only when it is the process Codex recorded. A pid file can outlive
-the updater that wrote it, and its pid can be reused by an unrelated process, so agentop
+the updater that wrote it, and its pid can be reused by an unrelated process, so `cortex`
 first checks the process the same way Codex does. Current Codex records a
 `processIdentity` in `app-server-daemon/daemon-updater.pid` (the boot ID, plus the
-kernel's start time and, on macOS, its unique process ID), and agentop compares that.
+kernel's start time and, on macOS, its unique process ID), and `cortex` compares that.
 Time zone and language settings don't affect it, and a record from before a reboot never
 matches. A file from an older Codex has only `processStartTime`, the start time as text;
 there a time zone or language change can make the real updater look different, so a
 mismatch counts as "can't tell" rather than "another process".
 
-- **The updater:** agentop stops it, and the restart starts a fresh one.
-- **Another process:** agentop leaves it alone. Codex's restart makes the same check,
+- **The updater:** `cortex` stops it, and the restart starts a fresh one.
+- **Another process:** `cortex` leaves it alone. Codex's restart makes the same check,
   finds the record out of date, and starts a fresh updater.
-- **Can't tell:** agentop leaves the process alone and says it could not confirm the
+- **Can't tell:** `cortex` leaves the process alone and says it could not confirm the
   updater picked up the change. It does not name the process or suggest stopping it,
-  since it could not tell what that process is. If `agentop configure codex status`
+  since it could not tell what that process is. If `cortex configure codex status`
   later shows the app-server back on its old settings, restarting the computer fixes it:
   that ends the old updater, and the fresh one Codex starts reads the new settings.
-  Running agentop again would not help, because it would make the same check.
+  Running `cortex` again would not help, because it would make the same check.
 
 **What a restart does to Codex sessions**, from Codex's source (0.163.0 and 0.164.0), not
 measured here: the old daemon stops taking new turns, gives running ones its shutdown grace — 60
@@ -559,7 +559,7 @@ lsof -nP -a -p "$(pgrep -f 'codex app-server --listen')" -iTCP -sTCP:ESTABLISHED
 
 ### When you uninstall Cortex
 
-`agentop uninstall` unroutes Codex before it stops the proxy, the way `disable` does: it
+`cortex uninstall` unroutes Codex before it stops the proxy, the way `disable` does: it
 removes Cortex's values, leaves and names a variable you changed since `enable`, deletes
 the record, stops Codex's auto-updater, and restarts a running app-server. When the file
 has nothing of Cortex's left, because you changed every variable, it stops the updater and
@@ -573,12 +573,12 @@ variable is defined twice, the step fails with the lines to remove by hand, and
 `--purge` keeps `~/.cortex`, since Codex's `SSL_CERT_FILE` still names the CA bundle
 there.
 
-`agentop uninstall` in v0.9.5 and earlier skipped Codex. If you uninstalled with one of
+`cortex uninstall` in v0.9.5 and earlier skipped Codex. If you uninstalled with one of
 those, Codex still points at a proxy that is gone: undo it by hand, as below.
 
 ### Undoing it by hand
 
-Without `agentop`: open `$CODEX_HOME/.env` (or `~/.codex/.env`) and remove the lines for the five variables above,
+Without `cortex`: open `$CODEX_HOME/.env` (or `~/.codex/.env`) and remove the lines for the five variables above,
 if they point at Cortex (a proxy on `localhost:476…`/`127.0.0.1:476…`, or a CA path under
 `~/.cortex/ca` unless you moved its `ca_dir`). Leave any that point elsewhere — they are not
 Cortex's. Then delete the record, stop Codex's auto-updater, and restart Codex's background
@@ -639,7 +639,7 @@ with Cortex built from the change that added this page. This was exercised:
 - `enable` on a file with unrelated content, preserving a comment, an API key line and
   another tool's variable; `status` reporting `enabled`; `disable` restoring the file and
   removing the record;
-- a bare `codex exec` — no `agentop exec` wrapper, no shell export — routing through
+- a bare `codex exec` — no `cortex exec` wrapper, no shell export — routing through
   Cortex and returning a normal response, confirming both the proxy routing and CA trust
   come from the dotenv file alone — re-run with the ambient CA variables stripped, and
   judged on the bridge terminating rather than on Codex replying (see CA trust);
@@ -677,7 +677,7 @@ with Cortex built from the change that added this page. This was exercised:
 Not tested:
 
 - **Linux beyond the WebSocket.** On Linux only the WebSocket transport above was
-  exercised; `agentop configure codex`, the dotenv routing and the HTTPS fallback were
+  exercised; `cortex configure codex`, the dotenv routing and the HTTPS fallback were
   tested on macOS only.
 - **Codex's in-band interrupt.** For some internal cases — steering a turn already
   under way, or queued "mailbox" input, on models with `use_responses_lite` set — Codex

@@ -3,11 +3,11 @@
 Claude Code is a supported agent, and the one Cortex is built and tested against first.
 Cortex recognises its User-Agent and groups its traffic by Claude Code's own session id.
 It also parses Claude Code's inference.
-`agentop configure claude-code` routes Claude Code through Cortex and removes that routing again.
+`cortex configure claude-code` routes Claude Code through Cortex and removes that routing again.
 
 ## Use it
 
-1. Enable: `agentop configure claude-code enable`.
+1. Enable: `cortex configure claude-code enable`.
    The installer's `--claude-code` flag runs the same step.
 2. Start `claude` as usual, with no flags and no environment variables.
    Claude Code reads its `env` block only when it starts.
@@ -15,28 +15,28 @@ It also parses Claude Code's inference.
    `claude --resume` continues the conversation.
    Every session goes through Cortex until you disable it.
    While enabled, Claude Code needs Cortex to run, because its requests go to the proxy.
-   `agentop service status` shows if the proxy is up.
-3. Check: run `agentop observe`, send one prompt, and find a `claude-code` row.
-   `agentop configure claude-code status` shows what is set.
-4. Undo: `agentop configure claude-code disable`, then restart each `claude` again.
+   `cortex service status` shows if the proxy is up.
+3. Check: run `cortex observe`, send one prompt, and find a `claude-code` row.
+   `cortex configure claude-code status` shows what is set.
+4. Undo: `cortex configure claude-code disable`, then restart each `claude` again.
 
 ## What you see
 
 **Its own agent.** Claude Code sends a User-Agent of the form
 `claude-cli/<version> (external, cli)`. Cortex recognises it as `claude-code`, so Claude
-Code gets its own row in agentop's agents pane.
+Code gets its own row in the viewer's agents pane.
 
 **Its own sessions.** Every inference request carries `X-Claude-Code-Session-Id`, which
 is stable for the life of a session and reused by `claude --resume`. It is the id Claude
 Code names its transcript after (`~/.claude/projects/<dir>/<id>.jsonl`), so a session in
-agentop is the session you see in Claude Code. Cortex reads this header in every
+the viewer is the session you see in Claude Code. Cortex reads this header in every
 deployment by default.
 
-**Titles.** `agentop observe` reads Claude Code's transcripts in the background and shows
+**Titles.** `cortex observe` reads Claude Code's transcripts in the background and shows
 each session's title and directory. `--skip-claude-metadata` turns that off; see
 [Naming sessions from Claude Code](../../cmd/agentop/README.md#naming-sessions-from-claude-code---skip-claude-metadata).
 
-agentop groups each subagent's rows under a collapsible header. See [Subagent headers](#subagent-headers).
+The viewer groups each subagent's rows under a collapsible header. See [Subagent headers](#subagent-headers).
 
 **Typed inference.** Requests to a path ending in `/v1/messages` are parsed as the
 Anthropic Messages API, whoever serves it: Anthropic's own API or a gateway such as
@@ -50,7 +50,7 @@ Bedrock or Google Vertex AI sends other paths, which are listed but not parsed.
 list rates, tier by tier. If your gateway charges less than list, pin its rate or the
 figures are overstated; [Pricing](../pricing.md) shows how.
 
-**Tool pruning is supported.** `agentop tools scan` reads Claude Code's transcripts,
+**Tool pruning is supported.** `cortex tools scan` reads Claude Code's transcripts,
 proposes the tools you have not called, and writes them to the `tool-prune` plugin's
 list. Claude Code is the only agent it can build a list for. See
 [Cut token cost](../laptop-token-savings.md).
@@ -59,16 +59,16 @@ list. Claude Code is the only agent it can build a list for. See
 
 With more than one inference server — a LiteLLM gateway, or a local model
 server such as Ollama ([setting one up](../inference-servers.md#local-model-with-ollama)) —
-`agentop server` — or `S` on agentop's agents pane — chooses which one Claude
+`cortex server` — or `S` on the viewer's agents pane — chooses which one Claude
 Code's **new** sessions use, with one Claude Code configuration and without
 restarting anything. A running conversation stays on
 the server it started on, with the exceptions below.
-See [Choosing an inference server](../../cmd/agentop/README.md#choosing-an-inference-server-agentop-server).
+See [Choosing an inference server](../../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).
 To use IBM's servers (ete-int, ete-ext and Bob), see
 [Route an agent to another inference server](../inference-servers.md).
 On Bob, Cortex translates each request to chat completions.
 
-Claude Code keeps naming the model it asked for, so agentop is where the server
+Claude Code keeps naming the model it asked for, so the viewer is where the server
 shows: the sessions table's `SERVER` column names each session's server, the
 events table shows where each request went and, under METHOD, the model it was
 sent for, and the detail pane's `redirected:` and `model:` lines name the host
@@ -88,9 +88,9 @@ chose, since a new session's title request can arrive before its opening turn, a
 a subagent's request addressed to one of the servers stays on it. Pins are kept in `~/.cortex/plugin-state.json`,
 so a proxy restart moves no conversation.
 
-A running session can also be **moved** on purpose: `agentop server move
+A running session can also be **moved** on purpose: `cortex server move
 <session-id> <server>` (or `own`, to stop routing it), or `S` on its row in
-agentop's sessions pane. The move is the one thing that moves a running
+the viewer's sessions pane. The move is the one thing that moves a running
 conversation, it says what it costs first — the session's whole context is re-sent
 uncached on its first turn at the new server — and the reasoning blocks only the
 old server can read are dropped from what the new server is sent. A move back
@@ -111,7 +111,7 @@ How the router handles names, keys and limits: [Router behavior](#router-behavio
 
 ## Import history
 
-`agentop import --agent claude-code` adds the Claude Code sessions from before
+`cortex import --agent claude-code` adds the Claude Code sessions from before
 Cortex to the session history and the cost ledger. It reads the transcripts
 under `~/.claude/projects`, or under `$CLAUDE_CONFIG_DIR/projects` when that variable is
 set in the proxy's environment.
@@ -121,13 +121,13 @@ set in the proxy's environment.
 - A turn is priced at today's rates.
 
 Flags and output:
-[`agentop import`](../../cmd/agentop/README.md#importing-agent-history-agentop-import).
+[`cortex import`](../../cmd/agentop/README.md#importing-agent-history-cortex-import).
 Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-laptop-only).
 
 ## Known issues
 
 - **Requests show as `tunnel` rows with `client-rejected-ca`.**
-  `agentop observe` shows Claude Code's requests as
+  `cortex observe` shows Claude Code's requests as
   `tunnel` rows with `client-rejected-ca`, and no plugin runs on them. Traffic still
   flows; it just is not decrypted. The usual cause is a `claude` that started before the
   CA existed: before the first install, or before `~/.cortex` was deleted and recreated.
@@ -139,7 +139,7 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. That variable stops Claude Code's
   auto-updates and feature flags, as well as its telemetry. Cortex does not need it: it
   tunnels the updater's downloads from `downloads.claude.ai`. `enable`, `disable` and
-  `agentop setup` remove the key when the record shows that Cortex wrote it. With no
+  `cortex setup` remove the key when the record shows that Cortex wrote it. With no
   record, they cannot tell it from a value you set, so they leave it: delete it by hand
   if you did not set it.
 - **A conversation moved to a new session id leaves its server.** Cortex keeps a
@@ -150,7 +150,7 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
   another server moves back to the server `ANTHROPIC_BASE_URL` names,
   mid-conversation.
 - **A continued conversation can show twice.** Claude Code sometimes moves a live
-  conversation to a new session id. agentop then shows two rows with the same title, and
+  conversation to a new session id. The viewer then shows two rows with the same title, and
   the older row keeps the copied title. Cortex does not yet read Claude Code's record of
   the move.
 
@@ -186,15 +186,15 @@ The first `enable` on each settings file records what each of these
 keys held before, in `~/.cortex/claude-code-state.json`. `disable` removes only the
 keys `enable` added, and puts back any value it recorded. It does not change a key
 whose value changed after `enable`, and it names each key it did not change.
-`agentop uninstall` runs the same `disable` on each file.
+`cortex uninstall` runs the same `disable` on each file.
 
-An older `agentop` recorded a relative `--settings` as given, with no directory.
+An older release recorded a relative `--settings` as given, with no directory.
 Give that relative path again, from the project; an absolute `--settings` does
 not find the entry. A run that changes the file records the entry under its
 absolute path, so `disable` and then `enable` moves it, and a run that changes
-nothing leaves it as it was. `agentop doctor` names each such entry with that
+nothing leaves it as it was. `cortex doctor` names each such entry with that
 fix, or deleting the entry for a project that no longer routes through Cortex.
-`agentop uninstall` names it, leaves it and the project's file as they are, keeps
+`cortex uninstall` names it, leaves it and the project's file as they are, keeps
 `~/.cortex` under `--purge` for the earlier values the entry holds, and exits 1.
 
 `disable` restores every value, but not the file's text. For example, it sorts the keys, uses a
@@ -204,11 +204,11 @@ first `enable`. It does not hold a change you made after that.
 
 ### Undoing it by hand
 
-If `agentop` is already gone, delete the keys in the table above from the `env` block of
+If `cortex` is already gone, delete the keys in the table above from the `env` block of
 `~/.claude/settings.json` yourself, **before** deleting `~/.cortex`. The four that point
 at `bundle.crt` replace their tools' trust stores, so with the file gone git, curl and
 Python fail every TLS call, including ones that never touch Cortex.
-[If `agentop` is already gone](../laptop-service.md#if-agentop-is-already-gone) has the
+[If `cortex` is already gone](../laptop-service.md#if-cortex-is-already-gone) has the
 full procedure.
 
 ### CA trust
@@ -232,7 +232,7 @@ explains it.
 Claude Code sends a subagent's requests under the session id of the
 conversation that started it, so they are filed in that session and counted in its cost.
 Cortex tags each one as a subagent, from the marker Claude Code writes on the first line
-of a subagent's system prompt, and agentop's context gauge uses the tag to follow the
+of a subagent's system prompt, and the viewer's context gauge uses the tag to follow the
 main conversation rather than a subagent's. A subagent's requests, and an agent-team
 teammate's, also carry `X-Claude-Code-Agent-Id`, which Cortex records on the event as
 `subagent`. For a subagent it is the id that names its
@@ -240,9 +240,9 @@ teammate's, also carry `X-Claude-Code-Agent-Id`, which Cortex records on the eve
 teammate's rows carry it too but are not tagged as a subagent's, because Claude Code writes
 the marker only for subagents; the tag, not this id, is what says a row is a subagent's.
 An agent that another agent started also carries `X-Claude-Code-Parent-Agent-Id`, recorded
-as `parentSubagent`; one the conversation started has none. In agentop's events pane each
+as `parentSubagent`; one the conversation started has none. In the viewer's events pane each
 subagent's rows group under a collapsible header — the subagent's description from its
-`meta.json`, which `agentop observe` harvests alongside the session titles, or its raw id
+`meta.json`, which `cortex observe` harvests alongside the session titles, or its raw id
 when nothing names it — so the fan-out can be collapsed to one line and opened to
 troubleshoot a slow or costly subagent; see the
 [events pane](../../cmd/agentop/README.md#panes). That closes
@@ -256,7 +256,7 @@ itself, or a gateway — and sent to its server. An `https` base URL is captured
 only when the TLS bridge decrypts it, which needs its port in `tls_bridge.ports`,
 443 and 8443 unless set: on another port, such as `:4000`, the request stays an
 opaque `CONNECT` tunnel and is not routed. An `http` base URL reaches the router
-only if Claude Code sends it through the proxy, and `agentop configure claude-code
+only if Claude Code sends it through the proxy, and `cortex configure claude-code
 enable` sets `HTTPS_PROXY` only. The host Claude Code names must be up even for
 sessions routed elsewhere: the proxy dials the `CONNECT` target before it sees the
 request inside.
@@ -267,7 +267,7 @@ Claude Code's model settings keep working wherever the server serves those names
 A name the server refuses is sent again, before Claude Code sees the refusal, with
 the server's own model: its `main` for a request with tools, the conversation, and
 its `helper` for one without, such as the title. A GLM server behind LiteLLM, say,
-is added with `agentop server add glm <url> --main glm --helper nemotron`.
+is added with `cortex server add glm <url> --main glm --helper nemotron`.
 
 The key is the server's: on a routed request the router puts the configured
 server's key in the header Claude Code sent its own in, `X-Api-Key` for
