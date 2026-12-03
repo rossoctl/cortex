@@ -295,8 +295,19 @@ func portableConfigPorts(path string) (portable.Ports, error) {
 		return portable.Ports{}, fmt.Errorf("portable mode: %s: listener.forward_proxy_addr %q is "+
 			"not a host:port", path, cfg.Listener.ForwardProxyAddr)
 	}
+	// LOOPBACK, BY ADDRESS AND BY THE SWITCH. The descriptor advertises 127.0.0.1 for every
+	// listener, so a forward host of 127.0.0.2 would send every client somewhere the proxy
+	// is not, and 0.0.0.0 or ":port" would put it on every interface -- for a mode whose
+	// listing says "loopback only". bind_loopback_only is the generated config's second
+	// guard, covering a listener a later version adds; turning it off is refused too.
+	if !cfg.Listener.BindLoopbackOnly {
+		return portable.Ports{}, fmt.Errorf("portable mode: %s: listener.bind_loopback_only is "+
+			"off. Portable mode binds loopback only; set it back to true, or delete %s to "+
+			"regenerate it", path, path)
+	}
 	want := portable.PortsFrom(base)
 	for _, c := range []struct{ key, got, want string }{
+		{"listener.forward_proxy_addr", cfg.Listener.ForwardProxyAddr, portable.Addr(want.Forward)},
 		{"listener.session_api_addr", cfg.Listener.SessionAPIAddr, portable.Addr(want.SessionAPI)},
 		{"stats.address", cfg.Stats.StatsAddress, portable.Addr(want.Stats)},
 		{"listener.health_addr", cfg.Listener.HealthAddr, portable.Addr(want.Health)},
@@ -304,9 +315,10 @@ func portableConfigPorts(path string) (portable.Ports, error) {
 	} {
 		if c.got != c.want {
 			return portable.Ports{}, fmt.Errorf("portable mode: %s: %s is %q, but with "+
-				"forward_proxy_addr on %d it must be %q. Portable mode records one block of five "+
-				"consecutive ports, which is how `exec`, `env` and `observe` find this proxy; to "+
-				"move the block, delete %s and start with --portable-port-base",
+				"forward_proxy_addr on port %d it must be %q. Portable mode binds loopback only and "+
+				"records one block of five consecutive ports, which is how `exec`, `env` and "+
+				"`observe` find this proxy; to move the block, delete %s and start with "+
+				"--portable-port-base",
 				path, c.key, c.got, base, c.want, path)
 		}
 	}

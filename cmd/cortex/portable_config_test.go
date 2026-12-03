@@ -386,3 +386,43 @@ func TestSetupPortable_TakesTheBlockFromTheConfigNotTheDescriptor(t *testing.T) 
 			"listener.health_addr", err)
 	}
 }
+
+// TestSetupPortable_RefusesAReusedConfigOffLoopback. The descriptor advertises 127.0.0.1
+// for every listener. A reused config edited to bind_loopback_only: false with
+// forward_proxy_addr 127.0.0.2:49200 was accepted -- clients went to an address the proxy
+// did not bind -- and 0.0.0.0 put the proxy on every interface.
+func TestSetupPortable_RefusesAReusedConfigOffLoopback(t *testing.T) {
+	for _, tc := range []struct{ name, forward string }{
+		{"another loopback address", "127.0.0.2:49200"},
+		{"every interface", "0.0.0.0:49200"},
+		{"an empty host", ":49200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			var out strings.Builder
+			first, err := setupPortable(&out, strings.NewReader(""), true, portable.PortsFrom(49200), true, portable.Request{On: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(first.Paths.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Replace(string(body), "bind_loopback_only: true", "bind_loopback_only: false", 1)
+			edited = strings.Replace(edited, "forward_proxy_addr: "+portable.Addr(49200), "forward_proxy_addr: "+tc.forward, 1)
+			if edited == string(body) || !strings.Contains(edited, tc.forward) {
+				t.Fatal("the test could not edit the generated config")
+			}
+			if err := os.WriteFile(first.Paths.Config, []byte(edited), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+			if err == nil {
+				t.Fatalf("a reused config binding %s with bind_loopback_only off was accepted", tc.forward)
+			}
+			if !strings.Contains(err.Error(), "bind_loopback_only") {
+				t.Errorf("the refusal does not name bind_loopback_only: %v", err)
+			}
+		})
+	}
+}
