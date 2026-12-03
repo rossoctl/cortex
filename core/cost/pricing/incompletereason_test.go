@@ -232,11 +232,16 @@ func TestIncompleteReason(t *testing.T) {
 // TestIncompleteReason_MaskAloneCannotDiscriminate is the tripwire for the
 // "simplification" this predicate exists to resist.
 //
-// It asserts the property directly: on a truncated Anthropic stream the Output presence
-// bit is SET while the tally is zero, so `PresentKinds & KindOutput == 0` is FALSE for
-// the exact case the bug lives on. Anyone who replaces the stop-reason discriminator
-// with the bitmask fails here with a message saying why, rather than shipping a check
-// that cannot fire for its own defect.
+// It asserts the property directly: on a truncated Anthropic stream whose message_start
+// reports output_tokens:0 explicitly (see cost/pricing/inference.go's outputUncounted),
+// the Output presence bit is SET while the tally is zero, so `PresentKinds & KindOutput
+// == 0` is FALSE for the exact case the bug lives on. Anyone who replaces the stop-reason
+// discriminator with the bitmask fails here with a message saying why, rather than
+// shipping a check that cannot fire for its own defect. (A message_start that omits the
+// key outright, instead of reporting it as 0, no longer reproduces this fixture —
+// accountant/host/usage.Parse, adopted by anthropicUsage.toNeutral, gates the bit on
+// that event's own key — but the explicit-zero shape is real wire traffic too, so the
+// predicate this guards stays necessary.)
 //
 // The asymmetry is dialect-specific and that is the trap: for OpenAI the mask WOULD
 // work, because inferenceUsage.toNeutral gates each bit on a pointer. Checking the mask

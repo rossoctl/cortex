@@ -509,10 +509,57 @@ func TestChatUsage_CacheWriteSSE(t *testing.T) {
 	}
 }
 
-// A wrong-typed LiteLLM cache count drops only that count: the reply and the other usage still read.
+// A whole-number float or exponent literal (12.0, 1.2e1) for one of LiteLLM's
+// Anthropic-named cache fields is still a valid integer value, just written another
+// way — accountant/host/usage.Parse's lenientInt (accountant#185/#187) accepts it
+// leniently, by VALUE, the same way this package's own cacheWrite1h always has for
+// Anthropic's ephemeral_1h_input_tokens (see TestAnthropic_OffShapeCacheCreationKeepsUsage,
+// whose 60.0/6e1 cases both count). Before accountant/host/usage.Parse took over this
+// dialect's read of these same two fields (see hostTiers), this dialect's own former
+// lenientCount decoded them through encoding/json's literal-syntax rule instead of a
+// value check, which rejects ANY non-bare-integer literal — including a whole-number
+// float — as a decode error, same as it would a genuinely wrong type. That was an
+// inconsistency with this package's own Anthropic-dialect rule, not a deliberate
+// stricter check of this field in particular; reading it the lenientInt way removes the
+// inconsistency rather than reproducing it. Pinned here rather than left to be
+// rediscovered as a regression in TestChatUsage_WrongTypeCacheCountKeepsReply below,
+// which covers only the values that stay rejected.
+func TestChatUsage_WholeNumberFloatCacheCountIsAccepted(t *testing.T) {
+	for _, field := range []string{"cache_creation_input_tokens", "cache_read_input_tokens"} {
+		for _, lit := range []string{"12.0", "1.2e1"} {
+			usage := `{"prompt_tokens":100,"completion_tokens":2,"` + field + `":` + lit + `}`
+			ext := &model.InferenceExtension{}
+			parseInferenceJSON([]byte(`{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}],"usage":`+usage+`}`), ext)
+			var wantBit parsercommon.Kind
+			if field == "cache_creation_input_tokens" {
+				wantBit = parsercommon.KindCacheWrite
+				if ext.CacheWriteTokens != 12 {
+					t.Errorf("%s=%s: CacheWriteTokens = %d, want 12", field, lit, ext.CacheWriteTokens)
+				}
+			} else {
+				wantBit = parsercommon.KindCacheRead
+				if ext.CacheReadTokens != 12 {
+					t.Errorf("%s=%s: CacheReadTokens = %d, want 12", field, lit, ext.CacheReadTokens)
+				}
+			}
+			if ext.PresentKinds&uint8(wantBit) == 0 {
+				t.Errorf("%s=%s: PresentKinds = %b, want bit %b set", field, lit, ext.PresentKinds, wantBit)
+			}
+		}
+	}
+}
+
+// A wrong-typed LiteLLM cache count drops only that count: the reply and the other usage
+// still read. -1 is new to this list: accountant/host/usage.Parse's lenientInt rejects a
+// negative count outright (accountant#187), which this dialect's own former lenientCount
+// did not — a plain Go int has no sign guard, so a negative LiteLLM value used to pass
+// straight through and could inflate FreshInput above the prompt total it's a subset of
+// (the same wrong-direction error lenientInt's "not there at all" rule also exists to
+// prevent for a too-large value). A deliberate, stricter-than-the-old-code fix, not a
+// regression to paper over.
 func TestChatUsage_WrongTypeCacheCountKeepsReply(t *testing.T) {
 	for _, field := range []string{"cache_creation_input_tokens", "cache_read_input_tokens"} {
-		for _, bad := range []string{`null`, `"12"`, `{}`, `[]`, `true`, `12.5`, `12.0`} {
+		for _, bad := range []string{`null`, `"12"`, `{}`, `[]`, `true`, `12.5`, `-1`} {
 			usage := `{"prompt_tokens":100,"completion_tokens":2,"` + field + `":` + bad + `}`
 			check := func(path string, ext *model.InferenceExtension) {
 				t.Helper()
@@ -570,5 +617,70 @@ func TestAnthropic_StreamDropsA1hCountAboveItsOwnFrameTotal(t *testing.T) {
 					ext.CacheWriteTokens, ext.CacheWrite1hTokens, c.total2, c.want1h)
 			}
 		})
+	}
+}
+
+// Responses' input_tokens_details present with only cached_tokens on the wire (no
+// cache_write_tokens key at all, not even a reported zero) now leaves KindCacheWrite
+// clear — accountant/host/usage.Parse checks each sub-field's own .Exists(), not just
+// whether the details object is there at all. The dialect's own previous rule set both
+// bits whenever input_tokens_details was non-nil, because cache_write_tokens is a plain,
+// non-pointer int inside that struct and so always decoded to 0 whether the key was on
+// the wire or not — this is a stricter, more precise read, not a regression; see hostTiers
+// and responsesUsage.toNeutral's doc comment.
+func TestResponsesUsage_CacheWriteDetailsMissingKeyStaysAbsent(t *testing.T) {
+	ext := &model.InferenceExtension{Model: "gpt-5"}
+	parseResponsesJSON([]byte(`{
+		"status": "completed",
+		"usage": {
+			"input_tokens": 100, "output_tokens": 5,
+			"input_tokens_details": {"cached_tokens": 40}
+		}
+	}`), ext)
+
+	if ext.CacheReadTokens != 40 {
+		t.Errorf("CacheReadTokens = %d, want 40", ext.CacheReadTokens)
+	}
+	if ext.CacheWriteTokens != 0 {
+		t.Errorf("CacheWriteTokens = %d, want 0", ext.CacheWriteTokens)
+	}
+	if ext.PresentKinds&uint8(parsercommon.KindCacheRead) == 0 {
+		t.Errorf("PresentKinds = %b, want KindCacheRead set", ext.PresentKinds)
+	}
+	if ext.PresentKinds&uint8(parsercommon.KindCacheWrite) != 0 {
+		t.Errorf("PresentKinds = %b, want KindCacheWrite cleared (cache_write_tokens never on the wire)", ext.PresentKinds)
+	}
+	// InputTokens still only drops the one sub-field actually read off the wire.
+	if ext.InputTokens != 60 {
+		t.Errorf("InputTokens = %d, want 60 (100 - 40 cache_read, no cache_write to subtract)", ext.InputTokens)
+	}
+}
+
+// A single Anthropic stream event carrying only the deferred cache split (no
+// input_tokens, no output_tokens — the ?beta=true path's message_start can look exactly
+// like this) no longer asserts KindInput/KindOutput for THAT event under
+// accountant/host/usage.Parse, which only sets a Present bit for a field this specific
+// event's JSON actually carried. The dialect's own previous toNeutral always asserted both
+// unconditionally (Input/OutputTokens were plain, non-pointer ints, on the documented
+// claim "the Messages API always emits both") — accurate for a complete reply, but not
+// for one isolated event missing them, the exact shape this synthetic single-event stream
+// is built to isolate. mergeAnthropicUsageMaxSeen's union across a REAL multi-event stream
+// still ends up with both bits set once a later event reports them (see
+// TestPresentKinds_AnthropicSSE_Beta_MessageStartOnly, which this test is not: that one's
+// single event already carries output_tokens:0). This test's single event has neither key
+// at all, a shape no existing test isolated.
+func TestPresentKinds_Anthropic_EventWithNeitherInputNorOutputKeyStaysUnasserted(t *testing.T) {
+	ext := &model.InferenceExtension{Model: "claude-opus-4-8"}
+	body := []byte("data: {\"type\":\"message_delta\",\"usage\":{\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":20}}\n")
+	parseAnthropicSSE(body, ext)
+
+	if ext.PresentKinds&uint8(parsercommon.KindInput) != 0 {
+		t.Errorf("PresentKinds = %b, want KindInput cleared (input_tokens never on this event's wire)", ext.PresentKinds)
+	}
+	if ext.PresentKinds&uint8(parsercommon.KindOutput) != 0 {
+		t.Errorf("PresentKinds = %b, want KindOutput cleared (output_tokens never on this event's wire)", ext.PresentKinds)
+	}
+	if ext.CacheWriteTokens != 100 || ext.CacheReadTokens != 20 {
+		t.Errorf("cache_write=%d cache_read=%d, want 100/20", ext.CacheWriteTokens, ext.CacheReadTokens)
 	}
 }

@@ -57,6 +57,6 @@
   "cacheReadTokens": 384,
   "outputTokens": 40,
   "reasoningTokens": 12,
-  "presentKinds": 31,
+  "presentKinds": 27,
   "isAction": true
 }
