@@ -10,7 +10,7 @@ way.
 |---|---|---|
 | In the agent's VM: the forward proxy, as an openrc user service | The process, the session, the subagent, the model calls, the tools and the bodies | Nothing. The agent is root in its VM, so it can stop or change Cortex |
 | In the gateway pod: `cortex-extproc` as Envoy's `ext_proc`, after `ext_authz` and before the credential injectors | Each model call after TLS, each tool call in the answer, and the hosts that DAM decrypts | Yes. The gateway pod is out of the agent's reach. With `failure_mode_allow: true`, traffic passes unchecked when Cortex is down (see [The Envoy filter and cluster](#the-envoy-filter-and-cluster)) |
-| Both | The VM Cortex stamps `X-Cortex-Session`, `X-Cortex-Proc` and `X-Cortex-Agent`. The gateway Cortex files each request under that session and makes the decisions | As in the gateway. The VM's tag selects the session, and IBAC judges against that session's intent. The tag never selects the requester (see [Trust rules](#trust-rules)) |
+| Both | The VM Cortex stamps `X-Cortex-Session`, `X-Cortex-Proc` and `X-Cortex-Agent`. The gateway Cortex files each request under that session and makes the decisions | As in the gateway. The VM's tag selects the session. IBAC judges a request, such as an MCP call, against that session's intent. IBAC judges the tool calls in a model answer against the intent of the same request only. The tag never selects the requester (see [Trust rules](#trust-rules)) |
 
 The gateway has a cost. With `ext_proc_body_mode: full_duplex`, Cortex collects a
 whole SSE answer before it sends it on
@@ -296,7 +296,9 @@ injectors. Add the cluster beside it.
   fail while Cortex restarts. With `true`, traffic passes without checks when Cortex
   is down, so IBAC blocks nothing during a crash or a restart. Choose `true` only if
   you accept that gap.
-- `message_timeout: 30s`: how long Envoy waits for Cortex's reply to one message.
+- `message_timeout: 30s`: how long Envoy waits for Cortex's reply to a header or
+  trailer message. Envoy applies no timeout to `FULL_DUPLEX_STREAMED` body messages.
+  Only IBAC's `timeout_ms` limits each judge call in the body phase.
 - `allow_content_length_header: true`: without it, Envoy removes `Content-Length`
   before the body comes back from Cortex.
 - `processing_mode`: Envoy sends the headers, bodies and trailers of the request and
@@ -318,9 +320,17 @@ claims.
   so that DAM replaces the VM's copy. If DAM does not overwrite it, the VM chooses its
   own requester.
 
-These rules hold against a prompt injection that acts through tool calls, because the
-gateway judges each call before it runs. They do not hold against an agent that already
-changed its VM.
+These rules hold against a prompt injection that acts through tool calls, but only for
+the calls that the gateway judges. The gateway judges each tool call before it runs,
+except for these calls:
+
+- The calls of a requester in `trusted_requesters`. The config above trusts `owner`.
+  If `owner` is the subject of the agent's main traffic, IBAC judges no tool call of
+  that traffic.
+- The calls to hosts that DAM does not decrypt (see [Seeing more hosts](#seeing-more-hosts)).
+- The calls to DAM's platform MCP server.
+
+These rules do not hold against an agent that already changed its VM.
 
 DAM's platform MCP server is not on the `ext_proc` path. Only DAM's gate decides on
 those calls. A hard boundary between requesters needs separate Agents.
