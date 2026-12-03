@@ -59,7 +59,7 @@ func buildCortexForTest(t *testing.T) string {
 		t.Skipf("no go toolchain: %v", err)
 	}
 	buildCortexOnce.Do(func() {
-		tags, terr := profileTagsForTest()
+		tags, cgo, terr := profileTagsForTest()
 		if terr != nil {
 			buildCortexOnce.err = terr
 			return
@@ -78,7 +78,11 @@ func buildCortexForTest(t *testing.T) string {
 		}
 		args = append(args, ".")
 		cmd := exec.Command("go", args...)
-		cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
+		// The test binary's CGO_ENABLED too, not a fixed 0: the cpex profile's plugin is cgo
+		// (it links the FFI library CI's cpex leg puts in CGO_LDFLAGS), and with cgo off the
+		// child fails to compile at all -- which broke `Go CI (cpex plugin, cgo)` the moment
+		// the child started taking this binary's tags.
+		cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED="+cgo)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildCortexOnce.err = fmt.Errorf("go build: %w\n%s", err, out)
 			return
@@ -91,20 +95,24 @@ func buildCortexForTest(t *testing.T) string {
 	return buildCortexOnce.path
 }
 
-// profileTagsForTest is the -tags this test binary was built with, so the child it
-// builds registers the same plugins this process does. `go test -tags X` records X in the
-// test binary's build info exactly as `go build` does.
-func profileTagsForTest() (string, error) {
+// profileTagsForTest is the -tags and CGO_ENABLED this test binary was built with, so the
+// child it builds registers the same plugins this process does and can compile them.
+// `go test` records both in the test binary's build info exactly as `go build` does.
+func profileTagsForTest() (tags, cgo string, err error) {
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {
-		return "", fmt.Errorf("this test binary carries no build info, so the child cannot be built with its tags")
+		return "", "", fmt.Errorf("this test binary carries no build info, so the child cannot be built with its tags")
 	}
+	cgo = "0"
 	for _, s := range bi.Settings {
-		if s.Key == "-tags" {
-			return s.Value, nil
+		switch s.Key {
+		case "-tags":
+			tags = s.Value
+		case "CGO_ENABLED":
+			cgo = s.Value
 		}
 	}
-	return "", nil
+	return tags, cgo, nil
 }
 
 // runCortexForTest runs the binary to completion and returns its combined output.
@@ -408,5 +416,27 @@ func TestPortableRun_RefusesLocalBeforeWritingTheInstall(t *testing.T) {
 		"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=true")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("--portable=false --local --write-config with CORTEX_PORTABLE=true: %v\n%s", err, out)
+	}
+}
+
+// TestProfileTagsForTest_MatchesThisBinary: the child is built with this test binary's
+// -tags AND its CGO_ENABLED. A fixed CGO_ENABLED=0 could not compile the cpex profile's
+// cgo plugin, which is how `Go CI (cpex plugin, cgo)` failed every harness test. Here the
+// two values are read back from the build info independently and compared.
+func TestProfileTagsForTest_MatchesThisBinary(t *testing.T) {
+	tags, cgo, err := profileTagsForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bi, _ := debug.ReadBuildInfo()
+	want := map[string]string{"-tags": "", "CGO_ENABLED": "0"}
+	for _, s := range bi.Settings {
+		if _, ok := want[s.Key]; ok {
+			want[s.Key] = s.Value
+		}
+	}
+	if tags != want["-tags"] || cgo != want["CGO_ENABLED"] {
+		t.Errorf("profileTagsForTest = (%q, %q), want this binary's (%q, %q)",
+			tags, cgo, want["-tags"], want["CGO_ENABLED"])
 	}
 }
