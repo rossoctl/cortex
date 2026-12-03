@@ -948,7 +948,10 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		// the key. A run keeps its first control rune and its first sequence, so a run of
 		// sequences cannot fill the window either.
 		if k := content.ANSILen(s[i:]); k > 0 {
-			if !(lastCtl && lastSeq) {
+			// Except a sequence whose last byte starts a key: ESC + the "g" of "ghp_", or a CSI
+			// whose final byte is that "g", reads as a sequence. Dropped as the run's second one,
+			// it would take the key's first letter with it, and the rules would never see the prefix.
+			if !(lastCtl && lastSeq) || content.KeyPrefixAt(s[i+k-1:]) {
 				flush()
 				if b.Len()+k > n {
 					return b.String(), true
