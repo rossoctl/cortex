@@ -395,6 +395,8 @@ func (m *model) rebuildSessionsTable() {
 			s.InteractionMicros += f.interaction
 			s.CostAPIEquivalentMicros += f.apiEquivalentCost
 			s.CostUnknownMicros += f.unknownCost
+			s.KeepAliveAPIEquivalentMicros += f.keepAliveAPIEquivalent
+			s.KeepAliveUnknownMicros += f.keepAliveUnknown
 		}
 		// SAVED is the net: what the context operators saved minus what they caused and minus what
 		// keeping the session's caches warm cost (design §5.9, money.NetMicros), usd basis only,
@@ -712,13 +714,18 @@ const sessionsCostAsideWidth = 16
 
 // sessionCostCell is the COST cell: the session's money (sessionMoneyCellIn), or, for a session
 // with none, what its requests cost that is not money, labelled (money.CostAside) in the longest
-// form that fits budget. A mixed session shows both where they fit, else its money; withAside always
-// shows both, for the full text a search reads.
+// form that fits budget. A mixed session shows both where budget fits them (the Agents pane can;
+// the sessions table's COST is too narrow), else its money; withAside always shows both, for the
+// full text a search reads.
 func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, currencies []string, withAside bool) string {
 	unit, ok := money.WindowUnit(currencies)
 	aside := ""
 	if ok {
-		aside = money.CostAside(c, unit)
+		after := ""
+		if saturated {
+			after = partialMarker // as sessionMoneyCellIn marks the money
+		}
+		aside = money.CostAsideMarked(c, unit, "", after)
 	}
 	if spend != 0 || aside == "" {
 		cell := sessionMoneyCellIn(spend, saturated, budget, currencies)
@@ -730,13 +737,7 @@ func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, cu
 		}
 		return cell
 	}
-	if withAside {
-		return aside
-	}
-	if saturated {
-		aside += partialMarker
-	}
-	if lipgloss.Width(aside) <= budget {
+	if withAside || lipgloss.Width(aside) <= budget {
 		return aside
 	}
 	// The compact form: the larger figure, "equiv" for API equivalent, at the money ladder's

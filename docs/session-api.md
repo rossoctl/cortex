@@ -96,7 +96,7 @@ knowing by name:
   session's requests on a subscription login (at API rates) and of unknown
   billing. agentop's COST column shows `costMicros + keepAliveMicros`, or, for a
   session with no money, that cost and its pings' labelled `API equiv` or
-  `unknown billing`, which also follows the money where both fit.
+  `unknown billing`.
   Its SAVED column is net of `keepAliveMicros`. These figures are the resident
   session's own: the archive keeps events, so a session's pings from before a
   restart are not in them. The billing mode comes from the shape of the client's

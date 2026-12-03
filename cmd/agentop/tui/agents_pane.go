@@ -526,10 +526,15 @@ func agentCostCellIn(c usage.Counts, units []string, byUnit map[string]int64, bu
 		return cell
 	}
 	if len(units) > 1 {
-		if out, ok := unitsAmount(units, byUnit); ok && lipgloss.Width(out) <= budget {
-			return out
+		out, ok := unitsAmount(units, byUnit)
+		if !ok || lipgloss.Width(out) > budget {
+			out = money.Mixed
 		}
-		return money.Mixed
+		// No amount in one unit for cost that is not money, but it is named where it fits.
+		if names := money.AsideNames(c); names != "" && lipgloss.Width(out+" + "+names) <= budget {
+			out += " + " + names
+		}
+		return out
 	}
 	// sessionMoneyCellIn fits a large figure and its clamp marker into budget. Zero stays here,
 	// because that function shows a zero as unpriced.

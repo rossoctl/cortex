@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/rossoctl/cortex/cmd/agentop/money"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -33,7 +34,6 @@ func TestSessionCostCell_LabelsWhatIsNotMoney(t *testing.T) {
 		{"shortest label", 0, usage.Counts{CostAPIEquivalentMicros: 1_234_560_000}, 10, false, "$1235 eq"},
 		{"the larger figure", 0, usage.Counts{CostAPIEquivalentMicros: 1_000_000, CostUnknownMicros: 5_000_000}, 12, false, "$5 unknown"},
 		{"mixed cell", 1_200_000, mixed, sessionsCostAsideWidth, false, "$1.20"},
-		{"mixed, room for both", 1_200_000, mixed, 30, false, "$1.20 + $32.16 API equiv"},
 		{"mixed full text", 1_200_000, mixed, noLimit, true, "$1.20 + $32.16 API equiv"},
 	} {
 		if got := sessionCostCell(tc.spend, tc.c, false, tc.budget, nil, tc.withAside); got != tc.want {
@@ -61,11 +61,19 @@ func TestBandAndDrawer_ShowTheAPIEquivalentBesideTheMoney(t *testing.T) {
 	}
 }
 
-// A clamped session's label keeps the marker that says its figure is a floor.
+// A clamped session's label is a floor in every part, beside money or alone.
 func TestSessionCostCell_KeepsTheClampMarker(t *testing.T) {
-	c := usage.Counts{CostAPIEquivalentMicros: 32_160_000}
-	if got := sessionCostCell(0, c, true, sessionsCostAsideWidth+len(partialMarker), nil, false); got != "$32.16 API equiv"+partialMarker {
-		t.Errorf("cell = %q, want the label with %q", got, partialMarker)
+	both := usage.Counts{CostAPIEquivalentMicros: 32_160_000, CostUnknownMicros: 4_100_000}
+	for _, tc := range []struct {
+		spend int64
+		want  string
+	}{
+		{0, "$32.16" + partialMarker + " API equiv + $4.10" + partialMarker + " unknown billing"},
+		{1_200_000, "$1.20" + partialMarker + " + $32.16" + partialMarker + " API equiv + $4.10" + partialMarker + " unknown billing"},
+	} {
+		if got := sessionCostCell(tc.spend, both, true, 80, nil, false); got != tc.want {
+			t.Errorf("spend %d: cell = %q, want %q", tc.spend, got, tc.want)
+		}
 	}
 }
 
@@ -93,9 +101,11 @@ func TestSessionsColumns_CostWidensOnlyIntoSlack(t *testing.T) {
 // A bucket folded into a session brings its non-money cost to that session's row too.
 func TestFoldedFigures_CarryCostThatIsNotMoney(t *testing.T) {
 	m := &model{sessions: []session.SessionSummary{{ID: "pending-1", CostAPIEquivalentMicros: 7_000, CostUnknownMicros: 3_000,
+		KeepAliveAPIEquivalentMicros: 2_000, KeepAliveUnknownMicros: 1_000,
 		LinkedTo: []session.PendingLink{{Session: "s1"}}, LinkedAll: true}}}
-	if f := m.foldedFigures()["s1"]; f.apiEquivalentCost != 7_000 || f.unknownCost != 3_000 {
-		t.Errorf("folded = %+v, want API equivalent 7000 and unknown 3000", f)
+	if f := m.foldedFigures()["s1"]; f.apiEquivalentCost != 7_000 || f.unknownCost != 3_000 ||
+		f.keepAliveAPIEquivalent != 2_000 || f.keepAliveUnknown != 1_000 {
+		t.Errorf("folded = %+v, want the requests' and the pings' API equivalent and unknown cost", f)
 	}
 }
 
@@ -146,17 +156,38 @@ func TestSpendBand_AnAsideNeverChangesTheSpansKept(t *testing.T) {
 	}
 }
 
-// A clamped span's aside is a floor in every part, with the marker its money carries.
-func TestSpanReadings_MarkEachPartOfAClampedAside(t *testing.T) {
-	m := &model{}
-	m.spend.chains[spanHour].snap = &usage.Snapshot{Window: "1h0m0s", Priced: true, Totals: usage.Counts{
-		CostAPIEquivalentMicros: 32_160_000, CostUnknownMicros: 4_100_000, PricedRequests: 2, PriceableRequests: 2, Saturated: true}}
-	got := bandValue(m.spanReadings()[spanHour])
-	for _, want := range []string{damagedMarker + "$32.16 API equiv", damagedMarker + "$4.10 unknown billing"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("band value = %q, want %q", got, want)
+// A span's aside carries its money's markers in every part: the floor of a clamped figure and the
+// partial mark of a window past retention. A span in several units names it with no amount.
+func TestSpanReadings_MarkEachPartOfTheAside(t *testing.T) {
+	c := usage.Counts{CostAPIEquivalentMicros: 32_160_000, CostUnknownMicros: 4_100_000, PricedRequests: 2, PriceableRequests: 2}
+	clamped := c
+	clamped.Saturated = true
+	for _, tc := range []struct {
+		name string
+		snap usage.Snapshot
+		want []string
+	}{
+		{"clamped", usage.Snapshot{Totals: clamped}, []string{damagedMarker + "$32.16 API equiv", damagedMarker + "$4.10 unknown billing"}},
+		{"past retention", usage.Snapshot{Totals: c, DaysOutsideRetention: 3}, []string{"$32.16" + partialMarker + " API equiv", "$4.10" + partialMarker + " unknown billing"}},
+		{"several units", usage.Snapshot{Totals: c, Currencies: []string{"USD", "credits"}}, []string{"API equiv, unknown billing"}},
+	} {
+		m := &model{}
+		snap := tc.snap
+		snap.Window, snap.Priced = "1h0m0s", true
+		m.spend.chains[spanHour].snap = &snap
+		if got := m.spanReadings()[spanHour].Aside; !containsAll(got, tc.want) {
+			t.Errorf("%s: aside = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func containsAll(s string, subs []string) bool {
+	for _, sub := range subs {
+		if !strings.Contains(s, sub) {
+			return false
+		}
+	}
+	return true
 }
 
 // A session whose only non-money cost is its keep-alive pings shows it, and so does its column.
@@ -214,8 +245,13 @@ func TestAgentCostCell_LabelsWhatIsNotMoney(t *testing.T) {
 		{"subscription only", usage.Counts{CostAPIEquivalentMicros: 32_160_000, PricedRequests: 2, PriceableRequests: 2}, agentsCostWidth, "$32.16 equiv"},
 		{"pings only", usage.Counts{KeepAliveAPIEquivalentMicros: 2_000_000}, agentsCostWidth, "$2.00 equiv"},
 		{"money and API equivalent", usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 4_000_000, PricedRequests: 2, PriceableRequests: 2}, 30, "$1.20 + $4.00 API equiv"},
+		{"several units", usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 4_000_000, PricedRequests: 2, PriceableRequests: 2}, 30, money.Mixed + " + API equiv"},
 	} {
-		if got := agentCostCellIn(tc.c, nil, nil, tc.budget); got != tc.want {
+		units := []string(nil)
+		if tc.name == "several units" {
+			units = []string{"USD", "credits"}
+		}
+		if got := agentCostCellIn(tc.c, units, nil, tc.budget); got != tc.want {
 			t.Errorf("%s: cell = %q, want %q", tc.name, got, tc.want)
 		}
 	}

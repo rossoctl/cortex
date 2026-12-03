@@ -52,6 +52,8 @@ type foldedFigure struct {
 	interaction                        int64
 	units, penaltyUnits, apiEquivalent int64
 	apiEquivalentCost, unknownCost     int64
+	keepAliveAPIEquivalent             int64
+	keepAliveUnknown                   int64
 	tokens                             int
 }
 
@@ -75,6 +77,8 @@ func (m *model) foldedFigures() map[string]foldedFigure {
 			f.interaction += s.InteractionMicros
 			f.apiEquivalentCost += s.CostAPIEquivalentMicros
 			f.unknownCost += s.CostUnknownMicros
+			f.keepAliveAPIEquivalent += s.KeepAliveAPIEquivalentMicros
+			f.keepAliveUnknown += s.KeepAliveUnknownMicros
 			out[id] = f
 		}
 	}
