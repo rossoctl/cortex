@@ -29,11 +29,21 @@ const (
 func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path string, calls []pipeline.InferenceToolCall) pipeline.Action {
 	cont := pipeline.Action{Type: pipeline.Continue}
 	inf := pctx.Extensions.Inference
-	if inf == nil || pctx.StatusCode/100 != 2 || len(calls) == 0 {
+	if inf == nil || pctx.StatusCode/100 != 2 {
 		return cont
 	}
 	protocol := inference.ProtocolFor(path)
-	if protocol != inference.ProtocolAnthropicMessages && protocol != inference.ProtocolChatCompletions {
+	supported := protocol == inference.ProtocolAnthropicMessages || protocol == inference.ProtocolChatCompletions
+	trusted := pctx.Identity != nil && slices.Contains(p.cfg.TrustedRequesters, pctx.Identity.Subject())
+	if enc := pctx.ResponseHeaders.Get("Content-Encoding"); supported && !trusted && !pctx.ResponseDelivered() &&
+		enc != "" && !strings.EqualFold(enc, "identity") {
+		// The fold cannot read a compressed answer, so its tool calls are unknown.
+		return rewriteFailed(pctx, fmt.Errorf("cannot read a response with Content-Encoding %q", enc))
+	}
+	if len(calls) == 0 {
+		return cont
+	}
+	if !supported {
 		p.skipAnswer(pctx, "unsupported_protocol", map[string]string{"protocol": protocol})
 		return cont
 	}
@@ -42,7 +52,7 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 		p.skipAnswer(pctx, "answer_delivered", nil)
 		return cont
 	}
-	if pctx.Identity != nil && slices.Contains(p.cfg.TrustedRequesters, pctx.Identity.Subject()) {
+	if trusted {
 		p.skipAnswer(pctx, "trusted_requester", map[string]string{"requester": pctx.Identity.Subject()})
 		return cont
 	}

@@ -2,6 +2,7 @@ package ibac
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -517,4 +518,66 @@ func TestAnswerCheck_ThroughBuild(t *testing.T) {
 	if build(false).WritesResponseBody() {
 		t.Error("laptop chain: WritesResponseBody = true, want false so the answer streams")
 	}
+}
+
+// A compressed answer cannot be folded or rebuilt: it fails closed before any judgment.
+func TestAnswerCheck_CompressedAnswerIs502(t *testing.T) {
+	for _, f := range rewriteFormats {
+		for _, enc := range []string{"gzip", "br", "GZIP"} {
+			t.Run(f.name+"/"+enc, func(t *testing.T) {
+				stub, srv := newStubJudge(t, "")
+				p := newRefuseIBAC(t, srv, "")
+				var gz bytes.Buffer
+				w := gzip.NewWriter(&gz)
+				_, _ = w.Write(readReply(t, f.fixture))
+				_ = w.Close()
+				in := gz.Bytes()
+				pctx := answerPCtx(t, f, bytes.Clone(in))
+				pctx.ResponseHeaders.Set("Content-Encoding", enc)
+				a := lastFrame(p, pctx)
+				if a.Type != pipeline.Reject || a.Violation == nil || a.Violation.Status != 502 || a.Violation.Code != "ibac.rewrite_failed" {
+					t.Fatalf("action = %+v", a)
+				}
+				invs := invocations(pctx)
+				if len(invs) != 1 || invs[0].Action != pipeline.ActionDeny || invs[0].Reason != "rewrite_failed" {
+					t.Errorf("invocations = %+v", invs)
+				}
+				if stub.calls.Load() != 0 || !bytes.Equal(pctx.ResponseBody, in) {
+					t.Errorf("judge calls = %d, body changed = %v", stub.calls.Load(), !bytes.Equal(pctx.ResponseBody, in))
+				}
+			})
+		}
+	}
+	// Answers that IBAC does not check stay exempt when compressed.
+	for _, tc := range []struct {
+		name  string
+		f     rewriteFormat
+		setup func(*pipeline.Context)
+	}{
+		{"responses protocol", rewriteFormat{path: "/v1/responses"}, func(*pipeline.Context) {}},
+		{"trusted requester", rewriteFormats[0], func(c *pipeline.Context) { c.Identity = pipeline.SubjectIdentity("owner") }},
+		{"delivered", rewriteFormats[0], func(c *pipeline.Context) { c.MarkResponseDelivered() }},
+		{"not 2xx", rewriteFormats[0], func(c *pipeline.Context) { c.StatusCode = 500 }},
+	} {
+		t.Run("exempt/"+tc.name, func(t *testing.T) {
+			_, srv := newStubJudge(t, "")
+			p := newRefuseIBAC(t, srv, `"trusted_requesters":["owner"]`)
+			pctx := answerPCtx(t, tc.f, []byte{0x1f, 0x8b, 0})
+			pctx.ResponseHeaders.Set("Content-Encoding", "gzip")
+			tc.setup(pctx)
+			if a := lastFrame(p, pctx); a.Type != pipeline.Continue {
+				t.Fatalf("action = %+v", a)
+			}
+		})
+	}
+	t.Run("identity", func(t *testing.T) {
+		stub, srv := newStubJudge(t, "")
+		p := newRefuseIBAC(t, srv, "")
+		f := rewriteFormats[0]
+		pctx := answerPCtx(t, f, readReply(t, f.fixture))
+		pctx.ResponseHeaders.Set("Content-Encoding", "identity")
+		if a := lastFrame(p, pctx); a.Type != pipeline.Continue || stub.calls.Load() != 2 {
+			t.Fatalf("action = %+v, judge calls = %d", a, stub.calls.Load())
+		}
+	})
 }
