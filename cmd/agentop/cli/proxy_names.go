@@ -16,7 +16,7 @@ const (
 	// agentop command, for the remedies that tell a user to look for one by hand.
 	//
 	// `pgrep -x cortex` used to be enough. It is not any more: agentop is a shim that
-	// execs `cortex agentop <sub>`, so every agentop command — the viewer, `exec`,
+	// execs `cortex <command>`, so every agentop command — the viewer, `exec`,
 	// `service status` — runs under the process name cortex, and the old pattern lists
 	// (or, after `kill $(...)`, stops) the user's own viewer as though it were a stray
 	// proxy.
@@ -32,14 +32,16 @@ const (
 	// `pgrep -x cortex` matched on the process NAME and so never had this problem;
 	// dropping to -f is what opened it.
 	//
-	// ( -.*)?$ then separates a proxy from an agentop command: a proxy takes flags, so
-	// "cortex" is followed by " -…" to end of line, while a command is followed by
-	// " agentop …".
+	// The second half separates a proxy from any other command. A proxy is reached
+	// two ways, and both must match: `cortex serve …` (what units and docs use now)
+	// and the legacy flags-only `cortex -…` (what every released version accepts, and
+	// what install.ps1 and setup's own calls still use). Everything else — the bare
+	// viewer, `cortex observe`, `cortex doctor`, `cortex service status` — must not.
 	//
 	// It misses a proxy whose own path contains a space. Accepted: this is a remedy a
 	// human runs and reads, not a programmatic probe.
 	//
 	// docs/troubleshooting.md and docs/laptop-service.md embed this same string, and
 	// TestDocsUseTheProxyPgrepPattern fails if they drift.
-	pgrepProxyPattern = `'^([^ ]*/)?cortex( -.*)?$'`
+	pgrepProxyPattern = `'^([^ ]*/)?cortex( serve( .*)?| -.*)$'`
 )

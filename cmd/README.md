@@ -3,10 +3,10 @@
 Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` shim.
 The table below shows which are published.
 
-`cortex` carries the agentop commands as well: `cortex agentop <sub>` runs
+`cortex` carries the agentop commands as well: `cortex <command>` runs
 [`agentop/cli`](agentop/cli/), the TUI and the setup, service, doctor, update,
 configure, cost and export commands. `agentop` is a small shim that execs
-`cortex agentop "$@"`, so every existing `agentop …` command, script and service unit
+`cortex "$@"`, so every existing `agentop …` command, script and service unit
 keeps working. One binary means one version number: two of them could disagree about
 each other, and did — see
 [issue #2304](https://github.com/rossoctl/cortex/issues/2304).

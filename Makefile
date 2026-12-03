@@ -88,7 +88,7 @@ BUILD_REVISION = $(if $(BUILD_REV),$(BUILD_REV)$(shell git status --porcelain 2>
 # then report on a release instead of on this tree, with nothing on screen saying so.
 agentop: cortex ## Build the agentop shim to ./bin/agentop (and the cortex it execs)
 	@mkdir -p $(BIN_DIR)
-	@echo "→ building agentop (shim for 'cortex agentop')"
+	@echo "→ building agentop (shim for cortex)"
 	@# No -X: the shim carries no version of its own. It execs the cortex beside it,
 	@# which answers --version with the one number both halves now share.
 	@cd cmd/agentop && GOWORK=off go build -o $(BIN_DIR)/agentop .

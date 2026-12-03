@@ -60,6 +60,17 @@ var stdinIsTerminal = func(stdin io.Reader) bool {
 	return ok && term.IsTerminal(f.Fd())
 }
 
+// stdoutIsTerminal is the same question for stdout, which a bare `cortex` asks
+// before opening the viewer: a container or a CI step has neither, and a TUI there
+// fails with an error about the terminal instead of saying what to run.
+//
+// Both ends are checked because either can be redirected on its own — `cortex >log`
+// from an interactive shell keeps stdin a terminal.
+var stdoutIsTerminal = func(stdout io.Writer) bool {
+	f, ok := stdout.(*os.File)
+	return ok && term.IsTerminal(f.Fd())
+}
+
 // readKey is the key for server name: from stdin with --key-stdin, else at the
 // hidden prompt. Never from an argument, which would put it in shell history.
 func readKey(name string, fromStdin bool, stdin io.Reader) (string, error) {

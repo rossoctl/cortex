@@ -143,7 +143,7 @@ func autoUpdate(env *setupEnv, stdout, stderr io.Writer) updatestatus.Status {
 	env.readVersions()
 	cortexPath := filepath.Join(env.binDir, proxyBinary)
 	// Two readings of what is now one binary: agentop is a shim that execs
-	// `cortex agentop`, so both answers come from cortex and a post-merge pair agrees
+	// `cortex`, so both answers come from cortex and a post-merge pair agrees
 	// by construction. Read separately anyway, for the same reason as the RC loop in
 	// cmd_update.go and checkBinaries in cmd_doctor_checks.go — what is left to catch
 	// is a pair that is not one install, where the agentop reading is either an

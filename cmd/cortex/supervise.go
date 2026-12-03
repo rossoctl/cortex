@@ -262,14 +262,7 @@ func runSupervisor(flagName string) error {
 	if err != nil {
 		return fmt.Errorf("locating this binary: %w", err)
 	}
-	// Same arguments, minus the flag that got us here, so the child runs the proxy.
-	args := make([]string, 0, len(os.Args)-1)
-	for _, a := range os.Args[1:] {
-		if a == "-"+flagName || a == "--"+flagName {
-			continue
-		}
-		args = append(args, a)
-	}
+	args := supervisorChildArgs(flagName)
 	if slices.Contains(args, "-"+flagName) || slices.Contains(args, "--"+flagName) {
 		return errors.New("internal: supervise flag survived argument filtering")
 	}
@@ -455,4 +448,29 @@ func superviseChild(spec childSpec, stop <-chan struct{}) error {
 		case <-time.After(note.delay):
 		}
 	}
+}
+
+// supervisorChildArgs is the argv the supervisor gives its child: this process's own
+// arguments, minus the flag that selected supervision, with `serve` in front.
+//
+// A function so a test can assert on the result. The `serve` word is load-bearing: a
+// child with NO arguments now opens the viewer rather than starting the proxy, and
+// `cortex --supervise` with nothing else is exactly that case — filtering the flag
+// out leaves an empty argv. A legacy `cortex --supervise --config X` becomes
+// `serve --config X`.
+//
+// Not doubled: a unit that already says `cortex serve --supervise --config X` filters
+// down to `serve --config X`, which is already right.
+func supervisorChildArgs(flagName string) []string {
+	args := make([]string, 0, len(os.Args)-1)
+	for _, a := range os.Args[1:] {
+		if a == "-"+flagName || a == "--"+flagName {
+			continue
+		}
+		args = append(args, a)
+	}
+	if len(args) == 0 || args[0] != serveCmd {
+		args = append([]string{serveCmd}, args...)
+	}
+	return args
 }

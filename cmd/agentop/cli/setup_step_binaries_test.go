@@ -23,7 +23,7 @@ func TestBinariesFreshInstallAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"agentop", "cortex"} {
+	for _, n := range []string{"cortex", "agentop"} {
 		got, _ := os.ReadFile(filepath.Join(env.binDir, n))
 		want, _ := os.ReadFile(filepath.Join(env.fromDir, n))
 		if !bytes.Equal(got, want) || !isExecutable(filepath.Join(env.binDir, n)) {
@@ -36,7 +36,7 @@ func TestBinariesFreshInstallAndUndo(t *testing.T) {
 	if err := u.fn(); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"agentop", "cortex"} {
+	for _, n := range []string{"cortex", "agentop"} {
 		if _, err := os.Stat(filepath.Join(env.binDir, n)); err == nil {
 			t.Errorf("undo left %s", n)
 		}
@@ -142,16 +142,17 @@ func TestBinariesUndoAfterAPartialFailureRestoresEach(t *testing.T) {
 	if _, prob := (binariesStep{}).plan(env); prob != nil {
 		t.Fatal(prob)
 	}
-	// agentop goes in; cortex, gone from the stage since the plan, fails.
-	if err := os.Remove(filepath.Join(env.fromDir, "cortex")); err != nil {
+	// cortex goes in first now (setupBinaryNames puts the proxy first, so a new shim
+	// never runs an old cortex); agentop, gone from the stage since the plan, fails.
+	if err := os.Remove(filepath.Join(env.fromDir, "agentop")); err != nil {
 		t.Fatal(err)
 	}
 	_, u, err := binariesStep{}.apply(env, nil)
 	if err == nil {
 		t.Fatal("apply with a staged binary gone succeeded")
 	}
-	if b, _ := os.ReadFile(filepath.Join(env.binDir, "agentop")); !bytes.Contains(b, []byte("v9.9.9")) {
-		t.Fatal("fixture: the step failed before agentop went in")
+	if b, _ := os.ReadFile(filepath.Join(env.binDir, "cortex")); !bytes.Contains(b, []byte("v9.9.9")) {
+		t.Fatal("fixture: the step failed before cortex went in")
 	}
 	if u.fn == nil {
 		t.Fatal("a partly applied step returned no undo")
@@ -159,7 +160,7 @@ func TestBinariesUndoAfterAPartialFailureRestoresEach(t *testing.T) {
 	if err := u.fn(); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"agentop", "cortex"} {
+	for _, n := range []string{"cortex", "agentop"} {
 		if b, _ := os.ReadFile(filepath.Join(env.binDir, n)); !bytes.Contains(b, []byte(n+" v1.0.0")) {
 			t.Errorf("after a partial failure, undo left %s = %q, want the previous one", n, b)
 		}
@@ -212,8 +213,8 @@ func TestBinariesNameWhatIsStaged(t *testing.T) {
 func TestStagedBinariesNeedNoGateway(t *testing.T) {
 	env := newTestSetupEnv(t)
 	env.fromDir = stageDir(t, "#!/bin/sh\necho cortex v9.9.9\n")
-	if got := stagedBinaries(env); !slices.Equal(got, []string{"agentop", "cortex"}) {
-		t.Errorf("stagedBinaries = %q, want agentop and cortex only", got)
+	if got := stagedBinaries(env); !slices.Equal(got, []string{"cortex", "agentop"}) {
+		t.Errorf("stagedBinaries = %q, want cortex and agentop only", got)
 	}
 	writeExe(t, filepath.Join(env.fromDir, "cortex-gateway"), "#!/bin/sh\n")
 	if got := stagedBinaries(env); !slices.Contains(got, "cortex-gateway") {
@@ -224,7 +225,7 @@ func TestStagedBinariesNeedNoGateway(t *testing.T) {
 func TestBinariesUnchangedIsDone(t *testing.T) {
 	env := newTestSetupEnv(t)
 	env.fromDir = stageDir(t, "#!/bin/sh\necho cortex v9.9.9\n")
-	for _, n := range []string{"agentop", "cortex"} {
+	for _, n := range []string{"cortex", "agentop"} {
 		if err := copyFile(filepath.Join(env.fromDir, n), filepath.Join(env.binDir, n), 0o755); err != nil {
 			t.Fatal(err)
 		}

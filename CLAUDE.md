@@ -108,7 +108,7 @@ Read the file before you change code in its directory:
   erases its own (`pipeline.SessionEraser`, #1962); see that doc for what it keeps.
 - **`listener.egress_allow_hosts` covers the forward proxy only.** The transparent listener
   and extproc do not consult it.
-- **Memory changes:** measure `cortex` both as the proxy and as `cortex agentop observe`
+- **Memory changes:** measure `cortex` both as the proxy and as `cortex observe`
   — one binary now runs both — and remember that RSS is not heap.
 - **Config hot-reload** does not apply every field. `validateReloadable` in
   `core/reloader/reloader.go` lists the fields that need a restart.
@@ -121,8 +121,8 @@ Read the file before you change code in its directory:
 - If a change deletes a package or the last import of a dependency, run
   `go mod tidy -diff` in every module. CI gates on it.
 - **The agentop commands are in `cmd/agentop/cli`, and `cortex` links them**, so
-  `cortex agentop <sub>` and `agentop <sub>` are one code path; `cmd/agentop` itself is
-  a shim that execs `cortex agentop`. A change under `cmd/agentop/` changes the `cortex`
+  `cortex <command>` and `agentop <sub>` are one code path; `cmd/agentop` itself is
+  a shim that execs `cortex`. A change under `cmd/agentop/` changes the `cortex`
   binary: build and test `cmd/cortex` as well. `cmd/cortex/go.mod` replaces
   `github.com/rossoctl/cortex/cmd/agentop` with `../agentop`, which is what `GOWORK=off`
   builds resolve it through.

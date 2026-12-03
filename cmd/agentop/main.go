@@ -1,4 +1,4 @@
-// Command agentop is a shim. It execs `cortex agentop "$@"` and nothing else.
+// Command agentop is a shim. It execs `cortex "$@"` and nothing else.
 //
 // The commands themselves are in [github.com/rossoctl/cortex/cmd/agentop/cli], which
 // the cortex binary links: one binary, one version number, one thing to keep current.
@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/rossoctl/cortex/cmd/agentop/internal/shimenv"
 )
@@ -87,8 +88,44 @@ func main() {
 	// hour when a service will not start. What the user TYPED travels separately, in
 	// shimenv.InvokedAs, so that a remedy agentop prints quotes back a command that
 	// exists rather than this argv.
-	argv := append([]string{bin, shimenv.Namespace}, os.Args[1:]...)
+	argv := append([]string{bin}, translate(os.Args[1:])...)
 	os.Exit(handOver(bin, argv, shimenv.ChildEnv(os.Environ(), invokedAs())))
+}
+
+// translate turns an `agentop …` command line into a `cortex …` one.
+//
+// Commands are top-level in cortex now, so most of this is the identity: `agentop
+// doctor` is `cortex doctor`. The one case that needs work is the old viewer flags.
+// Bare `agentop --endpoint X` opened the viewer with that flag; bare `cortex
+// --endpoint X` would be read as a PROXY command line, because the legacy flags-only
+// form has to keep starting the proxy. So a leading flag gets an explicit `observe`.
+//
+// The information flags are the exception to the exception: `agentop --help` and
+// `agentop --version` want cortex's root help and version, not the viewer's.
+func translate(args []string) []string {
+	if len(args) == 0 || !strings.HasPrefix(args[0], "-") || infoFlagsOnly(args) {
+		return args
+	}
+	return append([]string{"observe"}, args...)
+}
+
+// infoFlagsOnly reports whether args ask only for help or version output.
+//
+// A copy of cli's wantsInfoFlagOnly (cmd/agentop/cli/main.go), on purpose: the shim
+// must not import cli, because that links every command into a binary whose whole
+// value is being small. Keep the two lists the same.
+func infoFlagsOnly(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for _, a := range args {
+		switch a {
+		case "-h", "--help", "-help", "-version", "--version":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // invokedAs is the path this shim was run as, for shimenv.InvokedAs.

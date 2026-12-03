@@ -1411,7 +1411,7 @@ func removePathBlock(env *setupEnv, prof, target, block string) (string, []strin
 // Cortex's own pre-rename ones.
 func planRemoveBinaries(env *setupEnv) (removal, bool) {
 	var names []string
-	for _, n := range setupBinaryNames {
+	for _, n := range uninstallBinaryNames() {
 		if _, err := os.Lstat(filepath.Join(env.binDir, n)); err == nil {
 			names = append(names, n)
 		}

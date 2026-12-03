@@ -73,7 +73,7 @@ updates:
       # v1.8+ is gated on the Go 1.27 move.
       - dependency-name: "github.com/maximhq/bifrost/core"
         versions: [">=1.8.0"]
-      # Indirect via cmd/agentop, which cortex links for `cortex agentop`.
+      # Indirect via cmd/agentop, which cortex links for `cortex`.
       # Same range and same reason as the cmd/agentop entry below: go-tuf
       # v2.5.0 needs Go 1.27. This entry has to exist separately, because a
       # bump arriving through cortex's own go.mod would not consult that one.

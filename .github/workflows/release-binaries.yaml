@@ -3,7 +3,7 @@ name: Release binaries
 # Cross-compiles the `cortex` and `agentop` binaries and attaches them (with
 # SHA-256 checksums) to the GitHub Release for a `v*` tag. `cortex` carries the
 # agentop commands too (cmd/agentop/cli); `agentop` is the shim that execs
-# `cortex agentop`, so there is one version number for both.
+# `cortex`, so there is one version number for both.
 # Both are pure-Go (CGO_ENABLED=0); each cmd module resolves core via its
 # `replace => ../../core`, so builds run per-module with GOWORK=off — no
 # workspace needed. workflow_dispatch runs a dry build that only uploads
@@ -423,7 +423,7 @@ jobs:
           fi
           add 'Prebuilt `cortex` and `agentop` binaries for linux and macOS (amd64/arm64),'
           add 'and a Windows preview (see below).'
-          add '`cortex` now carries the agentop commands as well: `cortex agentop <sub>`.'
+          add '`cortex` now carries the agentop commands as well: `cortex <command>`.'
           add '`agentop` is a small shim that execs it, so every `agentop …` command,'
           add 'script and service unit keeps working and both report one version.'
           # The laptop cpex build is gone. Drop this, and the cortex-cpex_* copies above,

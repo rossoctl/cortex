@@ -147,7 +147,7 @@ func TestRenderUnit_BothPlatforms(t *testing.T) {
 		}
 		// Quoted: systemd splits ExecStart on whitespace, so a $HOME with a space in
 		// it would otherwise become two wrong arguments.
-		if !strings.Contains(u, "'"+p.binary+"' --config '"+p.configFile+"'") {
+		if !strings.Contains(u, "'"+p.binary+"' serve --config '"+p.configFile+"'") {
 			t.Errorf("ExecStart does not invoke quoted absolute paths:\n%s", u)
 		}
 	})
@@ -880,7 +880,7 @@ func TestRenderUnit_LinuxPraxisSupervises(t *testing.T) {
 		t.Fatal(err)
 	}
 	u := renderUnitFor("linux", p)
-	want := "ExecStart=" + shQuote(p.binary) + " --supervise --config " + shQuote(p.configFile) + "\n"
+	want := "ExecStart=" + shQuote(p.binary) + " serve --supervise --config " + shQuote(p.configFile) + "\n"
 	if !strings.Contains(u, want) {
 		t.Errorf("ExecStart is not %q:\n%s", want, u)
 	}
@@ -899,7 +899,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=` + shQuote(p.binary) + ` --config ` + shQuote(p.configFile) + `
+ExecStart=` + shQuote(p.binary) + ` serve --config ` + shQuote(p.configFile) + `
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=5
@@ -934,5 +934,40 @@ func TestConfigPraxisEnabled(t *testing.T) {
 	}
 	if configPraxisEnabled(filepath.Join(dir, "missing.yaml")) {
 		t.Error("missing file: configPraxisEnabled = true, want false")
+	}
+}
+
+// A unit written before the proxy moved behind `serve` starts the viewer on restart,
+// not the proxy. serviceIsCurrent has to say so, and the version check alone cannot:
+// every `make dev-install` build carries the version "dev", so a dev install would
+// keep a stale unit forever.
+func TestUnitStartsServe(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"launchd, current", "<array>\n<string>/x/cortex</string>\n<string>serve</string>\n</array>", true},
+		{"launchd, legacy", "<array>\n<string>/x/cortex</string>\n<string>--supervise</string>\n</array>", false},
+		{"systemd, current", "ExecStart='/x/cortex' serve --config '/c.yaml'\n", true},
+		{"systemd, legacy", "ExecStart='/x/cortex' --config '/c.yaml'\n", false},
+		{"systemd, serve last", "ExecStart='/x/cortex' serve", true},
+		// A path containing the word must not count: the match is on the word with
+		// its surrounding spaces, or the launchd element.
+		{"a path that contains serve", "ExecStart='/x/observer-serve/cortex' --config '/c.yaml'\n", false},
+		// The case the line above could not catch: it has no SPACES around the word, so
+		// the old strings.Contains(body, " serve ") was never going to match it. systemd
+		// spells a path with spaces in double quotes, so that is the shape to test.
+		{"a quoted path whose directory is named serve", `ExecStart="/x/my serve dir/cortex" --config /c.yaml` + "\n", false},
+		{"a quoted path with spaces that does serve", `ExecStart="/x/my serve dir/cortex" serve --config /c.yaml` + "\n", true},
+		// An ExecStart prefix character must not shift the argument position.
+		{"a prefixed ExecStart that serves", "ExecStart=-/x/cortex serve --config /c.yaml\n", true},
+		{"a prefixed ExecStart that does not", "ExecStart=-/x/cortex --config /c.yaml\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unitStartsServe(tc.body); got != tc.want {
+				t.Errorf("unitStartsServe(%q) = %v, want %v", tc.body, got, tc.want)
+			}
+		})
 	}
 }

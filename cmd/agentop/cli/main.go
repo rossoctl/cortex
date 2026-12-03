@@ -3,18 +3,21 @@
 // a service, pointing Claude Code at it, and costing tool definitions.
 //
 // A package rather than a `main`, so that one binary carries both halves of Cortex:
-// `cortex agentop <sub>` calls [Main] directly, and the standalone `agentop` binary
-// (../main.go) is a shim that execs `cortex agentop`. Two binaries meant two version
+// `cortex <command>` calls [Main] directly, and the standalone `agentop` binary
+// (../main.go) is a shim that execs `cortex`. Two binaries meant two version
 // numbers that could disagree about each other and two things to keep current; one
 // binary makes "is anything out of date?" a single question. See cmd/README.md.
 //
-// `agentop observe` opens the viewer — a Namespaces → Pods picker, then the
+// `cortex observe` opens the viewer — a Namespaces → Pods picker, then the
 // session-events view for the pod it port-forwards. Pass --endpoint to skip the
 // picker and connect directly.
 //
-// Bare `agentop` still opens the viewer for compatibility, but is deprecated: with
-// subcommands reachable only by name, it left users thinking the TUI was all
-// agentop did.
+// A bare `cortex` opens the viewer as well, and that is the documented path now rather
+// than a tolerated leftover. Two cases take precedence over it: with no terminal on
+// either end it writes the root usage to stderr and exits 2, so a container or a CI
+// step gets something it can act on instead of a TUI error; and on a moca host, where
+// MOCA_EGRESS_CONTROL_SOCK is set, it starts the egress proxy, because a viewer there
+// would leave the host with no egress.
 package cli
 
 import (
@@ -59,51 +62,70 @@ var version = "dev"
 // HEAD and dirty state.
 var revision string
 
-// Namespace is the subcommand that routes into these commands: `cortex agentop <sub>`.
+// MocaControlSockEnv starts the proxy from a bare `cortex`, with no arguments at all.
 //
-// Re-exported from [github.com/rossoctl/cortex/cmd/agentop/internal/shimenv] rather
-// than spelled again, because cmd/cortex cannot import an internal package of this
-// module and would otherwise declare its own copy — and a drift between the word the
-// shim sends and the word cortex dispatches on is silent: cortex would read it as a
-// positional argument and start the proxy instead of running the command.
-const Namespace = shimenv.Namespace
+// moca runs its shared egress proxy exactly that way, with the socket in the
+// environment and nothing on the command line (cmd/cortex/hostegress.go's
+// builtinConfig). A bare `cortex` now opens the viewer, so without this check a moca
+// host would get a TUI where it wanted a proxy. Exported so that cmd/cortex
+// uses this constant instead of keeping a second copy of the same literal: there was
+// no test pinning the two together, and a comment claiming one is worse than neither.
+// legacyNamespaceWord is the word a pre-#2314 dev-channel shim inserts.
+const legacyNamespaceWord = "agentop"
 
-// SetVersion records the host binary's version and build revision, so that
-// `cortex agentop --version`, the service stamp and the viewer's title bar all name
-// the binary actually running.
+const MocaControlSockEnv = "MOCA_EGRESS_CONTROL_SOCK"
+
+// serveCmd is the name of the command that starts the proxy.
+//
+// A command like any other from the dispatch's point of view, but it is not in
+// dispatchableSubcommands: that list is the agentop commands, which live in this
+// package, while serve is supplied by the host binary through [SetServe].
+const serveCmd = "serve"
+
+// serve starts the proxy. Registered by cmd/cortex through [SetServe]; nil in the
+// shim's own tests and in any other host that links only the commands.
+var serve func(args []string) int
+
+// versionText is the line `--version` prints, supplied by the host because the host
+// is what has a version: cmd/cortex builds "cortex <v>" or "cortex (cpex) <v>", and
+// install.sh, setup, update and the release smoke tests read the last word of it and
+// the " (cpex) " marker.
+var versionText string
+
+// SetServe registers the function that starts the proxy, which is what `cortex serve`
+// and the legacy flags-only command line reach.
+//
+// Injected rather than imported, because the dependency only runs one way: cmd/cortex
+// imports these commands, so these commands cannot import the proxy. One list of
+// names then drives the dispatch, the usage text and the unknown-command message
+// (approach A in #2313).
+func SetServe(fn func(args []string) int) { serve = fn }
+
+// SetVersion records the host binary's version, the line its `--version` prints, and
+// its build revision, so that `cortex --version`, the service stamp and the viewer's
+// title bar all name the binary actually running.
 //
 // Called once, before [Main], by whatever `main` links these commands in. A caller
 // that does not call it leaves "dev", which is what a local build of the shim's own
 // tests sees.
-func SetVersion(v, rev string) {
+func SetVersion(v, versionLine, rev string) {
 	if v != "" {
 		version = v
 	}
+	versionText = versionLine
 	revision = rev
 }
 
-// argvPrefix is the command words that reached a subcommand: {"<path>/agentop"} for
-// the standalone binary, {"<path>/cortex", "agentop"} for `cortex agentop`. Set by
-// [Main].
+// argvPrefix is the command words that reached a subcommand: {"<path>/cortex"}, or
+// the shim's own path when it was reached that way. Set by [Main].
 //
 // Needed because setup quotes the command back at the user in its "re-run: …"
-// remedy (setupEnv.rerun), and os.Args[0] alone would tell someone who typed
-// `cortex agentop setup` to re-run `cortex` — a command that starts the proxy.
+// remedy (setupEnv.rerun), and a user who typed `agentop setup` must not be told to
+// re-run `cortex setup` when `agentop` is what they have on PATH.
 //
-// Under the shim it is overwritten with the shim's own path from
-// shimenv.InvokedAs: the shim hands cortex an argv[0] of the cortex it resolved,
-// which is right for `ps` and wrong to quote at a human who typed `agentop`.
-var argvPrefix = []string{"agentop"}
-
-// reachedViaShim reports whether the standalone agentop binary exec'd us.
-//
-// Only the shim sets the mark, and cli.Main clears it immediately, so this must be
-// read before that. It decides one thing: whether a no-argument invocation inherits
-// bare `agentop`'s deprecated "open the viewer" behaviour (it does) or is the new
-// `cortex agentop` spelling, which has no such history and gets usage instead.
-func reachedViaShim(lookup func(string) (string, bool)) bool {
-	return shimenv.IsMarked(lookup)
-}
+// Not a bare "cortex" literal: core/audits keeps that name to proxy_names.go, so
+// that a rename reaches every site.
+var argvPrefix = []string{proxyBinary}
 
 // displayVersion is version as the TUI's title bar shows it: the release tag, or for a
 // local build the commit it was built from, since "dev" alone cannot tell two of those apart.
@@ -133,10 +155,14 @@ func displayVersionOf(version, revision string) string {
 // block or the unknown-subcommand hint. Use "configure claude-code" instead.
 var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "import", "norecord", "experimental"}
 
-// unknownSubcommandMessage is the error for an unrecognised first argument.
-func unknownSubcommandMessage(name string) string {
-	return fmt.Sprintf("agentop: unknown subcommand %q (known: %s)",
-		name, strings.Join(dispatchableSubcommands, ", "))
+// unknownCommandMessage is the error for an unrecognised first argument.
+//
+// The list names serve as well, because serve is a command a user types even though
+// it is not in dispatchableSubcommands — that list is the commands this package
+// implements, and the proxy is injected by the host (see SetServe).
+func unknownCommandMessage(name string) string {
+	return fmt.Sprintf("%s: unknown command %q (known: %s)",
+		proxyBinary, name, strings.Join(append([]string{serveCmd}, dispatchableSubcommands...), ", "))
 }
 
 // writeRootUsage prints the root usage block to fs's output.
@@ -144,46 +170,47 @@ func unknownSubcommandMessage(name string) string {
 // Takes the FlagSet so the flag list underneath comes from the same set that
 // parsed the arguments, and so a test can render it into a buffer.
 func writeRootUsage(fs *flag.FlagSet) {
-	fmt.Fprint(fs.Output(), `agentop — inspect and run Cortex
+	fmt.Fprint(fs.Output(), `cortex — run and inspect Cortex
 
 Usage:
-  agentop observe              open the traffic viewer (TUI)
-  agentop setup                install or repair Cortex on this machine (--help)
-  agentop doctor               check this machine's Cortex install (--help)
-  agentop uninstall            remove Cortex from this machine (--help)
-  agentop update               install the newest Cortex release (--help)
-  agentop service <action>     run Cortex as a service: install, uninstall,
-                               status, stop, start, restart
-  agentop configure <agent>    point a coding agent (claude-code, bob, codex,
-                               opencode, pi) at Cortex: enable, disable, status
-  agentop exec -- CMD [ARG...] run CMD with Cortex's proxy and CA in its
-                               environment, for tools with no settings file
-  agentop server [<action>]    the inference server each agent's new sessions
-                               use: add, remove, rename, use, reset, move;
-                               alone, list them
-  agentop script <action>      the script plugins Cortex ships: list, install,
-                               remove
-  agentop tools <action>       tool-definition costs: scan
-  agentop pipeline <action>    the plugin pipeline in effect: get
-  agentop pricing              show the model rates in effect (--host <gateway>)
-  agentop cost                 what your agents have spent (--window today|month|7d|1h)
-  agentop export               the archive as content-free NDJSON (--out, --session,
-                               --since)
-  agentop import               import agent transcripts into Cortex (--help)
-  agentop norecord SESSION     stop recording a session and erase what Cortex
-                               holds of it (--yes; --help)
-  agentop experimental <action>
-                               unstable helpers: read-claude-sessions
+  cortex                     open the traffic viewer (TUI)
+  cortex serve [flags]       run the proxy (--help for its flags)
 
-  agentop                      deprecated: same as "agentop observe". Bare agentop
-                               will stop opening the viewer in a future release.
+  cortex observe             open the traffic viewer (TUI)
+  cortex setup               install or repair Cortex on this machine (--help)
+  cortex doctor              check this machine's Cortex install (--help)
+  cortex uninstall           remove Cortex from this machine (--help)
+  cortex update              install the newest Cortex release (--help)
+  cortex service <action>    run Cortex as a service: install, uninstall,
+                             status, stop, start, restart
+  cortex configure <agent>   point a coding agent (claude-code, bob, codex,
+                             opencode, pi) at Cortex: enable, disable, status
+  cortex exec -- CMD [ARG...]
+                             run CMD with Cortex's proxy and CA in its
+                             environment, for tools with no settings file
+  cortex server [<action>]   the inference server each agent's new sessions
+                             use: add, remove, rename, use, reset, move;
+                             alone, list them
+  cortex script <action>     the script plugins Cortex ships: list, install,
+                             remove
+  cortex tools <action>      tool-definition costs: scan
+  cortex pipeline <action>   the plugin pipeline in effect: get
+  cortex pricing             show the model rates in effect (--host <gateway>)
+  cortex cost                what your agents have spent (--window today|month|7d|1h)
+  cortex export              the archive as content-free NDJSON (--out, --session,
+                             --since)
+  cortex import              import agent transcripts into Cortex (--help)
+  cortex norecord SESSION    stop recording a session and erase what Cortex
+                             holds of it (--yes; --help)
+  cortex experimental <action>
+                             unstable helpers: read-claude-sessions
 
-  agentop --version            print the version and exit
+  cortex --version           print the version and exit
 
-Run a subcommand with no action, or with --help, for its own usage.
+Run a command with no action, or with --help, for its own usage.
 
-Every command above is also "cortex agentop <sub>": these commands live in the
-cortex binary, and agentop is a shim that execs it. One binary, one version.
+The agentop binary is a shim for this one: every "agentop <command>" runs
+"cortex <command>".
 
 Viewer colours: AGENTOP_THEME=light, dark or auto (or "theme:" in the settings
 file). Auto reads COLORFGBG, then asks the terminal; one that cannot answer, as on
@@ -192,29 +219,27 @@ The stripe on every second table row is a shade of the terminal's background whe
 the terminal reports it. AGENTOP_ZEBRA=off (or "zebra: off") drops the stripe,
 for a tinted terminal that does not report it (Windows, tmux, screen).
 
-Viewer flags (agentop observe):
+Viewer flags (cortex observe):
 `)
 	fs.PrintDefaults()
 }
 
 // Main runs an agentop command line and returns the process exit code.
 //
-// prefix is the command words that reached here — {os.Args[0]} for the standalone
-// `agentop` binary, {os.Args[0], "agentop"} for `cortex agentop` — and args is what
-// follows them. Split rather than taking os.Args whole, because the two hosts strip a
-// different number of leading words, and setup quotes the prefix back at the user.
+// prefix is the command words that reached here: {os.Args[0]} from both hosts, since
+// cmd/cortex passes os.Args[:1]. Nothing sends {os.Args[0], "agentop"} any more.
+// Kept as a parameter rather than read from os.Args here, because setup quotes it back
+// at the user and a test must be able to supply it.
 //
 // Returns the code rather than calling os.Exit, so that a host `main` owns the exit
 // and the TestMain child in cmd_observe_test.go can drive this the same way.
 func Main(prefix, args []string) int {
-	// What the user typed, before the variables carrying it are cleared.
-	viaShim := reachedViaShim(os.LookupEnv)
 	if len(prefix) > 0 {
 		argvPrefix = prefix
 	}
 	if typed, ok := os.LookupEnv(shimenv.InvokedAs); ok && typed != "" {
 		// The shim's own path, not the cortex it exec'd into: `agentop setup` must
-		// not end its advice on "re-run: …/cortex agentop setup", which is what
+		// not end its advice on "re-run: …/cortex setup", which is what
 		// argv[0] alone says. The shim sets argv[0] to the resolved cortex on
 		// purpose — that is what `ps` should show — so the two differ.
 		argvPrefix = []string{typed}
@@ -227,112 +252,180 @@ func Main(prefix, args []string) int {
 	// Here rather than in the shim, which cannot do it: the mark has to survive the
 	// exec for the guard to work at all, so this is the first moment it can go.
 	shimenv.Clear()
-	// Subcommand dispatch happens before flag.Parse: a non-flag first
-	// argument selects a subcommand, and anything else falls through to the
-	// terminal UI, preserving the original flags-only invocation.
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		if refuseUnsupported(runtime.GOOS, args[0], os.Stderr) {
-			return 1
-		}
-		switch args[0] {
-		case "tools":
-			return runTools(args[1:], os.Stdout, os.Stderr)
-		case "pipeline":
-			return runPipeline(args[1:], os.Stdout, os.Stderr)
-		case "experimental":
-			return runExperimental(args[1:], os.Stdout, os.Stderr)
-		case "pricing":
-			return runPricing(args[1:], os.Stdout, os.Stderr)
-		case "cost":
-			return runCost(args[1:], os.Stdout, os.Stderr)
-		case "export":
-			return runExport(args[1:], os.Stdout, os.Stderr)
-		case "import":
-			return runImport(args[1:], os.Stdout, os.Stderr)
-		case "norecord":
-			return runNoRecord(args[1:], os.Stdout, os.Stderr)
-		case "configure":
-			return runConfigure(args[1:], os.Stdout, os.Stderr)
-		case "claude-code":
-			// The old spelling, kept working and kept discoverable. Same spirit as the
-			// bare-`agentop` notice below: on stderr and not fatal, because anyone with
-			// this in a script or in muscle memory must not have it break under them —
-			// v0.8.0's install.sh --claude-code runs it, for one.
-			//
-			// Printed HERE rather than inside runClaudeCode, which is what keeps the
-			// notice in exactly one place: `agentop configure claude-code` reaches
-			// the same function through runConfigure, and a notice inside it would
-			// fire for the new spelling too — telling a user who already typed the right
-			// thing to type something else.
-			fmt.Fprintln(os.Stderr, "agentop: `agentop claude-code` is now "+
-				"`agentop configure claude-code`; the old spelling still works. "+
-				"See `agentop --help`.")
-			return runClaudeCode(args[1:], os.Stdout, os.Stderr)
-		case "exec":
-			return runExec(args[1:], os.Stdout, os.Stderr)
-		case "server":
-			return runServer(args[1:], os.Stdin, os.Stdout, os.Stderr)
-		case "script":
-			return runScript(args[1:], os.Stdout, os.Stderr)
-		case "service":
-			return runService(args[1:], os.Stdout, os.Stderr)
-		case "observe":
-			return runObserve(args[1:])
-		case "setup":
-			return runSetup(args[1:], os.Stdout, os.Stderr)
-		case "doctor":
-			return runDoctor(args[1:], os.Stdout, os.Stderr)
-		case "uninstall":
-			return runUninstall(args[1:], os.Stdout, os.Stderr)
-		case "update":
-			return runUpdate(args[1:], os.Stdout, os.Stderr)
-		default:
-			fmt.Fprintln(os.Stderr, unknownSubcommandMessage(args[0]))
+
+	// A dev-channel install can still send the namespaced spelling. #2311 reached the dev
+	// channel on 2026-12-02, so `install.sh --ref=main` and a dev-channel `agentop update`
+	// put a shim on disk that execs `cortex agentop <sub>`. This cortex would answer
+	// `unknown command "agentop"` and every command on those machines would stop working
+	// until the next update - and no copy order helps, because the broken pair is a new
+	// cortex beside an older shim. So drop the word and carry on.
+	//
+	// Transitional, and the notice says why: remove it once the dev channel has carried
+	// this change for a release or two. No release ever shipped the spelling, so this is
+	// the only population that needs it.
+	if len(args) > 0 && args[0] == legacyNamespaceWord {
+		fmt.Fprintf(os.Stderr, "%s: `%s %s <command>` is now `%s <command>`; "+
+			"run `%s update` to replace the %s beside it\n",
+			proxyBinary, proxyBinary, legacyNamespaceWord, proxyBinary, legacyNamespaceWord, legacyNamespaceWord)
+		if len(args) == 1 {
+			// What `cortex agentop` alone did before: usage, not the viewer.
+			fs := usageFlagSet(os.Stderr)
+			writeRootUsage(fs)
 			return 2
 		}
+		return Main(prefix, args[1:])
 	}
 
-	// --version belongs to the binary, not to any subcommand, so it is answered
-	// here rather than inside runObserve. Handled before the flag set exists
-	// because a bare `agentop --version` must not carry the viewer's flags into its
-	// output, and `agentop observe --version` must be rejected as the unknown flag it
-	// now is.
-	if isVersionFlag(args) {
-		fmt.Println("agentop", version)
-		return 0
+	// --- no arguments -------------------------------------------------------
+	if len(args) == 0 {
+		// moca first: it starts its egress proxy with the socket in the
+		// environment and nothing on the command line, so this is a proxy start
+		// rather than a request for the viewer. See MocaControlSockEnv.
+		if strings.TrimSpace(os.Getenv(MocaControlSockEnv)) != "" {
+			return runServe(nil)
+		}
+		// A container, a CI step or a pipeline has no terminal, and a TUI there
+		// fails with an error about the terminal rather than saying what to run.
+		// Usage on stderr and exit 2 is the answer to "I ran it with nothing".
+		if !stdinIsTerminal(os.Stdin) || !stdoutIsTerminal(os.Stdout) {
+			fs := usageFlagSet(os.Stderr)
+			writeRootUsage(fs)
+			return 2
+		}
+		// The viewer, and no deprecation notice: this is what a bare `cortex` is
+		// for now, not a tolerated leftover.
+		return runObserve(nil)
 	}
 
-	// A bare `cortex agentop` is NOT the deprecated bare `agentop`: it is a spelling
-	// that has never opened the viewer, so there is nothing to keep working and no
-	// muscle memory to protect. It gets the usage block, which is what someone who
-	// typed a namespace and stopped was asking for — and not a notice telling them to
-	// stop doing a thing they have never done.
-	//
-	// Distinguished by the shim's own marker rather than by argvPrefix's shape, so
-	// that it stays right if the prefix ever changes: only the shim sets it, and the
-	// shim is the only caller that inherits the old behaviour.
-	if len(args) == 0 && !viaShim {
-		fs := flag.NewFlagSet(strings.Join(argvPrefix, " "), flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		registerObserveFlags(fs)
-		writeRootUsage(fs)
+	// --- the information flags, alone ---------------------------------------
+	// Alone, because anything else beside them is a proxy command line: the
+	// legacy flags-only form below has to keep working, and `cortex --help
+	// --config x` is a confused invocation that the proxy's own flag set reports
+	// better than this dispatch could.
+	if len(args) == 1 {
+		switch args[0] {
+		case "-h", "-help", "--help":
+			fs := usageFlagSet(os.Stdout)
+			writeRootUsage(fs)
+			return 0
+		case "-version", "--version":
+			fmt.Println(hostVersionLine())
+			return 0
+		}
+	}
+
+	// --- the proxy ----------------------------------------------------------
+	if args[0] == serveCmd {
+		return runServe(args[1:])
+	}
+	// The legacy flags-only start, supported permanently and silently. Installed
+	// service units, an old supervisor restarting its child, containers,
+	// install.ps1 and setup's own calls all use it, and a released cortex reads
+	// `serve` as a stray word — so the published installers cannot switch. A
+	// warning here would appear on every normal install.
+	if strings.HasPrefix(args[0], "-") {
+		return runServe(args)
+	}
+
+	// --- a command ----------------------------------------------------------
+	if refuseUnsupported(runtime.GOOS, args[0], os.Stderr) {
+		return 1
+	}
+	switch args[0] {
+	case "tools":
+		return runTools(args[1:], os.Stdout, os.Stderr)
+	case "pipeline":
+		return runPipeline(args[1:], os.Stdout, os.Stderr)
+	case "experimental":
+		return runExperimental(args[1:], os.Stdout, os.Stderr)
+	case "pricing":
+		return runPricing(args[1:], os.Stdout, os.Stderr)
+	case "cost":
+		return runCost(args[1:], os.Stdout, os.Stderr)
+	case "export":
+		return runExport(args[1:], os.Stdout, os.Stderr)
+	case "import":
+		return runImport(args[1:], os.Stdout, os.Stderr)
+	case "norecord":
+		return runNoRecord(args[1:], os.Stdout, os.Stderr)
+	case "configure":
+		return runConfigure(args[1:], os.Stdout, os.Stderr)
+	case "claude-code":
+		// The old spelling, kept working and kept discoverable. Same spirit as the
+		// bare-`agentop` notice below: on stderr and not fatal, because anyone with
+		// this in a script or in muscle memory must not have it break under them —
+		// v0.8.0's install.sh --claude-code runs it, for one.
+		//
+		// Printed HERE rather than inside runClaudeCode, which is what keeps the
+		// notice in exactly one place: `agentop configure claude-code` reaches
+		// the same function through runConfigure, and a notice inside it would
+		// fire for the new spelling too — telling a user who already typed the right
+		// thing to type something else.
+		fmt.Fprintln(os.Stderr, "agentop: `agentop claude-code` is now "+
+			"`agentop configure claude-code`; the old spelling still works. "+
+			"See `agentop --help`.")
+		return runClaudeCode(args[1:], os.Stdout, os.Stderr)
+	case "exec":
+		return runExec(args[1:], os.Stdout, os.Stderr)
+	case "server":
+		return runServer(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	case "script":
+		return runScript(args[1:], os.Stdout, os.Stderr)
+	case "service":
+		return runService(args[1:], os.Stdout, os.Stderr)
+	case "observe":
+		return runObserve(args[1:])
+	case "setup":
+		return runSetup(args[1:], os.Stdout, os.Stderr)
+	case "doctor":
+		return runDoctor(args[1:], os.Stdout, os.Stderr)
+	case "uninstall":
+		return runUninstall(args[1:], os.Stdout, os.Stderr)
+	case "update":
+		return runUpdate(args[1:], os.Stdout, os.Stderr)
+	default:
+		fmt.Fprintln(os.Stderr, unknownCommandMessage(args[0]))
 		return 2
 	}
+}
 
-	// Bare `agentop` still opens the viewer, but is no longer the documented way in.
-	// Subcommands were reachable only by name, so a user who never typed --help saw
-	// a TUI and reasonably concluded that was all agentop did — the service commands
-	// least discoverable of all, and those are what you need when Cortex is down.
-	//
-	// Warned on stderr rather than stdout, and not fatal: this path has to keep
-	// working for anyone with it in a script or in muscle memory. Suppressed when
-	// the caller only wants --help or --version, where a deprecation notice would
-	// be noise ahead of the very text that explains the replacement.
-	if !wantsInfoFlagOnly(args) {
-		fmt.Fprintln(os.Stderr, "agentop: opening the traffic viewer — use `agentop observe` instead; "+
-			"bare `agentop` will stop doing this in a future release. See `agentop --help`.")
+// runServe starts the proxy, or says why it cannot.
+//
+// A nil serve means the host linked the commands without registering a proxy — the
+// shim's own tests do that. Reported rather than panicked: the message names the
+// binary that should have been run.
+func runServe(args []string) int {
+	if serve == nil {
+		fmt.Fprintf(os.Stderr, "%s: this build has no proxy; run the %s binary\n",
+			strings.Join(argvPrefix, " "), proxyBinary)
+		return 2
 	}
-	return runObserve(args)
+	return serve(args)
+}
+
+// hostVersionLine is what --version prints: the host's own line when it set one, and
+// a bare fallback otherwise. install.sh, setup, update and the smoke tests read the
+// last word of this and the " (cpex) " marker, so the host owns the format.
+//
+// Not named versionLine: setup_step_binaries.go already has one, which runs a binary
+// and reads what IT printed. Two functions, opposite directions.
+func hostVersionLine() string {
+	if versionText != "" {
+		return versionText
+	}
+	return proxyBinary + " " + version
+}
+
+// usageFlagSet is the flag set writeRootUsage renders the viewer's flags from.
+//
+// A set rather than a plain writer because PrintDefaults is what produces the flag
+// list, and it has to come from the same registration production uses — a
+// hand-written list drifts.
+func usageFlagSet(out io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(strings.Join(argvPrefix, " "), flag.ContinueOnError)
+	fs.SetOutput(out)
+	registerObserveFlags(fs)
+	return fs
 }
 
 // isVersionFlag reports whether args are exactly a request for the version.

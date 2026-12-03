@@ -21,7 +21,32 @@ const installerOneLiner = "curl -fsSL https://www.rossoctl.dev/cortex/install.sh
 // setupBinaryNames are what the binaries step installs; cortex-session-dump and
 // cortex-gateway only when the installer staged them (the dump's fetch is never
 // fatal, and no release has a gateway yet).
-var setupBinaryNames = []string{"agentop", proxyBinary, "cortex-session-dump", "cortex-gateway"}
+// proxyBinary FIRST, and that order is load-bearing: the agentop binary is a shim
+// that execs cortex, so a new shim beside an old cortex cannot run any command. With
+// cortex copied first, the brief window in the middle has a NEW cortex and the OLD
+// agentop — and the old agentop is a full binary that needs nothing from cortex.
+// Reversing these two makes `agentop <command>` fail for the length of one file copy.
+// Undo restores in reverse order, which is still correct for the same reason.
+var setupBinaryNames = []string{proxyBinary, "agentop", "cortex-session-dump", "cortex-gateway"}
+
+// uninstallBinaryNames is setupBinaryNames with the shim moved ahead of the binary it
+// execs. It is derived rather than written out a second time, so adding a binary to the
+// install list cannot leave it out of the removal list.
+//
+// Why the order mirrors setup's instead of copying it: setup puts cortex first so the
+// middle of an upgrade holds a NEW cortex beside the OLD, self-sufficient agentop.
+// Removal needs the opposite. Delete cortex first and the middle state is a dead shim -
+// `agentop` finds no cortex and exits 127 - so a removal that fails partway (a
+// read-only bin dir, a signal) leaves the user no working command to retry with.
+// Taking agentop first leaves `cortex uninstall` usable throughout.
+func uninstallBinaryNames() []string {
+	out := slices.Clone(setupBinaryNames)
+	shim, proxy := slices.Index(out, "agentop"), slices.Index(out, proxyBinary)
+	if shim >= 0 && proxy >= 0 && proxy < shim {
+		out[shim], out[proxy] = out[proxy], out[shim]
+	}
+	return out
+}
 
 type binariesStep struct{}
 
@@ -70,7 +95,7 @@ func (binariesStep) plan(env *setupEnv) (stepPlan, *problem) {
 		p.done, p.doneMsg = true, pair
 		return p, nil
 	}
-	p.verb, p.what, p.where = "install", strings.Join(stagedBinaries(env), ", "), env.tilde(env.binDir)
+	p.verb, p.what, p.where = "install", strings.Join(stagedBinariesForDisplay(env), ", "), env.tilde(env.binDir)
 	if !env.freshInstall {
 		p.verb = "replace"
 		p.where = env.tilde(env.binDir) + " (previous kept until healthy)"
@@ -100,11 +125,29 @@ func (binariesStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, er
 		// after setup; an install by other means leaves it out until the next check.
 		_ = os.Remove(filepath.Join(env.cortexDir, updatestatus.FileName))
 	})
-	names := strings.Join(stagedBinaries(env), ", ")
+	names := strings.Join(stagedBinariesForDisplay(env), ", ")
 	if env.freshInstall {
 		return names + " → " + env.tilde(env.binDir), u, nil
 	}
 	return names + " " + env.installedVersion + " → " + env.newVersion(), u, nil
+}
+
+// stagedBinariesForDisplay is the same set NAMED for a reader, not ORDERED for the
+// machine. The copy order is load-bearing - cortex first, so the middle of an upgrade
+// never holds a new shim beside an old cortex - while the printed row is a list of
+// files, where the order carries no meaning at all. Keeping the two apart means a
+// change to the copy order cannot move text a user has learned to read, which is what
+// it did the first time: six golden tests failed and the only thing that had actually
+// changed for the user was the order of two words.
+func stagedBinariesForDisplay(env *setupEnv) []string {
+	staged := stagedBinaries(env)
+	out := make([]string, 0, len(staged))
+	for _, n := range uninstallBinaryNames() {
+		if slices.Contains(staged, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // stagedBinaries are the setupBinaryNames present in the staging dir.

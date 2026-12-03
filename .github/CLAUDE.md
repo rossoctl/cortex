@@ -50,7 +50,7 @@ will make it pass.
 ## `cortex` carries the agentop commands
 
 `cmd/cortex` imports `cmd/agentop/cli`, so one binary is both the proxy and
-`cortex agentop <sub>`; `cmd/agentop` itself is a shim that execs it. Three
+`cortex <command>`; `cmd/agentop` itself is a shim that execs it. Three
 consequences land in this directory:
 
 - **Both `cortex` Dockerfiles must `COPY cmd/agentop/`** — `cmd/cortex/go.mod`

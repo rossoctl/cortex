@@ -38,7 +38,7 @@ func TestMainClearsTheShimVariables(t *testing.T) {
 // setup ends a remedy on "re-run: <the command>" (setupEnv.rerun). Under the shim
 // argv[0] is the cortex the shim resolved — deliberately, because that is what `ps`
 // should show — so quoting argv[0] back would tell someone who typed `agentop setup`
-// to run `…/cortex agentop setup`. shimenv.InvokedAs carries what they typed.
+// to run `…/cortex setup`. shimenv.InvokedAs carries what they typed.
 //
 // Asserted on argvPrefix rather than on setup's output: running setup here would
 // touch the machine, and the prefix is the whole of what the shim contributes.
@@ -57,7 +57,7 @@ func TestMainTakesTheInvokedPathForRemedies(t *testing.T) {
 }
 
 // TestMainKeepsTheHostPrefixWithoutTheShim is the other half: reached as
-// `cortex agentop`, with no shim involved, the prefix is the host's own words.
+// `cortex`, with no shim involved, the prefix is the host's own words.
 func TestMainKeepsTheHostPrefixWithoutTheShim(t *testing.T) {
 	// Explicitly absent rather than merely unset in the parent, so the test states
 	// the condition it depends on.
@@ -66,7 +66,7 @@ func TestMainKeepsTheHostPrefixWithoutTheShim(t *testing.T) {
 	t.Setenv(shimenv.InvokedAs, "")
 	os.Unsetenv(shimenv.InvokedAs)
 
-	want := []string{"/usr/local/bin/cortex", "agentop"}
+	want := []string{"/usr/local/bin/cortex"}
 	if code := Main(want, []string{"--version"}); code != 0 {
 		t.Fatalf("Main --version returned %d, want 0", code)
 	}
@@ -75,19 +75,21 @@ func TestMainKeepsTheHostPrefixWithoutTheShim(t *testing.T) {
 	}
 }
 
-// TestBareCortexAgentopPrintsUsage: `cortex agentop` with nothing after it is a new
-// spelling that has never opened the viewer, so it has nothing to keep working and no
-// muscle memory to protect. It gets usage and exit 2.
+// TestBareInvocationWithNoTerminalPrintsUsage is the no-terminal row of the dispatch
+// table.
 //
-// The bare `agentop` it would otherwise inherit prints "bare agentop will stop doing
-// this in a future release" and opens a TUI — a deprecation notice for something the
-// caller has never done, and under `cortex agentop` on a machine with no terminal it
-// would try to take the screen.
-func TestBareCortexAgentopPrintsUsage(t *testing.T) {
+// A bare `cortex` opens the viewer, which is right at a prompt and wrong in a
+// container, a CI step or a pipeline: a TUI there fails with an error about the
+// terminal instead of saying what to run. Usage on stderr and exit 2 is the answer.
+//
+// A test process never has a terminal, so this is the path a plain `Main(nil)` takes
+// here — which is also why the viewer row cannot be tested in-process.
+func TestBareInvocationWithNoTerminalPrintsUsage(t *testing.T) {
 	t.Setenv(shimenv.Mark, "")
 	os.Unsetenv(shimenv.Mark)
+	// Not moca: that row starts the proxy instead, and it is tested separately.
+	t.Setenv("MOCA_EGRESS_CONTROL_SOCK", "")
 
-	// Main writes usage to stderr; capture it.
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +101,7 @@ func TestBareCortexAgentopPrintsUsage(t *testing.T) {
 	go func() { got <- readAll(t, r) }()
 	saved := os.Stderr
 	os.Stderr = w
-	code := Main([]string{"/usr/local/bin/cortex", "agentop"}, nil)
+	code := Main([]string{"/usr/local/bin/cortex"}, nil)
 	os.Stderr = saved
 	w.Close()
 	out := string(<-got)
@@ -107,11 +109,108 @@ func TestBareCortexAgentopPrintsUsage(t *testing.T) {
 	if code != 2 {
 		t.Errorf("exit code %d, want 2", code)
 	}
-	if !strings.Contains(out, "agentop observe") {
-		t.Errorf("want the usage block, got:\n%s", out)
+	if !strings.Contains(out, "cortex serve") || !strings.Contains(out, "cortex observe") {
+		t.Errorf("want the root usage naming serve and observe, got:\n%s", out)
 	}
-	if strings.Contains(out, "will stop doing this") {
-		t.Errorf("printed bare agentop's deprecation notice for a spelling that was never deprecated:\n%s", out)
+}
+
+// TestBareInvocationOnAMocaHostServes is the moca row.
+//
+// moca starts its shared egress proxy with the control socket in the environment and
+// nothing on the command line. A bare `cortex` opening a viewer there would leave the
+// host with no egress proxy, so the socket has to win over both the viewer and the
+// no-terminal usage.
+func TestBareInvocationOnAMocaHostServes(t *testing.T) {
+	t.Setenv("MOCA_EGRESS_CONTROL_SOCK", "/run/moca/egress.sock")
+	var got []string
+	called := false
+	SetServe(func(args []string) int { called = true; got = args; return 0 })
+	defer SetServe(nil)
+
+	if code := Main([]string{"/usr/local/bin/cortex"}, nil); code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if !called {
+		t.Fatal("a bare cortex with the moca socket set did not start the proxy")
+	}
+	if len(got) != 0 {
+		t.Errorf("serve got %q, want no arguments", got)
+	}
+}
+
+// TestLegacyFlagsOnlyStartsTheProxySilently is the row that keeps every released
+// install working.
+//
+// Service units, an old supervisor restarting its child, containers, install.ps1 and
+// setup's own calls all run `cortex --config X` with no `serve`. A released cortex
+// reads `serve` as a stray word, so the published installers cannot switch — which is
+// why this form is permanent and prints nothing. A warning here would appear on every
+// normal install.
+func TestLegacyFlagsOnlyStartsTheProxySilently(t *testing.T) {
+	t.Setenv("MOCA_EGRESS_CONTROL_SOCK", "")
+	var got []string
+	SetServe(func(args []string) int { got = args; return 0 })
+	defer SetServe(nil)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = w
+	code := Main([]string{"/usr/local/bin/cortex"}, []string{"--supervise", "--config", "/x/config.yaml"})
+	os.Stderr = saved
+	w.Close()
+	out := string(readAll(t, r))
+
+	if code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if want := "--supervise --config /x/config.yaml"; strings.Join(got, " ") != want {
+		t.Errorf("serve got %q, want %q — every argument must reach the proxy", got, want)
+	}
+	if out != "" {
+		t.Errorf("the legacy form must print nothing, got:\n%s", out)
+	}
+}
+
+// TestServeCommandPassesTheRest is the `serve` row: the word is consumed, the flags
+// are not.
+func TestServeCommandPassesTheRest(t *testing.T) {
+	var got []string
+	SetServe(func(args []string) int { got = args; return 0 })
+	defer SetServe(nil)
+
+	if code := Main([]string{"/usr/local/bin/cortex"}, []string{"serve", "--config", "/x.yaml"}); code != 0 {
+		t.Errorf("exit code %d, want 0", code)
+	}
+	if want := "--config /x.yaml"; strings.Join(got, " ") != want {
+		t.Errorf("serve got %q, want %q", got, want)
+	}
+}
+
+// TestUnknownCommandExitsTwo: a first word that is neither a flag nor a command is a
+// typo, and the message has to list what is available — install.sh reads exit 2 from
+// `setup --help` on an agentop that predates setup, so the code matters too.
+func TestUnknownCommandExitsTwo(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = w
+	code := Main([]string{"/usr/local/bin/cortex"}, []string{"frobnicate"})
+	os.Stderr = saved
+	w.Close()
+	out := string(readAll(t, r))
+
+	if code != 2 {
+		t.Errorf("exit code %d, want 2", code)
+	}
+	for _, want := range []string{`unknown command "frobnicate"`, "serve", "doctor"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("message omits %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -152,4 +251,63 @@ func TestShimEnvChildEnvReplacesRatherThanAppends(t *testing.T) {
 	if !strings.Contains(strings.Join(env, "\n"), "PATH=/bin") {
 		t.Error("ChildEnv dropped an unrelated variable")
 	}
+}
+
+// TestNamespacedSpellingFromADevChannelShimStillRuns is the dev-channel row.
+//
+// #2311 reached the dev channel on 2026-12-02, so `install.sh --ref=main` and a
+// dev-channel `agentop update` put a shim on disk that execs `cortex agentop <sub>`.
+// Without the drop in Main, every command on those machines answers
+// `unknown command "agentop"` until the next update, and no install order helps: the
+// broken pair is a new cortex beside an older shim.
+func TestNamespacedSpellingFromADevChannelShimStillRuns(t *testing.T) {
+	t.Setenv(shimenv.Mark, "")
+	os.Unsetenv(shimenv.Mark)
+	t.Setenv("MOCA_EGRESS_CONTROL_SOCK", "")
+
+	run := func(t *testing.T, args []string) (int, string) {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Read while Main writes: the root usage is larger than a Windows pipe buffer,
+		// so a read started afterwards leaves Main blocked in its write for good.
+		got := make(chan []byte, 1)
+		go func() { got <- readAll(t, r) }()
+		saved := os.Stderr
+		os.Stderr = w
+		code := Main([]string{"/usr/local/bin/cortex"}, args)
+		os.Stderr = saved
+		w.Close()
+		return code, string(<-got)
+	}
+
+	t.Run("the word is dropped and the rest dispatches", func(t *testing.T) {
+		code, out := run(t, []string{"agentop", "frobnicate"})
+		if code != 2 {
+			t.Errorf("exit code %d, want 2", code)
+		}
+		// The error must name what the user's shim actually asked for, not the word
+		// this code removed: a test asserting only exit 2 would pass with no drop.
+		if !strings.Contains(out, `unknown command "frobnicate"`) {
+			t.Errorf("want the error to name frobnicate, got:\n%s", out)
+		}
+		if strings.Contains(out, `unknown command "agentop"`) {
+			t.Errorf("the agentop word was not dropped:\n%s", out)
+		}
+		if !strings.Contains(out, "is now") {
+			t.Errorf("want a notice telling the user to update, got:\n%s", out)
+		}
+	})
+
+	t.Run("the word alone prints usage, as it did before", func(t *testing.T) {
+		code, out := run(t, []string{"agentop"})
+		if code != 2 {
+			t.Errorf("exit code %d, want 2", code)
+		}
+		if !strings.Contains(out, "cortex serve") {
+			t.Errorf("want the root usage, got:\n%s", out)
+		}
+	})
 }
