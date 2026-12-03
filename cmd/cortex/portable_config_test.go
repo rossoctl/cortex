@@ -488,3 +488,23 @@ func TestSetupPortable_RefusesANonLoopbackForwardHostWithTheSwitchOn(t *testing.
 		})
 	}
 }
+
+// TestSetupPortable_RefusesASymlinkedRoot. RefuseDir judges the path string, so a
+// .cortex-portable that links to an empty directory elsewhere passed, and setup chmod'd
+// the target and wrote the config, CA and history there.
+func TestSetupPortable_RefusesASymlinkedRoot(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(run, portable.DirName)); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	var out strings.Builder
+	_, err := setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a symlinked %s: err = %v, want a refusal naming the link", portable.DirName, err)
+	}
+	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+		t.Errorf("setup wrote through the link into %s: %v", elsewhere, ents)
+	}
+}

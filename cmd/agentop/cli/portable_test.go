@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	iofs "io/fs"
 	"os"
 	"path/filepath"
@@ -286,8 +289,15 @@ func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
 		}
 		after := portableFingerprint(t, home)
 		for p, v := range after {
-			if before[p] != v {
+			if b, ok := before[p]; !ok || b != v {
 				written = append(written, p)
+			}
+		}
+		// And what is GONE: a callback that deleted the transcript fixture changed the
+		// home as surely as one that wrote to it.
+		for p := range before {
+			if _, ok := after[p]; !ok {
+				written = append(written, "removed "+p)
 			}
 		}
 
@@ -322,7 +332,7 @@ func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
 	}
 }
 
-// portableFingerprint is every path under root with its size and mode.
+// portableFingerprint is every path under root with its size, mode and content digest.
 func portableFingerprint(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -336,7 +346,15 @@ func portableFingerprint(t *testing.T, root string) map[string]string {
 			out[path] = "unreadable"
 			return nil //nolint:nilerr // recorded, so it cannot hide a change
 		}
-		out[path] = fmt.Sprintf("%d %s", info.Size(), info.Mode())
+		sum := "unreadable"
+		if info.Mode().IsRegular() {
+			if b, rerr := os.ReadFile(path); rerr == nil {
+				sum = fmt.Sprintf("%x", sha256.Sum256(b))
+			}
+		} else {
+			sum = "not-regular"
+		}
+		out[path] = fmt.Sprintf("%d %s %s", info.Size(), info.Mode(), sum)
 		return nil
 	})
 	return out
@@ -409,12 +427,17 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 	portableResolved = nil
 	run := t.TempDir()
 	t.Chdir(run)
-	if got, err := portableResolvePorts(); err != nil || got != portable.DefaultPorts() {
-		t.Errorf("no directory at all: %+v, %v; want the default block", got, err)
+	// No instance here: NOT the default block, which another directory's portable Cortex
+	// may be serving on.
+	if _, err := portableResolvePorts(); !errors.Is(err, errNoPortableInstance) {
+		t.Errorf("no directory at all: err = %v, want errNoPortableInstance", err)
 	}
 	p := portable.PathsFor(filepath.Join(run, portable.DirName))
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := portableResolvePorts(); !errors.Is(err, errNoPortableInstance) {
+		t.Errorf("a directory with no descriptor: err = %v, want errNoPortableInstance", err)
 	}
 	d := portable.Descriptor{Dir: p.Dir, PortBase: 49200, Schema: portable.Schema}
 	b, err := d.Marshal()
@@ -445,5 +468,86 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 	// "start it again" was a dead end.
 	if err != nil && (!strings.Contains(err.Error(), "move or remove") || strings.Contains(err.Error(), "to rewrite it")) {
 		t.Errorf("the refusal does not say to move or remove the directory: %v", err)
+	}
+}
+
+// TestPortableExplicitEndpoint: a command that names its endpoint needs no discovery, so
+// the no-instance refusal does not apply to it.
+func TestPortableExplicitEndpoint(t *testing.T) {
+	for args, want := range map[string]bool{
+		"--cortex-stats-url http://127.0.0.1:47902/ -- claude": true,
+		"--cortex-stats-url=http://x/":                         true,
+		"-endpoint http://127.0.0.1:47901/":                    true,
+		"-- claude --endpoint x":                               false,
+		"--print":                                              false,
+		"--help":                                               true,
+		"-h":                                                   true,
+	} {
+		if got := portableExplicitEndpoint(strings.Fields(args)); got != want {
+			t.Errorf("portableExplicitEndpoint(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
+// TestPortableRM_RefusesASymlinkedDirectory: rm compares the directory it approved with
+// the one it deletes, and a link at that path is not a directory it may delete.
+func TestPortableRM_RefusesASymlinkedDirectory(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(run, portable.DirName)); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	keep := filepath.Join(elsewhere, "keep")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	if code := runPortableRM([]string{"--yes"}, &out, &errOut); code != 1 {
+		t.Errorf("exit %d, want 1\n%s", code, errOut.String())
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("rm followed the link and deleted %s: %v", keep, err)
+	}
+}
+
+// TestPortableRM_DeletesOnlyTheDirectoryItApproved. The descriptor is read, then the
+// question waits; a rename of the approved directory and a new directory at the same path
+// during that wait must not inherit the approval. RemoveAll would have deleted the new one.
+func TestPortableRM_DeletesOnlyTheDirectoryItApproved(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := portable.Descriptor{Dir: p.Dir, Schema: portable.Schema}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := portableRMAsk
+	t.Cleanup(func() { portableRMAsk = prev })
+	portableRMAsk = func(io.Writer, io.Reader, string) (bool, bool) {
+		// While the question waits: the approved directory moves away, another takes its path.
+		if err := os.Rename(p.Dir, p.Dir+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p.Dir, "somebody-elses"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return true, true
+	}
+	var out, errOut strings.Builder
+	if code := runPortableRM(nil, &out, &errOut); code != 1 {
+		t.Errorf("exit %d, want 1\n%s%s", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(p.Dir, "somebody-elses")); err != nil {
+		t.Errorf("rm deleted the directory that took the approved one's path: %v", err)
 	}
 }

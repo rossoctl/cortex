@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"net"
@@ -147,7 +148,17 @@ func fingerprint(t *testing.T, root string) map[string]string {
 			out[path] = "dir " + info.Mode().String()
 			return nil
 		}
-		out[path] = fmt.Sprintf("%d %s", info.Size(), info.Mode().String())
+		// The CONTENT too, by digest: a same-length overwrite -- the decoy install's
+		// config.yaml rewritten in place -- keeps size and mode and would pass unseen.
+		sum := "unreadable"
+		if info.Mode().IsRegular() {
+			if b, rerr := os.ReadFile(path); rerr == nil {
+				sum = fmt.Sprintf("%x", sha256.Sum256(b))
+			}
+		} else {
+			sum = "not-regular"
+		}
+		out[path] = fmt.Sprintf("%d %s %s", info.Size(), info.Mode().String(), sum)
 		return nil
 	})
 	if err != nil {

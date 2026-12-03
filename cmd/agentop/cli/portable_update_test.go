@@ -476,6 +476,20 @@ func TestPortableUpdate_CheckExitCodes(t *testing.T) {
 			t.Errorf("--check when current = %d, want 0\n%s%s", code, out.String(), errOut.String())
 		}
 	})
+	t.Run("the release list cannot be reached", func(t *testing.T) {
+		f := newPortableFakeRelease(t, "v1.2.0", []byte("new"), now.Add(-7*time.Hour))
+		f.install(t)
+		setPortableVersionForTest(t, "v1.1.0")
+		down := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(down.Close)
+		latestReleaseURL = down.URL + "/releases/latest" // f.install's cleanup restores it
+		var out, errOut strings.Builder
+		// 1, not 0: a script reads 0 as "current, nothing to do".
+		if code := runPortableUpdate([]string{"--check"}, &out, &errOut); code != 1 {
+			t.Errorf("--check that could not reach the release list = %d, want 1\n%s%s",
+				code, out.String(), errOut.String())
+		}
+	})
 	t.Run("--check with --force is a usage error", func(t *testing.T) {
 		var out, errOut strings.Builder
 		if code := runPortableUpdate([]string{"--check", "--force"}, &out, &errOut); code != 2 {

@@ -31,10 +31,14 @@ func writePortableDescriptor(p portable.Paths, ports portable.Ports) error {
 			p.PID, perr, p.PID)
 	}
 	if pid > 0 && pid != os.Getpid() && portablePIDAlive(pid) {
-		return fmt.Errorf(portable.SpellFormat(os.Args[0], "portable mode: %s records pid %d, which is still running: another "+
-			"`cortex --portable` is serving this directory. Stop it with `kill %d` (or Ctrl-C in "+
-			"its terminal) and start again. If no Cortex is running here, delete %s"),
-			p.PID, pid, pid, p.PID)
+		// Says what is KNOWN: a process with that pid is alive (or cannot be probed). After an
+		// unclean exit the OS can reuse the pid for something unrelated, so this names no
+		// kill command for a process whose identity is unverified.
+		return fmt.Errorf(portable.SpellFormat(os.Args[0], "portable mode: %s records pid %d, and a "+
+			"process with that pid is running (or cannot be checked from here). It may be another "+
+			"`cortex --portable` serving this directory: if so, stop that one first (Ctrl-C in its "+
+			"terminal). If no Cortex is running here, the pid has been reused by something else; "+
+			"delete %s and start again"), p.PID, pid, p.PID)
 	}
 	created := time.Now().UTC()
 	if old, err := portable.ReadDescriptor(p.Descriptor); err == nil && !old.CreatedAt.IsZero() {

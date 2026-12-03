@@ -130,6 +130,30 @@ func portablePorts() portable.Ports {
 	return d.PortsOf()
 }
 
+// errNoPortableInstance is portableResolvePorts' answer for a directory where no portable
+// Cortex has run: a refusal, unless the command named its endpoint explicitly.
+var errNoPortableInstance = errors.New("no portable Cortex has run in this directory")
+
+// portableExplicitEndpoint reports whether args need no discovered endpoint: they name
+// the proxy's endpoint themselves (exec's --cortex-stats-url, observe's --endpoint), or
+// they ask for the command's help, which must print in a directory with no instance too.
+func portableExplicitEndpoint(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		n := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
+		if strings.HasPrefix(a, "-") && (n == "cortex-stats-url" || n == "endpoint" || n == "h" || n == "help") {
+			return true
+		}
+	}
+	return false
+}
+
+// portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
+// is exactly the window the identity check before RemoveAll covers.
+var portableRMAsk = portableAsk
+
 // portableResolved is the block portableResolvePorts settled on for this command, or nil
 // before it has run. Set once, by Main, before a client command is dispatched.
 var portableResolved *portable.Ports
@@ -150,7 +174,11 @@ func portableResolvePorts() (portable.Ports, error) {
 		return d.PortsOf(), nil
 	}
 	if _, serr := os.Lstat(p.Descriptor); errors.Is(serr, os.ErrNotExist) {
-		return portable.DefaultPorts(), nil
+		// NOT the default block. Another directory's portable Cortex may be serving on it,
+		// and `exec` here would then route this directory's agent through that one --
+		// its history recorded in a directory the user is not standing in.
+		return portable.Ports{}, fmt.Errorf(portableSpellf("%w: %s has no %s. Start one here with "+
+			"`cortex --portable` first"), errNoPortableInstance, p.Dir, portable.DescriptorFile)
 	}
 	// The fix named is the one that works: `cortex --portable` will not adopt a directory
 	// whose descriptor it cannot read, and `rm` will not delete one, so "start it again"
@@ -250,6 +278,14 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 	}
 	// READ, not stat'd: an empty file or a directory by that name proves nothing, and this
 	// is the check that stands between a $PWD-derived path and os.RemoveAll.
+	// The directory the descriptor was read from, so the removal below can confirm it is
+	// still the same filesystem object after the question: a rename and a new directory at
+	// this path while the prompt waits must not inherit the approval.
+	approved, aerr := os.Lstat(p.Dir)
+	if aerr != nil || !approved.IsDir() {
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %s is not a directory; nothing was deleted\n"), p.Dir)
+		return 1
+	}
 	if _, derr := portable.ReadDescriptor(p.Descriptor); derr != nil {
 		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %s has no %s that this version can ")+
 			"read, so Cortex cannot tell that it created it. Nothing was deleted; remove it "+
@@ -259,7 +295,7 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 	if !yes {
 		_, _ = fmt.Fprintf(stdout, "This deletes %s and everything in it, including the session\n"+
 			"history (raw prompts and completions) and the cost ledger.\n", p.Dir)
-		ok, asked := portableAsk(stdout, os.Stdin, "Delete it? [y/N] ")
+		ok, asked := portableRMAsk(stdout, os.Stdin, "Delete it? [y/N] ")
 		if !asked {
 			_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable rm: there is nobody to ask; pass --yes"))
 			return 1
@@ -268,6 +304,11 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, "Not deleted.")
 			return 0
 		}
+	}
+	if now, nerr := os.Lstat(p.Dir); nerr != nil || !os.SameFile(approved, now) {
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %s changed while the question "+
+			"waited (it is not the directory whose descriptor was read). Nothing was deleted.\n"), p.Dir)
+		return 1
 	}
 	if err := os.RemoveAll(p.Dir); err != nil {
 		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %v\n"), err)
@@ -366,6 +407,12 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	}
 	if *check {
 		tag, why := portableOfferableRelease(ctx, version)
+		if why == portableNoReleaseList {
+			// A check that could not look is a failed check, exit 1 as the usage says --
+			// not "current", which a script would read as nothing to do.
+			_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update --check: ")+why)
+			return 1
+		}
 		if tag == "" {
 			_, _ = fmt.Fprintln(stdout, why)
 			return 0

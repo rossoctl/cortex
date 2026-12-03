@@ -160,6 +160,15 @@ type portableDirStateResult struct {
 // of authorship that makes `--portable rm`'s os.RemoveAll of a $PWD-derived path
 // defensible, so a directory without one must not become one that has one.
 func portableDirState(p portable.Paths) (portableDirStateResult, error) {
+	// THE ROOT ITSELF, NOT FOLLOWED. RefuseDir judges the path string; a .cortex-portable
+	// that is a symlink to an empty directory elsewhere passed it, and setup then chmod'd
+	// the target and wrote the config, CA and history there -- outside the directory the
+	// listing names.
+	if fi, lerr := os.Lstat(p.Dir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return portableDirStateResult{}, fmt.Errorf("portable mode refuses this directory: %s is "+
+			"a symbolic link, so what it writes would land wherever the link points rather than "+
+			"in the directory the listing names. Remove the link, or run from another directory", p.Dir)
+	}
 	entries, err := os.ReadDir(p.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return portableDirStateResult{}, nil

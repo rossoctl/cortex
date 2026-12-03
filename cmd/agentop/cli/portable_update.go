@@ -170,10 +170,14 @@ func portableWriteStamp(path string) {
 
 // portableOfferableRelease is the newest release worth offering over self, or "" and the
 // reason there is none.
+// portableNoReleaseList is portableOfferableRelease's answer when it could not look at
+// all, which `update --check` reports as a failure rather than as "current".
+const portableNoReleaseList = "could not reach the release list; keeping this build"
+
 func portableOfferableRelease(ctx context.Context, self string) (tag, why string) {
 	latest := portableLatestRelease()
 	if latest == "" {
-		return "", "could not reach the release list; keeping this build"
+		return "", portableNoReleaseList
 	}
 	if !updatestatus.IsRelease(self) {
 		// A dev build, or a main-channel build, can be AHEAD of every release. Offering

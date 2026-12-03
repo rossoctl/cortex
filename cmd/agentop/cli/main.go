@@ -315,11 +315,15 @@ func Main(prefix, args []string) int {
 			// read must not quietly become the default block. Read once, here, and the
 			// answer kept: a second read later could fail or see another start's rewrite.
 			ports, err := portableResolvePorts()
-			if err != nil {
+			switch {
+			case errors.Is(err, errNoPortableInstance) && portableExplicitEndpoint(args[1:]):
+				// The command named its endpoint, or asked for its help; nothing to discover.
+			case err != nil:
 				fmt.Fprintf(os.Stderr, portableSpellf("cortex --portable %s: %v\n"), args[0], err)
 				return 1
+			default:
+				portableResolved = &ports
 			}
-			portableResolved = &ports
 		}
 		switch args[0] {
 		case "rm":
