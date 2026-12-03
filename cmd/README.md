@@ -1,7 +1,20 @@
 # Cortex binaries
 
-Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` TUI.
+Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` shim.
 The table below shows which are published.
+
+`cortex` carries the agentop commands as well: `cortex agentop <sub>` runs
+[`agentop/cli`](agentop/cli/), the TUI and the setup, service, doctor, update,
+configure, cost and export commands. `agentop` is a small shim that execs
+`cortex agentop "$@"`, so every existing `agentop …` command, script and service unit
+keeps working. One binary means one version number: two of them could disagree about
+each other, and did — see
+[issue #2304](https://github.com/rossoctl/cortex/issues/2304).
+
+The shim finds its `cortex` beside itself first and then on `PATH`. Beside first is
+what makes `install.sh` work: it stages both binaries in one directory and runs the
+staged `agentop setup --from <stage>` from inside it, before anything is on `PATH`.
+
 Proxy and envoy each pin one deployment shape and refuse a mismatching
 `mode:` at boot. Mode is selected at
 build time by which binary you run, not at runtime via a flag. The `authbridge-lite`
@@ -19,13 +32,20 @@ tags, `cpex` is `cortex` built with cgo and the `cpex` tag (see
 | `cortex-extproc` _(image of `cortex-envoy`; `cmd/cortex-envoy/Dockerfile.extproc`)_ | `envoy-sidecar` | gRPC ext_proc on `:9090` (a platform runs its own Envoy) | the `envoy` profile | `ghcr.io/rossoctl/cortex/cortex-extproc`. cortex-envoy alone, distroless static, no Envoy and no shell. The name follows the product, because no other repository selects it by name yet. `authbridge-envoy` does not change |
 | `authbridge-lite` _(build variant of `cortex`)_ | `proxy-sidecar` | HTTP forward + reverse proxies | lite — `cortex` built with the `lite` profile, a sidecar minimum (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge-lite` |
 | `authbridge-cpex` _(build variant of `cortex`; [`cortex-cpex/`](cortex-cpex/) holds its Dockerfile and FFI pins)_ | `proxy-sidecar` | HTTP forward + reverse proxies | the `cpex` profile: sidecar plugins + `cpex` (needs cgo; links `libcpex_ffi.a` from the CPEX release pinned in `CPEX_FFI_VERSION`) | `ghcr.io/rossoctl/cortex/authbridge-cpex` |
-| [`agentop/`](agentop/) | n/a | n/a | n/a | not published as an image; released as a standalone binary by `release-binaries.yaml` |
+| [`agentop/`](agentop/) — the shim; [`agentop/cli/`](agentop/cli/) is the commands, linked into `cortex` | n/a | n/a | n/a | not published as an image; released as a binary by `release-binaries.yaml` |
 
 Each sidecar binary directory contains `main.go`, `go.mod`/`go.sum`,
 `Dockerfile`, and `entrypoint.sh`; `agentop/` has neither a Dockerfile nor an
 entrypoint, since it ships as a binary rather than an image, and `cortex-cpex/`
 has no Go code — only the image's `Dockerfile`, `entrypoint.sh` and the
-`CPEX_FFI_*` pins. The images carry the authbridge
+`CPEX_FFI_*` pins. `cortex/go.mod` replaces `github.com/rossoctl/cortex/cmd/agentop`
+with `../agentop`, as it does `core`: CI and the Dockerfiles build with `GOWORK=off`,
+where only the replace resolves it.
+
+The agentop commands add about 9 MB to every `cortex` build, the images included —
+mostly `sigstore-go`, which `agentop update` uses to verify a release's provenance.
+Against that, a laptop installs one 74 MB binary and a 2 MB shim instead of 65 MB plus
+25 MB. The images carry the authbridge
 binary and — for the envoy variant — the Envoy proxy itself. There is
 no bundled `spiffe-helper` daemon and no `SPIRE_ENABLED` gate: SVIDs
 are fetched in-process by `core/spiffe`'s Provider over the SPIRE

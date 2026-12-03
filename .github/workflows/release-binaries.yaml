@@ -1,7 +1,9 @@
 name: Release binaries
 
-# Cross-compiles the standalone `agentop` and `cortex` binaries and
-# attaches them (with SHA-256 checksums) to the GitHub Release for a `v*` tag.
+# Cross-compiles the `cortex` and `agentop` binaries and attaches them (with
+# SHA-256 checksums) to the GitHub Release for a `v*` tag. `cortex` carries the
+# agentop commands too (cmd/agentop/cli); `agentop` is the shim that execs
+# `cortex agentop`, so there is one version number for both.
 # Both are pure-Go (CGO_ENABLED=0); each cmd module resolves core via its
 # `replace => ../../core`, so builds run per-module with GOWORK=off — no
 # workspace needed. workflow_dispatch runs a dry build that only uploads
@@ -184,11 +186,14 @@ jobs:
             os="${target%/*}"; arch="${target#*/}"
             bin="agentop"; [ "${os}" = windows ] && bin="agentop.exe"
 
-            echo "==> agentop ${os}/${arch}"
+            # No -X main.version: the shim has no version of its own to stamp. It
+            # execs the cortex beside it, and that binary answers --version — which is
+            # the point of merging them, so that the two cannot disagree.
+            echo "==> agentop ${os}/${arch} (shim)"
             ( cd cmd/agentop && \
               GOWORK=off CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" \
               go build -trimpath \
-                -ldflags "-s -w -X main.version=${VERSION}" \
+                -ldflags "-s -w" \
                 -o "${GITHUB_WORKSPACE}/dist/${bin}" . )
             pack "${os}" "dist/agentop_${TAG}_${os}_${arch}" "${bin}"
 
@@ -416,8 +421,11 @@ jobs:
               echo "::warning::Could not list the changes since the previous release; publishing ${TAG} without them."
             fi
           fi
-          add 'Prebuilt `agentop` and `cortex` binaries for linux and macOS (amd64/arm64),'
+          add 'Prebuilt `cortex` and `agentop` binaries for linux and macOS (amd64/arm64),'
           add 'and a Windows preview (see below).'
+          add '`cortex` now carries the agentop commands as well: `cortex agentop <sub>`.'
+          add '`agentop` is a small shim that execs it, so every `agentop …` command,'
+          add 'script and service unit keeps working and both report one version.'
           # The laptop cpex build is gone. Drop this, and the cortex-cpex_* copies above,
           # once no supported release ships a cpex laptop build.
           add 'The laptop cpex build is removed. `cortex-cpex_*` is a copy of `cortex_*`,'
@@ -445,7 +453,7 @@ jobs:
           add ''
           add 'Verify downloads with `sha256sum -c checksums.txt`, which lists the `.zip` files too.'
           add 'On macOS, clear the Gatekeeper quarantine after extracting:'
-          add '`xattr -dr com.apple.quarantine ./agentop`.'
+          add '`xattr -dr com.apple.quarantine ./cortex ./agentop`.'
           # Whoever is asked to try a release candidate lands on this page, and the
           # one-liner they already know will not install it.
           if [ -n "${prerelease}" ]; then
@@ -474,8 +482,9 @@ jobs:
             add 'Install with:'
             add '    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --ref=main'
             add ''
-            add 'Each binary reports its own build (`agentop --version` -> `main-<sha>`). For a'
-            add 'supported install, use the plain one-liner, which installs the newest stable release.'
+            add 'The build is reported as `main-<sha>`, by `cortex --version` and by'
+            add '`agentop --version`, which asks the same binary. For a supported install, use'
+            add 'the plain one-liner, which installs the newest stable release.'
           fi
           # Windows (#1520), after the channel-specific block above, which replaces the notes
           # on main-latest: every release with Windows archives keeps this guidance.

@@ -95,7 +95,7 @@ func TestJSON_PerTokenRatesSurvive(t *testing.T) {
 	}
 }
 
-// agentop's runningConfig (cmd/agentop/local_endpoint.go) fetches /config and
+// agentop's runningConfig (cmd/agentop/cli/local_endpoint.go) fetches /config and
 // unmarshals the redacted body into the typed config.Config. This pins that
 // contract for the non-string fields that carry sensitive stems today — the
 // per-token rates — via a Marshal → redact.JSON → Unmarshal round trip.

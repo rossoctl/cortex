@@ -426,8 +426,12 @@ param(
             Add-ToUserPath $InstallDir
         }
 
+        # cortex.exe now holds the agentop commands too, and on Windows the agentop
+        # shim runs it as a child rather than replacing itself with it. So the process
+        # holding cortex.exe open may be the proxy OR any running agentop command, and
+        # the remedy has to name both rather than assume `cortex --local`.
         if ($inUse -contains 'cortex.exe') {
-            Write-Step 'cortex.exe was in use or could not be written. A cortex that is running is still the old version: restart it to run the new one (Ctrl-C in its terminal, then cortex --local).'
+            Write-Step 'cortex.exe was in use or could not be written. Whatever runs it keeps the old version until it exits: a proxy (Ctrl-C in its terminal, then cortex --local), or an agentop command, since agentop runs cortex.exe. What starts next gets the new one.'
         }
         if ($inUse -contains 'agentop.exe') {
             Write-Step 'agentop.exe was in use or could not be written. What runs it now (an agentop exec session, agentop observe) keeps the old version until it exits; what starts next gets the new one.'
