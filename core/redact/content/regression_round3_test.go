@@ -66,6 +66,13 @@ func TestRound3_CommandPasswords(t *testing.T) {
 		{"username admin password 0 Correct Horse9 battery", "Horse9 battery"}, // the rest of the line, not its first word
 		{"enable password\t0 " + pw, pw},
 		{"ldappasswd -x -D cn=admin -w Adm1nPw9 -s " + pw + " uid=bob,dc=x", pw},
+		// From the bot review: both of ldappasswd's passwords, in either order, and with -w too.
+		{"ldappasswd -a Qz8Wk3Lp9Vb5 -s " + pw + " cn=bob", pw},
+		{"ldappasswd -a Qz8Wk3Lp9Vb5 -s " + pw + " cn=bob", "Qz8Wk3Lp9Vb5"},
+		{"ldappasswd -s " + pw + " -a Qz8Wk3Lp9Vb5 cn=bob", pw},
+		{"ldappasswd -s " + pw + " -a Qz8Wk3Lp9Vb5 cn=bob", "Qz8Wk3Lp9Vb5"},
+		{"ldappasswd -x -w Adm1nPw9 -a Qz8Wk3Lp9Vb5 -s " + pw + " cn=bob", "Qz8Wk3Lp9Vb5"},
+		{"ldappasswd -x -w Adm1nPw9 -a Qz8Wk3Lp9Vb5 -s " + pw + " cn=bob", "Adm1nPw9"},
 	}, []string{
 		"redis-cli -a",
 		"redis-cli -h cache -a $REDIS_PASSWORD ping",

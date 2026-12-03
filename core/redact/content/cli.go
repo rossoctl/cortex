@@ -115,10 +115,16 @@ var cliRules = []*anchored{
 		check: cliPassword,
 	},
 	{
-		// ldappasswd's own: -s the new password, -a the old one. Not the other tools' -s, a
-		// search scope.
+		// ldappasswd's own: -a the old password, and -s the new one (below). Not the other
+		// tools' -s, a search scope. Two rules, not one: a rule matches once per command, and
+		// "-a old -s new" (changing your own password) holds both.
 		cat: catPassword, triggers: []string{"ldappasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
-		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?-[as][ \t]+` + argValue),
+		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?-a[ \t]+` + argValue),
+		check: cliPassword,
+	},
+	{
+		cat: catPassword, triggers: []string{"ldappasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
+		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?-s[ \t]+` + argValue),
 		check: cliPassword,
 	},
 	{
