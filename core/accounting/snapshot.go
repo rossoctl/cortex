@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/rossoctl/accountant/host/snapshot"
 )
 
 // snapshotEvery is how often the Tracker state is saved while the process runs. A SIGKILL loses
@@ -28,9 +29,10 @@ const snapshotMaxAge = time.Hour
 // starts fresh. A var so a test can lower it.
 var snapshotMaxBytes = 20 << 20 // 20 MiB
 
-// snapshotFileOverhead is what the file holds besides the encoded state: the JSON object, its two
-// keys and the savedAt timestamp, with room to spare.
-const snapshotFileOverhead = 128
+// snapshotFileOverhead is what the file holds besides the encoded state: accountant/host/snapshot's
+// own JSON object and keys (savedAt, format, state, extra) plus the one "siblings" key nested
+// inside extra, with room to spare.
+const snapshotFileOverhead = 192
 
 // snapshotStateBudget is the most state bytes that fit a file of fileMax bytes. The file carries the
 // state as base64, a third larger than the state, so the state budget is three quarters of what is
@@ -44,16 +46,11 @@ func snapshotStateBudget(fileMax int) int {
 // trim (the library writes only the version trimSnapshot knows).
 var trimSnapshotFn = trimSnapshot
 
-// snapshotFile is the file's form. State is accountant.Trackers.Snapshot's JSON, which encoding/json
-// writes as base64 for a []byte. SavedAt is checked, not the file's mtime: a copy or a restore
-// from backup changes the mtime and leaves the content's age as it was. Siblings is
-// siblingStore.export's own JSON (sibling.go): hashes, sizes, times and lifetimes only, no
-// content (R2), so a sibling known before a restart is still known after one (context-guru#1603).
-type snapshotFile struct {
-	SavedAt  time.Time                         `json:"savedAt"`
-	State    []byte                            `json:"state"`
-	Siblings map[string]map[string]siblingWire `json:"siblings,omitempty"`
-}
+// snapshotExtraKey is Payload.Extra's key for the sibling store: hashes, sizes, times and
+// lifetimes only, no content (R2), so a sibling known before a restart is still known after one
+// (context-guru#1603). accountant/host/snapshot never reads inside Extra's values (its own doc
+// comment); this package owns the key name and the shape under it.
+const snapshotExtraKey = "siblings"
 
 // saveLoop saves the state every snapshotEvery until Close.
 func (h *Host) saveLoop() {
@@ -78,8 +75,10 @@ func (h *Host) saveLoop() {
 	}
 }
 
-// save writes the snapshot atomically: a temp file in the same directory, synced, then a rename,
-// so a reader never sees half a file. Mode 0600: the state holds no content, but it holds session ids.
+// save writes the snapshot through accountant/host/snapshot.Save, which does the atomic
+// temp-file-then-rename dance (synced before the rename, mode 0600: the state holds no content,
+// but it holds session ids) every host built on accountant needs, instead of each writing it by
+// hand (accountant#150).
 //
 // The siblings are budgeted BEFORE the tracker state, not after (review finding): the state
 // reaches snapshotMaxBytes on ordinary long-running use (snapshotMaxBytes's own doc comment), and
@@ -89,6 +88,11 @@ func (h *Host) saveLoop() {
 // could still credit (siblingOneHourTTL), which bounds them to about an hour of activity rather
 // than by thread count; siblingsShareCap below is a second, hard bound (half the file) in case
 // even that is large.
+//
+// The size cap and the trim itself stay here, not in the shared package: trimming means
+// understanding the payload's own internal shape (which thread is oldest, which sibling entry is
+// largest), which accountant/host/snapshot deliberately does not have (its own doc comment). It
+// only carries the bytes a host hands it.
 func (h *Host) save() error {
 	now := h.now()
 	siblings := h.siblings.export(now)
@@ -142,44 +146,19 @@ func (h *Host) save() error {
 	} else {
 		h.snapshotTooBig = false
 	}
-	data, err := json.Marshal(snapshotFile{SavedAt: now.UTC(), State: state, Siblings: siblings})
-	if err != nil {
-		return err
+	payload := snapshot.Payload{
+		SavedAt: now.UTC(),
+		State:   state,
+		Extra:   map[string]json.RawMessage{snapshotExtraKey: siblingsRaw},
 	}
-	dir := filepath.Dir(h.snapshotPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(h.snapshotPath)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name) // a no-op once the rename has moved it
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	// Synced before the rename, or a power loss can leave the renamed file empty (#1547).
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, h.snapshotPath)
+	return snapshot.Save(h.snapshotPath, payload)
 }
 
 // restore loads the saved state. A missing file is a first start and says nothing. A corrupt or
 // stale one starts fresh with one WARN: the figures it would give are wrong or expired, and
 // accounting fails open.
 func (h *Host) restore() {
-	data, err := os.ReadFile(h.snapshotPath)
+	p, err := snapshot.Load(h.snapshotPath)
 	if os.IsNotExist(err) {
 		return
 	}
@@ -187,29 +166,31 @@ func (h *Host) restore() {
 		slog.Warn("accounting: could not read the accountant state; starting fresh", "path", h.snapshotPath, "error", err)
 		return
 	}
-	if err := h.restoreFrom(data); err != nil {
+	if err := h.restoreFrom(p); err != nil {
 		slog.Warn("accounting: the saved accountant state is not usable; starting fresh", "path", h.snapshotPath, "error", err)
 	}
 }
 
-func (h *Host) restoreFrom(data []byte) error {
-	var f snapshotFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		return err
-	}
-	if f.SavedAt.IsZero() {
+func (h *Host) restoreFrom(p snapshot.Payload) error {
+	if p.SavedAt.IsZero() {
 		return fmt.Errorf("no savedAt")
 	}
-	age := h.now().Sub(f.SavedAt)
+	age := p.Age(h.now())
 	if age < 0 {
 		return fmt.Errorf("saved %s in the future (the clock stepped back?): the state's age is unknown", (-age).Round(time.Second))
 	}
 	if age > snapshotMaxAge {
 		return fmt.Errorf("saved %s ago, older than %s: every cache it describes has expired", age.Round(time.Second), snapshotMaxAge)
 	}
-	if err := h.trackers.Restore(f.State); err != nil {
+	if err := h.trackers.Restore(p.State); err != nil {
 		return err
 	}
-	h.siblings.importFrom(f.Siblings, h.now())
+	var siblings map[string]map[string]siblingWire
+	if raw, ok := p.Extra[snapshotExtraKey]; ok {
+		if err := json.Unmarshal(raw, &siblings); err != nil {
+			return fmt.Errorf("siblings: %w", err)
+		}
+	}
+	h.siblings.importFrom(siblings, h.now())
 	return nil
 }
