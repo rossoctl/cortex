@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 670" width="1040" height="670" font-size="14" role="img" aria-label="Cortex: install, point Claude Code at it, run several sessions, then watch an agent and its subagents work in the agentop timeline and open a tool call">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 670" width="1040" height="670" font-size="14" role="img" aria-label="Cortex: install, point Claude Code at it, run several sessions, then watch an agent and its subagents work in the cortex timeline and open a tool call">
 <style>
 text{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}
 g.st{opacity:0}

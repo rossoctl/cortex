@@ -62,7 +62,7 @@ func (e *emitter) pct(d time.Duration) float64 {
 }
 
 // demoLabel is the animated demo's aria-label.
-const demoLabel = "Cortex: install, point Claude Code at it, run several sessions, then watch an agent and its subagents work in the agentop timeline and open a tool call"
+const demoLabel = "Cortex: install, point Claude Code at it, run several sessions, then watch an agent and its subagents work in the cortex timeline and open a tool call"
 
 // EmitSVG writes the animated SVG.
 func EmitSVG(w io.Writer, states []State, total time.Duration, g Grid) error {
