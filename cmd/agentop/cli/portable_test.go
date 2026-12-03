@@ -280,6 +280,12 @@ func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
 		if opts.LocalConfigPath != "" || opts.LocalStatsURL != "" {
 			changed = append(changed, "offers to edit "+opts.LocalConfigPath)
 		}
+		// `y` writes ~/.cortex/agentop-events from inside the TUI rather than through a
+		// callback here; NoYank is what turns it off (TestDetail_NoYankRefusesAndWritesNothing
+		// holds the TUI to it).
+		if opts.NoYank == "" {
+			changed = append(changed, "y writes ~/.cortex/agentop-events")
+		}
 		after := portableFingerprint(t, home)
 		for p, v := range after {
 			if before[p] != v {

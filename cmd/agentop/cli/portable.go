@@ -30,6 +30,10 @@ var portableReq portable.Request
 // the portable DIRECTORY, which an installed Cortex does not have.
 var portableCommands = []string{"rm"}
 
+// portableNoYank is what the viewer says when `y` is pressed in portable mode.
+const portableNoYank = "yank is off in portable mode: it writes ~/.cortex/agentop-events, outside ./" +
+	portable.DirName
+
 // portableWorks are the ordinary commands that know about portable mode: each reads the
 // portable instance's addresses from the descriptor and writes nothing outside the
 // directory. serve is not here because it is dispatched before this list is consulted.

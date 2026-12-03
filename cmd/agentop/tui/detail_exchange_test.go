@@ -342,3 +342,21 @@ func TestDetail_PausedStreamLeavesOpenDetail(t *testing.T) {
 		t.Errorf("a paused stream filled the page:\n%s", text)
 	}
 }
+
+// TestDetail_NoYankRefusesAndWritesNothing. `y` writes ~/.cortex/agentop-events, and it
+// is the one writer the viewer has that does not come in through RunOptions, so
+// portable mode turns it off by name (RunOptions.NoYank). The refusal says why, and
+// nothing is written under the home directory.
+func TestDetail_NoYankRefusesAndWritesNothing(t *testing.T) {
+	home := t.TempDir()
+	testhome.Set(t, home)
+	m := exchangeDetail(t)
+	m.noYank = "yank is off here"
+	m.Update(keyRune('y'))
+	if m.flash != "yank is off here" {
+		t.Errorf("flash = %q, want the NoYank reason", m.flash)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".cortex", "agentop-events")); err == nil {
+		t.Error("y wrote under the home directory although NoYank was set")
+	}
+}

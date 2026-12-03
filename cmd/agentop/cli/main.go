@@ -917,6 +917,8 @@ func observeRunOptions(f observeFlags, endpoint, local string, localUp bool, pre
 //     (localEditTargets reads ~/.cortex/config.yaml), so `e` would edit and reload the
 //     install's pipeline while the screen showed the portable instance's sessions.
 //     Cleared, the viewer does not offer the edit at all.
+//   - `y` writes the focused event to ~/.cortex/agentop-events. That writer is inside
+//     the TUI rather than passed in, so NoYank turns it off by name.
 func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	if !portableReq.On {
 		return
@@ -926,6 +928,7 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	}
 	opts.Harvest = nil
 	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
+	opts.NoYank = portableNoYank
 }
 
 // updateNoticeInputs gives the update status file and whether the service unit

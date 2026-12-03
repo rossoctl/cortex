@@ -804,6 +804,10 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.refuse("nothing to yank: " + missingNote(m.detailRow, sectionOf(m.detailCursorPath), lost))
 			return nil
 		}
+		if m.noYank != "" {
+			m.refuse(m.noYank)
+			return nil
+		}
 		path, err := yankEventToFile(half)
 		if err != nil {
 			// Sticky, like the success case: checkYankDir's message names the

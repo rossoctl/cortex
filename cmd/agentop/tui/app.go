@@ -379,6 +379,8 @@ func withGen(gen int, c tea.Cmd) tea.Cmd {
 
 // Model is the top-level Bubble Tea model.
 type model struct {
+	// noYank is RunOptions.NoYank: why `y` is refused, or "" when it writes.
+	noYank string
 	// now is the clock event timestamps are measured against — today only the sessions
 	// pane's UPDATED column. nil means time.Now; see clock. The TUI's own timers (polls,
 	// flashes, retries) stay on the real clock whatever this is, because they measure the
@@ -3017,6 +3019,10 @@ type RunOptions struct {
 	UpdateFile string
 	// ServiceInstall is true when the laptop service unit exists.
 	ServiceInstall bool
+	// NoYank, when set, is why `y` does not write: it is refused with this text. `y`
+	// writes ~/.cortex/agentop-events/, which portable mode may not touch -- and it is
+	// the one writer the viewer has that does not come in through these options.
+	NoYank string
 
 	// input replaces the terminal input, for tests only (nil: stdin, or the console when stdin
 	// is not a terminal, consoleInput). A test that wants no input at all passes an empty one.
@@ -3045,6 +3051,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 	m.version = opts.Version
 	m.updateFile = opts.UpdateFile
 	m.serviceInstall = opts.ServiceInstall
+	m.noYank = opts.NoYank
 	m.readUpdateNotice()
 	defer func() {
 		if m.activePF != nil {
