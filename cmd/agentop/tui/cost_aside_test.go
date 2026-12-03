@@ -119,3 +119,20 @@ func TestSpendBand_DropsTheAsideBeforeASpan(t *testing.T) {
 		t.Errorf("200 columns: %q, want both asides", wide)
 	}
 }
+
+// With room for some asides, the most valued spans keep theirs: THIS MONTH before 7 DAYS.
+func TestSpendBand_KeepsTheMostValuedAsides(t *testing.T) {
+	s := bandSummary()
+	for span := range s.Spans {
+		s.Spans[span].Aside = "$1266.72 API equiv"
+	}
+	band := renderSpendBand(s, 100, false)[0]
+	for span := spendSpan(0); span < numSpendSpans; span++ {
+		if !strings.Contains(band, spendSpanDefs[span].label) {
+			t.Errorf("%q lost %s", band, spendSpanDefs[span].label)
+		}
+	}
+	if !strings.HasSuffix(band, "+ $1266.72 API equiv") || strings.Count(band, "API equiv") == int(numSpendSpans) {
+		t.Errorf("%q: want THIS MONTH's aside kept and some others dropped", band)
+	}
+}

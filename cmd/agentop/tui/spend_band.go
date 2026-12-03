@@ -141,17 +141,20 @@ var bandDropOrder = [numSpendSpans]spendSpan{span7d, spanHour, spanToday, spanMo
 // for the width arithmetic and the assertions, muted-label for the screen. See renderSpendBand and
 // renderSpendBandStyled, which differ in nothing else.
 func spendBandCells(s spendSummary, width int) []bandCell {
-	// The API-equivalent asides are the first thing to go: a span that would be dropped for them
-	// is kept, with every aside left off.
-	with := spendBandCellsOf(s, width)
+	// The API-equivalent asides go before any span does, one at a time in the spans' own drop
+	// order, so the most valued spans keep theirs longest.
 	bare := s
 	for span := range bare.Spans {
 		bare.Spans[span].Aside = ""
 	}
-	if without := spendBandCellsOf(bare, width); len(without) > len(with) {
-		return without
+	keep := len(spendBandCellsOf(bare, width))
+	for _, span := range bandDropOrder {
+		if cells := spendBandCellsOf(s, width); len(cells) >= keep {
+			return cells
+		}
+		s.Spans[span].Aside = ""
 	}
-	return with
+	return spendBandCellsOf(s, width)
 }
 
 // spendBandCellsOf is spendBandCells as the spans' readings have it, asides and all.
