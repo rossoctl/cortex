@@ -341,3 +341,84 @@ func portableFingerprint(t *testing.T, root string) map[string]string {
 	})
 	return out
 }
+
+// TestPortableRM_RequiresAReadableDescriptor. os.Stat accepted an empty file or a
+// directory named portable.json as proof of authorship, and this is the check between a
+// $PWD-derived path and os.RemoveAll.
+func TestPortableRM_RequiresAReadableDescriptor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(path string) error
+	}{
+		{"an empty file", func(p string) error { return os.WriteFile(p, nil, 0o600) }},
+		{"a directory", func(p string) error { return os.Mkdir(p, 0o700) }},
+		{"not JSON", func(p string) error { return os.WriteFile(p, []byte("hello"), 0o600) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := t.TempDir()
+			t.Chdir(run)
+			p := portable.PathsFor(filepath.Join(run, portable.DirName))
+			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			keep := filepath.Join(p.Dir, "somebody-elses-file")
+			if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.make(p.Descriptor); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut strings.Builder
+			if code := runPortableRM([]string{"--yes"}, &out, &errOut); code != 1 {
+				t.Errorf("exit %d, want 1\n%s%s", code, out.String(), errOut.String())
+			}
+			if _, err := os.Stat(keep); err != nil {
+				t.Errorf("rm deleted a directory whose descriptor is %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+// TestPortableUpdate_YesIsNotForce. Everywhere else in portable mode --yes approves the
+// directory listing; on update it meant --force, which also waives the 6-hour window.
+func TestPortableUpdate_YesIsNotForce(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"--yes"}, {"-y"}, {"--yes=true"}, {"--to", "v1.2.3", "-yes"}} {
+		var out, errOut strings.Builder
+		if code := runPortableUpdate(args, &out, &errOut); code != 2 {
+			t.Errorf("%v: exit %d, want 2 (a usage error)", args, code)
+		}
+		// The refusal's own words, not the usage text, which also mentions --force.
+		if !strings.Contains(errOut.String(), "so it is spelled --force") {
+			t.Errorf("%v: no refusal saying why --yes is not --force:\n%s", args, errOut.String())
+		}
+		if _, err := os.Stat(portable.DirName); err == nil {
+			t.Fatalf("%v created %s before refusing", args, portable.DirName)
+		}
+	}
+}
+
+// TestPortableDescriptorProblem_AnUnreadableDescriptorIsNotNoInstance. No descriptor is
+// "no instance yet" and the default block is right; one that exists and cannot be read
+// may belong to a directory on a moved block, and the default block could be another
+// portable Cortex's.
+func TestPortableDescriptorProblem_AnUnreadableDescriptorIsNotNoInstance(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	if err := portableDescriptorProblem(); err != nil {
+		t.Errorf("no directory at all: %v, want nil", err)
+	}
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := portableDescriptorProblem(); err != nil {
+		t.Errorf("a directory with no descriptor: %v, want nil", err)
+	}
+	if err := os.WriteFile(p.Descriptor, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := portableDescriptorProblem(); err == nil || !strings.Contains(err.Error(), p.Descriptor) {
+		t.Errorf("an unreadable descriptor: err = %v, want one naming %s", err, p.Descriptor)
+	}
+}

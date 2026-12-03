@@ -123,6 +123,27 @@ func portablePorts() portable.Ports {
 	return d.PortsOf()
 }
 
+// portableDescriptorProblem is why the client commands may not trust portablePorts, or
+// nil. No descriptor at all is fine -- there is no instance here yet, and the default
+// block is the only answer -- but one that exists and cannot be read is NOT "no
+// instance": the directory may run on a moved block, and the default block could then
+// be another portable Cortex's, whose proxy `exec` would hand the child and whose
+// sessions `observe` would show.
+func portableDescriptorProblem() error {
+	p, err := portableDir()
+	if err != nil {
+		return err
+	}
+	if _, serr := os.Lstat(p.Descriptor); errors.Is(serr, os.ErrNotExist) {
+		return nil
+	}
+	if _, derr := portable.ReadDescriptor(p.Descriptor); derr != nil {
+		return fmt.Errorf("%s cannot be read (%v), so which ports this directory's Cortex uses "+
+			"is unknown; start it again with `cortex --portable` to rewrite it", p.Descriptor, derr)
+	}
+	return nil
+}
+
 // portableStatsURL is the stats endpoint of the portable proxy, which is where the
 // client commands read the running configuration from.
 func portableStatsURL() string {
@@ -209,10 +230,12 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "Nothing to remove: %s does not exist.\n", p.Dir)
 		return 0
 	}
-	if _, derr := os.Stat(p.Descriptor); derr != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %s has no %s, so Cortex cannot tell that "+
-			"it created it. Nothing was deleted; remove it yourself if it is yours.\n",
-			p.Dir, portable.DescriptorFile)
+	// READ, not stat'd: an empty file or a directory by that name proves nothing, and this
+	// is the check that stands between a $PWD-derived path and os.RemoveAll.
+	if _, derr := portable.ReadDescriptor(p.Descriptor); derr != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %s has no %s that this version can "+
+			"read, so Cortex cannot tell that it created it. Nothing was deleted; remove it "+
+			"yourself if it is yours.\n", p.Dir, portable.DescriptorFile)
 		return 1
 	}
 	if !yes {
@@ -263,7 +286,10 @@ publication time that cannot be established is NOT treated as old enough.
   --list      list the published releases, newest first
   --to VER    install that exact release, including an older one or a release candidate
   --force     waive both windows and install without asking. For CI and for a retry
-  --yes, -y   same as --force. Accepted because it is what everything else here spells
+
+--yes is NOT accepted here. Everywhere else in portable mode it approves the directory
+listing; here it would have meant --force, which also waives the 6-hour window that keeps
+a release that may still be withdrawn off your machine. Say --force when you mean it.
 
 Exit status: 0 done or already current, ` + "10" + ` with --check when one is available,
 1 on failure, 2 on a usage error.
@@ -278,8 +304,17 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	list := fs.Bool("list", false, "")
 	to := fs.String("to", "", "")
 	force := fs.Bool("force", false, "")
-	fs.BoolVar(force, "yes", false, "")
-	fs.BoolVar(force, "y", false, "")
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if n := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-"); (n == "yes" || n == "y") && strings.HasPrefix(a, "-") {
+			_, _ = fmt.Fprintf(stderr, "cortex: --portable update takes --force, not %s: --yes "+
+				"approves the directory listing, and an update that installs without asking also "+
+				"waives the 6-hour window, so it is spelled --force\n", a)
+			return 2
+		}
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = fmt.Fprint(stdout, portableUpdateUsage)

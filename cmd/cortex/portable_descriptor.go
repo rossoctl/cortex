@@ -22,7 +22,15 @@ import (
 // exited, while the one serving could no longer be found by them. In a sandbox the pid
 // file is the only way to find it.
 func writePortableDescriptor(p portable.Paths, ports portable.Ports) error {
-	if pid := portableRecordedPID(p); pid > 0 && pid != os.Getpid() && portablePIDAlive(pid) {
+	pid, perr := portableRecordedPID(p)
+	if perr != nil {
+		// Not "no record": a pid file that exists and cannot be read may name the server
+		// that is running, and overwriting it is what this guard is for.
+		return fmt.Errorf("portable mode: %s cannot be read (%v), so whether another "+
+			"`cortex --portable` is serving this directory is unknown. If none is, delete %s",
+			p.PID, perr, p.PID)
+	}
+	if pid > 0 && pid != os.Getpid() && portablePIDAlive(pid) {
 		return fmt.Errorf("portable mode: %s records pid %d, which is still running: another "+
 			"`cortex --portable` is serving this directory. Stop it with `kill %d` (or Ctrl-C in "+
 			"its terminal) and start again. If no Cortex is running here, delete %s",
@@ -83,17 +91,22 @@ func removePortablePIDFile(p portable.Paths) {
 	}
 }
 
-// portableRecordedPID is the pid the pid file names, or 0 when there is none.
-func portableRecordedPID(p portable.Paths) int {
+// portableRecordedPID is the pid the pid file names, 0 when there is no pid file, and an
+// error when there is one that cannot be read. A file that reads but holds no pid is a
+// record of nothing, and counts as none.
+func portableRecordedPID(p portable.Paths) (int, error) {
 	b, err := os.ReadFile(p.PID)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 0 {
-		return 0
+		return 0, nil
 	}
-	return pid
+	return pid, nil
 }
 
 // portablePIDAlive reports whether pid may be a running process. A pid that cannot be

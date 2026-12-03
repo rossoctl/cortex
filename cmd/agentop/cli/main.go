@@ -306,6 +306,15 @@ func Main(prefix, args []string) int {
 		// installed-Cortex command in portable mode is refused by name rather than
 		// quietly acting on the install.
 		switch args[0] {
+		case "exec", "env", "observe":
+			// These find the proxy through the descriptor; one that exists and cannot be
+			// read must not quietly become the default block.
+			if err := portableDescriptorProblem(); err != nil {
+				fmt.Fprintf(os.Stderr, "cortex --portable %s: %v\n", args[0], err)
+				return 1
+			}
+		}
+		switch args[0] {
 		case "rm":
 			return runPortableRM(args[1:], os.Stdout, os.Stderr)
 		case "update":

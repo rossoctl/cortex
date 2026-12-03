@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -295,7 +296,7 @@ func TestWritePortableDescriptor_RefusesWhileAnotherProcessServes(t *testing.T) 
 		t.Fatalf("a start while pid %d serves the directory: err = %v, want a refusal naming %s",
 			other, err, p.PID)
 	}
-	if got := portableRecordedPID(p); got != other {
+	if got, _ := portableRecordedPID(p); got != other {
 		t.Errorf("the refused start rewrote the pid file to %d; the running server is %d", got, other)
 	}
 	if _, err := os.Stat(p.Descriptor); err == nil {
@@ -307,7 +308,7 @@ func TestWritePortableDescriptor_RefusesWhileAnotherProcessServes(t *testing.T) 
 	if err := writePortableDescriptor(p, portable.DefaultPorts()); err != nil {
 		t.Fatalf("a stale pid file blocked the start: %v", err)
 	}
-	if got := portableRecordedPID(p); got != os.Getpid() {
+	if got, _ := portableRecordedPID(p); got != os.Getpid() {
 		t.Errorf("pid file says %d after the start, want %d", got, os.Getpid())
 	}
 }
@@ -424,5 +425,33 @@ func TestSetupPortable_RefusesAReusedConfigOffLoopback(t *testing.T) {
 				t.Errorf("the refusal does not name bind_loopback_only: %v", err)
 			}
 		})
+	}
+}
+
+// TestWritePortableDescriptor_AnUnreadablePIDFileIsNotNoPIDFile. A pid file that exists
+// and cannot be read may name the running server; reading it as "no record" let a second
+// start overwrite both files before it failed on the ports.
+func TestWritePortableDescriptor_AnUnreadablePIDFileIsNotNoPIDFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not deny the owner a read on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	dir := filepath.Join(t.TempDir(), portable.DirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := portable.PathsFor(dir)
+	if err := os.WriteFile(p.PID, []byte("12345\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p.PID, 0o600) })
+	err := writePortableDescriptor(p, portable.DefaultPorts())
+	if err == nil || !strings.Contains(err.Error(), p.PID) {
+		t.Fatalf("an unreadable pid file: err = %v, want a refusal naming %s", err, p.PID)
+	}
+	if _, serr := os.Stat(p.Descriptor); serr == nil {
+		t.Error("the refused start wrote a descriptor")
 	}
 }
