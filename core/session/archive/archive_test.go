@@ -685,9 +685,15 @@ func TestRekeyed_MovesWhatTheEntryWrote(t *testing.T) {
 	}{
 		{"the first event is dropped by a full queue", []Option{WithQueueDepth(reserve + 3)},
 			func(a *Archive, st *session.Store) string {
+				a.held = make(chan struct{}, 1)
 				a.gate = make(chan struct{})
-				for _, e := range synthSession(65, 2, 512) {
-					st.Append("filler", e) // more than the queue holds short of its reserve
+				// The writer holds the first filler at the gate before the rest are queued, so
+				// they fill the queue to its reserve however late the writer goroutine is scheduled.
+				fillers := synthSession(65, 2, 512) // 6 events: more than the 3 slots short of the reserve
+				st.Append("filler", fillers[0])
+				<-a.held
+				for _, e := range fillers[1:] {
+					st.Append("filler", e)
 				}
 				st.Append(from, entry[0])
 				close(a.gate)
