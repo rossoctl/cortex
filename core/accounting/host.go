@@ -9,13 +9,15 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
+	"github.com/rossoctl/accountant/host/skip"
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
-	"github.com/tidwall/gjson"
 )
 
 // computeWait bounds how long Compute waits for a request's record to be ended. The work is a
@@ -184,8 +186,10 @@ type Host struct {
 	// (or redacted_thinking data's) accountant.OpaqueKey. Compute records a response's blocks
 	// (recordThinking); end's wire.ParseCounted reads them when the client sends the blocks back,
 	// so the accountant prices each at its own count instead of the fixed price (design D16, #2280
-	// item 4). Bounded and process-wide; see thinkingCounts.
-	thinking *thinkingCounts
+	// item 4). Bounded and process-wide; moved to accountant/host/thinkcount (accountant#150): this
+	// was a verbatim duplicate (core/accounting may not import context-guru's own copy,
+	// boundary_test.go), now the shared package.
+	thinking *thinkcount.Table
 	// observing counts the sink observations still running (observe); Close waits for them.
 	observing sync.WaitGroup
 
@@ -215,9 +219,12 @@ type Host struct {
 	closed        bool
 	recorders     []session.Recorder
 	threadBilling map[threadBillingKey]threadBillingEntry
-	// pingFacts holds the latest keep-alive ping's facts per (session, thread), until the
-	// thread's next priced request takes them (ping.go). Bounded by pingFactsCap.
-	pingFacts map[threadBillingKey]pingEntry
+	// pings holds the latest keep-alive ping's facts per (session, thread), until the thread's
+	// next priced request takes them (ping.go). accountant/host/record.PingStore has its own
+	// lock, independent of mu (accountant#167, #181): it is bounded and age-trimmed the same way
+	// threadBilling is, just inside the package instead of by hand (PingStoreMax/PingStoreTrimTo,
+	// 10000/9000, same numbers as threadBillingCap/threadBillingTrimTo).
+	pings *record.PingStore
 	// pingListeners are the registered ping listeners (AddPingListener, AddKeyedPingListener),
 	// by registration id, which grows, so removal is exact and the newest of a key is the
 	// highest id.
@@ -335,7 +342,8 @@ func New(o Options) *Host {
 		stop:         make(chan struct{}),
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
-		thinking:     newThinkingCounts(0),
+		thinking:     thinkcount.NewTable(0),
+		pings:        record.NewPingStore(),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
@@ -676,7 +684,7 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	}
 	// The provider holds part of the prompt, so this body is not the prefix it bills: no record
 	// at all, or the library would read the missing history as a client edit (W6.1, #899).
-	if format == wire.FormatResponses && responsesServerHeldHistory(client) {
+	if format == wire.FormatResponses && skip.ServerHeldHistory(client) {
 		p.serverHeld = true
 		return
 	}
@@ -791,7 +799,9 @@ func (h *Host) recordThinking(pctx *pipeline.Context) {
 		return
 	}
 	pipeline.SetState(pctx, thinkingRecordedKey, &thinkingRecorded{})
-	h.thinking.record(inf.ResponseThinking.Opaques, inf.ReasoningTokens)
+	h.thinking.Record(thinkcount.Response{
+		Opaques: inf.ResponseThinking.Opaques, Tokens: inf.ReasoningTokens, HasTokens: true,
+	})
 }
 
 // compute is Compute without the Tier 1 booking of a request it gives no Result.
@@ -810,9 +820,9 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	}
 	p.computed = true
 
-	in := SkipInput{Status: pctx.StatusCode, Rounds: 1 + len(pctx.ResendReasons()), SessionID: pctx.SessionID,
+	in := skip.Input{Status: pctx.StatusCode, Rounds: 1 + len(pctx.ResendReasons()), SessionID: pctx.SessionID,
 		UnplacedDeferral: p.unplaced}
-	if why := SkipReason(in); why != "" {
+	if why := skip.Reason(in); why != "" {
 		h.release(p, why)
 		return accountant.Result{}, false
 	}
@@ -831,7 +841,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		return accountant.Result{}, false
 	}
 	in.ServerHeldHistory = p.serverHeld
-	if why := SkipReason(in); why != "" {
+	if why := skip.Reason(in); why != "" {
 		h.release(p, why)
 		return accountant.Result{}, false
 	}
@@ -1124,24 +1134,4 @@ func modelChangeOp(pctx *pipeline.Context, from, to string) (accountant.Operatio
 			At:   &accountant.Position{Section: accountant.SectionTools, Index: 0},
 		}},
 	}, true
-}
-
-// responsesServerHeldHistory says whether a Responses body leaves part of its prompt on the
-// provider's side: previous_response_id (earlier turns of a response chain), conversation (a
-// stored conversation, by id string or object), or an input item of type item_reference. Ported
-// from the context-guru proxy's rule of the same name (proxy/accountant_wire.go).
-func responsesServerHeldHistory(body []byte) bool {
-	if gjson.GetBytes(body, "previous_response_id").String() != "" {
-		return true
-	}
-	switch c := gjson.GetBytes(body, "conversation"); {
-	case c.Type == gjson.String && c.String() != "", c.IsObject():
-		return true
-	}
-	held := false
-	gjson.GetBytes(body, "input").ForEach(func(_, it gjson.Result) bool {
-		held = it.Get("type").String() == "item_reference"
-		return !held
-	})
-	return held
 }

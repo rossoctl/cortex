@@ -113,6 +113,8 @@ type sizedRates struct {
 	endpoint string
 }
 
-func (s sizedRates) PriceAt(model string, _ time.Time, t accountant.Tier, promptTokens int64) (float64, bool) {
-	return tierRate(s.r, s.endpoint, model, int(promptTokens), t)
+// PriceAt reads req.PromptTokens only. The endpoint is s.endpoint, the one this ledger row is priced
+// at; Cortex does not set the library's FigureInput.Endpoint, so req.Endpoint is "" here.
+func (s sizedRates) PriceAt(model string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
+	return tierRate(s.r, s.endpoint, model, int(req.PromptTokens), t)
 }

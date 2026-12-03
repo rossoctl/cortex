@@ -503,23 +503,6 @@ func TestHost_ServerHeldHistoryIsSkipped(t *testing.T) {
 	}
 }
 
-func TestResponsesServerHeldHistory(t *testing.T) {
-	for body, want := range map[string]bool{
-		`{"input":"hi"}`: false,
-		`{"previous_response_id":"r1","input":"hi"}`:               true,
-		`{"previous_response_id":"","input":"hi"}`:                 false,
-		`{"conversation":"c1","input":"hi"}`:                       true,
-		`{"conversation":{"id":"c1"},"input":"hi"}`:                true,
-		`{"input":[{"type":"item_reference","id":"i1"}]}`:          true,
-		`{"input":[{"type":"message","role":"user"}]}`:             false,
-		`{"input":[{"type":"message"},{"type":"item_reference"}]}`: true,
-	} {
-		if got := responsesServerHeldHistory([]byte(body)); got != want {
-			t.Errorf("%s: %v, want %v", body, got, want)
-		}
-	}
-}
-
 // Review Focus 5: a pipeline hot reload builds a new pipeline around the same process-scoped
 // Host, so the Tracker state from requests on the old build is there for the new one: the
 // thread's state version counts the writes of both builds' requests.
