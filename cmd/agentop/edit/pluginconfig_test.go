@@ -438,3 +438,62 @@ func TestSetPluginConfig_RefusesOnlyTheLineBreaksItCannotCount(t *testing.T) {
 		assertYAML(t, strings.ReplaceAll(got, "\r\n", "\n"), strings.Replace(withRouter, "claude-code: ete", "claude-code: glm", 1))
 	})
 }
+
+func TestSetPluginConfig_CreateBeforePlugin(t *testing.T) {
+	ch := ConfigChange{Chain: "outbound", Plugin: "ibac", Path: []string{"judge_model"},
+		Value: ScalarValue("granite4.2:8b"), CreatePlugin: true, BeforePlugin: "tool-prune"}
+	assertYAML(t, apply(t, localConfig, ch), `# The running proxy watches this file.
+mode: proxy-sidecar
+stats:
+  address: 127.0.0.1:47602
+pipeline:
+  outbound:
+    plugins:
+      - name: inference-parser
+      - name: ibac
+        config:
+          judge_model: granite4.2:8b
+      # Keep it last: it rewrites the request body.
+      - name: tool-prune
+        on_error: enforce
+        config:
+          remove: []
+session:
+  client_affinity: true
+`)
+	// No entry with that name: the end of the chain.
+	ch.BeforePlugin = "absent"
+	if out := apply(t, localConfig, ch); !strings.Contains(out, "          remove: []\n      - name: ibac\n") {
+		t.Errorf("not appended at the end:\n%s", out)
+	}
+}
+
+func TestSetPluginConfig_CreateWithOnError(t *testing.T) {
+	ch := ConfigChange{Chain: "outbound", Plugin: "ibac", Path: []string{"judge_model"},
+		Value: ScalarValue("granite4.2:8b"), CreatePlugin: true, BeforePlugin: "tool-prune", OnError: "observe"}
+	assertYAML(t, apply(t, localConfig, ch), `# The running proxy watches this file.
+mode: proxy-sidecar
+stats:
+  address: 127.0.0.1:47602
+pipeline:
+  outbound:
+    plugins:
+      - name: inference-parser
+      - name: ibac
+        on_error: observe
+        config:
+          judge_model: granite4.2:8b
+      # Keep it last: it rewrites the request body.
+      - name: tool-prune
+        on_error: enforce
+        config:
+          remove: []
+session:
+  client_affinity: true
+`)
+	// An existing entry keeps its own on_error.
+	ch.Plugin = "tool-prune"
+	if out := apply(t, localConfig, ch); strings.Contains(out, "observe") {
+		t.Errorf("OnError changed an existing entry:\n%s", out)
+	}
+}

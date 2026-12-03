@@ -75,7 +75,18 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 				fix: []string{praxisHandFix + ", then " + env.rerun()}}
 		}
 	}
-	if !pending && !praxisPending {
+	ibacPending := false
+	if env.opts.ibac {
+		raw, err := os.ReadFile(cfg) //nolint:gosec // the user's config
+		if err != nil {
+			return p, &problem{reason: err.Error()}
+		}
+		if _, ibacPending, err = enableIBACText(string(raw)); err != nil {
+			return p, &problem{reason: env.tilde(cfg) + ": " + err.Error(),
+				fix: []string{ibacHandFix + ", then " + env.rerun()}}
+		}
+	}
+	if !pending && !praxisPending && !ibacPending {
 		p.done, p.doneMsg = true, env.tilde(cfg)+" (kept)"
 		return p, nil
 	}
@@ -181,11 +192,23 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 		}
 		env.configPinsChanged = env.configPinsChanged || praxisOn
 	}
-	if !env.configFresh && (changed || priced || cgChanged || metricsChanged || praxisOn) {
+	// No restart: a running proxy hot-reloads the pipeline.
+	ibacOn := false
+	if env.opts.ibac {
+		var ierr error
+		if ibacOn, ierr = enableIBAC(cfg); ierr != nil {
+			return "", u, stepError{reason: "IBAC could not be turned on in " + env.tilde(cfg),
+				detail: []string{firstLine(ierr), ibacHandFix}}
+		}
+	}
+	if !env.configFresh && (changed || priced || cgChanged || metricsChanged || praxisOn || ibacOn) {
 		detail += " · updated"
 	}
 	if praxisOn {
 		detail += " · praxis mode on"
+	}
+	if ibacOn {
+		detail += " · IBAC on (observe)"
 	}
 	if pinsErr != nil {
 		detail += " · listener pins not added (" + firstLine(pinsErr) + ")"
