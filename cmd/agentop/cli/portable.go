@@ -152,9 +152,14 @@ func portableResolvePorts() (portable.Ports, error) {
 	if _, serr := os.Lstat(p.Descriptor); errors.Is(serr, os.ErrNotExist) {
 		return portable.DefaultPorts(), nil
 	}
+	// The fix named is the one that works: `cortex --portable` will not adopt a directory
+	// whose descriptor it cannot read, and `rm` will not delete one, so "start it again"
+	// would send the user to a second refusal.
 	return portable.Ports{}, fmt.Errorf("%s cannot be read (%v), so which ports this "+
-		"directory's Cortex uses is unknown; start it again with `cortex --portable` to rewrite it",
-		p.Descriptor, derr)
+		"directory's Cortex uses is unknown. Neither `cortex --portable` nor `cortex --portable "+
+		"rm` will use a directory whose descriptor they cannot read: move or remove %s yourself "+
+		"(its session history and cost ledger are inside it), then run `cortex --portable` again",
+		p.Descriptor, derr, p.Dir)
 }
 
 // portableStatsURL is the stats endpoint of the portable proxy, which is where the

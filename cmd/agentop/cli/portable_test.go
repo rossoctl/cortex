@@ -437,7 +437,13 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 		t.Errorf("portablePorts read the descriptor again after it was resolved: base %d, want 49200", b)
 	}
 	portableResolved = nil
-	if _, err := portableResolvePorts(); err == nil || !strings.Contains(err.Error(), p.Descriptor) {
+	_, err = portableResolvePorts()
+	if err == nil || !strings.Contains(err.Error(), p.Descriptor) {
 		t.Errorf("an unreadable descriptor: err = %v, want one naming %s", err, p.Descriptor)
+	}
+	// The advice must be one that works: serve and rm both refuse such a directory, so
+	// "start it again" was a dead end.
+	if err != nil && (!strings.Contains(err.Error(), "move or remove") || strings.Contains(err.Error(), "to rewrite it")) {
+		t.Errorf("the refusal does not say to move or remove the directory: %v", err)
 	}
 }
