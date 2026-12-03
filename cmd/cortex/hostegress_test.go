@@ -73,10 +73,10 @@ func TestHostEgressBuiltinConfig(t *testing.T) {
 	}
 }
 
-// Started as moca starts its egress proxy: no arguments, and an environment of moca's
-// variables alone, with no PATH and no HOME. It warns about the moca variables it does not
-// read, tells systemd it is ready, accepts on the control socket, and on SIGTERM stops at
-// once, without a drain, and exits 0.
+// Started as moca starts its egress proxy: no arguments, moca's variables alone, no PATH
+// or HOME. It warns about unread moca variables but not its empty pipelines or rates, tells
+// systemd it is ready, accepts on the control socket, and on SIGTERM stops at once, without
+// a drain, and exits 0.
 func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	// Under /tmp: a socket path has a limit near 104 bytes, and t.TempDir on macOS is long.
 	dir, err := os.MkdirTemp("/tmp", "hostegress")
@@ -135,5 +135,14 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(out, "MOCA_EGRESS_RESOLVER") {
 		t.Errorf("no warning names the unread MOCA_EGRESS_RESOLVER from the real environment:\n%s", out)
+	}
+	var byDesign []string
+	for _, w := range []string{"pipeline has no plugins", "VENDOR LIST"} {
+		if strings.Contains(out, w) {
+			byDesign = append(byDesign, w)
+		}
+	}
+	if len(byDesign) > 0 {
+		t.Errorf("warned %q, which the built-in config has by design:\n%s", byDesign, out)
 	}
 }

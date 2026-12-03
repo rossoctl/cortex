@@ -108,7 +108,8 @@ Read the file before you change code in its directory:
   erases its own (`pipeline.SessionEraser`, #1962); see that doc for what it keeps.
 - **`listener.egress_allow_hosts` covers the forward proxy only.** The transparent listener
   and extproc do not consult it.
-- **Memory changes:** measure both `cortex` and `agentop`, and remember that RSS is not heap.
+- **Memory changes:** measure `cortex` both as the proxy and as `cortex agentop observe`
+  — one binary now runs both — and remember that RSS is not heap.
 - **Config hot-reload** does not apply every field. `validateReloadable` in
   `core/reloader/reloader.go` lists the fields that need a restart.
 
@@ -119,8 +120,14 @@ Read the file before you change code in its directory:
   Of the two, only `vet` is a CI gate: CI's `go fmt` rewrites files and exits 0.
 - If a change deletes a package or the last import of a dependency, run
   `go mod tidy -diff` in every module. CI gates on it.
-- `cmd/agentop` tests are slow. While you work, run
-  `scripts/dev/go-test-shards.sh -short cmd/agentop`. Before you push, run the full
+- **The agentop commands are in `cmd/agentop/cli`, and `cortex` links them**, so
+  `cortex agentop <sub>` and `agentop <sub>` are one code path; `cmd/agentop` itself is
+  a shim that execs `cortex agentop`. A change under `cmd/agentop/` changes the `cortex`
+  binary: build and test `cmd/cortex` as well. `cmd/cortex/go.mod` replaces
+  `github.com/rossoctl/cortex/cmd/agentop` with `../agentop`, which is what `GOWORK=off`
+  builds resolve it through.
+- `cmd/agentop/cli` tests are slow. While you work, run
+  `scripts/dev/go-test-shards.sh -short cmd/agentop/cli`. Before you push, run the full
   commands in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Tests wait on events, not on the clock. Read
   [Tests and time](CONTRIBUTING.md#tests-and-time) before you write a test that waits.

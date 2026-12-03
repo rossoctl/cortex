@@ -5,7 +5,7 @@
 # Neither ci.yaml's agentop leg nor release-smoke-linux.yaml can exercise this:
 # both call `sudo loginctl enable-linger` themselves BEFORE install.sh ever
 # runs, so Cortex's own "turn lingering on, and remember that I did" branch in
-# cmd/agentop/cmd_service_platform.go never fires on either workflow — and
+# cmd/agentop/cli/cmd_service_platform.go never fires on either workflow — and
 # GitHub-hosted runners are ephemeral, so there's no "reboot it and see what
 # happens" available there regardless of architecture. This script drives a
 # real reboot cycle against a long-lived host (a VM, a spare box) to check:
@@ -179,7 +179,7 @@ assert_healthy() {
 }
 
 # serviceUninstall prints "Removed." on exactly the path that returns 0
-# (cmd/agentop/cmd_service.go), so today the two checks agree. Both stay, so a
+# (cmd/agentop/cli/cmd_service.go), so today the two checks agree. Both stay, so a
 # change that ever separates them fails here rather than passing.
 uninstall_remote() {
 	if ! out="$(${SSH_BASE} -o ConnectTimeout=10 "${HOST}" '"$HOME/.local/bin/agentop" service uninstall --yes' 2>&1)"; then

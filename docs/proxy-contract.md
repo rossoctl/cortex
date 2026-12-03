@@ -12,13 +12,13 @@ on `:47601` has its own reference: [`session-api.md`](session-api.md).
 
 The built-in config pins every listener to `127.0.0.1` (`builtinConfigYAML` in
 `cmd/cortex/local.go`). `install.sh` probes 47600, 47601, 47602 and 47604 (`DEMO_*_PORT`), and so
-does agentop setup (`cortexPorts` in `cmd/agentop/setup_probe.go`). Neither one
+does agentop setup (`cortexPorts` in `cmd/agentop/cli/setup_probe.go`). Neither one
 probes 47603.
 
 | Port | Config key | Serves |
 |---|---|---|
 | 47600 | `listener.forward_proxy_addr` | The forward proxy, the `HTTPS_PROXY` target. While the child is down, the `--supervise` parent answers `502 Cortex proxy is not serving` here (`cmd/cortex/fallback.go`) |
-| 47601 | `listener.session_api_addr` | The session API ([`session-api.md`](session-api.md)). agentop reads the address from the config (`localSessionEndpoint` in `cmd/agentop/local_endpoint.go`) |
+| 47601 | `listener.session_api_addr` | The session API ([`session-api.md`](session-api.md)). agentop reads the address from the config (`localSessionEndpoint` in `cmd/agentop/cli/local_endpoint.go`) |
 | 47602 | `stats.address` | The stats server (see below). It also serves `/debug/pprof/*` because the config sets `bind_loopback_only` (`WithPprof` in `core/observe/statserver.go`) |
 | 47603 | `listener.transparent_proxy_addr` | Nothing on a local install. The built-in config pins the port, but `config.ListenerPlan` skips the transparent listener when the config is under `~/.cortex` |
 | 47604 | `listener.health_addr` | `/healthz` and `/readyz` (see below) |
@@ -35,16 +35,16 @@ on it.
 
 `core/observe/statserver.go` (`NewStatServer`) serves these. agentop finds the server
 at `http://localhost:47602/` (`defaultCortexStatsURL` in
-`cmd/agentop/local_endpoint.go`). `agentop exec` takes `--cortex-stats-url` to change
+`cmd/agentop/cli/local_endpoint.go`). `agentop exec` takes `--cortex-stats-url` to change
 it, and `agentop pricing` takes `--stats-url`. The pipeline editor and `doctor` read
 `stats.address` from the config instead.
 
 | Endpoint | What agentop reads | Reader |
 |---|---|---|
-| `GET /reload/status` | `last_success`, `reloads_ok`, `reloads_failed`, `last_error` (shape: `Status` in `core/reloader/status.go`) | `edit.PollUntilReloaded` in `cmd/agentop/edit/status.go`. `localStatsUp` in `cmd/agentop/local_endpoint.go` requires a 2xx with a `reloads_ok` field |
-| `GET /config` | `listener.forward_proxy_addr`, `tls_bridge.mode`, `tls_bridge.ca_dir`, `praxis.enabled`. It ignores all other fields | `runningConfig` and `runningConfigFields` in `cmd/agentop/local_endpoint.go`, for `agentop exec` and `praxisRefusal` |
-| `GET /pricing/table` | The table (`describeBody`). With `?host=<gateway>`, the rates for that host (`effective`) | `cmd/agentop/cmd_pricing.go`. A 404 means a proxy older than the endpoint. `Registry.Handler` in `core/cost/pricing/handler.go` serves it |
-| `GET /tls-bridge/unread` | `tlsbridge.UnreadReport` (`programs`, `hosts`, `osTrustsCA`) | `fetchUnread` in `cmd/agentop/doctor_unread.go`. A non-200 or no route makes the check silent |
+| `GET /reload/status` | `last_success`, `reloads_ok`, `reloads_failed`, `last_error` (shape: `Status` in `core/reloader/status.go`) | `edit.PollUntilReloaded` in `cmd/agentop/edit/status.go`. `localStatsUp` in `cmd/agentop/cli/local_endpoint.go` requires a 2xx with a `reloads_ok` field |
+| `GET /config` | `listener.forward_proxy_addr`, `tls_bridge.mode`, `tls_bridge.ca_dir`, `praxis.enabled`. It ignores all other fields | `runningConfig` and `runningConfigFields` in `cmd/agentop/cli/local_endpoint.go`, for `agentop exec` and `praxisRefusal` |
+| `GET /pricing/table` | The table (`describeBody`). With `?host=<gateway>`, the rates for that host (`effective`) | `cmd/agentop/cli/cmd_pricing.go`. A 404 means a proxy older than the endpoint. `Registry.Handler` in `core/cost/pricing/handler.go` serves it |
+| `GET /tls-bridge/unread` | `tlsbridge.UnreadReport` (`programs`, `hosts`, `osTrustsCA`) | `fetchUnread` in `cmd/agentop/cli/doctor_unread.go`. A non-200 or no route makes the check silent |
 
 **Fixtures.** Each endpoint above has a JSON fixture beside its handler. The
 fixture holds the keys that agentop reads:
@@ -55,7 +55,7 @@ fixture holds the keys that agentop reads:
 - `core/tlsbridge/testdata/unread.json`
 
 A test beside each handler checks that its real output has every fixture key, with
-the same JSON type. `cmd/agentop/wire_fixture_test.go` decodes the same files into
+the same JSON type. `cmd/agentop/cli/wire_fixture_test.go` decodes the same files into
 agentop's types and refuses unknown keys. It then marshals each value again and
 requires the fixture back. Thus a renamed JSON tag on either side fails a test.
 
@@ -68,8 +68,8 @@ the `/` index also exist. agentop does not read them.
 
 | Endpoint | Contract | Reader |
 |---|---|---|
-| `GET /healthz` | 200 while the process is up | `agentop service` and `doctor`. The URL comes from `listener.health_addr` after `config.ApplyPreset` (`resolveHealthURL` in `cmd/agentop/cmd_service.go`). When the config does not load, `agentop service` uses `builtinHealthURL` (`servicePaths.probeURL`) |
-| `GET /readyz` | 200 when every plugin is ready. Otherwise 503 with the body `inbound plugin not ready: <name>` or `outbound plugin not ready: <name>` | `checkServing` in `cmd/agentop/cmd_doctor_checks.go`. `doctor` shows the first line of the body (`probe`, which reads up to 512 bytes) |
+| `GET /healthz` | 200 while the process is up | `agentop service` and `doctor`. The URL comes from `listener.health_addr` after `config.ApplyPreset` (`resolveHealthURL` in `cmd/agentop/cli/cmd_service.go`). When the config does not load, `agentop service` uses `builtinHealthURL` (`servicePaths.probeURL`) |
+| `GET /readyz` | 200 when every plugin is ready. Otherwise 503 with the body `inbound plugin not ready: <name>` or `outbound plugin not ready: <name>` | `checkServing` in `cmd/agentop/cli/cmd_doctor_checks.go`. `doctor` shows the first line of the body (`probe`, which reads up to 512 bytes) |
 
 ## The Host and Origin guard
 
@@ -91,7 +91,7 @@ API. The contract has these parts:
 
 1. **The file.** The proxy watches the file it started with. On a local install that
    is `~/.cortex/config.yaml` (`localCortexConfig` in
-   `cmd/agentop/local_endpoint.go`). The reloader watches the directory, not the file
+   `cmd/agentop/cli/local_endpoint.go`). The reloader watches the directory, not the file
    (`Reloader.Start` in `core/reloader/reloader.go`). So a rename into place is a
    change.
 2. **The write.** agentop writes a temp file beside the config, syncs it, and renames
@@ -147,14 +147,14 @@ config in `stats.*`, so the reloader also refuses every later reload of the file
 agentop reads `stats.address` from the file, where nothing answers:
 
 - The TUI pipeline editor finds no local target and does not edit
-  (`localEditTargets` in `cmd/agentop/local_endpoint.go`).
+  (`localEditTargets` in `cmd/agentop/cli/local_endpoint.go`).
 - `agentop server` and `agentop script` write the file, but do not wait for a reload.
   They say that no Cortex answered and that the change applies at the next start
-  (`serverTarget` in `cmd/agentop/cmd_server.go`, `WriteNotRunning` in
+  (`serverTarget` in `cmd/agentop/cli/cmd_server.go`, `WriteNotRunning` in
   `cmd/agentop/edit/pluginwrite.go`). That is correct: the running proxy refuses the
   reload, because the file still has the changed `stats.*`.
 - `doctor` does not show the unread-programs check (`checkUnread` in
-  `cmd/agentop/doctor_unread.go`).
+  `cmd/agentop/cli/doctor_unread.go`).
 
 ## Command line
 
@@ -163,17 +163,17 @@ forms:
 
 | Form | Used by | Contract |
 |---|---|---|
-| `cortex --version` | `agentop doctor`, `agentop update`, `install.sh` | Prints one line: `cortex <version>`, or `cortex (cpex) <version>` for a cpex build (`versionLine` in `cmd/cortex/main.go`). agentop reads the last word of the first line as the version (`installedVersion` in `cmd/agentop/setup_step_binaries.go`). `doctor` reports a problem when it is not agentop's version (`checkBinaries`). `update` downloads nothing when it is agentop's version and the release asked for (`currentRelease` in `cmd/agentop/cmd_update.go`). A cpex build has ` (cpex) ` in this line. agentop (`installedIsCpex`) and `install.sh` find a cpex build by that text |
-| `cortex --local --write-config` | agentop setup (`cmd/agentop/setup_step_config.go`) | Writes `~/.cortex/config.yaml` and its directory if the file is absent, then exits 0. It does not change a file that exists (`writeBuiltinConfig` in `cmd/cortex/local.go`) |
-| `cortex --local --supervise` | agentop setup without a service (`cmd/agentop/setup_unsupervised.go`) | Runs `~/.cortex/config.yaml` under the supervisor. It writes the built-in config there first only when the file is absent. agentop writes the pid to `~/.cortex/proxy.pid` and the output to `~/.cortex/proxy.log` |
-| `cortex --supervise --config <path>` | the launchd plist (`cmd/agentop/cmd_service_platform.go`) | The parent starts a child with the same arguments, without `--supervise`, and restarts it when it exits (`runSupervisor` in `cmd/cortex/supervise.go`) |
-| `cortex --config <path>` | the systemd unit (`cmd/agentop/cmd_service_platform.go`) | Runs the proxy with no supervisor. systemd restarts it (`Restart=on-failure`) |
+| `cortex --version` | `agentop doctor`, `agentop update`, `install.sh` | Prints one line: `cortex <version>`, or `cortex (cpex) <version>` for a cpex build (`versionLine` in `cmd/cortex/main.go`). agentop reads the last word of the first line as the version (`installedVersion` in `cmd/agentop/cli/setup_step_binaries.go`). Since the merge, agentop's commands live in this binary and read this version, so the two readings agree by construction: `doctor`'s `checkBinaries` is left guarding a pair that is not one install — an `agentop` from before the merge, which answered for itself, or a missing `cortex`, which makes the shim answer nothing — and `update` downloads nothing when this version is the release asked for (`currentRelease` in `cmd/agentop/cli/cmd_update.go`). A cpex build has ` (cpex) ` in this line. agentop (`installedIsCpex`) and `install.sh` find a cpex build by that text |
+| `cortex --local --write-config` | agentop setup (`cmd/agentop/cli/setup_step_config.go`) | Writes `~/.cortex/config.yaml` and its directory if the file is absent, then exits 0. It does not change a file that exists (`writeBuiltinConfig` in `cmd/cortex/local.go`) |
+| `cortex --local --supervise` | agentop setup without a service (`cmd/agentop/cli/setup_unsupervised.go`) | Runs `~/.cortex/config.yaml` under the supervisor. It writes the built-in config there first only when the file is absent. agentop writes the pid to `~/.cortex/proxy.pid` and the output to `~/.cortex/proxy.log` |
+| `cortex --supervise --config <path>` | the launchd plist (`cmd/agentop/cli/cmd_service_platform.go`) | The parent starts a child with the same arguments, without `--supervise`, and restarts it when it exits (`runSupervisor` in `cmd/cortex/supervise.go`) |
+| `cortex --config <path>` | the systemd unit (`cmd/agentop/cli/cmd_service_platform.go`) | Runs the proxy with no supervisor. systemd restarts it (`Restart=on-failure`) |
 
 Other rules:
 
 - **The name.** The binary is `cortex` in `~/.local/bin`. `install.sh` (`proxy_running`)
   and agentop identify the process by that name. The constants are in
-  `cmd/agentop/proxy_names.go`.
+  `cmd/agentop/cli/proxy_names.go`.
 - **A local install.** A config under `~/.cortex` makes the process a local install,
   whichever flag started it (`startedFromLocalInstall` in `cmd/cortex/main.go`).
 - **Stop.** The proxy must exit on SIGTERM. `install.sh --stop` sends SIGTERM, waits
@@ -185,7 +185,7 @@ Other rules:
 `scripts/install.sh` parses these (the `for arg` loop and `usage`). For `--ref=main`
 (any ref that does not start with `v`), `agentop update` runs the website `install.sh`
 with some of them (`updateFlags` in
-[`cmd/agentop/cmd_update.go`](../cmd/agentop/cmd_update.go)). Some flags go to
+[`cmd/agentop/cli/cmd_update.go`](../cmd/agentop/cli/cmd_update.go)). Some flags go to
 `agentop setup` unchanged (`hand_off`).
 For a release tag (the newest release, or `--ref=vX`), `agentop update` does not run
 `install.sh`. It downloads and checks the tarballs itself, and checks the

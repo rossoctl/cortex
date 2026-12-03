@@ -78,6 +78,13 @@ type Server struct {
 	// per minute (session.stamp_max_new_per_minute). 0 means 30.
 	StampMaxNewPerMinute int
 
+	// FullDuplex runs the full_duplex body mode: no mode_override, bodies assembled from
+	// FULL_DUPLEX_STREAMED chunks (listener.ext_proc_body_mode). See fullduplex.go.
+	FullDuplex bool
+
+	// MaxBodyBytes is the full_duplex body cap (listener.ext_proc_max_body_bytes); 0 means 32 MiB.
+	MaxBodyBytes int
+
 	now    func() time.Time // the cap's clock; time.Now when nil
 	stamps stampState
 }
@@ -107,6 +114,12 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 	// all — and the gateway's cost header arrived on those headers.
 	var sawResponseHeaders, sawResponseBody bool
 
+	// fd holds the full_duplex per-stream state; nil in buffered mode.
+	var fd *fullDuplexState
+	if s.FullDuplex {
+		fd = &fullDuplexState{}
+	}
+
 	// Finisher dispatch runs once when Process returns — stream end is
 	// Envoy's signal that the request is finalized (response sent or
 	// abandoned). A stream that never reached Run (no RequestHeaders
@@ -120,6 +133,7 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		if requestDirection == "inbound" {
 			p = s.InboundPipeline
 		}
+		torn := fd.tornStream(pctx)
 		// THE FALLBACK FOR A RESPONSE WHOSE LAST BODY MESSAGE NEVER SAID end_of_stream, and the
 		// reason gating on that flag is safe at all: Envoy omits it when TRAILERS follow, and this
 		// server asks for no trailer phase, so it can legitimately never arrive. Without this such
@@ -194,6 +208,12 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 				// the accumulated body has never been dispatched, and a nil terminal frame
 				// would finalize the parsers over a body nothing ever read. The SSE arm sends
 				// only the terminal frame, since its frames went out per message.
+				if torn {
+					// full_duplex collected the SSE events unread: dispatch the complete ones first.
+					tornCtx, cancelTorn := httpx.TeardownContext(ctx)
+					_ = dispatchBufferedFrames(tornCtx, p, pctx, false)
+					cancelTorn()
+				}
 				finalCtx, cancelFinal := httpx.TeardownContext(ctx)
 				defer cancelFinal()
 				dispatchTerminalFrame(finalCtx, p, pctx)
@@ -214,6 +234,23 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		req, err := stream.Recv()
 		if err != nil {
 			return status.Errorf(codes.Unknown, "cannot receive stream request: %v", err)
+		}
+
+		if fd != nil {
+			switch req.Request.(type) {
+			case *extprocv3.ProcessingRequest_ResponseHeaders:
+				sawResponseHeaders = true
+			case *extprocv3.ProcessingRequest_ResponseBody:
+				sawResponseBody = true
+			}
+			resps := s.fullDuplexStep(stream, fd, req)
+			pctx, requestDirection = fd.pctx, fd.direction
+			for _, r := range resps {
+				if err := stream.Send(r); err != nil {
+					return status.Errorf(codes.Unknown, "cannot send stream response: %v", err)
+				}
+			}
+			continue
 		}
 
 		var resp *extprocv3.ProcessingResponse
@@ -781,6 +818,12 @@ func (s *Server) handleResponseHeaders(ctx context.Context, headers *corev3.Head
 	// because the body phase runs the whole buffered dispatch — terminal frame included — and
 	// running both charges twice. requestHasBody makes the same distinction on the request side.
 	if pinned.NeedsBody() && !endOfStream {
+		if s.FullDuplex {
+			// Envoy refuses a mode_override with FULL_DUPLEX_STREAMED.
+			return &extprocv3.ProcessingResponse{
+				Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{}},
+			}
+		}
 		return &extprocv3.ProcessingResponse{
 			Response: &extprocv3.ProcessingResponse_ResponseHeaders{
 				ResponseHeaders: &extprocv3.HeadersResponse{},
@@ -990,9 +1033,9 @@ func (s *Server) handleResponseBody(ctx context.Context, body []byte, pctx *pipe
 		// AND IT IS NOT A ONE-WORD CHANGE, if anyone wants the whole turn here: appending to this
 		// field instead of replacing it duplicates the straddling bytes, because the joined value
 		// already carries them (measured: data: {"seq":2,"ta then data: {"seq":2,"tail":"x"}).
-		pctx.ResponseBody = appendBoundedBody(nil, withCarriedSSETail(pctx, body))
+		pctx.ResponseBody = appendBoundedBody(nil, withCarriedSSETail(pctx, body), s.BodyLimit())
 	} else {
-		pctx.ResponseBody = appendBoundedBody(pctx.ResponseBody, body)
+		pctx.ResponseBody = appendBoundedBody(pctx.ResponseBody, body, s.BodyLimit())
 	}
 
 	p := s.OutboundPipeline
@@ -1396,7 +1439,8 @@ func immediateResponse(httpStatus int, reason string) *extprocv3.ProcessingRespo
 	}
 }
 
-// appendBoundedBody appends src to dst, stopping at maxBodySize.
+// appendBoundedBody appends src to dst, stopping at limit (maxBodySize in buffered mode, the
+// full_duplex cap in full_duplex mode).
 //
 // This is the ONLY ceiling a response body has: Process's per-message maxBodySize check is in the
 // request-body case, and both callers here are on the response path. So this bounds a single
@@ -1404,25 +1448,25 @@ func immediateResponse(httpStatus int, reason string) *extprocv3.ProcessingRespo
 // Truncating rather than refusing keeps the prefix a parser may still be able to read — and says
 // so, because a JSON body cut short parses as nothing and the silence would otherwise look like a
 // response that carried no usage.
-func appendBoundedBody(dst, src []byte) []byte {
+func appendBoundedBody(dst, src []byte, limit int) []byte {
 	// COPIED, NOT ALIASED, even for the first message. Returning src hands back the protobuf
 	// message's own slice, so a later append into its spare capacity would write into memory
 	// Envoy's decoder owns — harmless today, because that message is discarded after this
 	// call, and not a property worth resting on. An oversized first message falls through to
 	// the room logic below, which truncates it to the cap and warns; that path is reachable
 	// rather than defence in depth, because nothing upstream of it bounds a response message.
-	if len(dst) == 0 && len(src) <= maxBodySize {
+	if len(dst) == 0 && len(src) <= limit {
 		return append([]byte(nil), src...)
 	}
-	room := maxBodySize - len(dst)
+	room := limit - len(dst)
 	if room <= 0 {
 		slog.Warn("extproc: response body past the buffer limit; the rest is dropped",
-			"limit", maxBodySize, "have", len(dst), "dropped", len(src))
+			"limit", limit, "have", len(dst), "dropped", len(src))
 		return dst
 	}
 	if len(src) > room {
 		slog.Warn("extproc: response body reached the buffer limit; truncating",
-			"limit", maxBodySize, "dropped", len(src)-room)
+			"limit", limit, "dropped", len(src)-room)
 		src = src[:room]
 	}
 	return append(dst, src...)

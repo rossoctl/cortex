@@ -709,7 +709,7 @@ proxy_running() {
 	kill -0 "${_pid}" 2>/dev/null || return 1
 	_comm=$(ps -o comm= -p "${_pid}" 2>/dev/null) || return 0
 	[ -z "${_comm}" ] && return 0
-	# agentop's proxyBinary, preRenameBinary and proxyPIDFile (cmd/agentop/proxy_names.go)
+	# agentop's proxyBinary, preRenameBinary and proxyPIDFile (cmd/agentop/cli/proxy_names.go)
 	# hold the names this script checks. Change both together.
 	case "${_comm##*/}" in
 		cortex) return 0 ;;
@@ -806,6 +806,10 @@ stop_cortex() {
 # the file cannot be run at all, typically a TMPDIR mounted noexec; anything else
 # when it is an agentop from before setup, which exits 2 on an unknown subcommand.
 # --help, because that is the one thing setup answers without looking at the machine.
+#
+# AGENTOP is a shim that execs the cortex beside it, so on a noexec stage the 126 can
+# come from the shell (the shim itself) or from the shim (the cortex it found). It
+# returns that code deliberately, for this branch — see cmd/agentop/main.go.
 probe_setup() {
 	"$1" setup --help >/dev/null 2>&1
 }
@@ -906,7 +910,7 @@ stage_session_dump() {
 # TERM=dumb, which cannot redraw a line, or one too narrow for the title or for the
 # bar's figures.
 #
-# The sizes are in setup's units (downloadSize in cmd/agentop/cmd_setup.go), so the
+# The sizes are in setup's units (downloadSize in cmd/agentop/cli/cmd_setup.go), so the
 # figures agree with setup's. The bar's full cells are in the accent unless NO_COLOR
 # is set to anything but empty, which is how setup reads it too. The accent here is one
 # 256-colour red: setup's is one shade for a light terminal and another for a dark one,
@@ -1161,10 +1165,23 @@ fi
 
 # --- repair, offline: AUTHBRIDGE_SKIP_DOWNLOAD=1 hands the installed agentop to setup ---
 # Nothing is downloaded, so nothing is staged: setup without --from installs no
-# binaries, and re-checks and repairs the rest. All it needs from here is an agentop
-# new enough to have setup; whether cortex is there is setup's to check.
+# binaries, and re-checks and repairs the rest. What it needs from here is an agentop
+# new enough to have setup, AND the cortex that agentop's setup command lives in:
+# agentop is a shim that execs `cortex agentop`, so without cortex it exits 127 and
+# answers nothing. Both are checked, because the two failures have different remedies
+# and probe_setup cannot tell them apart — an agentop with no cortex looks exactly
+# like an agentop from before setup, and no_setup would then name the wrong binary and
+# a --ref that cannot help.
 if [ "${AUTHBRIDGE_SKIP_DOWNLOAD:-}" = "1" ]; then
 	[ -x "${BIN_DIR}/agentop" ] || die "AUTHBRIDGE_SKIP_DOWNLOAD=1 but ${BIN_DIR}/agentop is missing"
+	# BIN_DIR only, not the shim's PATH fallback: this path repairs THIS install, and
+	# the cortex it manages is the one beside agentop. A cortex somewhere else on PATH
+	# is not setup's to repair, and accepting it here would hand the repair to a
+	# version nothing in this directory agrees with.
+	if [ ! -x "${BIN_DIR}/cortex" ]; then
+		die "AUTHBRIDGE_SKIP_DOWNLOAD=1 but ${BIN_DIR}/cortex is missing, and agentop's commands live in it.
+  Drop AUTHBRIDGE_SKIP_DOWNLOAD to download both binaries again."
+	fi
 	version=""
 	probe_setup "${BIN_DIR}/agentop" || no_setup "${BIN_DIR}/agentop"
 	hand_off "${BIN_DIR}/agentop" ""

@@ -8,8 +8,8 @@
 #
 # Every string in the shell acts is copied from the real source, not paraphrased.
 # The sources are scripts/install.sh (the title and the progress bar); agentop setup,
-# which install.sh execs: cmd/agentop/cmd_setup.go, cmd/agentop/setup_step_*.go and
-# cmd/agentop/checklist; and agentop configure claude-code: cmd/agentop/cmd_claudecode.go.
+# which install.sh execs: cmd/agentop/cli/cmd_setup.go, cmd/agentop/cli/setup_step_*.go and
+# cmd/agentop/checklist; and agentop configure claude-code: cmd/agentop/cli/cmd_claudecode.go.
 # grep a quoted fragment below to find the line it came from, rather than trusting a
 # line number here. Most of these strings interpolate a variable at source, so grep a
 # literal prefix of one rather than the whole rendered line. Configure's lines are

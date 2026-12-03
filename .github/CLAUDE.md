@@ -8,7 +8,7 @@ including the PR title format and the Go checks that CI gates on, are in the roo
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yaml` | PR and push to main/release-* | Pre-commit; `go vet`, build and tests for all 7 modules, and for each `cmd/cortex` and `cmd/cortex-envoy` profile that `Build + test each shipped profile` builds (`local`, `full`, `lite`, `hostegress`, `envoy`), failing any but `hostegress` that links `core/listener/vmcontrol`; a macOS job for `peerproc`, `tlsbridge`, `cmd/cortex` and `cmd/agentop`; a Windows job that builds core and `cmd/cortex` and tests `bootstrap`, the session archive and the cost ledger, without `-race` (`go-ci-windows`); the cgo `cpex` builds (`go-ci-cpex`); `go mod tidy -diff` for all 7 modules; proxy-init iptables, Python, install-script, release-notes-script and release-promote-script tests. The README demo job runs as 3 legs (`asset`, `stills`, `rest`), and lint runs in `rest`. When `dependabot-tidy.yml` pushes a tidy commit, it closes and reopens the PR. GitHub holds the reopened CI run until a maintainer approves it. The agentop job runs `cmd/agentop` and `cmd/agentop/tui` through `scripts/dev/go-test-shards.sh -race -coverprofile`, and prints one coverage total. `go fmt` rewrites rather than fails, so it does not gate. On a PR, the `changes` job lists the changed files, and each job runs only when one of its paths changed (`core/` runs every Go job). Pre-commit, plugin profiles, Python tests and the tidy check always run. A push runs every job, and so does a PR that changes `ci.yaml` or `go.work`. Give a new job a path rule there. A test that reads a file outside its module (a doc, the `Makefile`, `cmd/` source from core) needs that file in its job's rule too |
+| `ci.yaml` | PR and push to main/release-* | Pre-commit; `go vet`, build and tests for all 7 modules, and for each `cmd/cortex` and `cmd/cortex-envoy` profile that `Build + test each shipped profile` builds (`local`, `full`, `lite`, `hostegress`, `envoy`), failing any but `hostegress` that links `core/listener/vmcontrol`; a macOS job for `peerproc`, `tlsbridge`, `cmd/cortex` and `cmd/agentop`; a Windows job that builds core and `cmd/cortex` and tests `bootstrap`, the session archive and the cost ledger, without `-race` (`go-ci-windows`); the cgo `cpex` builds (`go-ci-cpex`); `go mod tidy -diff` for all 7 modules; proxy-init iptables, Python, install-script, release-notes-script and release-promote-script tests; and moca's egress conformance suite against the `hostegress` build (`moca-conformance`, see [below](#moca-conformance)). The README demo job runs as 3 legs (`asset`, `stills`, `rest`), and lint runs in `rest`. When `dependabot-tidy.yml` pushes a tidy commit, it closes and reopens the PR. GitHub holds the reopened CI run until a maintainer approves it. The agentop job runs `cmd/agentop/cli` and `cmd/agentop/tui` through `scripts/dev/go-test-shards.sh -race -coverprofile`, and prints one coverage total; the other agentop packages, the shim in `cmd/agentop` included, run in one `go test`. `go fmt` rewrites rather than fails, so it does not gate. On a PR, the `changes` job lists the changed files, and each job runs only when one of its paths changed (`core/` runs every Go job). Pre-commit, plugin profiles, Python tests and the tidy check always run. A push runs every job, and so does a PR that changes `ci.yaml` or `go.work`. Give a new job a path rule there. A test that reads a file outside its module (a doc, the `Makefile`, `cmd/` source from core) needs that file in its job's rule too |
 | `build.yaml` | Tag push (`v*`), push to main, manual; PRs to main build amd64 only and skip `**.md` | Multi-arch Docker builds for the seven images below. Every Go image passes `GO_BUILD_TAGS` naming a profile — plugins are all opt-in, so an image built without tags registers none. The matrix uses `fail-fast: false`. There is no `type=gha` layer cache: its blobs evicted the Go caches from the repo's 10 GB Actions cache. The Dockerfiles download modules in their own layer, with up to 3 tries |
 | `praxis.yaml` | PR to main/release-*, push to main, on `praxis/**`, `docs/praxis-policy.md` or the Go parser paths it ports | `cargo fmt --check`, clippy and tests for `praxis/`. A failure blocks only when `praxis/`, the policy page, the workflow, or the Go side of praxis mode (the hop, the egress listener, `cmd/cortex`'s praxis wiring) changed |
 | `security-scans.yaml` | PR to main | Dependency review, shellcheck, YAML lint, Hadolint, Bandit, Trivy |
@@ -25,6 +25,41 @@ Also: `release-smoke-linux.yaml` and `release-smoke-macos.yaml` (install a just-
 
 `ci.yaml`'s Python job pip-installs `python-keycloak==5.3.1`, two majors behind the
 `>=7.1.1,<8` that `requirements.txt` declares. CI does not test the declared version.
+
+### moca-conformance
+
+The job builds moca's `moca-egress-conformance` runner from a clone of
+`rossoctl/moca` at the commit in `scripts/moca-conformance/MOCA_COMMIT`, runs
+it against the `hostegress` build, and hands the output to
+`scripts/moca-conformance/check.sh`. It passes while the failing cases are
+exactly those in `known-failures.txt`, so a fix removes its line. Add a name
+only in a change that moves `MOCA_COMMIT`; otherwise fix what broke the case.
+
+To move to a newer moca, set `MOCA_COMMIT` to that commit, build the runner
+and `hostegress` as the job does, and run
+`moca-egress-conformance -bin <cortex>` (its listeners bind `127.0.0.1:0`, so
+it leaves a running Cortex alone). List each new failure under the issue that
+will make it pass.
+
+## `cortex` carries the agentop commands
+
+`cmd/cortex` imports `cmd/agentop/cli`, so one binary is both the proxy and
+`cortex agentop <sub>`; `cmd/agentop` itself is a shim that execs it. Three
+consequences land in this directory:
+
+- **Both `cortex` Dockerfiles must `COPY cmd/agentop/`** — `cmd/cortex/go.mod`
+  replaces that module with `../agentop`, and `go mod download` reads the go.mod of
+  every replace target. Miss it and the download layer fails inside `docker build`
+  only: no local build, no `go vet` and no unit test sees it, so it lands on a push
+  or a tag. `core/audits`'s `TestDockerfilesCopyEveryReplaceTarget` is the guard;
+  adding a replace to `cmd/cortex` is a two-file change.
+- **A change under `cmd/agentop/` changes the `cortex` binary**, so `ci.yaml`'s
+  `changes` job runs the `cortex` matrix leg and the `cpex` leg on it too.
+- **One version number.** `release-binaries.yaml` stamps `-X main.version` into
+  `cortex` only; the shim declares no version symbol and answers `--version` by
+  exec'ing cortex. `dependabot.yml` needs agentop's indirect pins repeated under
+  `/cmd/cortex`, since a bump arriving through cortex's own go.mod does not consult
+  the `/cmd/agentop` entry.
 
 ## Container Images
 

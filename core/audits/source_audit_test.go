@@ -197,10 +197,17 @@ func TestRenamesSyncFirst(t *testing.T) {
 // pid file name. When each site spells the name itself, a rename changes some
 // sites and leaves others, and agentop then misses its own proxy. So agentop
 // keeps each name in one constant. This rule fails on an exact "cortex" or
-// "proxy.pid" string literal in agentop's other source files. A literal that
+// "proxy.pid" string literal in agentop's other source files. agentop here is
+// cmd/agentop/cli, where the commands are, plus the shim in cmd/agentop itself. A literal that
 // only contains the word, such as ".cortex" or "cortex.service", is not a match.
 var proxyNameLiterals = map[string]string{
-	"cmd/agentop/proxy_names.go:package-scope": "the constants that hold the names",
+	"cmd/agentop/cli/proxy_names.go:package-scope": "the constants that hold the names",
+	// The shim is its own `main` with no import of cli, which is the point of it:
+	// it has to stay small enough to be worth not being a second copy of the
+	// commands, and importing the package to read one constant would link all of
+	// them into it. So it spells the name once, in one function, beside a comment
+	// that names proxy_names.go.
+	"cmd/agentop/main.go:cortexBinary": "the shim's own name for the binary it execs",
 }
 
 func TestAgentopProxyNamesUseConstants(t *testing.T) {
@@ -229,7 +236,7 @@ func TestAgentopProxyNamesUseConstants(t *testing.T) {
 
   agentop keeps the proxy's binary name and pid file name in one constant each,
   so a rename reaches every site. Use proxyBinary or proxyPIDFile
-  (cmd/agentop/proxy_names.go). If this literal names something else, add it to
+  (cmd/agentop/cli/proxy_names.go). If this literal names something else, add it to
   proxyNameLiterals with the reason.`,
 					fset.Position(lit.Pos()), value)
 				return true

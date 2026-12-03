@@ -295,6 +295,17 @@ func validateEgressFields(cfg *Config) error {
 			}
 		}
 	}
+	switch l.ExtProcBodyMode {
+	case "", ExtProcBodyModeBuffered, ExtProcBodyModeFullDuplex:
+	default:
+		return fmt.Errorf("listener.ext_proc_body_mode: %q is not buffered or full_duplex", l.ExtProcBodyMode)
+	}
+	if l.ExtProcMaxBodyBytes < 0 {
+		return fmt.Errorf("listener.ext_proc_max_body_bytes: %d must not be negative", l.ExtProcMaxBodyBytes)
+	}
+	if l.ExtProcMaxBodyBytes != 0 && l.ExtProcBodyMode != ExtProcBodyModeFullDuplex {
+		return fmt.Errorf("listener.ext_proc_max_body_bytes: applies only with ext_proc_body_mode: full_duplex")
+	}
 	if l.ExtProcOutboundOnly && len(cfg.Pipeline.Inbound.Plugins) > 0 {
 		return fmt.Errorf("listener.ext_proc_outbound_only: true never runs pipeline.inbound, " +
 			"but pipeline.inbound has plugins: remove them, or drop listener.ext_proc_outbound_only")

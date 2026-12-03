@@ -19,6 +19,8 @@ func TestReloader_RefusesNewRestartOnlyFields(t *testing.T) {
 		{"stamp_attribution", func(c *config.Config) { c.Listener.StampAttribution = true }, "listener"},
 		{"ext_proc_outbound_only", func(c *config.Config) { c.Listener.ExtProcOutboundOnly = true }, "listener"},
 		{"ext_proc_identity_header", func(c *config.Config) { c.Listener.ExtProcIdentityHeader = "x-requester" }, "listener"},
+		{"ext_proc_body_mode", func(c *config.Config) { c.Listener.ExtProcBodyMode = "full_duplex" }, "listener"},
+		{"ext_proc_max_body_bytes", func(c *config.Config) { c.Listener.ExtProcMaxBodyBytes = 1 << 20 }, "listener"},
 		{"stamp_max_new_per_minute", func(c *config.Config) { c.Session.StampMaxNewPerMinute = 5 }, "session"},
 	} {
 		active := &config.Config{Mode: "envoy-sidecar"}
