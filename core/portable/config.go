@@ -98,11 +98,25 @@ var MandatoryKeys = []string{
 // compares --local's output against a golden file recorded at a base commit, and that
 // test is only meaningful while this template cannot reach it.
 //
+// registered says whether THIS BINARY registered a plugin, by name, and the config names
+// only the plugins it says yes to. Plugins are opt-in build tags, and a config naming an
+// unregistered one is rejected at the first pipeline build ("unknown plugin"), so a list
+// written as a constant is a portable mode that some builds cannot start: the `lite` and
+// `hostegress` profiles carry none of the parsers. A build with none of these plugins
+// gets an empty outbound pipeline, which still forwards, records sessions and enforces
+// every path promise above.
+//
 // The YAML body is flush-left on purpose: a raw string literal preserves leading
 // whitespace, so indenting these lines in source would corrupt the YAML.
-func ConfigYAML(p Paths, ports Ports, withContextGuru bool) string {
+func ConfigYAML(p Paths, ports Ports, registered func(name string) bool) string {
+	parsers := ""
+	for _, name := range OutboundParsers {
+		if registered(name) {
+			parsers += "      - name: " + name + "\n"
+		}
+	}
 	cg := ""
-	if withContextGuru {
+	if registered(ContextGuruPlugin) {
 		cg = `      # context-guru compacts the request context before it reaches the LLM: the
       # token savings are most of what a trial is looking for.
       #
@@ -202,12 +216,25 @@ metrics_push:
   enabled: false
 pipeline:
   outbound:
-    plugins:
-      - name: inference-parser
-      - name: mcp-parser
-      - name: a2a-parser
-` + cg
+` + outboundPlugins(parsers+cg)
 }
+
+// outboundPlugins is the plugins key over a list that may be empty: an empty YAML list
+// is written as [], since a bare "plugins:" is a null rather than a list.
+func outboundPlugins(entries string) string {
+	if entries == "" {
+		return "    plugins: []\n"
+	}
+	return "    plugins:\n" + entries
+}
+
+// OutboundParsers are the parser plugins a portable config runs, in pipeline order, when
+// the binary registered them. They read traffic; they write nothing.
+var OutboundParsers = []string{"inference-parser", "mcp-parser", "a2a-parser"}
+
+// ContextGuruPlugin is context-guru's registered name. Whether a binary has it decides
+// both the config and the approval prompt (Listing), so the two cannot disagree.
+const ContextGuruPlugin = "context-guru"
 
 // DefaultMemoryLimitMB is the soft memory limit the generated config sets. The same
 // number as config.DefaultLocalMemoryLimitMB, restated rather than imported so this

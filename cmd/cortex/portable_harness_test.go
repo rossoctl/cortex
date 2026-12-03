@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,12 +36,20 @@ var buildCortexOnce struct {
 	err  error
 }
 
-// buildCortexForTest builds the binary once per test binary, with the plugin tags the
-// desktop artifact ships.
+// buildCortexForTest builds the binary once per test binary, with THIS TEST BINARY'S OWN
+// build tags.
 //
-// WITH THE TAGS, not without: "a build with no tags registers no plugins and will reject
-// any config that names one", so a tagless build would make the generated config fail at
-// boot and the harness would be measuring the refusal rather than the run.
+// The same tags, not a fixed profile: the harness decides what the child may create
+// from this process's plugin registry (portableContextGuruAvailable, in
+// assertOnlyListedPaths), so a child built with any other tag set is measured against
+// the wrong promise. That shipped once: the child was always built with the `local`
+// profile, CI's `lite` leg (no context-guru) expected no state database, and the child
+// -- which had context-guru -- correctly made one. With the tags shared, each CI profile
+// runs portable mode under its own plugin set, and `lite` covers the config that names
+// no plugin at all.
+//
+// A tagless `go test` gives a tagless child, which still boots: the generated config
+// names context-guru only when the binary registered it.
 func buildCortexForTest(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
@@ -82,17 +91,20 @@ func buildCortexForTest(t *testing.T) string {
 	return buildCortexOnce.path
 }
 
-// profileTagsForTest is the `local` profile's build tags, from scripts/profile-tags --
-// the one place they are defined, rather than a copy in a test that goes stale the next
-// time a plugin is added to the profile.
+// profileTagsForTest is the -tags this test binary was built with, so the child it
+// builds registers the same plugins this process does. `go test -tags X` records X in the
+// test binary's build info exactly as `go build` does.
 func profileTagsForTest() (string, error) {
-	cmd := exec.Command("go", "-C", filepath.Join("..", "..", "scripts", "profile-tags"), "run", ".", "local")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("scripts/profile-tags: %w", err)
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "", fmt.Errorf("this test binary carries no build info, so the child cannot be built with its tags")
 	}
-	return strings.TrimSpace(string(out)), nil
+	for _, s := range bi.Settings {
+		if s.Key == "-tags" {
+			return s.Value, nil
+		}
+	}
+	return "", nil
 }
 
 // runCortexForTest runs the binary to completion and returns its combined output.
@@ -225,12 +237,18 @@ func TestPortableRun_WritesOnlyInsideItsOwnDirectory(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting: %v", err)
 	}
-	stopped := false
+	// One Wait, in a goroutine, so the readiness wait below can see an exit. Without it
+	// cmd.ProcessState stays nil until somebody calls Wait, and a child that dies at boot
+	// -- a config naming a plugin this build lacks is a log.Fatalf -- left the test
+	// blocked on output that would never come rather than failing with that output.
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
 	defer func() {
-		if !stopped {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
-		}
+		_ = cmd.Process.Kill()
+		<-exited
 	}()
 
 	// WAITS ON THE EVENT, NOT ON THE CLOCK: the proxy's own "health server listening"
@@ -247,10 +265,11 @@ func TestPortableRun_WritesOnlyInsideItsOwnDirectory(t *testing.T) {
 		if strings.Contains(out, ready) {
 			break
 		}
-		if cmd.ProcessState != nil {
-			t.Fatalf("the proxy exited before it was ready:\n%s", out)
+		select {
+		case <-grew:
+		case <-exited:
+			t.Fatalf("the proxy exited before it was ready (%v):\n%s", cmd.ProcessState, log.String())
 		}
-		<-grew
 	}
 
 	// Stop it the way the ready banner tells a user to, through the pid file, which is
@@ -274,8 +293,7 @@ func TestPortableRun_WritesOnlyInsideItsOwnDirectory(t *testing.T) {
 	} else {
 		_ = cmd.Process.Kill()
 	}
-	_ = cmd.Wait()
-	stopped = true
+	<-exited
 
 	// The measurement.
 	for _, c := range []struct {

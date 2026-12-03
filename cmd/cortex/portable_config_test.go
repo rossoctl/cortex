@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/listener/forwardproxy"
+	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -24,7 +26,9 @@ func loadPortableConfig(t *testing.T, withContextGuru bool) (portable.Paths, *co
 		t.Fatal(err)
 	}
 	p := portable.PathsFor(dir)
-	body := portable.ConfigYAML(p, portable.DefaultPorts(), withContextGuru)
+	body := portable.ConfigYAML(p, portable.DefaultPorts(), func(name string) bool {
+		return withContextGuru || name != portable.ContextGuruPlugin
+	})
 	if err := os.WriteFile(p.Config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,4 +160,34 @@ func TestPortableConfig_PlansNoTransparentListener(t *testing.T) {
 // empty host means every interface, which is what this is looking for.
 func hasLoopbackPrefix(addr string) bool {
 	return len(addr) > len(portable.Loopback) && addr[:len(portable.Loopback)+1] == portable.Loopback+":"
+}
+
+// TestPortableConfig_BuildsAPipelineInThisBinary runs the config THIS build generates
+// through the same pipeline build the proxy's boot does, whatever profile the test was
+// built with. Under `lite`, `hostegress` or no tags it is the regression test for a
+// constant plugin list: "unknown plugin" there was a log.Fatalf at boot.
+func TestPortableConfig_BuildsAPipelineInThisBinary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), portable.DirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := portable.PathsFor(dir)
+	body := portable.ConfigYAML(p, portable.DefaultPorts(), portablePluginRegistered)
+	if err := os.WriteFile(p.Config, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(p.Config)
+	if err != nil {
+		t.Fatalf("the generated portable config does not load: %v\n\n%s", err, body)
+	}
+	config.ApplyPreset(cfg)
+	if err := config.Validate(cfg); err != nil {
+		t.Fatalf("the generated portable config does not validate: %v\n\n%s", err, body)
+	}
+	pipe, err := plugins.BuildWithDeps(cfg.Pipeline.Outbound.Plugins,
+		plugins.Deps{Listener: forwardproxy.Support(false)})
+	if err != nil {
+		t.Fatalf("this build cannot start the config it generates: %v\n\n%s", err, body)
+	}
+	pipe.Stop(t.Context())
 }

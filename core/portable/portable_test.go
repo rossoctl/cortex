@@ -252,7 +252,7 @@ func TestPaths_EveryPathIsInsideTheDirectory(t *testing.T) {
 // unintended. A generated config missing one is the bug this mode cannot ship with.
 func TestPortableConfig_SetsEveryMandatoryKey(t *testing.T) {
 	p := PathsFor(filepath.Join(t.TempDir(), DirName))
-	body := ConfigYAML(p, DefaultPorts(), true)
+	body := ConfigYAML(p, DefaultPorts(), everyPlugin)
 	for _, key := range MandatoryKeys {
 		// The last element is the YAML key; the prefix is its block, which the flush-left
 		// template indents. Checking the leaf plus a colon is what a line-oriented test
@@ -274,7 +274,7 @@ func TestPortableConfig_SetsEveryMandatoryKey(t *testing.T) {
 func TestPortableConfig_NamesNoPathOutsideTheDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), DirName)
 	p := PathsFor(dir)
-	body := ConfigYAML(p, DefaultPorts(), true)
+	body := ConfigYAML(p, DefaultPorts(), everyPlugin)
 	for _, line := range strings.Split(body, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "#") {
@@ -297,7 +297,7 @@ func TestPortableConfig_NamesNoPathOutsideTheDirectory(t *testing.T) {
 // TestPortableConfig_TurnsTheMetricsPushOff. A deliberate difference from --local's
 // template, and the one most likely to be "fixed" by somebody syncing the two.
 func TestPortableConfig_TurnsTheMetricsPushOff(t *testing.T) {
-	body := ConfigYAML(PathsFor(filepath.Join(t.TempDir(), DirName)), DefaultPorts(), true)
+	body := ConfigYAML(PathsFor(filepath.Join(t.TempDir(), DirName)), DefaultPorts(), everyPlugin)
 	if !strings.Contains(body, "metrics_push:\n  enabled: false\n") {
 		t.Error("the portable config does not turn the metrics push off. A trial that was told " +
 			"it writes one directory it can delete did not agree to a periodic push to a central " +
@@ -311,7 +311,7 @@ func TestPortableConfig_TurnsTheMetricsPushOff(t *testing.T) {
 // memory, so the write is silent either way.
 func TestPortableConfig_ContextGuruIsOptionalAndCarriesItsStatePath(t *testing.T) {
 	p := PathsFor(filepath.Join(t.TempDir(), DirName))
-	with := ConfigYAML(p, DefaultPorts(), true)
+	with := ConfigYAML(p, DefaultPorts(), everyPlugin)
 	if !strings.Contains(with, "- name: context-guru") {
 		t.Fatal("context-guru was asked for and is not in the pipeline")
 	}
@@ -319,7 +319,7 @@ func TestPortableConfig_ContextGuruIsOptionalAndCarriesItsStatePath(t *testing.T
 		t.Error("context-guru is enabled without state_db_path: it would keep its SQLite state " +
 			"outside this directory and fail open to memory, so nothing would say so")
 	}
-	without := ConfigYAML(p, DefaultPorts(), false)
+	without := ConfigYAML(p, DefaultPorts(), allBut(ContextGuruPlugin))
 	if strings.Contains(without, "context-guru") {
 		t.Error("a build without the context-guru tag got a config naming it; a config that names " +
 			"an unregistered plugin is rejected at boot")
@@ -474,7 +474,7 @@ func TestValidPortBase(t *testing.T) {
 // then read the wrong port, and `exec` would hand a child a proxy that is not there.
 func TestPortableConfig_UsesTheBlockItWasGiven(t *testing.T) {
 	p := PathsFor(filepath.Join(t.TempDir(), DirName))
-	body := ConfigYAML(p, PortsFrom(50100), true)
+	body := ConfigYAML(p, PortsFrom(50100), everyPlugin)
 	for _, want := range []string{
 		"forward_proxy_addr: 127.0.0.1:50100",
 		"session_api_addr: 127.0.0.1:50101",
@@ -496,7 +496,7 @@ func TestPortableConfig_UsesTheBlockItWasGiven(t *testing.T) {
 // wildcard bind on a laptop exposes an open forward proxy, the stats endpoint and the
 // UNAUTHENTICATED session API -- which carries decrypted bodies -- to the network.
 func TestPortableConfig_EveryAddressIsLoopback(t *testing.T) {
-	body := ConfigYAML(PathsFor(filepath.Join(t.TempDir(), DirName)), DefaultPorts(), true)
+	body := ConfigYAML(PathsFor(filepath.Join(t.TempDir(), DirName)), DefaultPorts(), everyPlugin)
 	if !strings.Contains(body, "bind_loopback_only: true") {
 		t.Error("bind_loopback_only is not set: it is what makes a listener this config does not " +
 			"name, or one added in a later version, safe here")
@@ -605,4 +605,62 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// everyPlugin is a binary that registered every plugin the portable config can name.
+func everyPlugin(string) bool { return true }
+
+// allBut is a binary that registered every plugin except the named ones.
+func allBut(missing ...string) func(string) bool {
+	return func(name string) bool {
+		for _, m := range missing {
+			if m == name {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// TestPortableConfig_NamesOnlyRegisteredPlugins: a config naming a plugin the binary did
+// not register is a log.Fatalf at the first pipeline build, so a constant plugin list is
+// a portable mode the `lite` and `hostegress` profiles cannot start. That shipped in the
+// first cut of this phase, with inference-parser, mcp-parser and a2a-parser written
+// unconditionally.
+func TestPortableConfig_NamesOnlyRegisteredPlugins(t *testing.T) {
+	p := PathsFor(filepath.Join(t.TempDir(), DirName))
+	all := append(append([]string{}, OutboundParsers...), ContextGuruPlugin)
+
+	none := ConfigYAML(p, DefaultPorts(), func(string) bool { return false })
+	for _, name := range all {
+		if strings.Contains(none, "- name: "+name) {
+			t.Errorf("a build with no plugins got a config naming %s, which it rejects at boot", name)
+		}
+	}
+	if !strings.Contains(none, "  outbound:\n    plugins: []\n") {
+		t.Errorf("a build with no plugins should get an explicitly empty outbound list:\n%s", none)
+	}
+
+	// Each plugin alone: named when registered, and nothing else is.
+	for _, only := range all {
+		body := ConfigYAML(p, DefaultPorts(), func(name string) bool { return name == only })
+		for _, name := range all {
+			if got := strings.Contains(body, "- name: "+name); got != (name == only) {
+				t.Errorf("registered only %s: config names %s = %v", only, name, got)
+			}
+		}
+	}
+
+	every := ConfigYAML(p, DefaultPorts(), everyPlugin)
+	last := -1
+	for _, name := range all {
+		at := strings.Index(every, "- name: "+name)
+		if at < 0 {
+			t.Fatalf("a build with every plugin got a config without %s", name)
+		}
+		if at < last {
+			t.Errorf("%s is out of pipeline order", name)
+		}
+		last = at
+	}
 }

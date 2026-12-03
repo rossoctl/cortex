@@ -244,7 +244,7 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 		return fmt.Errorf("portable mode: %w", err)
 	}
 	if _, err := os.Stat(p.Config); errors.Is(err, os.ErrNotExist) {
-		body := portable.ConfigYAML(p, ports, portableContextGuruAvailable())
+		body := portable.ConfigYAML(p, ports, portablePluginRegistered)
 		if err := os.WriteFile(p.Config, []byte(body), 0o600); err != nil {
 			return fmt.Errorf("portable mode: %w", err)
 		}
@@ -264,8 +264,14 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 // constant: the release `cortex` carries context-guru and a plain `go build ./cmd/cortex`
 // carries nothing.
 func portableContextGuruAvailable() bool {
-	for _, name := range plugins.RegisteredPlugins() {
-		if name == "context-guru" {
+	return portablePluginRegistered(portable.ContextGuruPlugin)
+}
+
+// portablePluginRegistered reports whether this build registered the named plugin. The
+// generated config names a plugin only when this says yes, for the reason above.
+func portablePluginRegistered(name string) bool {
+	for _, n := range plugins.RegisteredPlugins() {
+		if n == name {
 			return true
 		}
 	}
