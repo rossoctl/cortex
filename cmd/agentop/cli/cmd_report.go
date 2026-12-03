@@ -210,10 +210,12 @@ Usage:
   agentop report events --columns list
 
 One row per exchange, a request with its response, as the viewer shows them, and under
-it the exchange's tool calls. A subagent's rows print together under a header row, as
-an opened block does in the viewer. Under --sort the rows print flat, with no headers,
-and a tool row stays under its exchange. Ties keep arrival order. # is the arrival
-order, so it cannot be sorted on.
+it the exchange's tool calls. The calls of the pending buckets linked into the session
+print among its events, at their time, as in the viewer, which reads each bucket's
+newest 500. A subagent's rows print together under a header row, as an opened block
+does in the viewer. Under --sort the rows print flat, with no headers, and a tool row
+stays under its exchange. Ties keep arrival order. # is the arrival order, so it
+cannot be sorted on.
 
 When the report cannot read back to the session's start, it prints what it read and
 says why on stderr: how many events the proxy gave no page for, or that the session
@@ -221,6 +223,10 @@ restarted while the report read it.
 
 The first line names the session, then its lifetime cost (the sessions pane's COST),
 then when the report read its data. --skip-summary leaves it out.
+
+The rows show no prompt, no completion and no tool command. Two lines can carry text
+that came from what was typed into the agent: the first line names a session by its
+title, and a subagent's header row names it by the task it was given.
 
 Flags:
 `)

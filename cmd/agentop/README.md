@@ -1743,6 +1743,11 @@ only the newest 2,000 that the viewer loads first. One row is one exchange. The 
 of an exchange follow it. The rows of a subagent print together under its header row, as
 an open block does in the viewer.
 
+The calls that a process made before it named its session are kept in a `pending:`
+bucket. The report prints the calls of each bucket linked into the session among the
+session's own events, at their time, as the viewer does. Like the viewer, it reads the
+newest 500 calls of each bucket.
+
 The report reads the session a page at a time, from the newest. It prints what it read
 and says so on stderr when it could not read back to the start: the proxy gave no older
 page, so the line says how many events are left out; or the session restarted while the
@@ -1767,9 +1772,17 @@ A wrong flag, an unknown column or an ambiguous `--session` exits 2. A request t
 proxy cannot answer, or a session that it does not hold, exits 1. A report with no rows
 exits 0.
 
-A sessions report contains the title of each session, and a title comes from what was
-typed into the agent. Treat a sessions report like a screenshot of the viewer. An events
-report shows no prompt and no completion.
+A report can contain text that comes from what was typed into the agent. Treat a report
+like a screenshot of the viewer:
+
+- A sessions report contains the title of each session.
+- The first line of an events report contains the title of the session. `--skip-summary`
+  leaves that line out.
+- The header row of a subagent block names the subagent by the task that it was given.
+  The report reads that task from `~/.cortex/session-metadata.json`, so
+  `--skip-claude-metadata` does not leave it out.
+
+The rows of an events report show no prompt, no completion and no tool command.
 
 ```sh
 agentop report sessions > sessions.txt

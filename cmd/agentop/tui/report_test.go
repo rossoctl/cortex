@@ -372,8 +372,11 @@ func TestReportEvents_EachCellIsThePanesFullCell(t *testing.T) {
 
 func TestWriteEventsReport_HeaderToolsAndCost(t *testing.T) {
 	events, tl := reportEventsFixture(t)
+	// R13: a tool's preview is search text, in no column, so it does not print.
+	const preview = "printf a-preview-the-report-leaves-out"
+	tl.Tools[0].Preview = preview
 	api := &fakeSessionAPI{
-		sessions: []session.SessionSummary{{ID: "sess-1", Title: "a session", CostMicros: 32_160_000, EventCount: 6}},
+		sessions: []session.SessionSummary{{ID: "sess-1", Title: reportLongTitle, CostMicros: 32_160_000, EventCount: 6}},
 		events:   map[string][]pipeline.SessionEvent{"sess-1": events}, timeline: tl,
 	}
 	var out bytes.Buffer
@@ -381,12 +384,16 @@ func TestWriteEventsReport_HeaderToolsAndCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	title, lines := reportLines(t, out.String())
-	// The pane's header, without the viewer's name and version.
-	if want := "a session (sess-1) · SESSION $32.16 · " + reportReadAt(tlAt(0)); title != want {
+	// R18: the pane's header, without the viewer's name and version, and not clipped:
+	// sessionHeader cuts a label to the terminal, and a report has none.
+	if want := reportLongTitle + " (sess-1) · SESSION $32.16 · " + reportReadAt(tlAt(0)); title != want {
 		t.Errorf("title = %q, want %q", title, want)
 	}
 	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "┗⚒") && strings.Contains(l, "Bash") }) {
 		t.Errorf("no tool row:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), preview) {
+		t.Errorf("the tool's preview printed:\n%s", out.String())
 	}
 	if api.timelines.Load() != 1 {
 		t.Errorf("timeline requests = %d, want 1", api.timelines.Load())
@@ -563,12 +570,20 @@ func TestFetchReportEvents_StopsAtARestart(t *testing.T) {
 // after the first page and says how many events that leaves out. A whole session says nothing.
 func TestFetchReportEvents_SaysWhatItLeftOut(t *testing.T) {
 	page := seqFrom(exchanges(t, 2), 10)
+	// A proxy that predates Seq numbers every event 0, and before=0 would ask for the newest page
+	// again (R7). oldestSeq is set so that the Seq alone is what stops the report.
+	noSeq := seqFrom(exchanges(t, 2), 10)
+	for i := range noSeq {
+		noSeq[i].Seq = 0
+	}
 	for _, tc := range []struct {
 		name string
 		view pipeline.SessionView
 		warn string
 	}{
 		{"no oldestSeq", pipeline.SessionView{Events: page, TotalEvents: 5000},
+			"agentop report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
+		{"no Seq", pipeline.SessionView{Events: noSeq, TotalEvents: 5000, OldestSeq: 1},
 			"agentop report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
 		{"the whole session", pipeline.SessionView{Events: page}, ""},
 	} {
@@ -906,5 +921,91 @@ func TestFetchReportEvents_AnArrivalIsNotLeftOut(t *testing.T) {
 	if calls.Load() != 2 || len(events) != 8 || warn.Len() != 0 {
 		t.Errorf("calls = %d, events = %d, warn = %q; want 2 calls, all 8 events and no warning",
 			calls.Load(), len(events), warn.String())
+	}
+}
+
+// R7: paging stops on oldestSeq, never on a count. Eviction and the pinned intent can leave
+// totalEvents lower than the events the store pages through; the report still reads them all.
+func TestFetchReportEvents_PagesPastALowCount(t *testing.T) {
+	all := exchanges(t, 4)
+	for i := range all {
+		all[i].Seq, all[i].At = uint64(i+1), tlAt(float64(i)-10_000)
+	}
+	older, newer := all[:4], all[4:]
+	c, calls := pagesServer(t, func(before uint64) pipeline.SessionView {
+		if before == 0 {
+			return pipeline.SessionView{Events: newer, TotalEvents: 4, OldestSeq: 1}
+		}
+		return pipeline.SessionView{Events: older, TotalEvents: 4, OldestSeq: 1}
+	})
+	var warn bytes.Buffer
+	events, err := fetchReportEvents(context.Background(), c, "s", nil, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || len(events) != 8 || events[0].Seq != 1 || events[7].Seq != 8 || warn.Len() != 0 {
+		t.Errorf("calls = %d, events = %d, warn = %q; want 2 calls, Seq 1 to 8 and no warning",
+			calls.Load(), len(events), warn.String())
+	}
+}
+
+// R7: the calls of a pending bucket linked into the session print among its events, at their
+// time, and the header's cost counts them, as the sessions pane's COST does.
+func TestWriteEventsReport_MergesLinkedBuckets(t *testing.T) {
+	const bucket = "pending:claude-code@77.1700000001"
+	own := slices.Concat(trExchange(1, 10, ""), trExchange(3, 50, ""))
+	linked := trExchange(2, 30, "")
+	for i := range linked {
+		linked[i].SessionID, linked[i].Host = bucket, "startup.test"
+	}
+	api := &fakeSessionAPI{
+		sessions: []session.SessionSummary{
+			{ID: "sess-1", Title: "a session", CostMicros: 1_000_000},
+			{ID: bucket, LinkedAll: true, CostMicros: 250_000,
+				LinkedTo: []session.PendingLink{{Session: "sess-1", First: tlAt(0), Last: tlAt(40)}}},
+		},
+		events: map[string][]pipeline.SessionEvent{"sess-1": own, bucket: linked},
+	}
+	var out bytes.Buffer
+	err := WriteEventsReport(context.Background(), &out, EventsReport{
+		ReportOptions: reportOptions(t, api), Session: "sess-1", NoTools: true, Columns: []string{"host"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, lines := reportLines(t, out.String())
+	if want := "a session (sess-1) · SESSION $1.25 · " + reportReadAt(tlAt(0)); title != want {
+		t.Errorf("title = %q, want %q", title, want)
+	}
+	if want := []string{"HOST", "api.test", "startup.test", "api.test"}; !slices.Equal(lines, want) {
+		t.Errorf("rows = %q, want %q: the bucket's call between the session's two", lines, want)
+	}
+}
+
+// R23: without --sort, a subagent's rows print together under its header, where its first row
+// arrived, as the pane prints an open block. The main conversation at 1 and 3 and the subagent at
+// 2 and 4 print as 1, the header, 2, 4, 3.
+func TestWriteEventsReport_GroupsASubagentBlock(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 30, "sub-1"),
+		trExchange(3, 50, ""), trExchange(4, 70, "sub-1"))
+	for i := range events {
+		events[i].Host = fmt.Sprintf("exchange-%d.test", i/2+1)
+	}
+	api := &fakeSessionAPI{sessions: []session.SessionSummary{{ID: "sess-1"}},
+		events: map[string][]pipeline.SessionEvent{"sess-1": events}}
+	var out bytes.Buffer
+	err := WriteEventsReport(context.Background(), &out, EventsReport{
+		ReportOptions: reportOptions(t, api), Session: "sess-1", NoTools: true, Columns: []string{"host"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, lines := reportLines(t, out.String())
+	if len(lines) != 6 || !strings.HasPrefix(lines[2], "▾") {
+		t.Fatalf("lines = %q, want HOST, a row, the subagent's open header and three rows", lines)
+	}
+	got := []string{lines[1], lines[3], lines[4], lines[5]}
+	if want := []string{"exchange-1.test", "exchange-2.test", "exchange-4.test", "exchange-3.test"}; !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
 	}
 }
