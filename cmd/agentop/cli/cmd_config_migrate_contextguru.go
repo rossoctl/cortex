@@ -35,7 +35,7 @@ var contextGuruEntryLines = []string{
 	"    engine:",
 	"      preset: xhigh",
 	"      # To stop sending some tool definitions, add a prune list. Run",
-	"      # agentop tools scan --write <this file>. It adds the list under",
+	"      # cortex tools scan --write <this file>. It adds the list under",
 	"      # components: toolfilter: remove:, and the config is hot-reloaded.",
 	"      # Do not add an empty toolfilter block by hand: a toolfilter block",
 	"      # replaces the preset's whole toolfilter block, so under preset",

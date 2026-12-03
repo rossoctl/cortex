@@ -143,7 +143,7 @@ func (p *ToolPrune) Configure(raw json.RawMessage) error {
 	}
 	if len(p.remove) == 0 {
 		slog.Info("tool-prune: configured with an empty remove list — no-op until names are added",
-			"hint", "agentop tools scan")
+			"hint", "cortex tools scan")
 	}
 	return nil
 }
@@ -642,7 +642,7 @@ func (p *ToolPrune) noteDrift(observed []pipeline.InferenceTool) {
 		if len(missing) > 0 {
 			slog.Warn("tool-prune: configured tools not present in the observed manifest — list may be stale",
 				"missing", strings.Join(missing, ","),
-				"hint", "re-run agentop tools scan")
+				"hint", "re-run cortex tools scan")
 		}
 	})
 }

@@ -281,7 +281,7 @@ func padBar(line string, width int) string {
 // titleMarkRe finds the parts of a title that are not bold default ink.
 var titleMarkRe = regexp.MustCompile(` · |https?://\S+|\([^()]*\)`)
 
-// renderTitle styles a pane title without changing its text: a leading "agentop" in
+// renderTitle styles a pane title without changing its text: a leading appBinary in
 // accent bold, " · " dim, URLs and (…) groups muted, the rest bold.
 func renderTitle(title string) string { return renderTitleInk(title, "", styleNone) }
 
@@ -293,8 +293,8 @@ func renderTitleInk(title, mark string, ink lipgloss.Style) string {
 	}
 	var b strings.Builder
 	rest := title
-	if r, ok := strings.CutPrefix(rest, "agentop"); ok {
-		b.WriteString(styleAccentBold.Render("agentop"))
+	if r, ok := strings.CutPrefix(rest, appBinary); ok {
+		b.WriteString(styleAccentBold.Render(appBinary))
 		rest = r
 	}
 	if i := strings.Index(rest, mark); mark != "" && i >= 0 {

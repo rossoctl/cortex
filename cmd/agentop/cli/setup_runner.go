@@ -94,7 +94,9 @@ func (e *setupEnv) rerun() string {
 		return "re-run the installer"
 	}
 	if len(e.argv) == 0 {
-		return "re-run agentop setup"
+		// argvPrefix, not a bare "cortex": a user who typed `agentop setup` must be
+		// told to re-run what they typed. See cli.Main.
+		return "re-run " + strings.Join(argvPrefix, " ") + " setup"
 	}
 	words := make([]string, len(e.argv))
 	for i, a := range e.argv {
@@ -391,7 +393,7 @@ func rollback(env *setupEnv, ui *checklist.UI, undos []undo) {
 		if err := env.restorePrior(); err != nil {
 			manual := env.priorManual
 			if manual == "" {
-				manual = "agentop service restart"
+				manual = "cortex service restart"
 			}
 			failed = append(failed, failure{"the previous Cortex", manual, err})
 		} else {

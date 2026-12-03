@@ -279,7 +279,7 @@ var paneKeys = map[paneID]keyGroup{
 		// TestPaneKeys_TheTwoAgentPanesAreDistinguishable. These are workloads; AGENTS is the
 		// pane about coding agents, and one word is what keeps the two apart in an overlay
 		// that shows both.
-		purpose: "Kubernetes agent workloads grouped by namespace; where agentop starts",
+		purpose: "Kubernetes agent workloads grouped by namespace; where cortex starts",
 		bindings: []keyBinding{
 			{"↑↓ / jk", "navigate"},
 			{"↵ / → / l", "open namespace"},

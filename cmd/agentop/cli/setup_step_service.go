@@ -54,11 +54,11 @@ func (s serviceStep) plan(env *setupEnv) (stepPlan, *problem) {
 			}
 			if env.opts.noService {
 				return p, &problem{reason: "a supervised Cortex is running here, and --no-service would start a second copy",
-					fix: []string{"remove it first: agentop service uninstall", "or run agentop setup without --no-service"}}
+					fix: []string{"remove it first: cortex service uninstall", "or run cortex setup without --no-service"}}
 			}
 			// service stop asks the supervisor too, so it is run from there as well.
 			return p, &problem{reason: "a supervised Cortex is running here, and this environment cannot manage " + sup,
-				fix: []string{"run agentop setup from a normal terminal", "or stop it first, from a normal terminal: agentop service stop"}}
+				fix: []string{"run cortex setup from a normal terminal", "or stop it first, from a normal terminal: cortex service stop"}}
 		}
 		if _, running := proxyRunning(pidFile); running && !changing {
 			p.done, p.doneMsg = true, "in the background (no supervisor)"
@@ -312,12 +312,12 @@ func (s serviceStep) apply(env *setupEnv, act *checklist.Running) (string, undo,
 			}
 		}
 		return err
-	}, manual: "agentop service uninstall"}
+	}, manual: "cortex service uninstall"}
 	switch {
 	case stopped:
-		u.manual = "agentop service stop"
+		u.manual = "cortex service stop"
 	case unitSnap.existed:
-		u.manual = "agentop service install --restart"
+		u.manual = "cortex service install --restart"
 	default:
 		u.manual = unloadByHand(env, sp.unitFile)
 	}
@@ -334,7 +334,7 @@ func (s serviceStep) apply(env *setupEnv, act *checklist.Running) (string, undo,
 		if err != nil && !fileExists(sp.unitFile) {
 			// The service undo could not put the unit back, so service restart has
 			// nothing to start; setup writes it again.
-			env.priorManual = "re-run agentop setup"
+			env.priorManual = env.rerun()
 		}
 		return err
 	}
@@ -395,7 +395,7 @@ func (s serviceStep) apply(env *setupEnv, act *checklist.Running) (string, undo,
 				break
 			}
 			// The state it would show is the one the rollback leaves, not this failure.
-			if d != "agentop service status shows the current state." {
+			if d != "cortex service status shows the current state." {
 				kept = append(kept, env.tildeText(d))
 			}
 		}
@@ -416,11 +416,11 @@ func (s serviceStep) apply(env *setupEnv, act *checklist.Running) (string, undo,
 
 // stderrNotes is what a step that applied wrote to stderr, such as service
 // install's linger caveat or its $HOME warning, as detail rows: each non-blank
-// line after a newline, without the "agentop: " prefix and with HOME as ~.
+// line after a newline, without the "cortex: " prefix and with HOME as ~.
 func stderrNotes(env *setupEnv, stderr string) string {
 	var b strings.Builder
 	for _, l := range trimAll(strings.Split(stderr, "\n")) {
-		b.WriteString("\n" + env.tildeText(strings.TrimPrefix(l, "agentop: ")))
+		b.WriteString("\n" + env.tildeText(strings.TrimPrefix(l, "cortex: ")))
 	}
 	return b.String()
 }
@@ -607,18 +607,18 @@ func logTail(env *setupEnv, path string, m logMark) []string {
 }
 
 // lastAgentopError picks runServiceInstall's failure out of what it wrote to
-// stderr: the last "agentop: " line is the reason, the lines after it the detail.
+// stderr: the last "cortex: " line is the reason, the lines after it the detail.
 // Accepted: the detail is capped at six lines; the log rows under it are
 // logTail's, so the cap cuts only runServiceInstall's own words.
 func lastAgentopError(s string) (string, []string) {
 	lines := tailLines(s, 1<<10)
 	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], "agentop: ") {
+		if strings.HasPrefix(lines[i], "cortex: ") {
 			detail := lines[i+1:]
 			if len(detail) > 6 {
 				detail = detail[:6]
 			}
-			return strings.TrimPrefix(lines[i], "agentop: "), detail
+			return strings.TrimPrefix(lines[i], "cortex: "), detail
 		}
 	}
 	if len(lines) > 0 {

@@ -313,7 +313,7 @@ func CheckName(name string) error {
 // pipeline.AgentName produces and agentop shows, such as claude-code and opencode.
 func CheckAgent(name string) error {
 	if !namePattern.MatchString(name) {
-		return fmt.Errorf("%q is not an agent name: agent names are lowercase, as agentop shows them (claude-code, opencode)", name)
+		return fmt.Errorf("%q is not an agent name: agent names are lowercase, as cortex shows them (claude-code, opencode)", name)
 	}
 	if name == NoAgent {
 		return fmt.Errorf("%q cannot be routed: it is the name for requests that carry no User-Agent, which belong to no one agent", name)

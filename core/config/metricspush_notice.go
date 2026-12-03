@@ -21,7 +21,7 @@ func MetricsPushRestartLine(goos string) string {
 	if goos == "windows" {
 		return "Then restart the proxy: Ctrl-C in the terminal running cortex --local, and start it again."
 	}
-	return "Then restart the proxy: agentop service restart (or, for a cortex --local you started by hand, Ctrl-C and start it again)."
+	return "Then restart the proxy: cortex service restart (or, for a cortex --local you started by hand, Ctrl-C and start it again)."
 }
 
 // MetricsPushOnNotice is what a fresh config with the push on is announced with: a first line

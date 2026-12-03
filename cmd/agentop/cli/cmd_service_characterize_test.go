@@ -192,7 +192,7 @@ func loginHomeWarning(home string) string {
 	if lh == "" || lh == home {
 		return "\x00never-matches\x00"
 	}
-	return "agentop: $HOME is " + home + " but your login home is " + lh + ".\n" +
+	return "cortex: $HOME is " + home + " but your login home is " + lh + ".\n" +
 		"  The unit goes to $HOME/Library/LaunchAgents, which launchd does not scan at\n" +
 		"  login, so Cortex will NOT come back after a logout. Crash recovery still\n" +
 		"  works while you are logged in.\n\n"
@@ -219,14 +219,14 @@ func TestCharacterize_ServiceInstall_Refusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		sc.install(t, true, false).check(t, 1, "",
-			"agentop: no config at $HOME/.cortex/config.yaml. Create it with:\n"+
+			"cortex: no config at $HOME/.cortex/config.yaml. Create it with:\n"+
 				"  cortex --local --write-config\n")
 	})
 	t.Run("no supervisor", func(t *testing.T) {
 		fakeNoSupervisor(t)
 		sc := newServiceScene(t)
 		sc.install(t, true, false).check(t, exitNoSupervisor, "",
-			"agentop: this environment cannot manage <supervisor>s (supervisor unreachable).\n\n"+
+			"cortex: this environment cannot manage <supervisor>s (supervisor unreachable).\n\n"+
 				"  Cortex still runs, just not supervised — start it yourself:\n"+
 				"    $HOME/bin/cortex --local\n\n"+
 				"  It will not restart after a crash or come back at login while running that\n"+
@@ -237,7 +237,7 @@ func TestCharacterize_ServiceInstall_Refusals(t *testing.T) {
 		sc := newServiceScene(t)
 		sc.p.binary = filepath.Join(sc.home, "missing", "cortex")
 		sc.install(t, true, false).check(t, 1, "",
-			"agentop: cortex not found at $HOME/missing/cortex; install it first\n")
+			"cortex: cortex not found at $HOME/missing/cortex; install it first\n")
 	})
 	t.Run("config will not load", func(t *testing.T) {
 		fakeSupervisor(t)
@@ -251,7 +251,7 @@ func TestCharacterize_ServiceInstall_Refusals(t *testing.T) {
 		}
 		sc.p = p
 		sc.install(t, true, false).check(t, 1, "",
-			"agentop: $HOME/.cortex/config.yaml will not load, so a supervised proxy could not start:\n"+
+			"cortex: $HOME/.cortex/config.yaml will not load, so a supervised proxy could not start:\n"+
 				"  "+sc.norm(p.configErr.Error())+"\n"+
 				"  Fix it (or delete it and run: cortex --local --write-config), then re-run.\n")
 	})
@@ -266,7 +266,7 @@ func TestCharacterize_ServiceInstall_Declined(t *testing.T) {
 			"  $HOME/bin/cortex --config $HOME/.cortex/config.yaml\n\n"+
 			"It restarts on failure and starts at login, so Claude Code and OpenCode keep\n"+
 			"working after a crash or a reboot. Unit file: $HOME/unit\n\n"+
-			"Undo with: agentop service uninstall\n\n"+
+			"Undo with: cortex service uninstall\n\n"+
 			"Apply? [y/N] Not changed.\n", "")
 	if _, err := os.Stat(sc.p.unitFile); err == nil {
 		t.Error("a declined install wrote the unit")
@@ -297,13 +297,13 @@ const (
 		wantMigratedStdout +
 		"Running as a <supervisor>, healthy.\n" +
 		"  Captured session history is cleared: the store is in memory, so any\n" +
-		"  timeline you were reading in agentop starts over.\n"
+		"  timeline you were reading in cortex starts over.\n"
 	wantFreshStderr = ""
 )
 
 // wantAlreadyCurrentStdout is a re-run's output when nothing needs to change.
 const wantAlreadyCurrentStdout = "Already current: cortex is running under <supervisor> and healthy.\n" +
-	"  Nothing to change. Use `agentop service restart` to restart it anyway.\n"
+	"  Nothing to change. Use `cortex service restart` to restart it anyway.\n"
 
 // wantFile asserts that path exists (present) or does not (!present). what names the
 // moment being checked, so a failure says which step left the wrong state.
@@ -338,12 +338,12 @@ func TestCharacterize_ServiceLifecycle(t *testing.T) {
 	sc.uninstall(t, true).check(t, 0,
 		"This will stop and remove the <supervisor> at:\n  $HOME/unit\n\n"+
 			"Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-			"whenever the proxy is not running — `agentop configure claude-code disable` and\n"+
-			"`agentop configure opencode disable` remove that dependency.\n\n"+
+			"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
+			"`cortex configure opencode disable` remove that dependency.\n\n"+
 			"\nRemoved. Cortex is stopped; Claude Code and OpenCode will fail until it runs again.\n"+
-			"  Set it up again with:  agentop service install\n"+
-			"  Or unwire Claude Code: agentop configure claude-code disable\n"+
-			"  Or unwire OpenCode:    agentop configure opencode disable\n"+
+			"  Set it up again with:  cortex service install\n"+
+			"  Or unwire Claude Code: cortex configure claude-code disable\n"+
+			"  Or unwire OpenCode:    cortex configure opencode disable\n"+
 			"  The config and CA are untouched in $HOME/.cortex\n", "")
 	wantFile(t, sc.p.unitFile, false, "after uninstall")
 	wantFile(t, sc.p.stampFile, false, "after uninstall")
@@ -362,8 +362,8 @@ func TestCharacterize_ServiceUninstall_Declined(t *testing.T) {
 	sc.uninstall(t, false).check(t, exitDeclined,
 		"This will stop and remove the <supervisor> at:\n  $HOME/unit\n\n"+
 			"Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-			"whenever the proxy is not running — `agentop configure claude-code disable` and\n"+
-			"`agentop configure opencode disable` remove that dependency.\n\n"+
+			"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
+			"`cortex configure opencode disable` remove that dependency.\n\n"+
 			"Apply? [y/N] Not changed.\n", "")
 	wantFile(t, sc.p.unitFile, true, "after a declined uninstall")
 	wantFile(t, loaded, true, "after a declined uninstall (the job must stay loaded)")
@@ -397,7 +397,7 @@ const (
 		"  $HOME/bin/cortex --config $HOME/.cortex/config.yaml\n\n" +
 		"It restarts on failure and starts at login, so Claude Code and OpenCode keep\n" +
 		"working after a crash or a reboot. Unit file: $HOME/unit\n\n" +
-		"Undo with: agentop service uninstall\n\n" +
+		"Undo with: cortex service uninstall\n\n" +
 		"Apply? [y/N] " +
 		"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
 		"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
@@ -409,7 +409,7 @@ const (
 		"Wrote $HOME/unit\n" +
 		"Running as a <supervisor>, healthy.\n" +
 		"  Captured session history is cleared: the store is in memory, so any\n" +
-		"  timeline you were reading in agentop starts over.\n"
+		"  timeline you were reading in cortex starts over.\n"
 	wantAcceptStderr = ""
 )
 
@@ -443,13 +443,13 @@ func TestCharacterize_ServiceInteractiveAccept(t *testing.T) {
 		sc.uninstall(t, false).check(t, 0,
 			"This will stop and remove the <supervisor> at:\n  $HOME/unit\n\n"+
 				"Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-				"whenever the proxy is not running — `agentop configure claude-code disable` and\n"+
-				"`agentop configure opencode disable` remove that dependency.\n\n"+
+				"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
+				"`cortex configure opencode disable` remove that dependency.\n\n"+
 				"Apply? [y/N] "+
 				"\nRemoved. Cortex is stopped; Claude Code and OpenCode will fail until it runs again.\n"+
-				"  Set it up again with:  agentop service install\n"+
-				"  Or unwire Claude Code: agentop configure claude-code disable\n"+
-				"  Or unwire OpenCode:    agentop configure opencode disable\n"+
+				"  Set it up again with:  cortex service install\n"+
+				"  Or unwire Claude Code: cortex configure claude-code disable\n"+
+				"  Or unwire OpenCode:    cortex configure opencode disable\n"+
 				"  The config and CA are untouched in $HOME/.cortex\n", "")
 		wantFile(t, sc.p.unitFile, false, "after an accepted uninstall")
 		wantFile(t, sc.p.stampFile, false, "after an accepted uninstall")
@@ -495,7 +495,7 @@ func TestCharacterize_ServiceInstall_NothingServingYet(t *testing.T) {
 const (
 	wantRestartStdout = "Running as a <supervisor>, healthy.\n" +
 		"  Captured session history is cleared: the store is in memory, so any\n" +
-		"  timeline you were reading in agentop starts over.\n"
+		"  timeline you were reading in cortex starts over.\n"
 	wantRestartStderr = ""
 )
 
@@ -568,7 +568,7 @@ func TestCharacterize_ServiceInstall_OverAnArchivingProxy(t *testing.T) {
 	f.Close()
 
 	run := sc.install(t, true, false)
-	const want = "  The proxy's memory is cleared, but its session archive is not: agentop\n" +
+	const want = "  The proxy's memory is cleared, but its session archive is not: cortex\n" +
 		"  still lists every session it holds.\n"
 	if run.code != 0 || !strings.HasSuffix(run.out, want) || strings.Contains(run.out, "history is cleared") {
 		t.Fatalf("exit %d, stdout:\n%s\nwant it to end with:\n%s", run.code, run.out, want)

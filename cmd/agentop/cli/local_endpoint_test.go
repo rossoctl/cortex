@@ -180,8 +180,8 @@ func TestLocalFallbackNamesABrokenConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, run := range map[string]func(stdout, stderr io.Writer) int{
-		"agentop pipeline get": func(o, e io.Writer) int { return runPipeline([]string{"get"}, o, e) },
-		"agentop cost":         func(o, e io.Writer) int { return runCost(nil, o, e) },
+		"cortex pipeline get": func(o, e io.Writer) int { return runPipeline([]string{"get"}, o, e) },
+		"cortex cost":         func(o, e io.Writer) int { return runCost(nil, o, e) },
 	} {
 		var out, errOut strings.Builder
 		if code := run(&out, &errOut); code != 1 {

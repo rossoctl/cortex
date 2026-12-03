@@ -98,12 +98,12 @@ func readPiExt(path string) (piExtState, error) {
 // piConfirm is its own var, for the reason claudeCodeConfirm gives.
 var piConfirm = confirm
 
-const piUsage = `agentop configure pi — route Pi (pi.dev) through Cortex
+const piUsage = `cortex configure pi — route Pi (pi.dev) through Cortex
 
 Usage:
-  agentop configure pi enable  [--yes]
-  agentop configure pi disable [--yes]
-  agentop configure pi status
+  cortex configure pi enable  [--yes]
+  cortex configure pi disable [--yes]
+  cortex configure pi status
 
 enable makes two changes, shown together under one confirmation:
 
@@ -115,10 +115,10 @@ enable makes two changes, shown together under one confirmation:
   an extension            ~/.pi/agent/extensions/cortex-session.ts (under
                           $PI_CODING_AGENT_DIR when that is set). It sends Pi's session
                           id as x-session-id, so each Pi session gets its own row in
-                          agentop. Pi sends no session header of its own.
+                          cortex. Pi sends no session header of its own.
 
 Open a new terminal after enable, then run "pi" as usual. A file at the
-extension's path that agentop did not write, or an edited block in the rc file,
+extension's path that cortex did not write, or an edited block in the rc file,
 is left alone and reported. disable removes only what enable wrote. With an
 unrecognised $SHELL, the block is printed for you to place.
 
@@ -156,7 +156,7 @@ func runPi(args []string, stdout, stderr io.Writer) int {
 	var readErr error
 	c.rc, c.advise, readErr = rcResolve(home, c.shell)
 	if readErr != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", readErr)
+		fmt.Fprintf(stderr, "cortex: %v\n", readErr)
 		return 1
 	}
 	return c.run(action == "disable")
@@ -168,7 +168,7 @@ func runPi(args []string, stdout, stderr io.Writer) int {
 func (c piCommand) run(remove bool) int {
 	ext, err := readPiExt(c.ext)
 	if err != nil {
-		fmt.Fprintf(c.stderr, "agentop: read %s: %v\n", c.ext, err)
+		fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.ext, err)
 		return 1
 	}
 	var shell rcPlan
@@ -178,7 +178,7 @@ func (c piCommand) run(remove bool) int {
 			plan = rcDisablePlan
 		}
 		if shell, err = plan(piShellRC, c.rc); err != nil {
-			fmt.Fprintf(c.stderr, "agentop: read %s: %v\n", c.rc, err)
+			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.rc, err)
 			return 1
 		}
 	}
@@ -197,7 +197,7 @@ func (c piCommand) run(remove bool) int {
 		changes = append(changes, "  remove  the pi function from "+c.rc)
 	}
 	if ext == piExtForeign {
-		findings = append(findings, c.ext+" is not the file agentop writes. Left alone.")
+		findings = append(findings, c.ext+" is not the file cortex writes. Left alone.")
 	}
 	if shell.leftAlone() {
 		findings = append(findings, shell.note)
@@ -207,7 +207,7 @@ func (c piCommand) run(remove bool) int {
 		fmt.Fprintf(c.stdout, "%s\n", f)
 	}
 	if c.advise != nil {
-		fmt.Fprintf(c.stdout, "agentop: %v\n\n", c.advise)
+		fmt.Fprintf(c.stdout, "cortex: %v\n\n", c.advise)
 		if remove {
 			rcAdviseManual(piShellRC, "disable", "the real file", c.stdout)
 		} else {
@@ -236,7 +236,7 @@ func (c piCommand) run(remove bool) int {
 	}
 	if writeExt {
 		if err := c.applyExt(remove); err != nil {
-			fmt.Fprintf(c.stderr, "agentop: %v\n", err)
+			fmt.Fprintf(c.stderr, "cortex: %v\n", err)
 			code = 1
 		}
 	}
@@ -250,7 +250,7 @@ func (c piCommand) run(remove bool) int {
 		fmt.Fprintln(c.stdout, "Disabled. Open a new terminal for the pi function to be gone.")
 	} else {
 		fmt.Fprintln(c.stdout, "Enabled. Open a new terminal, then run pi as usual; it needs Cortex running.\n"+
-			"agentop configure pi disable undoes this.")
+			"cortex configure pi disable undoes this.")
 	}
 	return 0
 }
@@ -284,7 +284,7 @@ func piState(home, shell string) configureStatus {
 	case ext == piExtOurs:
 		parts = append(parts, "extension: "+tildePath(home, extPath))
 	case ext == piExtForeign:
-		parts = append(parts, "extension: "+tildePath(home, extPath)+" is not agentop's")
+		parts = append(parts, "extension: "+tildePath(home, extPath)+" is not cortex's")
 	default:
 		parts = append(parts, "extension: missing")
 	}

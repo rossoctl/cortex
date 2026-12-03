@@ -28,19 +28,19 @@ import (
 // picker writes too.
 const routerName = servers.PluginName
 
-const serverUsage = `agentop server — choose the inference server each coding agent's new sessions use
+const serverUsage = `cortex server — choose the inference server each coding agent's new sessions use
 
 Usage:
-  agentop server [--config PATH]
-  agentop server add <name> <url> --main WORD --helper WORD [--key-stdin] [--yes] [--config PATH]
+  cortex server [--config PATH]
+  cortex server add <name> <url> --main WORD --helper WORD [--key-stdin] [--yes] [--config PATH]
                      [--api PROTOCOL=PATH]... [--auth-header NAME] [--header NAME=VALUE]...
-  agentop server remove <name> [--yes] [--config PATH]
-  agentop server rename <name> <new-name> [--config PATH]
-  agentop server use <name> --agent <agent> [--config PATH]
-  agentop server reset --agent <agent> [--config PATH]
-  agentop server use <name> --key-of <server> [--config PATH]
-  agentop server reset --key-of <server> [--config PATH]
-  agentop server move <session-id> <name|own> [--config PATH]
+  cortex server remove <name> [--yes] [--config PATH]
+  cortex server rename <name> <new-name> [--config PATH]
+  cortex server use <name> --agent <agent> [--config PATH]
+  cortex server reset --agent <agent> [--config PATH]
+  cortex server use <name> --key-of <server> [--config PATH]
+  cortex server reset --key-of <server> [--config PATH]
+  cortex server move <session-id> <name|own> [--config PATH]
 
 With no action, lists the servers, the model each one's main and helper word
 names now, and the agents routed to each.
@@ -120,7 +120,7 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "move":
 		return serverMove(args, stdout, stderr)
 	}
-	fmt.Fprintf(stderr, "agentop server: unknown action %q\n\n", action)
+	fmt.Fprintf(stderr, "cortex server: unknown action %q\n\n", action)
 	fmt.Fprint(stderr, serverUsage)
 	return 2
 }
@@ -165,7 +165,7 @@ func serverTarget(configPath string) (cfg *config.Config, path, statsURL string,
 	if configPath == "" {
 		cfg, path, err = localCortexConfig()
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, "", "", errors.New("no Cortex config at ~/.cortex/config.yaml; install Cortex with `agentop setup`, or name a config with --config")
+			return nil, "", "", errors.New("no Cortex config at ~/.cortex/config.yaml; install Cortex with `cortex setup`, or name a config with --config")
 		}
 	} else {
 		path = configPath
@@ -258,26 +258,26 @@ func serverList(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) > 0 {
-		fmt.Fprintf(stderr, "agentop server: unexpected argument %q; the action comes first: agentop server <action> [flags]\n", pos[0])
+		fmt.Fprintf(stderr, "cortex server: unexpected argument %q; the action comes first: cortex server <action> [flags]\n", pos[0])
 		return 2
 	}
 	cfg, path, statsURL, err := serverTarget(*cfgPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop server: %v\n", err)
+		fmt.Fprintf(stderr, "cortex server: %v\n", err)
 		return 1
 	}
 	c, _, err := readRouter(cfg)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop server: %v\n", err)
+		fmt.Fprintf(stderr, "cortex server: %v\n", err)
 		return 1
 	}
 	if len(c.Servers) == 0 {
 		if praxisRefusal(cfg, path, statsURL) != nil {
-			fmt.Fprintln(stdout, "No inference servers yet. Praxis mode is on, so `agentop server add` has no effect.")
+			fmt.Fprintln(stdout, "No inference servers yet. Praxis mode is on, so `cortex server add` has no effect.")
 			return 0
 		}
 		fmt.Fprintln(stdout, "No inference servers yet. Add one:")
-		fmt.Fprintln(stdout, "  agentop server add <name> <url> --main WORD --helper WORD")
+		fmt.Fprintln(stdout, "  cortex server add <name> <url> --main WORD --helper WORD")
 		return 0
 	}
 

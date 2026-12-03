@@ -23,15 +23,15 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/updatestatus"
 )
 
-const updateUsage = `agentop update — install the newest Cortex release over this one
+const updateUsage = `cortex update — install the newest Cortex release over this one
 
 Usage:
-  agentop update [--ref=REF] [--yes] [--auto]
+  cortex update [--ref=REF] [--yes] [--auto]
 
-For a release (the newest, or --ref=vX), agentop downloads the release itself,
+For a release (the newest, or --ref=vX), cortex downloads the release itself,
 checks each archive's SHA-256 against checksums.txt and its build provenance
 against GitHub's attestation for this repository's release workflow and that
-tag, and only then gives it to the new agentop setup. Any failed check stops the
+tag, and only then gives it to the new cortex setup. Any failed check stops the
 update and changes nothing. --ref=main runs the same installer as the one-liner.
 Update keeps these as they are now: Claude Code's routing, a proxy with no service (--no-service),
 praxis mode (--praxis), an install with no config (--install-only), and a
@@ -44,9 +44,9 @@ install that runs the cpex build of cortex to the default build, and says so.
   --auto      what the updater runs: install the newest release only when it is a plain release and update.wait (6h) old; never asks
 
 Downloads nothing when agentop and cortex in ~/.local/bin are already at the
-release asked for, or when there is no --ref and agentop is not a release build
+release asked for, or when there is no --ref and cortex is not a release build
 (make dev-install, --ref=main) or agentop or cortex is a release candidate newer
-than the newest release. Run agentop doctor to check the rest of the install.
+than the newest release. Run cortex doctor to check the rest of the install.
 
 Exit status: 0 already current, not a release build or a newer release candidate, 1 when a download or check fails, else setup's
 (or the installer's for --ref=main).
@@ -82,31 +82,31 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "agentop: unexpected argument %q\n%s", fs.Arg(0), updateUsage)
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), updateUsage)
 		return 2
 	}
 	if *auto {
 		if *ref != "" {
-			_, _ = fmt.Fprintf(stderr, "agentop: --auto always installs the newest release; it takes no --ref\n%s", updateUsage)
+			_, _ = fmt.Fprintf(stderr, "cortex: --auto always installs the newest release; it takes no --ref\n%s", updateUsage)
 			return 2
 		}
 		yes = true
 	}
 	env, err := newSetupEnv(setupOptions{})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	unlock, held, err := lockUpdate(env.cortexDir)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if held {
 		if *auto {
 			return 0
 		}
-		_, _ = fmt.Fprintln(stderr, "agentop: another update is running")
+		_, _ = fmt.Fprintln(stderr, "cortex: another update is running")
 		return 1
 	}
 	defer unlock()
@@ -134,7 +134,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			s.Error = err.Error()
 		}
 		if err := writeUpdateStatus(env.cortexDir, s); err != nil {
-			_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		}
 	}
 	if v := currentRelease(env, *ref, latest); v != "" {
@@ -159,7 +159,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := cpexConfigBlocks(env); err != nil {
 		status(updatestatus.ResultFailed, err)
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if err := installReleaseFn(env, *ref, updateFlags(env, *ref, yes), stdout, stderr); err != nil {
@@ -171,7 +171,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &exit) {
 			return exit.ExitCode()
 		}
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	status(updatestatus.ResultUpdated, nil)
@@ -180,13 +180,13 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 
 // notReleaseNotice is what update prints, and does, for an installed build that is
 // not a release. The argument is its version.
-const notReleaseNotice = "agentop %s is not a release build, and can be newer than the newest release. Not updated.\n" +
-	"Run agentop update --ref=vX.Y.Z to install a release."
+const notReleaseNotice = "cortex %s is not a release build, and can be newer than the newest release. Not updated.\n" +
+	"Run cortex update --ref=vX.Y.Z to install a release."
 
 // rcAheadNotice is what update prints for an installed RC that is newer than the
 // newest release. The arguments are the binary, its RC and that release.
 const rcAheadNotice = "%s %s is a release candidate, newer than the newest release %s. Not updated.\n" +
-	"Run agentop update --ref=vX.Y.Z to install a release."
+	"Run cortex update --ref=vX.Y.Z to install a release."
 
 // installReleaseFn is what callers use, so tests can replace the installer.
 var installReleaseFn = installRelease

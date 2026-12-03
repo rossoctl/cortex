@@ -30,18 +30,18 @@ import (
 // provenance precedence and the multiplier together, which is not something a reader
 // can carry out by eye over a rate table.
 func runPricing(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("agentop pricing", flag.ContinueOnError)
+	fs := flag.NewFlagSet("cortex pricing", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	host := fs.String("host", "", "show the rates this endpoint is actually charged, discount applied")
 	asJSON := fs.Bool("json", false, "emit the raw JSON from the proxy")
 	statsURL := fs.String("stats-url", defaultCortexStatsURL, "base URL of the proxy's stat server")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop pricing — show the model rates Cortex is using
+		fmt.Fprint(stderr, `cortex pricing — show the model rates Cortex is using
 
 Usage:
-  agentop pricing                     every row in the table, unscaled
-  agentop pricing --host <gateway>    what that endpoint is charged, discount applied
-  agentop pricing --json              raw JSON
+  cortex pricing                     every row in the table, unscaled
+  cortex pricing --host <gateway>    what that endpoint is charged, discount applied
+  cortex pricing --json              raw JSON
 
 The rates come from a table built into the binary (vendor list), your `+"`pricing:`"+`
 config, and any gateway discount Cortex ships. A local install updates the built-in table
@@ -65,8 +65,8 @@ Flags:
 	}
 	body, err := fetchPricing(u)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop pricing: %v\n", err)
-		fmt.Fprintf(stderr, "  is Cortex running? `agentop service status`\n")
+		fmt.Fprintf(stderr, "cortex pricing: %v\n", err)
+		fmt.Fprintf(stderr, "  is Cortex running? `cortex service status`\n")
 		return 1
 	}
 	if *asJSON {
@@ -129,7 +129,7 @@ type effective struct {
 func renderEffective(body []byte, stdout, stderr io.Writer) int {
 	var e effective
 	if err := json.Unmarshal(body, &e); err != nil {
-		fmt.Fprintf(stderr, "agentop pricing: unreadable response: %v\n", err)
+		fmt.Fprintf(stderr, "cortex pricing: unreadable response: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "Rates in effect for %s\n\n", e.Host)
@@ -249,7 +249,7 @@ type describeBody struct {
 func renderTable(body []byte, stdout, stderr io.Writer) int {
 	var d describeBody
 	if err := json.Unmarshal(body, &d); err != nil {
-		fmt.Fprintf(stderr, "agentop pricing: unreadable response: %v\n", err)
+		fmt.Fprintf(stderr, "cortex pricing: unreadable response: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "Pricing table (%d rows)\n", len(d.Rows))

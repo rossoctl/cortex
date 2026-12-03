@@ -40,7 +40,7 @@ func warnDeprecatedCpex(c *config.Config, log *slog.Logger) {
 }
 
 // deprecatedToolPruneWarning is the deprecation sentence for tool-prune on a build that has context-guru.
-const deprecatedToolPruneWarning = "tool-prune is deprecated on this build; put its remove list in context-guru → engine.components.toolfilter.remove (agentop setup moves it)"
+const deprecatedToolPruneWarning = "tool-prune is deprecated on this build; put its remove list in context-guru → engine.components.toolfilter.remove (cortex setup moves it)"
 
 // warnDeprecatedToolPrune logs the deprecation once when a local install's outbound list has
 // tool-prune and the build registers context-guru. A sidecar does not log it: tool-prune stays

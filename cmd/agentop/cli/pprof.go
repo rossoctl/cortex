@@ -87,9 +87,9 @@ func maybeServePprof() (shutdown func()) {
 	}
 	bound, stop, err := startPprof(addr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "agentop: not serving pprof on %s: %v\n", addr, err)
+		fmt.Fprintf(os.Stderr, "cortex: not serving pprof on %s: %v\n", addr, err)
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "agentop: serving pprof on http://%s/debug/pprof/\n", bound)
+	fmt.Fprintf(os.Stderr, "cortex: serving pprof on http://%s/debug/pprof/\n", bound)
 	return stop
 }

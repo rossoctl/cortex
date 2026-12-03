@@ -210,7 +210,7 @@ func loadService(goos string, p servicePaths, progress io.Writer) error {
 					supervisorName(goos), bootoutErr, strings.TrimSpace(string(bootoutOut)))
 			}
 			return fmt.Errorf("the previous %s is still shutting down after %s; "+
-				"run `agentop service status`, then try again", supervisorName(goos), serviceBootoutTimeout)
+				"run `cortex service status`, then try again", supervisorName(goos), serviceBootoutTimeout)
 		}
 
 		// Retried on EIO, re-checking the domain each time. Without the re-check the
@@ -693,7 +693,7 @@ func controlService(goos, action string, p servicePaths, progress io.Writer) err
 			// after a bootout that found a job: "No such process" is nothing to wait for.
 			if err == nil && !waitBootedOut(target, serviceBootoutTimeout) {
 				return fmt.Errorf("the %s was still shutting down %s after launchctl bootout; "+
-					"run `agentop service status`", supervisorName(goos), serviceBootoutTimeout)
+					"run `cortex service status`", supervisorName(goos), serviceBootoutTimeout)
 			}
 			return nil
 		case "start":

@@ -22,7 +22,7 @@ var (
 	errTextFormat     = refuse("Cortex cannot translate structured output (text.format) yet.")
 	errFiles          = refuse("this inference server cannot read files")
 	errCompacted      = refuse("This Codex session was compacted by OpenAI. Cortex cannot send it to another server. Start a new Codex session.")
-	errCompactTrigger = refuse("Cortex cannot compact a Codex conversation on this server. Start a new Codex session, or move this agent to an OpenAI server with agentop server use.")
+	errCompactTrigger = refuse("Cortex cannot compact a Codex conversation on this server. Start a new Codex session, or move this agent to an OpenAI server with cortex server use.")
 )
 
 // present is the Extra value of a dropped item, part or tool member.

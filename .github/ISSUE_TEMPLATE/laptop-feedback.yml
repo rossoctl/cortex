@@ -55,7 +55,7 @@ body:
     id: version
     attributes:
       label: Cortex version
-      description: The output of `agentop --version`.
+      description: The output of `cortex --version`.
       placeholder: "v0.9.0"
     validations:
       required: false
@@ -64,7 +64,7 @@ body:
     attributes:
       label: Service status and logs
       description: >
-        The output of `agentop service status`, and the last part of the service
+        The output of `cortex service status`, and the last part of the service
         log if it is relevant. Remove any secret before you paste.
       render: text
     validations:

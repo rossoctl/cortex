@@ -101,7 +101,7 @@ func TestServiceStepUpgradeUndoRestoresTheUnitAndThePrior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.manual != "agentop service install --restart" {
+	if u.manual != "cortex service install --restart" {
 		t.Errorf("upgrade undo manual = %q", u.manual)
 	}
 	if err := u.fn(); err != nil {
@@ -167,9 +167,9 @@ func TestServiceStepFailedRestoreNamesWhatIsLeft(t *testing.T) {
 				}
 			}
 			serving.Store(false)
-			want := "" // rollback's default, agentop service restart
+			want := "" // rollback's default, cortex service restart
 			if unitGone {
-				want = "re-run agentop setup"
+				want = "re-run cortex setup"
 			}
 			if err := up.restorePrior(); err == nil || up.priorManual != want {
 				t.Errorf("restore error %v, manual %q, want %q", err, up.priorManual, want)
@@ -529,7 +529,7 @@ exit 0
 		_, prob := serviceStep{}.plan(env)
 		want := "a supervised Cortex is running here, and this environment cannot manage " + sup(env)
 		// service stop cannot reach the supervisor from here either.
-		fix := []string{"run agentop setup from a normal terminal", "or stop it first, from a normal terminal: agentop service stop"}
+		fix := []string{"run cortex setup from a normal terminal", "or stop it first, from a normal terminal: cortex service stop"}
 		if prob == nil || prob.reason != want || !slices.Equal(prob.fix, fix) {
 			t.Errorf("sandbox problem = %+v", prob)
 		}
@@ -798,7 +798,7 @@ func TestServiceStepFailureDetailIsWhatThisStartLeft(t *testing.T) {
 			t.Fatalf("failure = %+v (%v)", se, err)
 		}
 		for _, d := range se.detail {
-			if strings.Contains(d, "agentop service status") {
+			if strings.Contains(d, "cortex service status") {
 				t.Errorf("the detail points at service status, which shows the rolled-back state: %q", se.detail)
 			}
 		}
@@ -863,9 +863,9 @@ func TestServiceStepUndoLeavesTheJobAsItFoundIt(t *testing.T) {
 		manual                 string
 		loadedAfter            bool
 	}{
-		{"stopped", false, false, false, "agentop service stop", false},
-		{"loaded but not answering", true, false, false, "agentop service install --restart", true},
-		{"answering but not loaded", false, true, false, "agentop service stop", false},
+		{"stopped", false, false, false, "cortex service stop", false},
+		{"loaded but not answering", true, false, false, "cortex service install --restart", true},
+		{"answering but not loaded", false, true, false, "cortex service stop", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loaded := fakeSupervisor(t)
@@ -989,5 +989,50 @@ func TestWaitUnloadedNamesItsTimeout(t *testing.T) {
 	}
 	if err := waitUnloaded("linux"); err != nil {
 		t.Errorf("linux waited: %v", err)
+	}
+}
+
+// The three readers of the "cortex: " prefix are held to the prefix the commands
+// actually print.
+//
+// lastAgentopError and stderrNotes read runServiceInstall's stderr, and lastLineOf
+// reads rcDisable's; all three callees run in this process, so the prefix and its
+// readers are one contract with no process boundary to notice a mismatch at. A
+// reader left on an older spelling does not error — it falls through to its own
+// fallback, which is the LAST line of a multi-line failure rather than the reason,
+// and keeps the prefix on every note. So the fallbacks are pinned here too: without
+// them a stale prefix passes the positive case by accident.
+//
+// Mutation check: put "agentop: " back in any one of the three readers and the
+// matching case below fails.
+func TestPrefixReadersFollowThePrefixTheCommandsPrint(t *testing.T) {
+	// What runServiceInstall writes when a load fails: the reason on a prefixed line,
+	// its detail under it, then the log tail.
+	const installStderr = "cortex: starting the service: exit status 1\n" +
+		"  the unit is loaded but the supervisor does not report it running\n" +
+		"Last log lines:\n" +
+		"  a line from the log\n"
+	reason, detail := lastAgentopError(installStderr)
+	if want := "starting the service: exit status 1"; reason != want {
+		t.Errorf("lastAgentopError reason = %q, want %q — it is not reading the prefix the commands print", reason, want)
+	}
+	if len(detail) == 0 || detail[0] != "the unit is loaded but the supervisor does not report it running" {
+		t.Errorf("lastAgentopError detail = %q, want the lines under the reason", detail)
+	}
+	// No prefixed line at all: the last line, which is also what a stale prefix gets.
+	if r, d := lastAgentopError("one line\nanother line\n"); r != "another line" || d != nil {
+		t.Errorf("lastAgentopError with no prefix = (%q, %q), want the last line and no detail", r, d)
+	}
+
+	env := &setupEnv{home: "/home/u"}
+	if got, want := stderrNotes(env, "cortex: linger is not available here\n"), "\nlinger is not available here"; got != want {
+		t.Errorf("stderrNotes = %q, want %q — the prefix is not stripped", got, want)
+	}
+
+	if got, want := lastLineOf("cortex: the block is not as enable wrote it\n", ""), "the block is not as enable wrote it"; got != want {
+		t.Errorf("lastLineOf = %q, want %q — the prefix is not stripped", got, want)
+	}
+	if got, want := lastLineOf("", "it said this on stdout\n"), "it said this on stdout"; got != want {
+		t.Errorf("lastLineOf with an empty stderr = %q, want stdout's last line %q", got, want)
 	}
 }

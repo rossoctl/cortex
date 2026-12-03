@@ -39,12 +39,12 @@ const (
 	bobSystemKeychain = "/Library/Keychains/System.keychain"
 )
 
-const bobUsage = `agentop configure bob — route Bob, editor and shell both, through Cortex
+const bobUsage = `cortex configure bob — route Bob, editor and shell both, through Cortex
 
 Usage:
-  agentop configure bob enable  [--yes] [--settings PATH] [--config PATH]
-  agentop configure bob disable [--yes] [--settings PATH] [--config PATH]
-  agentop configure bob status  [--settings PATH] [--config PATH]
+  cortex configure bob enable  [--yes] [--settings PATH] [--config PATH]
+  cortex configure bob disable [--yes] [--settings PATH] [--config PATH]
+  cortex configure bob status  [--settings PATH] [--config PATH]
 
 Flags:
   --yes            do not prompt for confirmation
@@ -93,7 +93,7 @@ and warns if it is not — bash's login shell reads ~/.bash_profile, which has t
 source ~/.bashrc. Quit Bob and reopen it from the Dock or Spotlight afterwards: a
 Bob started from a terminal takes that terminal's environment instead. Off macOS,
 enable prints how to add the CA to the system trust store; that needs sudo, so
-agentop does not do it for you.
+cortex does not do it for you.
 
 disable removes "http.proxy" ONLY when it points at Cortex — a corporate proxy,
 say, is reported and left alone — "http.systemCertificates" only when enable
@@ -177,7 +177,7 @@ func runBob(args []string, stdout, stderr io.Writer) int {
 		// The editor half's rule, and the old shell command's: a caller that
 		// cannot even stat the file has learned nothing it can act on from a
 		// success code.
-		fmt.Fprintf(stderr, "agentop: %v\n", shellReadErr)
+		fmt.Fprintf(stderr, "cortex: %v\n", shellReadErr)
 		return 1
 	}
 	// Resolved once, here, for all three verbs: the rc file the editor half's
@@ -215,7 +215,7 @@ func runBob(args []string, stdout, stderr io.Writer) int {
 			default:
 				// 1, like bobNotInstalled: the half's change did not happen, and
 				// the note names the flag that would make it possible.
-				fmt.Fprintf(stderr, "agentop: %v.\n  The editor half is skipped; the shell half still runs. Pass\n  --settings PATH to configure the editor too.\n", perr)
+				fmt.Fprintf(stderr, "cortex: %v.\n  The editor half is skipped; the shell half still runs. Pass\n  --settings PATH to configure the editor too.\n", perr)
 				c.ideSkip = true
 			}
 		} else {
@@ -504,7 +504,7 @@ func bobUntrustNote(caPath string, macOS bool) string {
 		// admin-domain trust the add created in place. The keychain must be named on
 		// the delete for the same reason -d is repeated on the remove: an add to the
 		// System keychain is not undone by a delete that defaults to the login one.
-		return "  The bridge CA, if an earlier agentop had you trust it in the System keychain,\n" +
+		return "  The bridge CA, if an earlier cortex had you trust it in the System keychain,\n" +
 			"  is safe to leave — it only validates certificates Cortex itself issues. To remove\n" +
 			"  it:\n" +
 			"    sudo security remove-trusted-cert -d " + q + "\n" +
@@ -668,7 +668,7 @@ func bobSettingsExist(settingsPath string) bool {
 
 // bobNotInstalled is enable's refusal when there is no Bob to configure.
 func bobNotInstalled(reason error, stderr io.Writer) int {
-	fmt.Fprintf(stderr, "agentop: %v.\n"+
+	fmt.Fprintf(stderr, "cortex: %v.\n"+
 		"  Nothing to enable. Start IBM Bob once so it creates its settings directory,\n"+
 		"  or pass --settings with the path to a settings.json it does use.\n", reason)
 	return 1
@@ -714,19 +714,19 @@ type bobEnablePlan struct {
 func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr io.Writer) (*bobEnablePlan, int) {
 	want, cfg, err := wantedFromConfig(cortexCfgPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return nil, 1
 	}
 	// Same gate as claude-code and exec, and for the same reason: with the bridge
 	// off Cortex terminates no TLS, so pointing Bob at the proxy would send every
 	// https request into something that cannot answer it.
 	if !bridgeEnabled(cfg) {
-		fmt.Fprintf(stderr, "agentop: %v\n", errBridgeDisabled(cortexCfgPath))
+		fmt.Fprintf(stderr, "cortex: %v\n", errBridgeDisabled(cortexCfgPath))
 		return nil, 1
 	}
 	caPath := want[envCACerts]
 	if caPath == "" {
-		fmt.Fprintf(stderr, "agentop: %s has no tls_bridge.ca_dir, so there is no CA for IBM Bob to\n"+
+		fmt.Fprintf(stderr, "cortex: %s has no tls_bridge.ca_dir, so there is no CA for IBM Bob to\n"+
 			"  trust; every https request would fail certificate verification. Enable the\n"+
 			"  TLS bridge first.\n", cortexCfgPath)
 		return nil, 1
@@ -739,11 +739,11 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 	// The rc file the CA-trust block goes into: exit 1 when it cannot even be
 	// looked at, because nothing below can say whether the block is already there.
 	if launch.macOS && launch.rcReadErr != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", launch.rcReadErr)
+		fmt.Fprintf(stderr, "cortex: %v\n", launch.rcReadErr)
 		return nil, 1
 	}
 	if derr := bobDuplicateKey(settingsPath); derr != nil {
-		fmt.Fprintf(stderr, "agentop: %s: %v\n", settingsPath, derr)
+		fmt.Fprintf(stderr, "cortex: %s: %v\n", settingsPath, derr)
 		return nil, 1
 	}
 	doc, err := readSettings(settingsPath)
@@ -752,10 +752,10 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 		// comments is bob's own: Bob is a VS Code fork, VS Code permits comments in
 		// settings.json and writes them back, so a commented file is the likeliest
 		// way to arrive here — and the generic "not valid JSON" does not hint at it.
-		fmt.Fprintf(stderr, "agentop: %v.\n"+
+		fmt.Fprintf(stderr, "cortex: %v.\n"+
 			"  If Bob has saved comments in it, that is why: VS Code allows them and this\n"+
 			"  command reads strict JSON. Remove them, or point --settings elsewhere —\n"+
-			"  agentop will not rewrite the file to strip them.\n", err)
+			"  cortex will not rewrite the file to strip them.\n", err)
 		return nil, 1
 	}
 
@@ -776,7 +776,7 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 			// Refuse rather than overwrite: the overwhelmingly likely owner of a
 			// foreign value is a corporate proxy the user needs, and this command
 			// keeps no record that could restore it.
-			fmt.Fprintf(stderr, "agentop: %s already sets %q to %q, which is not a Cortex proxy.\n"+
+			fmt.Fprintf(stderr, "cortex: %s already sets %q to %q, which is not a Cortex proxy.\n"+
 				"  Leaving it alone — remove or change it yourself if you want Cortex there\n"+
 				"  instead.\n", settingsPath, bobProxyKey, existing)
 			return nil, 1
@@ -795,7 +795,7 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 	default:
 		// A non-string (a number, an object) is not something this command wrote and
 		// not something it can compare. Same refusal as a foreign string.
-		fmt.Fprintf(stderr, "agentop: %s sets %q to a non-string value (%T).\n"+
+		fmt.Fprintf(stderr, "cortex: %s sets %q to a non-string value (%T).\n"+
 			"  Leaving it alone — fix it yourself if you want Cortex there instead.\n",
 			settingsPath, bobProxyKey, existing)
 		return nil, 1
@@ -808,13 +808,13 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 	var rcContent, blockNote string
 	if launch.macOS {
 		if setSysCerts, err = bobSysCertsWanted(doc); err != nil {
-			fmt.Fprintf(stderr, "agentop: %s: %v.\n", settingsPath, err)
+			fmt.Fprintf(stderr, "cortex: %s: %v.\n", settingsPath, err)
 			return nil, 1
 		}
 		if launch.rcPath != "" {
 			b, rerr := os.ReadFile(launch.rcPath)
 			if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				fmt.Fprintf(stderr, "agentop: read %s: %v\n", launch.rcPath, rerr)
+				fmt.Fprintf(stderr, "cortex: read %s: %v\n", launch.rcPath, rerr)
 				return nil, 1
 			}
 			rcContent = string(b)
@@ -827,7 +827,7 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 				// than declining. The probe after the write says whether the edited
 				// one works.
 				blockNote = fmt.Sprintf("%s already has a cortex bob block, but not one matching what\n"+
-					"  this agentop writes. Left alone — remove it by hand and re-run enable to\n"+
+					"  this cortex writes. Left alone — remove it by hand and re-run enable to\n"+
 					"  replace it.\n", launch.rcPath)
 			default:
 				addBlock = true
@@ -884,7 +884,7 @@ func (c bobCommand) enable() int {
 		if err != nil {
 			// The same unreadable rc file the editor half's block would ride on:
 			// nothing can say whether either block is already there.
-			fmt.Fprintf(c.stderr, "agentop: read %s: %v\n", c.shellRC, err)
+			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.shellRC, err)
 			shellCode = 1
 		} else {
 			shell = p
@@ -986,7 +986,7 @@ func (c bobCommand) enable() int {
 // text already, and printing it again reads as an instruction to add it back.
 // block is the CA-trust block, when the editor half's plan is at hand to name it.
 func (c bobCommand) shellAdviseOut(verb, block string) {
-	fmt.Fprintf(c.stdout, "agentop: %v\n\n", c.shellAdvise)
+	fmt.Fprintf(c.stdout, "cortex: %v\n\n", c.shellAdvise)
 	if verb == "enable" {
 		if c.launch.macOS && block != "" {
 			bobManualBlock(c.shellAdvise, block, c.stdout)
@@ -1047,23 +1047,23 @@ func (c bobCommand) applyEnableEditor(p *bobEnablePlan) int {
 		// The transform is an append, so a fresh read keeps both halves' changes.
 		content, rerr := os.ReadFile(c.launch.rcPath)
 		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			fmt.Fprintf(c.stderr, "agentop: read %s: %v\n", c.launch.rcPath, rerr)
+			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.launch.rcPath, rerr)
 			return 1
 		}
 		if werr := writeRCFile(c.launch.rcPath, string(content)+p.block); werr != nil {
-			fmt.Fprintf(c.stderr, "agentop: %v\n", werr)
+			fmt.Fprintf(c.stderr, "cortex: %v\n", werr)
 			return 1
 		}
 	}
 	if p.recordSysCerts {
 		if werr := writeState(c.launch.statePath, bobSysCertsRecord(c.settingsPath)); werr != nil {
-			fmt.Fprintf(c.stderr, "agentop: recording that agentop sets %q: %v\n", bobSysCertsKey, werr)
+			fmt.Fprintf(c.stderr, "cortex: recording that cortex sets %q: %v\n", bobSysCertsKey, werr)
 			return 1
 		}
 	}
 	if len(p.edits) > 0 {
 		if werr := bobWriteKeys(c.settingsPath, p.edits); werr != nil {
-			fmt.Fprintf(c.stderr, "agentop: %v\n", werr)
+			fmt.Fprintf(c.stderr, "cortex: %v\n", werr)
 			return 1
 		}
 	}
@@ -1124,13 +1124,13 @@ func (c bobCommand) enableReport(ide *bobEnablePlan, shell rcPlan, ideChanges, s
 	if c.shellAdvise != nil {
 		c.shellAdviseOut("enable", ideBlock(ide))
 	}
-	fmt.Fprintln(c.stdout, "Undo with: agentop configure bob disable")
+	fmt.Fprintln(c.stdout, "Undo with: cortex configure bob disable")
 }
 
 // bobManualBlock is enable's half of bobShellAdviseManual: the block, for the user to
 // place, when agentop will not edit the startup file itself.
 func bobManualBlock(reason error, block string, stdout io.Writer) {
-	fmt.Fprintf(stdout, "agentop will not edit your startup file: %v.\n"+
+	fmt.Fprintf(stdout, "cortex will not edit your startup file: %v.\n"+
 		"  Add this to whichever file your login shell reads at startup:\n%s\n", reason, block)
 }
 
@@ -1161,7 +1161,7 @@ type bobDisablePlan struct {
 // changes means there was nothing of agentop's to remove.
 func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launch bobLaunch, yes bool, stderr io.Writer) (*bobDisablePlan, int) {
 	if launch.macOS && launch.rcReadErr != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", launch.rcReadErr)
+		fmt.Fprintf(stderr, "cortex: %v\n", launch.rcReadErr)
 		return nil, 1
 	}
 
@@ -1178,12 +1178,12 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 		note("%s does not exist; nothing to remove there.", settingsPath)
 	default:
 		if derr := bobDuplicateKey(settingsPath); derr != nil {
-			fmt.Fprintf(stderr, "agentop: %s: %v\n", settingsPath, derr)
+			fmt.Fprintf(stderr, "cortex: %s: %v\n", settingsPath, derr)
 			return nil, 1
 		}
 		doc, err := readSettings(settingsPath)
 		if err != nil {
-			fmt.Fprintf(stderr, "agentop: %v\n", err)
+			fmt.Fprintf(stderr, "cortex: %v\n", err)
 			return nil, 1
 		}
 
@@ -1200,7 +1200,7 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 				// contract, and this file already satisfies it — there is nothing for
 				// the user to fix.
 				note("%s sets %q to %v, which is not a Cortex proxy.\n"+
-					"  Left alone — agentop removes only values it would have written.",
+					"  Left alone — cortex removes only values it would have written.",
 					settingsPath, bobProxyKey, existing)
 			} else {
 				// A guess plus --yes is not consent. bobUnknown means the config could
@@ -1221,7 +1221,7 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 					// Name the config path. Without it the message is the same whether
 					// Cortex is uninstalled or --config was a typo, and only the second is
 					// worth retrying.
-					fmt.Fprintf(stderr, "agentop: %s sets %q to %q, which is shaped like a Cortex\n"+
+					fmt.Fprintf(stderr, "cortex: %s sets %q to %q, which is shaped like a Cortex\n"+
 						"  proxy but cannot be confirmed as one: %s could not be read, so there is no\n"+
 						"  address to compare against — every loopback http proxy looks like this.\n"+
 						"  Refusing to delete it unattended. Re-run without --yes to see the value and\n"+
@@ -1243,13 +1243,13 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 			case serr != nil:
 				// An unreadable record cannot say the value is ours, and a false the
 				// user set is indistinguishable from the one enable writes.
-				note("%q left alone: the record of whether agentop set it is unreadable (%v).",
+				note("%q left alone: the record of whether cortex set it is unreadable (%v).",
 					bobSysCertsKey, serr)
 			case bobOwnsSysCerts(st, settingsPath, doc):
 				p.edits = append(p.edits, bobEdit{bobSysCertsKey, nil})
 				p.removeRecord = true
 			default:
-				note("%q is %v, which agentop did not set. Left alone.", bobSysCertsKey, doc[bobSysCertsKey])
+				note("%q is %v, which cortex did not set. Left alone.", bobSysCertsKey, doc[bobSysCertsKey])
 			}
 		}
 	}
@@ -1259,13 +1259,13 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 	block := bobLaunchBlock(caPath)
 	if launch.macOS {
 		if launch.rcErr != nil {
-			note("agentop will not edit your startup file: %v.\n"+
+			note("cortex will not edit your startup file: %v.\n"+
 				"  If you added the block yourself, delete it between %s\n  and %s.",
 				launch.rcErr, bobLaunchMarkerStart, bobLaunchMarkerEnd)
 		} else {
 			b, rerr := os.ReadFile(launch.rcPath)
 			if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-				fmt.Fprintf(stderr, "agentop: read %s: %v\n", launch.rcPath, rerr)
+				fmt.Fprintf(stderr, "cortex: read %s: %v\n", launch.rcPath, rerr)
 				return nil, 1
 			}
 			content := string(b)
@@ -1282,7 +1282,7 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 			case edited:
 				// Edited by hand, or written for a CA path the config no longer names —
 				// either way not the bytes this run would remove.
-				note("%s has a cortex bob block that is not the one this agentop writes for\n"+
+				note("%s has a cortex bob block that is not the one this cortex writes for\n"+
 					"  %s. Left alone — remove it by hand if you want it gone, between the\n"+
 					"  marker lines:\n\n  %s\n  ...\n  %s",
 					launch.rcPath, caPath, bobLaunchMarkerStart, bobLaunchMarkerEnd)
@@ -1312,7 +1312,7 @@ func (c bobCommand) disable() int {
 	if c.shellAdvise == nil {
 		p, err := bobShellDisablePlan(c.shellRC)
 		if err != nil {
-			fmt.Fprintf(c.stderr, "agentop: read %s: %v\n", c.shellRC, err)
+			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.shellRC, err)
 			shellCode = 1
 		} else {
 			shell = p
@@ -1403,7 +1403,7 @@ func (c bobCommand) disable() int {
 		// matters most), but the user should know which of the two answers they are
 		// getting, and the preview above names the value before anything is written.
 		fmt.Fprintf(c.stdout, "Note: %s is not readable, so %q is judged by shape alone — a loopback\n"+
-			"  proxy, which is what agentop writes.\n", c.cortexCfgPath, bobProxyKey)
+			"  proxy, which is what cortex writes.\n", c.cortexCfgPath, bobProxyKey)
 	}
 	if shell.leftAlone() {
 		fmt.Fprintln(c.stdout, shell.note)
@@ -1468,7 +1468,7 @@ func (c bobCommand) disable() int {
 func (c bobCommand) applyDisableEditor(p *bobDisablePlan) int {
 	if len(p.edits) > 0 {
 		if werr := bobWriteKeys(c.settingsPath, p.edits); werr != nil {
-			fmt.Fprintf(c.stderr, "agentop: %v\n", werr)
+			fmt.Fprintf(c.stderr, "cortex: %v\n", werr)
 			return 1
 		}
 	}
@@ -1478,17 +1478,17 @@ func (c bobCommand) applyDisableEditor(p *bobDisablePlan) int {
 		// carry the other's change.
 		content, rerr := os.ReadFile(c.launch.rcPath)
 		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			fmt.Fprintf(c.stderr, "agentop: read %s: %v\n", c.launch.rcPath, rerr)
+			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.launch.rcPath, rerr)
 			return 1
 		}
 		if werr := writeRCFile(c.launch.rcPath, strings.Replace(string(content), p.block, "", 1)); werr != nil {
-			fmt.Fprintf(c.stderr, "agentop: %v\n", werr)
+			fmt.Fprintf(c.stderr, "cortex: %v\n", werr)
 			return 1
 		}
 	}
 	if p.removeRecord {
 		if rerr := os.Remove(c.launch.statePath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			fmt.Fprintf(c.stderr, "agentop: removing %s: %v\n", c.launch.statePath, rerr)
+			fmt.Fprintf(c.stderr, "cortex: removing %s: %v\n", c.launch.statePath, rerr)
 			return 1
 		}
 	}
@@ -1599,7 +1599,7 @@ func (c bobCommand) status() int {
 		// A finding about Bob, not a fault: it writes the file only when a setting is
 		// first changed, and enable creates it.
 		add("%s does not exist yet — IBM Bob writes it the first time a setting changes,\n"+
-			"    and `agentop configure bob enable` creates it", tildePath(c.home, c.settingsPath))
+			"    and `cortex configure bob enable` creates it", tildePath(c.home, c.settingsPath))
 	}
 
 	// The editor line: the setting, and on macOS the CA-trust half — the two things
@@ -1619,7 +1619,7 @@ func (c bobCommand) status() int {
 			// The value cannot be judged without something to compare it against, and
 			// claiming "not a Cortex proxy" here would be a statement about the
 			// settings file resting on the absence of a config file. Report both.
-			add("that is a loopback proxy, which is the shape agentop writes, but %s is not\n"+
+			add("that is a loopback proxy, which is the shape cortex writes, but %s is not\n"+
 				"    readable — so whether it is this machine's Cortex proxy cannot be told from here",
 				c.cortexCfgPath)
 		case wantProxy == "":
@@ -1636,7 +1636,7 @@ func (c bobCommand) status() int {
 			// that refusal are deliberate, so the advice is what changes: name the two
 			// steps that do work, in the order they work in.
 			add("to move it: change that value to %s by hand, or remove it and run\n"+
-				"    `agentop configure bob enable`", wantProxy)
+				"    `cortex configure bob enable`", wantProxy)
 		default:
 			add("that is not this machine's Cortex proxy, which %s puts at %s", c.cortexCfgPath, wantProxy)
 		}

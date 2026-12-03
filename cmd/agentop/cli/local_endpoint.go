@@ -204,7 +204,7 @@ func waitForLocalSessionAPI(endpoint string, w io.Writer) bool {
 	// A dial that was going to fail has failed by localStartingNotice, and must not
 	// be called "starting".
 	case <-time.After(localStartingNotice):
-		fmt.Fprintf(w, "agentop: the Cortex at %s is starting; waiting for it…\n", endpoint)
+		fmt.Fprintf(w, "cortex: the Cortex at %s is starting; waiting for it…\n", endpoint)
 		return <-done
 	}
 }

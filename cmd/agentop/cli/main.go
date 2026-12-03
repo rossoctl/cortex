@@ -361,9 +361,9 @@ func Main(prefix, args []string) int {
 		// the same function through runConfigure, and a notice inside it would
 		// fire for the new spelling too — telling a user who already typed the right
 		// thing to type something else.
-		fmt.Fprintln(os.Stderr, "agentop: `agentop claude-code` is now "+
-			"`agentop configure claude-code`; the old spelling still works. "+
-			"See `agentop --help`.")
+		fmt.Fprintln(os.Stderr, "cortex: `cortex claude-code` is now "+
+			"`cortex configure claude-code`; the old spelling still works. "+
+			"See `cortex --help`.")
 		return runClaudeCode(args[1:], os.Stdout, os.Stderr)
 	case "exec":
 		return runExec(args[1:], os.Stdout, os.Stderr)
@@ -515,7 +515,7 @@ func claudeHarvester(warn io.Writer) tui.HarvestFunc {
 	// Checked here so the repair can actually be printed. Harvest would hit the same error on
 	// the background goroutine, where there is nowhere to say so.
 	if path, err := claude.SessionMetadataPath(); err != nil {
-		fmt.Fprintf(warn, "agentop: not naming sessions from Claude Code: %v\n", err)
+		fmt.Fprintf(warn, "cortex: not naming sessions from Claude Code: %v\n", err)
 		return nil
 	} else if _, err := claude.ReadMetadata(path); err != nil {
 		// A FILE THAT DOES NOT PARSE IS NO LONGER CHECKED FOR HERE, because Harvest rebuilds it
@@ -528,7 +528,7 @@ func claudeHarvester(warn io.Writer) tui.HarvestFunc {
 		// and Harvest's own read is the one that decides. Not a wasted read either way — it was
 		// already here, and what changed is only which of its errors is fatal.
 		if errors.Is(err, fs.ErrPermission) {
-			fmt.Fprintf(warn, "agentop: not naming sessions from Claude Code: %v\n"+
+			fmt.Fprintf(warn, "cortex: not naming sessions from Claude Code: %v\n"+
 				"  Fix the file's permissions, or move it aside:\n"+
 				"    mv %s %s.bad\n", err, path, path)
 			return nil
@@ -537,7 +537,7 @@ func claudeHarvester(warn io.Writer) tui.HarvestFunc {
 		// and needs a human. Different remedy — the file is intact and readable, just over the
 		// cap — so it gets its own line rather than the permission advice.
 		if errors.Is(err, claude.ErrMetadataTooLarge) {
-			fmt.Fprintf(warn, "agentop: not naming sessions from Claude Code: %v\n"+
+			fmt.Fprintf(warn, "cortex: not naming sessions from Claude Code: %v\n"+
 				"  Move it aside to start a fresh file:\n"+
 				"    mv %s %s.bak\n", err, path, path)
 			return nil
@@ -648,7 +648,7 @@ type observeFlags struct {
 func registerObserveFlags(fs *flag.FlagSet) observeFlags {
 	return observeFlags{
 		endpoint: fs.String("endpoint", "",
-			"Cortex session API URL (e.g. http://localhost:9094). When omitted, agentop connects to the Cortex on this machine if one is running, otherwise it opens a Namespaces → Pods picker; --kubernetes forces the picker either way."),
+			"Cortex session API URL (e.g. http://localhost:9094). When omitted, cortex connects to the Cortex on this machine if one is running, otherwise it opens a Namespaces → Pods picker; --kubernetes forces the picker either way."),
 		// Named --prefs rather than --config: `agentop service` and `agentop claude-code`
 		// already spell the PROXY's config that way, and one flag name meaning two
 		// different files in one binary is worse than a second word.
@@ -657,7 +657,7 @@ func registerObserveFlags(fs *flag.FlagSet) observeFlags {
 		// backquoted word as the value's NAME, so "`agentop service`" rendered the flag as
 		// "-prefs agentop service" instead of "-prefs string".
 		prefs: fs.String("prefs", "",
-			"agentop's own settings file — events-table columns, sort and the usage view, saved as you change them (default ~/.cortex/agentop-config.yaml). Not the Cortex proxy config, which is --config on 'agentop service' and 'agentop configure claude-code'."),
+			"cortex's own settings file — events-table columns, sort and the usage view, saved as you change them (default ~/.cortex/agentop-config.yaml). Not the Cortex proxy config, which is --config on 'cortex service' and 'cortex configure claude-code'."),
 		// --kubernetes exists because "is a local Cortex answering?" is a poor proxy for
 		// "which Cortex did you mean". Someone who runs Cortex on their laptop AND works
 		// against a cluster otherwise has no way to reach the picker: the local probe
@@ -682,7 +682,7 @@ func registerObserveFlags(fs *flag.FlagSet) observeFlags {
 		// flag to decline is narrower, and it is the reason to keep it: a machine where
 		// ~/.claude should simply not be touched.
 		skipClaudeMetadata: fs.Bool("skip-claude-metadata", false,
-			"do not harvest session titles from Claude Code's transcripts. By default agentop observe scans CLAUDE_CONFIG_DIR / ~/.claude in the background once the viewer is up and records titles in ~/.cortex/session-metadata.json, so sessions show a name instead of a bare UUID. This skips the scan; titles already recorded by earlier runs are still shown, and a session the harvest has not named falls back to the title the proxy serves, so a bare id usually means neither source named it — except for a session the proxy has stopped listing, whose served title is not retained and so goes away with the listing."),
+			"do not harvest session titles from Claude Code's transcripts. By default cortex observe scans CLAUDE_CONFIG_DIR / ~/.claude in the background once the viewer is up and records titles in ~/.cortex/session-metadata.json, so sessions show a name instead of a bare UUID. This skips the scan; titles already recorded by earlier runs are still shown, and a session the harvest has not named falls back to the title the proxy serves, so a bare id usually means neither source named it — except for a session the proxy has stopped listing, whose served title is not retained and so goes away with the listing."),
 	}
 }
 
@@ -729,7 +729,7 @@ func runObserve(args []string) int {
 	if prefsPath == "" {
 		var perr error
 		if prefsPath, perr = userConfigPath(); perr != nil {
-			fmt.Fprintf(os.Stderr, "agentop: not loading or saving settings: %v\n", perr)
+			fmt.Fprintf(os.Stderr, "cortex: not loading or saving settings: %v\n", perr)
 			prefsPath = ""
 		}
 	}
@@ -738,10 +738,10 @@ func runObserve(args []string) int {
 	// terminal lipgloss cannot query (Windows) otherwise gets the dark palette (tui/theme.go).
 	theme, err := tui.ApplyTheme(os.Getenv(tui.ThemeEnv), tui.Settings.Theme, os.Getenv("COLORFGBG"))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
+		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
 	}
 	if err := tui.ApplyZebra(os.Getenv(tui.ZebraEnv), tui.Settings.Zebra); err != nil {
-		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
+		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
 	}
 	// The terminal's background, asked for once and here: the palette when ApplyTheme left it
 	// to the terminal, and the table stripe, which is derived from it (tui/zebra.go).
@@ -770,15 +770,15 @@ func runObserve(args []string) int {
 	// clear message instead of a stack trace later.
 	if *endpoint == "" {
 		if _, err := exec.LookPath("kubectl"); err != nil {
-			msg := "agentop: kubectl not found on PATH; install it or pass --endpoint http://..."
+			msg := "cortex: kubectl not found on PATH; install it or pass --endpoint http://..."
 			// Name the more likely cause first when there is a local install that
 			// simply is not running — "install kubectl" is unhelpful advice to
 			// someone who has never wanted a cluster. Not under --kubernetes,
 			// though: there the user asked for the cluster, and kubectl really is
 			// what is missing.
 			if local != "" && !dialable(local) && !*kubernetes {
-				msg = "agentop: nothing is listening on " + local + " (from ~/.cortex/config.yaml).\n" +
-					"  Start it:  agentop service start   (or: agentop service install)\n" +
+				msg = "cortex: nothing is listening on " + local + " (from ~/.cortex/config.yaml).\n" +
+					"  Start it:  cortex service start   (or: cortex service install)\n" +
 					"  Or pass --endpoint http://... , or install kubectl to browse a cluster."
 			}
 			fmt.Fprintln(os.Stderr, msg)
@@ -817,7 +817,7 @@ func runObserve(args []string) int {
 		opts.PortForwarder = cluster.NewPortForwarder()
 	}
 	if err := tui.Run(ctx, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
+		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
 		return 1
 	}
 	return 0

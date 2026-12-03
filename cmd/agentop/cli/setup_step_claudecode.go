@@ -145,7 +145,7 @@ func (s claudeCodeStep) apply(env *setupEnv, _ *checklist.Running) (string, undo
 			errs = append(errs, os.Remove(dir))
 		}
 		return errors.Join(errs...)
-	}, manual: "agentop configure claude-code disable"}
+	}, manual: "cortex configure claude-code disable"}
 	// Planned again now: the plan before consent may predate the config, and the
 	// file may have changed while the steps before this one ran.
 	pl, err := planClaudeCodeEnable(settings, env.configPath(), state)

@@ -34,7 +34,7 @@ const bobProbeModel = "premium-ide"
 // builtinConfigYAML (cmd/cortex/local.go): a fresh install and a migrated one
 // should price Bob identically. Both are pinned at 2 Bobcoins per Mtok by tests.
 var bobEndpointLines = []string{
-	"# Added by agentop: IBM Bob bills in Bobcoins at a flat rate no vendor list",
+	"# Added by cortex: IBM Bob bills in Bobcoins at a flat rate no vendor list",
 	"# carries, so without this entry every Bob request is unpriced. Edit the rate",
 	"# here if IBM changes it; nothing else will.",
 	`- hosts: ["` + bobHost + `"]`,

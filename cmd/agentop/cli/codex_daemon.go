@@ -590,12 +590,12 @@ func codexKillThenRestart(pid int, restartCmd string) string {
 func printCodexProcs(p codexProcs, configured bool, codexHome string, stdout, stderr io.Writer) {
 	restartCmd := codexRestartCmdHere(codexHome)
 	if p.stopErr != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", p.stopErr)
+		fmt.Fprintf(stderr, "cortex: %v\n", p.stopErr)
 	}
 	d := p.daemon
 	switch {
 	case p.daemonState == codexNotRestarted:
-		fmt.Fprintf(stderr, "agentop: could not restart Codex's background app-server (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: could not restart Codex's background app-server (%v).\n"+
 			"  It may still be running with its old settings. To apply the change now:\n"+
 			"    %s\n", p.restartErr, restartCmd)
 	case !p.restarted:
@@ -634,7 +634,7 @@ func printCodexUpdater(p codexProcs, configured bool, restartCmd string, stdout 
 		// one that cannot touch another process: a computer restart ends the old updater,
 		// and the fresh one Codex starts reads the new settings.
 		fmt.Fprint(stdout, "Could not confirm that Codex's auto-updater picked up this change. If\n"+
-			"  `agentop configure codex status` later shows the app-server on its old settings,\n"+
+			"  `cortex configure codex status` later shows the app-server on its old settings,\n"+
 			"  restart your computer.\n")
 	case codexNotStopped:
 		fmt.Fprintf(stdout, "Codex's auto-updater (pid %d) could not be stopped, so it may still have its old settings,\n"+

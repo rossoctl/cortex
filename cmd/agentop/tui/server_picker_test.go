@@ -171,10 +171,10 @@ func TestServerPicker_RefusesWhereItCannotApply(t *testing.T) {
 		{"other", otherAgents, "Other pools every client", func(m *model) {
 			m.agents = append(m.agents, agentRow{label: otherAgents, Counts: usage.Counts{Requests: 1}})
 		}},
-		{"not attached locally", "claude-code/2.1.270", "agentop is not attached to it", func(m *model) {
+		{"not attached locally", "claude-code/2.1.270", "cortex is not attached to it", func(m *model) {
 			m.localEndpoint = "http://127.0.0.1:47601"
 		}},
-		{"no local config", "claude-code/2.1.270", "agentop is not attached to it", func(m *model) { m.localConfigPath = "" }},
+		{"no local config", "claude-code/2.1.270", "cortex is not attached to it", func(m *model) { m.localConfigPath = "" }},
 		{"no router", "claude-code/2.1.270", "runs no inference-router", func(m *model) {
 			m.pipeline = &apiclient.PipelineView{Outbound: []apiclient.PipelinePlugin{{Name: "inference-parser"}}}
 		}},

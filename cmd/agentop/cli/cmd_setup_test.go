@@ -19,7 +19,7 @@ const stopBackgroundLine = "  Cortex runs without a supervisor here; stop it wit
 // uninstall undoes more than the stop.
 func TestSetupEndingNamesTheStopCommandOnlyForAProxyItStarted(t *testing.T) {
 	plainOutput(t)
-	const undo = "  Undo any time: agentop uninstall\n"
+	const undo = "  Undo any time: cortex uninstall\n"
 	for _, c := range []struct{ started, claudeCode bool }{{false, false}, {true, false}, {true, true}} {
 		var out bytes.Buffer
 		env := &setupEnv{home: "/h", binDir: "/h/.local/bin", cortexDir: "/h/.cortex", freshInstall: true, binOnPath: true,
@@ -42,10 +42,10 @@ func TestUndoHintIsUninstallHoweverCortexRuns(t *testing.T) {
 		env  setupEnv
 		want string
 	}{
-		{"supervised", setupEnv{}, "Undo any time: agentop uninstall"},
-		{"background", setupEnv{unsupervised: true}, "Undo any time: agentop uninstall"},
+		{"supervised", setupEnv{}, "Undo any time: cortex uninstall"},
+		{"background", setupEnv{unsupervised: true}, "Undo any time: cortex uninstall"},
 		{"background, Claude Code routed", setupEnv{unsupervised: true, opts: setupOptions{claudeCode: true}},
-			"Undo any time: agentop uninstall"},
+			"Undo any time: cortex uninstall"},
 		{"install only", setupEnv{unsupervised: true, opts: setupOptions{installOnly: true}}, ""},
 	} {
 		env := c.env
@@ -199,7 +199,7 @@ func TestSetupHelpIsAFlagOrAnArgumentNotAValue(t *testing.T) {
 func TestSetupNamesAStrayArgument(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runSetup([]string{"--yes", "stray"}, &out, &errb)
-	if code != 2 || !strings.HasPrefix(errb.String(), "agentop: unexpected argument \"stray\"\n"+setupUsage[:20]) || out.Len() != 0 {
+	if code != 2 || !strings.HasPrefix(errb.String(), "cortex: unexpected argument \"stray\"\n"+setupUsage[:20]) || out.Len() != 0 {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errb.String())
 	}
 }

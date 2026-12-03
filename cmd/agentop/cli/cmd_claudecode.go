@@ -196,7 +196,7 @@ func adoptRelativeEntry(statePath, rel, abs string, stdout io.Writer) (func() er
 		return nil, nil
 	}
 	if !holdsManagedKey(envStrings(doc)) {
-		fmt.Fprintf(stdout, "The record's entry for %s is from an older agentop and has no directory.\n"+
+		fmt.Fprintf(stdout, "The record's entry for %s is from an older cortex and has no directory.\n"+
 			"%s holds no key Cortex manages, so the entry stays;\n"+
 			"if it names this file, delete it from %s.\n\n", rel, abs, statePath)
 		return nil, nil
@@ -206,7 +206,7 @@ func adoptRelativeEntry(statePath, rel, abs string, stdout io.Writer) (func() er
 	if err := writeStateFile(statePath, *st); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(stdout, "The record's entry for %s is from an older agentop and has no directory.\n"+
+	fmt.Fprintf(stdout, "The record's entry for %s is from an older cortex and has no directory.\n"+
 		"A run that changes this file records it as %s;\n"+
 		"give --settings as an absolute path to leave it as it is.\n\n", rel, abs)
 	was.Settings, was.OtherFiles = rel, nil
@@ -383,12 +383,12 @@ func darwinGoNote(caPath string) string {
 		"     ~/Library/Keychains/login.keychain-db)\n\n"
 }
 
-const claudeCodeUsage = `agentop configure claude-code — route Claude Code through Cortex without shell env vars
+const claudeCodeUsage = `cortex configure claude-code — route Claude Code through Cortex without shell env vars
 
 Usage:
-  agentop configure claude-code enable  [--yes] [--settings PATH] [--config PATH]
-  agentop configure claude-code disable [--yes] [--settings PATH]
-  agentop configure claude-code status  [--settings PATH]
+  cortex configure claude-code enable  [--yes] [--settings PATH] [--config PATH]
+  cortex configure claude-code disable [--yes] [--settings PATH]
+  cortex configure claude-code status  [--settings PATH]
 
 enable writes HTTPS_PROXY and a set of CA variables into the "env" block of
 ~/.claude/settings.json, reading the addresses from ~/.cortex/config.yaml so they
@@ -416,7 +416,7 @@ prior value it recorded, and leaves alone any key whose value has changed since
 enable set it — your edit stays, and disable says which keys it left.
 
 Note: while enabled, Claude Code needs Cortex running — its requests go to the
-proxy address. "agentop configure claude-code disable" is the off switch.
+proxy address. "cortex configure claude-code disable" is the off switch.
 
 Exit status: 0 applied or already correct, 3 declined (or no terminal to ask
 on), 1 something went wrong.
@@ -453,10 +453,10 @@ func runClaudeCode(args []string, stdout, stderr io.Writer) int {
 		if action != "status" && !filepath.IsAbs(*settingsPath) {
 			if undo, err = adoptRelativeEntry(statePath, *settingsPath, abs, stdout); err != nil {
 				if action == "enable" {
-					fmt.Fprintf(stderr, "agentop: could not record the older entry as %s (%v); nothing changed\n", abs, err)
+					fmt.Fprintf(stderr, "cortex: could not record the older entry as %s (%v); nothing changed\n", abs, err)
 					return 1
 				}
-				fmt.Fprintf(stderr, "agentop: could not record the older entry as %s (%v); this run uses it as %s\n", abs, err, *settingsPath)
+				fmt.Fprintf(stderr, "cortex: could not record the older entry as %s (%v); this run uses it as %s\n", abs, err, *settingsPath)
 				abs = *settingsPath
 			}
 		}
@@ -479,7 +479,7 @@ func runClaudeCode(args []string, stdout, stderr io.Writer) int {
 		after, _ := os.ReadFile(*settingsPath)
 		if code != 0 || bytes.Equal(before, after) {
 			if err := undo(); err != nil {
-				fmt.Fprintf(stderr, "agentop: could not put back %s (%v)\n", statePath, err)
+				fmt.Fprintf(stderr, "cortex: could not put back %s (%v)\n", statePath, err)
 				return 1
 			}
 			// After enable the file still routes, so the entry is what lets
@@ -617,7 +617,7 @@ type claudeCodePlan struct {
 }
 
 // planClaudeCodeEnable runs the checks that can refuse an enable, in the order enable
-// made them. An error is the refusal, worded to follow "agentop: ". statePath is the
+// made them. An error is the refusal, worded to follow "cortex: ". statePath is the
 // ownership record, read only to find retired keys Cortex wrote; "" means none.
 func planClaudeCodeEnable(settingsPath, cortexCfgPath, statePath string) (claudeCodePlan, error) {
 	want, cfg, err := wantedFromConfig(cortexCfgPath)
@@ -691,7 +691,7 @@ func printTrustFileNotes(want map[string]string, stdout io.Writer) {
 		fmt.Fprintf(stdout, "Note: %s does not exist yet.\n"+
 			"  Cortex creates it on first start. Until then Claude Code cannot verify the\n"+
 			"  bridge and every request tunnels through unparsed — which looks like nothing\n"+
-			"  is wrong. Start Cortex, then check with: agentop configure claude-code status\n\n",
+			"  is wrong. Start Cortex, then check with: cortex configure claude-code status\n\n",
 			want[envCACerts])
 	}
 	// The bundle is checked separately: it is written by a LATER step than
@@ -743,7 +743,7 @@ func topUpWritten(pl claudeCodePlan, statePath string, stderr io.Writer) {
 		written[k] = pl.want[k]
 	}
 	if werr := writeClaudeCodeState(statePath, managedState{Settings: pl.settingsPath, Prior: e.Prior, Written: written}); werr != nil {
-		fmt.Fprintf(stderr, "agentop: could not record the values now set (%v); disable will not be\n"+
+		fmt.Fprintf(stderr, "cortex: could not record the values now set (%v); disable will not be\n"+
 			"  able to tell a later edit of yours from Cortex's own value, and may remove it.\n", werr)
 	}
 }
@@ -776,7 +776,7 @@ func applyClaudeCodeEnable(pl claudeCodePlan, statePath string, stderr io.Writer
 			st.Written[k] = pl.env[k]
 		}
 		if werr := writeClaudeCodeState(statePath, st); werr != nil {
-			fmt.Fprintf(stderr, "agentop: could not record prior settings (%v); disable will delete\n"+
+			fmt.Fprintf(stderr, "cortex: could not record prior settings (%v); disable will delete\n"+
 				"  these keys rather than restore any you had set yourself\n", werr)
 		}
 		defer func() {
@@ -806,7 +806,7 @@ func applyClaudeCodeEnable(pl claudeCodePlan, statePath string, stderr io.Writer
 func claudeCodeEnable2(settingsPath, cortexCfgPath, statePath string, yes bool, stdout, stderr io.Writer) int {
 	pl, err := planClaudeCodeEnable(settingsPath, cortexCfgPath, statePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	printTrustFileNotes(pl.want, stdout)
@@ -848,7 +848,7 @@ func claudeCodeEnable2(settingsPath, cortexCfgPath, statePath string, yes bool, 
 	}
 
 	if err := applyClaudeCodeEnable(pl, statePath, stderr); err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, "Enabled — run `claude` as usual.")
@@ -958,7 +958,7 @@ func applyClaudeCodeDisable(pl claudeCodeDisablePlan, statePath string, stderr i
 	if pl.stErr != nil {
 		// Proceed — the user asked for this off — but say what is about to be lost.
 		// Silence here would repeat the bug the record was added to fix.
-		fmt.Fprintf(stderr, "agentop: cannot read the record of what you had before enabling (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: cannot read the record of what you had before enabling (%v).\n"+
 			"  Falling back to removing these keys outright. If you had set any of them\n"+
 			"  yourself before running enable, that value is not recoverable from here —\n"+
 			"  check %s afterwards.\n\n", pl.stErr, pl.settingsPath)
@@ -1051,15 +1051,15 @@ func removeDisabledRecord(pl claudeCodeDisablePlan, statePath string, stderr io.
 // warnEntryKept says a disable restored settingsPath but kept its entry in the
 // record. A disable run again takes the entry out, and keeps every other file's.
 func warnEntryKept(stderr io.Writer, statePath, settingsPath string, err error) {
-	fmt.Fprintf(stderr, "agentop: could not take %s out of %s (%v);\n"+
-		"  `agentop doctor` will go on reporting it as routed through Cortex. Run disable\n"+
+	fmt.Fprintf(stderr, "cortex: could not take %s out of %s (%v);\n"+
+		"  `cortex doctor` will go on reporting it as routed through Cortex. Run disable\n"+
 		"  again to retry.\n", settingsPath, statePath, err)
 }
 
 func claudeCodeDisable2(settingsPath, statePath string, yes bool, stdout, stderr io.Writer) int {
 	pl, err := planClaudeCodeDisable(settingsPath, statePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if len(pl.present) == 0 {
@@ -1089,7 +1089,7 @@ func claudeCodeDisable2(settingsPath, statePath string, yes bool, stdout, stderr
 	}
 	restored, err := applyClaudeCodeDisable(pl, statePath, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if len(restored) > 0 {

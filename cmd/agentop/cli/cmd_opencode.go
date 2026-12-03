@@ -66,11 +66,11 @@ func openCodeIsOurs(k, v string, want map[string]string) bool {
 // it must not disarm another command's prompt.
 var opencodeConfirm = confirm
 
-const openCodeUsage = `agentop configure opencode — route OpenCode through Cortex via its background service
+const openCodeUsage = `cortex configure opencode — route OpenCode through Cortex via its background service
 
 Usage:
-  agentop configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]
-  agentop configure opencode status [--config PATH] [--opencode BIN]
+  cortex configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]
+  cortex configure opencode status [--config PATH] [--opencode BIN]
 
 OpenCode's traffic does not leave from the opencode you run. One background
 service per user, "opencode serve --service", sends every session's requests;
@@ -79,7 +79,7 @@ environment of its own, which it takes over the one it inherited, so that is
 where the routing goes. Every change is made with the opencode CLI
 ("opencode service set env" and "opencode service unset env").
 
-enable sets the nine variables "agentop exec" sets, reading the addresses from
+enable sets the nine variables "cortex exec" sets, reading the addresses from
 ~/.cortex/config.yaml so they match the proxy:
 
   HTTPS_PROXY  HTTP_PROXY  https_proxy  http_proxy      the forward proxy URL
@@ -87,7 +87,7 @@ enable sets the nine variables "agentop exec" sets, reading the addresses from
   SSL_CERT_FILE  GIT_SSL_CAINFO                         bundle.crt: the bridge CA
   REQUESTS_CA_BUNDLE  CURL_CA_BUNDLE                    plus the platform roots
 
-"agentop exec --help" says why each gets which file. enable refuses to overwrite a
+"cortex exec --help" says why each gets which file. enable refuses to overwrite a
 value someone else set and leaves every other variable alone; the only values it
 replaces are Cortex's own, such as a proxy at an older Cortex address. Its first
 run records the nine in ~/.cortex/opencode-state.json, counting Cortex's values as
@@ -106,7 +106,7 @@ warning). A service that was not running starts with the new environment the
 next time you run OpenCode.
 
 Note: once its service has started with these, OpenCode needs Cortex running —
-its requests go to the proxy address. "agentop configure opencode disable" is the
+its requests go to the proxy address. "cortex configure opencode disable" is the
 off switch.
 
 Exit status: 0 applied or already correct, 3 declined (or no terminal to ask
@@ -134,7 +134,7 @@ func runOpenCode(args []string, stdout, stderr io.Writer) int {
 	if *bin == "" {
 		found, ferr := findOpenCode()
 		if ferr != nil {
-			fmt.Fprintf(stderr, "agentop: %v; name it with --opencode PATH\n", ferr)
+			fmt.Fprintf(stderr, "cortex: %v; name it with --opencode PATH\n", ferr)
 			return 1
 		}
 		*bin = found
@@ -222,7 +222,7 @@ type openCodePlan struct {
 }
 
 // planOpenCodeEnable runs the checks that can refuse an enable. An error is the
-// refusal, worded to follow "agentop: ".
+// refusal, worded to follow "cortex: ".
 func planOpenCodeEnable(bin, cortexCfgPath string) (openCodePlan, error) {
 	want, err := openCodeWanted(cortexCfgPath)
 	if err != nil {
@@ -270,7 +270,7 @@ func applyOpenCodeEnable(pl openCodePlan, statePath string, stderr io.Writer) (p
 		}
 	}
 	if err := writeState(statePath, st); err != nil {
-		fmt.Fprintf(stderr, "agentop: could not record OpenCode's prior values (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: could not record OpenCode's prior values (%v).\n"+
 			"  Enabling anyway: every value this replaces is Cortex's, and disable removes\n"+
 			"  those without a record.\n", err)
 	}
@@ -280,7 +280,7 @@ func applyOpenCodeEnable(pl openCodePlan, statePath string, stderr io.Writer) (p
 			if i == 0 {
 				return false, err
 			}
-			return true, fmt.Errorf("%w\n  Already set: %s. agentop configure opencode disable undoes them",
+			return true, fmt.Errorf("%w\n  Already set: %s. cortex configure opencode disable undoes them",
 				err, strings.Join(order[:i], ", "))
 		}
 	}
@@ -309,7 +309,7 @@ const openCodeStoppedMidway = "  OpenCode's background service may be stopped; r
 func openCodeEnable(bin, cortexCfgPath, statePath string, yes bool, stdout, stderr io.Writer) int {
 	pl, err := planOpenCodeEnable(bin, cortexCfgPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if len(pl.changes) == 0 {
@@ -326,7 +326,7 @@ func openCodeEnable(bin, cortexCfgPath, statePath string, yes bool, stdout, stde
 	for _, k := range pl.changes {
 		fmt.Fprintf(stdout, "  %s=%s\n", k, pl.want[k])
 	}
-	fmt.Fprintln(stdout, "Nothing else in that environment changes; agentop configure opencode disable removes them again.")
+	fmt.Fprintln(stdout, "Nothing else in that environment changes; cortex configure opencode disable removes them again.")
 	wasRunning := noteOpenCodeServiceRestarts(bin, stdout)
 	fmt.Fprintln(stdout)
 	if !yes && !opencodeConfirm(stdout) {
@@ -334,7 +334,7 @@ func openCodeEnable(bin, cortexCfgPath, statePath string, yes bool, stdout, stde
 		return exitDeclined
 	}
 	if partial, err := applyOpenCodeEnable(pl, statePath, stderr); err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		if partial && wasRunning {
 			fmt.Fprint(stderr, openCodeStoppedMidway)
 		}
@@ -395,7 +395,7 @@ func applyOpenCodeDisable(pl openCodeDisablePlan, statePath string, stderr io.Wr
 	if pl.stErr != nil {
 		// Proceed, as claude-code does: the user asked for this off. enable never
 		// records a value of the user's, so only one written in by hand can be lost.
-		fmt.Fprintf(stderr, "agentop: cannot read the record of what OpenCode's service environment held before enable (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: cannot read the record of what OpenCode's service environment held before enable (%v).\n"+
 			"  Removing Cortex's values without it. enable records none of yours, so this\n"+
 			"  loses nothing unless a value was written into the record by hand.\n\n", pl.stErr)
 	}
@@ -411,7 +411,7 @@ func applyOpenCodeDisable(pl openCodeDisablePlan, statePath string, stderr io.Wr
 			_, err = openCodeRun(pl.bin, "service", "unset", "env", k)
 		}
 		if err != nil {
-			return nil, i > 0, fmt.Errorf("%w\n  Run agentop configure opencode disable again to finish", err)
+			return nil, i > 0, fmt.Errorf("%w\n  Run cortex configure opencode disable again to finish", err)
 		}
 	}
 	_ = os.Remove(statePath)
@@ -436,7 +436,7 @@ func openCodeDisable(bin, cortexCfgPath, statePath string, yes bool, stdout, std
 	}
 	pl, err := planOpenCodeDisable(bin, statePath, want)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if len(pl.present) == 0 && len(pl.left) == 0 {
@@ -461,7 +461,7 @@ func openCodeDisable(bin, cortexCfgPath, statePath string, yes bool, stdout, std
 	}
 	restored, partial, err := applyOpenCodeDisable(pl, statePath, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		if partial && wasRunning {
 			fmt.Fprint(stderr, openCodeStoppedMidway)
 		}
@@ -491,7 +491,7 @@ func openCodeDisable(bin, cortexCfgPath, statePath string, yes bool, stdout, std
 func openCodeStatus(bin, cortexCfgPath string, stdout, stderr io.Writer) int {
 	env, err := openCodeServiceEnv(bin)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	for _, k := range slices.Sorted(slices.Values(openCodeKeys)) {
@@ -588,7 +588,7 @@ func finishOpenCodeChange(bin, cortexProxy string, configured, wasRunning bool, 
 	}
 	fmt.Fprintln(stdout, done)
 	if _, err := openCodeRun(bin, "service", "restart"); err != nil {
-		fmt.Fprintf(stderr, "agentop: could not restart OpenCode's background service (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: could not restart OpenCode's background service (%v).\n"+
 			"  It may be stopped, or running with its old environment. To apply the change now:\n"+
 			"    opencode service restart   # interrupts every OpenCode session using it\n", err)
 		return
@@ -672,7 +672,7 @@ func describeOpenCodeService(svc openCodeService, err error, cortexProxy string,
 		// it off Cortex, which is the opposite of the note above.
 		fmt.Fprintf(stdout, "OpenCode's background service (pid %d) is using Cortex, but its service environment does not route it there,\n"+
 			"  so its next start will not use Cortex. To keep it on Cortex:\n"+
-			"    agentop configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n", svc.PID)
+			"    cortex configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n", svc.PID)
 	case running:
 		fmt.Fprintf(stdout, oldEnv, svc.PID)
 	case status:

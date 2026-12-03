@@ -139,7 +139,7 @@ func TestEmptyStates_EveryPane(t *testing.T) {
 			m := fitModel(t, paneNamespaces, w, h, nil)
 			m.namespaces = []cluster.AgentNamespace{}
 			return m
-		}, []string{"No Cortex agents found in this cluster.", "To use another proxy, run agentop --endpoint http://...."},
+		}, []string{"No Cortex agents found in this cluster.", "To use another proxy, run cortex observe --endpoint http://...."},
 			"Press [L] to connect to " + (&model{}).localEndpointOr() + " (an existing port-forward)."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

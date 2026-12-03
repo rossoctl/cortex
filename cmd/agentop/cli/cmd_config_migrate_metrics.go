@@ -31,7 +31,7 @@ var metricsPushLines = []string{
 	"#",
 	"# To turn it OFF:",
 	"#   1. Set enabled: false below.",
-	"#   2. Restart the proxy: agentop service restart. On Windows, or for a",
+	"#   2. Restart the proxy: cortex service restart. On Windows, or for a",
 	"#      cortex --local you started by hand: Ctrl-C it and start it again.",
 	"# To turn it back ON:",
 	"#   1. Set enabled: true below.",

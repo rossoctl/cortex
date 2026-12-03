@@ -25,17 +25,17 @@ func TestReportJobNotAnswering(t *testing.T) {
 	}{
 		{"stopped by service stop",
 			launchdState{known: true, session: true, loaded: false, disabled: true}, 0,
-			[]string{"Cortex is stopped, and stays stopped across logins and reboots", "agentop service start"},
+			[]string{"Cortex is stopped, and stays stopped across logins and reboots", "cortex service start"},
 			[]string{"NOT answering", "NOT running", "Last log lines", "not disabled"}},
 		{"booted out by hand, not disabled",
 			launchdState{known: true, session: true, loaded: false, disabled: false}, 1,
-			[]string{"stopped, but not disabled, so it starts again at the next login", "agentop service start"},
+			[]string{"stopped, but not disabled, so it starts again at the next login", "cortex service start"},
 			[]string{"stays stopped", "NOT answering"}},
 		// The state the login-time on-demand-only mode leaves, and the gap between a
 		// crash and launchd's restart.
 		{"loaded, not running",
 			launchdState{known: true, session: true, loaded: true, state: "not running"}, 1,
-			[]string{"launchd has its job loaded but not running (state = not running)", "agentop service restart", "Last log lines"},
+			[]string{"launchd has its job loaded but not running (state = not running)", "cortex service restart", "Last log lines"},
 			[]string{"stopped", "NOT answering"}},
 		{"running but silent",
 			launchdState{known: true, session: true, loaded: true, state: "running"}, 1,
@@ -45,7 +45,7 @@ func TestReportJobNotAnswering(t *testing.T) {
 		// the next login, which a `service stop` would have cancelled.
 		{"no desktop session",
 			launchdState{known: true}, 1,
-			[]string{"you are not logged in to this Mac's desktop", "unless `agentop service stop` stopped it", "An SSH login does not start it"},
+			[]string{"you are not logged in to this Mac's desktop", "unless `cortex service stop` stopped it", "An SSH login does not start it"},
 			[]string{"Cortex is stopped", "NOT answering", "nobody"}},
 		{"launchd could not be asked", launchdState{}, 1,
 			[]string{"Cortex is NOT answering"}, []string{"stopped", "logged in"}},

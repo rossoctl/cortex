@@ -44,7 +44,7 @@ const exportTimeout = 10 * time.Minute
 // than os.Exit, so main owns process exit and a test can call this directly. stdout may
 // carry the NDJSON itself, so every word this command prints for a human goes to stderr.
 func runExport(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("agentop export", flag.ContinueOnError)
+	fs := flag.NewFlagSet("cortex export", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	out := fs.String("out", "",
 		"write the export to this `file` (default: stdout, for piping)")
@@ -63,16 +63,16 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "",
 		"session API URL of the proxy (default: the Cortex installed on this machine)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop export — the session archive as content-free records
+		fmt.Fprint(stderr, `cortex export — the session archive as content-free records
 
 Usage:
-  agentop export                       every archived event, one NDJSON line each, to stdout
-  agentop export --out FILE            write the export to a file; --force overwrites
-  agentop export --gzip --out F.gz     write it gzip-compressed, for sharing
-  agentop export --since 168h          only events from the last week
-  agentop export --session ID          one session, repeatable or comma-separated
-  agentop export --with-tool-calls     add a record per tool call, paired with its result
-  agentop export --endpoint URL        ask a specific proxy rather than the local one
+  cortex export                       every archived event, one NDJSON line each, to stdout
+  cortex export --out FILE            write the export to a file; --force overwrites
+  cortex export --gzip --out F.gz     write it gzip-compressed, for sharing
+  cortex export --since 168h          only events from the last week
+  cortex export --session ID          one session, repeatable or comma-separated
+  cortex export --with-tool-calls     add a record per tool call, paired with its result
+  cortex export --endpoint URL        ask a specific proxy rather than the local one
 
 Each line is one archived event reduced to 37 content-free scalars — timings, token
 counts, hosts, models, outcomes — never message content, completions or tool arguments,
@@ -129,7 +129,7 @@ Flags:
 		return 2
 	}
 	if *force && *out == "" {
-		fmt.Fprintln(stderr, "agentop export: --force is for --out; stdout cannot be overwritten")
+		fmt.Fprintln(stderr, "cortex export: --force is for --out; stdout cannot be overwritten")
 		return 2
 	}
 	// filepath.Ext, not a slice of the last three characters: Ext returns "" for a name
@@ -140,20 +140,20 @@ Flags:
 		if *out == "" {
 			// Same refusal shape as --force without --out: stdout is a pipe, and a pipe
 			// that wants gzip already has gzip. A binary stream on a terminal helps nobody.
-			fmt.Fprintln(stderr, "agentop export: --gzip is for --out; pipe stdout through gzip yourself")
+			fmt.Fprintln(stderr, "cortex export: --gzip is for --out; pipe stdout through gzip yourself")
 			return 2
 		}
 		if !gzNamed {
 			// The name is the only thing that tells a consumer what the bytes are. A gzip
 			// stream in a file called .ndjson is the misleading name this command refuses
 			// in the other direction below.
-			fmt.Fprintf(stderr, "agentop export: --gzip writes a file ending in .gz; %s does not\n", *out)
+			fmt.Fprintf(stderr, "cortex export: --gzip writes a file ending in .gz; %s does not\n", *out)
 			return 2
 		}
 	} else if gzNamed {
 		// Plain NDJSON under a name that says gzip would hand `gzip -d` a file it reports
 		// as corrupt, with nothing in the name warning the user who wrote it that way.
-		fmt.Fprintf(stderr, "agentop export: %s ends in .gz; add --gzip to write gzip, or drop the suffix for plain NDJSON\n", *out)
+		fmt.Fprintf(stderr, "cortex export: %s ends in .gz; add --gzip to write gzip, or drop the suffix for plain NDJSON\n", *out)
 		return 2
 	}
 	// An EXPLICITLY EMPTY --since is a usage error, not an absent floor, for the reason
@@ -170,14 +170,14 @@ Flags:
 		}
 	})
 	if emptySince {
-		fmt.Fprintln(stderr, "agentop export: --since needs a value, such as 168h or 7d; omit it to export every event")
+		fmt.Fprintln(stderr, "cortex export: --since needs a value, such as 168h or 7d; omit it to export every event")
 		return 2
 	}
 	if fs.NArg() > 0 {
 		// Every sibling command rejects stray positionals, and this is the one where a
 		// stray positional hurts most: `agentop export out.ndjson` would dump a month of
 		// NDJSON into the terminal and call it success.
-		fmt.Fprintf(stderr, "agentop export: unexpected argument %q — write the export to a file with --out\n",
+		fmt.Fprintf(stderr, "cortex export: unexpected argument %q — write the export to a file with --out\n",
 			fs.Arg(0))
 		return 2
 	}
@@ -188,12 +188,12 @@ Flags:
 	}
 	if target == "" {
 		if why := localConfigProblem(); why != "" {
-			fmt.Fprintf(stderr, "agentop export: no --endpoint given, and %s\n", why)
-			fmt.Fprintln(stderr, "  fix the file; `agentop service status` says whether Cortex is still serving")
+			fmt.Fprintf(stderr, "cortex export: no --endpoint given, and %s\n", why)
+			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1
 		}
-		fmt.Fprintln(stderr, "agentop export: no --endpoint given and no local Cortex is configured")
-		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
+		fmt.Fprintln(stderr, "cortex export: no --endpoint given and no local Cortex is configured")
+		fmt.Fprintln(stderr, "  is Cortex installed and running? `cortex service status`")
 		return 1
 	}
 
@@ -207,14 +207,14 @@ Flags:
 	client := apiclient.New(target)
 	body, err := client.Export(ctx, sessions.ids, *since, *withToolCalls)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop export: %v\n", err)
+		fmt.Fprintf(stderr, "cortex export: %v\n", err)
 		switch {
 		case errors.Is(err, apiclient.ErrNotFound):
 			// A reachable proxy with no archive — a cluster sidecar, or an install with
 			// session.archive off — or one predating /v1/export entirely, which answers
 			// the same 404 from an unregistered route. Different problem from a down
 			// proxy, different fix.
-			fmt.Fprintln(stderr, "  this proxy has no session archive, or predates /v1/export (`agentop update`); a cluster sidecar never runs one")
+			fmt.Fprintln(stderr, "  this proxy has no session archive, or predates /v1/export (`cortex update`); a cluster sidecar never runs one")
 		case errors.Is(err, apiclient.ErrBadRequest):
 			// Normally the proxy's own words are the whole answer: the archived session
 			// ids it does hold, or the accepted since forms. Nothing this side adds would
@@ -238,7 +238,7 @@ Flags:
 				fmt.Fprintf(stderr, "  the proxy did not name the sessions it holds; list them with:\n    curl -s '%s/v1/sessions?archived=true'\n", client.Endpoint())
 			}
 		default:
-			fmt.Fprintln(stderr, "  is Cortex running? `agentop service status`")
+			fmt.Fprintln(stderr, "  is Cortex running? `cortex service status`")
 		}
 		return 1
 	}
@@ -258,10 +258,10 @@ Flags:
 		f, ferr := os.OpenFile(*out, flags, 0o644)
 		if ferr != nil {
 			if os.IsExist(ferr) {
-				fmt.Fprintf(stderr, "agentop export: %s already exists; --force overwrites it\n", *out)
+				fmt.Fprintf(stderr, "cortex export: %s already exists; --force overwrites it\n", *out)
 				return 1
 			}
-			fmt.Fprintf(stderr, "agentop export: %v\n", ferr)
+			fmt.Fprintf(stderr, "cortex export: %v\n", ferr)
 			return 1
 		}
 		defer f.Close()
@@ -285,7 +285,7 @@ Flags:
 	}
 	counted := &lineCounter{w: countedDest}
 	if _, err := io.Copy(counted, body); err != nil {
-		fmt.Fprintf(stderr, "agentop export: %v\n", err)
+		fmt.Fprintf(stderr, "cortex export: %v\n", err)
 		// Which END broke decides what to say, and io.Copy's error alone does not tell
 		// them apart. A failed write is the local disk (--out to a small partition), and
 		// it can stop mid-line, so promising whole records there would be wrong twice:
@@ -305,7 +305,7 @@ Flags:
 			if ferr := gz.Flush(); ferr != nil {
 				// The flush is a write; a disk that failed the copy can fail it too,
 				// and it is the same end breaking, so it gets the same words.
-				fmt.Fprintf(stderr, "agentop export: %v\n", ferr)
+				fmt.Fprintf(stderr, "cortex export: %v\n", ferr)
 				fmt.Fprintf(stderr, "  writing %s failed; it is incomplete\n", where)
 				return 1
 			}
@@ -326,7 +326,7 @@ Flags:
 		// is the write that hits ENOSPC — so it gets the same "writing failed" line the
 		// in-copy path gives, not a bare error.
 		if err := gz.Close(); err != nil {
-			fmt.Fprintf(stderr, "agentop export: %v\n", err)
+			fmt.Fprintf(stderr, "cortex export: %v\n", err)
 			fmt.Fprintf(stderr, "  writing %s failed; it is incomplete\n", where)
 			return 1
 		}
@@ -383,8 +383,8 @@ func reportToolCallSkew(stderr io.Writer, asked bool, counted *lineCounter, wher
 	if counted.bytes == 0 || counted.sawKind {
 		return 0
 	}
-	fmt.Fprintf(stderr, "agentop export: this proxy ignored --with-tool-calls; %s holds no tool-call records\n", where)
-	fmt.Fprintln(stderr, "  it predates the option (`agentop update`), so it served the plain export instead of refusing")
+	fmt.Fprintf(stderr, "cortex export: this proxy ignored --with-tool-calls; %s holds no tool-call records\n", where)
+	fmt.Fprintln(stderr, "  it predates the option (`cortex update`), so it served the plain export instead of refusing")
 	return 1
 }
 

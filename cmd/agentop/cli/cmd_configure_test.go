@@ -20,7 +20,7 @@ func TestClaudeCodeHelp_PrintsUsageOnStdout(t *testing.T) {
 			if code := runClaudeCode([]string{arg}, &out, &errb); code != 0 {
 				t.Errorf("exit = %d, want 0", code)
 			}
-			if !strings.Contains(out.String(), "agentop configure claude-code —") {
+			if !strings.Contains(out.String(), "cortex configure claude-code —") {
 				t.Errorf("usage not on stdout:\n%s", out.String())
 			}
 			// The bug's signature. Asserted directly so a regression names itself.
@@ -90,7 +90,7 @@ func TestConfigure_UsageErrors(t *testing.T) {
 		if code := runConfigure(nil, &out, &errb); code != 2 {
 			t.Errorf("exit = %d, want 2", code)
 		}
-		if !strings.Contains(errb.String(), "agentop configure —") {
+		if !strings.Contains(errb.String(), "cortex configure —") {
 			t.Errorf("usage not on stderr:\n%s", errb.String())
 		}
 		if out.Len() != 0 {
@@ -103,7 +103,7 @@ func TestConfigure_UsageErrors(t *testing.T) {
 		if code := runConfigure([]string{"--help"}, &out, &errb); code != 0 {
 			t.Errorf("exit = %d, want 0", code)
 		}
-		if !strings.Contains(out.String(), "agentop configure —") {
+		if !strings.Contains(out.String(), "cortex configure —") {
 			t.Errorf("usage not on stdout:\n%s", out.String())
 		}
 		if errb.Len() != 0 {

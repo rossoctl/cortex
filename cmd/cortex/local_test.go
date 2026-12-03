@@ -794,7 +794,7 @@ func TestBuiltinConfig_PushesToTheCentralCollector(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"To turn it OFF:", "enabled: false", "To turn it back ON:", "METRICS_PUSH=false",
-		"agentop service restart", "On Windows, or for a\n#      cortex --local you started by hand: Ctrl-C it and start it again.", "docs/windows.md"} {
+		"cortex service restart", "On Windows, or for a\n#      cortex --local you started by hand: Ctrl-C it and start it again.", "docs/windows.md"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("built-in config lacks %q", want)
 		}
@@ -881,11 +881,11 @@ func TestPrintLocalConfigNotice(t *testing.T) {
 				t.Errorf("%s: the fresh-config notice lacks %q:\n%s", goos, want, got)
 			}
 		}
-		if goos == "windows" && strings.Contains(got, "agentop service") {
-			t.Errorf("windows: the notice names agentop service, which Windows does not have:\n%s", got)
+		if goos == "windows" && strings.Contains(got, "cortex service") {
+			t.Errorf("windows: the notice names cortex service, which Windows does not have:\n%s", got)
 		}
-		if goos != "windows" && !strings.Contains(got, "agentop service restart") {
-			t.Errorf("%s: the notice does not name agentop service restart:\n%s", goos, got)
+		if goos != "windows" && !strings.Contains(got, "cortex service restart") {
+			t.Errorf("%s: the notice does not name cortex service restart:\n%s", goos, got)
 		}
 	}
 	if got := notice(true, false, true, "windows"); !strings.Contains(got, "metrics push off") || strings.Contains(got, config.MetricsPushSendsLine) {

@@ -398,7 +398,7 @@ func TestCodexEnable_RefusesADisabledBridge(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1 (refusal)", code)
 	}
-	if want := "agentop: " + errBridgeDisabled(cfgPath).Error() + "\n"; errb.String() != want {
+	if want := "cortex: " + errBridgeDisabled(cfgPath).Error() + "\n"; errb.String() != want {
 		t.Errorf("stderr =\n%s\nwant\n%s", errb.String(), want)
 	}
 	// Refused before any write: the file it would have created must not exist.
@@ -511,7 +511,7 @@ func TestCodex_Usage(t *testing.T) {
 			if code != tc.code {
 				t.Errorf("exit %d, want %d; stderr %q", code, tc.code, errb.String())
 			}
-			if got := strings.Contains(out.String(), "agentop configure codex —"); got != tc.onStdout {
+			if got := strings.Contains(out.String(), "cortex configure codex —"); got != tc.onStdout {
 				t.Errorf("usage on stdout = %v, want %v:\n%s", got, tc.onStdout, out.String())
 			}
 			// An unknown action must say so rather than only print usage, so a typo
@@ -640,14 +640,14 @@ func TestConfigure_CodexReachesTheSameLogic(t *testing.T) {
 }
 
 func TestConfigureUsage_CodexPersists(t *testing.T) {
-	if want := "  agentop configure codex enable  [--yes] [--env PATH] [--config PATH]\n" +
-		"  agentop configure codex disable [--yes] [--env PATH]\n" +
-		"  agentop configure codex status  [--env PATH] [--config PATH]\n"; !strings.Contains(configureUsage, want) {
+	if want := "  cortex configure codex enable  [--yes] [--env PATH] [--config PATH]\n" +
+		"  cortex configure codex disable [--yes] [--env PATH]\n" +
+		"  cortex configure codex status  [--env PATH] [--config PATH]\n"; !strings.Contains(configureUsage, want) {
 		t.Errorf("configureUsage lacks %q", want)
 	}
 	prose := strings.Join(strings.Fields(configureUsage), " ")
 	for _, want := range []string{
-		`"agentop configure codex --help"`,
+		`"cortex configure codex --help"`,
 		"Five agents persist, by four different mechanisms.",
 		"loads a dotenv file, ~/.codex/.env, on its own at startup",
 	} {
@@ -656,7 +656,7 @@ func TestConfigureUsage_CodexPersists(t *testing.T) {
 		}
 	}
 	for _, stale := range []string{
-		"not yet persistent", `use "agentop exec -- codex"`, "coming soon",
+		"not yet persistent", `use "cortex exec -- codex"`, "coming soon",
 	} {
 		if strings.Contains(prose, stale) {
 			t.Errorf("configureUsage still says %q", stale)

@@ -130,17 +130,17 @@ func codexIsOurs(k, v string, want map[string]string) bool {
 // prompt must not silently disarm another's.
 var codexConfirm = confirm
 
-const codexUsage = `agentop configure codex — route Codex through Cortex via its dotenv file
+const codexUsage = `cortex configure codex — route Codex through Cortex via its dotenv file
 
 Usage:
-  agentop configure codex enable  [--yes] [--env PATH] [--config PATH]
-  agentop configure codex disable [--yes] [--env PATH]
-  agentop configure codex status  [--env PATH] [--config PATH]
+  cortex configure codex enable  [--yes] [--env PATH] [--config PATH]
+  cortex configure codex disable [--yes] [--env PATH]
+  cortex configure codex status  [--env PATH] [--config PATH]
 
 Codex loads $CODEX_HOME/.env (default ~/.codex/.env) itself at process start —
 confirmed against the real Codex CLI (writing a dead proxy address there and
-running bare "codex exec" broke its requests with no agentop wrapper
-involved), not something agentop sources into a shell. enable writes four
+running bare "codex exec" broke its requests with no cortex wrapper
+involved), not something cortex sources into a shell. enable writes four
 proxy-variable spellings and a CA override into that file, reading the
 addresses from ~/.cortex/config.yaml so they always match the running proxy:
 
@@ -176,7 +176,7 @@ running they say so first and ask (--yes skips the question, not the warning).
 status shows whether the running app-server uses Cortex.
 
 Note: while enabled, Codex needs Cortex running — its requests go to the
-proxy address. "agentop configure codex disable" is the off switch.
+proxy address. "cortex configure codex disable" is the off switch.
 
 Exit status: 0 applied or already correct, 3 declined (or no terminal to ask
 on), 1 something went wrong, 2 a usage error.
@@ -514,7 +514,7 @@ type codexPlan struct {
 }
 
 // planCodexEnable runs the checks that can refuse an enable, in the order
-// enable makes them. An error is the refusal, worded to follow "agentop: ".
+// enable makes them. An error is the refusal, worded to follow "cortex: ".
 func planCodexEnable(envPath, cortexCfgPath string) (codexPlan, error) {
 	want, err := codexWanted(cortexCfgPath)
 	if err != nil {
@@ -568,7 +568,7 @@ func applyCodexEnable(pl codexPlan, statePath string, stderr io.Writer) error {
 		}
 	}
 	if werr := writeState(statePath, st); werr != nil {
-		fmt.Fprintf(stderr, "agentop: could not record what Codex's keys held and what enable sets (%v);\n"+
+		fmt.Fprintf(stderr, "cortex: could not record what Codex's keys held and what enable sets (%v);\n"+
 			"  disable will delete these keys rather than restore or keep any you set yourself\n", werr)
 	}
 
@@ -586,7 +586,7 @@ func applyCodexEnable(pl codexPlan, statePath string, stderr io.Writer) error {
 func codexEnable(envPath, cortexCfgPath, statePath string, yes bool, stdout, stderr io.Writer) int {
 	pl, err := planCodexEnable(envPath, cortexCfgPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	codexHome := filepath.Dir(envPath)
@@ -608,10 +608,10 @@ func codexEnable(envPath, cortexCfgPath, statePath string, yes bool, stdout, std
 		return exitDeclined
 	}
 	if err := applyCodexEnable(pl, statePath, stderr); err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "Enabled — run `codex` as usual. agentop configure codex disable undoes this.")
+	fmt.Fprintln(stdout, "Enabled — run `codex` as usual. cortex configure codex disable undoes this.")
 	p := settleCodexProcs(codexHome, pl.want["HTTPS_PROXY"], pl.want, true, true, stdout)
 	printCodexProcs(p, true, codexHome, stdout, stderr)
 	return 0
@@ -637,7 +637,7 @@ func topUpCodexWritten(pl codexPlan, statePath string, stderr io.Writer) {
 		written[k] = pl.want[k]
 	}
 	if werr := writeState(statePath, managedState{Settings: st.Settings, Prior: st.Prior, Written: written}); werr != nil {
-		fmt.Fprintf(stderr, "agentop: could not record the values now set (%v); disable will not be\n"+
+		fmt.Fprintf(stderr, "cortex: could not record the values now set (%v); disable will not be\n"+
 			"  able to tell a later edit of yours from Cortex's own value, and may remove it.\n", werr)
 	}
 }
@@ -759,7 +759,7 @@ func applyCodexDisable(pl codexDisablePlan, statePath string, stderr io.Writer) 
 	}
 	st, sterr := readState(statePath)
 	if sterr != nil {
-		fmt.Fprintf(stderr, "agentop: cannot read the record of what you had before enabling (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: cannot read the record of what you had before enabling (%v).\n"+
 			"  Falling back to removing these keys outright. If you had set any of them\n"+
 			"  yourself before running enable, that value is not recoverable from here —\n"+
 			"  check %s afterwards.\n\n", sterr, pl.envPath)
@@ -796,7 +796,7 @@ func applyCodexDisable(pl codexDisablePlan, statePath string, stderr io.Writer) 
 func codexDisable(envPath, statePath string, yes bool, stdout, stderr io.Writer) int {
 	pl, err := planCodexDisable(envPath, statePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if len(pl.present) == 0 {
@@ -834,7 +834,7 @@ func codexDisable(envPath, statePath string, yes bool, stdout, stderr io.Writer)
 	}
 	restored, err := applyCodexDisable(pl, statePath, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if len(restored) > 0 {

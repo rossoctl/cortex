@@ -126,7 +126,7 @@ func supervisorForwardAddr(cfg *config.Config) string {
 // own, and a trailing newline landed a stray "." on a line by itself.
 const (
 	fallbackReason = "Cortex proxy is not serving"
-	fallbackBody   = "Cortex is routed in this environment (HTTPS_PROXY) but is not serving — run: agentop service start"
+	fallbackBody   = "Cortex is routed in this environment (HTTPS_PROXY) but is not serving — run: cortex service start"
 )
 
 // fallbackIOTimeout bounds a connection the fallback is answering. Without it a client

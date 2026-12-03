@@ -2611,7 +2611,7 @@ func (m *model) paneView() string {
 		var body string
 		if m.namespaces != nil && len(m.namespaces) == 0 && m.pickerErr == "" {
 			body = m.paneEmptyState(
-				"No Cortex agents found in this cluster.\nTo use another proxy, run agentop --endpoint http://....",
+				"No Cortex agents found in this cluster.\nTo use another proxy, run cortex observe --endpoint http://....",
 				"Press ", "L", " to connect to "+m.localEndpointOr()+" (an existing port-forward).")
 		} else {
 			body = m.namespacesTbl.View()
@@ -2868,13 +2868,22 @@ func (m *model) framePane(title, body string) string {
 	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }
 
-// appName is what every title bar starts with: "agentop", and the build when one was given.
+// appBinary is the binary the viewer runs as, and the word every title bar opens on.
+//
+// Spelled here and nowhere else in this package: appName puts it on the title bar and
+// renderTitleInk styles that same prefix, so two copies would drift and the accent would
+// silently stop matching. cli/proxy_names.go holds the name for the commands; the viewer
+// cannot import it (cli imports tui), which is why this is a second site and is listed in
+// core/audits' proxyNameLiterals.
+const appBinary = "cortex"
+
+// appName is what every title bar starts with: appBinary, and the build when one was given.
 //
 // On the title rather than only behind --version because a screenshot or a pasted title line
 // is how a report about this TUI usually arrives, and the build is the first thing worth
 // knowing about it.
 func (m *model) appName() string {
-	name := "agentop"
+	name := appBinary
 	if m.version != "" {
 		name += " " + m.version
 	}
@@ -2884,7 +2893,7 @@ func (m *model) appName() string {
 	return name
 }
 
-// sessionHeader renders a session-scoped title bar: "agentop · <label>" plus an optional
+// sessionHeader renders a session-scoped title bar: "cortex · <label>" plus an optional
 // suffix ("event"), clipped only if the terminal genuinely cannot hold it.
 //
 // Clipping against m.width rather than a per-pane constant. The constants it replaced were 36
@@ -2893,7 +2902,7 @@ func (m *model) appName() string {
 // terminal of any size. Neither number was a fact about the screen.
 //
 // The label is clipped from the LEFT, so what survives a narrow terminal is the id and the end
-// of the title, not the "agentop · " that is on every screen anyway. Same reasoning as
+// of the title, not the "cortex · " that is on every screen anyway. Same reasoning as
 // sessionTitleCell: the distinguishing end of both a path and a UUID-suffixed label is the
 // right one.
 func (m *model) sessionHeader(id, suffix string) string {
@@ -3086,12 +3095,12 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// A rename still waiting on the metadata lock would die with the process: wait a little,
 	// then say so. The alt screen is down by now, so the warning reaches the terminal.
 	if !m.saves.wait(renameQuitWait) {
-		fmt.Fprintln(os.Stderr, "agentop: a session rename was still waiting for "+
+		fmt.Fprintln(os.Stderr, "cortex: a session rename was still waiting for "+
 			"~/.cortex/session-metadata.json (another harvest holds it) and may not have been saved")
 	}
 	// A save that failed after the viewer quit never reached its flash: say it here.
 	for _, e := range m.saves.unreported() {
-		fmt.Fprintln(os.Stderr, "agentop: "+e)
+		fmt.Fprintln(os.Stderr, "cortex: "+e)
 	}
 	return err
 }

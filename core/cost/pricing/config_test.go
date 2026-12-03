@@ -275,21 +275,21 @@ func TestWarnIfUnpinned(t *testing.T) {
 				// two halves swapped, and swapped the hint is false in both halves.
 				for _, want := range []string{
 					"VENDOR LIST", "OVERSTATED", "pricing.endpoints",
-					"agentop pricing --host <gateway> shows the rates",
-					"agentop observe annotates the cost total",
+					"cortex pricing --host <gateway> shows the rates",
+					"cortex observe annotates the cost total",
 				} {
 					if !strings.Contains(got, want) {
 						t.Errorf("warning omits %q: %s", want, got)
 					}
 				}
 				// Naming the right surfaces does not exclude the wrong one. The bug this
-				// pins was the hint sending an operator to `agentop cost`, which prints no
+				// pins was the hint sending an operator to `cortex cost`, which prints no
 				// provenance annotation (provenanceNote lives only in cmd/agentop/tui), and
 				// re-adding it leaves every pin above satisfied — so the ban is the only
 				// half that can fail for the original defect, and the pins above are the
 				// only half that can fail for its deletion.
-				if strings.Contains(got, "agentop cost") {
-					t.Errorf("warning sends the operator to agentop cost, which carries no provenance: %s", got)
+				if strings.Contains(got, "cortex cost") {
+					t.Errorf("warning sends the operator to cortex cost, which carries no provenance: %s", got)
 				}
 			}
 		})

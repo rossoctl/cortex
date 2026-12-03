@@ -26,11 +26,11 @@ import (
 	"github.com/rossoctl/cortex/core/plugins/script/catalog"
 )
 
-const scriptUsage = `agentop script — the script plugins Cortex ships
+const scriptUsage = `cortex script — the script plugins Cortex ships
 Usage:
-  agentop script list [--json] [--config PATH]
-  agentop script install <name> [--config PATH]
-  agentop script remove <name> [--config PATH]
+  cortex script list [--json] [--config PATH]
+  cortex script install <name> [--config PATH]
+  cortex script remove <name> [--config PATH]
 
 Each script plugin in this release is a folder of scripts with its own settings.
 Installing one copies the folder to ~/.cortex/plugins/<name>/ and adds a script
@@ -117,7 +117,7 @@ func runScript(args []string, stdout, stderr io.Writer) int {
 	case "remove":
 		return scriptRemove(args, stdout, stderr)
 	}
-	fmt.Fprintf(stderr, "agentop script: unknown action %q\n\n", action)
+	fmt.Fprintf(stderr, "cortex script: unknown action %q\n\n", action)
 	fmt.Fprint(stderr, scriptUsage)
 	return 2
 }
@@ -136,9 +136,9 @@ func scriptFlags(name string, args []string, stdout, stderr io.Writer, wantName 
 	}
 	if wantName != (len(pos) == 1) || len(pos) > 1 {
 		if wantName {
-			fmt.Fprintf(stderr, "agentop script %s: want one name: agentop script %s <name>\n", name, name)
+			fmt.Fprintf(stderr, "cortex script %s: want one name: cortex script %s <name>\n", name, name)
 		} else {
-			fmt.Fprintf(stderr, "agentop script %s: takes no arguments\n", name)
+			fmt.Fprintf(stderr, "cortex script %s: takes no arguments\n", name)
 		}
 		return "", "", false, 2, false
 	}
@@ -314,12 +314,12 @@ func scriptList(args []string, stdout, stderr io.Writer) int {
 	}
 	t, err := loadScriptTarget(cfgPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop script list: %v\n", err)
+		fmt.Fprintf(stderr, "cortex script list: %v\n", err)
 		return 1
 	}
 	entries, err := catalog.Catalog()
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop script list: %v\n", err)
+		fmt.Fprintf(stderr, "cortex script list: %v\n", err)
 		return 1
 	}
 	rows := make([]scriptStatus, 0, len(entries))
@@ -574,12 +574,12 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, "agentop script install: "+format+"\n", a...)
+		fmt.Fprintf(stderr, "cortex script install: "+format+"\n", a...)
 		return 1
 	}
 	e, err := findCatalogEntry(name)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop script install: %v\n", err)
+		fmt.Fprintf(stderr, "cortex script install: %v\n", err)
 		return 2
 	}
 	t, err := loadScriptTarget(cfgPath)
@@ -613,7 +613,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			return fail("%s already exists and was not written by install (%s); move it out first",
 				homeTilde(dir), strings.Join(unrecorded(dir, installRecord{}), ", "))
 		}
-		return fail("%s holds files that were edited since it was installed; run `agentop script remove %s` first", homeTilde(dir), e.Name)
+		return fail("%s holds files that were edited since it was installed; run `cortex script remove %s` first", homeTilde(dir), e.Name)
 	}
 	old, hadFolder, accounted := folderRecord(dir, e)
 	if !accounted {
@@ -652,7 +652,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			undoFiles()
 			return fail("Cortex did not take the slot, so %s was put back as it was:\n  %s", homeTilde(t.path), res.ReloadError)
 		case edit.WriteReloadTimedOut:
-			fmt.Fprintf(stdout, "Added the slot, but Cortex has not reported the reload yet; check with `agentop script list`.\n")
+			fmt.Fprintf(stdout, "Added the slot, but Cortex has not reported the reload yet; check with `cortex script list`.\n")
 			return 0
 		}
 		addedSlot = res.Outcome != edit.WriteUnchanged
@@ -697,7 +697,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			if addedSlot {
 				if _, err := writePluginConfig(context.Background(), edit.ConfigWrite{Path: t.path, StatsURL: t.statsURL,
 					Changes: []edit.ConfigChange{slotChange(e, true)}}); err != nil {
-					fmt.Fprintf(stderr, "agentop script install: could not take the slot back out: %v\n", err)
+					fmt.Fprintf(stderr, "cortex script install: could not take the slot back out: %v\n", err)
 				}
 			}
 			undoFiles()
@@ -718,12 +718,12 @@ func scriptRemove(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, "agentop script remove: "+format+"\n", a...)
+		fmt.Fprintf(stderr, "cortex script remove: "+format+"\n", a...)
 		return 1
 	}
 	e, err := findCatalogEntry(name)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop script remove: %v\n", err)
+		fmt.Fprintf(stderr, "cortex script remove: %v\n", err)
 		return 2
 	}
 	t, err := loadScriptTarget(cfgPath)

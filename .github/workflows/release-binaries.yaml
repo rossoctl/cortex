@@ -482,9 +482,9 @@ jobs:
             add 'Install with:'
             add '    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --ref=main'
             add ''
-            add 'The build is reported as `main-<sha>`, by `cortex --version` and by'
-            add '`agentop --version`, which asks the same binary. For a supported install, use'
-            add 'the plain one-liner, which installs the newest stable release.'
+            add 'The build is reported as `main-<sha>` by `cortex --version`; `agentop --version`'
+            add 'asks the same binary. For a supported install, use the plain one-liner, which'
+            add 'installs the newest stable release.'
           fi
           # Windows (#1520), after the channel-specific block above, which replaces the notes
           # on main-latest: every release with Windows archives keeps this guidance.
@@ -497,7 +497,7 @@ jobs:
           add ''
           add 'It checks each `.zip` against `checksums.txt`, unblocks the unsigned binaries and adds'
           add 'their folder to your user PATH. Then, in a NEW terminal (an open one keeps the old PATH),'
-          add 'run `cortex --local`, and `agentop observe` in another. `agentop service`, `setup`,'
+          add 'run `cortex --local`, and `cortex observe` in another. `cortex service`, `setup`,'
           add '`uninstall` and `update` are not supported there yet. See docs/windows.md.'
           if gh release view "${TAG}" >/dev/null 2>&1; then
             # Uploading assets does not move the tag, so on a REUSED tag the release

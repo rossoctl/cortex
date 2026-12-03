@@ -110,7 +110,7 @@ func TestPiLeavesAForeignExtensionAlone(t *testing.T) {
 	}
 
 	code, out, _ := runPiCmd(t, "enable", "--yes")
-	if code != 1 || !strings.Contains(out, "is not the file agentop writes") {
+	if code != 1 || !strings.Contains(out, "is not the file cortex writes") {
 		t.Errorf("enable = %d, %q; want 1 and the finding", code, out)
 	}
 	if got := readOrEmpty(t, ext); got != theirs {
@@ -119,7 +119,7 @@ func TestPiLeavesAForeignExtensionAlone(t *testing.T) {
 	if !strings.Contains(readOrEmpty(t, filepath.Join(home, ".zshrc")), piShellBlock) {
 		t.Error("enable did not write the rc block beside the finding")
 	}
-	if s := piState(home, "/bin/zsh"); s.State != configurePartial || !strings.Contains(s.Detail, "is not agentop's") {
+	if s := piState(home, "/bin/zsh"); s.State != configurePartial || !strings.Contains(s.Detail, "is not cortex's") {
 		t.Errorf("status = %s (%s), want partly enabled naming the foreign file", s.State, s.Detail)
 	}
 
@@ -248,7 +248,7 @@ func TestPiUsageErrors(t *testing.T) {
 			t.Errorf("runPi(%q) = %d, want 2", args, code)
 		}
 	}
-	if code, out, _ := runPiCmd(t, "--help"); code != 0 || !strings.Contains(out, "agentop configure pi enable") {
+	if code, out, _ := runPiCmd(t, "--help"); code != 0 || !strings.Contains(out, "cortex configure pi enable") {
 		t.Errorf("--help = %d, %q", code, out)
 	}
 }

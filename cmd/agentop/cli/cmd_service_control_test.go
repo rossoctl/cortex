@@ -76,10 +76,10 @@ func TestServiceControl_SaysWhatHappenedToTheProxy(t *testing.T) {
 	sc.control(t, "restart").check(t, 0, "Cortex proxy restarted.\n", "")
 
 	sc.control(t, "stop").check(t, 0,
-		"Cortex proxy stopped, and it will stay stopped across logins.\n  agentop service start\n", "")
+		"Cortex proxy stopped, and it will stay stopped across logins.\n  cortex service start\n", "")
 	wantFile(t, loaded, false, "after a stop")
 	sc.control(t, "stop").check(t, 0,
-		"Cortex proxy was not running; it will stay stopped across logins.\n  agentop service start\n", "")
+		"Cortex proxy was not running; it will stay stopped across logins.\n  cortex service start\n", "")
 }
 
 // A start or restart onto a config that will not load is refused before the
@@ -114,15 +114,15 @@ func TestServiceControl_RefusesToStartOntoABrokenConfig(t *testing.T) {
 			sc.spoilConfig(t, tc.missing)
 
 			for _, action := range []string{"restart", "start"} {
-				want := "agentop: " + tc.what(sc) + ", so Cortex could not start.\n" +
+				want := "cortex: " + tc.what(sc) + ", so Cortex could not start.\n" +
 					"  Nothing was stopped or started: a running Cortex keeps the config it last loaded.\n" +
-					"  " + tc.fix + ", then run: agentop service " + action + "\n"
+					"  " + tc.fix + ", then run: cortex service " + action + "\n"
 				sc.control(t, action).check(t, 1, "", want)
 				wantFile(t, loaded, true, "after a refused "+action+" (the job must not have been booted out)")
 			}
 
 			sc.control(t, "stop").check(t, 0,
-				"Cortex proxy stopped, and it will stay stopped across logins.\n  agentop service start\n", "")
+				"Cortex proxy stopped, and it will stay stopped across logins.\n  cortex service start\n", "")
 			wantFile(t, loaded, false, "after a stop with a "+tc.name+" config")
 		})
 	}
@@ -142,7 +142,7 @@ func TestServiceControl_StopCannotTellWithABrokenConfig(t *testing.T) {
 	withBuiltinHealthURL(t, "http://127.0.0.1:1/healthz") // the file had moved it
 	sc.spoilConfig(t, false)
 	sc.control(t, "stop").check(t, 0,
-		"Cortex proxy is stopped, and it will stay stopped across logins.\n  agentop service start\n", "")
+		"Cortex proxy is stopped, and it will stay stopped across logins.\n  cortex service start\n", "")
 	wantFile(t, loaded, false, "after the stop")
 }
 

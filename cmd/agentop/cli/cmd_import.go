@@ -26,7 +26,7 @@ var importAgents = []string{"claude-code", "bob", "codex", "opencode", "pi"}
 // runImport asks the local Cortex to import agent transcripts into its session archive and its
 // cost ledger, and prints one line for each agent.
 func runImport(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("agentop import", flag.ContinueOnError)
+	fs := flag.NewFlagSet("cortex import", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	agent := fs.String("agent", "", "import only this `agent` ("+strings.Join(importAgents, ", ")+"); omit for all")
 	since := fs.String("since", "", "import only sessions changed after this `date`: YYYY-MM-DD (local midnight) or <N>d")
@@ -34,13 +34,13 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "",
 		"session API URL of the proxy (default: the Cortex installed on this machine)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop import — import agent transcripts into Cortex
+		fmt.Fprint(stderr, `cortex import — import agent transcripts into Cortex
 
 Usage:
-  agentop import                          import every agent the proxy has a source for
-  agentop import --agent claude-code      import only Claude Code
-  agentop import --since 30d              import only sessions changed in the last 30 days
-  agentop import --dry-run                count what an import does, and write nothing
+  cortex import                          import every agent the proxy has a source for
+  cortex import --agent claude-code      import only Claude Code
+  cortex import --since 30d              import only sessions changed in the last 30 days
+  cortex import --dry-run                count what an import does, and write nothing
 
 The proxy reads the transcripts and writes them to its session archive and its cost
 ledger, marked as imported. It does not change a session that it captured live. An
@@ -57,18 +57,18 @@ Flags:
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "agentop import: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintf(stderr, "cortex import: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
 	if *agent != "" && !slices.Contains(importAgents, *agent) {
-		fmt.Fprintf(stderr, "agentop import: --agent %q is not known; use one of %s\n", *agent, strings.Join(importAgents, ", "))
+		fmt.Fprintf(stderr, "cortex import: --agent %q is not known; use one of %s\n", *agent, strings.Join(importAgents, ", "))
 		return 2
 	}
 	req := importer.Request{Agent: *agent, DryRun: *dryRun}
 	if *since != "" {
 		t, err := parseImportSince(*since, time.Now())
 		if err != nil {
-			fmt.Fprintf(stderr, "agentop import: %v\n", err)
+			fmt.Fprintf(stderr, "cortex import: %v\n", err)
 			return 2
 		}
 		req.Since = t
@@ -80,12 +80,12 @@ Flags:
 	}
 	if target == "" {
 		if why := localConfigProblem(); why != "" {
-			fmt.Fprintf(stderr, "agentop import: no --endpoint given, and %s\n", why)
-			fmt.Fprintln(stderr, "  fix the file; `agentop service status` says whether Cortex is still serving")
+			fmt.Fprintf(stderr, "cortex import: no --endpoint given, and %s\n", why)
+			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1
 		}
-		fmt.Fprintln(stderr, "agentop import: no --endpoint given and no local Cortex is configured")
-		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
+		fmt.Fprintln(stderr, "cortex import: no --endpoint given and no local Cortex is configured")
+		fmt.Fprintln(stderr, "  is Cortex installed and running? `cortex service status`")
 		return 1
 	}
 
@@ -96,14 +96,14 @@ Flags:
 	stopProgress()
 	switch {
 	case errors.Is(err, apiclient.ErrImportRunning):
-		fmt.Fprintln(stderr, "agentop import: an import is already running")
+		fmt.Fprintln(stderr, "cortex import: an import is already running")
 		return 1
 	case errors.Is(err, apiclient.ErrNotFound):
-		fmt.Fprintln(stderr, "agentop import: the proxy has no import route")
+		fmt.Fprintln(stderr, "cortex import: the proxy has no import route")
 		fmt.Fprintln(stderr, "  the session archive is off, or the proxy is not bound to loopback only")
 		return 1
 	case err != nil:
-		fmt.Fprintf(stderr, "agentop import: %v\n", err)
+		fmt.Fprintf(stderr, "cortex import: %v\n", err)
 		return 1
 	}
 

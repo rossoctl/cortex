@@ -110,7 +110,7 @@ func (s FileStore) CheckUnchanged(ctx context.Context, orig *FetchedPipeline) er
 	}
 	if !bytes.Equal(current, orig.Original) {
 		return fmt.Errorf(
-			"%s changed since the edit began (another agentop, `agentop tools scan --write`, or an editor); "+
+			"%s changed since the edit began (another cortex, `cortex tools scan --write`, or an editor); "+
 				"re-open the edit to work from the current file", s.Path)
 	}
 	return nil

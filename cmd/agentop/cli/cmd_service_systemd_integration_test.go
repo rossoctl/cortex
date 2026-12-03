@@ -571,7 +571,7 @@ func TestServiceLifecycle_RealSystemd(t *testing.T) {
 	// 261 records the limit; 257 keeps the last exit, "exit-code". What status must
 	// say either way is that systemd gave up, and what to run once it is fixed.
 	code, out = status()
-	expect("status after the start limit", code, out, 1, "systemd stopped restarting it (", "agentop service restart")
+	expect("status after the start limit", code, out, 1, "systemd stopped restarting it (", "cortex service restart")
 
 	// Fixed, then the restart status just told the user to run. Before
 	// clearStartLimit this failed with "start of the service was attempted too

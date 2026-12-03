@@ -72,7 +72,7 @@ func TestRunImport_409(t *testing.T) {
 	if code := runImport([]string{"--endpoint", srv.URL}, &out, &errOut); code != 1 {
 		t.Errorf("exit = %d, want 1", code)
 	}
-	if !strings.Contains(errOut.String(), "agentop import: an import is already running") {
+	if !strings.Contains(errOut.String(), "cortex import: an import is already running") {
 		t.Errorf("stderr = %q", errOut.String())
 	}
 }

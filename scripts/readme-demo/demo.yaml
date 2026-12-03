@@ -35,7 +35,7 @@ acts:
   # The one-liner exactly as the README gives it, with no flags: setup asks once,
   # for everything it will change, so the consent prompt arrives in the middle of the
   # install with nothing typed but the y. Without --claude-code its closing hint
-  # names agentop exec, not configure; the next act is the README's next step.
+  # names cortex exec, not configure; the next act is the README's next step.
   - name: install
     kind: shell
     runtime: 13s
@@ -51,7 +51,7 @@ acts:
           - "    write    the cortex config     \e[38;2;156;163;175m~/.cortex/config.yaml\e[0m"
           - "    run      the cortex proxy      \e[38;2;156;163;175mlaunchd user agent · 127.0.0.1:47600\e[0m"
           - ""
-          - "  \e[38;2;156;163;175mUndo any time: agentop uninstall\e[0m"
+          - "  \e[38;2;156;163;175mUndo any time: cortex uninstall\e[0m"
           - ""
           - "  Continue? [Y/n] y"
           - ""
@@ -71,9 +71,9 @@ acts:
           - ""
           - "  Open a new terminal, then:"
           - ""
-          - "    agentop exec -- <cmd>        \e[38;2;156;163;175m# send an agent through Cortex\e[0m"
+          - "    cortex exec -- <cmd>        \e[38;2;156;163;175m# send an agent through Cortex\e[0m"
           - ""
-          - "  \e[38;2;156;163;175mUndo any time: agentop uninstall\e[0m"
+          - "  \e[38;2;156;163;175mUndo any time: cortex uninstall\e[0m"
         # The long pause on the download is the trick that makes an authored
         # sequence read as a machine doing work rather than a text dump: the bar fills
         # through it. Setup then prints the whole consent screen at once, and each ✓ as
@@ -190,7 +190,7 @@ acts:
           - "  Bash helm template ."
 
   # In another terminal, the command that opens the next act. Nothing else on screen
-  # names it now that setup's closing hint is agentop exec.
+  # names it now that setup's closing hint is cortex exec.
   - name: observe
     kind: shell
     runtime: 2s

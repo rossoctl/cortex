@@ -96,7 +96,7 @@ func reportListenFailure(err error) {
 		f = append(f, holderFields(h)...)
 		f = append(f,
 			"reason", "a local install's ports are pinned, so two Cortex installs on one machine cannot both bind them",
-			"fix", "stop the other one — `agentop service stop` as the user who owns "+h.exe+", or uninstall it — and this one starts by itself once the address is free")
+			"fix", "stop the other one — `cortex service stop` as the user who owns "+h.exe+", or uninstall it — and this one starts by itself once the address is free")
 		slog.Error("cannot start: another Cortex already holds this address", f...)
 
 	default:

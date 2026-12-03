@@ -42,18 +42,18 @@ const (
 	// restricted sandbox, or a shell without a usable launchd session. Distinct from a
 	// failure, so install.sh can offer the unsupervised path instead of a dead end.
 	exitNoSupervisor = 4
-	serviceUsage     = `agentop service — keep Cortex running across crashes and logins
+	serviceUsage     = `cortex service — keep Cortex running across crashes and logins
 
 Usage:
-  agentop service install   [--yes] [--restart] [--config PATH]
-  agentop service uninstall [--yes]
-  agentop service status
-  agentop service stop | start | restart
+  cortex service install   [--yes] [--restart] [--config PATH]
+  cortex service uninstall [--yes]
+  cortex service status
+  cortex service stop | start | restart
 
 install hands the proxy to the OS supervisor — a launchd user agent on macOS, a
 systemd user unit on Linux — so it restarts on failure and comes back at login.
-Claude Code and OpenCode depend on the proxy being up once "agentop configure
-claude-code enable" or "agentop configure opencode enable" has run, and nothing
+Claude Code and OpenCode depend on the proxy being up once "cortex configure
+claude-code enable" or "cortex configure opencode enable" has run, and nothing
 else keeps it up.
 
 stop/start/restart exist so there is never a reason to reach for launchctl,
@@ -149,7 +149,7 @@ func runService(args []string, stdout, stderr io.Writer) int {
 
 	p, err := resolveServicePaths(*cortexCfg, *unitOverride, *proxyPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 
@@ -170,7 +170,7 @@ func runService(args []string, stdout, stderr io.Writer) int {
 	case "stop", "start", "restart":
 		return serviceControl(action, p, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "agentop: unknown service action %q "+
+		fmt.Fprintf(stderr, "cortex: unknown service action %q "+
 			"(install, uninstall, status, stop, start, restart)\n", action)
 		return 2
 	}
@@ -292,7 +292,7 @@ func serviceInstall(p servicePaths, yes, forceRestart bool, stdout, stderr io.Wr
 	if _, err := os.Stat(p.configFile); err != nil {
 		// Not "run the installer first": the installer is what calls this, so that
 		// advice sent people in a circle. Name the command that creates the file.
-		fmt.Fprintf(stderr, "agentop: no config at %s. Create it with:\n"+
+		fmt.Fprintf(stderr, "cortex: no config at %s. Create it with:\n"+
 			"  cortex --local --write-config\n", p.configFile)
 		return 1
 	}
@@ -319,7 +319,7 @@ func serviceInstall(p servicePaths, yes, forceRestart bool, stdout, stderr io.Wr
 			"so the supervised one can take the ports.\n\n", adopt)
 	}
 	if !yes {
-		fmt.Fprintf(stdout, "Undo with: agentop service uninstall\n\n")
+		fmt.Fprintf(stdout, "Undo with: cortex service uninstall\n\n")
 	}
 	if !yes && !serviceConfirm(stdout) {
 		fmt.Fprintln(stdout, "Not changed.")
@@ -357,7 +357,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	// disk — a message that names neither the cause nor a way forward. Reported from a
 	// restricted sandbox environment.
 	if ok, why := serviceManagerUsable(runtime.GOOS); !ok {
-		fmt.Fprintf(stderr, "agentop: this environment cannot manage %ss (%s).\n\n"+
+		fmt.Fprintf(stderr, "cortex: this environment cannot manage %ss (%s).\n\n"+
 			"  Cortex still runs, just not supervised — start it yourself:\n"+
 			"    %s --local\n\n"+
 			"  It will not restart after a crash or come back at login while running that\n"+
@@ -366,7 +366,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	}
 
 	if _, serr := os.Stat(p.binary); serr != nil {
-		fmt.Fprintf(stderr, "agentop: cortex not found at %s; install it first\n", p.binary)
+		fmt.Fprintf(stderr, "cortex: cortex not found at %s; install it first\n", p.binary)
 		return installResult{exit: 1}
 	}
 	// launchd loads the LOGIN home's ~/Library/LaunchAgents, taken from the user
@@ -375,14 +375,14 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	// "comes back at login" is quietly false. Warn rather than refuse: it is a real way
 	// to run, just not a persistent one.
 	if lh := loginHome(); lh != "" && lh != p.home {
-		fmt.Fprintf(stderr, "agentop: $HOME is %s but your login home is %s.\n"+
+		fmt.Fprintf(stderr, "cortex: $HOME is %s but your login home is %s.\n"+
 			"  The unit goes to $HOME/Library/LaunchAgents, which launchd does not scan at\n"+
 			"  login, so Cortex will NOT come back after a logout. Crash recovery still\n"+
 			"  works while you are logged in.\n\n", p.home, lh)
 	}
 
 	if p.configErr != nil {
-		fmt.Fprintf(stderr, "agentop: %s will not load, so a supervised proxy could not start:\n  %v\n"+
+		fmt.Fprintf(stderr, "cortex: %s will not load, so a supervised proxy could not start:\n  %v\n"+
 			"  Fix it (or delete it and run: cortex --local --write-config), then re-run.\n",
 			p.configFile, p.configErr)
 		return installResult{exit: 1}
@@ -399,14 +399,14 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 		// fails on a config with wildcard listeners would supervise a proxy publishing
 		// on every interface, which is not a thing to do quietly.
 		if exposed := wildcardListeners(p.configFile); len(exposed) > 0 {
-			fmt.Fprintf(stderr, "agentop: could not update %s (%v),\n"+
+			fmt.Fprintf(stderr, "cortex: could not update %s (%v),\n"+
 				"  and as it stands it binds %s on every interface.\n"+
 				"  Refusing to supervise that. Add `bind_loopback_only: true` under listener:,\n"+
 				"  or delete the file and run: cortex --local --write-config\n",
 				p.configFile, mErr, strings.Join(exposed, ", "))
 			return installResult{exit: 1}
 		}
-		fmt.Fprintf(stderr, "agentop: could not update %s (%v); it already binds loopback only, continuing\n",
+		fmt.Fprintf(stderr, "cortex: could not update %s (%v); it already binds loopback only, continuing\n",
 			p.configFile, mErr)
 	} else if changed {
 		configChanged = true
@@ -421,7 +421,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	// that applies itself. And a failure only warns — a config without Bob's rate
 	// exposes nothing, it just leaves Bob's requests unpriced.
 	if _, bErr := migrateBobPricing(p.configFile, stdout); bErr != nil {
-		fmt.Fprintf(stderr, "agentop: could not add IBM Bob's rate to %s (%v);\n"+
+		fmt.Fprintf(stderr, "cortex: could not add IBM Bob's rate to %s (%v);\n"+
 			"  Bob requests stay unpriced until it is added by hand — see docs/pricing.md, \"Billing units\"\n",
 			p.configFile, bErr)
 	}
@@ -431,13 +431,13 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	// The metrics push always needs one. A failure only warns: the proxy runs as
 	// it did before.
 	if cgChanged, cgRestart, cgErr := migrateContextGuru(p.configFile, stdout); cgErr != nil {
-		fmt.Fprintf(stderr, "agentop: could not add context-guru to %s (%v); continuing without it\n",
+		fmt.Fprintf(stderr, "cortex: could not add context-guru to %s (%v); continuing without it\n",
 			p.configFile, cgErr)
 	} else if cgChanged && cgRestart {
 		configChanged = true
 	}
 	if mChanged, mErr := migrateMetricsPush(p.configFile, stdout); mErr != nil {
-		fmt.Fprintf(stderr, "agentop: could not add metrics push to %s (%v); continuing without it\n",
+		fmt.Fprintf(stderr, "cortex: could not add metrics push to %s (%v); continuing without it\n",
 			p.configFile, mErr)
 	} else if mChanged {
 		configChanged = true
@@ -460,7 +460,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	// deterministic that day.
 	if installCanSkip(configChanged, forceRestart, func() bool { return serviceIsCurrent(runtime.GOOS, p) }) {
 		fmt.Fprintf(stdout, "Already current: %s is running under %s and healthy.\n"+
-			"  Nothing to change. Use `agentop service restart` to restart it anyway.\n",
+			"  Nothing to change. Use `cortex service restart` to restart it anyway.\n",
 			filepath.Base(p.binary), supervisorName(runtime.GOOS))
 		return installResult{alreadyCurrent: true}
 	}
@@ -488,7 +488,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	if adopt > 0 {
 		fmt.Fprintf(stdout, "Stopping pid %d...\n", adopt)
 		if err := stopPID(adopt); err != nil {
-			fmt.Fprintf(stderr, "agentop: could not stop pid %d (%v); stop it yourself and re-run\n", adopt, err)
+			fmt.Fprintf(stderr, "cortex: could not stop pid %d (%v); stop it yourself and re-run\n", adopt, err)
 			return installResult{exit: 1}
 		}
 		_ = os.Remove(p.pidFile)
@@ -498,11 +498,11 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	tightenLog(p.logFile, stderr)
 
 	if err := os.MkdirAll(filepath.Dir(p.unitFile), 0o755); err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return installResult{exit: 1}
 	}
 	if err := writeFileAtomic(p.unitFile, []byte(renderUnit(p)), 0o644); err != nil {
-		fmt.Fprintf(stderr, "agentop: writing %s: %v\n", p.unitFile, err)
+		fmt.Fprintf(stderr, "cortex: writing %s: %v\n", p.unitFile, err)
 		return installResult{exit: 1}
 	}
 	// Recorded here as well as on start/restart. loadService below may fail after this
@@ -513,7 +513,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	updaterWritten := true
 	if err := writeFileAtomic(p.updaterFile, []byte(renderUpdaterUnitFor(runtime.GOOS, p)), 0o644); err != nil {
 		updaterWritten = false
-		fmt.Fprintf(stderr, "agentop: writing %s: %v; automatic updates stay off until the next install\n", p.updaterFile, err)
+		fmt.Fprintf(stderr, "cortex: writing %s: %v; automatic updates stay off until the next install\n", p.updaterFile, err)
 	}
 	// The path is not printed on the happy path: it is one more line of output on an
 	// install that already says what happened, and `agentop service status` reports it
@@ -525,24 +525,24 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	if err := loadService(runtime.GOOS, p, stdout); errors.Is(err, errLingerUnavailable) {
 		// The unit IS loaded, so this is a caveat rather than a failure: keep going,
 		// but never claim it survives a logout.
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 	} else if err != nil {
 		// Leaving the unit behind would make serviceInstalled() true for something
 		// that never loaded, so `service status` would report it installed and
 		// `service stop` would act on a job the supervisor does not have.
 		if rmErr := os.Remove(p.unitFile); rmErr != nil && !os.IsNotExist(rmErr) {
-			fmt.Fprintf(stderr, "agentop: also could not remove %s: %v\n", p.unitFile, rmErr)
+			fmt.Fprintf(stderr, "cortex: also could not remove %s: %v\n", p.unitFile, rmErr)
 		}
 		// Without the unit, uninstall says "Nothing to do" and leaves this file behind.
 		if rmErr := os.Remove(p.updaterFile); rmErr != nil && !os.IsNotExist(rmErr) {
-			fmt.Fprintf(stderr, "agentop: also could not remove %s: %v\n", p.updaterFile, rmErr)
+			fmt.Fprintf(stderr, "cortex: also could not remove %s: %v\n", p.updaterFile, rmErr)
 		}
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return installResult{exit: 1, replaced: true}
 	}
 	if updaterWritten {
 		if err := loadUpdater(runtime.GOOS, p); err != nil {
-			fmt.Fprintf(stderr, "agentop: %v; automatic updates stay off until the next install\n", err)
+			fmt.Fprintf(stderr, "cortex: %v; automatic updates stay off until the next install\n", err)
 		}
 	}
 
@@ -554,7 +554,7 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	// the probe cheerfully succeeds against the survivor. Ask the supervisor whether
 	// OUR job is actually up before believing the probe.
 	if running, why := supervisorRunning(runtime.GOOS, p); !running {
-		fmt.Fprintf(stderr, "agentop: the unit loaded but the supervisor does not report it running (%s).\n"+
+		fmt.Fprintf(stderr, "cortex: the unit loaded but the supervisor does not report it running (%s).\n"+
 			"  Something else may hold the ports — check for a Cortex you started by hand:\n"+
 			"    pgrep -lf "+pgrepProxyPattern+"\n"+
 			"  Last log lines:\n", why)
@@ -570,9 +570,9 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 			reportHistoryCleared(wasServing, wasArchiving, stdout)
 			return installResult{healthy: true, replaced: true}
 		}
-		fmt.Fprintf(stderr, "\nagentop: installed, but nothing answered %s within %s.\n"+
+		fmt.Fprintf(stderr, "\ncortex: installed, but nothing answered %s within %s.\n"+
 			"  Check %s — a config error is fatal at startup and the supervisor will keep retrying.\n"+
-			"  agentop service status shows the current state.\n", p.healthURL, serviceReadyTimeout, p.logFile)
+			"  cortex service status shows the current state.\n", p.healthURL, serviceReadyTimeout, p.logFile)
 		return installResult{exit: 1, replaced: true}
 	}
 	reportInstallSuccess(runtime.GOOS, false, stdout)
@@ -620,8 +620,8 @@ func serviceUninstall(p servicePaths, yes bool, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "This will stop and remove the %s at:\n  %s\n\n", supervisorName(runtime.GOOS), p.unitFile)
 	fmt.Fprintf(stdout, "Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-		"whenever the proxy is not running — `agentop configure claude-code disable` and\n"+
-		"`agentop configure opencode disable` remove that dependency.\n\n")
+		"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
+		"`cortex configure opencode disable` remove that dependency.\n\n")
 	if !yes && !serviceConfirm(stdout) {
 		fmt.Fprintln(stdout, "Not changed.")
 		return exitDeclined
@@ -642,9 +642,9 @@ func serviceUninstall(p servicePaths, yes bool, stdout, stderr io.Writer) int {
 	// longer a mode this tool offers, and on macOS a hand-started proxy gets no crash
 	// recovery at all. Point back at the supported path.
 	fmt.Fprintf(stdout, "\nRemoved. Cortex is stopped; Claude Code and OpenCode will fail until it runs again.\n"+
-		"  Set it up again with:  agentop service install\n"+
-		"  Or unwire Claude Code: agentop configure claude-code disable\n"+
-		"  Or unwire OpenCode:    agentop configure opencode disable\n"+
+		"  Set it up again with:  cortex service install\n"+
+		"  Or unwire Claude Code: cortex configure claude-code disable\n"+
+		"  Or unwire OpenCode:    cortex configure opencode disable\n"+
 		"  The config and CA are untouched in %s\n", filepath.Dir(p.configFile))
 	return 0
 }
@@ -665,14 +665,14 @@ func removeServiceStopped(p servicePaths, stderr io.Writer) (removed, stopped bo
 	unloadErr, unitErr, stampErr := removeServiceReport(p)
 	stopped = !errors.Is(unloadErr, errStillShuttingDown)
 	if unloadErr != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", unloadErr)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", unloadErr)
 	}
 	if unitErr != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: removing %s: %v\n", p.unitFile, unitErr)
+		_, _ = fmt.Fprintf(stderr, "cortex: removing %s: %v\n", p.unitFile, unitErr)
 		return false, stopped
 	}
 	if stampErr != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: could not remove %s: %v\n", p.stampFile, stampErr)
+		_, _ = fmt.Fprintf(stderr, "cortex: could not remove %s: %v\n", p.stampFile, stampErr)
 	}
 	return true, stopped
 }
@@ -709,9 +709,9 @@ func serviceStatus(p servicePaths, stdout io.Writer) int {
 	// different agentop, the rest of this output describes a job this binary may not be
 	// able to manage.
 	if w := unitWriterVersion(p.unitFile); w != "" && w != version {
-		fmt.Fprintf(stdout, "WARNING: this unit was written by agentop %s; you are running %s.\n"+
-			"  The unit also pins a fixed cortex path, which that agentop chose.\n"+
-			"  Reinstall with this build to bring them back in step:  agentop service install\n",
+		fmt.Fprintf(stdout, "WARNING: this unit was written by cortex %s; you are running %s.\n"+
+			"  The unit also pins a fixed cortex path, which that version chose.\n"+
+			"  Reinstall with this build to bring them back in step:  cortex service install\n",
 			w, version)
 	}
 
@@ -803,18 +803,18 @@ func reportJobNotAnswering(p servicePaths, s launchdState, stdout io.Writer) int
 		// starts at the next login, since a `service stop` disabled it, and whether it
 		// did cannot be asked without the session.
 		fmt.Fprintf(stdout, "Cortex is not running: you are not logged in to this Mac's desktop, and it runs only in your desktop session.\n"+
-			"  It starts at your next login at the screen, or at boot with automatic login, unless `agentop service stop` stopped it.\n"+
+			"  It starts at your next login at the screen, or at boot with automatic login, unless `cortex service stop` stopped it.\n"+
 			"  An SSH login does not start it.\n")
 		return 1
 	case !s.loaded && s.disabled:
 		fmt.Fprintf(stdout, "Cortex is stopped, and stays stopped across logins and reboots until you start it.\n"+
-			"  Claude Code and OpenCode fail until it runs again:  agentop service start\n")
+			"  Claude Code and OpenCode fail until it runs again:  cortex service start\n")
 		return 0
 	case !s.loaded:
 		// Booted out but not disabled, so the next login loads it again: `launchctl
 		// bootout` by hand, since `service stop` disables it too.
 		fmt.Fprintf(stdout, "Cortex is stopped, but not disabled, so it starts again at the next login.\n"+
-			"  Claude Code and OpenCode fail until it runs again:  agentop service start\n")
+			"  Claude Code and OpenCode fail until it runs again:  cortex service start\n")
 		return 1
 	case s.state != "" && s.state != "running":
 		// Loaded, and launchd is not running it. It restarts a job on its own, after
@@ -823,7 +823,7 @@ func reportJobNotAnswering(p servicePaths, s launchdState, stdout io.Writer) int
 		fmt.Fprintf(stdout, "Cortex is NOT running: launchd has its job loaded but not running (state = %s).\n", s.state)
 		printHolderLines(p, stdout)
 		fmt.Fprintf(stdout, "  launchd may be holding its start back, as it does for a while after login. To start it now:\n"+
-			"    agentop service restart\n"+
+			"    cortex service restart\n"+
 			"  Claude Code and OpenCode will fail meanwhile. Last log lines:\n")
 		for _, line := range lastLines(p.logFile, 5) {
 			fmt.Fprintf(stdout, "    %s\n", line)
@@ -857,14 +857,14 @@ func reportUnitNotAnswering(p servicePaths, s unitState, stdout io.Writer) int {
 		return 1
 	case s.active == "inactive" && s.enabled == "disabled":
 		fmt.Fprintf(stdout, "Cortex is stopped, and stays stopped across logins and reboots until you start it.\n"+
-			"  Claude Code and OpenCode fail until it runs again:  agentop service start\n")
+			"  Claude Code and OpenCode fail until it runs again:  cortex service start\n")
 		return 0
 	case s.active == "inactive" && (s.enabled == "enabled" || s.enabled == "enabled-runtime"):
 		// Stopped but still enabled, so it comes back at the next login or boot:
 		// `systemctl --user stop` by hand, or a unit that exited cleanly, which the
 		// proxy does not do on its own.
 		fmt.Fprintf(stdout, "Cortex is stopped, but still enabled, so it starts again at the next login or boot.\n"+
-			"  Claude Code and OpenCode fail until it runs again:  agentop service start\n")
+			"  Claude Code and OpenCode fail until it runs again:  cortex service start\n")
 		return 1
 	// The two crash states name a foreign process holding the forward port, as
 	// reportNotAnswering does, and before the consequence (#1122). On Linux this
@@ -876,7 +876,7 @@ func reportUnitNotAnswering(p servicePaths, s unitState, stdout io.Writer) int {
 			s.result, s.restarts)
 		printHolderLines(p, stdout)
 		fmt.Fprintf(stdout, "  Claude Code and OpenCode will fail while this is true. Fix the cause in the log, then:\n"+
-			"    agentop service restart\n"+
+			"    cortex service restart\n"+
 			"  Last log lines:\n")
 		for _, line := range lastLines(p.logFile, 5) {
 			fmt.Fprintf(stdout, "    %s\n", line)
@@ -998,8 +998,8 @@ func foreignHolderLines(p servicePaths) []string {
 // process refusing to die.
 func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int {
 	if !serviceInstalled(p) {
-		fmt.Fprintf(stderr, "agentop: no service installed (%s). Install it with:\n"+
-			"  agentop service install\n", p.unitFile)
+		fmt.Fprintf(stderr, "cortex: no service installed (%s). Install it with:\n"+
+			"  cortex service install\n", p.unitFile)
 		return 1
 	}
 	// Refused before anything is stopped, as install refuses it. A running proxy that
@@ -1010,9 +1010,9 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 	// stop needs no config.
 	if action != "stop" && p.configErr != nil {
 		what, fix := p.configProblem()
-		fmt.Fprintf(stderr, "agentop: %s, so Cortex could not start.\n"+
+		fmt.Fprintf(stderr, "cortex: %s, so Cortex could not start.\n"+
 			"  Nothing was stopped or started: a running Cortex keeps the config it last loaded.\n"+
-			"  %s, then run: agentop service %s\n", what, fix, action)
+			"  %s, then run: cortex service %s\n", what, fix, action)
 		return 1
 	}
 	// Both BEFORE the action: the connections still exist, and whether a proxy was
@@ -1033,7 +1033,7 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 		tightenLog(p.logFile, stderr)
 	}
 	if err := controlService(runtime.GOOS, action, p, stdout); err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if action == "start" || action == "restart" {
@@ -1053,13 +1053,13 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 		default:
 			fmt.Fprintln(stdout, "Cortex proxy was not running; it will stay stopped across logins.")
 		}
-		fmt.Fprintln(stdout, "  agentop service start")
+		fmt.Fprintln(stdout, "  cortex service start")
 		if n > 0 {
 			fmt.Fprintf(stdout, "\n  %d connection(s) were attached to %s and have just been cut.\n",
 				n, p.forwardAddr)
 			fmt.Fprintln(stdout, "  Clients cannot fall back to a direct connection — HTTPS_PROXY is fixed")
 			fmt.Fprintln(stdout, "  in their environment at startup — so they will keep failing until you run")
-			fmt.Fprintln(stdout, "  agentop service start. They reconnect on their own once it is back;")
+			fmt.Fprintln(stdout, "  cortex service start. They reconnect on their own once it is back;")
 			fmt.Fprintln(stdout, "  restarting the sessions themselves is not necessary.")
 		}
 		return 0
@@ -1072,7 +1072,7 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 			did = "started"
 		}
 		if running, why := supervisorRunning(runtime.GOOS, p); !running {
-			fmt.Fprintf(stderr, "agentop: Cortex proxy %s, but the supervisor does not report it running (%s).\n"+
+			fmt.Fprintf(stderr, "cortex: Cortex proxy %s, but the supervisor does not report it running (%s).\n"+
 				"  Check for a Cortex started by hand holding the ports: pgrep -lf "+pgrepProxyPattern+"\n", did, why)
 			for _, line := range lastLines(p.logFile, 5) {
 				fmt.Fprintf(stderr, "    %s\n", line)
@@ -1080,7 +1080,7 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 			return 1
 		}
 		if p.healthURL != "" && !waitHealthy(p.healthURL, serviceReadyTimeout) {
-			fmt.Fprintf(stderr, "agentop: Cortex proxy %s, but nothing answered %s. Last log lines:\n", did, p.healthURL)
+			fmt.Fprintf(stderr, "cortex: Cortex proxy %s, but nothing answered %s. Last log lines:\n", did, p.healthURL)
 			for _, line := range lastLines(p.logFile, 5) {
 				fmt.Fprintf(stderr, "    %s\n", line)
 			}
@@ -1127,7 +1127,7 @@ func tightenLog(path string, stderr io.Writer) {
 		_ = f.Close()
 	}
 	if err := os.Chmod(path, 0o600); err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(stderr, "agentop: could not tighten %s (%v); continuing\n", path, err)
+		fmt.Fprintf(stderr, "cortex: could not tighten %s (%v); continuing\n", path, err)
 	}
 }
 
@@ -1253,12 +1253,12 @@ func reportHistoryCleared(wasServing, archived bool, stdout io.Writer) {
 		return
 	}
 	if archived {
-		fmt.Fprintln(stdout, "  The proxy's memory is cleared, but its session archive is not: agentop")
+		fmt.Fprintln(stdout, "  The proxy's memory is cleared, but its session archive is not: cortex")
 		fmt.Fprintln(stdout, "  still lists every session it holds.")
 		return
 	}
 	fmt.Fprintln(stdout, "  Captured session history is cleared: the store is in memory, so any")
-	fmt.Fprintln(stdout, "  timeline you were reading in agentop starts over.")
+	fmt.Fprintln(stdout, "  timeline you were reading in cortex starts over.")
 }
 
 // proxyArchives reports whether the proxy now answering on p's session API runs a session

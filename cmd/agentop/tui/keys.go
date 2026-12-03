@@ -838,7 +838,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// a bare `agentop` that auto-connected to a local Cortex passes no
 			// --endpoint at all, so it accused the operator of a flag they had
 			// not used and omitted the one that would have helped.
-			m.refuse("no pipeline to edit here — run `agentop --kubernetes` to pick a pod, or point agentop at a Cortex running on this machine")
+			m.refuse("no pipeline to edit here — run `cortex observe --kubernetes` to pick a pod, or point cortex at a Cortex running on this machine")
 			return nil
 		}
 		if m.editState.phase != editPhaseDone {

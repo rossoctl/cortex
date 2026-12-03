@@ -170,7 +170,7 @@ func TestDoctorAfterSetupFindsNothingToFix(t *testing.T) {
 }
 
 func TestDoctorNamesTheFixForEachBrokenStep(t *testing.T) {
-	const routedFix = "agentop setup --claude-code" // setup ran with --claude-code
+	const routedFix = "cortex setup --claude-code" // setup ran with --claude-code
 	for _, c := range []struct {
 		name, label, fix string
 		breakIt          func(t *testing.T, sc doctorScene)
@@ -200,7 +200,7 @@ func TestDoctorNamesTheFixForEachBrokenStep(t *testing.T) {
 		{"cortex replaced", "started", routedFix, func(t *testing.T, sc doctorScene) {
 			writeExe(t, filepath.Join(sc.home, ".local", "bin", "cortex"), "#!/bin/sh\n# rebuilt\necho cortex v9.9.9\n")
 		}},
-		{"bundle.crt deleted", "CA", "agentop setup --restart", func(t *testing.T, sc doctorScene) {
+		{"bundle.crt deleted", "CA", "cortex setup --restart", func(t *testing.T, sc doctorScene) {
 			if err := os.Remove(filepath.Join(sc.home, ".cortex", "ca", "bundle.crt")); err != nil {
 				t.Fatal(err)
 			}
@@ -237,7 +237,7 @@ func TestDoctorNamesTheFixForEachBrokenStep(t *testing.T) {
 			sc.installed(t, args...)
 			c.breakIt(t, sc)
 			code, out := sc.doctor(t)
-			if code != 1 || !strings.HasSuffix(out, "\n\n  Run the fix lines above, then agentop doctor again.\n") {
+			if code != 1 || !strings.HasSuffix(out, "\n\n  Run the fix lines above, then cortex doctor again.\n") {
 				t.Errorf("exit %d, want 1 and the fix ending:\n%s", code, out)
 			}
 			fix, ok := fixAfter(out, markLine("✗", c.label))
@@ -277,7 +277,7 @@ func TestDoctorWithNothingInstalledSaysHowToInstall(t *testing.T) {
 // the one doctor passes in.
 func TestDoctorCheckMapsEachPlanResult(t *testing.T) {
 	plainOutput(t)
-	const fix = "agentop setup --claude-code"
+	const fix = "cortex setup --claude-code"
 	fail, warn, ok := markLine("✗", "thing"), markLine("!", "thing"), markLine("✓", "thing")
 	for _, c := range []struct {
 		name   string
@@ -318,14 +318,14 @@ func TestDoctorChecksTheCA(t *testing.T) {
 	date := func(d time.Duration) string { return now.Add(d).Local().Format(time.DateOnly) }
 	const caFile, mark = "~/.cortex/ca/ca.crt", "  %s CA           "
 	expiring := func(d time.Duration) string {
-		return fmt.Sprintf(mark, "!") + caFile + " expires " + date(d) + "\n      fix: agentop service restart\n" +
+		return fmt.Sprintf(mark, "!") + caFile + " expires " + date(d) + "\n      fix: cortex service restart\n" +
 			"      Cortex mints a new CA as it restarts; restart the agents that use it afterwards\n"
 	}
 	expired := func(d time.Duration) string {
-		return fmt.Sprintf(mark, "✗") + caFile + " expired " + date(d) + "\n      fix: agentop service restart\n" +
+		return fmt.Sprintf(mark, "✗") + caFile + " expired " + date(d) + "\n      fix: cortex service restart\n" +
 			"      Cortex mints a new CA as it restarts; restart the agents that use it afterwards\n"
 	}
-	remint := "\n      fix: agentop setup --restart\n"
+	remint := "\n      fix: cortex setup --restart\n"
 	enabled := func(dir string) string { return "tls_bridge:\n  mode: enabled\n  ca_dir: " + dir + "\n" }
 	for _, c := range []struct {
 		name   string
@@ -401,7 +401,7 @@ func TestDoctorUsage(t *testing.T) {
 		want string
 	}{
 		{[]string{"--bogus"}, "flag provided but not defined: -bogus\n"},
-		{[]string{"now"}, "agentop: unexpected argument \"now\"\n"},
+		{[]string{"now"}, "cortex: unexpected argument \"now\"\n"},
 	} {
 		var out, errb bytes.Buffer
 		if code := runDoctor(c.args, &out, &errb); code != 2 || out.Len() != 0 || !strings.HasPrefix(errb.String(), c.want) {

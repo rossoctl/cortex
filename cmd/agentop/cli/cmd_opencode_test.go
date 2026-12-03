@@ -288,7 +288,7 @@ func TestConfigureOpenCode_EnableOnAnEmptyEnvironment(t *testing.T) {
 		lines.WriteString("  " + k + "=" + want[k] + "\n")
 	}
 	block := "Sets in OpenCode's background-service environment (opencode service set env):\n" + lines.String() +
-		"Nothing else in that environment changes; agentop configure opencode disable removes them again.\n"
+		"Nothing else in that environment changes; cortex configure opencode disable removes them again.\n"
 	if !strings.Contains(out, block) {
 		t.Errorf("stdout lacks the change block:\n%s\nwant it to contain:\n%s", out, block)
 	}
@@ -359,7 +359,7 @@ func TestConfigureOpenCode_EnableRefusesAForeignValue(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit %d, want 1", code)
 			}
-			want := fmt.Sprintf("agentop: %s is already set to %q in OpenCode's service environment.\n"+
+			want := fmt.Sprintf("cortex: %s is already set to %q in OpenCode's service environment.\n"+
 				"  Refusing to overwrite a value you set. Remove it first: opencode service unset env %s\n",
 				tc.key, tc.val, tc.key)
 			if errOut != want {
@@ -972,7 +972,7 @@ func TestConfigureOpenCode_ChangingTheEnvironmentRestartsTheService(t *testing.T
 	const couldNotCheck = "Could not check OpenCode's running service (opencode service status: exit status 1); " +
 		"restart it to be sure: opencode service restart\n"
 	// Nothing was probed after the failed restart, so the line says what it may be and how to apply the change.
-	const restartFailed = "agentop: could not restart OpenCode's background service (opencode service restart: exit status 1).\n" +
+	const restartFailed = "cortex: could not restart OpenCode's background service (opencode service restart: exit status 1).\n" +
 		"  It may be stopped, or running with its old environment. To apply the change now:\n" +
 		"    opencode service restart   # interrupts every OpenCode session using it\n"
 	for _, action := range []string{"enable", "disable"} {
@@ -1119,6 +1119,17 @@ func TestOpenCodeDocs_AFailedRestartNamesTheCommandAgentopPrints(t *testing.T) {
 		cmd = got
 	}
 
+	// The subcommand and its flags, not the binary word in front of them: `agentop` is
+	// a shim that execs `cortex`, so a doc spelling it either way names a command that
+	// reaches this code, and docs/ is rewritten in its own sub-issue. Pinning the binary
+	// here would make this test fail on whichever of the two lands first.
+	sub, ok := cmd, false
+	if _, after, cut := strings.Cut(cmd, " "); cut {
+		sub, ok = after, true
+	}
+	if !ok {
+		t.Fatalf("the command %q is one word, so there is no subcommand to hold the doc to", cmd)
+	}
 	failed := regexp.MustCompile(`(?i)\brestart (that )?fails\b`)
 	for _, doc := range []string{filepath.Join("..", "..", "..", "docs", "agents", "opencode.md")} {
 		raw, err := os.ReadFile(doc)
@@ -1131,8 +1142,8 @@ func TestOpenCodeDocs_AFailedRestartNamesTheCommandAgentopPrints(t *testing.T) {
 				continue
 			}
 			found++
-			if !strings.Contains(s, "`"+cmd+"`") {
-				t.Errorf("%s says what a failed restart does without naming `%s`, which agentop prints for it:\n%s", doc, cmd, s)
+			if !strings.Contains(s, sub+"`") {
+				t.Errorf("%s says what a failed restart does without naming `%s`, which %s prints for it:\n%s", doc, sub, cmd, s)
 			}
 		}
 		if found == 0 {
@@ -1229,7 +1240,7 @@ func TestConfigureOpenCode_StatusServiceLineFollowsTheConfiguredProxy(t *testing
 	offCortex := []string{"PATH=/usr/bin"}
 	const usingButNotConfigured = "OpenCode's background service (pid 4242) is using Cortex, but its service environment does not route it there,\n" +
 		"  so its next start will not use Cortex. To keep it on Cortex:\n" +
-		"    agentop configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n"
+		"    cortex configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n"
 	for _, tc := range []struct {
 		name    string
 		env     func(home string) map[string]string
@@ -1339,7 +1350,7 @@ func TestConfigureOpenCode_EnableRefusesADisabledBridge(t *testing.T) {
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
-	if want := "agentop: " + errBridgeDisabled(cfg).Error() + "\n"; errOut != want {
+	if want := "cortex: " + errBridgeDisabled(cfg).Error() + "\n"; errOut != want {
 		t.Errorf("stderr =\n%s\nwant\n%s", errOut, want)
 	}
 	if len(f.calls) != 0 {
@@ -1378,7 +1389,7 @@ func TestConfigureOpenCode_EnableFailingPartWay(t *testing.T) {
 		if strings.Contains(out, "Enabled") {
 			t.Errorf("reported success:\n%s", out)
 		}
-		if want := "agentop: opencode service set env NODE_EXTRA_CA_CERTS: exit status 1\n"; errOut != want {
+		if want := "cortex: opencode service set env NODE_EXTRA_CA_CERTS: exit status 1\n"; errOut != want {
 			t.Errorf("stderr = %q, want %q", errOut, want)
 		}
 		for _, k := range openCodeKeyOrder[:4] {
@@ -1402,9 +1413,9 @@ func TestConfigureOpenCode_EnableFailingPartWay(t *testing.T) {
 		if strings.Contains(out, "Enabled") {
 			t.Errorf("reported success:\n%s", out)
 		}
-		want := "agentop: opencode service set env HTTPS_PROXY: exit status 1\n" +
+		want := "cortex: opencode service set env HTTPS_PROXY: exit status 1\n" +
 			"  Already set: NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, GIT_SSL_CAINFO, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE. " +
-			"agentop configure opencode disable undoes them\n" +
+			"cortex configure opencode disable undoes them\n" +
 			"  OpenCode's background service may be stopped; re-run this command to finish.\n"
 		if errOut != want {
 			t.Errorf("stderr =\n%s\nwant\n%s", errOut, want)
@@ -1437,8 +1448,8 @@ func TestConfigureOpenCode_DisableFailingPartWay(t *testing.T) {
 	if strings.Contains(out, "Disabled") {
 		t.Errorf("reported success:\n%s", out)
 	}
-	want := "agentop: opencode service unset env HTTP_PROXY: exit status 1\n" +
-		"  Run agentop configure opencode disable again to finish\n" +
+	want := "cortex: opencode service unset env HTTP_PROXY: exit status 1\n" +
+		"  Run cortex configure opencode disable again to finish\n" +
 		"  OpenCode's background service may be stopped; re-run this command to finish.\n"
 	if errOut != want {
 		t.Errorf("stderr =\n%s\nwant\n%s", errOut, want)
@@ -1470,7 +1481,7 @@ func TestConfigureOpenCode_Usage(t *testing.T) {
 			if code != tc.code {
 				t.Errorf("exit %d, want %d; stderr %q", code, tc.code, errb.String())
 			}
-			if got := strings.Contains(out.String(), "agentop configure opencode —"); got != tc.onStdout {
+			if got := strings.Contains(out.String(), "cortex configure opencode —"); got != tc.onStdout {
 				t.Errorf("usage on stdout = %v, want %v:\n%s", got, tc.onStdout, out.String())
 			}
 		})
@@ -1520,8 +1531,8 @@ func TestConfigureOpenCode_TheCLIIsJudgedByTheCortexConfig(t *testing.T) {
 // The usage gives each action the flags it takes, so status shows no --yes, and says
 // what a change does to a running service: one restart, after it.
 func TestOpenCodeUsage_SynopsisAndRestart(t *testing.T) {
-	if want := "  agentop configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]\n" +
-		"  agentop configure opencode status [--config PATH] [--opencode BIN]\n\n"; !strings.Contains(openCodeUsage, want) {
+	if want := "  cortex configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]\n" +
+		"  cortex configure opencode status [--config PATH] [--opencode BIN]\n\n"; !strings.Contains(openCodeUsage, want) {
 		t.Errorf("openCodeUsage lacks %q", want)
 	}
 	prose := strings.Join(strings.Fields(openCodeUsage), " ")
@@ -1581,14 +1592,14 @@ func TestConfigure_OpenCodeReachesRunOpenCode(t *testing.T) {
 
 // configure's own usage names the new command and no longer sends OpenCode users to exec.
 func TestConfigureUsage_OpenCodePersists(t *testing.T) {
-	if want := "  agentop configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]\n" +
-		"  agentop configure opencode status [--config PATH] [--opencode BIN]\n"; !strings.Contains(configureUsage, want) {
+	if want := "  cortex configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]\n" +
+		"  cortex configure opencode status [--config PATH] [--opencode BIN]\n"; !strings.Contains(configureUsage, want) {
 		t.Errorf("configureUsage lacks %q", want)
 	}
 	// The prose is wrapped, so it is compared with its whitespace collapsed.
 	prose := strings.Join(strings.Fields(configureUsage), " ")
 	for _, want := range []string{
-		`"agentop configure opencode --help"`,
+		`"cortex configure opencode --help"`,
 		"Five agents persist, by four different mechanisms.",
 		"OpenCode's background service keeps an environment of its own, so its configuration goes there, through the opencode CLI.",
 	} {
@@ -1597,7 +1608,7 @@ func TestConfigureUsage_OpenCodePersists(t *testing.T) {
 		}
 	}
 	for _, stale := range []string{
-		`use "agentop exec -- opencode"`, "Codex and OpenCode read", "configure codex | opencode",
+		`use "cortex exec -- opencode"`, "Codex and OpenCode read", "configure codex | opencode",
 		"Four agents persist, by three different mechanisms.", "Codex reads the process environment and nothing else",
 	} {
 		if strings.Contains(prose, stale) {

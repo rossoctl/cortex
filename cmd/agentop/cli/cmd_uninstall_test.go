@@ -470,7 +470,7 @@ func TestSetupUndoHintNamesUninstall(t *testing.T) {
 			stopProcessOnCleanup(t, &pid)
 			out := sc.setUp(t, flags...)
 			pid = readPIDFile(filepath.Join(sc.home, ".cortex", "proxy.pid"))
-			if !strings.HasSuffix(out, "\n  Undo any time: agentop uninstall\n") {
+			if !strings.HasSuffix(out, "\n  Undo any time: cortex uninstall\n") {
 				t.Errorf("the ending does not end on the uninstall undo line:\n%s", out)
 			}
 		})
@@ -564,7 +564,7 @@ func TestUninstallUsage(t *testing.T) {
 		want string
 	}{
 		{[]string{"--bogus"}, "flag provided but not defined: -bogus\n"},
-		{[]string{"now"}, "agentop: unexpected argument \"now\"\n"},
+		{[]string{"now"}, "cortex: unexpected argument \"now\"\n"},
 	} {
 		var out, errb bytes.Buffer
 		if code := runUninstall(c.args, &out, &errb); code != 2 || out.Len() != 0 || !strings.HasPrefix(errb.String(), c.want) {
@@ -1459,7 +1459,7 @@ func TestUninstallNamesTheFixForEachFailure(t *testing.T) {
 // removal still to run takes it away; otherwise the fix by hand is.
 func TestUninstallFixesNameAgentopOnlyWhileItStays(t *testing.T) {
 	plainOutput(t)
-	const withAgentop, byHand = "agentop configure bob disable", `remove "http.proxy" from the settings`
+	const withAgentop, byHand = "cortex configure bob disable", `remove "http.proxy" from the settings`
 	fail := removal{label: "unrouted", fix: remedy{agentop: withAgentop, byHand: byHand},
 		run: func(*checklist.Running) (string, []string, error) {
 			return "", []string{"the settings"}, errors.New("refused")
@@ -1806,7 +1806,7 @@ func TestUninstallPurgeKeepsCortexForACodexItCannotUnroute(t *testing.T) {
 func TestUninstallNamesWhatACodexRestartLeaves(t *testing.T) {
 	const (
 		appServer = "Codex's app-server, which may still use Cortex's proxy — restart it: " + codexDaemonRestartCmd
-		unstopped = "Codex's auto-updater (pid 4103), which agentop could not stop, so it may still have Cortex's proxy — " +
+		unstopped = "Codex's auto-updater (pid 4103), which cortex could not stop, so it may still have Cortex's proxy — " +
 			"stop it, then restart the app-server: kill 4103 && while kill -0 4103 2>/dev/null; do sleep 1; done && " + codexDaemonRestartCmd
 	)
 	for _, tc := range []struct {
@@ -2151,8 +2151,8 @@ func TestUninstallKeepsACodexRecordWithARelativePath(t *testing.T) {
 
 	code, out := sc.uninstall(t, "--yes", "--purge")
 	wantLines(t, code, 1, out,
-		markLine("!", "unrouted")+"kept Codex's record of .env: an older agentop recorded it without its directory, so uninstall cannot find that file\n",
-		"    .env in the directory an older agentop enabled Codex in\n")
+		markLine("!", "unrouted")+"kept Codex's record of .env: an older cortex recorded it without its directory, so uninstall cannot find that file\n",
+		"    .env in the directory an older cortex enabled Codex in\n")
 	// The restart names that Codex home relatively, so it says where to run it from too.
 	if want := "then, from that directory, if Codex's app-server runs: CODEX_HOME=. " + codexDaemonRestartCmd; !strings.Contains(out, want) {
 		t.Errorf("want %q in:\n%s", want, out)
@@ -2337,7 +2337,7 @@ func TestUninstallStopsACodexUpdaterStillOnCortexWhenEveryKeyChanged(t *testing.
 			code, out := sc.uninstall(t, "--yes")
 			want := []string{markLine("!", "unrouted") + "left HTTP_PROXY, HTTPS_PROXY, http_proxy, … as they are\n"}
 			if stopFails {
-				want = append(want, "    Codex's auto-updater (pid 4103), which agentop could not stop, so it may still have Cortex's proxy — "+
+				want = append(want, "    Codex's auto-updater (pid 4103), which cortex could not stop, so it may still have Cortex's proxy — "+
 					"stop it, then restart the app-server: "+codexKillThenRestart(4103, codexDaemonRestartCmd)+"\n")
 			}
 			wantLines(t, code, 1, out, want...)
