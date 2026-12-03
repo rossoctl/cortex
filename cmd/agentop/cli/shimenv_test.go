@@ -92,16 +92,17 @@ func TestBareCortexAgentopPrintsUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// READ WHILE MAIN WRITES. A pipe holds only its buffer until someone reads it: 4 KiB
+	// on Windows, which the usage block outgrew, so a read started after Main returned
+	// left Main blocked in its write for good. Linux's 64 KiB hid it.
+	got := make(chan []byte, 1)
+	go func() { got <- readAll(t, r) }()
 	saved := os.Stderr
 	os.Stderr = w
 	code := Main([]string{"/usr/local/bin/cortex", "agentop"}, nil)
 	os.Stderr = saved
 	w.Close()
-	var sb strings.Builder
-	if _, err := sb.Write(readAll(t, r)); err != nil {
-		t.Fatal(err)
-	}
-	out := sb.String()
+	out := string(<-got)
 
 	if code != 2 {
 		t.Errorf("exit code %d, want 2", code)
