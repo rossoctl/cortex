@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
-	"github.com/rossoctl/cortex/core/accounting/facts"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -201,7 +201,7 @@ func TestHost_BilledOneHour(t *testing.T) {
 
 // An OpenAI request has a minimum lifetime, not an exact one: no tier is lowered or kept.
 func TestHost_MinimumLifetimeHasNoTier(t *testing.T) {
-	if f := facts.For(facts.ProviderOpenAI, "gpt-5", true); f.Lifetime == accountant.LifetimeExact {
+	if f := providerfacts.For(providerfacts.OpenAI, "gpt-5", true); f.Lifetime == accountant.LifetimeExact {
 		t.Fatalf("OpenAI facts have an exact lifetime: %+v; the test no longer covers the case", f)
 	}
 	now := pingT0

@@ -66,7 +66,7 @@ func ParseCounted(f Format, raw []byte, count accountant.OpaqueCount) (accountan
 }
 
 // AllMarksAsk1h reports whether raw has at least one cache_control mark and every one of them
-// asks for the 1h tier; see host/wire.AllMarksAsk1h for the full rule. facts.For uses it for the
+// asks for the 1h tier; see host/wire.AllMarksAsk1h for the full rule. providerfacts.For uses it for the
 // "is this whole entry 1h" question W6.4's entryFacts answers.
 //
 // Cortex's own prior copy of this check read the raw top-level tools/system/messages keys
