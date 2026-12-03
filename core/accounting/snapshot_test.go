@@ -154,7 +154,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	now := pingT0.Add(time.Minute)
 	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	h.siblings.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := again.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("a restart lost b's sibling entry")
 	}
 }
@@ -179,7 +179,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 		t.Fatal(err)
 	}
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps, false)
+	h.siblings.Enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps)
 
 	prev := snapshotMaxBytes
 	// A file cap whose state budget, by itself, is a couple of threads short of the full state:
@@ -193,7 +193,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: h.now})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.sharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := again.siblings.SharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("the sibling was starved by an over-cap tracker state")
 	}
 }
@@ -210,9 +210,9 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	fwd, bps := parsed(t, subagentBody("task"))
 	for i := range 20 {
-		h.siblings.enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, false)
+		h.siblings.Enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps)
 	}
-	full, err := json.Marshal(h.siblings.export(now))
+	full, err := json.Marshal(h.siblings.Export(now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,11 +241,11 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
-	if n := again.siblings.len(); n == 0 || n >= 20 {
+	if n := again.siblings.Len(); n == 0 || n >= 20 {
 		t.Errorf("restored siblings = %d, want some but fewer than 20 (trimmed)", n)
 	}
 	// The host's own memory still holds every entry: only the file was trimmed.
-	if n := h.siblings.len(); n != 20 {
+	if n := h.siblings.Len(); n != 20 {
 		t.Errorf("host's own memory holds %d siblings, want all 20", n)
 	}
 }

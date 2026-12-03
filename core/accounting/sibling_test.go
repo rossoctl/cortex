@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -203,7 +204,7 @@ func TestSiblingStore_ChoosesSiblings(t *testing.T) {
 		"an unknown model":               {"b", 2 * time.Minute, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var s siblingStore
+			var s record.SiblingStore
 			session := "s1"
 			if c.thread == "" {
 				session, c.thread = "s2", "b"
@@ -212,26 +213,12 @@ func TestSiblingStore_ChoosesSiblings(t *testing.T) {
 			if c.model != "-" {
 				sib.Model = c.model
 			}
-			s.sharedWarm(sib, c.thread, ttl, fwdB, bpsB, false)
-			got := s.sharedWarm(rm("s1", pingT0.Add(ttl)), "a", ttl, fwdA, bpsA, true)
+			s.SharedWarm(sib, c.thread, ttl, fwdB, bpsB)
+			got := s.SharedWarm(rm("s1", pingT0.Add(ttl)), "a", ttl, fwdA, bpsA)
 			if (got != nil) != c.want {
-				t.Errorf("sharedWarm = %+v, want a position: %v", got, c.want)
+				t.Errorf("SharedWarm = %+v, want a position: %v", got, c.want)
 			}
 		})
-	}
-}
-
-// Without want the bodies are not compared, but the request is still recorded for its siblings.
-func TestSiblingStore_RecordsWithoutWant(t *testing.T) {
-	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", time.Minute, fwdB, bpsB, false)
-	if got := s.sharedWarm(rm("s1", pingT0), "a", time.Minute, fwdA, bpsA, false); got != nil {
-		t.Errorf("sharedWarm without want = %+v, want nil", *got)
-	}
-	if got := s.sharedWarm(rm("s1", pingT0), "c", time.Minute, fwdA, bpsA, true); got == nil {
-		t.Error("a and b were not recorded without want")
 	}
 }
 
@@ -240,72 +227,65 @@ func TestSiblingStore_RecordsWithoutWant(t *testing.T) {
 func TestSiblingStore_KeepsTheLaterRequest(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0.Add(4*time.Minute)), "b", 5*time.Minute, fwdB, bpsB, false)
-	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	if got := s.sharedWarm(rm("s1", pingT0.Add(8*time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0.Add(4*time.Minute)), "b", 5*time.Minute, fwdB, bpsB)
+	s.SharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	if got := s.SharedWarm(rm("s1", pingT0.Add(8*time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("the earlier request replaced b's later one")
 	}
 }
 
-func TestSiblingStore_IsBounded(t *testing.T) {
-	fwd, bps := parsed(t, subagentBody("task A"))
-	var s siblingStore
-	for i := range siblingsCap + 1 {
-		s.sharedWarm(rm(fmt.Sprintf("s%d", i/10), pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i%10),
-			time.Minute, fwd, bps, false)
-	}
-	if n := s.len(); n != siblingsTrimTo {
-		t.Errorf("entries = %d, want %d after a trim", n, siblingsTrimTo)
-	}
-	// The trim drops the oldest: the first session is gone and the last one is kept.
-	if _, ok := s.sessions["s0"]; ok {
-		t.Error("the oldest session survived the trim")
-	}
-	if _, ok := s.sessions[fmt.Sprintf("s%d", siblingsCap/10)]; !ok {
-		t.Error("the newest session was trimmed")
-	}
-
-	var one siblingStore
-	for i := range siblingThreadsCap + 1 {
-		one.sharedWarm(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), time.Minute, fwd, bps, false)
-	}
-	if n := len(one.sessions["s1"]); n != siblingThreadsCap || one.len() != siblingThreadsCap {
-		t.Errorf("threads in s1 = %d (count %d), want %d", n, one.len(), siblingThreadsCap)
-	}
-	if _, ok := one.sessions["s1"]["t0"]; ok {
-		t.Error("the session's oldest thread survived its cap")
-	}
-}
-
-// Run with -race: the store is used from every record's goroutine.
+// Run with -race: the store is used from every record's goroutine. The store's own bound/eviction
+// behavior (siblingsCap/siblingsTrimTo/siblingThreadsCap) now lives in
+// accountant/host/record.SiblingStore and is covered by that package's own test suite
+// (TestSharedWarmBoundsThreadsPerSession, TestSharedWarmBoundsTotalEntriesAndTrims and siblings),
+// not re-pinned here (accountant#184).
 func TestSiblingStore_Concurrent(t *testing.T) {
 	fwd, bps := parsed(t, subagentBody("task A"))
-	var s siblingStore
+	var s record.SiblingStore
 	var wg sync.WaitGroup
 	for i := range 32 {
 		wg.Go(func() {
 			for j := range 50 {
-				s.sharedWarm(rm(fmt.Sprintf("s%d", i%4), pingT0.Add(time.Duration(j)*time.Second)), fmt.Sprintf("t%d", i),
-					time.Minute, fwd, bps, j%2 == 0)
+				s.SharedWarm(rm(fmt.Sprintf("s%d", i%4), pingT0.Add(time.Duration(j)*time.Second)), fmt.Sprintf("t%d", i),
+					time.Minute, fwd, bps)
 			}
 		})
 	}
 	wg.Wait()
-	if n := s.len(); n != 32 {
+	if n := s.Len(); n != 32 {
 		t.Errorf("entries = %d, want 32", n)
 	}
 }
 
-// TestSiblingStore_OwnLifetimeNotTheReaders: b writes with its OWN 1-minute lifetime. a asks with
-// its own 5-minute one at +2m: b is past ITS lifetime, even though +2m is inside a's (context-guru#1603).
+// TestSiblingStore_OwnLifetimeNotTheReaders: b writes with its OWN 1-minute lifetime and no
+// breakpoints (automatic prefix caching, which lives exactly the entry's own ttl). a asks with its
+// own 5-minute one at +2m: b is past ITS lifetime, even though +2m is inside a's (context-guru#1603).
 func TestSiblingStore_OwnLifetimeNotTheReaders(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", time.Minute, fwdB, bpsB, false)
-	if got := s.sharedWarm(rm("s1", pingT0.Add(2*time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
-		t.Errorf("sharedWarm = %+v, want nil (b's own 1-minute lifetime had passed)", *got)
+	fwdB, _ := parsed(t, subagentBody("task B"))
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", time.Minute, fwdB, nil)
+	if got := s.SharedWarm(rm("s1", pingT0.Add(2*time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got != nil {
+		t.Errorf("SharedWarm = %+v, want nil (b's own 1-minute lifetime had passed)", *got)
+	}
+}
+
+// TestSiblingStore_FiveMinuteBreakpointDoesNotRideAShorterEntryTTL: b's breakpoint asks for the
+// 5-minute tier explicitly, so it lives 5 minutes even though b's own entry ttl is shorter (1
+// minute) -- the same rule the engine's own segTTL applies (internal/engine/compute.go),
+// independent of the entry's ttl in either direction. This host's own former bpLife only
+// special-cased "1h" and let a "5m" breakpoint fall back to the (here, shorter) entry ttl, so b
+// would have wrongly expired at 1 minute instead of living its asked 5; accountant/host/record's
+// SiblingStore fixes this as a side effect of the adoption (the same pattern as cortex#2272 and
+// cortex#2278, closed by earlier items of this switchover).
+func TestSiblingStore_FiveMinuteBreakpointDoesNotRideAShorterEntryTTL(t *testing.T) {
+	fwdA, bpsA := parsed(t, subagentBody("task A"))
+	fwdB, bpsB := parsed(t, subagentBody("task B")) // TTL "5m" by default (no explicit 1h mark)
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", time.Minute, fwdB, bpsB)
+	if got := s.SharedWarm(rm("s1", pingT0.Add(2*time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
+		t.Error("SharedWarm = nil, want a position (b's 5-minute breakpoint was still live at +2m, regardless of its 1-minute entry ttl)")
 	}
 }
 
@@ -319,25 +299,22 @@ func TestSiblingStore_OneHourBreakpointOutlivesTheEntryTTL(t *testing.T) {
 		oneHour[i] = bp
 		oneHour[i].TTL = "1h"
 	}
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, oneHour, false)
-	if got := s.sharedWarm(rm("s1", pingT0.Add(10*time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
-		t.Error("sharedWarm = nil, want a position (b's 1-hour breakpoint was still live at +10m)")
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, oneHour)
+	if got := s.SharedWarm(rm("s1", pingT0.Add(10*time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
+		t.Error("SharedWarm = nil, want a position (b's 1-hour breakpoint was still live at +10m)")
 	}
 }
 
-// TestSiblingStore_Forget: a rejected request wrote nothing, so forget takes its entry back out.
+// TestSiblingStore_Forget: a rejected request wrote nothing, so Forget takes its entry back out.
 func TestSiblingStore_Forget(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	_, ref := s.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	if !ref.ok {
-		t.Fatal("setup: enter did not return a usable ref")
-	}
-	s.forget(ref)
-	if got := s.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
-		t.Errorf("sharedWarm after forget = %+v, want nil (b's own write was forgotten)", *got)
+	var s record.SiblingStore
+	_, ref := s.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	s.Forget(ref)
+	if got := s.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got != nil {
+		t.Errorf("SharedWarm after Forget = %+v, want nil (b's own write was forgotten)", *got)
 	}
 }
 
@@ -346,17 +323,17 @@ func TestSiblingStore_Forget(t *testing.T) {
 func TestSiblingStore_ForgetRestoresThePreviousEntry(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	_, ref := s.enter(rm("s1", pingT0.Add(time.Minute)), "b", 5*time.Minute, fwdB, bpsB, false)
-	s.forget(ref)
-	if got := s.sharedWarm(rm("s1", pingT0.Add(2*time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
-		t.Error("forget did not restore b's earlier entry")
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	_, ref := s.Enter(rm("s1", pingT0.Add(time.Minute)), "b", 5*time.Minute, fwdB, bpsB)
+	s.Forget(ref)
+	if got := s.SharedWarm(rm("s1", pingT0.Add(2*time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
+		t.Error("Forget did not restore b's earlier entry")
 	}
 }
 
 // TestSiblingStore_LowerOneHour: the reader's own usage showed the gateway billed no 1-hour
-// write, so lowerOneHour downgrades the entry's own 1-hour breakpoints to 5 minutes.
+// write, so LowerOneHour downgrades the entry's own 1-hour breakpoints to 5 minutes.
 func TestSiblingStore_LowerOneHour(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
@@ -365,71 +342,103 @@ func TestSiblingStore_LowerOneHour(t *testing.T) {
 		oneHour[i] = bp
 		oneHour[i].TTL = "1h"
 	}
-	var s siblingStore
-	_, ref := s.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, oneHour, false)
+	var s record.SiblingStore
+	_, ref := s.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, oneHour)
 	at := pingT0.Add(10 * time.Minute) // past 5m, inside 1h
-	// The same thread id "a" both times: enter excludes a sibling's own earlier write from its
+	// The same thread id "a" both times: Enter excludes a sibling's own earlier write from its
 	// own later read (id == thread), so a's first call here does not become a's own sibling on
 	// the second.
-	if got := s.sharedWarm(rm("s1", at), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := s.SharedWarm(rm("s1", at), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Fatal("setup: b's 1-hour breakpoint should still be live at +10m")
 	}
-	s.lowerOneHour(ref)
-	if got := s.sharedWarm(rm("s1", at), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
-		t.Errorf("sharedWarm after lowerOneHour = %+v, want nil (the breakpoint was downgraded to 5m)", *got)
+	s.LowerOneHour(ref)
+	if got := s.SharedWarm(rm("s1", at), "a", 5*time.Minute, fwdA, bpsA); got != nil {
+		t.Errorf("SharedWarm after LowerOneHour = %+v, want nil (the breakpoint was downgraded to 5m)", *got)
 	}
 }
 
-// TestSiblingStore_ExportImportRoundTrip: export's hashes, sizes, times and lifetimes are enough
+// TestSiblingStore_ExportImportRoundTrip: Export's hashes, sizes, times and lifetimes are enough
 // for a fresh store to still find the sibling (context-guru#1603, surviving a restart).
 func TestSiblingStore_ExportImportRoundTrip(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	wire := s.export(pingT0.Add(time.Minute))
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	wire := s.Export(pingT0.Add(time.Minute))
 	if len(wire) != 1 || len(wire["s1"]) != 1 {
-		t.Fatalf("export = %+v, want one session with one thread", wire)
+		t.Fatalf("Export = %+v, want one session with one thread", wire)
 	}
-	var s2 siblingStore
-	s2.importFrom(wire, pingT0.Add(time.Minute))
-	if got := s2.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	var s2 record.SiblingStore
+	s2.Import(wire, pingT0.Add(time.Minute))
+	if got := s2.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("imported store does not see b as a's sibling")
 	}
 }
 
-// TestSiblingStore_ExportDropsDeadEntries: an entry older than siblingOneHourTTL could not be a
-// live sibling again (bpLife lives at most an hour), so export leaves it out rather than spend
-// snapshot file bytes on it (context-guru#1603).
+// TestSiblingStore_ExportDropsDeadEntries: an entry older than the longest breakpoint lifetime (1h)
+// could not be a live sibling again, so Export leaves it out rather than spend snapshot file bytes
+// on it (context-guru#1603).
 func TestSiblingStore_ExportDropsDeadEntries(t *testing.T) {
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	if wire := s.export(pingT0.Add(2 * time.Hour)); wire != nil {
-		t.Errorf("export at +2h = %+v, want nil (b's entry is long past its longest possible lifetime)", wire)
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	if wire := s.Export(pingT0.Add(2 * time.Hour)); wire != nil {
+		t.Errorf("Export at +2h = %+v, want nil (b's entry is long past its longest possible lifetime)", wire)
 	}
-	if wire := s.export(pingT0.Add(30 * time.Minute)); len(wire) != 1 {
-		t.Errorf("export at +30m = %+v, want b's entry still kept", wire)
+	if wire := s.Export(pingT0.Add(30 * time.Minute)); len(wire) != 1 {
+		t.Errorf("Export at +30m = %+v, want b's entry still kept", wire)
 	}
 }
 
 // TestSiblingStore_ImportDropsDeadEntries: an entry that died between the save and the restore
-// (the process was down past siblingOneHourTTL) is dropped on import too, not just on export.
+// (the process was down past the longest breakpoint lifetime) is dropped on import too, not just
+// on export.
 func TestSiblingStore_ImportDropsDeadEntries(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	var s siblingStore
-	s.sharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
-	wire := s.export(pingT0.Add(time.Minute))
+	var s record.SiblingStore
+	s.SharedWarm(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	wire := s.Export(pingT0.Add(time.Minute))
 
-	var s2 siblingStore
-	s2.importFrom(wire, pingT0.Add(2*time.Hour))
-	if n := s2.len(); n != 0 {
+	var s2 record.SiblingStore
+	s2.Import(wire, pingT0.Add(2*time.Hour))
+	if n := s2.Len(); n != 0 {
 		t.Errorf("imported store holds %d entries, want 0 (the only entry was dead on import)", n)
 	}
-	// sharedWarm's own write (of a's entry) must not be confused with b's: b is still gone.
-	if got := s2.sharedWarm(rm("s1", pingT0.Add(2*time.Hour+time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
-		t.Errorf("sharedWarm after a dead import = %+v, want nil", *got)
+	// SharedWarm's own write (of a's entry) must not be confused with b's: b is still gone.
+	if got := s2.SharedWarm(rm("s1", pingT0.Add(2*time.Hour+time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got != nil {
+		t.Errorf("SharedWarm after a dead import = %+v, want nil", *got)
+	}
+}
+
+// TestHost_EnterSharedWarmOnlyWhenPinged: Host.end calls siblings.Enter for every request
+// (accountant/host/record.SiblingStore.Enter, unlike this host's own former enter, has no want
+// gate and always looks for a sibling), but f.SharedWarm must stay nil unless the request itself
+// carries ping facts -- the library only reads SharedWarm then, and setting it on an unpinged
+// request would wrongly feed a shared-warm credit into a request that never had a keep-alive
+// rescue to reduce.
+func TestHost_EnterSharedWarmOnlyWhenPinged(t *testing.T) {
+	now := pingT0
+	h := clockHost(t, &now)
+	seen := factsSeen(h)
+	bodyA, bodyB := subagentBody("task A"), subagentBody("task B")
+
+	if _, ok := h.Compute(threadRequest(t, h, "b", bodyB, pipeline.InferenceExtension{InputTokens: 3, CacheWriteTokens: 2200})); !ok {
+		t.Fatal("b, first request: no Result")
+	}
+	// a's request, inside b's TTL and on the same model: a sibling exists in the store, but a
+	// never received a keep-alive ping, so f.SharedWarm must stay nil.
+	now = pingT0.Add(2 * time.Minute)
+	if _, ok := h.Compute(threadRequest(t, h, "a", bodyA, pipeline.InferenceExtension{InputTokens: 3, CacheWriteTokens: 2200})); !ok {
+		t.Fatal("a, request: no Result")
+	}
+	got := seen()
+	last := got[len(got)-1]
+	if !last.LastPing.IsZero() {
+		t.Fatal("setup: a's request unexpectedly carries ping facts")
+	}
+	if last.SharedWarm != nil {
+		t.Errorf("EntryFacts.SharedWarm = %+v, want nil (a's request carries no ping facts)", *last.SharedWarm)
 	}
 }
 
@@ -441,12 +450,12 @@ func TestHost_ReleaseRejectedStatusForgetsTheSiblingEntry(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 
 	var h Host
-	_, ref := h.siblings.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	_, ref := h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
 	p := &pending{done: make(chan struct{}), siblingRef: ref}
 	close(p.done)
 	h.release(p, "rejected_status")
-	if got := h.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
-		t.Errorf("sharedWarm after a rejected release = %+v, want nil", *got)
+	if got := h.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got != nil {
+		t.Errorf("SharedWarm after a rejected release = %+v, want nil", *got)
 	}
 	if !h.dirty.Load() {
 		t.Error("release did not mark the state dirty; the next periodic save would skip the forget")
@@ -458,11 +467,11 @@ func TestHost_ReleaseOtherReasonsKeepTheSiblingEntry(t *testing.T) {
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
 
 	var h Host
-	_, ref := h.siblings.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	_, ref := h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
 	p := &pending{done: make(chan struct{}), siblingRef: ref}
 	close(p.done)
 	h.release(p, "deferral_unplaced")
-	if got := h.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := h.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("release with a reason other than rejected_status forgot the sibling entry")
 	}
 }

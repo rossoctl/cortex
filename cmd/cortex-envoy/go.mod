@@ -89,6 +89,7 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rossoctl/accountant v0.18.1-0.20261203101218-39fff624872a // indirect
+	github.com/rossoctl/accountant/host v0.18.1-0.20261203101218-39fff624872a // indirect
 	github.com/rossoctl/accountant/metrics v0.18.1-0.20261203101218-39fff624872a // indirect
 	github.com/rossoctl/context-guru v0.7.16-0.20261203111847-d9a5a8212aed // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
