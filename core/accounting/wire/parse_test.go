@@ -3,8 +3,10 @@ package wire
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/accountant"
@@ -485,5 +487,46 @@ func TestParse_MarkBreakpoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAllMarksAsk1hReadsResponsesBody pins the fix for rossoctl/cortex#2272 (bug 1 of 2): Cortex's
+// own prior copy of AllMarksAsk1h read the raw top-level tools/system/messages keys directly, so a
+// Responses body (whose content sits under "input"/"instructions" instead) always came back
+// false, even with a 1h mark present. accountant/host/wire.AllMarksAsk1h folds the Responses pair
+// into system/messages first (the same scan Parse itself uses), so this now sees the mark.
+func TestAllMarksAsk1hReadsResponsesBody(t *testing.T) {
+	raw := []byte(`{"instructions":"s","input":[{"role":"user","content":[{"type":"input_text","text":"q","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}`)
+	if !AllMarksAsk1h(raw) {
+		t.Fatal("want true: the Responses body's only mark asks for 1h")
+	}
+	// A lone 5m mark in the same shape must not be reported as all-1h.
+	raw5m := []byte(`{"instructions":"s","input":[{"role":"user","content":[{"type":"input_text","text":"q","cache_control":{"type":"ephemeral"}}]}]}`)
+	if AllMarksAsk1h(raw5m) {
+		t.Fatal("want false: the Responses body's only mark asks for 5m, not 1h")
+	}
+}
+
+// TestParseCountedClampsOversizedPosition pins the fix for rossoctl/cortex#2272 (bug 2 of 2):
+// Cortex's own prior copy of ParseCounted set each position's Bytes with a bare int32(sizes[i])
+// conversion, which wraps negative for a position over 2 GiB on the wire. host/wire's clamp32
+// saturates at math.MaxInt32 instead, matching accountant.NewBody's own sizing everywhere else
+// (accountant#158). A position this large does not occur on a real request; this pins the
+// behavior at the boundary rather than relying on that never happening.
+func TestParseCountedClampsOversizedPosition(t *testing.T) {
+	huge := strings.Repeat("a", 1<<31) // 2 GiB of padding, over math.MaxInt32 as a position's size
+	raw := `{"messages":[{"role":"user","content":"` + huge + `"}]}`
+	body, _, err := ParseCounted(FormatAnthropic, []byte(raw), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Pos) != 1 {
+		t.Fatalf("want 1 position, got %d", len(body.Pos))
+	}
+	if body.Pos[0].Bytes < 0 {
+		t.Fatalf("Bytes = %d, want a saturated non-negative value (int32 wrapped negative)", body.Pos[0].Bytes)
+	}
+	if body.Pos[0].Bytes != math.MaxInt32 {
+		t.Fatalf("Bytes = %d, want math.MaxInt32 (clamped)", body.Pos[0].Bytes)
 	}
 }
