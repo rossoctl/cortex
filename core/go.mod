@@ -12,6 +12,7 @@ require (
 	github.com/maximhq/bifrost/core v1.7.15
 	github.com/open-policy-agent/opa v1.23.0
 	github.com/rossoctl/accountant v0.16.0
+	github.com/rossoctl/accountant/host v0.18.1-0.20261203084134-1e561f28f40f
 	github.com/rossoctl/accountant/metrics v0.16.0
 	github.com/rossoctl/context-guru v0.7.14
 	github.com/spiffe/go-spiffe/v2 v2.10.0
