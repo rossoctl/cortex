@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/accountant/host/skip"
 	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/cortex/core/accounting/facts"
@@ -218,9 +219,12 @@ type Host struct {
 	closed        bool
 	recorders     []session.Recorder
 	threadBilling map[threadBillingKey]threadBillingEntry
-	// pingFacts holds the latest keep-alive ping's facts per (session, thread), until the
-	// thread's next priced request takes them (ping.go). Bounded by pingFactsCap.
-	pingFacts map[threadBillingKey]pingEntry
+	// pings holds the latest keep-alive ping's facts per (session, thread), until the thread's
+	// next priced request takes them (ping.go). accountant/host/record.PingStore has its own
+	// lock, independent of mu (accountant#167, #181): it is bounded and age-trimmed the same way
+	// threadBilling is, just inside the package instead of by hand (PingStoreMax/PingStoreTrimTo,
+	// 10000/9000, same numbers as threadBillingCap/threadBillingTrimTo).
+	pings *record.PingStore
 	// pingListeners are the registered ping listeners (AddPingListener, AddKeyedPingListener),
 	// by registration id, which grows, so removal is exact and the newest of a key is the
 	// highest id.
@@ -339,6 +343,7 @@ func New(o Options) *Host {
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
 		thinking:     thinkcount.NewTable(0),
+		pings:        record.NewPingStore(),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
