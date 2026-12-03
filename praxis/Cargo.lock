@@ -629,7 +629,7 @@ dependencies = [
  "chrono",
  "flate2",
  "http",
- "metrics",
+ "metrics 0.25.0",
  "praxis-policy",
  "praxis-proxy-filter",
  "serde",
@@ -1414,6 +1414,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "metrics"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddbb68b0f5966fd46a635378ab73f7b65b2023f4e8b2d9cb85bc4c2cc186b395"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "metrics-exporter-prometheus"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1422,7 +1432,7 @@ dependencies = [
  "base64 0.22.1",
  "evmap",
  "indexmap",
- "metrics",
+ "metrics 0.24.6",
  "metrics-util",
  "quanta",
  "thiserror",
@@ -1437,7 +1447,7 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "hashbrown 0.16.1",
- "metrics",
+ "metrics 0.24.6",
  "quanta",
  "rand 0.9.5",
  "rand_xoshiro",
@@ -2012,7 +2022,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "http",
- "metrics",
+ "metrics 0.24.6",
  "percent-encoding",
  "praxis-proxy-tls",
  "quixotic-plecostomus-core",
@@ -2041,7 +2051,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "http",
- "metrics",
+ "metrics 0.24.6",
  "parking_lot 0.12.5",
  "percent-encoding",
  "praxis-policy",
@@ -2073,7 +2083,7 @@ dependencies = [
  "futures",
  "h2",
  "http",
- "metrics",
+ "metrics 0.24.6",
  "metrics-exporter-prometheus",
  "praxis-proxy-core",
  "praxis-proxy-filter",
