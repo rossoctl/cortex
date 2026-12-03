@@ -135,6 +135,8 @@ From the worktree root:
 (cd cmd/agentop && GOWORK=off go vet ./... && test -z "$(gofmt -l tui)") && scripts/dev/go-test-shards.sh -race cmd/agentop/tui && (cd cmd/cortex && GOWORK=off go build ./...) && pre-commit run --from-ref d5eaaa5c23467a6cb158f17aa17c7986a718c057 --to-ref HEAD
 ```
 
+Reviewer check (2026-12-03, on base `d5eaaa5c2`): `GOWORK=off go vet ./...` and `gofmt -l tui`, both from `cmd/agentop`, pass with no change to how they are called. The test, build and pre-commit steps were not run here.
+
 ## For a human after review
 
 Needs: T1.
