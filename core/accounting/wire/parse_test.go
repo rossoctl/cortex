@@ -487,3 +487,25 @@ func TestParse_MarkBreakpoints(t *testing.T) {
 		})
 	}
 }
+
+// TestAllMarksAsk1hReadsResponsesBody pins the fix for rossoctl/cortex#2272 (bug 1 of 2): Cortex's
+// own prior copy of AllMarksAsk1h read the raw top-level tools/system/messages keys directly, so a
+// Responses body (whose content sits under "input"/"instructions" instead) always came back
+// false, even with a 1h mark present. accountant/host/wire.AllMarksAsk1h folds the Responses pair
+// into system/messages first (the same scan Parse itself uses), so this now sees the mark.
+func TestAllMarksAsk1hReadsResponsesBody(t *testing.T) {
+	raw := []byte(`{"instructions":"s","input":[{"role":"user","content":[{"type":"input_text","text":"q","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}`)
+	if !AllMarksAsk1h(raw) {
+		t.Fatal("want true: the Responses body's only mark asks for 1h")
+	}
+	// A lone 5m mark in the same shape must not be reported as all-1h.
+	raw5m := []byte(`{"instructions":"s","input":[{"role":"user","content":[{"type":"input_text","text":"q","cache_control":{"type":"ephemeral"}}]}]}`)
+	if AllMarksAsk1h(raw5m) {
+		t.Fatal("want false: the Responses body's only mark asks for 5m, not 1h")
+	}
+}
+
+// The cortex#2272 position-size fix (bug 2 of 2: a bare int32(size) wrapped negative for a position over
+// 2 GiB) lives in accountant/host/wire's clamp32, and accountant's TestClamp32 pins it at and over
+// math.MaxInt32 without allocating. A Cortex test through ParseCounted would need a 2 GiB body and over
+// 5 GiB of RAM, which the CI runner does not have.

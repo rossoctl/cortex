@@ -96,11 +96,14 @@ func noSumFailure(t *testing.T, res accountant.Result) {
 }
 
 // A system block count change is a change this reporter cannot explain (context-guru no longer
-// splits a system block; see cg:cachesplit: removal, cortex#2198): systemOps returns nil, and the
-// sum check sends the request to the no-saving fallback, as for any unexplained change.
+// splits a system block; see cg:cachesplit: removal, cortex#2198): envelopeOps returns nil for the
+// system section's change, and the sum check sends the request to the no-saving fallback, as for
+// any unexplained change.
 func TestSystemOps_CountChangeReturnsNil(t *testing.T) {
-	if ops := systemOps([]string{`"a"`}, []string{`"a1"`, `"a2"`}); ops != nil {
-		t.Fatalf("ops = %+v, want nil", ops)
+	client := body(smallTool, `["a"]`)
+	forwarded := body(smallTool, `["a1","a2"]`)
+	if got := envelopeOps(client, forwarded); got != nil {
+		t.Fatalf("ops = %+v, want nil", got)
 	}
 }
 
@@ -152,6 +155,65 @@ func TestEnvelope_MessagesOnlyChangeReportsNoEnvelopeOp(t *testing.T) {
 	// Nor for a body with no conversation, which the accountant does not record.
 	if got := envelopeOps([]byte(`{"tools":[`+bigTool+`]}`), []byte(`{"tools":[]}`)); got != nil {
 		t.Errorf("no messages: envelopeOps = %+v, want nil", got)
+	}
+}
+
+// A top-level cache_control relabel to 1h (automatic caching) moves no section bytes, so neither
+// toolsOps nor systemOps ever saw it: the plugin's old hand-written reporter (this file, before
+// this port) had no code path that read the body's root cache_control at all, so this change went
+// unreported and the sum check never booked the 1h premium for it (rossoctl/cortex#2278).
+// wire.EnvelopeOps' rootTTLOps closes that gap; this pins the fixed behavior.
+func TestEnvelope_RootCacheControlRelabelBooksHeadTTL(t *testing.T) {
+	sys := `[{"type":"text","text":"sys"}]`
+	client := []byte(`{"cache_control":{"type":"ephemeral"},"system":` + sys + `,"messages":` + string(convo) + `}`)
+	forwarded := []byte(`{"cache_control":{"type":"ephemeral","ttl":"1h"},"system":` + sys + `,"messages":` + string(convo) + `}`)
+	ops := envelopeOps(client, forwarded)
+	if len(ops) != 1 {
+		t.Fatalf("ops = %+v, want one headttl op for the root relabel", ops)
+	}
+	if ops[0].Operator != "context-guru.headttl" || ops[0].At.Section != accountant.SectionSystem || ops[0].At.Index != 0 {
+		t.Errorf("root relabel op = %+v", ops[0])
+	}
+	if !strings.HasPrefix(ops[0].ChangeID, "headttl:root:") {
+		t.Errorf("root relabel ChangeID = %q, want the headttl:root: prefix (not namespaced by cg:, same on every host)", ops[0].ChangeID)
+	}
+}
+
+// Two system blocks with the same text (but different in-place changes) must keep two ChangeIDs:
+// the plugin's old hand-written reporter hashed only the text ("headttl:"+hash(text) for a
+// relabel, "system-rewritten:"+hash(text) for any other in-place edit), with no block index, so
+// two blocks with identical starting text collided on the same ChangeID. wire.EnvelopeOps keys
+// both forms by the block's own index (found during context-guru#1622's review); this pins the
+// fixed, collision-free behavior for Cortex too.
+func TestEnvelope_RepeatedSystemBlockTextKeepsDistinctChangeIDs(t *testing.T) {
+	same := `{"type":"text","text":"dup","cache_control":{"type":"ephemeral"}}`
+	relabelled := `{"type":"text","text":"dup","cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	rewritten := `{"type":"text","text":"dup2"}`
+	client := []byte(`{"system":[` + same + `,` + same + `],"messages":` + string(convo) + `}`)
+	forwarded := []byte(`{"system":[` + relabelled + `,` + rewritten + `],"messages":` + string(convo) + `}`)
+	ops := envelopeOps(client, forwarded)
+	if len(ops) != 2 {
+		t.Fatalf("ops = %+v, want a headttl relabel at index 0 and a toolfilter rewrite at index 1", ops)
+	}
+	byIdx := map[int]accountant.Operation{}
+	for _, op := range ops {
+		byIdx[op.At.Index] = op
+	}
+	relabel, rewrite := byIdx[0], byIdx[1]
+	if relabel.Operator != "context-guru.headttl" {
+		t.Errorf("index 0 op = %+v, want headttl", relabel)
+	}
+	if rewrite.Operator != "context-guru.toolfilter" {
+		t.Errorf("index 1 op = %+v, want toolfilter", rewrite)
+	}
+	if relabel.ChangeID == rewrite.ChangeID {
+		t.Errorf("both blocks started with the same text and got the same ChangeID (%q): a collision the old reporter had, now must not", relabel.ChangeID)
+	}
+	if !strings.Contains(relabel.ChangeID, "headttl:0:") {
+		t.Errorf("relabel ChangeID = %q, want the block index (0) in it", relabel.ChangeID)
+	}
+	if !strings.Contains(rewrite.ChangeID, "system-rewritten:1:") {
+		t.Errorf("rewrite ChangeID = %q, want the block index (1) in it", rewrite.ChangeID)
 	}
 }
 
