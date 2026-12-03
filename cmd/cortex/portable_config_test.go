@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/config"
@@ -307,5 +309,80 @@ func TestWritePortableDescriptor_RefusesWhileAnotherProcessServes(t *testing.T) 
 	}
 	if got := portableRecordedPID(p); got != os.Getpid() {
 		t.Errorf("pid file says %d after the start, want %d", got, os.Getpid())
+	}
+}
+
+// TestPortablePIDProbeAlive_OnlyKnownAbsenceIsDead. A probe that fails for any other
+// reason -- Windows' ERROR_ACCESS_DENIED for a process this user may not open, EPERM in
+// a sandbox -- counts as alive, because a false "dead" is the overwrite of a running
+// server's records that the guard exists to stop.
+func TestPortablePIDProbeAlive_OnlyKnownAbsenceIsDead(t *testing.T) {
+	accessDenied := &os.SyscallError{Syscall: "OpenProcess", Err: syscall.Errno(5)}
+	invalidParam := &os.SyscallError{Syscall: "OpenProcess", Err: windowsErrorInvalidParameter}
+	for _, c := range []struct {
+		goos string
+		err  error
+		want bool
+	}{
+		{"linux", nil, true},
+		{"linux", os.ErrProcessDone, false},
+		{"linux", syscall.ESRCH, false},
+		{"darwin", syscall.EPERM, true},
+		{"windows", nil, true},
+		{"windows", invalidParam, false},
+		{"windows", accessDenied, true},
+		{"windows", errors.New("anything else"), true},
+	} {
+		if got := portablePIDProbeAlive(c.goos, c.err); got != c.want {
+			t.Errorf("portablePIDProbeAlive(%s, %v) = %v, want %v", c.goos, c.err, got, c.want)
+		}
+	}
+}
+
+// TestSetupPortable_TakesTheBlockFromTheConfigNotTheDescriptor. The proxy binds what the
+// config says, so a reused directory's block comes from there: a descriptor that
+// disagrees -- written by an older build, or left from before a hand edit that moved the
+// whole block -- is corrected rather than trusted, and a config whose listeners are not
+// one block is refused, since the descriptor can only record a block.
+func TestSetupPortable_TakesTheBlockFromTheConfigNotTheDescriptor(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var out strings.Builder
+	first, err := setupPortable(&out, strings.NewReader(""), true, portable.PortsFrom(49200), true, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("first run: %v\n%s", err, out.String())
+	}
+	p := first.Paths
+
+	// A descriptor that says the default block while the config binds 49200.
+	if err := writePortableDescriptor(p, portable.DefaultPorts()); err != nil {
+		t.Fatal(err)
+	}
+	again, err := setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if again.Ports.Base != 49200 {
+		t.Errorf("a stale descriptor decided the block: %d, but the config binds 49200", again.Ports.Base)
+	}
+	if d, _ := portable.ReadDescriptor(p.Descriptor); d.PortBase != 49200 {
+		t.Errorf("the descriptor still records %d after a run on 49200", d.PortBase)
+	}
+
+	// One listener moved by hand: not a block, so refused, naming the key.
+	body, err := os.ReadFile(p.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(string(body), "health_addr: "+portable.Addr(49204), "health_addr: "+portable.Addr(49999), 1)
+	if edited == string(body) {
+		t.Fatal("the test could not find health_addr in the generated config")
+	}
+	if err := os.WriteFile(p.Config, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+	if err == nil || !strings.Contains(err.Error(), "listener.health_addr") {
+		t.Errorf("a config with one listener moved out of the block: err = %v, want a refusal naming "+
+			"listener.health_addr", err)
 	}
 }

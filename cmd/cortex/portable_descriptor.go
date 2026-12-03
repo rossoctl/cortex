@@ -107,12 +107,31 @@ func portablePIDAlive(pid int) bool { return portablePIDAliveFn(pid) }
 // for a pid it does not own.
 var portablePIDAliveFn = func(pid int) bool {
 	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return false // Windows: no such process
+	if err == nil && runtime.GOOS != "windows" {
+		// Unix FindProcess always succeeds; signal 0 is the probe.
+		err = proc.Signal(syscall.Signal(0))
 	}
-	if runtime.GOOS == "windows" {
-		return true // FindProcess opened it, so it exists
-	}
-	err = proc.Signal(syscall.Signal(0))
-	return err == nil || !errors.Is(err, os.ErrProcessDone)
+	return portablePIDProbeAlive(runtime.GOOS, err)
 }
+
+// portablePIDProbeAlive reads a probe's result: ALIVE unless the error says the process
+// is known to be absent. On Windows FindProcess itself is the probe, and it fails for a
+// process this user may not open (ERROR_ACCESS_DENIED) as well as for one that does not
+// exist (ERROR_INVALID_PARAMETER); only the second is absence.
+func portablePIDProbeAlive(goos string, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, os.ErrProcessDone):
+		return false
+	case goos != "windows" && errors.Is(err, syscall.ESRCH):
+		return false
+	case goos == "windows" && errors.Is(err, windowsErrorInvalidParameter):
+		return false
+	}
+	return true
+}
+
+// windowsErrorInvalidParameter is ERROR_INVALID_PARAMETER, what Windows' OpenProcess
+// returns for a pid that names no process. A literal, so this file needs no build tag.
+const windowsErrorInvalidParameter = syscall.Errno(87)

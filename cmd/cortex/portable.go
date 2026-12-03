@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
+	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/portable"
 )
@@ -98,15 +101,21 @@ func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.P
 	}
 	if existing.ours {
 		if _, cerr := os.Stat(p.Config); cerr == nil {
-			if portsGiven && ports.Base != existing.ports.Base {
-				return portableSetupResult{}, fmt.Errorf("portable mode: --portable-port-base %d, but "+
-					"%s was written for ports %d-%d and a reused directory keeps its config, so the "+
-					"flag would be ignored and every client would look for the proxy in the wrong "+
-					"place. Run without the flag to use %d-%d, or delete %s to regenerate it for %d",
-					ports.Base, p.Config, existing.ports.Base, existing.ports.Health,
-					existing.ports.Base, existing.ports.Health, p.Config, ports.Base)
+			// From the CONFIG, which is what the proxy binds, not from the descriptor: a
+			// hand-edited listener, or a descriptor an older build wrote with the wrong
+			// block, would otherwise send every client to the wrong place.
+			kept, kerr := portableConfigPorts(p.Config)
+			if kerr != nil {
+				return portableSetupResult{}, kerr
 			}
-			ports = existing.ports
+			if portsGiven && ports.Base != kept.Base {
+				return portableSetupResult{}, fmt.Errorf("portable mode: --portable-port-base %d, but "+
+					"%s binds ports %d-%d and a reused directory keeps its config, so the flag would "+
+					"be ignored and every client would look for the proxy in the wrong place. Run "+
+					"without the flag to use %d-%d, or delete %s to regenerate it for %d",
+					ports.Base, p.Config, kept.Base, kept.Health, kept.Base, kept.Health, p.Config, ports.Base)
+			}
+			ports = kept
 		}
 	}
 
@@ -142,9 +151,6 @@ type portableDirStateResult struct {
 	// configWrittenFor is the directory the existing config's paths point at, from the
 	// descriptor. Different from Paths.Dir means the directory was copied or moved.
 	configWrittenFor string
-	// ports is the block the descriptor records, which is the block the existing config
-	// was written with.
-	ports portable.Ports
 }
 
 // portableDirState reads what is already at the portable path, and refuses a directory
@@ -163,7 +169,7 @@ func portableDirState(p portable.Paths) (portableDirStateResult, error) {
 	}
 	d, derr := portable.ReadDescriptor(p.Descriptor)
 	if derr == nil {
-		return portableDirStateResult{ours: true, configWrittenFor: d.Dir, ports: d.PortsOf()}, nil
+		return portableDirStateResult{ours: true, configWrittenFor: d.Dir}, nil
 	}
 	if len(entries) == 0 {
 		return portableDirStateResult{}, nil // an empty directory is as good as none
@@ -271,6 +277,40 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 	// Written BEFORE boot, so a start that then fails on a port still leaves a directory
 	// `--portable rm` can prove it owns.
 	return writePortableDescriptor(p, ports)
+}
+
+// portableConfigPorts is the block an existing portable config binds.
+//
+// The descriptor records a BLOCK (one base, five consecutive ports), and every client
+// derives its addresses from that base, so a config whose listeners are not one block --
+// one of them hand-edited -- is refused rather than recorded as something it is not.
+func portableConfigPorts(path string) (portable.Ports, error) {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return portable.Ports{}, fmt.Errorf("portable mode: %w", err)
+	}
+	_, fwd, err := net.SplitHostPort(cfg.Listener.ForwardProxyAddr)
+	base, aerr := strconv.Atoi(fwd)
+	if err != nil || aerr != nil {
+		return portable.Ports{}, fmt.Errorf("portable mode: %s: listener.forward_proxy_addr %q is "+
+			"not a host:port", path, cfg.Listener.ForwardProxyAddr)
+	}
+	want := portable.PortsFrom(base)
+	for _, c := range []struct{ key, got, want string }{
+		{"listener.session_api_addr", cfg.Listener.SessionAPIAddr, portable.Addr(want.SessionAPI)},
+		{"stats.address", cfg.Stats.StatsAddress, portable.Addr(want.Stats)},
+		{"listener.health_addr", cfg.Listener.HealthAddr, portable.Addr(want.Health)},
+		{"listener.transparent_proxy_addr", cfg.Listener.TransparentProxyAddr, portable.Addr(want.Transparent)},
+	} {
+		if c.got != c.want {
+			return portable.Ports{}, fmt.Errorf("portable mode: %s: %s is %q, but with "+
+				"forward_proxy_addr on %d it must be %q. Portable mode records one block of five "+
+				"consecutive ports, which is how `exec`, `env` and `observe` find this proxy; to "+
+				"move the block, delete %s and start with --portable-port-base",
+				path, c.key, c.got, base, c.want, path)
+		}
+	}
+	return want, nil
 }
 
 // portableContextGuruAvailable reports whether this build registered context-guru, so the
