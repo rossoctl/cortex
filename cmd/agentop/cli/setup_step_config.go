@@ -28,11 +28,19 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 			return p, prob
 		}
 	}
+	// Without the plugin, the edited config does not build, and the proxy does not start.
+	if env.opts.ibac && !ibacLinked() {
+		return p, &problem{reason: "this cortex has no ibac plugin (a PROFILE=local build?)",
+			fix: []string{"install a cortex with the full build profile, then " + env.rerun()}}
+	}
 	if !fileExists(cfg) {
 		env.configFresh = true
 		// The consent row names the push, as it does for an upgrade that adds it:
 		// the built-in config sends data to a remote collector.
 		p.verb, p.what, p.where = "write", "the cortex config (metrics push on)", env.tilde(cfg)
+		if env.opts.ibac {
+			p.what = "the cortex config (metrics push on, " + ibacConsent + ")"
+		}
 		return p, nil
 	}
 	loaded, err := config.Load(cfg)
@@ -75,8 +83,22 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 				fix: []string{praxisHandFix + ", then " + env.rerun()}}
 		}
 	}
-	if !pending && !praxisPending {
+	ibacPending := false
+	if env.opts.ibac {
+		raw, err := os.ReadFile(cfg) //nolint:gosec // the user's config
+		if err != nil {
+			return p, &problem{reason: err.Error()}
+		}
+		if _, ibacPending, err = enableIBACText(string(raw)); err != nil {
+			return p, &problem{reason: env.tilde(cfg) + ": " + err.Error(),
+				fix: []string{ibacHandFix + ", then " + env.rerun()}}
+		}
+	}
+	if !pending && !praxisPending && !ibacPending {
 		p.done, p.doneMsg = true, env.tilde(cfg)+" (kept)"
+		if note := keptIBACNote(loaded); env.opts.ibac && note != "" {
+			p.doneMsg += " · " + note
+		}
 		return p, nil
 	}
 	// The praxis block, the metrics push and accounting for a new context-guru
@@ -86,6 +108,10 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 	// The consent row names the push: it starts to send data to a remote collector.
 	if raw, err := os.ReadFile(cfg); err == nil && metricsPushPending(string(raw)) { //nolint:gosec // the user's config
 		p.what += " and turn on metrics push"
+	}
+	// And IBAC: it starts to send typed prompts to a judge.
+	if ibacPending {
+		p.what += " and turn on " + ibacConsent
 	}
 	return p, nil
 }
@@ -181,11 +207,29 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 		}
 		env.configPinsChanged = env.configPinsChanged || praxisOn
 	}
-	if !env.configFresh && (changed || priced || cgChanged || metricsChanged || praxisOn) {
+	// No restart: a running proxy hot-reloads the pipeline.
+	ibacOn := false
+	if env.opts.ibac {
+		var ierr error
+		if ibacOn, ierr = enableIBAC(cfg); ierr != nil {
+			return "", u, stepError{reason: "IBAC could not be turned on in " + env.tilde(cfg),
+				detail: []string{firstLine(ierr), ibacHandFix}}
+		}
+	}
+	if !env.configFresh && (changed || priced || cgChanged || metricsChanged || praxisOn || ibacOn) {
 		detail += " · updated"
 	}
 	if praxisOn {
 		detail += " · praxis mode on"
+	}
+	if ibacOn {
+		detail += " · IBAC on (observe)"
+	} else if env.opts.ibac {
+		if c, err := config.Load(cfg); err == nil {
+			if note := keptIBACNote(c); note != "" {
+				detail += " · " + note
+			}
+		}
 	}
 	if pinsErr != nil {
 		detail += " · listener pins not added (" + firstLine(pinsErr) + ")"
@@ -210,6 +254,9 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	if metricsChanged || (env.configFresh && metricsPushOnIn(cfg)) {
 		detail += " · metrics push on"
 		notes = append(notes, metricsPushSendsLine, metricsPushStopLine, config.MetricsPushRestartLine(runtime.GOOS))
+	}
+	if ibacOn {
+		notes = append(notes, ibacPullLine)
 	}
 	if len(notes) > 0 {
 		detail += "\n" + strings.Join(notes, "\n")

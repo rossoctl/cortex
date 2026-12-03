@@ -20,6 +20,7 @@ type setupOptions struct {
 	noModifyPath   bool
 	restart        bool
 	praxis         bool // add praxis: {enabled: true} to the config
+	ibac           bool // add an ibac entry in observe mode to pipeline.outbound
 	handoffBytes   int64
 	handoffSeconds int
 }
