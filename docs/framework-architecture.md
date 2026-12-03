@@ -1092,6 +1092,19 @@ A bool. The default is `false`. Restart to apply. When it is `true`, every
 refuses the field together with a non-empty `pipeline.inbound`. Use it for an
 egress gateway that the agent cannot bypass.
 
+#### Recording every outbound request (`listener.ext_proc_record_all`)
+
+A bool. The default is `false`. Restart to apply. By default, the `ext_proc`
+listener records an outbound request only when a parser or a plugin marks it:
+a model call, an MCP call, or a plugin's invocation or data. A plain request
+from a tool, such as `curl` or `git`, leaves no row. When the field is `true`,
+the listener records every outbound request and its response, as the forward
+proxy does. A `skip_hosts` match still records nothing.
+
+Use it at an egress gateway, to see the agent's own traffic. Each row takes
+memory, and disk when `session.archive` is on. A request with no session claim
+files under the active session.
+
 #### Reading the requester from a header (`listener.ext_proc_identity_header`)
 
 A string. The default is empty, which means off. Restart to apply. On the

@@ -361,6 +361,7 @@ func main() {
 		SessionIDHeaders:     cfg.Session.IDHeaders,
 		IdentityHeader:       cfg.Listener.ExtProcIdentityHeader,
 		OutboundOnly:         cfg.Listener.ExtProcOutboundOnly,
+		RecordAll:            cfg.Listener.ExtProcRecordAll,
 		StampMaxNewPerMinute: cfg.Session.StampNewPerMinute(),
 	}
 	setExtProcBodyMode(extProcSrv, cfg, slog.Default())

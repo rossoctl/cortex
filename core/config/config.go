@@ -1248,6 +1248,13 @@ type ListenerConfig struct {
 	// would never run. Restart-only.
 	ExtProcOutboundOnly bool `yaml:"ext_proc_outbound_only,omitempty" json:"ext_proc_outbound_only,omitempty"`
 
+	// ExtProcRecordAll makes the ext_proc listener record every outbound request and its
+	// response, as the forward proxy does: also one that no parser or plugin marked, such
+	// as a tool's curl or git at an egress gateway. Off by default: such a request leaves
+	// no row. Each row takes memory and, with session.archive, disk. skip_hosts still
+	// records nothing. Restart-only.
+	ExtProcRecordAll bool `yaml:"ext_proc_record_all,omitempty" json:"ext_proc_record_all,omitempty"`
+
 	// ExtProcIdentityHeader names the request header from which the ext_proc listener
 	// takes the requester's identity (the subject) on the outbound path. The listener
 	// removes the header before the request goes upstream. Set it only when an
