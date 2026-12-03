@@ -422,19 +422,24 @@ func cortexDirNeededBy(rs []removal) []string {
 // Cortex's: disable without the record deletes every managed key, a corporate
 // proxy and CA included. An older relative entry names a file uninstall cannot
 // find, so its row names it, keeps it and the earlier values it holds, and is
-// left behind.
+// left behind. A record that is there but cannot be read is kept, and so is
+// ~/.cortex under --purge: see keepUnreadableRecord.
 func planUnrouteClaudeCode(env *setupEnv) []removal {
 	state, def := filepath.Join(env.home, stateRel), filepath.Join(env.home, settingsRel)
 	named, older := recordedFiles(env)
 	var rs []removal
+	_, recErr := readState(state)
+	if recErr != nil {
+		rs = append(rs, keepUnreadableRecord(env, state, recErr))
+	}
 	for _, s := range named {
 		rs = append(rs, unrouteClaudeCode(env, s, state))
 	}
 	if !slices.ContainsFunc(named, func(s string) bool { return samePath(s, def) }) && cortexProxyIn(env, def) {
 		// Without a record of its own: it restores nothing, and leaves the record
-		// alone unless the record names no file, as one that cannot be read does.
+		// alone unless the record names no file. An unreadable record stays too.
 		record := ""
-		if len(named) == 0 {
+		if len(named) == 0 && recErr == nil {
 			record = state
 		}
 		rs = append(rs, unrouteClaudeCode(env, def, record))
@@ -476,6 +481,27 @@ func keepOlderEntry(env *setupEnv, rel, state string) removal {
 			fix:  fix,
 		},
 		needsCortexDir: entry + " holds that file's earlier values",
+	}
+}
+
+// keepUnreadableRecord is the row for an ownership record that is there and cannot
+// be read. Uninstall then cannot find the project files the record names, which
+// can still point into ~/.cortex, and the record is the only copy of what each file
+// held before enable. So the record stays, and --purge keeps ~/.cortex for it (#1955).
+func keepUnreadableRecord(env *setupEnv, state string, err error) removal {
+	rec := env.tilde(state)
+	return removal{
+		label: "unrouted",
+		keep: &kept{
+			what: "Cortex's Claude Code record " + rec,
+			why:  "uninstall cannot read it, so it cannot find every settings file Cortex changed or put back what they held (" + err.Error() + ")",
+			left: rec,
+			fix: []string{
+				`in each settings file ` + rec + ` names, restore each "env" key whose "prior" is not null, and remove each other key that still points at Cortex`,
+				"then delete " + rec,
+			},
+		},
+		needsCortexDir: rec + " cannot be read and holds what Claude Code's settings files had before enable",
 	}
 }
 
@@ -790,10 +816,14 @@ func planUnrouteCodex(env *setupEnv) []removal {
 	// about what enable wrote (codexValues).
 	want := codexValues(env.configPath())
 	named := ""
-	if st, err := readState(state); err == nil && st != nil {
+	st, recErr := readState(state)
+	if st != nil {
 		named = st.Settings
 	}
 	var rs []removal
+	if recErr != nil {
+		rs = append(rs, keepUnreadableCodexRecord(env, state, recErr))
+	}
 	switch {
 	case named == "":
 	case !filepath.IsAbs(named):
@@ -803,14 +833,36 @@ func planUnrouteCodex(env *setupEnv) []removal {
 	}
 	if (named == "" || !filepath.IsAbs(named) || !samePath(named, def)) && codexProxyIn(def, want) {
 		// Without a record of its own: it restores nothing, and leaves the record alone
-		// unless the record names no file, as one that cannot be read does.
+		// unless the record names no file.
 		record := ""
-		if named == "" {
+		if named == "" && recErr == nil {
 			record = state
 		}
 		rs = append(rs, unrouteCodex(env, def, record, want))
 	}
 	return rs
+}
+
+// keepUnreadableCodexRecord is the row for Codex's record when it is there and cannot be
+// read, as keepUnreadableRecord is for Claude Code's (#1955).
+func keepUnreadableCodexRecord(env *setupEnv, state string, err error) removal {
+	rec := env.tilde(state)
+	return removal{
+		label: "unrouted",
+		keep: &kept{
+			what: "Codex's record " + rec,
+			why:  "uninstall cannot read it, so it cannot find the file Cortex changed (" + err.Error() + ")",
+			left: rec,
+			fix: []string{
+				`in the file ` + rec + ` names under "settings", restore each key whose "prior" is not null, and remove each other line of ` +
+					strings.Join(codexKeys, ", ") + " that still points at Cortex",
+				"then stop Codex's auto-updater and wait for it to exit: " + codexUpdaterStopByHand + "; " + codexUpdaterWaitByHand,
+				"then, if Codex's app-server runs: " + codexHomeEnv + "=<that file's directory> " + codexDaemonRestartCmd,
+				"then delete " + rec,
+			},
+		},
+		needsCortexDir: rec + " cannot be read and names a file that may still point into it",
+	}
 }
 
 // keepRelativeCodexEntry is the row for a record that names its dotenv file by a relative

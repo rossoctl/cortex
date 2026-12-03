@@ -270,7 +270,10 @@ a file inside the directory once it has finished, the whole directory stays, and
 `purged` row says which key. That covers a key it left behind *and* one it put back,
 because a value of your own under `~/.cortex` — a CA file you keep there yourself — is
 one enable adopts as Cortex's and uninstall hands back to you. Delete the directory
-yourself once nothing points into it. Doing the removal by hand, as this section does,
+yourself once nothing points into it. `--purge` also keeps `~/.cortex` when Cortex's
+record of the settings files it changed, `~/.cortex/claude-code-state.json`, cannot be
+read. Without the record, uninstall cannot find every file that still points into the
+directory, and the record holds what those files had before enable. Doing the removal by hand, as this section does,
 there is nothing to do that for you — check the keys you changed before you `rm -rf`.
 
 If you configured OpenCode, its background service's environment holds the same kind of
