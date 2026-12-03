@@ -33,10 +33,10 @@ type ConfigChange struct {
 	// Plugin whose config: holds Before, as Match picks one, and ahead of the
 	// comments directly above it. No such entry: the end of Chain.
 	Before map[string]string
-	// BeforePlugin, with CreatePlugin and no Before, puts a created entry ahead of
-	// the entry with this name, and ahead of the comments directly above it. No
-	// such entry: the end of Chain.
-	BeforePlugin string
+	// AfterEntries, with CreatePlugin and no Before, puts a created entry after the
+	// first AfterEntries entries of Chain, ahead of the comments directly above the
+	// next entry. Zero, or no next entry: the end of Chain.
+	AfterEntries int
 	// OnError, with CreatePlugin, writes `on_error: <OnError>` in a created entry.
 	// An existing entry keeps its own.
 	OnError string
@@ -159,10 +159,8 @@ func SetPluginConfig(src []byte, ch ConfigChange) ([]byte, error) {
 			if before, err = findEntry(lines, plugins, ch.Plugin, ch.Before); err != nil {
 				return nil, err
 			}
-		} else if ch.BeforePlugin != "" {
-			if before, err = findEntry(lines, plugins, ch.BeforePlugin, nil); err != nil {
-				return nil, err
-			}
+		} else if ch.AfterEntries > 0 && ch.AfterEntries < len(plugins.Content) {
+			before = plugins.Content[ch.AfterEntries]
 		}
 		out, err = insertEntry(lines, plugins, ch, before)
 	default:

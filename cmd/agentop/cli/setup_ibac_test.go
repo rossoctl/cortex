@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,24 +113,140 @@ func TestEnableIBACText_GoesAfterTheLastParser(t *testing.T) {
 	}
 }
 
-func TestEnableIBACText_RefusesAWriterBeforeTheParsers(t *testing.T) {
-	src := praxisBase + "pipeline:\n  outbound:\n    plugins:\n      - name: tool-prune\n      - name: inference-parser\n"
-	if _, _, err := enableIBACText(src); err == nil {
-		t.Error("no error for tool-prune ahead of the parsers")
+// The entry after the last parser is found by its place: two entries that share its name, or a
+// bare name, do not stop the edit. A plugin ahead of the parsers is not setup's to judge.
+func TestEnableIBACText_PlacesByPosition(t *testing.T) {
+	const scripts = "      - name: script\n        config:\n          dir: a\n      - name: script\n        config:\n          dir: b\n"
+	for _, tail := range []string{scripts, "      - tool-prune\n"} {
+		out, changed, err := enableIBACText(ibacChainHead + tail)
+		if err != nil || !changed || out != ibacChainHead+ibacEntry+tail {
+			t.Errorf("changed=%v err=%v out =\n%s", changed, err, out)
+		}
 	}
+	head := praxisBase + "pipeline:\n  outbound:\n    plugins:\n      - name: token-exchange\n      - name: inference-parser\n"
+	if out, changed, err := enableIBACText(head); err != nil || !changed || out != head+ibacEntry {
+		t.Errorf("token-exchange ahead of the parsers: changed=%v err=%v out =\n%s", changed, err, out)
+	}
+}
+
+func TestEnableIBACText_RefusesAChainWithNoParser(t *testing.T) {
 	if _, _, err := enableIBACText(praxisBase + "pipeline:\n  outbound:\n    plugins:\n      - name: tool-prune\n"); err == nil {
 		t.Error("no error for a chain with no parser")
 	}
 }
 
-func TestIBACVerify_RefusesAWriterBeforeIBAC(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Pipeline.Outbound.Plugins = []config.PluginEntry{{Name: "inference-parser"}, {Name: "tool-prune"}, {Name: "ibac"}}
-	if err := ibacVerify(cfg); err == nil {
-		t.Error("no error for tool-prune ahead of ibac")
+func TestKeptIBACNote(t *testing.T) {
+	for _, tc := range []struct{ entry, want string }{
+		{ibacEntry, ""},
+		{"      - name: ibac\n        on_error: off\n", "ibac entry kept, and it is off (on_error: off)"},
+		{"      - ibac\n", "ibac entry kept, and it does not judge tool calls (judge_tool_calls is not true)"},
+		{"      - name: ibac\n        config:\n          judge_tool_calls: false\n",
+			"ibac entry kept, and it does not judge tool calls (judge_tool_calls is not true)"},
+	} {
+		if got := keptIBACNote(loadText(t, ibacChainHead+tc.entry)); got != tc.want {
+			t.Errorf("%q: note %q, want %q", tc.entry, got, tc.want)
+		}
 	}
-	cfg.Pipeline.Outbound.Plugins = []config.PluginEntry{{Name: "inference-parser"}, {Name: "ibac"}, {Name: "tool-prune"}}
-	if err := ibacVerify(cfg); err != nil {
-		t.Errorf("err %v", err)
+	if got := keptIBACNote(loadText(t, ibacChainHead)); got != "" {
+		t.Errorf("no ibac entry: note %q", got)
+	}
+}
+
+// ibacStepEnv is a setup env for --ibac whose config has no other pending change.
+func ibacStepEnv(t *testing.T, chain string) *setupEnv {
+	t.Helper()
+	env := configEnv(t)
+	env.opts.ibac = true
+	linked := ibacLinked
+	ibacLinked = func() bool { return true }
+	t.Cleanup(func() { ibacLinked = linked })
+	writeExe(t, env.configPath(), ibacChainHead+chain)
+	for _, m := range []func(string, io.Writer) (bool, error){migrateConfig, migrateBobPricing, migrateMetricsPush} {
+		if _, err := m(env.configPath(), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := migrateContextGuru(env.configPath(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func TestConfigStepTurnsOnIBAC(t *testing.T) {
+	env := ibacStepEnv(t, ibacGuru)
+	old, _ := os.ReadFile(env.configPath())
+	p, prob := configStep{}.plan(env)
+	if prob != nil || p.verb != "update" || p.what != "the cortex config and turn on "+ibacConsent || env.configPinsPending {
+		t.Fatalf("plan = %+v %v pinsPending=%v", p, prob, env.configPinsPending)
+	}
+	detail, u, err := configStep{}.apply(env, nil)
+	if want := "~/.cortex/config.yaml · updated · IBAC on (observe)\n" + ibacPullLine; err != nil || detail != want {
+		t.Fatalf("apply = %q %v, want %q", detail, err, want)
+	}
+	if b, _ := os.ReadFile(env.configPath()); keptIBAC(loadText(t, string(b))) == nil {
+		t.Error("no ibac entry after apply")
+	}
+	if p, prob := (configStep{}).plan(env); prob != nil || !p.done || p.doneMsg != "~/.cortex/config.yaml (kept)" {
+		t.Errorf("a second run = %+v %v", p, prob)
+	}
+	if err := u.fn(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(env.configPath()); !bytes.Equal(b, old) {
+		t.Errorf("undo left %q, want %q", b, old)
+	}
+}
+
+func TestConfigStepSaysWhatAKeptIBACEntryDoesNot(t *testing.T) {
+	env := ibacStepEnv(t, "      - name: ibac\n        on_error: off\n"+ibacGuru)
+	if p, prob := (configStep{}).plan(env); prob != nil || !p.done ||
+		p.doneMsg != "~/.cortex/config.yaml (kept) · ibac entry kept, and it is off (on_error: off)" {
+		t.Errorf("plan = %+v %v", p, prob)
+	}
+	// With another change pending, the apply row says it.
+	b, _ := os.ReadFile(env.configPath())
+	writeExe(t, env.configPath(), strings.Replace(string(b), pushOff, "", 1))
+	if _, prob := (configStep{}).plan(env); prob != nil {
+		t.Fatal(prob)
+	}
+	detail, _, err := configStep{}.apply(env, nil)
+	if row, _, _ := strings.Cut(detail, "\n"); err != nil || !strings.Contains(row, " · ibac entry kept, and it is off (on_error: off) · ") {
+		t.Errorf("apply = %q %v", detail, err)
+	}
+}
+
+func TestConfigStepReportsAnIBACEditThatFails(t *testing.T) {
+	env := ibacStepEnv(t, ibacGuru)
+	if _, prob := (configStep{}).plan(env); prob != nil {
+		t.Fatal(prob)
+	}
+	// The chain loses its parsers between the plan and the apply.
+	writeExe(t, env.configPath(), praxisBase+"pipeline:\n  outbound:\n    plugins:\n      - name: tool-prune\n")
+	_, _, err := configStep{}.apply(env, nil)
+	var se stepError
+	if !asStepError(err, &se) || se.reason != "IBAC could not be turned on in ~/.cortex/config.yaml" {
+		t.Errorf("apply err = %v", err)
+	}
+}
+
+func TestConfigStepRefusesIBACWithoutThePlugin(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		env := ibacStepEnv(t, ibacGuru)
+		ibacLinked = func() bool { return false }
+		if fresh {
+			_ = os.Remove(env.configPath())
+		}
+		if _, prob := (configStep{}).plan(env); prob == nil || !strings.Contains(prob.reason, "no ibac plugin") {
+			t.Errorf("fresh=%v: problem = %+v", fresh, prob)
+		}
+	}
+}
+
+func TestConfigStepNamesIBACOnAFreshConfig(t *testing.T) {
+	env := ibacStepEnv(t, ibacGuru)
+	_ = os.Remove(env.configPath())
+	p, prob := configStep{}.plan(env)
+	if prob != nil || p.what != "the cortex config (metrics push on, "+ibacConsent+")" {
+		t.Errorf("plan = %+v %v", p, prob)
 	}
 }

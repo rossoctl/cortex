@@ -310,6 +310,7 @@ response. It records one timeline row on the response phase:
 
 Run `agentop setup --ibac`. It adds this entry to `pipeline.outbound`, directly after
 the last protocol parser. If the chain already has an `ibac` entry, setup keeps that entry.
+When the kept entry is off or does not judge tool calls, setup says so.
 The change hot-reloads.
 
 ```yaml
@@ -329,7 +330,8 @@ Pull the judge model first: `ollama pull granite4.2:8b`. To use a different
 model, change `judge_model`.
 
 The `ibac` plugin is in the `full` build profile (release tarballs and
-`make dev-install`). A `PROFILE=local` build does not have it.
+`make dev-install`). A `PROFILE=local` build does not have it, and `setup --ibac`
+refuses to run on such a build.
 
 ### Limits
 

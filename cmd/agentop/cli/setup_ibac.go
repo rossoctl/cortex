@@ -1,18 +1,39 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"slices"
 
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins"
 	"gopkg.in/yaml.v3"
 )
 
 // ibacHandFix is the fix when enableIBACText cannot edit the config.
 const ibacHandFix = "add an ibac entry to pipeline.outbound by hand (see docs/ibac-plugin.md)"
+
+// ibacJudgeEndpoint and ibacJudgeModel are what setup --ibac writes.
+const (
+	ibacJudgeEndpoint = "http://127.0.0.1:11434"
+	ibacJudgeModel    = "granite4.2:8b"
+)
+
+// ibacConsent names IBAC in the consent row: it sends typed prompts to the judge.
+const ibacConsent = "IBAC (it sends typed prompts to " + ibacJudgeEndpoint + ")"
+
+// ibacPullLine goes under the row when setup turns IBAC on.
+const ibacPullLine = "IBAC judges typed prompts and tool calls with " + ibacJudgeModel + " at " + ibacJudgeEndpoint +
+	". Pull the model first: ollama pull " + ibacJudgeModel
+
+// ibacLinked reports whether this cortex has the ibac plugin. Setup runs inside the cortex that
+// serves the config: the agentop shim execs the cortex beside it. A var, so tests can set it.
+// shortcut: an installed agentop run with --from checks itself, not the staged cortex; install.sh
+// runs the staged agentop, so the two are one binary there.
+var ibacLinked = func() bool { return slices.Contains(plugins.RegisteredPlugins(), "ibac") }
 
 // enableIBACText adds the ibac entry to src. changed is false when pipeline.outbound already
 // has an entry named ibac, whatever its on_error: the user's entry is kept.
@@ -20,50 +41,30 @@ func enableIBACText(src string) (out string, changed bool, err error) {
 	var doc struct {
 		Pipeline struct {
 			Outbound struct {
-				Plugins []yaml.Node `yaml:"plugins"`
+				Plugins []config.PluginEntry `yaml:"plugins"`
 			} `yaml:"outbound"`
 		} `yaml:"pipeline"`
 	}
-	before := ""
+	after := 0
 	// A src that does not decode is left to SetPluginConfig, which says why.
 	if yaml.Unmarshal([]byte(src), &doc) == nil {
-		names := make([]string, 0, len(doc.Pipeline.Outbound.Plugins))
-		for _, p := range doc.Pipeline.Outbound.Plugins {
-			// A bare name, `- ibac`, counts too: it is the user's entry.
-			var e struct {
-				Name string `yaml:"name"`
-			}
-			if p.Kind == yaml.ScalarNode {
-				e.Name = p.Value
-			} else {
-				_ = p.Decode(&e)
-			}
-			if e.Name == "ibac" {
+		// A body reader: it goes directly after the last parser, ahead of every body writer.
+		for i, p := range doc.Pipeline.Outbound.Plugins {
+			if p.Name == "ibac" {
 				return src, false, nil
 			}
-			names = append(names, e.Name)
-		}
-		// A body reader: it goes directly after the last parser, ahead of every body writer.
-		last := -1
-		for i, n := range names {
-			if slices.Contains(contextGuruParsers, n) {
-				last = i
+			if slices.Contains(contextGuruParsers, p.Name) {
+				after = i + 1
 			}
 		}
-		if last < 0 {
+		if after == 0 {
 			return "", false, errors.New("pipeline.outbound has no protocol parser for ibac to follow")
-		}
-		if err := ibacOrder(names[:last+1]); err != nil {
-			return "", false, err
-		}
-		if last+1 < len(names) {
-			before = names[last+1]
 		}
 	}
 	changes := []edit.ConfigChange{
-		{Path: []string{"judge_endpoint"}, Value: edit.ScalarValue("http://127.0.0.1:11434"),
-			CreatePlugin: true, BeforePlugin: before, OnError: "observe"},
-		{Path: []string{"judge_model"}, Value: edit.ScalarValue("granite4.2:8b")},
+		{Path: []string{"judge_endpoint"}, Value: edit.ScalarValue(ibacJudgeEndpoint),
+			CreatePlugin: true, AfterEntries: after, OnError: "observe"},
+		{Path: []string{"judge_model"}, Value: edit.ScalarValue(ibacJudgeModel)},
 		{Path: []string{"judge_tool_calls"}, Value: edit.BoolValue(true)},
 	}
 	b := []byte(src)
@@ -77,7 +78,7 @@ func enableIBACText(src string) (out string, changed bool, err error) {
 }
 
 // enableIBAC applies enableIBACText to the config at path, keeps the previous file, and writes
-// only a result that config.Load accepts and that ibacVerify accepts.
+// only a result that config.Load accepts and that holds an ibac entry.
 func enableIBAC(path string) (changed bool, err error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // the user's config
 	if err != nil {
@@ -90,32 +91,43 @@ func enableIBAC(path string) (changed bool, err error) {
 	if _, err := keepPreviousConfig(path, raw); err != nil {
 		return false, err
 	}
-	err = replaceConfig(path, out, ibacVerify)
+	err = replaceConfig(path, out, func(cfg *config.Config) error {
+		if keptIBAC(cfg) == nil {
+			return errors.New("the edit did not add an ibac entry")
+		}
+		return nil
+	})
 	return err == nil, err
 }
 
-// ibacVerify checks a candidate before the swap: the outbound chain holds ibac, and only
-// body readers come ahead of it (the reader-after-mutator rule that pipeline.New applies).
-func ibacVerify(cfg *config.Config) error {
-	names := make([]string, 0, len(cfg.Pipeline.Outbound.Plugins))
-	for _, e := range cfg.Pipeline.Outbound.Plugins {
+// keptIBAC is the outbound ibac entry of cfg, or nil.
+func keptIBAC(cfg *config.Config) *config.PluginEntry {
+	for i, e := range cfg.Pipeline.Outbound.Plugins {
 		if e.Name == "ibac" {
-			return ibacOrder(names)
-		}
-		names = append(names, e.Name)
-	}
-	return errors.New("the edit did not add an ibac entry")
-}
-
-// ibacOrder returns an error when an entry in ahead, the entries before ibac, is not a body
-// reader. shortcut: it also refuses a plugin that does not touch the body, because agentop
-// has no body-writer list; add one when such a plugin goes ahead of the parsers.
-func ibacOrder(ahead []string) error {
-	readers := config.BodyReaderPlugins()
-	for _, n := range ahead {
-		if !slices.Contains(readers, n) {
-			return fmt.Errorf("%s comes ahead of the protocol parsers, and ibac must come before every body writer", n)
+			return &cfg.Pipeline.Outbound.Plugins[i]
 		}
 	}
 	return nil
+}
+
+// keptIBACNote says what an ibac entry that setup kept does not do, or "" when it is on and
+// judges tool calls.
+func keptIBACNote(cfg *config.Config) string {
+	e := keptIBAC(cfg)
+	if e == nil {
+		return ""
+	}
+	if e.OnError.Resolved() == pipeline.ErrorPolicyOff {
+		return "ibac entry kept, and it is off (on_error: off)"
+	}
+	var c struct {
+		JudgeToolCalls bool `json:"judge_tool_calls"`
+	}
+	if len(e.Config) > 0 {
+		_ = json.Unmarshal(e.Config, &c) // config.Load decoded it already
+	}
+	if !c.JudgeToolCalls {
+		return "ibac entry kept, and it does not judge tool calls (judge_tool_calls is not true)"
+	}
+	return ""
 }
