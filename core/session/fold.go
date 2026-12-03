@@ -447,6 +447,8 @@ type foldJSON struct {
 	PluginSpendUnits           int64                `json:"pluginSpendUnits,omitempty"`
 	PluginSpendUnknownMicros   int64                `json:"pluginSpendUnknownMicros,omitempty"`
 	InteractionMicros          int64                `json:"interactionMicros,omitempty"`
+	CostAPIEquivalentMicros    int64                `json:"costApiEquivalentMicros,omitempty"`
+	CostUnknownMicros          int64                `json:"costUnknownMicros,omitempty"`
 	Units                      map[string]int       `json:"units,omitempty"`
 	PromptContext              *model.PromptContext `json:"promptContext,omitempty"`
 	// InferenceHost is absent from a session.json written before it existed, which decodes to "".
@@ -525,6 +527,8 @@ func (f *SummaryFold) MarshalJSON() ([]byte, error) {
 		PluginSpendUnits:           f.avoided.Figures.PluginSpendUnits,
 		PluginSpendUnknownMicros:   f.avoided.Figures.PluginSpendUnknownMicros,
 		InteractionMicros:          f.avoided.Figures.InteractionMicros,
+		CostAPIEquivalentMicros:    f.avoided.Figures.CostAPIEquivalentMicros,
+		CostUnknownMicros:          f.avoided.Figures.CostUnknownMicros,
 		Units:                      f.units,
 		PromptContext:              f.promptContext(),
 		InferenceHost:              f.inferenceHost,
@@ -569,6 +573,8 @@ func (f *SummaryFold) UnmarshalJSON(b []byte) error {
 			PluginSpendUnits:           j.PluginSpendUnits,
 			PluginSpendUnknownMicros:   j.PluginSpendUnknownMicros,
 			InteractionMicros:          j.InteractionMicros,
+			CostAPIEquivalentMicros:    j.CostAPIEquivalentMicros,
+			CostUnknownMicros:          j.CostUnknownMicros,
 		}},
 		units:           j.Units,
 		titleRank:       rankNone,

@@ -121,7 +121,12 @@ func (p *InferenceParser) settleCost(pctx *pipeline.Context) {
 	// publish. Publish itself cannot fail — it assigns two map keys — so there is no
 	// window here in which the latch is set and the figure is not out.
 	pipeline.SetState(pctx, costSettledKey, &settledOnce{})
-	settle.Publish(pctx, withAccountant(settle.NewRecord(settled, avoided), acct))
+	rec := withAccountant(settle.NewRecord(settled, avoided), acct)
+	if p.acct != nil {
+		// The billing mode the savings are priced on, so the cost is money only on an API key.
+		rec.Basis = p.acct.RequestBasis(pctx)
+	}
+	settle.Publish(pctx, rec)
 }
 
 // costSettledKey and settledOnce mark this request as already priced.

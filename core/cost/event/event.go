@@ -305,18 +305,15 @@ type Event struct {
 	// ping is counted in KeepAlivePings, never in Requests or the latency mean.
 	Purpose string `json:"purpose,omitempty"`
 
-	// Basis, Units and Estimated say what a keep-alive ping's spend (IsKeepAlive) may be summed
-	// with, as SpendRecord's fields of the same names do for a plugin's model call (design
-	// §5.7a): Basis follows the thread's billing mode, Units is the ping's tokens, output
-	// included, in usage-limit units on a subscriptionEquivalent ping, and Estimated is set on
-	// every non-usd ping. Figures books a usd ping's CostUSD as money (KeepAliveMicros), a
-	// subscriptionEquivalent one as KeepAliveUnits with its dollars as
-	// KeepAliveAPIEquivalentMicros, and an unknown one as KeepAliveUnknownMicros.
+	// Basis says what CostUSD may be summed with: only "usd" is money (design §5.7a). It follows
+	// the request's billing mode, the one the accountant prices its savings on. A ping's Basis
+	// follows its thread's. Figures books CostUSD by it: a usd record's as money (MoneyMicros), a
+	// subscriptionEquivalent one's as an API equivalent, an unknown one's apart. Empty is a record
+	// written before the split, or one no accountant classified, and reads as usd.
 	//
-	// SET ON A PING ONLY. An agent request's CostUSD keeps its meaning whatever its billing mode
-	// (design §5.7a scope), so these are empty on its record and no reader consults them there.
-	// An empty Basis on a ping is a record written before the split, booked as usd as it was
-	// then. ADDITIVE and omitempty.
+	// Units and Estimated are set on a ping only, as SpendRecord's fields of the same names: Units
+	// is the ping's tokens, output included, in usage-limit units on a subscriptionEquivalent ping,
+	// and Estimated is set on every non-usd ping. ADDITIVE and omitempty.
 	Basis     string  `json:"basis,omitempty"`
 	Units     float64 `json:"units,omitempty"`
 	Estimated bool    `json:"estimated,omitempty"`
@@ -591,6 +588,11 @@ type Figures struct {
 	KeepAliveUnits               int64
 	KeepAliveAPIEquivalentMicros int64
 	KeepAliveUnknownMicros       int64
+	// CostAPIEquivalentMicros is a subscriptionEquivalent request's own cost at API rates (not
+	// money), and CostUnknownMicros an unknown-billing request's. A usd request's cost is
+	// MoneyMicros, which the aggregates keep as CostMicros. Zero on a ping or a detached spend.
+	CostAPIEquivalentMicros int64
+	CostUnknownMicros       int64
 	// InteractionMicros is InteractionUSD in micros: the value of the tokens no operator owns on
 	// a rescued request. Money, basis "usd". Signed: a negative one is a cost. In no operator's
 	// figure and not in AvoidedMicros; a net saving adds it.
@@ -661,6 +663,13 @@ func (e Event) Figures() Figures {
 		PluginSpendUnits:           MilliUnits(spendUnits),
 		PluginSpendUnknownMicros:   pricing.MicrosOrZero(spendUnknown),
 		InteractionMicros:          pricing.SignedMicrosOrZero(e.InteractionUSD),
+	}
+	if !e.IsKeepAlive() && !e.IsDetachedSpend() && e.Priced() && !e.IsMoney() {
+		if e.Basis == BasisSubscriptionEquivalent {
+			f.CostAPIEquivalentMicros = e.Micros()
+		} else {
+			f.CostUnknownMicros = e.Micros()
+		}
 	}
 	if e.IsKeepAlive() && e.Priced() {
 		switch e.Basis {
@@ -754,6 +763,19 @@ func (e Event) Micros() int64 {
 		return 0
 	}
 	return m
+}
+
+// IsMoney reports whether CostUSD is money: Basis "usd", or empty for a record written before
+// the split or classified by no accountant.
+func (e Event) IsMoney() bool { return e.Basis == "" || e.Basis == BasisUSD }
+
+// MoneyMicros is Micros when CostUSD is money (IsMoney), else zero: the figure CostMicros keeps.
+// A subscription or unknown-billing request's cost is in Figures instead.
+func (e Event) MoneyMicros() int64 {
+	if !e.IsMoney() {
+		return 0
+	}
+	return e.Micros()
 }
 
 // TierCost is the modelled cost of one request, split by rate tier.

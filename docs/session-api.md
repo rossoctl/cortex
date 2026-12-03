@@ -86,19 +86,23 @@ knowing by name:
   milli-units, and their API-equivalent dollars, which are not money),
   `avoidedUnknownMicros` for savings whose billing mode is unknown, and
   `pluginSpendMicros`, `pluginSpendUnits`, `pluginSpendUnknownMicros` for the
-  operators' own model calls, which are not in `costMicros`.
-  `keepAliveMicros`, `keepAliveUnits`, `keepAliveApiEquivalentMicros`,
-  `keepAliveUnknownMicros` and `keepAlivePings` are the context-guru keep-alive
-  pings on the session's threads, split by basis as `/v1/usage` splits them. A
-  ping is not an event of the session: it is in no `eventCount`, `totalTokens`
-  or `costMicros`, and it does not refresh `updatedAt` or make the session
-  active. agentop's COST column shows `costMicros + keepAliveMicros`, and its
-  SAVED column is net of `keepAliveMicros`. These figures are the resident
+  operators' own model calls, which are not in `costMicros`. `keepAliveMicros`,
+  `keepAliveUnits`, `keepAliveApiEquivalentMicros`, `keepAliveUnknownMicros` and
+  `keepAlivePings` are the context-guru keep-alive pings on the session's
+  threads, split by basis as `/v1/usage` splits them. A ping is not an event of
+  the session: it is in no `eventCount`, `totalTokens` or `costMicros`, and it
+  does not refresh `updatedAt` or make the session active. `costMicros` is money
+  only: `costApiEquivalentMicros` and `costUnknownMicros` are the cost of the
+  session's requests on a subscription login (at API rates) and of unknown
+  billing. agentop's COST column shows `costMicros + keepAliveMicros`, or, for a
+  session with no money, that cost and its pings' labelled `API equiv` or
+  `unknown billing`.
+  Its SAVED column is net of `keepAliveMicros`. These figures are the resident
   session's own: the archive keeps events, so a session's pings from before a
-  restart are not in them. The billing mode
-  comes from the shape of the client's credential: a JWT-shaped bearer counts as
-  a subscription login, and an opaque bearer, a Gemini key or no credential as
-  unknown. See [`pricing.md`](pricing.md#cost-records).
+  restart are not in them. The billing mode comes from the shape of the client's
+  credential: a JWT-shaped bearer counts as a subscription login, and an opaque
+  bearer, a Gemini key or no credential as unknown. See
+  [`pricing.md`](pricing.md#cost-records).
 - **`inferenceServer`** — the name of the inference-router server that the
   request which set `inferenceHost` was routed to, from that request's
   `modify/routed` invocation. Empty when that request was not routed. It moves

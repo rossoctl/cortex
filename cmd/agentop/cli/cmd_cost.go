@@ -608,6 +608,10 @@ func writeCostSummary(snap *usage.Snapshot, stdout io.Writer, agent string, ownU
 		// on the caller's credential, so a headline without it understates the bill. The pings are
 		// in no request or token figure beside it; their own line below says how many there were.
 		headline = costIn(float64(money.SpendMicros(t))/1e6, unit)
+		// What the subscription and unknown-billing requests cost, beside the money, never in it.
+		if aside := money.CostAside(t, unit); aside != "" {
+			headline += " + " + aside
+		}
 	}
 	if mixed {
 		headline = fmt.Sprintf("%d units", len(snap.Currencies))
@@ -1290,8 +1294,14 @@ func writeCostBreakdown(snap *usage.Snapshot, stdout io.Writer, requested usage.
 			// about the unit a figure it does not have would be in.
 		case byUnit && isReportedUnit(snap.Currencies, label):
 			cost = costIn(float64(money.SpendMicros(c))/1e6, label)
+			if aside := money.CostAside(c, label); aside != "" {
+				cost += " + " + aside
+			}
 		case labelled:
 			cost = costIn(float64(money.SpendMicros(c))/1e6, unit)
+			if aside := money.CostAside(c, unit); aside != "" {
+				cost += " + " + aside
+			}
 		default:
 			cost = mixedCostCell
 			withheld = append(withheld, label)

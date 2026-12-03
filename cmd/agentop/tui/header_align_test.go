@@ -318,7 +318,7 @@ func lastInk(s string) int {
 // test makes that a checked property rather than a coincidence.
 func TestSessionsRightAligned_EveryNameResolvesToAColumn(t *testing.T) {
 	// The base columns plus every optional one, asked for at a width that seats them all.
-	cols := sessionsColumnsWith(200, true, true, true)
+	cols := sessionsColumnsWith(200, true, true, true, false)
 	for name := range sessionsRightAligned {
 		found := false
 		for _, c := range cols {

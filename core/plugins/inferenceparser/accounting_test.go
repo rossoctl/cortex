@@ -3,11 +3,15 @@ package inferenceparser
 import (
 	"context"
 	"encoding/json"
+	"github.com/rossoctl/cortex/core/cost/usage"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"math"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/accounting"
@@ -29,6 +33,8 @@ func (c *countingAccountant) Savings(*pipeline.Context) ([]event.Saving, account
 	c.calls++
 	return c.saving, c.extras, true
 }
+
+func (c *countingAccountant) RequestBasis(*pipeline.Context) string { return "" }
 
 // settleCost runs on every finalization path, and a listener can repeat a terminal frame, so it
 // can run more than once for one request. The accountant is asked once, at the first pass with
@@ -281,5 +287,114 @@ func TestSettleCost_PublishesTheCompactionRecord(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ev.Compaction, comp) {
 		t.Errorf("record Compaction = %+v, want %+v", ev.Compaction, comp)
+	}
+}
+
+// A request's cost record carries the basis of the billing mode its savings are priced on, so
+// its cost is money only on an API key. Without the accountant nothing classified the request,
+// and the record keeps no basis: its cost stays money, as before the split.
+func TestSettleCost_RecordsTheBillingBasis(t *testing.T) {
+	rates := bodylessRates(t)
+	for _, tc := range []struct {
+		name     string
+		auth     http.Header
+		withAcc  bool
+		override accountant.BillingMode // what a plugin's own credential implies (inference-router)
+		want     string
+	}{
+		{"api key", http.Header{"X-Api-Key": {"sk-ant-api03-test"}}, true, "", event.BasisUSD},
+		{"subscription login", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, true, "", event.BasisSubscriptionEquivalent},
+		{"no credential", http.Header{}, true, "", event.BasisUnknown},
+		{"routed to a server's key", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, true, accountant.BillingAPI, event.BasisUSD},
+		{"no accountant", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, false, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts []pipeline.Option
+			h := accounting.New(accounting.Options{Resolver: rates})
+			t.Cleanup(func() { _ = h.Close() })
+			if tc.withAcc {
+				opts = append(opts, pipeline.WithAccountant(h))
+			}
+			pipe, err := pipeline.New(nil, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pctx := &pipeline.Context{Host: "api.anthropic.com", Method: "POST", Path: "/v1/messages", SessionID: "s1",
+				Body:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`),
+				Headers: tc.auth, ResponseHeaders: http.Header{}}
+			pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5"}
+			pipe.Run(context.Background(), pctx)
+			pctx.SetBillingOverride(tc.override)
+			pctx.StatusCode = 200
+			pctx.Extensions.Inference.InputTokens, pctx.Extensions.Inference.OutputTokens = 1000, 100
+
+			p := NewInferenceParser()
+			p.rates = rates
+			if tc.withAcc {
+				p.SetAccounting(h)
+			}
+			p.settleCost(pctx)
+			ev, ok := publishedCost(t, pctx)
+			if !ok || !ev.Priced() {
+				t.Fatalf("no priced record: %+v", ev)
+			}
+			if ev.Basis != tc.want {
+				t.Errorf("basis = %q, want %q", ev.Basis, tc.want)
+			}
+		})
+	}
+}
+
+// For the same requests, the money the usage ring books equals the metrics push's cost_usd: an
+// API-key request counts in both, a subscription one in neither.
+func TestSettleCost_TheRingsMoneyMatchesTheMetricsPush(t *testing.T) {
+	rates := bodylessRates(t)
+	rd := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(rd))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	h := accounting.New(accounting.Options{Resolver: rates, Sink: accounting.NewSink(mp, rates)})
+	ring := usage.New(usage.WithPricing(rates))
+	for _, auth := range []http.Header{{"X-Api-Key": {"sk-ant-api03-test"}}, {"Authorization": {"Bearer sk-ant-oat01-test"}}} {
+		pipe, err := pipeline.New(nil, pipeline.WithAccountant(h))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pctx := &pipeline.Context{Host: "api.anthropic.com", Method: "POST", Path: "/v1/messages", SessionID: "s1",
+			Body:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`),
+			Headers: auth, ResponseHeaders: http.Header{}}
+		pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5"}
+		pipe.Run(context.Background(), pctx)
+		pctx.StatusCode = 200
+		pctx.Extensions.Inference.InputTokens, pctx.Extensions.Inference.OutputTokens = 1000, 100
+		p := NewInferenceParser()
+		p.rates = rates
+		p.SetAccounting(h)
+		p.settleCost(pctx)
+		ev, _ := publishedCost(t, pctx)
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ring.Record("s1", &pipeline.SessionEvent{Phase: pipeline.SessionResponse, Host: pctx.Host, StatusCode: 200,
+			At: time.Now(), Inference: pctx.Extensions.Inference, Plugins: map[string]json.RawMessage{event.Key: raw}})
+	}
+	_ = h.Close() // waits for the sink's observations
+	var rm metricdata.ResourceMetrics
+	if err := rd.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	var pushed float64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if s, ok := m.Data.(metricdata.Sum[float64]); ok && m.Name == "llm.inference.cost_usd" {
+				for _, dp := range s.DataPoints {
+					pushed += dp.Value
+				}
+			}
+		}
+	}
+	tot := ring.Snapshot(10*usage.BucketWidth, usage.BucketWidth, "", usage.GroupNone).Totals
+	if got := int64(math.Round(pushed * 1e6)); got == 0 || got != tot.CostMicros {
+		t.Errorf("metrics cost_usd = %d micros, ring CostMicros = %d; want them equal and nonzero", got, tot.CostMicros)
 	}
 }

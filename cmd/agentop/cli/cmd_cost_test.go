@@ -3079,3 +3079,36 @@ func TestRunCost_APingOnlyWindowShowsItsCharge(t *testing.T) {
 		}
 	}
 }
+
+// Subscription requests are not money: the headline and each --by row show the dollars, then
+// their API equivalent labelled beside them, and the JSON carries the field on its own.
+func TestRunCost_ShowsAPIEquivalentBesideTheMoney(t *testing.T) {
+	srv := fakeUsageServer(t, `{"window":"today","group":"agent","priced":true,
+		"totals":{"requests":3,"costMicros":1200000,"costApiEquivalentMicros":32160000,"pricedRequests":3,"priceableRequests":3},
+		"buckets":[{"at":"2026-09-27T10:00:00Z","series":{
+		   "claude-code/2.1.270":{"requests":2,"costApiEquivalentMicros":32160000,"pricedRequests":2,"priceableRequests":2},
+		   "codex/0.9":{"requests":1,"costMicros":1200000,"pricedRequests":1,"priceableRequests":1}}}]}`)
+	defer srv.Close()
+
+	var out, errOut strings.Builder
+	if code := runCost([]string{"--endpoint", srv.URL, "--by", "agent"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit = %d; stderr = %s", code, errOut.String())
+	}
+	got := out.String()
+	for _, want := range []string{"$1.20 + $32.16 API equiv", "$0.00 + $32.16 API equiv"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "$33.36") {
+		t.Errorf("the API equivalent was added to the money:\n%s", got)
+	}
+
+	out.Reset()
+	if code := runCost([]string{"--endpoint", srv.URL, "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("--json exit = %d; stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"costApiEquivalentMicros": 32160000`) {
+		t.Errorf("--json lacks costApiEquivalentMicros:\n%s", out.String())
+	}
+}

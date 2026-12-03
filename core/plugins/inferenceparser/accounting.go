@@ -12,6 +12,7 @@ import (
 // the one implementation.
 type accountingComputer interface {
 	Savings(pctx *pipeline.Context) ([]event.Saving, accounting.Extras, bool)
+	RequestBasis(pctx *pipeline.Context) string
 }
 
 // accountedKey holds the accountant's answer for a request, apart from costSettledKey: the cost

@@ -315,7 +315,9 @@ func (m *model) addProjectRows(add agentRowAdder, agent string, a *agentRow, now
 			agentCostCellIn(named[i].Counts, named[i].units, m.agentsSplits[agentsSplitKey{agent, named[i].label, window}], budget), "")
 	}
 	od := agentRowDesc{agent: agent, kind: agentRowProjectOther}
-	if count, _ := m.subRowSessions(od); money.SpendMicros(other.Counts) == 0 && count == 0 { // keep-alive spend keeps the row
+	// Keep-alive spend keeps the row, and so does request cost that is not money.
+	if count, _ := m.subRowSessions(od); money.SpendMicros(other.Counts) == 0 && count == 0 &&
+		!money.HasCostAside(other.Counts) {
 		return
 	}
 	n, last = sessions(od)

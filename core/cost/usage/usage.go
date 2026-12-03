@@ -253,6 +253,12 @@ type Counts struct {
 	KeepAliveAPIEquivalentMicros int64 `json:"keepAliveApiEquivalentMicros,omitempty"`
 	KeepAliveUnknownMicros       int64 `json:"keepAliveUnknownMicros,omitempty"`
 	KeepAlivePings               int64 `json:"keepAlivePings,omitempty"`
+	// CostAPIEquivalentMicros is what the requests on a subscription login cost at API rates, and
+	// CostUnknownMicros what the requests of unknown billing cost. Neither is money, nor in
+	// CostMicros or the tier mix, as the metrics sink counts no dollars for them. A record with no
+	// basis is money, so rows written before the split read as before.
+	CostAPIEquivalentMicros int64 `json:"costApiEquivalentMicros,omitempty"`
+	CostUnknownMicros       int64 `json:"costUnknownMicros,omitempty"`
 	// InteractionMicros is the value of the tokens no context operator owns on a rescued request
 	// (event.Event.InteractionUSD, design §6.2), basis "usd" only. Money in the same unit as
 	// AvoidedMicros, but never in it: no operator saved it. SIGNED, so a window can hold a net
@@ -414,6 +420,8 @@ func (c *Counts) Add(o Counts) {
 	c.addInto(&c.KeepAliveAPIEquivalentMicros, o.KeepAliveAPIEquivalentMicros)
 	c.addInto(&c.KeepAliveUnknownMicros, o.KeepAliveUnknownMicros)
 	c.addInto(&c.KeepAlivePings, o.KeepAlivePings)
+	c.addInto(&c.CostAPIEquivalentMicros, o.CostAPIEquivalentMicros)
+	c.addInto(&c.CostUnknownMicros, o.CostUnknownMicros)
 	c.addInto(&c.InteractionMicros, o.InteractionMicros)
 	c.addInto(&c.PricedRequests, o.PricedRequests)
 	// Summed alongside PricedRequests, never out of it: it is a subset disclosure, not a
@@ -476,6 +484,9 @@ func (c *Counts) AddFigures(f event.Figures) {
 		KeepAliveAPIEquivalentMicros: f.KeepAliveAPIEquivalentMicros,
 		KeepAliveUnknownMicros:       f.KeepAliveUnknownMicros,
 		InteractionMicros:            f.InteractionMicros,
+		// Nonzero only on a subscription or unknown-billing request's record (event.Figures).
+		CostAPIEquivalentMicros: f.CostAPIEquivalentMicros,
+		CostUnknownMicros:       f.CostUnknownMicros,
 	})
 }
 
@@ -708,6 +719,10 @@ func (b *bucket) noteUnit(g Group, label, unit string) {
 // docs/superpowers/specs/2026-09-09-pricing-consolidation-design.md.
 type eventCost struct {
 	micros int64
+	// apiEquivalentMicros and unknownMicros are this package's own figure for a record whose
+	// basis is not money (event.Event.IsMoney): Counts.CostAPIEquivalentMicros and
+	// Counts.CostUnknownMicros, never micros or tierMicros.
+	apiEquivalentMicros, unknownMicros int64
 	// tierMicros is the modelled cost of each rate tier, indexed by pricing.Tier.
 	//
 	// Filled from the published record's Tiers when there is one and from THIS package's own
@@ -775,11 +790,13 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 			// silently claiming either.
 			prov = unlabelledLabel
 		}
-		ec := eventCost{micros: ce.Micros(), priced: 1, priceable: 1, provenance: prov}
+		// Money only, and the tier mix with it: other cost is in the record's Figures. It is
+		// still a priced request.
+		ec := eventCost{micros: ce.MoneyMicros(), priced: 1, priceable: 1, provenance: prov}
 		// Absent Tiers is the normal case for a gateway-priced request on a model with no
 		// rates: no split exists, and leaving the array zero is how that is said. Nil and
 		// zero are different states here — see event.Event.Tiers.
-		if tc := ce.Tiers; tc != nil {
+		if tc := ce.Tiers; tc != nil && ce.IsMoney() {
 			ec.tierMicros = [pricing.NumTiers]int64{
 				pricing.TierInput:      pricing.MicrosOrZero(tc.Input),
 				pricing.TierCacheWrite: pricing.MicrosOrZero(tc.CacheWrite),
@@ -787,7 +804,8 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 				pricing.TierOutput:     pricing.MicrosOrZero(tc.Output),
 			}
 		}
-		if ce.Incomplete {
+		// A caveat on the money only, as the ledger has it.
+		if ce.Incomplete && ce.IsMoney() {
 			// Disclosed, not deducted. micros, priced and provenance all stand: the
 			// figure exists, something priced it, and it came from where provenance
 			// says. Only exactness is withdrawn. See event.Event.Incomplete for why
@@ -877,6 +895,15 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 	}
 	ec := eventCost{micros: micros, priced: 1, priceable: 1, provenance: prov.String()}
 	ec.tierMicros = tiers
+	if haveRec && !ce.IsMoney() {
+		// The record's basis decides, as on the priced arm: not money, and no tier mix.
+		ec.micros, ec.tierMicros = 0, [pricing.NumTiers]int64{}
+		if ce.Basis == event.BasisSubscriptionEquivalent {
+			ec.apiEquivalentMicros = micros
+		} else {
+			ec.unknownMicros = micros
+		}
+	}
 	// The same exactness test the producer applies, on this package's OWN figure. There
 	// are two sources of cost here (see the type doc above) and a truncated stream
 	// reaching this fallback is priced prompt-only exactly as it would have been by the
@@ -891,7 +918,7 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 	if reason == "" && estimated1h {
 		reason = pricing.ReasonCacheWrite1hRateEstimated
 	}
-	if reason != "" {
+	if reason != "" && (!haveRec || ce.IsMoney()) {
 		ec.incomplete, ec.incompleteReason = 1, reason
 	}
 	return ec
@@ -1432,10 +1459,13 @@ func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *m
 		CacheWriteCostMicros: ec.tierMicros[pricing.TierCacheWrite],
 		CacheReadCostMicros:  ec.tierMicros[pricing.TierCacheRead],
 		OutputCostMicros:     ec.tierMicros[pricing.TierOutput],
-		PricedRequests:       ec.priced,
-		IncompleteRequests:   ec.incomplete,
-		PriceableRequests:    ec.priceable,
-		RefusedTokenRequests: refusedTokens,
+		// Nonzero only on a record this package priced whose basis is not money.
+		CostAPIEquivalentMicros: ec.apiEquivalentMicros,
+		CostUnknownMicros:       ec.unknownMicros,
+		PricedRequests:          ec.priced,
+		IncompleteRequests:      ec.incomplete,
+		PriceableRequests:       ec.priceable,
+		RefusedTokenRequests:    refusedTokens,
 	}
 	// The split is CARRIED rather than re-enumerated. Add is the one summation over Counts'
 	// fields, for the reason its own doc gives, and re-listing six of them here would be the

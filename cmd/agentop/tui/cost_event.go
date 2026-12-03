@@ -60,6 +60,23 @@ func exchangeCost(resp *pipeline.SessionEvent) (usd float64, ok bool) {
 	return ev.CostUSD, true
 }
 
+// exchangeAside is the label of an exchange's cost that is not money: " API equiv" on a
+// subscription login, " unknown" for unknown billing, "" for money (event.Event.IsMoney).
+func exchangeAside(resp *pipeline.SessionEvent) string {
+	if resp == nil {
+		return ""
+	}
+	ev, ok := event.Record(resp)
+	switch {
+	case !ok || ev.IsMoney():
+		return ""
+	case ev.Basis == event.BasisSubscriptionEquivalent:
+		return " API equiv"
+	default:
+		return " unknown"
+	}
+}
+
 // savingSign distinguishes a realized saving from a projected one. A projected
 // saving (on_error: observe, where bytes were measured but not removed) uses "~"
 // instead of "−": the money was still spent, and rendering it identically would

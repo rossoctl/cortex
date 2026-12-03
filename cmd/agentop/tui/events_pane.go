@@ -1597,5 +1597,5 @@ func exchangeCostCell(r eventRow) string {
 	if s, ok := rowSavingFor(resp); ok && s.Basis == event.BasisUSD {
 		saved, projected = s.USD, s.Projected
 	}
-	return money.Relabel(formatUSDWithSaving(usd, saved, projected), recordUnit(resp), 0)
+	return money.Relabel(formatUSDWithSaving(usd, saved, projected), recordUnit(resp), 0) + exchangeAside(resp)
 }

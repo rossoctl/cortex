@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -141,6 +142,29 @@ var bandDropOrder = [numSpendSpans]spendSpan{span7d, spanHour, spanToday, spanMo
 // for the width arithmetic and the assertions, muted-label for the screen. See renderSpendBand and
 // renderSpendBandStyled, which differ in nothing else.
 func spendBandCells(s spendSummary, width int) []bandCell {
+	// The API-equivalent asides go before any span does, one at a time in the spans' own drop
+	// order, so the most valued spans keep theirs longest.
+	bare := s
+	for span := range bare.Spans {
+		bare.Spans[span].Aside = ""
+	}
+	keep := spendBandCellsOf(bare, width)
+	for _, span := range bandDropOrder {
+		if cells := spendBandCellsOf(s, width); sameSpans(cells, keep) {
+			return cells
+		}
+		s.Spans[span].Aside = ""
+	}
+	return keep
+}
+
+// sameSpans reports whether a and b keep the same spans, by their labels.
+func sameSpans(a, b []bandCell) bool {
+	return slices.EqualFunc(a, b, func(x, y bandCell) bool { return x.label == y.label })
+}
+
+// spendBandCellsOf is spendBandCells as the spans' readings have it, asides and all.
+func spendBandCellsOf(s spendSummary, width int) []bandCell {
 	// Cells in VISUAL order, every span present. A span with nothing to say still gets a cell:
 	// "THIS MONTH —" says "not known here", where a missing cell says nothing at all.
 	var cells [numSpendSpans]bandCell
@@ -477,8 +501,12 @@ func bandValue(r spanReading) string {
 	if !ok {
 		return money.Mixed
 	}
-	return markMoney(amount, r.Unpriced, r.Priceable, r.Incomplete, r.Degraded, r.Clamped,
+	v := markMoney(amount, r.Unpriced, r.Priceable, r.Incomplete, r.Degraded, r.Clamped,
 		r.DaysOutsideRetention > 0)
+	if r.Aside != "" {
+		v += " + " + r.Aside
+	}
+	return v
 }
 
 func bandAmount(r spanReading) (string, bool) {

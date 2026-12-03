@@ -294,7 +294,7 @@ func (m *model) rebuildSessionsTable() {
 	twoAgents := m.sessionsListTwoAgents(scope, project)
 	hasUnits := m.sessionsListHasUnits(scope, project)
 	want := alignSessionsHeaders(fitTableColumns(withSessionsIDWidth(
-		sessionsColumnsWith(gateW, twoAgents, showServer, hasUnits), idW), bodyW))
+		sessionsColumnsWith(gateW, twoAgents, showServer, hasUnits, m.sessionsListHasCostAside(scope, project)), idW), bodyW))
 	unitsW := sessionsColumnWidth(want, unitsColumnTitle)
 	agentW := sessionsColumnWidth(want, "AGENT")
 	serverW := sessionsColumnWidth(want, "SERVER")
@@ -393,20 +393,26 @@ func (m *model) rebuildSessionsTable() {
 			s.AvoidedAPIEquivalentMicros += f.apiEquivalent
 			s.KeepAliveMicros += f.keepAlive
 			s.InteractionMicros += f.interaction
+			s.CostAPIEquivalentMicros += f.apiEquivalentCost
+			s.CostUnknownMicros += f.unknownCost
+			s.KeepAliveAPIEquivalentMicros += f.keepAliveAPIEquivalent
+			s.KeepAliveUnknownMicros += f.keepAliveUnknown
 		}
 		// SAVED is the net: what the context operators saved minus what they caused and minus what
 		// keeping the session's caches warm cost (design §5.9, money.NetMicros), usd basis only,
 		// and not floored — a negative net renders with a minus sign.
 		counts := usage.Counts{CostMicros: s.CostMicros, AvoidedMicros: s.AvoidedMicros, PenaltyMicros: s.PenaltyMicros,
-			KeepAliveMicros: s.KeepAliveMicros, InteractionMicros: s.InteractionMicros}
+			KeepAliveMicros: s.KeepAliveMicros, InteractionMicros: s.InteractionMicros,
+			CostAPIEquivalentMicros: s.CostAPIEquivalentMicros, CostUnknownMicros: s.CostUnknownMicros,
+			KeepAliveAPIEquivalentMicros: s.KeepAliveAPIEquivalentMicros, KeepAliveUnknownMicros: s.KeepAliveUnknownMicros}
 		net := money.NetMicros(counts)
 		// COST is the session's requests plus its keep-alive pings on an API key (money.SpendMicros).
 		spend := money.SpendMicros(counts)
 		b.cell(padLeft(sessionTokens(s.TotalTokens, m.events[s.ID]), tokensW))
-		cost := func() string { return sessionMoneyCellIn(spend, s.Saturated, noLimit, s.Currencies) }
+		cost := func() string { return sessionCostCell(spend, counts, s.Saturated, noLimit, s.Currencies, true) }
 		saved := func() string { return sessionSavedCellIn(net, s.Saturated, noLimit, s.Currencies) }
 		if showMoney {
-			b.cut(padLeft(sessionMoneyCellIn(spend, s.Saturated, costW, s.Currencies), costW), cost)
+			b.cut(padLeft(sessionCostCell(spend, counts, s.Saturated, costW, s.Currencies, false), costW), cost)
 			b.cut(padLeft(sessionSavedCellIn(net, s.Saturated, savedW, s.Currencies), savedW), saved)
 		} else {
 			b.dropped(cost)
@@ -689,6 +695,78 @@ func (m *model) sessionsListHasUnits(scope, project string) bool {
 		}
 	}
 	return false
+}
+
+// sessionsListHasCostAside reports whether a listed session has request cost that is not money:
+// on a subscription login or of unknown billing (money.CostAside).
+func (m *model) sessionsListHasCostAside(scope, project string) bool {
+	for _, s := range m.sessions {
+		if money.HasCostAside(usage.Counts{CostAPIEquivalentMicros: s.CostAPIEquivalentMicros, CostUnknownMicros: s.CostUnknownMicros,
+			KeepAliveAPIEquivalentMicros: s.KeepAliveAPIEquivalentMicros, KeepAliveUnknownMicros: s.KeepAliveUnknownMicros}) && m.sessionListed(s, scope, project) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionsCostAsideWidth fits "$32.16 API equiv".
+const sessionsCostAsideWidth = 16
+
+// sessionCostCell is the COST cell: the session's money (sessionMoneyCellIn), or, for a session
+// with none, what its requests cost that is not money, labelled (money.CostAside) in the longest
+// form that fits budget. A mixed session shows both where budget fits them (the Agents pane can;
+// the sessions table's COST is too narrow), else its money; withAside always shows both, for the
+// full text a search reads.
+func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, currencies []string, withAside bool) string {
+	unit, ok := money.WindowUnit(currencies)
+	aside := ""
+	if ok {
+		after := ""
+		if saturated {
+			after = partialMarker // as sessionMoneyCellIn marks the money
+		}
+		aside = money.CostAsideMarked(c, unit, "", after)
+	}
+	if spend != 0 || aside == "" {
+		cell := sessionMoneyCellIn(spend, saturated, budget, currencies)
+		if aside != "" && cell != emptyCell {
+			// Both, where they fit; the full text always carries both.
+			if both := cell + " + " + aside; withAside || lipgloss.Width(both) <= budget {
+				return both
+			}
+		}
+		return cell
+	}
+	if withAside || lipgloss.Width(aside) <= budget {
+		return aside
+	}
+	// The compact form: the larger figure, "equiv" for API equivalent, at the money ladder's
+	// precision that fits.
+	micros, unknown := money.AsideMicros(c)
+	label := " equiv"
+	if unknown > micros {
+		micros, label = unknown, " unknown"
+	}
+	if saturated {
+		label = partialMarker + label
+	}
+	usd := float64(micros) / 1e6
+	for _, l := range []string{label, strings.TrimSuffix(strings.TrimSuffix(label, "uiv"), "nown")} {
+		for _, amount := range []string{formatUSDTotalMicros(micros), fmt.Sprintf("$%.0f", usd), "$" + humanizeCount(int64(usd))} {
+			if amount == "$0" {
+				continue
+			}
+			room := budget - lipgloss.Width(l)
+			if room <= 0 {
+				continue
+			}
+			// An amount the unit leaves no room for is no cell: the label alone says nothing.
+			if a := money.Relabel(amount, unit, room); a != "" && lipgloss.Width(a+l) <= budget {
+				return a + l
+			}
+		}
+	}
+	return emptyCell
 }
 
 // unitsColumnTitle names the usage-limit column: a subscription session's saving, net of its
@@ -1091,7 +1169,7 @@ func sessionsShowMoney(termWidth int) bool {
 // sessionsColumnsFor is the column set this terminal actually gets. Paired with
 // sessionsShowMoney in rebuildSessionsTable so the row arity always matches the header.
 func sessionsColumnsFor(termWidth int) []table.Column {
-	return sessionsColumnsWith(termWidth, false, false, false)
+	return sessionsColumnsWith(termWidth, false, false, false, false)
 }
 
 // sessionsAgentWidth fits "claude-code", an agent label (versionless; see pipeline.AgentName).
@@ -1111,7 +1189,10 @@ const sessionsAgentWidth = 11
 //
 // UNITS, asked when a listed session has a usage-limit saving, is offered the same way and seated
 // after SAVED, beside the money it is not.
-func sessionsColumnsWith(termWidth int, agent, server, units bool) []table.Column {
+//
+// costAside widens COST toward sessionsCostAsideWidth, asked when a listed session has request
+// cost that is not money (money.CostAside), so "$32.16 API equiv" fits where there is room.
+func sessionsColumnsWith(termWidth int, agent, server, units, costAside bool) []table.Column {
 	cols := sessionsBaseColumns(termWidth)
 	pending := 0
 	for _, opt := range []struct {
@@ -1130,6 +1211,17 @@ func sessionsColumnsWith(termWidth int, agent, server, units bool) []table.Colum
 			cols = with
 		} else {
 			pending += opt.col.Width + cellPadding
+		}
+	}
+	if costAside && sessionsShowMoney(termWidth) {
+		// Out of the slack only, after every asked-for column has its place, so widening COST
+		// never displaces one: sessionCostCell shortens the label to whatever width it gets.
+		if slack := termWidth - tableWidth(cols) - pending; slack > 0 {
+			for i := range cols {
+				if headerTitle(cols[i]) == "COST" && cols[i].Width < sessionsCostAsideWidth {
+					cols[i].Width += min(slack, sessionsCostAsideWidth-cols[i].Width)
+				}
+			}
 		}
 	}
 	return growSessionsTitle(cols, termWidth, pending)

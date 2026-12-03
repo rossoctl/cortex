@@ -58,6 +58,53 @@ func SpendMicros(c usage.Counts) int64 {
 	return n
 }
 
+// CostAside labels the cost that is not money, for beside the spend (SpendMicros): the requests
+// and keep-alive pings on a subscription login, "$32.16 API equiv", then those of unknown
+// billing, "$4.10 unknown billing". "" when there is neither.
+func CostAside(c usage.Counts, unit string) string { return CostAsideMarked(c, unit, "", "") }
+
+// CostAsideMarked is CostAside with before and after around each amount: the markers the money
+// beside it carries, so a floor or a partial figure reads as one in every part.
+func CostAsideMarked(c usage.Counts, unit, before, after string) string {
+	equiv, unknown := AsideMicros(c)
+	var parts []string
+	if equiv != 0 {
+		parts = append(parts, before+Signed(equiv, unit)+after+" API equiv")
+	}
+	if unknown != 0 {
+		parts = append(parts, before+Signed(unknown, unit)+after+" unknown billing")
+	}
+	return strings.Join(parts, " + ")
+}
+
+// AsideNames names the cost that is not money with no amounts, "API equiv, unknown billing", for a
+// figure in several units, which has none to give. "" when there is neither.
+func AsideNames(c usage.Counts) string {
+	equiv, unknown := AsideMicros(c)
+	var names []string
+	if equiv != 0 {
+		names = append(names, "API equiv")
+	}
+	if unknown != 0 {
+		names = append(names, "unknown billing")
+	}
+	return strings.Join(names, ", ")
+}
+
+// AsideMicros is the cost CostAside shows: on a subscription login (requests and keep-alive
+// pings, at API rates), and of unknown billing.
+func AsideMicros(c usage.Counts) (apiEquivalent, unknown int64) {
+	apiEquivalent, _ = event.AddSat(c.CostAPIEquivalentMicros, c.KeepAliveAPIEquivalentMicros)
+	unknown, _ = event.AddSat(c.CostUnknownMicros, c.KeepAliveUnknownMicros)
+	return apiEquivalent, unknown
+}
+
+// HasCostAside reports whether c has cost that is not money (CostAside).
+func HasCostAside(c usage.Counts) bool {
+	equiv, unknown := AsideMicros(c)
+	return equiv != 0 || unknown != 0
+}
+
 // Signed is In for micros that may be negative: "-$0.12", "-2.50 credits".
 func Signed(micros int64, unit string) string {
 	if micros < 0 {

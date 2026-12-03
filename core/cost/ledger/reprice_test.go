@@ -332,3 +332,19 @@ func TestQuery_LeavesTheSplitAloneWithNoResolver(t *testing.T) {
 		t.Errorf("CostMicros = %d, want 37000", rows[0].CostMicros)
 	}
 }
+
+// A row holding a subscription or unknown-billing request gets no mix: its tokens are partly not
+// money, so a mix drawn from them would apportion CostMicros over tokens it did not pay for.
+func TestRepriceTiers_LeavesARowWithNonMoneyCostAlone(t *testing.T) {
+	for _, set := range []func(*Row){
+		func(r *Row) { r.CostAPIEquivalentMicros = 700_000 },
+		func(r *Row) { r.CostUnknownMicros = 700_000 },
+	} {
+		rows := []Row{tokenRow(1, 1_000, 2_000, 4_000, 500, 0)}
+		set(&rows[0])
+		repriceTiers(rows, flatResolver(t, "m"))
+		if hasTierSplit(rows[0]) {
+			t.Errorf("row %+v got a mix", rows[0].Counts)
+		}
+	}
+}

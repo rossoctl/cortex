@@ -683,3 +683,21 @@ func TestAggregator_ASubscriptionPingBooksUnitsNotMoney(t *testing.T) {
 			tot.KeepAlivePings, tot.KeepAliveMicros, tot.KeepAliveUnits, tot.KeepAliveAPIEquivalentMicros)
 	}
 }
+
+// A record the ring prices itself (no settled figure) keeps its basis: a subscription request's
+// fallback figure is its API equivalent, not money, and adds no tier mix.
+func TestAggregator_AFallbackPriceFollowsTheRecordsBasis(t *testing.T) {
+	a := New(WithPricing(resolverFor(t, "claude-opus-5", 5.0/1e6, 25.0/1e6)))
+	raw, err := json.Marshal(event.Event{Basis: event.BasisSubscriptionEquivalent, Provenance: "configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := inferenceEvent("claude-opus-5", 1000, 0, 0, 100, 0, KindInput|KindOutput)
+	e.Plugins = map[string]json.RawMessage{event.Key: raw}
+	a.Record("s1", e)
+	tot := a.Snapshot(10*BucketWidth, BucketWidth, "", GroupNone).Totals
+	if tot.CostMicros != 0 || tot.InputCostMicros != 0 || tot.CostAPIEquivalentMicros != 7_500 || tot.PricedRequests != 1 {
+		t.Errorf("cost = money %d, input mix %d, API equivalent %d, priced %d; want 0, 0, 7500, 1",
+			tot.CostMicros, tot.InputCostMicros, tot.CostAPIEquivalentMicros, tot.PricedRequests)
+	}
+}

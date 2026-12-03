@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/cost/event"
+	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -194,5 +195,60 @@ func TestRow_AKeepAlivePingsFiguresAreBookedOnce(t *testing.T) {
 	}
 	if r := rows[0]; r.AvoidedMicros != 500 || r.KeepAliveMicros != 2_000 || r.KeepAlivePings != 1 {
 		t.Errorf("row = avoided %d, keep-alive %d micros, %d pings; want 500, 2000, 1", r.AvoidedMicros, r.KeepAliveMicros, r.KeepAlivePings)
+	}
+}
+
+// A request's cost is money only on basis "usd" or none (a row written before the split): a
+// subscription request's goes to CostAPIEquivalentMicros, an unknown one's to CostUnknownMicros,
+// and neither enters the tier mix or marks the money inexact. The ring books the same record into
+// the same fields.
+func TestRow_RequestCostFollowsItsBasis(t *testing.T) {
+	for _, tc := range []struct {
+		basis                    string
+		money, equivalent, unkwn int64
+	}{
+		{"", 3000, 0, 0},
+		{event.BasisUSD, 3000, 0, 0},
+		{event.BasisSubscriptionEquivalent, 0, 3000, 0},
+		{event.BasisUnknown, 0, 0, 3000},
+	} {
+		dir := t.TempDir()
+		w := newTestWriter(t, dir, func() time.Time { return at })
+		ring := usage.New(usage.WithClock(func() time.Time { return at }))
+		rec, err := json.Marshal(event.Event{CostUSD: 0.003, Settled: true, Provenance: "configured", Basis: tc.basis,
+			Tiers: &event.TierCost{Input: 0.001, Output: 0.002}, Incomplete: true, IncompleteReason: "output_uncounted"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &pipeline.SessionEvent{
+			At: at, Phase: pipeline.SessionResponse, StatusCode: 200, Host: "api.anthropic.com",
+			Inference: &pipeline.InferenceExtension{Model: "claude-opus-5", InputTokens: 200, OutputTokens: 80},
+			Plugins:   map[string]json.RawMessage{event.Key: rec},
+		}
+		w.Record("s1", e)
+		ring.Record("s1", e)
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		rows := readAllRows(t, dir)
+		if len(rows) != 1 {
+			t.Fatalf("basis %q: %d rows, want 1", tc.basis, len(rows))
+		}
+		tot := ring.Snapshot(10*usage.BucketWidth, usage.BucketWidth, "", usage.GroupNone).Totals
+		for src, c := range map[string]usage.Counts{"ledger": rows[0].Counts, "ring": tot} {
+			if c.CostMicros != tc.money || c.CostAPIEquivalentMicros != tc.equivalent || c.CostUnknownMicros != tc.unkwn {
+				t.Errorf("basis %q, %s: cost = money %d, API equivalent %d, unknown %d; want %d, %d, %d", tc.basis, src,
+					c.CostMicros, c.CostAPIEquivalentMicros, c.CostUnknownMicros, tc.money, tc.equivalent, tc.unkwn)
+			}
+			if hasMix := c.InputCostMicros != 0 || c.OutputCostMicros != 0; hasMix != (tc.money != 0) {
+				t.Errorf("basis %q, %s: tier mix %d/%d, want it only beside money", tc.basis, src, c.InputCostMicros, c.OutputCostMicros)
+			}
+			if inexact := c.IncompleteRequests == 1; inexact != (tc.money != 0) {
+				t.Errorf("basis %q, %s: IncompleteRequests = %d, want it only beside money", tc.basis, src, c.IncompleteRequests)
+			}
+			if c.PricedRequests != 1 {
+				t.Errorf("basis %q, %s: PricedRequests = %d, want 1", tc.basis, src, c.PricedRequests)
+			}
+		}
 	}
 }

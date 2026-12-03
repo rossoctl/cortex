@@ -572,8 +572,15 @@ func renderCostSummary(snap *usage.Snapshot) string {
 				units = append(units, sanitizeLabel(u))
 			}
 			cell = "COST " + money.Mixed + ": " + strings.Join(units, ", ")
+			// No amount for cost that is not money either, but it is named, not hidden.
+			if names := money.AsideNames(snap.Totals); names != "" {
+				cell += " + " + names
+			}
 		} else {
 			cell = "COST " + money.Relabel(formatUSDTotalMicros(micros), unit, 0)
+			if aside := money.CostAside(snap.Totals, unit); aside != "" {
+				cell += " + " + aside
+			}
 		}
 	}
 	// Compared against PRICEABLE requests, not all of them. Requests counts every
