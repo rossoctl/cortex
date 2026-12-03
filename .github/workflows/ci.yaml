@@ -878,10 +878,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      # No cache: this job has the cortex leg's key and ends first, so it would save that
+      # key with no -race builds. setup-go saves only on a miss, so the cortex leg would then
+      # compile cold on every run until cmd/cortex/go.sum changes.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: cmd/cortex/go.mod
-          cache-dependency-path: cmd/cortex/go.sum
+          cache: false
 
       - name: Run check.sh tests
         run: sh scripts/moca-conformance/check_test.sh
