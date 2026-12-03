@@ -121,8 +121,8 @@ func PortableUpdateCheck(stdout io.Writer, stdin io.Reader, p portable.Paths, un
 	}
 	if unattended {
 		// (2)
-		_, _ = fmt.Fprintf(stdout, "A newer Cortex release is available: %s (this is %s). "+
-			"Not installed: this run is unattended. Run `cortex --portable update` to install it.\n",
+		_, _ = fmt.Fprintf(stdout, portableSpellf("A newer Cortex release is available: %s (this is %s). "+
+			"Not installed: this run is unattended. Run `cortex --portable update` to install it.\n"),
 			tag, displayVersion())
 		return 0, false
 	}
@@ -178,8 +178,8 @@ func portableOfferableRelease(ctx context.Context, self string) (tag, why string
 	if !updatestatus.IsRelease(self) {
 		// A dev build, or a main-channel build, can be AHEAD of every release. Offering
 		// to replace it with an older one is a downgrade dressed as an update.
-		return "", fmt.Sprintf("this is %s, not a release build, so it can be newer than %s; "+
-			"run `cortex --portable update --to %s` to install that one deliberately",
+		return "", fmt.Sprintf(portableSpellf("this is %s, not a release build, so it can be newer than %s; "+
+			"run `cortex --portable update --to %s` to install that one deliberately"),
 			displayVersion(), latest, latest)
 	}
 	if !updatestatus.Newer(latest, self) {

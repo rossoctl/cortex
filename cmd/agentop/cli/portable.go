@@ -155,10 +155,10 @@ func portableResolvePorts() (portable.Ports, error) {
 	// The fix named is the one that works: `cortex --portable` will not adopt a directory
 	// whose descriptor it cannot read, and `rm` will not delete one, so "start it again"
 	// would send the user to a second refusal.
-	return portable.Ports{}, fmt.Errorf("%s cannot be read (%v), so which ports this "+
-		"directory's Cortex uses is unknown. Neither `cortex --portable` nor `cortex --portable "+
-		"rm` will use a directory whose descriptor they cannot read: move or remove %s yourself "+
-		"(its session history and cost ledger are inside it), then run `cortex --portable` again",
+	return portable.Ports{}, fmt.Errorf(portableSpellf("%s cannot be read (%v), so which ports this "+
+		"directory's Cortex uses is unknown. Neither `cortex --portable` nor `cortex --portable rm` "+
+		"will use a directory whose descriptor they cannot read: move or remove %s yourself "+
+		"(its session history and cost ledger are inside it), then run `cortex --portable` again"),
 		p.Descriptor, derr, p.Dir)
 }
 
@@ -229,19 +229,19 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&yes, "y", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = fmt.Fprint(stdout, portableRMUsage)
+			_, _ = fmt.Fprint(stdout, portableSpell(portableRMUsage))
 			return 0
 		}
-		_, _ = fmt.Fprint(stderr, portableRMUsage)
+		_, _ = fmt.Fprint(stderr, portableSpell(portableRMUsage))
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableRMUsage)
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableSpell(portableRMUsage))
 		return 2
 	}
 	p, err := portableDir()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %v\n"), err)
 		return 1
 	}
 	if _, serr := os.Stat(p.Dir); errors.Is(serr, os.ErrNotExist) {
@@ -251,7 +251,7 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 	// READ, not stat'd: an empty file or a directory by that name proves nothing, and this
 	// is the check that stands between a $PWD-derived path and os.RemoveAll.
 	if _, derr := portable.ReadDescriptor(p.Descriptor); derr != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %s has no %s that this version can "+
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %s has no %s that this version can ")+
 			"read, so Cortex cannot tell that it created it. Nothing was deleted; remove it "+
 			"yourself if it is yours.\n", p.Dir, portable.DescriptorFile)
 		return 1
@@ -261,7 +261,7 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 			"history (raw prompts and completions) and the cost ledger.\n", p.Dir)
 		ok, asked := portableAsk(stdout, os.Stdin, "Delete it? [y/N] ")
 		if !asked {
-			_, _ = fmt.Fprintln(stderr, "cortex --portable rm: there is nobody to ask; pass --yes")
+			_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable rm: there is nobody to ask; pass --yes"))
 			return 1
 		}
 		if !ok {
@@ -270,7 +270,7 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err := os.RemoveAll(p.Dir); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %v\n"), err)
 		return 1
 	}
 	_, _ = fmt.Fprintf(stdout, "Deleted %s. Nothing of this Cortex is left on the machine.\n", p.Dir)
@@ -335,14 +335,14 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = fmt.Fprint(stdout, portableUpdateUsage)
+			_, _ = fmt.Fprint(stdout, portableSpell(portableUpdateUsage))
 			return 0
 		}
-		_, _ = fmt.Fprint(stderr, portableUpdateUsage)
+		_, _ = fmt.Fprint(stderr, portableSpell(portableUpdateUsage))
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableUpdateUsage)
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableSpell(portableUpdateUsage))
 		return 2
 	}
 	if *to != "" && !releaseTag.MatchString(*to) {
@@ -350,12 +350,12 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 		// stage and a URL path, and a typo such as "0.10.4" is a usage error rather than
 		// a 404 from the release server.
 		_, _ = fmt.Fprintf(stderr, "cortex: --to %q is not a release tag (want vX.Y.Z, such as "+
-			"v0.10.4)\n%s", *to, portableUpdateUsage)
+			"v0.10.4)\n%s", *to, portableSpell(portableUpdateUsage))
 		return 2
 	}
 	if *check && *force {
 		_, _ = fmt.Fprintf(stderr, "cortex: --check does not install anything, so --force means "+
-			"nothing with it\n%s", portableUpdateUsage)
+			"nothing with it\n%s", portableSpell(portableUpdateUsage))
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -376,7 +376,7 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 
 	p, err := portableDir()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable update: %v\n"), err)
 		return 1
 	}
 	// The directory may not exist yet: somebody can update before their first run. The
@@ -388,7 +388,7 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	// An existing directory without a descriptor is refused for the same reason.
 	created, err := portableUpdateDir(p)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable update: %v\n"), err)
 		return 1
 	}
 	if created {
@@ -406,7 +406,7 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 		// a release to install.
 		tag = portableLatestRelease()
 		if tag == "" {
-			_, _ = fmt.Fprintln(stderr, "cortex --portable update: could not reach the release list")
+			_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update: could not reach the release list"))
 			return 1
 		}
 		if tag == version {
@@ -423,7 +423,7 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 			"keeping the old one beside it.\n", tag, displayVersion(), portableSelfPath())
 		ok, asked := portableAsk(stdout, os.Stdin, "Install it? [y/N] ")
 		if !asked {
-			_, _ = fmt.Fprintf(stderr, "cortex --portable update: there is nobody to ask; pass "+
+			_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable update: there is nobody to ask; pass ")+
 				"--force to install %s without being asked\n", tag)
 			return 1
 		}
@@ -439,7 +439,7 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 		portableWriteStamp(p.Stamp)
 	}
 	if err := portableInstall(ctx, stdout, p, tag); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable update: %v\n"), err)
 		return 1
 	}
 	return 0
@@ -470,7 +470,7 @@ func portableUpdateDir(p portable.Paths) (created bool, err error) {
 func portableListReleases(ctx context.Context, stdout, stderr io.Writer) int {
 	tags, err := portableReleaseTags(ctx)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "cortex --portable update --list: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable update --list: %v\n"), err)
 		return 1
 	}
 	latest := portableLatestRelease()
@@ -552,9 +552,13 @@ var portableReleasesAPI = "https://api.github.com/repos/rossoctl/cortex/releases
 // touched the install would break the one promise the mode makes, and the quiet version
 // of that failure is worse than an error.
 func portableUnsupported(name string) string {
-	return fmt.Sprintf("cortex: `--portable %s` does not exist: %s acts on an installed Cortex "+
-		"under ~/.cortex, and portable mode writes only ./%s. Run `cortex %s` without --portable "+
-		"to act on an install, or `cortex --portable rm` to remove this directory.",
+	// The refused command is named in full (`cortex --portable doctor`, or under the
+	// portable name `cortex-portable doctor`) and the install's alternative as a plain
+	// `cortex doctor`: "without --portable" would mean nothing to someone who never typed
+	// the flag because their binary is called cortex-portable.
+	return fmt.Sprintf(portableSpellf("cortex: `cortex --portable %s` does not exist: %s acts on an "+
+		"installed Cortex under ~/.cortex, and portable mode writes only ./%s. Run `cortex %s` "+
+		"to act on an install, or `cortex --portable rm` to remove this directory."),
 		name, name, portable.DirName, name)
 }
 
@@ -569,4 +573,51 @@ func portableOrDefaultStatsURL() string {
 		return portableStatsURL()
 	}
 	return defaultCortexStatsURL
+}
+
+// portableSpell and portableSpellf are portable.Spell and portable.SpellFormat for this
+// process: every portable message is written as `cortex --portable ...` and passes
+// through one of these on its way out, so a binary named cortex-portable tells its user to
+// run `cortex-portable ...` -- the command they actually have.
+func portableSpell(s string) string { return portable.Spell(os.Args[0], s) }
+
+func portableSpellf(format string) string { return portable.SpellFormat(os.Args[0], format) }
+
+// portableUsage is `--help` in portable mode: the commands that work there, in place of
+// the root usage, which lists setup, doctor, service and the other install commands that
+// portable mode refuses by name (portableRefusesCommand). Written in FlagCommand's
+// spelling and shown through portableSpell, so a binary named cortex-portable lists
+// `cortex-portable exec`, not a command its user does not have.
+const portableUsage = `cortex --portable - run Cortex from this directory, writing nothing outside it
+
+Usage:
+  cortex --portable                  serve from ./` + portable.DirName + ` (lists what it
+                                     creates and asks first; Ctrl-C stops it)
+  cortex --portable exec -- CMD ...  run CMD through this directory's Cortex, e.g.
+                                     cortex --portable exec -- claude
+  cortex --portable env              print the proxy and CA variables for a shell:
+                                     eval "$(cortex --portable env)"
+  cortex --portable observe          open the traffic viewer on this directory's Cortex
+  cortex --portable update           replace this binary with a newer release (--help)
+  cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
+
+Serving flags (cortex --portable serve --help lists the rest):
+  --yes                    create the directory without asking
+  --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
+
+Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
+uninstall, configure, ...) are refused here; run them with cortex.
+`
+
+// portableHelpRequested reports whether args, as Main received them, ask for help in
+// portable mode: `cortex --portable --help` (which no interception sees, because no
+// command word follows the flag), or a bare `--help` once portable mode is on.
+func portableHelpRequested(args []string, on bool) bool {
+	isHelp := func(a string) bool { return a == "-h" || a == "-help" || a == "--help" }
+	if len(args) == 2 && isHelp(args[1]) {
+		if v, ok, err := portable.ParseFlagToken(args[0]); ok && err == nil && v {
+			return true
+		}
+	}
+	return on && len(args) == 1 && isHelp(args[0])
 }

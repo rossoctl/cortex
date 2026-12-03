@@ -238,6 +238,49 @@ func IsPortableExecutable(argv0 string) bool {
 	return name == ExecutableName
 }
 
+// FlagCommand is how a portable command is spelled from an ordinary cortex binary, and
+// the spelling every message is written in: Spell rewrites it for a binary that is
+// called ExecutableName.
+const FlagCommand = "cortex --" + FlagName
+
+// Command is how to tell the person who ran this binary to run a portable command: the
+// path they typed when the binary is called ExecutableName (`./cortex-portable rm`), or
+// FlagCommand otherwise. As TYPED, not filepath.Base: someone who ran ./cortex-portable
+// from a download directory has no cortex-portable on PATH, so advice spelled with the
+// bare name would fail as copied. The shell hands argv[0] over exactly as typed, which is
+// also why a binary found through PATH gets the bare name and nothing longer.
+func Command(argv0 string) string {
+	if IsPortableExecutable(argv0) {
+		return argv0
+	}
+	return FlagCommand
+}
+
+// Spell is s with every FlagCommand in it spelled the way Command(argv0) spells it.
+//
+// Text-level rather than a parameter at each call site so that a message written later
+// cannot forget it: every portable message, usage text and refusal is written once, in
+// FlagCommand's spelling, and passes through here on its way out. FlagCommand never
+// means anything but the command, so the rewrite cannot change a message's sense.
+func Spell(argv0, s string) string {
+	c := Command(argv0)
+	if c == FlagCommand {
+		return s
+	}
+	return strings.ReplaceAll(s, FlagCommand, c)
+}
+
+// SpellFormat is Spell for a fmt format string: the spelling it substitutes is a path
+// the user typed, and a % in it must reach the output as a % rather than be read as a
+// verb that consumes the next argument.
+func SpellFormat(argv0, format string) string {
+	c := Command(argv0)
+	if c == FlagCommand {
+		return format
+	}
+	return strings.ReplaceAll(format, FlagCommand, strings.ReplaceAll(c, "%", "%%"))
+}
+
 // ResolveNamed is Resolve for a binary that may be called ExecutableName.
 //
 // Under that name portable mode is ALWAYS ON. The name is a choice made once, on disk, by

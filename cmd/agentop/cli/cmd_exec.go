@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // exec runs one command with Cortex's proxy and CA already in its environment,
@@ -115,6 +117,37 @@ was not found on PATH), or 2 for a usage error.
 const execEnvNotFound = 127
 
 // runExec handles the `exec` subcommand. Returns the process exit code.
+// execUsageText is execUsage as this process should show it. In portable mode the command
+// is spelled the way the user reaches it -- `cortex --portable exec`, or under the
+// portable name `./cortex-portable exec` -- and the stats URL default is the portable
+// proxy's, which is what --cortex-stats-url actually defaults to there
+// (portableOrDefaultStatsURL); the installed service's port would be a default this
+// process never uses.
+func execUsageText() string {
+	if !portableReq.On {
+		return execUsage
+	}
+	s := strings.ReplaceAll(execUsage, "(default "+defaultCortexStatsURL+")",
+		"(default "+portableStatsURL()+",\n                 the portable Cortex serving this directory)")
+	return execSpell(s)
+}
+
+// execSpell and execSpellf rewrite `cortex exec` into portable mode's spelling of it, and
+// leave the text alone outside portable mode.
+func execSpell(s string) string {
+	if !portableReq.On {
+		return s
+	}
+	return portableSpell(strings.ReplaceAll(s, "cortex exec", portable.FlagCommand+" exec"))
+}
+
+func execSpellf(format string) string {
+	if !portableReq.On {
+		return format
+	}
+	return portableSpellf(strings.ReplaceAll(format, "cortex exec", portable.FlagCommand+" exec"))
+}
+
 func runExec(args []string, stdout, stderr io.Writer) int {
 	// Split on the first -- ourselves, before the flag package sees anything.
 	//
@@ -130,7 +163,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, execUsage) }
+	fs.Usage = func() { fmt.Fprint(stderr, execUsageText()) }
 	printOnly := fs.Bool("print", false, "print the variables instead of running a command")
 	noRecord := fs.Bool("no-record", false, "ask Cortex not to record the child's session (Claude Code)")
 	// In portable mode the default is the PORTABLE proxy's stats port, not an install's.
@@ -151,7 +184,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// environment, and there is no command for a delimiter to separate. Demanding
 	// `--print --` answered a well-formed request with usage text.
 	if !found && !*printOnly {
-		fmt.Fprint(stderr, execUsage)
+		fmt.Fprint(stderr, execUsageText())
 		return 2
 	}
 	// `agentop exec --print --` is the opposite mistake: the delimiter promises a
@@ -164,12 +197,12 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// execUsage documents as exit 2 — and paid a pointless round-trip to learn it.
 	if found && !*printOnly && len(cmdArgs) == 0 {
 		fmt.Fprintln(stderr, "cortex: nothing to run after --")
-		fmt.Fprint(stderr, execUsage)
+		fmt.Fprint(stderr, execUsageText())
 		return 2
 	}
 	if found && *printOnly && len(cmdArgs) == 0 {
 		fmt.Fprintln(stderr, "cortex: --print takes no command, so `--` has nothing to separate.")
-		fmt.Fprintln(stderr, "  Use `cortex exec --print` on its own.")
+		fmt.Fprintln(stderr, execSpell("  Use `cortex exec --print` on its own."))
 		return 2
 	}
 	// Stray positional arguments before the delimiter are a mistake, not something
@@ -192,12 +225,12 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// argument, so it is refused the way an argument in the wrong place is rather
 	// than warned about and half-honoured.
 	if *printOnly && len(cmdArgs) > 0 {
-		fmt.Fprintf(stderr, "cortex: --print and a command are mutually exclusive.\n"+
+		fmt.Fprintf(stderr, execSpellf("cortex: --print and a command are mutually exclusive.\n"+
 			"  --print emits environment settings to keep (paths under the CA directory,\n"+
 			"  which outlive this process); running a command applies them to that one\n"+
 			"  child. Pick one:\n"+
 			"    cortex exec --print               # print the settings\n"+
-			"    cortex exec -- %s\n",
+			"    cortex exec -- %s\n"),
 			strings.Join(cmdArgs, " "))
 		return 2
 	}

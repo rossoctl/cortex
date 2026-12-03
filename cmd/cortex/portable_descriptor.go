@@ -26,14 +26,14 @@ func writePortableDescriptor(p portable.Paths, ports portable.Ports) error {
 	if perr != nil {
 		// Not "no record": a pid file that exists and cannot be read may name the server
 		// that is running, and overwriting it is what this guard is for.
-		return fmt.Errorf("portable mode: %s cannot be read (%v), so whether another "+
-			"`cortex --portable` is serving this directory is unknown. If none is, delete %s",
+		return fmt.Errorf(portable.SpellFormat(os.Args[0], "portable mode: %s cannot be read (%v), so whether another "+
+			"`cortex --portable` is serving this directory is unknown. If none is, delete %s"),
 			p.PID, perr, p.PID)
 	}
 	if pid > 0 && pid != os.Getpid() && portablePIDAlive(pid) {
-		return fmt.Errorf("portable mode: %s records pid %d, which is still running: another "+
+		return fmt.Errorf(portable.SpellFormat(os.Args[0], "portable mode: %s records pid %d, which is still running: another "+
 			"`cortex --portable` is serving this directory. Stop it with `kill %d` (or Ctrl-C in "+
-			"its terminal) and start again. If no Cortex is running here, delete %s",
+			"its terminal) and start again. If no Cortex is running here, delete %s"),
 			p.PID, pid, pid, p.PID)
 	}
 	created := time.Now().UTC()

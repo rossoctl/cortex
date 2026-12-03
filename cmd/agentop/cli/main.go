@@ -300,6 +300,10 @@ func Main(prefix, args []string) int {
 		}
 		args, portableReq = rest, req
 	}
+	if portableHelpRequested(args, portableReq.On) {
+		fmt.Fprint(os.Stdout, portableSpell(portableUsage))
+		return 0
+	}
 	if portableReq.On && len(args) > 0 {
 		// The commands that exist only in portable mode, and the ones whose meaning
 		// changes. Everything else falls through to the ordinary dispatch, where an
@@ -312,7 +316,7 @@ func Main(prefix, args []string) int {
 			// answer kept: a second read later could fail or see another start's rewrite.
 			ports, err := portableResolvePorts()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "cortex --portable %s: %v\n", args[0], err)
+				fmt.Fprintf(os.Stderr, portableSpellf("cortex --portable %s: %v\n"), args[0], err)
 				return 1
 			}
 			portableResolved = &ports

@@ -525,3 +525,55 @@ func TestPortableNamed_RefusesPortableFalse(t *testing.T) {
 		})
 	}
 }
+
+// TestPortableNamed_HelpSpellsTheCommandAsTyped: under the portable name, the help and the
+// refusals tell the user to run the command THEY have -- the path they typed -- and never
+// `cortex --portable`, which under that name is a binary they may not have at all. Run
+// through the real binary, because the spelling is chosen from os.Args[0] in the child.
+func TestPortableNamed_HelpSpellsTheCommandAsTyped(t *testing.T) {
+	named := portableNamedBinary(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"--help", []string{"--help"}, []string{named + " exec -- claude", named + " rm"}},
+		{"rm --help", []string{"rm", "--help"}, []string{named + " rm [--yes]"}},
+		{"update --help", []string{"update", "--help"}, []string{named + " update [--check]"}},
+		{"exec --help", []string{"exec", "--help"}, []string{named + " exec -- claude"}},
+		{"a refused command", []string{"doctor"}, []string{"`" + named + " doctor` does not exist", "`cortex doctor`"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(named, tc.args...)
+			cmd.Dir = t.TempDir()
+			home := t.TempDir()
+			cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home,
+				"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+			out, _ := cmd.CombinedOutput()
+			for _, w := range tc.want {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("%s %s: want %q in:\n%s", filepath.Base(named), strings.Join(tc.args, " "), w, out)
+				}
+			}
+			if strings.Contains(string(out), portable.FlagCommand) {
+				t.Errorf("%s %s tells its user to run %q, which is not the command they have:\n%s",
+					filepath.Base(named), strings.Join(tc.args, " "), portable.FlagCommand, out)
+			}
+		})
+	}
+}
+
+// TestPortableFlag_HelpIsThePortableUsage: `cortex --portable --help` is the portable
+// overview in the flag spelling, not serve's flag dump, and plain `cortex --help` is
+// still the root usage.
+func TestPortableFlag_HelpIsThePortableUsage(t *testing.T) {
+	bin := buildCortexForTest(t)
+	out, code := runCortexForTest(t, bin, "--portable", "--help")
+	if code != 0 || !strings.Contains(out, portable.FlagCommand+" exec -- claude") {
+		t.Errorf("cortex --portable --help (exit %d) is not the portable usage:\n%s", code, out)
+	}
+	out, _ = runCortexForTest(t, bin, "--help")
+	if strings.Contains(out, portable.FlagCommand+" exec -- claude") || !strings.Contains(out, "cortex setup") {
+		t.Errorf("plain cortex --help is no longer the root usage:\n%s", out)
+	}
+}

@@ -1,6 +1,7 @@
 package portable
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -788,5 +789,53 @@ func TestPortableResolveNamed_AnyOtherNameIsResolve(t *testing.T) {
 					argv0, i, got, gotErr, want, wantErr)
 			}
 		}
+	}
+}
+
+// TestCommand_SpellsWhatWasTyped: under the portable name the advice is the path the user
+// typed, so it works when copied -- someone who ran ./cortex-portable has no
+// cortex-portable on PATH -- and under any other name it is the flag spelling.
+func TestCommand_SpellsWhatWasTyped(t *testing.T) {
+	for argv0, want := range map[string]string{
+		"cortex-portable":             "cortex-portable",
+		"./cortex-portable":           "./cortex-portable",
+		"/opt/x/cortex-portable":      "/opt/x/cortex-portable",
+		"cortex-portable-old":         "cortex-portable-old",
+		"cortex":                      FlagCommand,
+		"/usr/local/bin/cortex":       FlagCommand,
+		"/tmp/cortex-portable/cortex": FlagCommand,
+	} {
+		if got := Command(argv0); got != want {
+			t.Errorf("Command(%q) = %q, want %q", argv0, got, want)
+		}
+	}
+	if FlagCommand != "cortex --portable" {
+		t.Errorf("FlagCommand = %q: every portable message is written in this spelling, so "+
+			"changing it changes what Spell finds", FlagCommand)
+	}
+}
+
+// TestSpell_RewritesEveryOccurrenceAndOnlyUnderTheName.
+func TestSpell_RewritesEveryOccurrenceAndOnlyUnderTheName(t *testing.T) {
+	const msg = "run `cortex --portable rm`, then `cortex --portable` again; `cortex doctor` is the install's"
+	if got := Spell("/usr/local/bin/cortex", msg); got != msg {
+		t.Errorf("Spell under an ordinary name changed the text:\n got %q\nwant %q", got, msg)
+	}
+	want := "run `./cortex-portable rm`, then `./cortex-portable` again; `cortex doctor` is the install's"
+	if got := Spell("./cortex-portable", msg); got != want {
+		t.Errorf("Spell under the portable name:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestSpellFormat_KeepsAPercentInThePathLiteral: the substituted spelling is a path the
+// user typed, and a % in it must not become a verb that eats the next argument.
+func TestSpellFormat_KeepsAPercentInThePathLiteral(t *testing.T) {
+	const argv0 = "/tmp/100%d/cortex-portable"
+	got := fmt.Sprintf(SpellFormat(argv0, "cortex --portable rm: %v"), "boom")
+	if want := argv0 + " rm: boom"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if f := SpellFormat("cortex", "cortex --portable rm: %v"); f != "cortex --portable rm: %v" {
+		t.Errorf("SpellFormat under an ordinary name changed the format: %q", f)
 	}
 }

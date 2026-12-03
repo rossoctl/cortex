@@ -199,7 +199,7 @@ func printPortableListing(w io.Writer, p portable.Paths, ports portable.Ports, r
 	for _, e := range portable.Listing(cg) {
 		fmt.Fprintf(w, "    %-*s  %s  %s\n", width, e.Rel, e.Mode, e.What)
 	}
-	fmt.Fprintf(w, `
+	fmt.Fprintf(w, portable.SpellFormat(os.Args[0], `
 Nothing outside that directory is written or changed: not your home directory, not
 an installed Cortex's ~/%s, not your shell profile, not any agent's settings file,
 and no service is installed. Loopback only, on ports %d-%d. Stop it with Ctrl-C.
@@ -208,7 +208,7 @@ To remove every trace afterwards:
 
     cortex --portable rm
 
-`, cortexDirName, ports.Forward, ports.Health)
+`), cortexDirName, ports.Forward, ports.Health)
 }
 
 // askPortable puts the question. asked is false when no answer arrived at all.
