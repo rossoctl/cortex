@@ -134,13 +134,17 @@ func PortableUpdateCheck(stdout io.Writer, stdin io.Reader, p portable.Paths, un
 		_, _ = fmt.Fprintf(stdout, "Not installed. Starting %s.\n\n", displayVersion())
 		return 0, false
 	}
+	// Resolved BEFORE the install. The install renames the running executable to
+	// <self>-old, and on Linux os.Executable reads /proc/self/exe, which follows the
+	// rename: resolved afterwards, the restart would exec the PREVIOUS version.
+	self := portableSelfPath()
 	if err := portableInstall(ctx, stdout, p, tag); err != nil {
 		// A failed update must not stop a run that was going to work. The user asked to
 		// try; it did not work; the proxy they asked for still starts.
 		_, _ = fmt.Fprintf(stdout, "Update failed, continuing with %s: %v\n\n", displayVersion(), err)
 		return 0, false
 	}
-	return portableRestartSelf(stdout)
+	return portableRestartSelf(stdout, self)
 }
 
 // portableStampIsDue reports whether it is time to look again. A missing or unreadable
@@ -231,7 +235,11 @@ func portableInstall(ctx context.Context, stdout io.Writer, p portable.Paths, ta
 	name := proxyBinary + "_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
 	_, _ = fmt.Fprintf(stdout, "Downloading %s, checking its SHA-256 against checksums.txt and "+
 		"its build provenance against the release workflow...\n", name)
-	check := func(n string, d []byte) error { return provenanceCheckFn(ctx, n, d, tag) }
+	// Marked here, on the call, because this function is reached only in portable mode and
+	// the package's portableReq is not set on every path that reaches it (see
+	// withProvenanceInMemory).
+	pctx := withProvenanceInMemory(ctx)
+	check := func(n string, d []byte) error { return provenanceCheckFn(pctx, n, d, tag) }
 	stage, _, err := stageRelease(ctx, tag, []string{name}, p.Dir, check)
 	if err != nil {
 		return err
@@ -288,18 +296,26 @@ func portableReplaceSelf(stdout io.Writer, newBin string) error {
 // Windows has no exec, so there the caller is told to restart and this returns an exit
 // code instead. Said rather than silently skipped: a Windows user who was told "restarting"
 // and got nothing would reasonably conclude the update failed.
-func portableRestartSelf(stdout io.Writer) (int, bool) {
-	self := portableSelfPath()
+//
+// self is the path the new binary was installed at, resolved before the install renamed
+// the running one aside.
+func portableRestartSelf(stdout io.Writer, self string) (int, bool) {
 	if runtime.GOOS == "windows" {
 		_, _ = fmt.Fprintf(stdout, "Installed. Run %s again to start the new version.\n", self)
 		return 0, true
 	}
 	_, _ = fmt.Fprintf(stdout, "Restarting %s...\n\n", self)
-	err := syscall.Exec(self, os.Args, os.Environ()) //nolint:gosec // our own path, our own argv
+	err := portableExecFn(self, os.Args, os.Environ())
 	// Only reachable on failure.
 	_, _ = fmt.Fprintf(stdout, "The new binary was installed but could not be started: %v\n"+
 		"Run %s again.\n", err, self)
 	return 1, true
+}
+
+// portableExecFn is syscall.Exec, a var so a test can see what would be exec'd without
+// replacing the test binary.
+var portableExecFn = func(path string, argv, env []string) error {
+	return syscall.Exec(path, argv, env) //nolint:gosec // our own path, our own argv
 }
 
 // portableAsk puts a question and OBSERVES WHETHER AN ANSWER ARRIVED, rather than

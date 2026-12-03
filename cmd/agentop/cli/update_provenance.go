@@ -21,9 +21,35 @@ import (
 var attestationsAPI = "https://api.github.com/repos/rossoctl/cortex/attestations/"
 
 // provenanceTrustedMaterial loads the Sigstore public-good trusted root (TUF, cached under
-// ~/.sigstore, except in portable mode).
+// ~/.sigstore).
 var provenanceTrustedMaterial = func() (root.TrustedMaterial, error) {
-	return root.FetchTrustedRootWithOptions(provenanceTUFOptions())
+	return root.FetchTrustedRootWithOptions(provenanceTUFOptions(false))
+}
+
+// provenanceTrustedMaterialInMemory is provenanceTrustedMaterial with the TUF cache kept in
+// memory: nothing is written under ~/.sigstore. Portable mode's update uses it.
+var provenanceTrustedMaterialInMemory = func() (root.TrustedMaterial, error) {
+	return root.FetchTrustedRootWithOptions(provenanceTUFOptions(true))
+}
+
+// provenanceInMemoryKey marks a context whose provenance check must not cache to disk.
+type provenanceInMemoryKey struct{}
+
+// withProvenanceInMemory is ctx, marked so checkProvenance keeps the TUF root in memory.
+//
+// CARRIED BY THE CALL, NOT READ FROM portableReq. That package variable is set only by
+// Main's interceptPortable, which acts only when a command follows --portable -- so the
+// documented first run, `cortex --portable`, reaches the daily update offer through
+// serve with it still false, and an accepted offer cached the root under ~/.sigstore.
+// portableInstall is reached only in portable mode, so it marks its own context.
+func withProvenanceInMemory(ctx context.Context) context.Context {
+	return context.WithValue(ctx, provenanceInMemoryKey{}, true)
+}
+
+// provenanceInMemory reports whether ctx was marked by withProvenanceInMemory.
+func provenanceInMemory(ctx context.Context) bool {
+	on, _ := ctx.Value(provenanceInMemoryKey{}).(bool)
+	return on
 }
 
 // provenanceTUFOptions is the TUF client's configuration.
@@ -31,21 +57,19 @@ var provenanceTrustedMaterial = func() (root.TrustedMaterial, error) {
 // The TUF fetch takes no context, its default client has no timeout, and installRelease
 // catches Ctrl-C: without the timeout a stalled connection hangs the update.
 //
-// IN PORTABLE MODE THE CACHE IS OFF. tuf.DefaultOptions caches the root under
+// inMemory TURNS THE CACHE OFF, for portable mode. tuf.DefaultOptions caches the root under
 // ~/.sigstore, which is a write outside the one directory portable mode promised to
 // write -- and skipping the provenance check to avoid that write would leave a
 // self-update that replaces the executable on a same-origin checksums.txt match alone.
 // DisableLocalCache keeps the metadata in memory, so every portable update fetches the
 // root afresh and verifies it the same way an installed Cortex does.
-func provenanceTUFOptions() *tuf.Options {
+func provenanceTUFOptions(inMemory bool) *tuf.Options {
 	opts := tuf.DefaultOptions()
 	opts.RepositoryBaseURL = tufMirror
 	f := fetcher.NewDefaultFetcher()
 	f.SetHTTPClient(&http.Client{Timeout: tufFetchTimeout})
 	opts.Fetcher = f
-	if portableReq.On {
-		opts.DisableLocalCache = true
-	}
+	opts.DisableLocalCache = inMemory
 	return opts
 }
 
@@ -171,7 +195,11 @@ func checkProvenance(ctx context.Context, name string, digest []byte, tag string
 	if err != nil {
 		return err
 	}
-	tm, err := provenanceTrustedMaterial()
+	load := provenanceTrustedMaterial
+	if provenanceInMemory(ctx) {
+		load = provenanceTrustedMaterialInMemory
+	}
+	tm, err := load()
 	if err != nil {
 		return fmt.Errorf("could not load the Sigstore trusted root: %w", err)
 	}

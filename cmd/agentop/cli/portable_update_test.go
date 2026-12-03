@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/portable"
+	"github.com/sigstore/sigstore-go/pkg/root"
 )
 
 // The portable self-update suite.
@@ -601,20 +602,108 @@ func TestPortableInstall_RunsTheProvenanceCheckAndFailsClosed(t *testing.T) {
 }
 
 // TestProvenanceTUFOptions_PortableKeepsTheCacheOffDisk. The check's trusted root is
-// cached under ~/.sigstore by default, a write outside the portable directory; portable
-// mode keeps it in memory instead, and an installed Cortex keeps its cache.
+// cached under ~/.sigstore by default, a write outside the portable directory; the
+// in-memory loader portable mode uses keeps it off disk, and an installed Cortex keeps
+// its cache.
 func TestProvenanceTUFOptions_PortableKeepsTheCacheOffDisk(t *testing.T) {
-	prev := portableReq
-	t.Cleanup(func() { portableReq = prev })
-
-	portableReq = portable.Request{}
-	if provenanceTUFOptions().DisableLocalCache {
-		t.Error("an installed Cortex lost its TUF cache: portable mode is off")
+	if provenanceTUFOptions(false).DisableLocalCache {
+		t.Error("an installed Cortex lost its TUF cache")
 	}
-	portableReq = portable.Request{On: true}
-	if !provenanceTUFOptions().DisableLocalCache {
-		t.Error("portable mode caches the Sigstore trusted root under ~/.sigstore, a write " +
-			"outside the one directory it promised to write")
+	if !provenanceTUFOptions(true).DisableLocalCache {
+		t.Error("the in-memory loader caches the Sigstore trusted root under ~/.sigstore, a " +
+			"write outside the one directory portable mode promised to write")
+	}
+}
+
+// TestPortableUpdateCheck_TheServePathVerifiesInMemoryAndRestartsTheNewBinary drives the
+// daily offer through its REAL entry point, PortableUpdateCheck -- what `cortex --portable`
+// calls from serve -- with this package's portableReq at its zero value, because on that
+// path nothing sets it: Main's interceptPortable acts only when a command follows
+// --portable. Two defects lived there:
+//
+//   - the provenance check read portableReq to decide on the in-memory TUF cache, so an
+//     accepted offer cached the Sigstore root under ~/.sigstore;
+//   - the restart resolved the executable AFTER the install renamed it to <self>-old,
+//     and on Linux /proc/self/exe follows that rename, so it exec'd the previous version.
+//
+// portableSelfPathFn stands in for /proc/self/exe: once <self>-old exists it names that.
+func TestPortableUpdateCheck_TheServePathVerifiesInMemoryAndRestartsTheNewBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the swap is a rename of the running executable, which Windows refuses")
+	}
+	if portableReq.On {
+		t.Fatal("precondition: portableReq is set; this test is about the path that leaves it unset")
+	}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
+	f.install(t)
+	portableFixedNow(t, now)
+	setPortableVersionForTest(t, "v1.1.0")
+	var inMemory []bool
+	provenanceCheckFn = func(ctx context.Context, _ string, _ []byte, _ string) error {
+		inMemory = append(inMemory, provenanceInMemory(ctx))
+		return nil
+	}
+
+	run := t.TempDir()
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self := filepath.Join(run, "cortex")
+	writePortableScript(t, self, "old")
+	prevSelf, prevExec := portableSelfPathFn, portableExecFn
+	t.Cleanup(func() { portableSelfPathFn, portableExecFn = prevSelf, prevExec })
+	portableSelfPathFn = func() string {
+		if _, err := os.Stat(self + "-old"); err == nil {
+			return self + "-old" // what /proc/self/exe says once the running file is renamed
+		}
+		return self
+	}
+	var execd string
+	portableExecFn = func(path string, _, _ []string) error {
+		execd = path
+		return fmt.Errorf("not exec'ing in a test")
+	}
+
+	var out strings.Builder
+	PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+
+	if len(inMemory) != 1 || !inMemory[0] {
+		t.Errorf("the provenance check on the serve path ran with in-memory = %v, want [true]: "+
+			"an accepted offer would cache the Sigstore root under ~/.sigstore\n%s", inMemory, out.String())
+	}
+	if execd != self {
+		t.Errorf("the restart exec'd %q, want %q, where the new binary was installed", execd, self)
+	}
+	if got := runPortableScript(t, self); got != "new" {
+		t.Errorf("%s prints %q after the update, want \"new\"", self, got)
+	}
+}
+
+// TestCheckProvenance_TheInMemoryMarkPicksTheInMemoryLoader. checkProvenance takes the
+// cache decision from its context (withProvenanceInMemory), never from a package variable.
+func TestCheckProvenance_TheInMemoryMarkPicksTheInMemoryLoader(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/provenance/agentop_v0.9.5_darwin_arm64.attestations.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tm, digest := provenanceFixture(t)
+	attestationServer(t, http.StatusOK, fixture)
+	prevDisk, prevMem := provenanceTrustedMaterial, provenanceTrustedMaterialInMemory
+	t.Cleanup(func() { provenanceTrustedMaterial, provenanceTrustedMaterialInMemory = prevDisk, prevMem })
+	var used []string
+	provenanceTrustedMaterial = func() (root.TrustedMaterial, error) { used = append(used, "disk"); return tm, nil }
+	provenanceTrustedMaterialInMemory = func() (root.TrustedMaterial, error) { used = append(used, "memory"); return tm, nil }
+
+	if err := checkProvenance(context.Background(), provenanceFixtureName, digest, "v0.9.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkProvenance(withProvenanceInMemory(context.Background()), provenanceFixtureName, digest, "v0.9.5"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(used, ",") != "disk,memory" {
+		t.Errorf("trusted root loaded from %v, want [disk memory]", used)
 	}
 }
 
