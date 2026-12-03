@@ -14,6 +14,7 @@ import (
 var (
 	toolPruneEntry   = regexp.MustCompile(`^(\s*)-\s+name:\s*tool-prune\s*$`)
 	contextGuruEntry = regexp.MustCompile(`^(\s*)-\s+name:\s*context-guru\s*$`)
+	inlineKey        = regexp.MustCompile(`^\s*(engine|components|toolfilter):\s*[^\s#].*$`)
 	toolfilterKey    = regexp.MustCompile(`^(\s*)toolfilter:\s*(#.*)?$`)
 	listItem         = regexp.MustCompile(`^\s*-\s`)
 	removeKey        = regexp.MustCompile(`^(\s*)remove:\s*.*$`)
@@ -100,6 +101,13 @@ func PatchConfig(path string, candidates []string) (changed bool, err error) {
 func addToolfilterRemove(path string, lines []string, start, end, tf int, candidates []string) (bool, error) {
 	if len(candidates) == 0 {
 		return false, nil
+	}
+	// A key with an inline value, such as `components: {}`, is not a block.
+	// Adding a second key would write a duplicate. Stop and leave the file as it is.
+	for i := start + 1; i < end; i++ {
+		if m := inlineKey.FindStringSubmatch(lines[i]); m != nil {
+			return false, fmt.Errorf("context-guru entry in %s has %s: with an inline value — rewrite it as a block (%s: with the keys below it) and re-run", path, m[1], m[1])
+		}
 	}
 	remove := fmt.Sprintf("remove: [%s]", strings.Join(candidates, ", "))
 	var add []string

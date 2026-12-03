@@ -368,3 +368,27 @@ func TestPatchConfig_NoCandidatesNoBlock(t *testing.T) {
 		t.Errorf("the file changed:\n%s", out)
 	}
 }
+
+// TestPatchConfig_InlineMappingIsRefused: components: {} or toolfilter: {} is
+// not a block. The writer must not add a second key. It returns an error and
+// leaves the file as it is.
+func TestPatchConfig_InlineMappingIsRefused(t *testing.T) {
+	const head = "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n            preset: xhigh\n"
+	for name, body := range map[string]string{
+		"components {}":          head + "            components: {}\n",
+		"components with keys":   head + "            components: {other: {a: 1}}\n",
+		"toolfilter {}":          head + "            components:\n              toolfilter: {}\n",
+		"toolfilter with remove": head + "            components:\n              toolfilter: {defer: auto}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeConfig(t, body)
+			changed, err := PatchConfig(p, []string{"WebSearch"})
+			if err == nil || changed {
+				t.Fatalf("changed %v, err %v; want an error", changed, err)
+			}
+			if out, _ := os.ReadFile(p); string(out) != body {
+				t.Errorf("the file changed:\n%s", out)
+			}
+		})
+	}
+}
