@@ -517,6 +517,25 @@ The next `agentop import` brings an erased session back from its transcript, as
 an imported session. Its cost is not counted again: the erase kept the ledger
 rows, and a forget record tells the import which turns those rows hold.
 
+**`?norecord=1`** (or `true`) also stops the session's recording, for a session
+that is already running (#1923): the erase and the opt-out of [keeping a
+session out of the archive](#keeping-a-session-out-of-the-archive), in one step
+under the store's lock, so no call of the session reaches the archive between
+the two. Afterwards the archive keeps a marker and none of the session's later
+calls, flagged or not, as if it had sent `X-Cortex-Record: off`. The marker is
+sticky in the same way, and an import refuses the session. The answer adds
+`"noRecord": true`. A session the proxy has not seen is not a 404: its marker
+is set ahead of its first call. Any other value of `norecord`, the key in
+another case, and an id no session-id header can carry (longer than the store
+files, or with a control character) are a 400 that erases nothing. A later
+plain `DELETE` or a `DELETE /v1/sessions` removes the marker, and the session
+records again. The same four guards apply, and the same trust: the person at
+the machine may erase any session, so this may erase what came before, which
+the header may not. Not for the `default` or a pending bucket, which hold other
+clients' calls: for those it is a plain erase, without `noRecord`.
+`agentop norecord` and the Sessions pane's `R` drive it. The agent's own
+transcript is not touched.
+
 ## Sessions by header in ext_proc
 
 The `ext_proc` listener (`cortex-envoy`) reads only an explicit
@@ -565,18 +584,25 @@ A client keeps its own session out of the session archive by sending
   process or client affinity. What it already held stays: the session-id header
   is client-asserted, so a request must not be able to erase another session's
   history by naming it.
-- **Sticky.** The archive keeps a content-free marker for the session, also
-  across a restart, for `retention_days` after its last event. A resumed session
-  without the header stays withheld, and sending `on` later does not resume
-  recording. An import refuses a withheld session. An opt-out that did not fit
+- **Sticky per session id.** The archive keeps a content-free marker for the
+  session, also across a restart. A marker does not expire with
+  `retention_days`: it stays until a delete or a clear. A session continued
+  without the header, under the same id (`claude --continue` after
+  `agentop exec --no-record`), stays withheld, also after a restart and however
+  long after, and is still listed with `noRecord`. Sending `on` later does not
+  resume recording. An import refuses a withheld session. An opt-out that did not fit
   while the archive was failed closed is not remembered across a restart: the
   session records again until it next sends the header.
 - **Only [`DELETE /v1/sessions/{id}`](#delete-v1sessionsid--erase-one-session)
   erases**, and `DELETE /v1/sessions` (which also clears the markers). After a
   delete, the session records again unless it still sends the header, and the
-  next `agentop import` can bring it back from its transcript.
+  next `agentop import` can bring it back from its transcript. With
+  `?norecord=1` the delete keeps the session withheld instead: that is how a
+  session already running stops its recording.
 - **What it does not cover.** The store holds the rows in memory as usual, and
-  the live streams carry them, flagged `noRecord`. The cost ledger and usage
+  the live streams carry them. A flagged request's rows carry `noRecord`; the
+  rows of a session continued without the header carry no flag, and the
+  session's list row shows `noRecord`. The cost ledger and usage
   totals count the session: their rows carry no content. Plugins with their own
   per-session state, such as context-guru's database, are not covered (#1962).
 

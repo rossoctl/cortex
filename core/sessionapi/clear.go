@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/session"
 )
 
 // clearWait bounds how long an erase — DELETE /v1/sessions or DELETE /v1/sessions/{id} — waits
@@ -25,6 +27,9 @@ type clearResponse struct {
 	// PluginErrors lists, as "<plugin>: <error>", each plugin that failed to erase its own data
 	// (pipeline.SessionEraser). The rest of the erase stands.
 	PluginErrors []string `json:"pluginErrors,omitempty"`
+	// NoRecord is true when DELETE /v1/sessions/{id}?norecord=1 also stopped the session's
+	// recording: the archive keeps none of its later events.
+	NoRecord bool `json:"noRecord,omitempty"`
 }
 
 // erasePlugins calls erase on every plugin of the live pipelines that keeps session data of its
@@ -129,8 +134,25 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	noRecord, ok := noRecordParam(r)
+	if !ok {
+		http.Error(w, `norecord must be "1" or "true", and spelled "norecord"`, http.StatusBadRequest)
+		return
+	}
+	if noRecord && !session.ValidSessionID(id) {
+		// Calls are filed under a cut or refused id, never this one: a mark on it would stop nothing.
+		http.Error(w, "no call can be filed under this session id, so its recording cannot be stopped", http.StatusBadRequest)
+		return
+	}
 	var body clearResponse
-	if s.store.Delete(id) {
+	erase := s.store.Delete
+	if noRecord {
+		// Stop recording the session and erase what it has (#1923, mid-session): the erase and the
+		// opt-out in one step, so no row lands between them (session.Store.DeleteAndWithhold).
+		erase = s.store.DeleteAndWithhold
+		body.NoRecord = session.IsConversation(id)
+	}
+	if erase(id) {
 		body.Sessions = 1
 	}
 	status := http.StatusOK
@@ -151,13 +173,15 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if len(body.PluginErrors) > 0 {
 		status = http.StatusInternalServerError
 	}
-	if status == http.StatusOK && body.Sessions == 0 && body.ArchivedSessions == 0 {
+	// A session to stop recording is not a 404 when nothing was held yet: the mark is set, and the
+	// session's next requests are withheld.
+	if status == http.StatusOK && body.Sessions == 0 && body.ArchivedSessions == 0 && !body.NoRecord {
 		http.NotFound(w, r)
 		return
 	}
 	// INFO, where a clear of everything is a WARN: erasing one agent's sessions is one request
 	// per session, and a WARN each would bury the log under one action.
-	slog.Info("sessionapi: erased a session", "session", id, "inMemory", body.Sessions == 1,
+	slog.Info("sessionapi: erased a session", "session", id, "noRecord", body.NoRecord, "inMemory", body.Sessions == 1,
 		"archivedSessions", body.ArchivedSessions, "bytes", body.Bytes, "archiveError", body.ArchiveError,
 		"pluginErrors", body.PluginErrors, "remote", r.RemoteAddr)
 	w.Header().Set("Content-Type", "application/json")
@@ -165,6 +189,26 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		slog.Debug("sessionapi: delete encode failed", "error", err)
 	}
+}
+
+// noRecordParam reads DELETE /v1/sessions/{id}'s norecord: absent, "1" or "true" (no case). Any
+// other value is not ok, nor the key in another case ("noRecord"): a typo must not erase a session
+// and leave it recording.
+func noRecordParam(r *http.Request) (on, ok bool) {
+	q := r.URL.Query()
+	for k := range q {
+		if k != "norecord" && strings.EqualFold(k, "norecord") {
+			return false, false
+		}
+	}
+	v, set := q["norecord"]
+	if !set {
+		return false, true
+	}
+	if len(v) == 1 && (v[0] == "1" || strings.EqualFold(v[0], "true")) {
+		return true, true
+	}
+	return false, false
 }
 
 // clearRefusalLogEvery bounds how often a refused clear is logged.

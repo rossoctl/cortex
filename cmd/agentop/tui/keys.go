@@ -887,6 +887,16 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 
+	case "R":
+		// Stop recording the highlighted session and erase it (#1923, mid-session), after x's
+		// confirmation. Sessions pane only: an agent's or everything's recording is the agent's
+		// launch setting (agentop launch --no-record), not a key. Off the footer; the `?` overlay
+		// names it.
+		if m.client == nil || m.pane != paneSessions {
+			return nil
+		}
+		return m.openSessionStopRecording()
+
 	case "P":
 		// Open the pipeline. `P` REPLACED `tab` HERE, and took the letter off the
 		// plugin catalog (now `C`) to do it.

@@ -35,6 +35,7 @@ The screens on this page come from agentop with sample data.
 | Find text in any pane | `/` | [Search](#search) |
 | See, add and change the plugins that run | `P` | [Plugins](#see-and-change-the-plugins) |
 | Erase sessions, in memory and on disk | `x` | [Erase history](#erase-history) |
+| Stop recording a session that is running, and erase it | `R` or `agentop norecord` | [Stop recording a session](#stop-recording-a-session) |
 | Add the sessions that your agent ran before you installed Cortex | `agentop import` | [Everyday commands](#everyday-commands) |
 
 ## Open it
@@ -247,6 +248,24 @@ You cannot get them back. agentop asks before it deletes.
 The cost history stays.
 When an agent still uses a session, its next request starts that session again.
 
+### Stop recording a session
+
+`R` on Sessions stops recording the highlighted session and erases it.
+agentop asks first.
+The session keeps working, and its next requests show live, but Cortex does not record them.
+From a terminal, or from inside Claude Code with `!`:
+
+```
+agentop norecord <session-id>          # says what it would erase
+agentop norecord --yes <session-id>    # stops recording and erases
+```
+
+For Claude Code, the session id is Claude Code's own session id.
+The cost history stays. Claude Code's own transcript file is not changed.
+
+**Note:** a later `x` or `X` on that session erases it again and also lets Cortex record it again.
+To keep it unrecorded, use `R` again.
+
 ## Keys
 
 | Key | Action |
@@ -265,6 +284,7 @@ When an agent still uses a session, its next request starts that session again.
 | `c` | On Events, open the column picker |
 | `y` | On Detail, write the event to a file |
 | `x` | On Sessions, erase the session. On Agents, erase the sessions of the agent, or all sessions on the *All agents* row |
+| `R` | On Sessions, stop recording the session and erase it |
 | `p` | Pause or resume the live stream |
 | `q` / `Ctrl+C` | Quit |
 

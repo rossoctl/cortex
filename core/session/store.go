@@ -251,6 +251,11 @@ type Store struct {
 	// AddRecorder, before the store serves traffic.
 	recorders []Recorder
 
+	// withheld are the ids that opted out (an own-session flag, MarkNoRecord, DeleteAndWithhold),
+	// so an entry created under one again starts marked noRecord: the opt-out is sticky per session
+	// id until a DELETE or CLEAR. Protected by mu.
+	withheld map[string]bool
+
 	// streams holds the live byte counter of each open inference response, by
 	// request ID (see TrackStream). It has its own lock so that the hot path
 	// does not take mu.
@@ -353,6 +358,7 @@ func (s *Store) MarkNoRecord(sessionID string) {
 	if sess := s.sessions[sessionID]; sess != nil {
 		sess.noRecord = true
 	}
+	s.rememberWithheldLocked(sessionID)
 	for _, r := range s.recorders {
 		if w, ok := r.(Withholder); ok {
 			w.Withhold(sessionID)
@@ -407,6 +413,45 @@ func (s *Store) AddDetachedSpend(sessionID string, f event.Figures) {
 // under the store's write lock. It may wait for its own writer, never for the store.
 type Withholder interface {
 	Withhold(sessionID string)
+}
+
+// MarkKeeper is optionally implemented by a Recorder that keeps a session's opt-out mark across
+// restarts (the session archive, #1923). Withheld reports whether sessionID is marked, so a store
+// entry created after a restart, by a session that sends no header any more (claude --continue),
+// is still listed as not recorded. Called under the store's READ lock, on agentop's poll: a
+// memory lookup that never blocks and never calls back into the store.
+type MarkKeeper interface {
+	Withheld(sessionID string) bool
+}
+
+// rememberWithheldLocked keeps sessionID's opt-out for the store's later entries under the id:
+// the opt-out is sticky per session id, not per entry, until a DELETE or CLEAR. A conversation's
+// id only, and only from an own-session flag (appendLocked), MarkNoRecord or DeleteAndWithhold.
+// Past maxWithheld ids a new one is not remembered here; the archive's mark still withholds it,
+// and lists it through MarkKeeper. s.mu held for writing.
+func (s *Store) rememberWithheldLocked(sessionID string) {
+	if !IsConversation(sessionID) || s.withheld[sessionID] {
+		return
+	}
+	if s.withheld == nil {
+		s.withheld = map[string]bool{}
+	}
+	if len(s.withheld) < maxWithheld {
+		s.withheld[sessionID] = true
+	}
+}
+
+// withheldLocked reports whether id's opt-out is remembered here or by a MarkKeeper. s.mu held.
+func (s *Store) withheldLocked(id string) bool {
+	if s.withheld[id] {
+		return true
+	}
+	for _, r := range s.recorders {
+		if mk, ok := r.(MarkKeeper); ok && mk.Withheld(id) {
+			return true
+		}
+	}
+	return false
 }
 
 // Append adds an event to the named session. Creates the session if it
@@ -581,6 +626,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 				// session had already been renamed and no candidate could ever beat it — the first
 				// prose message would be unnameable. rankNone is the "nothing has named it" rank.
 				titleRank: rankNone,
+				noRecord:  s.withheld[sessionID],
 			}
 			s.sessions[sessionID] = sess
 			s.entryStartedLocked(sessionID, seed)
@@ -600,6 +646,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 	}
 	if event.NoRecord {
 		sess.noRecord = true
+		s.rememberWithheldLocked(sessionID)
 	}
 
 	// Stamp the cursor before publishLocked below, so a subscriber streaming events
@@ -1091,6 +1138,11 @@ func (s *Store) rekeyLocked(oldID, newID string) bool {
 	sess.ID = newID
 	s.sessions[newID] = sess
 	delete(s.sessions, oldID)
+	// A withheld session stays withheld under its new id, as the archive's mark does (#1923).
+	if s.withheld[oldID] {
+		delete(s.withheld, oldID)
+		s.rememberWithheldLocked(newID)
+	}
 	if s.activeID == oldID {
 		s.activeID = newID
 	}

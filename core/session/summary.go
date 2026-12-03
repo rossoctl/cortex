@@ -325,7 +325,9 @@ func (s *Store) ListSessions() []SessionSummary {
 			Title:    sess.Title,
 			Agent:    pickAgent(id, sess.owner, nil, sess.agents),
 			Projects: slices.Clone(sess.projects),
-			NoRecord: sess.noRecord,
+			// Sticky per session id (#1923): also for an entry that began after the opt-out, whose
+			// rows carry no flag (claude --continue sends no header), and after a restart.
+			NoRecord: sess.noRecord || (IsConversation(id) && s.withheldLocked(id)),
 			// The first non-empty parent, read like Projects.
 			ParentSession: model.LenientString(sess.parentSession),
 			// Still a walk, and deliberately left as one: it is a pointer deref per event
