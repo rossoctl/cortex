@@ -3,10 +3,8 @@ package wire
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/rossoctl/accountant"
@@ -507,26 +505,7 @@ func TestAllMarksAsk1hReadsResponsesBody(t *testing.T) {
 	}
 }
 
-// TestParseCountedClampsOversizedPosition pins the fix for rossoctl/cortex#2272 (bug 2 of 2):
-// Cortex's own prior copy of ParseCounted set each position's Bytes with a bare int32(sizes[i])
-// conversion, which wraps negative for a position over 2 GiB on the wire. host/wire's clamp32
-// saturates at math.MaxInt32 instead, matching accountant.NewBody's own sizing everywhere else
-// (accountant#158). A position this large does not occur on a real request; this pins the
-// behavior at the boundary rather than relying on that never happening.
-func TestParseCountedClampsOversizedPosition(t *testing.T) {
-	huge := strings.Repeat("a", 1<<31) // 2 GiB of padding, over math.MaxInt32 as a position's size
-	raw := `{"messages":[{"role":"user","content":"` + huge + `"}]}`
-	body, _, err := ParseCounted(FormatAnthropic, []byte(raw), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(body.Pos) != 1 {
-		t.Fatalf("want 1 position, got %d", len(body.Pos))
-	}
-	if body.Pos[0].Bytes < 0 {
-		t.Fatalf("Bytes = %d, want a saturated non-negative value (int32 wrapped negative)", body.Pos[0].Bytes)
-	}
-	if body.Pos[0].Bytes != math.MaxInt32 {
-		t.Fatalf("Bytes = %d, want math.MaxInt32 (clamped)", body.Pos[0].Bytes)
-	}
-}
+// The cortex#2272 position-size fix (bug 2 of 2: a bare int32(size) wrapped negative for a position over
+// 2 GiB) lives in accountant/host/wire's clamp32, and accountant's TestClamp32 pins it at and over
+// math.MaxInt32 without allocating. A Cortex test through ParseCounted would need a 2 GiB body and over
+// 5 GiB of RAM, which the CI runner does not have.
