@@ -78,7 +78,7 @@ func TestRenderHints_NoChipForSpaceOrUnclosed(t *testing.T) {
 }
 
 func TestRenderTitle_TextUnchanged(t *testing.T) {
-	in := "agentop v1.2 · http://127.0.0.1:47600 · claude (1a2b3c4d)"
+	in := "cortex v1.2 · http://127.0.0.1:47600 · claude (1a2b3c4d)"
 	withProfile(t, termenv.Ascii)
 	if got, want := renderTitle(in), styleTitle.Render(in); got != want {
 		t.Fatalf("renderTitle under Ascii = %q, want %q", got, want)
@@ -88,8 +88,8 @@ func TestRenderTitle_TextUnchanged(t *testing.T) {
 	if s := ansi.Strip(got); s != in {
 		t.Fatalf("stripped = %q, want %q", s, in)
 	}
-	if !strings.Contains(got, styleAccentBold.Render("agentop")) {
-		t.Errorf("leading agentop not accent bold in %q", got)
+	if !strings.Contains(got, styleAccentBold.Render(appBinary)) {
+		t.Errorf("leading cortex not accent bold in %q", got)
 	}
 	if !strings.Contains(got, styleDim.Render(" · ")) {
 		t.Errorf("separator not dim in %q", got)
@@ -150,7 +150,7 @@ func TestDashDim_DashCellIsDim(t *testing.T) {
 
 func TestAssertPlainInvariant_AcceptsAChippedHintLine(t *testing.T) {
 	assertPlainInvariant(t, func() string {
-		return renderTitle("agentop · x") + "\n" + renderHints("[q] quit  [/] search")
+		return renderTitle("cortex · x") + "\n" + renderHints("[q] quit  [/] search")
 	}, -1)
 }
 

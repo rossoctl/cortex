@@ -46,7 +46,7 @@ func TestDoctorUpdatesNotARelease(t *testing.T) {
 	sc := updatesScene(t, updatestatus.Status{CheckedAt: updatesNow.Add(-time.Hour), Latest: "v9.9.9", Installed: "dev",
 		Result: updatestatus.ResultNotARelease})
 	code, out := sc.doctor(t)
-	wantLines(t, code, 0, out, "  · updates      not automatic for a build that is not a release or release candidate; agentop update installs the newest release\n")
+	wantLines(t, code, 0, out, "  · updates      not automatic for a build that is not a release or release candidate; cortex update installs the newest release\n")
 }
 
 func TestDoctorUpdatesWaiting(t *testing.T) {
@@ -176,7 +176,7 @@ func TestDoctorUpdatesNoService(t *testing.T) {
 	sc.installed(t, "--no-service")
 	pid = readPIDFile(filepath.Join(sc.home, ".cortex", "proxy.pid"))
 	_, out := sc.doctor(t)
-	if want := "  · updates      not automatic without the service; agentop update installs a release\n"; !strings.Contains(out, want) {
+	if want := "  · updates      not automatic without the service; cortex update installs a release\n"; !strings.Contains(out, want) {
 		t.Errorf("output lacks %q:\n%s", want, out)
 	}
 }

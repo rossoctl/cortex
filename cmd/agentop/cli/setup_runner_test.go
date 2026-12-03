@@ -348,7 +348,7 @@ func TestAFailedRestoreOfThePriorServiceNamesTheRestartCommand(t *testing.T) {
 		fakeStep{label: "service", log: &log, setPrior: true, noUndo: true,
 			priorErr: errors.New("bootstrap failed"), applyErr: errors.New("boom")},
 	}, nil)
-	if !strings.Contains(out, "    could not roll back the previous Cortex: bootstrap failed\n      do it yourself: agentop service restart\n") {
+	if !strings.Contains(out, "    could not roll back the previous Cortex: bootstrap failed\n      do it yourself: cortex service restart\n") {
 		t.Errorf("a failed restore does not name the restart command:\n%s", out)
 	}
 }

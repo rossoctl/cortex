@@ -161,13 +161,13 @@ func runConfigureStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, configureUsage)
 			return 0
 		}
-		fmt.Fprintf(stderr, "agentop: configure status takes no arguments (got %q)\n", args[0])
+		fmt.Fprintf(stderr, "cortex: configure status takes no arguments (got %q)\n", args[0])
 		return 2
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		fmt.Fprintf(stderr, "agentop: cannot determine your home directory: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: cannot determine your home directory: %v\n", err)
 		return 1
 	}
 
@@ -218,7 +218,7 @@ func writeConfigureStatusTable(rows []configureStatus, stdout io.Writer) {
 	// The table is a verdict per agent and nothing more; this names where the
 	// paragraph went. Without it the one-line detail column reads as all agentop has
 	// to say, and bob's status alone has four distinct things to report.
-	fmt.Fprint(stdout, "\nFor the detail on one of them: agentop configure <harness> status\n")
+	fmt.Fprint(stdout, "\nFor the detail on one of them: cortex configure <harness> status\n")
 }
 
 // claudeCodeState is claude-code's verdict as data.

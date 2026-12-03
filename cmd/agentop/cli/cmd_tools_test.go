@@ -246,7 +246,7 @@ func TestToolsHelp_PrintsUsageOnStdout(t *testing.T) {
 			if code := runTools([]string{arg}, &out, &errb); code != 0 {
 				t.Errorf("exit = %d, want 0", code)
 			}
-			if !strings.Contains(out.String(), "agentop tools — read agent logs to measure tool use") {
+			if !strings.Contains(out.String(), "cortex tools — read agent logs to measure tool use") {
 				t.Errorf("summary line missing from stdout:\n%s", out.String())
 			}
 			// It must name its one action, or the reader learns nothing actionable.
@@ -274,7 +274,7 @@ func TestToolsScanHelp_PrintsRationaleOnStdout(t *testing.T) {
 			}
 			got := out.String()
 			for _, want := range []string{
-				"agentop tools scan — consult local coding agent logs",
+				"cortex tools scan — consult local coding agent logs",
 				"only consults Claude Code logs",
 				"resends its entire tool manifest on every turn",
 				"saving token cost",

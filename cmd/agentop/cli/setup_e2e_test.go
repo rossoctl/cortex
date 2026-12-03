@@ -122,9 +122,9 @@ func TestSetupFreshInstallEndToEnd(t *testing.T) {
 		"  ✓ started      " + supervisorName(runtimeGOOS()) + " · healthy on 127.0.0.1:47600\n",
 		"  ✓ routed       Claude Code → Cortex\n",
 		"  cortex v9.9.9 ready.\n", // the staged agentop's version
-		"    claude                 # start (or restart) your agent as you always do\n",
-		"    agentop observe        # in another terminal: watch your agent traffic live\n",
-		"  Undo any time: agentop uninstall\n",
+		"    claude                # start (or restart) your agent as you always do\n",
+		"    cortex observe        # in another terminal: watch your agent traffic live\n",
+		"  Undo any time: cortex uninstall\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -301,7 +301,7 @@ func TestSetupUnsupervisedNamesTheStopCommand(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "agentop service uninstall") {
+	if strings.Contains(out, "cortex service uninstall") {
 		t.Errorf("the undo names service uninstall, which leaves a background proxy running:\n%s", out)
 	}
 }
@@ -356,7 +356,7 @@ func TestSetupWithNothingToChangeSaysOnlyWhatItChecked(t *testing.T) {
 func TestSetupWithoutAPathEditSpellsOutTheCommand(t *testing.T) {
 	sc := newSetupScene(t, ok200)
 	code, out := sc.run(t, "--from", sc.stage, "--yes", "--no-modify-path")
-	if code != 0 || !strings.Contains(out, "\n    ~/.local/bin/agentop configure claude-code enable        # connect your agent (or opencode, codex, bob, pi)\n    claude"+strings.Repeat(" ", 51)+"# start (or restart) your agent as you always do\n    ~/.local/bin/agentop observe"+strings.Repeat(" ", 29)+"# in another terminal: watch your agent traffic live\n") {
+	if code != 0 || !strings.Contains(out, "\n    ~/.local/bin/cortex configure claude-code enable        # connect your agent (or opencode, codex, bob, pi)\n    claude"+strings.Repeat(" ", 50)+"# start (or restart) your agent as you always do\n    ~/.local/bin/cortex observe"+strings.Repeat(" ", 29)+"# in another terminal: watch your agent traffic live\n") {
 		t.Errorf("fresh install exit %d, want the command from ~:\n%s", code, out)
 	}
 	code, out = sc.run(t, "--from", sc.stage, "--yes", "--no-modify-path")
@@ -376,8 +376,8 @@ func TestSetupInstallOnlyEndsOnSetup(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"PATH added for new terminals", nil, "  Installed. Open a new terminal, then start Cortex with:  agentop setup\n"},
-		{"--no-modify-path", []string{"--no-modify-path"}, "  Installed. Start Cortex with:  ~/.local/bin/agentop setup\n"},
+		{"PATH added for new terminals", nil, "  Installed. Open a new terminal, then start Cortex with:  cortex setup\n"},
+		{"--no-modify-path", []string{"--no-modify-path"}, "  Installed. Start Cortex with:  ~/.local/bin/cortex setup\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			sc := newSetupScene(t, ok200)
@@ -622,7 +622,7 @@ func TestSetupEndsOnTheLogoOnATerminal(t *testing.T) {
 	code, out := sc.run(t, "--from", sc.stage, "--yes")
 	s := onScreen(out)
 	if code != 0 || !hasLogo(s) || !readyIn("v9.9.9").MatchString(s) ||
-		!strings.Contains(s, "s\n\n  Open a new terminal, then:\n") || !strings.HasSuffix(s, "  Undo any time: agentop uninstall\n") {
+		!strings.Contains(s, "s\n\n  Open a new terminal, then:\n") || !strings.HasSuffix(s, "  Undo any time: cortex uninstall\n") {
 		t.Errorf("fresh install, exit %d:\n%s", code, s)
 	}
 
@@ -634,7 +634,7 @@ func TestSetupEndsOnTheLogoOnATerminal(t *testing.T) {
 	writeExe(t, filepath.Join(sc.stage, "agentop"), "#!/bin/sh\necho agentop v9.9.10\n")
 	code, out = sc.run(t, "--from", sc.stage, "--yes")
 	if s := onScreen(out); code != 0 || !hasLogo(s) || !readyIn("v9.9.10").MatchString(s) ||
-		!strings.Contains(s, "s\n\n  Open a new terminal, then:\n") || !strings.HasSuffix(s, "  Undo any time: agentop uninstall\n") {
+		!strings.Contains(s, "s\n\n  Open a new terminal, then:\n") || !strings.HasSuffix(s, "  Undo any time: cortex uninstall\n") {
 		t.Errorf("upgrade, exit %d:\n%s", code, s)
 	}
 }

@@ -93,7 +93,7 @@ func TestServerAdd_CreatesTheRouterAtTheEndOfTheChain(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
-	if !strings.Contains(out, "Added ete. No agent uses it yet") || !strings.Contains(out, "agentop server use ete --agent claude-code") {
+	if !strings.Contains(out, "Added ete. No agent uses it yet") || !strings.Contains(out, "cortex server use ete --agent claude-code") {
 		t.Errorf("stdout:\n%s", out)
 	}
 	want := `      - name: tool-prune
@@ -271,7 +271,7 @@ func TestServerAdd_NamesBothMissingWordsAtOnce(t *testing.T) {
 // learns of them in the same run.
 func TestServerAdd_UsageNamesTheRequiredFlags(t *testing.T) {
 	code, _, errOut := runServerCmd(t, "", "add", "glm")
-	if code != 2 || !strings.Contains(errOut, "agentop server add <name> <url> --main WORD --helper WORD") {
+	if code != 2 || !strings.Contains(errOut, "cortex server add <name> <url> --main WORD --helper WORD") {
 		t.Errorf("exit %d, stderr:\n%s", code, errOut)
 	}
 }
@@ -359,7 +359,7 @@ func TestServerRemove_RefusesAServerAnAgentIsRoutedTo(t *testing.T) {
 	path := serverEnv(t, newFakeStats(t, 0).addr(), routerBlock)
 	before := readConfig(t, path)
 	code, _, errOut := runServerCmd(t, "", "remove", "glm", "--config", path)
-	if code != 1 || !strings.Contains(errOut, "glm is claude-code's server for new sessions. Pick another first:\n  agentop server use ete --agent claude-code") {
+	if code != 1 || !strings.Contains(errOut, "glm is claude-code's server for new sessions. Pick another first:\n  cortex server use ete --agent claude-code") {
 		t.Errorf("exit %d, stderr:\n%s", code, errOut)
 	}
 	if readConfig(t, path) != before {
@@ -453,9 +453,9 @@ func TestServerRemove_TheOnlyServerNamesEveryStepAtOnce(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d, stderr:\n%s", code, errOut)
 	}
-	want := "agentop server remove: glm is the only server, so removing it takes the inference-router entry out of ~/cortex.yaml. " +
-		"First stop routing to it: agentop server reset --agent claude-code agentop server reset --agent opencode " +
-		"agentop server move s0 own Then agentop server remove glm takes it out."
+	want := "cortex server remove: glm is the only server, so removing it takes the inference-router entry out of ~/cortex.yaml. " +
+		"First stop routing to it: cortex server reset --agent claude-code cortex server reset --agent opencode " +
+		"cortex server move s0 own Then cortex server remove glm takes it out."
 	if !strings.Contains(flat(errOut), want) {
 		t.Errorf("want %q in stderr:\n%s", want, errOut)
 	}
@@ -504,7 +504,7 @@ func TestServerRemove_TheOnlyServerAsksWhenTheSessionsCannotBeRead(t *testing.T)
 	if code != exitDeclined || *asks != 1 {
 		t.Fatalf("exit %d after %d asks, want %d after 1:\n%s%s", code, *asks, exitDeclined, out, errOut)
 	}
-	if want := "ete is the only server, so removing it takes the inference-router entry out, and agentop could not read " +
+	if want := "ete is the only server, so removing it takes the inference-router entry out, and cortex could not read " +
 		"the proxy's running sessions, so some may have last sent inference to it."; !strings.Contains(flat(out), want) {
 		t.Errorf("want %q in stdout:\n%s", want, out)
 	}
@@ -531,8 +531,8 @@ func TestServerRemove_TheOnlyServerWritesNothingIfTheRouterChanged(t *testing.T)
 	}
 	t.Cleanup(func() { serverConfirm = prev })
 	code, out, errOut := runServerCmd(t, "", "remove", "ete", "--config", path)
-	if code != 1 || !strings.Contains(flat(errOut), "the inference-router entry changed since agentop read it, so nothing was written; "+
-		"run agentop server remove ete again") {
+	if code != 1 || !strings.Contains(flat(errOut), "the inference-router entry changed since cortex read it, so nothing was written; "+
+		"run cortex server remove ete again") {
 		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
 	}
 	if !strings.Contains(readConfig(t, path), zai) {
@@ -572,7 +572,7 @@ func TestServerUse_AnAgentAlreadyThereIsNotRewritten(t *testing.T) {
 func TestServerUse_RefusesAServerThatIsNotConfigured(t *testing.T) {
 	path := serverEnv(t, newFakeStats(t, 0).addr(), routerBlock)
 	code, _, errOut := runServerCmd(t, "", "use", "east", "--agent", "claude-code", "--config", path)
-	if code != 1 || !strings.Contains(errOut, "no server named east; configured: ete, glm. Add it first:\n  agentop server add east <url>") {
+	if code != 1 || !strings.Contains(errOut, "no server named east; configured: ete, glm. Add it first:\n  cortex server add east <url>") {
 		t.Errorf("exit %d, stderr:\n%s", code, errOut)
 	}
 }
@@ -743,7 +743,7 @@ func TestServerRemove_RefusesAServerAKeyRouteNames(t *testing.T) {
 	for _, s := range []string{"ete", "glm"} {
 		code, _, errOut := runServerCmd(t, "", "remove", s, "--config", path)
 		if code != 1 || !strings.Contains(errOut, "key_routes.glm: ete names "+s) ||
-			!strings.Contains(errOut, "agentop server reset --key-of glm") {
+			!strings.Contains(errOut, "cortex server reset --key-of glm") {
 			t.Errorf("remove %s: exit %d, stderr:\n%s", s, code, errOut)
 		}
 	}
@@ -878,7 +878,7 @@ func TestServer_SaysWhenTheRouterCannotRoute(t *testing.T) {
 func TestServerRemove_TheOnlyServerWithAnAgentNamesBothSteps(t *testing.T) {
 	path := serverEnv(t, newFakeStats(t, 0).addr(), onlyGlm)
 	code, _, errOut := runServerCmd(t, "", "remove", "glm", "--config", path)
-	for _, want := range []string{"glm is the only server", "agentop server reset --agent claude-code", "Then agentop server remove glm takes it out."} {
+	for _, want := range []string{"glm is the only server", "cortex server reset --agent claude-code", "Then cortex server remove glm takes it out."} {
 		if !strings.Contains(flat(errOut), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errOut)
 		}
@@ -1084,7 +1084,7 @@ func TestServerRemove_CountsASessionResumedAfterARestart(t *testing.T) {
 func TestServerAdd_NamesBothWaysToRouteIt(t *testing.T) {
 	path := serverEnv(t, newFakeStats(t, 0).addr(), "")
 	_, out, _ := runServerCmd(t, "sk-ete", "add", "ete", "https://ete.example.com", "--main", "opus", "--helper", "haiku", "--key-stdin", "--config", path)
-	if want := "Added ete. No agent uses it yet: press S on agentop's agents pane, or run\n  agentop server use ete --agent claude-code"; !strings.Contains(out, want) {
+	if want := "Added ete. No agent uses it yet: press S on cortex's agents pane, or run\n  cortex server use ete --agent claude-code"; !strings.Contains(out, want) {
 		t.Errorf("want %q in stdout:\n%s", want, out)
 	}
 }
@@ -1297,7 +1297,7 @@ func TestServerRemove_RefusesWhileASessionOverrideNamesIt(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d, stderr:\n%s", code, errOut)
 	}
-	if want := "1 session moved to ete; stop routing s0 with: agentop server move s0 own"; !strings.Contains(flat(errOut), want) {
+	if want := "1 session moved to ete; stop routing s0 with: cortex server move s0 own"; !strings.Contains(flat(errOut), want) {
 		t.Errorf("stderr:\n%s", errOut)
 	}
 }
@@ -1503,7 +1503,7 @@ func TestServerAdd_ProbeFailureWritesNothing(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	code, _, errOut := runServerCmd(t, "sk-k", "add", "loc", srv.URL, "--main", "glm", "--helper", "glm", "--key-stdin", "--config", path)
-	if code != 1 || !strings.Contains(errOut, "agentop server add: could not find which protocols loc serves: ") {
+	if code != 1 || !strings.Contains(errOut, "cortex server add: could not find which protocols loc serves: ") {
 		t.Errorf("exit %d, stderr:\n%s", code, errOut)
 	}
 	if readConfig(t, path) != before {
@@ -1699,7 +1699,7 @@ func TestServerRename_WantsTwoNames(t *testing.T) {
 	path := serverEnv(t, newFakeStats(t, 0).addr(), routerBlock)
 	for _, args := range [][]string{{"rename", "glm"}, {"rename", "glm", "zai", "extra"}} {
 		code, _, errOut := runServerCmd(t, "", append(args, "--config", path)...)
-		if code != 2 || !strings.Contains(errOut, "agentop server rename <name> <new-name>") {
+		if code != 2 || !strings.Contains(errOut, "cortex server rename <name> <new-name>") {
 			t.Errorf("%q: exit %d, stderr:\n%s", args, code, errOut)
 		}
 	}
@@ -1761,8 +1761,8 @@ func TestServerRename_LeavesAnUnroutedSessionOnTheHostAlone(t *testing.T) {
 	if strings.Contains(readConfig(t, path), "sessions:") {
 		t.Errorf("wrote a sessions: entry for a session the router did not route:\n%s", readConfig(t, path))
 	}
-	if want := "agentop server rename: warning: 1 running session last sent inference to glm with no server recorded, so none " +
-		"of them moves. One the proxy routed there gets an error asking for a new session: agentop server move <session-id> zai moves it."; !strings.Contains(flat(errOut), want) {
+	if want := "cortex server rename: warning: 1 running session last sent inference to glm with no server recorded, so none " +
+		"of them moves. One the proxy routed there gets an error asking for a new session: cortex server move <session-id> zai moves it."; !strings.Contains(flat(errOut), want) {
 		t.Errorf("want %q in stderr:\n%s", want, errOut)
 	}
 }
@@ -1806,9 +1806,9 @@ func TestServerRename_WarnsWhenTheSessionsCannotBeRead(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Renamed glm to zai.") {
 		t.Fatalf("exit %d: %s%s", code, out, errOut)
 	}
-	if want := "agentop server rename: warning: agentop could not read the proxy's running sessions, so only a session whose " +
+	if want := "cortex server rename: warning: cortex could not read the proxy's running sessions, so only a session whose " +
 		"sessions: entry named glm moves to zai. Another the proxy routed to glm gets an error asking for a new session: " +
-		"agentop server move <session-id> zai moves it."; !strings.Contains(flat(errOut), want) {
+		"cortex server move <session-id> zai moves it."; !strings.Contains(flat(errOut), want) {
 		t.Errorf("want %q in stderr:\n%s", want, errOut)
 	}
 	if got := readConfig(t, path); !strings.HasSuffix(got, "          sessions:\n            s0: zai\n") {
@@ -1840,8 +1840,8 @@ func TestServerRename_WritesNothingIfTheRouterChanged(t *testing.T) {
 	})
 	path = serverEnvWithSessions(t, newFakeStats(t, 0).addr(), strings.TrimPrefix(ts.URL, "http://"), routerBlock)
 	code, out, errOut := runServerCmd(t, "", "rename", "glm", "zai", "--config", path)
-	if code != 1 || !strings.Contains(flat(errOut), "the inference-router entry changed since agentop read it, so nothing was written; "+
-		"run agentop server rename glm zai again") {
+	if code != 1 || !strings.Contains(flat(errOut), "the inference-router entry changed since cortex read it, so nothing was written; "+
+		"run cortex server rename glm zai again") {
 		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
 	}
 	got := readConfig(t, path)

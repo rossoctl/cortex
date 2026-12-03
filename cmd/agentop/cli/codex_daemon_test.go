@@ -356,7 +356,7 @@ func TestCodexEnable_ReportsOnlyAConfirmedUpdater(t *testing.T) {
 				}
 				return
 			}
-			wantAll(t, "enable output", got, tc.want, "agentop configure codex status", "restart your computer")
+			wantAll(t, "enable output", got, tc.want, "cortex configure codex status", "restart your computer")
 		})
 	}
 }

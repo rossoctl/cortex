@@ -277,7 +277,7 @@ func warnOpenCodeService(cmdArgs []string, inject map[string]string, stderr io.W
 		return
 	}
 	if svc.EnvErr != nil {
-		fmt.Fprintf(stderr, "agentop: note: could not check OpenCode's background service (%v).\n"+
+		fmt.Fprintf(stderr, "cortex: note: could not check OpenCode's background service (%v).\n"+
 			"  If it was started without Cortex, OpenCode's traffic bypasses Cortex.\n", svc.EnvErr)
 		return
 	}
@@ -285,16 +285,16 @@ func warnOpenCodeService(cmdArgs []string, inject map[string]string, stderr io.W
 		return
 	}
 	if openCodeEnvHolds(bin, inject) {
-		fmt.Fprintf(stderr, "agentop: warning: OpenCode's background service (pid %d) is not using Cortex.\n"+
+		fmt.Fprintf(stderr, "cortex: warning: OpenCode's background service (pid %d) is not using Cortex.\n"+
 			"  It sends all of OpenCode's traffic and keeps the environment it started with. Its\n"+
 			"  configuration already routes it through Cortex, so restarting it is enough:\n"+
 			"    opencode service restart   # interrupts every OpenCode session using the service\n", svc.PID)
 		return
 	}
-	fmt.Fprintf(stderr, "agentop: warning: OpenCode's background service (pid %d) is not using Cortex.\n"+
+	fmt.Fprintf(stderr, "cortex: warning: OpenCode's background service (pid %d) is not using Cortex.\n"+
 		"  It sends all of OpenCode's traffic and keeps the environment it started with,\n"+
 		"  so this session bypasses Cortex. To route it through Cortex for good:\n"+
-		"    agentop configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n", svc.PID)
+		"    cortex configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n", svc.PID)
 }
 
 // openCodeEnvHolds reports whether OpenCode's service environment, as `opencode service

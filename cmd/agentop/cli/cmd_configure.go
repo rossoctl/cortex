@@ -5,31 +5,31 @@ import (
 	"io"
 )
 
-const configureUsage = `agentop configure — point a coding agent at Cortex
+const configureUsage = `cortex configure — point a coding agent at Cortex
 
 Usage:
-  agentop configure status
-  agentop configure claude-code enable  [--yes] [--settings PATH] [--config PATH]
-  agentop configure claude-code disable [--yes] [--settings PATH]
-  agentop configure claude-code status  [--settings PATH]
-  agentop configure bob enable  [--yes] [--settings PATH] [--config PATH]
-  agentop configure bob disable [--yes] [--settings PATH] [--config PATH]
-  agentop configure bob status  [--settings PATH] [--config PATH]
-  agentop configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]
-  agentop configure opencode status [--config PATH] [--opencode BIN]
-  agentop configure codex enable  [--yes] [--env PATH] [--config PATH]
-  agentop configure codex disable [--yes] [--env PATH]
-  agentop configure codex status  [--env PATH] [--config PATH]
-  agentop configure pi enable | disable [--yes]
-  agentop configure pi status
+  cortex configure status
+  cortex configure claude-code enable  [--yes] [--settings PATH] [--config PATH]
+  cortex configure claude-code disable [--yes] [--settings PATH]
+  cortex configure claude-code status  [--settings PATH]
+  cortex configure bob enable  [--yes] [--settings PATH] [--config PATH]
+  cortex configure bob disable [--yes] [--settings PATH] [--config PATH]
+  cortex configure bob status  [--settings PATH] [--config PATH]
+  cortex configure opencode enable | disable [--yes] [--config PATH] [--opencode BIN]
+  cortex configure opencode status [--config PATH] [--opencode BIN]
+  cortex configure codex enable  [--yes] [--env PATH] [--config PATH]
+  cortex configure codex disable [--yes] [--env PATH]
+  cortex configure codex status  [--env PATH] [--config PATH]
+  cortex configure pi enable | disable [--yes]
+  cortex configure pi status
 
-"agentop configure status" — with no agent name — answers the question the five
+"cortex configure status" — with no agent name — answers the question the five
 per-agent "status" verbs answer one at a time: which harnesses on this machine are
 wired into Cortex. One row per agent, one verdict each, with the detail that verdict
 rests on. There are four verdicts rather than a yes and a no, because a boolean would
 be a lie for several of these: a settings file can hold some of the keys and not
 others ("partly enabled"), and a shell's bob function cannot be seen from outside the
-shell at all. "uncertain" is the word for everything agentop could not establish —
+shell at all. "uncertain" is the word for everything cortex could not establish —
 a file it cannot read or parse, a key defined twice, or no way to reach the agent's
 configuration in the first place, which is what bob with no settings document and
 opencode with no binary report. An agent whose file is simply absent is "not enabled",
@@ -39,25 +39,25 @@ run that agent's own "status".
 Agents:
   claude-code    writes the proxy and CA variables into ~/.claude/settings.json, so
                  every session on the machine goes through Cortex. Run
-                 "agentop configure claude-code --help" for the detail.
+                 "cortex configure claude-code --help" for the detail.
   bob            configures both faces of one agent: writes "http.proxy" into
                  IBM Bob's settings.json so the editor goes through Cortex, and
                  defines a "bob" shell function in your shell's rc file so typing
-                 "bob" runs it through Cortex. Run "agentop configure bob --help"
+                 "bob" runs it through Cortex. Run "cortex configure bob --help"
                  for the detail.
   opencode       sets the proxy and CA variables in OpenCode's background-service
                  environment, which sends all of OpenCode's traffic. Run
-                 "agentop configure opencode --help" for the detail.
+                 "cortex configure opencode --help" for the detail.
   codex          writes the proxy and CA variables into Codex's own ~/.codex/.env,
                  which Codex loads itself at startup. Run
-                 "agentop configure codex --help" for the detail.
+                 "cortex configure codex --help" for the detail.
   pi             defines a "pi" shell function in your shell's rc file that runs Pi
                  through Cortex, and installs a Pi extension that sends its session
-                 id. Run "agentop configure pi --help" for the detail.
+                 id. Run "cortex configure pi --help" for the detail.
 
 One verb for every agent, because "how do I point X at Cortex" is the same question
 whatever X is, and the answer used to be spelled differently per agent: a top-level
-"agentop claude-code" for the one agent with a settings file, and nothing at all for
+"cortex claude-code" for the one agent with a settings file, and nothing at all for
 the ones without.
 
 Five agents persist, by four different mechanisms. Claude Code reads a settings
@@ -72,10 +72,10 @@ goes there, through the opencode CLI. Codex has no
 settings file and no background service, but loads a dotenv file, ~/.codex/.env, on
 its own at startup — confirmed against the real Codex CLI — so its configuration goes
 there, scanning the whole file for an existing definition of each key rather than only
-a block agentop wrote itself. Pi gets a shell function like Bob's, plus a
+a block cortex wrote itself. Pi gets a shell function like Bob's, plus a
 fixed extension file in its agent directory.
 
-"agentop claude-code" is the old spelling of "agentop configure claude-code". It still
+"cortex claude-code" is the old spelling of "cortex configure claude-code". It still
 works, and prints a notice pointing here.
 
 Exit status: whatever the agent's own action returns (0 applied or already correct,
@@ -150,7 +150,7 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 		// The named list is the answer to a typo; the usage block after it is the
 		// answer to "what else can this do", which is what someone who guessed an
 		// agent name wrong most likely wanted. Same pairing as the no-argument case.
-		fmt.Fprintf(stderr, "agentop: unknown agent %q (claude-code, bob, codex, opencode, pi)\n", agent)
+		fmt.Fprintf(stderr, "cortex: unknown agent %q (claude-code, bob, codex, opencode, pi)\n", agent)
 		fmt.Fprint(stderr, configureUsage)
 		return 2
 	}

@@ -47,18 +47,18 @@ var execProxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_p
 // A local copy went stale the moment GIT_SSL_CAINFO joined the managed set —
 // --print silently stopped emitting it — so exec reads the managed set instead.
 
-const execUsage = `agentop exec — run a command with Cortex's proxy and CA in its environment
+const execUsage = `cortex exec — run a command with Cortex's proxy and CA in its environment
 
 Usage:
-  agentop exec [--cortex-stats-url URL] [--no-record] -- COMMAND [ARG...]
-  agentop exec [--cortex-stats-url URL] [--no-record] --print
+  cortex exec [--cortex-stats-url URL] [--no-record] -- COMMAND [ARG...]
+  cortex exec [--cortex-stats-url URL] [--no-record] --print
 
-Everything after -- is passed to COMMAND exactly as given; agentop does not
+Everything after -- is passed to COMMAND exactly as given; cortex does not
 interpret it, so the command's own flags need no escaping:
 
-  agentop exec -- curl -sv https://api.anthropic.com/v1/messages
-  agentop exec -- claude --dangerously-skip-permissions
-  agentop exec -- bob
+  cortex exec -- curl -sv https://api.anthropic.com/v1/messages
+  cortex exec -- claude --dangerously-skip-permissions
+  cortex exec -- bob
 
 The child inherits your environment plus these, read from the RUNNING proxy's
 /config so they always match the process that will serve the request:
@@ -77,7 +77,7 @@ other in tls_bridge.ca_dir. Requires tls_bridge.mode: enabled.
 
 Values already in your environment are replaced for this child only; nothing is
 exported to your shell and no file is modified. Signals go to the child, and
-agentop exits with the child's exit status, so it is safe in a pipeline or a
+cortex exits with the child's exit status, so it is safe in a pipeline or a
 Makefile.
 
 Flags:
@@ -88,14 +88,14 @@ Flags:
                  and a proxy that is down is reported rather than yielding an
                  environment that points at nothing.
   --print        print the variables that would be set and exit, without running
-                 anything. Shell-quoted, so: eval "$(agentop exec --print)"
+                 anything. Shell-quoted, so: eval "$(cortex exec --print)"
                  Mutually exclusive with a command: --print emits settings for a
                  shell to keep (paths under the CA directory, which outlive this
                  process), whereas a command gets them for its own lifetime only.
   --no-record    ask Cortex not to record the child's session. Claude Code only, for
                  now: refused for any other command, which would be recorded. Adds
                  "X-Cortex-Record: off" to the child's ANTHROPIC_CUSTOM_HEADERS,
-                 keeping the headers already there. CORTEX_RECORD=off in agentop's
+                 keeping the headers already there. CORTEX_RECORD=off in cortex's
                  environment does the same. Refused when ~/.claude/settings.json,
                  $CLAUDE_CONFIG_DIR/settings.json, or .claude/settings.json or
                  .claude/settings.local.json in this directory, sets
@@ -156,13 +156,13 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// a user with Cortex down was told "no Cortex is running" and got exit 1 for what
 	// execUsage documents as exit 2 — and paid a pointless round-trip to learn it.
 	if found && !*printOnly && len(cmdArgs) == 0 {
-		fmt.Fprintln(stderr, "agentop: nothing to run after --")
+		fmt.Fprintln(stderr, "cortex: nothing to run after --")
 		fmt.Fprint(stderr, execUsage)
 		return 2
 	}
 	if found && *printOnly && len(cmdArgs) == 0 {
-		fmt.Fprintln(stderr, "agentop: --print takes no command, so `--` has nothing to separate.")
-		fmt.Fprintln(stderr, "  Use `agentop exec --print` on its own.")
+		fmt.Fprintln(stderr, "cortex: --print takes no command, so `--` has nothing to separate.")
+		fmt.Fprintln(stderr, "  Use `cortex exec --print` on its own.")
 		return 2
 	}
 	// Stray positional arguments before the delimiter are a mistake, not something
@@ -170,7 +170,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// command in the wrong place, and silently running `-sv` is a worse answer than
 	// saying so.
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "agentop: unexpected argument %q before --; the command goes after --\n", fs.Arg(0))
+		fmt.Fprintf(stderr, "cortex: unexpected argument %q before --; the command goes after --\n", fs.Arg(0))
 		return 2
 	}
 
@@ -185,26 +185,26 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// argument, so it is refused the way an argument in the wrong place is rather
 	// than warned about and half-honoured.
 	if *printOnly && len(cmdArgs) > 0 {
-		fmt.Fprintf(stderr, "agentop: --print and a command are mutually exclusive.\n"+
+		fmt.Fprintf(stderr, "cortex: --print and a command are mutually exclusive.\n"+
 			"  --print emits environment settings to keep (paths under the CA directory,\n"+
 			"  which outlive this process); running a command applies them to that one\n"+
 			"  child. Pick one:\n"+
-			"    agentop exec --print               # print the settings\n"+
-			"    agentop exec -- %s\n",
+			"    cortex exec --print               # print the settings\n"+
+			"    cortex exec -- %s\n",
 			strings.Join(cmdArgs, " "))
 		return 2
 	}
 
 	inject, missingBundle, err := execEnv(*statsURL)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	// execEnv already dropped the replacing variables; say what that costs.
 	if missingBundle != "" {
-		fmt.Fprintf(stderr, "agentop: note: %s does not exist yet — Cortex writes it on first start.\n"+
+		fmt.Fprintf(stderr, "cortex: note: %s does not exist yet — Cortex writes it on first start.\n"+
 			"  Until then the child keeps its own trusted roots and only hosts the bridge\n"+
-			"  terminates will fail verification (agentop service start).\n", missingBundle)
+			"  terminates will fail verification (cortex service start).\n", missingBundle)
 	}
 	if noRecordWanted(*noRecord, os.Getenv) {
 		home, dir := launchDirs()
@@ -213,7 +213,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 			child = cmdArgs[0]
 		}
 		if err := addRecordOff(inject, child, home, dir, os.Getenv); err != nil {
-			fmt.Fprintf(stderr, "agentop: %v\n", err)
+			fmt.Fprintf(stderr, "cortex: %v\n", err)
 			return 1
 		}
 	}
@@ -237,7 +237,7 @@ func runChild(argv []string, inject map[string]string, stdout, stderr io.Writer)
 	// would give, rather than arriving as a generic start failure.
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		if errors.Is(err, exec.ErrNotFound) {
 			return execEnvNotFound
 		}
@@ -297,7 +297,7 @@ func runChild(argv []string, inject map[string]string, stdout, stderr io.Writer)
 
 	if err := cmd.Start(); err != nil {
 		signal.Stop(sigs)
-		fmt.Fprintf(stderr, "agentop: %s: %v\n", argv[0], err)
+		fmt.Fprintf(stderr, "cortex: %s: %v\n", argv[0], err)
 		return 1
 	}
 
@@ -345,7 +345,7 @@ func runChild(argv []string, inject map[string]string, stdout, stderr io.Writer)
 		}
 		// Not an ExitError: the command existed but could not be executed at all
 		// (a directory, no exec bit, bad interpreter line).
-		fmt.Fprintf(stderr, "agentop: %s: %v\n", argv[0], err)
+		fmt.Fprintf(stderr, "cortex: %s: %v\n", argv[0], err)
 		return 1
 	}
 	return 0

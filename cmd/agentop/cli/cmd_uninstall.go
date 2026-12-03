@@ -20,10 +20,10 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
 )
 
-const uninstallUsage = `agentop uninstall — remove Cortex from this machine, after one question
+const uninstallUsage = `cortex uninstall — remove Cortex from this machine, after one question
 
 Usage:
-  agentop uninstall [--yes] [--purge]
+  cortex uninstall [--yes] [--purge]
 
 Unroutes Claude Code, OpenCode, Codex, IBM Bob, and the bob and pi shell functions and
 Pi's session extension where Cortex routed them; stops and removes the service, or the background proxy; removes the PATH
@@ -175,7 +175,7 @@ func parseUninstallFlags(args []string, stderr io.Writer) (uninstallOptions, err
 	}
 	if fs.NArg() > 0 {
 		err := fmt.Errorf("unexpected argument %q", fs.Arg(0))
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n%s", err, uninstallUsage)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n%s", err, uninstallUsage)
 		return o, err
 	}
 	return o, nil
@@ -202,7 +202,7 @@ func runUninstall(args []string, stdout, stderr io.Writer) int {
 	defer stopSignals()
 	env, err := newSetupEnv(setupOptions{})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	ui := checklist.New(stdout, uninstallAnimate(stdout))
@@ -471,8 +471,8 @@ func keepOlderEntry(env *setupEnv, rel, state string) removal {
 		label: "unrouted",
 		keep: &kept{
 			what: entry,
-			why:  "an older agentop recorded it without its directory, so uninstall cannot find that project's file",
-			left: rel + " in the project an older agentop enabled it in",
+			why:  "an older cortex recorded it without its directory, so uninstall cannot find that project's file",
+			left: rel + " in the project an older cortex enabled it in",
 			fix:  fix,
 		},
 		needsCortexDir: entry + " holds that file's earlier values",
@@ -495,7 +495,7 @@ func unrouteClaudeCode(env *setupEnv, settings, state string) removal {
 		keys = pl.present
 	}
 	disable := remedy{
-		agentop: "agentop configure claude-code disable --settings " + env.shellPath(settings),
+		agentop: "cortex configure claude-code disable --settings " + env.shellPath(settings),
 		byHand:  unrouteByHand(env, settings, state, keys, pl.left),
 	}
 	// Keys whose value is no longer the one enable wrote are the user's edit, so
@@ -716,7 +716,7 @@ func planUnrouteOpenCode(env *setupEnv) (removal, bool) {
 	return removal{
 		label: "unrouted",
 		item:  checklist.Item{Verb: "unroute", What: "OpenCode", Where: where},
-		fix:   remedy{agentop: "agentop configure opencode disable", byHand: openCodeByHand(env, cli, pl, planErr == nil, state)},
+		fix:   remedy{agentop: "cortex configure opencode disable", byHand: openCodeByHand(env, cli, pl, planErr == nil, state)},
 		run: func(*checklist.Running) (string, []string, error) {
 			openCodeCLIWant = want
 			defer func() { openCodeCLIWant = nil }()
@@ -830,8 +830,8 @@ func keepRelativeCodexEntry(env *setupEnv, rel, state string) removal {
 		label: "unrouted",
 		keep: &kept{
 			what: "Codex's record of " + rel,
-			why:  "an older agentop recorded it without its directory, so uninstall cannot find that file",
-			left: rel + " in the directory an older agentop enabled Codex in",
+			why:  "an older cortex recorded it without its directory, so uninstall cannot find that file",
+			left: rel + " in the directory an older cortex enabled Codex in",
 			fix:  append(fix, "then delete "+env.tilde(state)),
 		},
 		needsCortexDir: rel + ", which uninstall cannot find, may still point into it",
@@ -906,7 +906,7 @@ func unrouteCodex(env *setupEnv, envPath, state string, want map[string]string) 
 	}
 	fix := remedy{byHand: codexByHand(env, envPath, keys)}
 	if planErr == nil {
-		fix.agentop = "agentop configure codex disable --env " + env.shellPath(envPath)
+		fix.agentop = "cortex configure codex disable --env " + env.shellPath(envPath)
 	}
 	return removal{
 		label:          "unrouted",
@@ -1072,10 +1072,10 @@ func codexProcsLeft(p codexProcs, restartCmd string) []string {
 	u := p.updater
 	switch p.updaterState {
 	case codexUnconfirmed:
-		left = append(left, "Codex's auto-updater, which agentop could not confirm picked up the change — "+
+		left = append(left, "Codex's auto-updater, which cortex could not confirm picked up the change — "+
 			"if Codex cannot connect after its next update, restart your computer")
 	case codexNotStopped:
-		left = append(left, fmt.Sprintf("Codex's auto-updater (pid %d), which agentop could not stop, so it may still have Cortex's proxy — "+
+		left = append(left, fmt.Sprintf("Codex's auto-updater (pid %d), which cortex could not stop, so it may still have Cortex's proxy — "+
 			"stop it, then restart the app-server: %s", u.PID, codexKillThenRestart(u.PID, restartCmd)))
 	case codexDisagrees:
 		left = append(left, fmt.Sprintf("Codex's auto-updater (pid %d), which still has Cortex's proxy — "+
@@ -1117,7 +1117,7 @@ func planUnrouteBob(env *setupEnv) (removal, bool) {
 	return removal{
 		label: "unrouted",
 		item:  checklist.Item{Verb: "unroute", What: "IBM Bob", Where: env.tilde(settings)},
-		fix:   remedy{agentop: "agentop configure bob disable", byHand: "remove \"" + bobProxyKey + "\" from " + env.tilde(settings)},
+		fix:   remedy{agentop: "cortex configure bob disable", byHand: "remove \"" + bobProxyKey + "\" from " + env.tilde(settings)},
 		run: func(*checklist.Running) (string, []string, error) {
 			var out, errb bytes.Buffer
 			if bobDisableEditor(settings, cfg, wantProxy, caPath, launch, &out, &errb) != 0 {
@@ -1135,12 +1135,12 @@ func planUnrouteBob(env *setupEnv) (removal, bool) {
 // as configure bob's shell half follows it, so the edit lands in a dotfiles repo's copy
 // rather than replacing the link.
 func planRemoveBobShell(env *setupEnv) (removal, bool) {
-	return planRemoveRCBlock(env, bobShellRC, "bob shell", "the bob shell function", "agentop configure bob disable")
+	return planRemoveRCBlock(env, bobShellRC, "bob shell", "the bob shell function", "cortex configure bob disable")
 }
 
 // planRemovePiShell is planRemoveBobShell for the pi shell function.
 func planRemovePiShell(env *setupEnv) (removal, bool) {
-	return planRemoveRCBlock(env, piShellRC, "pi shell", "the pi shell function", "agentop configure pi disable")
+	return planRemoveRCBlock(env, piShellRC, "pi shell", "the pi shell function", "cortex configure pi disable")
 }
 
 // planRemovePiExtension removes Pi's session extension when it is the file enable
@@ -1153,7 +1153,7 @@ func planRemovePiExtension(env *setupEnv) (removal, bool) {
 	return removal{
 		label: "removed",
 		item:  checklist.Item{Verb: "remove", What: "Pi's session extension", Where: env.tilde(path)},
-		fix:   remedy{agentop: "agentop configure pi disable", byHand: "rm " + env.tilde(path)},
+		fix:   remedy{agentop: "cortex configure pi disable", byHand: "rm " + env.tilde(path)},
 		run: func(*checklist.Running) (string, []string, error) {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return "", []string{env.tilde(path)}, err
@@ -1203,11 +1203,11 @@ func planRemoveRCBlock(env *setupEnv, blk rcBlock, label, what, agentopFix strin
 }
 
 // lastLineOf is the last non-empty line of stderr, or of stdout when stderr has
-// none, without agentop's "agentop: " prefix.
+// none, without the commands' "cortex: " prefix.
 func lastLineOf(stderr, stdout string) string {
 	for _, s := range []string{stderr, stdout} {
 		if lines := trimAll(strings.Split(s, "\n")); len(lines) > 0 {
-			return strings.TrimPrefix(lines[len(lines)-1], "agentop: ")
+			return strings.TrimPrefix(lines[len(lines)-1], "cortex: ")
 		}
 	}
 	return "it did not say why"

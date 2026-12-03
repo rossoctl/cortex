@@ -16,12 +16,12 @@ func updateSuffix(st updatestatus.Status, version string, serviceInstall bool, n
 	switch {
 	case st.Installed != version && updatestatus.IsRelease(st.Installed) &&
 		(updatestatus.IsRelease(version) || updatestatus.IsRC(version)):
-		// Not "restart agentop": that reads as agentop service restart, which this does not need.
-		return "· " + st.Installed + " installed, quit and reopen agentop", styleOK
+		// Not "restart cortex": that reads as cortex service restart, which this does not need.
+		return "· " + st.Installed + " installed, quit and reopen " + appBinary, styleOK
 	case st.Note != "":
 		return "· " + st.Note, styleOK
 	case st.Result == updatestatus.ResultFailed:
-		return "· update to " + st.Latest + " failed, see agentop doctor", styleError
+		return "· update to " + st.Latest + " failed, see cortex doctor", styleError
 	// Only a newer release: a dev, main or RC build is often ahead of Latest.
 	case updatestatus.Newer(st.Latest, st.Installed):
 		return "· " + st.Latest + " available", styleOK

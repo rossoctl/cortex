@@ -91,7 +91,7 @@ func (m *model) serverKeyRefusal(label string) string {
 	case label == "":
 		return "routing is chosen per agent: highlight an agent's row, then press S"
 	case label == otherAgents:
-		return "Other pools every client Cortex does not recognise; route one by name with agentop server use <server> --agent <agent>"
+		return "Other pools every client Cortex does not recognise; route one by name with cortex server use <server> --agent <agent>"
 	}
 	// The router's own rule, so S cannot write an agent name the proxy would refuse to reload. It
 	// is what turns the no-User-Agent row away: its requests belong to no one agent, so it cannot
@@ -100,7 +100,7 @@ func (m *model) serverKeyRefusal(label string) string {
 		return err.Error()
 	}
 	if _, _, ok := m.localCortexTarget(); !ok {
-		return "S changes this machine's Cortex, and agentop is not attached to it — or its stats server did not answer at startup"
+		return "S changes this machine's Cortex, and cortex is not attached to it — or its stats server did not answer at startup"
 	}
 	// THE ONE PLACE A ROUTER THAT CANNOT TAKE A CHOICE IS REFUSED, and serverKeyOffered asks the
 	// same routerStatus, through activeRouter, so the footer never offers S where this refuses it.
@@ -127,7 +127,7 @@ func (m *model) sessionKeyRefusal(id string) string {
 		return err.Error()
 	}
 	if _, _, ok := m.localCortexTarget(); !ok {
-		return "S changes this machine's Cortex, and agentop is not attached to it — or its stats server did not answer at startup"
+		return "S changes this machine's Cortex, and cortex is not attached to it — or its stats server did not answer at startup"
 	}
 	if _, why := m.routerStatus(); why != "" {
 		return why

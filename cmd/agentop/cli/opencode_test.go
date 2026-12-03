@@ -447,14 +447,14 @@ func TestWarnOpenCodeService_JudgesTheCLIByWhatExecInjects(t *testing.T) {
 	}
 }
 
-const openCodeWarning = "agentop: warning: OpenCode's background service (pid 4242) is not using Cortex.\n" +
+const openCodeWarning = "cortex: warning: OpenCode's background service (pid 4242) is not using Cortex.\n" +
 	"  It sends all of OpenCode's traffic and keeps the environment it started with,\n" +
 	"  so this session bypasses Cortex. To route it through Cortex for good:\n" +
-	"    agentop configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n"
+	"    cortex configure opencode enable   # restarts the service, interrupting every OpenCode session using it\n"
 
 // openCodeRestartWarning is the warning when the service environment already routes
 // OpenCode through Cortex and only the running service predates it.
-const openCodeRestartWarning = "agentop: warning: OpenCode's background service (pid 4242) is not using Cortex.\n" +
+const openCodeRestartWarning = "cortex: warning: OpenCode's background service (pid 4242) is not using Cortex.\n" +
 	"  It sends all of OpenCode's traffic and keeps the environment it started with. Its\n" +
 	"  configuration already routes it through Cortex, so restarting it is enough:\n" +
 	"    opencode service restart   # interrupts every OpenCode session using the service\n"
@@ -545,14 +545,14 @@ func TestWarnOpenCodeService(t *testing.T) {
 		{
 			name: "environment withheld", argv: []string{"opencode"},
 			fake: running(nil, fmt.Errorf("%w: pid 4242's environment is withheld", peerproc.ErrNotFound)),
-			want: "agentop: note: could not check OpenCode's background service " +
+			want: "cortex: note: could not check OpenCode's background service " +
 				"(reading the environment of pid 4242: peerproc: not found: pid 4242's environment is withheld).\n" +
 				"  If it was started without Cortex, OpenCode's traffic bypasses Cortex.\n",
 			wantProbe: true,
 		},
 		{
 			name: "environment empty", argv: []string{"opencode"}, fake: running([]string{}, nil),
-			want: "agentop: note: could not check OpenCode's background service (its environment could not be read).\n" +
+			want: "cortex: note: could not check OpenCode's background service (its environment could not be read).\n" +
 				"  If it was started without Cortex, OpenCode's traffic bypasses Cortex.\n",
 			wantProbe: true,
 		},

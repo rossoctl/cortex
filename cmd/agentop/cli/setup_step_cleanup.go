@@ -80,7 +80,7 @@ func (c cleanupStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, e
 	if len(keptForUnit) > 0 {
 		// install.sh's remove_stale, both lines of it.
 		parts = append(parts, "kept "+strings.Join(keptForUnit, ", ")+": the service still runs it;"+
-			" `agentop service install` moves the service over, then delete the old file")
+			" `cortex service install` moves the service over, then delete the old file")
 	}
 	if len(keptForPID) > 0 {
 		parts = append(parts, "kept "+strings.Join(keptForPID, ", ")+": the process in "+env.tilde(pidFile)+

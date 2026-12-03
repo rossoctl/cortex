@@ -155,7 +155,7 @@ func bobSysCertsWanted(doc map[string]any) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("%q is %v. IBM Bob reads Cortex's CA only with it set to false,\n"+
-		"  and agentop does not overwrite a value it did not write — change it yourself if\n"+
+		"  and cortex does not overwrite a value it did not write — change it yourself if\n"+
 		"  you want Cortex to read Bob's traffic", bobSysCertsKey, v)
 }
 
@@ -226,12 +226,12 @@ var bobProbeLaunch = func(shell string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s -i -l -c failed: %w", shell, err)
 		}
-		return "", fmt.Errorf("%s -i -l -c printed nothing agentop could read", shell)
+		return "", fmt.Errorf("%s -i -l -c printed nothing cortex could read", shell)
 	}
 	rest := out[start+len(mark):]
 	end := bytes.Index(rest, []byte(mark))
 	if end < 0 {
-		return "", fmt.Errorf("%s -i -l -c printed nothing agentop could read", shell)
+		return "", fmt.Errorf("%s -i -l -c printed nothing cortex could read", shell)
 	}
 	return string(rest[:end]), nil
 }
@@ -248,7 +248,7 @@ func (c bobCommand) reportProbe(caPath string, verbose bool) {
 	l := c.launch
 	if l.shell == "" {
 		if verbose {
-			fmt.Fprint(c.stdout, "Not checked: $SHELL is not set, so agentop cannot start your shell the way\n"+
+			fmt.Fprint(c.stdout, "Not checked: $SHELL is not set, so cortex cannot start your shell the way\n"+
 				"  IBM Bob does.\n\n")
 		}
 		return
@@ -307,7 +307,7 @@ func bobLaunchCheck(l bobLaunch, caPath string, doc map[string]any) (ok bool, pr
 	case l.rcReadErr != nil:
 		fail(fmt.Sprintf("cannot tell whether the cortex bob block is in place: %v", l.rcReadErr))
 	case l.rcErr != nil:
-		fail(fmt.Sprintf("%v, so agentop has not looked for the cortex bob block", l.rcErr))
+		fail(fmt.Sprintf("%v, so cortex has not looked for the cortex bob block", l.rcErr))
 	default:
 		rc := tildePath(l.home, l.rcPath)
 		b, err := os.ReadFile(l.rcPath)
@@ -319,7 +319,7 @@ func bobLaunchCheck(l bobLaunch, caPath string, doc map[string]any) (ok bool, pr
 		case copies > 0:
 			blockOK = true
 		case edited:
-			fail(fmt.Sprintf("%s has a cortex bob block that is not the one agentop writes", rc))
+			fail(fmt.Sprintf("%s has a cortex bob block that is not the one cortex writes", rc))
 		default:
 			fail(fmt.Sprintf("the cortex bob block is not in %s", rc))
 		}

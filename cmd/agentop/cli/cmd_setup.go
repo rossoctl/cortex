@@ -18,10 +18,10 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
 )
 
-const setupUsage = `agentop setup — install or repair Cortex on this machine, after one question
+const setupUsage = `cortex setup — install or repair Cortex on this machine, after one question
 
 Usage:
-  agentop setup [--from DIR] [--claude-code] [--yes] [--no-service]
+  cortex setup [--from DIR] [--claude-code] [--yes] [--no-service]
                 [--install-only] [--no-modify-path] [--restart] [--praxis]
                 [--ibac]
 
@@ -153,7 +153,7 @@ func parseSetupFlags(args []string, stderr io.Writer) (setupOptions, error) {
 	}
 	if fs.NArg() > 0 {
 		err := fmt.Errorf("unexpected argument %q", fs.Arg(0))
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n%s", err, setupUsage)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n%s", err, setupUsage)
 		return o, err
 	}
 	return o, nil
@@ -211,7 +211,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 	}
 	env, err := newSetupEnv(opts)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	// argvPrefix, not os.Args[0]: under `cortex setup` the program is
@@ -390,21 +390,25 @@ func undoHint(env *setupEnv) string {
 	if env.opts.installOnly {
 		return ""
 	}
-	return "Undo any time: agentop uninstall"
+	return "Undo any time: cortex uninstall"
 }
 
 func printSetupEnding(env *setupEnv, ui *checklist.UI, took time.Duration) {
-	agentop := "agentop"
+	// The command the next steps name: cortex, since that is what a user types now,
+	// and the full path when this shell cannot resolve it yet. The agentop shim is
+	// installed beside it and runs the same commands, so either would work; the text
+	// names the one the documentation and the usage block name.
+	cmd := proxyBinary
 	if !env.binOnPath && !env.binOnPathNewTerms {
-		agentop = env.tilde(filepath.Join(env.binDir, "agentop"))
+		cmd = env.tilde(filepath.Join(env.binDir, proxyBinary))
 	}
 	if env.opts.installOnly {
 		ui.Blank()
 		if !env.binOnPath && env.binOnPathNewTerms { // the PATH edit reaches new terminals only
-			ui.Plain("Installed. Open a new terminal, then start Cortex with:  " + agentop + " setup")
+			ui.Plain("Installed. Open a new terminal, then start Cortex with:  " + cmd + " setup")
 			return
 		}
-		ui.Plain("Installed. Start Cortex with:  " + agentop + " setup")
+		ui.Plain("Installed. Start Cortex with:  " + cmd + " setup")
 		return
 	}
 	// On a terminal a run that applied ends on the logo, a fresh install, an upgrade or
@@ -428,10 +432,10 @@ func printSetupEnding(env *setupEnv, ui *checklist.UI, took time.Duration) {
 	}
 	steps := []checklist.Step{
 		{Cmd: "claude", Comment: "start (or restart) your agent as you always do"},
-		{Cmd: agentop + " observe", Comment: "in another terminal: watch your agent traffic live"},
+		{Cmd: cmd + " observe", Comment: "in another terminal: watch your agent traffic live"},
 	}
 	if !env.opts.claudeCode {
-		steps = append([]checklist.Step{{Cmd: agentop + " configure claude-code enable",
+		steps = append([]checklist.Step{{Cmd: cmd + " configure claude-code enable",
 			Comment: "connect your agent (or opencode, codex, bob, pi)"}}, steps...)
 	}
 	ui.Next("Open a new terminal, then:", steps...)

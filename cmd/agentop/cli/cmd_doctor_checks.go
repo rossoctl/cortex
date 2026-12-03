@@ -223,7 +223,7 @@ func probe(url string) (bool, string) {
 func checkRoutedElsewhere(env *setupEnv, ui *checklist.UI, settings, fix string) (failed bool) {
 	if !cortexProxyIn(env, settings) {
 		ui.Fail("routed", "Claude Code is not routed through Cortex in "+env.tilde(settings))
-		ui.Remedy("fix: ", "agentop configure claude-code enable --settings "+env.shellPath(settings))
+		ui.Remedy("fix: ", "cortex configure claude-code enable --settings "+env.shellPath(settings))
 		return true
 	}
 	if prob := checkTrustFiles(env, settings, fix); prob != nil {
@@ -287,7 +287,7 @@ func checkUpdates(env *setupEnv, ui *checklist.UI) (failed bool) {
 		return false
 	}
 	if sp, err := resolveServicePaths(env.configPath(), "", filepath.Join(env.binDir, proxyBinary)); err != nil || !serviceInstalled(sp) {
-		ui.Already(label, "not automatic without the service; agentop update installs a release")
+		ui.Already(label, "not automatic without the service; cortex update installs a release")
 		return false
 	}
 	at := func(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
@@ -296,7 +296,7 @@ func checkUpdates(env *setupEnv, ui *checklist.UI) (failed bool) {
 	case err != nil:
 		ui.Advise(label, "no update check yet", fix)
 	case st.Result == updatestatus.ResultNotARelease:
-		ui.Already(label, "not automatic for a build that is not a release or release candidate; agentop update installs the newest release")
+		ui.Already(label, "not automatic for a build that is not a release or release candidate; cortex update installs the newest release")
 	case st.Result == updatestatus.ResultFailed:
 		ui.Fail(label, "update to "+st.Latest+" failed at "+at(st.CheckedAt), strings.Split(st.Error, "\n")...)
 		ui.Remedy("fix: ", fix)

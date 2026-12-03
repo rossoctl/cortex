@@ -16,10 +16,10 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 )
 
-const doctorUsage = `agentop doctor — check this machine's Cortex install, changing nothing
+const doctorUsage = `cortex doctor — check this machine's Cortex install, changing nothing
 
 Usage:
-  agentop doctor
+  cortex doctor
 
 Runs setup's checks without applying any, then checks of its own, such as the
 TLS bridge CA and which programs the proxy is passing through unread. Each line
@@ -49,17 +49,17 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "agentop: unexpected argument %q\n%s", fs.Arg(0), doctorUsage)
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), doctorUsage)
 		return 2
 	}
 	env, err := newSetupEnv(setupOptions{})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	var elsewhere, older []string
 	env.opts.claudeCode, env.opts.noService, elsewhere, older = installShape(env)
-	fix := "agentop setup"
+	fix := "cortex setup"
 	if env.opts.claudeCode {
 		fix += " --claude-code" // so the re-run checks the routing too
 	}
@@ -93,13 +93,13 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		for _, rel := range older {
-			ui.Fail("routed", "the record's entry for "+rel+" is from an older agentop and has no directory")
+			ui.Fail("routed", "the record's entry for "+rel+" is from an older cortex and has no directory")
 			ui.Remedy("fix: ", olderEntryFix(env, rel))
 			ui.Remedy("fix: ", "or, if that project no longer routes through Cortex, delete the entry from "+env.tilde(filepath.Join(env.home, stateRel)))
 			failed = true
 		}
 		if len(elsewhere) == 0 && len(older) == 0 && !env.opts.claudeCode {
-			hint := "agentop setup --claude-code"
+			hint := "cortex setup --claude-code"
 			if env.opts.noService {
 				hint += " --no-service"
 			}
@@ -120,7 +120,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		ui.Plain("Nothing to fix.")
 		return 0
 	}
-	ui.Plain("Run the fix lines above, then agentop doctor again.")
+	ui.Plain("Run the fix lines above, then cortex doctor again.")
 	return 1
 }
 
@@ -238,8 +238,8 @@ func recordedFiles(env *setupEnv) (abs, rel []string) {
 // names, that record it under its absolute path.
 func olderEntryFix(env *setupEnv, rel string) string {
 	p := env.shellPath(rel)
-	return "in that project: agentop configure claude-code disable --settings " + p +
-		" && agentop configure claude-code enable --settings " + p
+	return "in that project: cortex configure claude-code disable --settings " + p +
+		" && cortex configure claude-code enable --settings " + p
 }
 
 // cortexProxyIn reports whether the settings file's HTTPS_PROXY is the proxy
@@ -313,9 +313,9 @@ func checkCA(env *setupEnv, ui *checklist.UI, now time.Time) (failed bool) {
 // no service to restart, and setup without --no-service would put one in its place.
 func restartCommands(env *setupEnv) (setup, restart string) {
 	if env.opts.noService {
-		return "agentop setup --no-service --restart", "agentop setup --no-service --restart"
+		return "cortex setup --no-service --restart", "cortex setup --no-service --restart"
 	}
-	return "agentop setup --restart", "agentop service restart"
+	return "cortex setup --restart", "cortex service restart"
 }
 
 // readCertificate is the first PEM certificate in the file at path, or nil.

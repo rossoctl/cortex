@@ -474,8 +474,8 @@ func TestServiceStatus_NamesTheUnsupervisedCase(t *testing.T) {
 // the proxy being up as Claude Code does, and the usage says so beside it.
 func TestServiceUsage_NamesTheAgentsThatDependOnTheProxy(t *testing.T) {
 	prose := strings.Join(strings.Fields(serviceUsage), " ")
-	want := `Claude Code and OpenCode depend on the proxy being up once "agentop configure claude-code enable" ` +
-		`or "agentop configure opencode enable" has run, and nothing else keeps it up.`
+	want := `Claude Code and OpenCode depend on the proxy being up once "cortex configure claude-code enable" ` +
+		`or "cortex configure opencode enable" has run, and nothing else keeps it up.`
 	if !strings.Contains(prose, want) {
 		t.Errorf("serviceUsage lacks %q", want)
 	}

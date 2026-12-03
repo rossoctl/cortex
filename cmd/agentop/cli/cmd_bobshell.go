@@ -132,7 +132,7 @@ func rcResolve(home, shell string) (path string, advise, readErr error) {
 		// limit, so hops is a floor and target is the link it stopped ON, not the
 		// end of the chain. The limit is stated instead of the count, because the
 		// limit is the fact agentop actually knows.
-		return path, fmt.Errorf("%s is a symlink chain deeper than the %d agentop will follow", path, maxRCSymlinkHops), nil
+		return path, fmt.Errorf("%s is a symlink chain deeper than the %d cortex will follow", path, maxRCSymlinkHops), nil
 	}
 	return target, nil, nil
 }
@@ -264,7 +264,7 @@ func rcEnablePlan(blk rcBlock, path string) (rcPlan, error) {
 	// definitions with the last one winning, which is worse than declining.
 	if strings.Contains(string(content), blk.start) {
 		return rcPlan{blk: blk, path: path, note: fmt.Sprintf(
-			"%s already has a cortex %s block, but not one matching what this agentop\n"+
+			"%s already has a cortex %s block, but not one matching what this cortex\n"+
 				"  writes. Left alone — remove it by hand and re-run enable, or keep what you have.",
 			path, blk.name)}, nil
 	}
@@ -342,7 +342,7 @@ func (p rcPlan) apply(stderr io.Writer) int {
 	}
 	content, err := os.ReadFile(p.path)
 	if err != nil && !(errors.Is(err, os.ErrNotExist) && !p.remove) {
-		fmt.Fprintf(stderr, "agentop: read %s: %v\n", p.path, err)
+		fmt.Fprintf(stderr, "cortex: read %s: %v\n", p.path, err)
 		return 1
 	}
 	out := string(content) + p.blk.text
@@ -350,7 +350,7 @@ func (p rcPlan) apply(stderr io.Writer) int {
 		out = strings.Replace(string(content), p.blk.text, "", 1)
 	}
 	if err := writeRCFile(p.path, out); err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	return 0
@@ -369,7 +369,7 @@ func bobShellDisable(path string, yes bool, stdout, stderr io.Writer) int {
 func rcDisable(blk rcBlock, path string, yes bool, stdout, stderr io.Writer) int {
 	p, err := rcDisablePlan(blk, path)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: read %s: %v\n", path, err)
+		fmt.Fprintf(stderr, "cortex: read %s: %v\n", path, err)
 		return 1
 	}
 	if !p.write {

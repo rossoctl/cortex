@@ -60,7 +60,7 @@ func caCertNote(caDir string) string {
 	return fmt.Sprintf("Note: %s does not exist yet.\n"+
 		"  Cortex creates it on first start. Until then Claude Code cannot verify the\n"+
 		"  bridge and every request tunnels through unparsed — which looks like nothing\n"+
-		"  is wrong. Start Cortex, then check with: agentop configure claude-code status\n\n",
+		"  is wrong. Start Cortex, then check with: cortex configure claude-code status\n\n",
 		filepath.Join(caDir, "ca.crt"))
 }
 
@@ -175,7 +175,7 @@ func TestCharacterize_ClaudeCodeEnable_ConfigWillNotLoad(t *testing.T) {
 		t.Fatal("fixture config loaded; the case is not being exercised")
 	}
 	runEnable(t, settings, cfg, "", true).check(t, 1, "",
-		"agentop: reading "+cfg+": "+lerr.Error()+"\n")
+		"cortex: reading "+cfg+": "+lerr.Error()+"\n")
 }
 
 func TestCharacterize_ClaudeCodeEnable_Declined(t *testing.T) {
@@ -236,7 +236,7 @@ func TestCharacterize_ClaudeCodeEnable_Refusals(t *testing.T) {
 	t.Run("foreign proxy", func(t *testing.T) {
 		settings, cfg := fixture(t, `{"env":{"HTTPS_PROXY":"http://corp:3128"}}`)
 		runEnable(t, settings, cfg, "", true).check(t, 1, "",
-			"agentop: HTTPS_PROXY is already set to \"http://corp:3128\" in "+settings+".\n"+
+			"cortex: HTTPS_PROXY is already set to \"http://corp:3128\" in "+settings+".\n"+
 				"  Refusing to overwrite a value you set. Remove it first, or edit the file by hand.\n")
 	})
 	t.Run("bridge disabled", func(t *testing.T) {
@@ -246,7 +246,7 @@ func TestCharacterize_ClaudeCodeEnable_Refusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		runEnable(t, settings, cfg, "", true).check(t, 1, "",
-			"agentop: "+errBridgeDisabled(cfg).Error()+"\n")
+			"cortex: "+errBridgeDisabled(cfg).Error()+"\n")
 	})
 	t.Run("broken settings JSON", func(t *testing.T) {
 		settings, cfg := fixture(t, `{"env": {`)
@@ -254,7 +254,7 @@ func TestCharacterize_ClaudeCodeEnable_Refusals(t *testing.T) {
 		if rerr == nil {
 			t.Fatal("fixture JSON parsed; the case is not being exercised")
 		}
-		runEnable(t, settings, cfg, "", true).check(t, 1, "", "agentop: "+rerr.Error()+"\n")
+		runEnable(t, settings, cfg, "", true).check(t, 1, "", "cortex: "+rerr.Error()+"\n")
 	})
 }
 

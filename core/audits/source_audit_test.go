@@ -208,6 +208,10 @@ var proxyNameLiterals = map[string]string{
 	// them into it. So it spells the name once, in one function, beside a comment
 	// that names proxy_names.go.
 	"cmd/agentop/main.go:cortexBinary": "the shim's own name for the binary it execs",
+	// The viewer's title bar opens on the binary's name, and styles.go accents that
+	// same prefix. cli imports tui, so tui cannot import proxy_names.go back; it
+	// keeps the name in one const of its own instead (tui.appBinary).
+	"cmd/agentop/tui/app.go:package-scope": "the name the viewer's title bar shows",
 }
 
 func TestAgentopProxyNamesUseConstants(t *testing.T) {

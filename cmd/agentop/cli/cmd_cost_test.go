@@ -348,7 +348,7 @@ func TestRunCost_UnreachableProxyExitsNonZeroAndSaysWhatToRun(t *testing.T) {
 		t.Fatal("exit = 0 for an unreachable proxy")
 	}
 	// A user whose proxy is down needs the next command, not a bare dial error.
-	if !strings.Contains(errOut.String(), "agentop service status") {
+	if !strings.Contains(errOut.String(), "cortex service status") {
 		t.Errorf("stderr does not name the recovery command:\n%s", errOut.String())
 	}
 }
@@ -377,7 +377,7 @@ func TestRunCost_RefusedWindowBlamesTheWindowNotTheProxy(t *testing.T) {
 	if !strings.Contains(stderr, "does not accept --window") {
 		t.Errorf("stderr does not blame the window:\n%s", stderr)
 	}
-	if strings.Contains(stderr, "agentop service status") {
+	if strings.Contains(stderr, "cortex service status") {
 		t.Errorf("stderr sends the user to check a proxy that just answered:\n%s", stderr)
 	}
 	// The server's own words reach the user: every 400 message this endpoint returns is

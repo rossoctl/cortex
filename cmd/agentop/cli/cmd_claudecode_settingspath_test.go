@@ -97,8 +97,8 @@ func TestUninstallUnroutesEverySettingsFileCortexRouted(t *testing.T) {
 // values the entry holds, and exits 1. The files it can find it unroutes.
 func TestUninstallLeavesAnOlderRelativeEntryAndSaysSo(t *testing.T) {
 	const mine = "http://127.0.0.1:47699"
-	const row = "kept the record's entry for .claude/settings.json: an older agentop recorded it without its directory"
-	leftBehind := "Left behind:\n    .claude/settings.json in the project an older agentop enabled it in\n"
+	const row = "kept the record's entry for .claude/settings.json: an older cortex recorded it without its directory"
+	leftBehind := "Left behind:\n    .claude/settings.json in the project an older cortex enabled it in\n"
 	// The project's file is unread, so the fix reads the entry, which names every key:
 	// under "written", or for an entry from before it, under "prior".
 	written := `fix: in .claude/settings.json, remove each "env" key whose value is still the one under "written" in that entry, and keep any that differ` + "\n"
@@ -366,7 +366,7 @@ func TestClaudeCodeEnableThatChangesNothingSaysHowToRecordTheOlderEntry(t *testi
 	if code := runClaudeCode([]string{"enable", "--yes", "--settings", settingsRel}, &out, &errb); code != 0 {
 		t.Fatalf("enable exit %d: %s", code, errb.String())
 	}
-	if s := out.String(); !strings.Contains(s, "older agentop") || !strings.Contains(s, "run disable and then enable") || strings.Contains(s, "delete it from") {
+	if s := out.String(); !strings.Contains(s, "older cortex") || !strings.Contains(s, "run disable and then enable") || strings.Contains(s, "delete it from") {
 		t.Errorf("the note after an enable that changes nothing is:\n%s", s)
 	}
 	for _, action := range []string{"disable", "enable"} {

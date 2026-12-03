@@ -74,7 +74,7 @@ func runAutoUpdate(env *setupEnv, stdout, stderr io.Writer) int {
 	// Read again: the install replaced the binary that env read.
 	s.Installed = installedVersion(filepath.Join(env.binDir, "agentop"))
 	if err := writeUpdateStatus(env.cortexDir, s); err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 	}
 	return 0
 }

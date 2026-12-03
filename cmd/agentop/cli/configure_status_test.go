@@ -509,7 +509,7 @@ func TestWriteConfigureStatusTable_Shape(t *testing.T) {
 	}
 	// The footer is where the paragraph went. Without it the one-line detail reads as
 	// everything agentop has to say, and bob alone has four things to report.
-	if !strings.Contains(got, "agentop configure <harness> status") {
+	if !strings.Contains(got, "cortex configure <harness> status") {
 		t.Errorf("output does not point at the per-agent status:\n%s", got)
 	}
 }
@@ -718,7 +718,7 @@ func TestRunConfigure_StatusDispatch(t *testing.T) {
 			if code := runConfigure([]string{"status", arg}, &out, &errb); code != 0 {
 				t.Errorf("%s: exit = %d, want 0", arg, code)
 			}
-			if !strings.Contains(out.String(), "agentop configure —") {
+			if !strings.Contains(out.String(), "cortex configure —") {
 				t.Errorf("%s: usage not on stdout:\n%s", arg, out.String())
 			}
 		}
@@ -755,8 +755,8 @@ func TestRunConfigure_StatusDispatch(t *testing.T) {
 // command exists because the per-agent verbs were hard to remember, and a verb absent
 // from the help has the same problem one step further out.
 func TestConfigureUsage_MentionsTheStatusTable(t *testing.T) {
-	if !strings.Contains(configureUsage, "agentop configure status") {
-		t.Error("configureUsage does not show `agentop configure status` in its Usage block")
+	if !strings.Contains(configureUsage, "cortex configure status") {
+		t.Error("configureUsage does not show `cortex configure status` in its Usage block")
 	}
 	// The three-state vocabulary is explained there too: "uncertain" is the word that
 	// needs explaining, since a reader's first guess is that it means "broken".

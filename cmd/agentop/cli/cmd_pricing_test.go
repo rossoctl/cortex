@@ -183,7 +183,7 @@ func TestRunPricing_ProxyDownIsActionable(t *testing.T) {
 	if code == 0 {
 		t.Fatal("expected a non-zero exit when the proxy is unreachable")
 	}
-	if !strings.Contains(errb.String(), "agentop service status") {
+	if !strings.Contains(errb.String(), "cortex service status") {
 		t.Errorf("error does not tell the operator what to check: %s", errb.String())
 	}
 }

@@ -316,15 +316,15 @@ func TestSessionLabelAndHeader(t *testing.T) {
 	if got, want := m.sessionLabel("id-3"), "id-3"; got != want {
 		t.Errorf("sessionLabel for a blank title = %q, want the bare id %q", got, want)
 	}
-	if got, want := m.sessionHeader("id-1", ""), "agentop · fix the parser (id-1)"; got != want {
+	if got, want := m.sessionHeader("id-1", ""), "cortex · fix the parser (id-1)"; got != want {
 		t.Errorf("events header = %q, want %q", got, want)
 	}
-	if got, want := m.sessionHeader("id-1", "event"), "agentop · fix the parser (id-1) · event"; got != want {
+	if got, want := m.sessionHeader("id-1", "event"), "cortex · fix the parser (id-1) · event"; got != want {
 		t.Errorf("detail header = %q, want %q", got, want)
 	}
 	// The build, when one was given, follows the name on this header as on every other.
 	m.version = "v0.8.0"
-	if got, want := m.sessionHeader("id-1", ""), "agentop v0.8.0 · fix the parser (id-1)"; got != want {
+	if got, want := m.sessionHeader("id-1", ""), "cortex v0.8.0 · fix the parser (id-1)"; got != want {
 		t.Errorf("events header with a version = %q, want %q", got, want)
 	}
 }
@@ -375,7 +375,7 @@ func TestSessionHeader_ClipsToTerminalWidthFromTheLeft(t *testing.T) {
 		if !strings.HasSuffix(got, "("+id+")") {
 			t.Errorf("width %d: header lost the id: %q", w, got)
 		}
-		if !strings.HasPrefix(got, "agentop · …") {
+		if !strings.HasPrefix(got, "cortex · …") {
 			t.Errorf("width %d: want a left-clipped label after the prefix, got %q", w, got)
 		}
 	}

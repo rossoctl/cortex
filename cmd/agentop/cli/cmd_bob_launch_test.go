@@ -175,7 +175,7 @@ func TestBobDisable_MacOSLeavesTheUsersOwnFalse(t *testing.T) {
 	if v, ok := bobDoc(t, settings)[bobSysCertsKey]; !ok || v != false {
 		t.Errorf("disable removed the user's own %s (now %v, present %v)", bobSysCertsKey, v, ok)
 	}
-	if !strings.Contains(out.String(), "which agentop did not set") {
+	if !strings.Contains(out.String(), "which cortex did not set") {
 		t.Errorf("does not say why the key was left:\n%s", out.String())
 	}
 }

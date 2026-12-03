@@ -25,9 +25,9 @@ func TestUpdateSuffix(t *testing.T) {
 		want    string
 	}{
 		{"updated", updatestatus.Status{Installed: "v0.9.6", Latest: "v0.9.6", Result: updatestatus.ResultUpdated, CheckedAt: noticeNow},
-			"v0.9.5", true, "· v0.9.6 installed, quit and reopen agentop"},
+			"v0.9.5", true, "· v0.9.6 installed, quit and reopen cortex"},
 		{"failed", updatestatus.Status{Installed: "v0.9.5", Latest: "v0.9.6", Result: updatestatus.ResultFailed, CheckedAt: noticeNow},
-			"v0.9.5", true, "· update to v0.9.6 failed, see agentop doctor"},
+			"v0.9.5", true, "· update to v0.9.6 failed, see cortex doctor"},
 		// A cpex replacement keeps the version, so the only sign is the note.
 		{"cpex note", updatestatus.Status{Installed: "v0.9.5", Latest: "v0.9.5", Result: updatestatus.ResultUpdated, Note: "the laptop cpex build is removed", CheckedAt: noticeNow},
 			"v0.9.5", true, "· the laptop cpex build is removed"},
@@ -45,7 +45,7 @@ func TestUpdateSuffix(t *testing.T) {
 		{"rc release out", updatestatus.Status{Installed: "v0.10.0-rc.1", Latest: "v0.10.0", Result: updatestatus.ResultWaiting, CheckedAt: noticeNow},
 			"v0.10.0-rc.1", true, "· v0.10.0 available"},
 		{"rc updated", updatestatus.Status{Installed: "v0.10.0", Latest: "v0.10.0", Result: updatestatus.ResultUpdated, CheckedAt: noticeNow},
-			"v0.10.0-rc.1", true, "· v0.10.0 installed, quit and reopen agentop"},
+			"v0.10.0-rc.1", true, "· v0.10.0 installed, quit and reopen cortex"},
 		// Latest moved back: the update installs it, with no "available" before.
 		{"withdrawn", updatestatus.Status{Installed: "v0.10.0", Latest: "v0.9.5", Result: updatestatus.ResultWaiting, CheckedAt: noticeNow},
 			"v0.10.0", true, ""},
@@ -90,7 +90,7 @@ func TestAppNameCarriesUpdateNote(t *testing.T) {
 	writeNoticeFile(t, path, "v0.9.6")
 	m := &model{version: "v0.9.5", updateFile: path}
 	m.readUpdateNotice()
-	if got, want := m.appName(), "agentop v0.9.5 · v0.9.6 available"; got != want {
+	if got, want := m.appName(), "cortex v0.9.5 · v0.9.6 available"; got != want {
 		t.Errorf("appName = %q, want %q", got, want)
 	}
 }

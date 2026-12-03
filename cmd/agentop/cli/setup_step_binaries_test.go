@@ -331,7 +331,7 @@ func TestCleanupKeepsABinaryAUnitStillRuns(t *testing.T) {
 			t.Errorf("%s: a binary the unit still runs was removed", unit)
 		}
 		if want := "kept authbridge-proxy: the service still runs it;" +
-			" `agentop service install` moves the service over, then delete the old file"; detail != want {
+			" `cortex service install` moves the service over, then delete the old file"; detail != want {
 			t.Errorf("%s: detail = %q, want %q", unit, detail, want)
 		}
 		// Keeping everything changed nothing: no "undone" line, no success hook.

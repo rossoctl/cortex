@@ -16,7 +16,7 @@ import (
 
 // notRoutedLine is the dim line doctor prints in place of the routed check when
 // Cortex has not routed Claude Code.
-const notRoutedLine = "  · routed       Claude Code is not routed; agentop setup --claude-code routes it\n"
+const notRoutedLine = "  · routed       Claude Code is not routed; cortex setup --claude-code routes it\n"
 
 // stubsOnlyPath leaves PATH with installStub's dirs alone: no system dir, so
 // nothing of this machine's, python3 included, is found.
@@ -114,7 +114,7 @@ func TestDoctorAdvisesWhenTheBridgeIsOff(t *testing.T) {
 	}
 	code, out := sc.doctor(t)
 	wantLines(t, code, 0, out, "\n"+markLine("!", "config")+"the TLS bridge is off, so Cortex reads no HTTPS traffic\n"+
-		"      fix: set tls_bridge.mode: enabled, with a ca_dir, in ~/.cortex/config.yaml; then agentop service restart\n")
+		"      fix: set tls_bridge.mode: enabled, with a ca_dir, in ~/.cortex/config.yaml; then cortex service restart\n")
 	if strings.Contains(out, " CA ") {
 		t.Errorf("a CA line for a bridge that is off:\n%s", out)
 	}
@@ -140,7 +140,7 @@ func TestDoctorFailsRoutingWhoseCAFilesAreGone(t *testing.T) {
 	}
 	code, out := sc.doctor(t)
 	wantLines(t, code, 1, out, "\n"+markLine("✗", "routed")+"Claude Code's CA files are not there: ~/.cortex/ca/ca.crt, ~/.cortex/ca/bundle.crt\n"+
-		"      fix: agentop setup --claude-code --restart\n")
+		"      fix: cortex setup --claude-code --restart\n")
 }
 
 func TestDoctorAdvisesWhenPython3IsMissing(t *testing.T) {
@@ -187,7 +187,7 @@ func TestDoctorChecksABackgroundProxyAsOne(t *testing.T) {
 	installStub(t, "ps", "#!/bin/sh\ncase \"$*\" in\n  *comm=*) echo cortex ;;\n  *) exec /bin/ps \"$@\" ;;\nesac\n")
 	code, out := sc.doctor(t)
 	wantLines(t, code, 0, out, "\n"+markLine("✓", "started")+"in the background (no supervisor)\n",
-		"Claude Code is not routed; agentop setup --claude-code --no-service routes it\n")
+		"Claude Code is not routed; cortex setup --claude-code --no-service routes it\n")
 	if strings.Contains(out, "✗") {
 		t.Errorf("a ✗ for a healthy background proxy:\n%s", out)
 	}
@@ -197,8 +197,8 @@ func TestDoctorChecksABackgroundProxyAsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out = sc.doctor(t)
-	if fix, _ := fixAfter(out, markLine("✗", "PATH")); code != 1 || fix != "agentop setup --no-service" {
-		t.Errorf("exit %d and the PATH fix %q, want 1 and agentop setup --no-service:\n%s", code, fix, out)
+	if fix, _ := fixAfter(out, markLine("✗", "PATH")); code != 1 || fix != "cortex setup --no-service" {
+		t.Errorf("exit %d and the PATH fix %q, want 1 and cortex setup --no-service:\n%s", code, fix, out)
 	}
 }
 
@@ -229,10 +229,10 @@ func TestDoctorChecksABackgroundInstallWhoseProxyIsGone(t *testing.T) {
 			}
 			writeHomeFile(t, pidFile, c.pidfile(pid))
 			code, out := sc.doctor(t)
-			if fix, _ := fixAfter(out, markLine("✗", "started")); code != 1 || fix != "agentop setup --no-service" {
-				t.Errorf("exit %d and the started fix %q, want 1 and agentop setup --no-service:\n%s", code, fix, out)
+			if fix, _ := fixAfter(out, markLine("✗", "started")); code != 1 || fix != "cortex setup --no-service" {
+				t.Errorf("exit %d and the started fix %q, want 1 and cortex setup --no-service:\n%s", code, fix, out)
 			}
-			wantLines(t, code, 1, out, "Claude Code is not routed; agentop setup --claude-code --no-service routes it\n")
+			wantLines(t, code, 1, out, "Claude Code is not routed; cortex setup --claude-code --no-service routes it\n")
 		})
 	}
 	t.Run("a unit beside it", func(t *testing.T) {
@@ -256,11 +256,11 @@ func TestDoctorCAFixesKeepABackgroundProxy(t *testing.T) {
 	}{
 		{"expiring", func(t *testing.T, dir string) { writeCA(t, dir, now.Add(12*24*time.Hour)) },
 			"  ! CA           ~/.cortex/ca/ca.crt expires " + now.Add(12*24*time.Hour).Local().Format(time.DateOnly) +
-				"\n      fix: agentop setup --no-service --restart\n"},
+				"\n      fix: cortex setup --no-service --restart\n"},
 		{"expired", func(t *testing.T, dir string) { writeCA(t, dir, now.Add(-2*24*time.Hour)) },
 			"  ✗ CA           ~/.cortex/ca/ca.crt expired " + now.Add(-2*24*time.Hour).Local().Format(time.DateOnly) +
-				"\n      fix: agentop setup --no-service --restart\n"},
-		{"missing", func(*testing.T, string) {}, "  ✗ CA           no ca.crt in ~/.cortex/ca\n      fix: agentop setup --no-service --restart\n"},
+				"\n      fix: cortex setup --no-service --restart\n"},
+		{"missing", func(*testing.T, string) {}, "  ✗ CA           no ca.crt in ~/.cortex/ca\n      fix: cortex setup --no-service --restart\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := newTestSetupEnv(t)
@@ -293,7 +293,7 @@ func TestDoctorFailsAProxyThatStopsAnswering(t *testing.T) {
 	sc.down.Store(true)
 	health := resolveHealthURL(filepath.Join(sc.home, ".cortex", "config.yaml"))
 	code, out := sc.doctor(t)
-	wantLines(t, code, 1, out, "\n"+markLine("✗", "started")+"not answering "+health+"\n      fix: agentop setup --no-service --restart\n")
+	wantLines(t, code, 1, out, "\n"+markLine("✗", "started")+"not answering "+health+"\n      fix: cortex setup --no-service --restart\n")
 	if strings.Contains(out, markLine("✓", "started")) || strings.Contains(out, markLine("!", "started")) {
 		t.Errorf("a second started line beside the ✗:\n%s", out)
 	}
@@ -358,10 +358,10 @@ func TestDoctorFailsTheRecordedSettingsFileWhenItNoLongerRoutes(t *testing.T) {
 		breakIt           func(t *testing.T, sc doctorScene, proj string)
 	}{
 		{"its proxy removed", "Claude Code is not routed through Cortex in ~/proj/.claude/settings.json",
-			"agentop configure claude-code enable --settings ~/proj/.claude/settings.json",
+			"cortex configure claude-code enable --settings ~/proj/.claude/settings.json",
 			func(t *testing.T, _ doctorScene, proj string) { writeHomeFile(t, proj, "{}\n") }},
 		{"its CA files gone", "Claude Code's CA files are not there: ~/.cortex/ca/ca.crt, ~/.cortex/ca/bundle.crt",
-			"agentop setup --restart",
+			"cortex setup --restart",
 			func(t *testing.T, sc doctorScene, _ string) {
 				if err := os.RemoveAll(filepath.Join(sc.home, ".cortex", "ca")); err != nil {
 					t.Fatal(err)
@@ -420,8 +420,8 @@ func TestDoctorNamesAnOlderRelativeEntry(t *testing.T) {
 	t.Chdir(sc.home)
 	code, out := sc.doctor(t)
 	wantLines(t, code, 1, out,
-		"\n"+markLine("✗", "routed")+"the record's entry for .claude/settings.json is from an older agentop and has no directory\n",
-		"fix: in that project: agentop configure claude-code disable --settings .claude/settings.json && agentop configure claude-code enable --settings .claude/settings.json\n"+
+		"\n"+markLine("✗", "routed")+"the record's entry for .claude/settings.json is from an older cortex and has no directory\n",
+		"fix: in that project: cortex configure claude-code disable --settings .claude/settings.json && cortex configure claude-code enable --settings .claude/settings.json\n"+
 			"      fix: or, if that project no longer routes through Cortex, delete the entry from ~/.cortex/claude-code-state.json\n")
 	if strings.Contains(out, "setup would") || strings.Contains(out, "is not routed;") {
 		t.Errorf("doctor offers to route the default file:\n%s", out)
@@ -443,7 +443,7 @@ func TestDoctorPATHFixAlsoNamesTheLineToAdd(t *testing.T) {
 	sc.installed(t, "--no-modify-path")
 	code, out := sc.doctor(t)
 	bin := filepath.Join(sc.home, ".local", "bin")
-	want := []string{"agentop setup", `or add it yourself, in ~/.zshrc:  export PATH="` + bin + `:$PATH"`}
+	want := []string{"cortex setup", `or add it yourself, in ~/.zshrc:  export PATH="` + bin + `:$PATH"`}
 	if fixes := fixesUnder(out, markLine("✗", "PATH")); code != 1 || !slices.Equal(fixes, want) {
 		t.Errorf("exit %d, ✗ PATH fixes %q; want 1 and %q:\n%s", code, fixes, want, out)
 	}
@@ -467,7 +467,7 @@ func TestDoctorNotesARetiredKeyAndStillChecksCAFiles(t *testing.T) {
 	}
 	code, out := sc.doctor(t)
 	wantLines(t, code, 0, out, "\n"+markLine("!", "routed")+"Claude Code routed · "+envNoTelem+" is retired; setup removes it\n"+
-		"      fix: agentop setup --claude-code\n", "\n  Nothing to fix.\n")
+		"      fix: cortex setup --claude-code\n", "\n  Nothing to fix.\n")
 
 	if err := os.RemoveAll(filepath.Join(sc.home, ".cortex", "ca")); err != nil {
 		t.Fatal(err)

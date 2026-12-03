@@ -159,7 +159,7 @@ func TestRemoveServiceStillReportsToStderr(t *testing.T) {
 	if !removeService(sc.p, &errb) {
 		t.Error("removeService reported failure with the unit gone")
 	}
-	if want := fmt.Sprintf("agentop: %v\nagentop: could not remove %s: %v\n", unloadErr, sc.p.stampFile, stampErr); errb.String() != want {
+	if want := fmt.Sprintf("cortex: %v\ncortex: could not remove %s: %v\n", unloadErr, sc.p.stampFile, stampErr); errb.String() != want {
 		t.Errorf("stderr =\n%q\nwant\n%q", errb.String(), want)
 	}
 
@@ -171,7 +171,7 @@ func TestRemoveServiceStillReportsToStderr(t *testing.T) {
 	if removeService(sc.p, &errb) {
 		t.Error("removeService reported success with no unit to remove")
 	}
-	if want := fmt.Sprintf("agentop: %v\nagentop: removing %s: %v\n", unloadErr, sc.p.unitFile, unitErr); errb.String() != want {
+	if want := fmt.Sprintf("cortex: %v\ncortex: removing %s: %v\n", unloadErr, sc.p.unitFile, unitErr); errb.String() != want {
 		t.Errorf("stderr =\n%q\nwant\n%q", errb.String(), want)
 	}
 }

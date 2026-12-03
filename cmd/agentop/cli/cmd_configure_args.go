@@ -38,7 +38,7 @@ func parseAgentArgs(agent, usage string, args []string, stdout, stderr io.Writer
 		return a, 0, true
 	case "enable", "disable", "status":
 	default:
-		_, _ = fmt.Fprintf(stderr, "agentop: unknown %s action %q (enable, disable, status)\n", agent, a.action)
+		_, _ = fmt.Fprintf(stderr, "cortex: unknown %s action %q (enable, disable, status)\n", agent, a.action)
 		return a, 2, true
 	}
 
@@ -60,14 +60,14 @@ func parseAgentArgs(agent, usage string, args []string, stdout, stderr io.Writer
 		return a, 2, true
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "agentop: %s %s takes no arguments (got %q)\n", agent, a.action, fs.Arg(0))
+		_, _ = fmt.Fprintf(stderr, "cortex: %s %s takes no arguments (got %q)\n", agent, a.action, fs.Arg(0))
 		return a, 2, true
 	}
 	a.yes = yes != nil && *yes
 
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		_, _ = fmt.Fprintf(stderr, "agentop: cannot determine your home directory: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "cortex: cannot determine your home directory: %v\n", err)
 		return a, 1, true
 	}
 	a.home = home

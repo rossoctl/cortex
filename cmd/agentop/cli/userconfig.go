@@ -63,13 +63,13 @@ func loadUserConfig(path string, warn io.Writer) tui.UserSettings {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(warn, "agentop: ignoring %s: %v; using default settings\n", path, err)
+			fmt.Fprintf(warn, "cortex: ignoring %s: %v; using default settings\n", path, err)
 		}
 		return tui.UserSettings{}
 	}
 	var s tui.UserSettings
 	if err := yaml.Unmarshal(body, &s); err != nil {
-		fmt.Fprintf(warn, "agentop: ignoring %s: %v; using default settings\n", path, err)
+		fmt.Fprintf(warn, "cortex: ignoring %s: %v; using default settings\n", path, err)
 		// Discard the struct entirely rather than keeping what parsed: yaml.v3 can
 		// populate some fields before erroring, and half a config applied silently is
 		// harder to diagnose than none.

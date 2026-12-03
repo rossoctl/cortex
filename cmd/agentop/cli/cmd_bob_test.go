@@ -955,7 +955,7 @@ func TestBobStatus_ReportsPortDrift(t *testing.T) {
 	if code := bobHalf(t, bobLaunch{}, settings, cfg, true, &enableOut, &enableErr).enable(); code != 0 {
 		// enable refuses, so the detail lines must not present it as the whole fix.
 		// The bare sentence is the exact shape that was wrong.
-		if strings.Contains(out.String(), "run `agentop configure bob enable` to move it") {
+		if strings.Contains(out.String(), "run `cortex configure bob enable` to move it") {
 			t.Errorf("status sends the user to enable, which exits %d on that value:\nstatus:\n%s\nenable stderr:\n%s",
 				code, out.String(), enableErr.String())
 		}
@@ -1546,7 +1546,7 @@ func TestBobUntrustNoteUndoesTheEarlierKeychainAdd(t *testing.T) {
 		t.Errorf("the undo does not delete the certificate from %s:\n%s", bobSystemKeychain, untrust)
 	}
 	// Conditional, because this version of enable never asked for the add.
-	if !strings.Contains(untrust, "if an earlier agentop") {
+	if !strings.Contains(untrust, "if an earlier cortex") {
 		t.Errorf("the undo reads as though this enable made a keychain change:\n%s", untrust)
 	}
 }

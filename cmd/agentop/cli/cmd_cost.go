@@ -42,7 +42,7 @@ const costFetchTimeout = 15 * time.Second
 // its own FlagSet writing to stderr, an exit code returned rather than os.Exit,
 // so main owns process exit and a test can call this directly.
 func runCost(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("agentop cost", flag.ContinueOnError)
+	fs := flag.NewFlagSet("cortex cost", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false,
 		"emit the totals, their provenance, the coverage gaps, which way any inexact "+
@@ -53,24 +53,24 @@ func runCost(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "",
 		"session API URL of the proxy (default: the Cortex installed on this machine)")
 	agent := fs.String("agent", "",
-		"report only this `agent`, spelled as the AGENTS pane in \"agentop observe\" shows it "+
+		"report only this `agent`, spelled as the AGENTS pane in \"cortex observe\" shows it "+
 			"(e.g. bob); omit for every agent together")
 	by := fs.String("by", "",
 		"break the total down by this `axis` and print a row each — "+costByAxes+
 			"; omit for a single total")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop cost — what your agents have spent
+		fmt.Fprint(stderr, `cortex cost — what your agents have spent
 
 Usage:
-  agentop cost                     today's spend, from local midnight
-  agentop cost --window month      this month's spend, from the 1st — where a budget resets
-  agentop cost --window 7d         the last seven days
-  agentop cost --window 1h         a rolling hour, from the in-memory ring
-  agentop cost --json              the totals as JSON, for a script
-  agentop cost --endpoint URL      ask a specific proxy rather than the local one
-  agentop cost --agent NAME        only this coding agent, e.g. bob
-  agentop cost --by agent          a row per agent, costliest first
-  agentop cost --by project        a row per project (git repo), costliest first
+  cortex cost                     today's spend, from local midnight
+  cortex cost --window month      this month's spend, from the 1st — where a budget resets
+  cortex cost --window 7d         the last seven days
+  cortex cost --window 1h         a rolling hour, from the in-memory ring
+  cortex cost --json              the totals as JSON, for a script
+  cortex cost --endpoint URL      ask a specific proxy rather than the local one
+  cortex cost --agent NAME        only this coding agent, e.g. bob
+  cortex cost --by agent          a row per agent, costliest first
+  cortex cost --by project        a row per project (git repo), costliest first
 
 --by breaks the total into a row per label. A row nothing could price shows "—" and
 never "$0.00": an unpriced figure is not a free one. A ledger-served window ("today",
@@ -79,7 +79,7 @@ axes need a duration window, and asking for one the window cannot serve prints w
 answered with instead of a table pretending to be a breakdown.
 
 --agent reports ONE agent's figures, every version of it together. The name is the
-agent the User-Agent names, as the AGENTS pane in "agentop observe" spells it; an
+agent the User-Agent names, as the AGENTS pane in "cortex observe" spells it; an
 unknown name fails and lists the ones seen in the window. Per-agent figures need not
 sum to the window total — some cost is attributed to no agent at all, and a scoped
 run says how much when there is any.
@@ -122,7 +122,7 @@ Flags:
 	// either win silently would answer a question the operator did not ask, and which one won
 	// would be an implementation detail rather than a documented rule.
 	if *by != "" && *agent != "" {
-		fmt.Fprintln(stderr, "agentop cost: --by and --agent ask different questions; use one")
+		fmt.Fprintln(stderr, "cortex cost: --by and --agent ask different questions; use one")
 		fmt.Fprintln(stderr, "  --by AXIS      a row per label")
 		fmt.Fprintln(stderr, "  --agent NAME   one agent's figures")
 		return 2
@@ -137,7 +137,7 @@ Flags:
 	if *by != "" {
 		g, err := usage.ParseGroup(*by)
 		if err != nil || g == usage.GroupNone {
-			fmt.Fprintf(stderr, "agentop cost: --by %q is not an axis; use one of %s\n", *by, costByAxes)
+			fmt.Fprintf(stderr, "cortex cost: --by %q is not an axis; use one of %s\n", *by, costByAxes)
 			return 2
 		}
 		requested = g
@@ -149,12 +149,12 @@ Flags:
 	}
 	if target == "" {
 		if why := localConfigProblem(); why != "" {
-			fmt.Fprintf(stderr, "agentop cost: no --endpoint given, and %s\n", why)
-			fmt.Fprintln(stderr, "  fix the file; `agentop service status` says whether Cortex is still serving")
+			fmt.Fprintf(stderr, "cortex cost: no --endpoint given, and %s\n", why)
+			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1
 		}
-		fmt.Fprintln(stderr, "agentop cost: no --endpoint given and no local Cortex is configured")
-		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
+		fmt.Fprintln(stderr, "cortex cost: no --endpoint given and no local Cortex is configured")
+		fmt.Fprintln(stderr, "  is Cortex installed and running? `cortex service status`")
 		return 1
 	}
 
@@ -194,12 +194,12 @@ Flags:
 	}
 	snap, err := apiclient.New(target).GetUsageWindow(ctx, *window, 0, "", group)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop cost: %v\n", err)
+		fmt.Fprintf(stderr, "cortex cost: %v\n", err)
 		switch {
 		case errors.Is(err, apiclient.ErrNotFound):
 			// A reachable proxy with no aggregator. Different problem, different fix.
 			fmt.Fprintln(stderr, "  this proxy has no usage aggregation — is session tracking enabled?")
-			fmt.Fprintln(stderr, "  is Cortex running? `agentop service status`")
+			fmt.Fprintln(stderr, "  is Cortex running? `cortex service status`")
 		case errors.Is(err, apiclient.ErrBadRequest):
 			// The proxy answered. It understood the request and refused it, so telling a
 			// user to go and check whether Cortex is running sends them to the one place
@@ -209,7 +209,7 @@ Flags:
 			fmt.Fprintln(stderr, "  it may predate the today/month/7d windows; try --window 1h, or a duration it does hold")
 		default:
 			// A user whose proxy is down needs the next command, not a bare dial error.
-			fmt.Fprintln(stderr, "  is Cortex running? `agentop service status`")
+			fmt.Fprintln(stderr, "  is Cortex running? `cortex service status`")
 		}
 		return 1
 	}
@@ -224,7 +224,7 @@ Flags:
 		// this is a parameter rather than a default.
 		scoped, err := usage.ScopeToAgent(snap, *agent, usage.KeepBuckets)
 		if err != nil {
-			fmt.Fprintf(stderr, "agentop cost: %v\n", err)
+			fmt.Fprintf(stderr, "cortex cost: %v\n", err)
 			return 1
 		}
 		snap = scoped
@@ -536,7 +536,7 @@ func writeCostJSON(snap *usage.Snapshot, stdout, stderr io.Writer, agent, by str
 		SeriesAvoidedOvershootMicros: snap.SeriesAvoidedOvershootMicros,
 	}
 	if err := enc.Encode(out); err != nil {
-		fmt.Fprintf(stderr, "agentop cost: writing JSON: %v\n", err)
+		fmt.Fprintf(stderr, "cortex cost: writing JSON: %v\n", err)
 		return 1
 	}
 	return 0

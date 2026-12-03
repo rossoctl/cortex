@@ -43,7 +43,7 @@ func shellRun(args []string, stdout, stderr io.Writer) int {
 	shell := os.Getenv("SHELL")
 	rc, advise, readErr := rcResolve(home, shell)
 	if readErr != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", readErr)
+		fmt.Fprintf(stderr, "cortex: %v\n", readErr)
 		return 1
 	}
 	c := bobCommand{
@@ -907,7 +907,7 @@ func TestBobShellRejectsStrayArguments(t *testing.T) {
 				if code != 0 {
 					t.Errorf("exit = %d, want 0; stderr: %s", code, errb.String())
 				}
-				if !strings.Contains(out.String(), "agentop configure bob —") {
+				if !strings.Contains(out.String(), "cortex configure bob —") {
 					t.Errorf("usage not on stdout:\n%s", out.String())
 				}
 			} else {
@@ -937,7 +937,7 @@ func TestBobShellHelpAndUsageErrors(t *testing.T) {
 			if code := runBob([]string{arg}, &out, &errb); code != 0 {
 				t.Errorf("exit = %d, want 0", code)
 			}
-			if !strings.Contains(out.String(), "agentop configure bob —") {
+			if !strings.Contains(out.String(), "cortex configure bob —") {
 				t.Errorf("usage not on stdout:\n%s", out.String())
 			}
 			if strings.Contains(out.String()+errb.String(), "unknown bobshell action") {

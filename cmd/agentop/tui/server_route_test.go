@@ -351,7 +351,7 @@ func TestServerPicker_NoRouterNamesBothReasonsItMayBeMissing(t *testing.T) {
 	m.rebuildAgentsTable()
 	onRow(t, m, "opencode/1.0.3")
 	m.handleKey(keyRune('S'))
-	for _, want := range []string{"runs no inference-router", "agentop server add", "on_error: off", f.path} {
+	for _, want := range []string{"runs no inference-router", "cortex server add", "on_error: off", f.path} {
 		if !strings.Contains(m.serverNotice, want) {
 			t.Errorf("notice %q, want it to contain %q", m.serverNotice, want)
 		}

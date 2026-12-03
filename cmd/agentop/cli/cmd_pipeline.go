@@ -24,12 +24,12 @@ import (
 // TestCallerBudgets_FitUnderTheHeaderBackstop.
 const pipelineFetchTimeout = 10 * time.Second
 
-const pipelineUsage = `agentop pipeline — the plugin pipeline this proxy is running
+const pipelineUsage = `cortex pipeline — the plugin pipeline this proxy is running
 
 Usage:
-  agentop pipeline get             the active pipeline, as a table
-  agentop pipeline get --json      the same, as JSON for a script
-  agentop pipeline get --endpoint URL
+  cortex pipeline get             the active pipeline, as a table
+  cortex pipeline get --json      the same, as JSON for a script
+  cortex pipeline get --endpoint URL
                                    ask a specific proxy rather than the local one
 
 Shows the same composition as the viewer's Pipeline pane: every plugin in order,
@@ -94,8 +94,8 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 	// exited 0 with nothing on stderr. Silently reporting the wrong proxy's pipeline is
 	// not a thing to do quietly.
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "agentop pipeline get: unexpected argument %q\n", fs.Arg(0))
-		fmt.Fprintln(stderr, "  flags must come before any other argument; see `agentop pipeline --help`")
+		fmt.Fprintf(stderr, "cortex pipeline get: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintln(stderr, "  flags must come before any other argument; see `cortex pipeline --help`")
 		return 2
 	}
 
@@ -105,12 +105,12 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 	}
 	if target == "" {
 		if why := localConfigProblem(); why != "" {
-			fmt.Fprintf(stderr, "agentop pipeline get: no --endpoint given, and %s\n", why)
-			fmt.Fprintln(stderr, "  fix the file; `agentop service status` says whether Cortex is still serving")
+			fmt.Fprintf(stderr, "cortex pipeline get: no --endpoint given, and %s\n", why)
+			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1
 		}
-		fmt.Fprintln(stderr, "agentop pipeline get: no --endpoint given and no local Cortex is configured")
-		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
+		fmt.Fprintln(stderr, "cortex pipeline get: no --endpoint given and no local Cortex is configured")
+		fmt.Fprintln(stderr, "  is Cortex installed and running? `cortex service status`")
 		return 1
 	}
 
@@ -118,7 +118,7 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	view, err := apiclient.New(target).GetPipeline(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop pipeline get: %v\n", err)
+		fmt.Fprintf(stderr, "cortex pipeline get: %v\n", err)
 		switch {
 		case errors.Is(err, apiclient.ErrNotFound):
 			// A reachable proxy whose session API was built without the pipeline
@@ -127,7 +127,7 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 			// to the one thing that is working.
 			fmt.Fprintln(stderr, "  this proxy does not serve /v1/pipeline — it may predate the endpoint")
 		default:
-			fmt.Fprintln(stderr, "  is Cortex running? `agentop service status`")
+			fmt.Fprintln(stderr, "  is Cortex running? `cortex service status`")
 		}
 		return 1
 	}
@@ -175,7 +175,7 @@ func writePipelineJSON(view *apiclient.PipelineView, stdout, stderr io.Writer) i
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(&out); err != nil {
-		fmt.Fprintf(stderr, "agentop pipeline get: writing JSON: %v\n", err)
+		fmt.Fprintf(stderr, "cortex pipeline get: writing JSON: %v\n", err)
 		return 1
 	}
 	return 0

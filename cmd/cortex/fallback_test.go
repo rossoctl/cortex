@@ -132,7 +132,7 @@ func TestFallbackRefusal_Bytes(t *testing.T) {
 	if strings.Contains(fallbackBody, "\n") {
 		t.Error("the body spans lines; a trailing newline renders as a stray '.' inside Claude Code's error framing")
 	}
-	if !strings.Contains(fallbackBody, "agentop service start") {
+	if !strings.Contains(fallbackBody, "cortex service start") {
 		t.Error("the body does not name the command that fixes it, which is the whole point of it")
 	}
 }

@@ -44,7 +44,7 @@ func (m *model) activeRouter() (c routerconfig.Config, on bool) {
 // field it does not know the shape of.
 func (m *model) routerStatus() (c routerconfig.Config, why string) {
 	if m.pipeline == nil {
-		return routerconfig.Config{}, "agentop has not read this Cortex's pipeline yet; try again in a moment"
+		return routerconfig.Config{}, "cortex has not read this Cortex's pipeline yet; try again in a moment"
 	}
 	for _, p := range m.pipeline.Outbound {
 		if p.Name != servers.PluginName {
@@ -54,8 +54,8 @@ func (m *model) routerStatus() (c routerconfig.Config, why string) {
 			return routerconfig.Config{}, why
 		}
 		if err := json.Unmarshal(p.Config, &c); err != nil {
-			return routerconfig.Config{}, "agentop cannot read the inference-router's running config, so it can neither show nor change its routing; " +
-				"an agentop as new as the proxy can"
+			return routerconfig.Config{}, "cortex cannot read the inference-router's running config, so it can neither show nor change its routing; " +
+				"a cortex as new as the proxy can"
 		}
 		// The same canonical fold the router keys its table with, so the SERVER
 		// columns and the S picker name the agent the proxy routes for it — a config
@@ -66,7 +66,7 @@ func (m *model) routerStatus() (c routerconfig.Config, why string) {
 	}
 	// NOT CONFIGURED, OR OFF, AND THIS SIDE CANNOT TELL WHICH: the proxy does not build an
 	// on_error: off plugin, so /v1/pipeline lists neither. Both fixes, then.
-	return routerconfig.Config{}, "this Cortex runs no inference-router: add a server with agentop server add <name> <url> --main WORD --helper WORD, " +
+	return routerconfig.Config{}, "this Cortex runs no inference-router: add a server with cortex server add <name> <url> --main WORD --helper WORD, " +
 		"or, if " + homeTilde(m.localConfigPath) + " has one under on_error: off, remove on_error to route"
 }
 

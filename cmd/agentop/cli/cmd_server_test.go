@@ -135,7 +135,7 @@ func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 func TestServer_SaysWhenThereAreNoServers(t *testing.T) {
 	path := serverEnv(t, closedAddr(t), "")
 	code, out, _ := runServerCmd(t, "", "--config", path)
-	if code != 0 || !strings.Contains(out, "No inference servers yet") || !strings.Contains(out, "agentop server add <name> <url>") {
+	if code != 0 || !strings.Contains(out, "No inference servers yet") || !strings.Contains(out, "cortex server add <name> <url>") {
 		t.Errorf("exit %d, stdout:\n%s", code, out)
 	}
 }
@@ -171,7 +171,7 @@ func TestServer_ListsPlainHTTPServersByTheirWholeURL(t *testing.T) {
 }
 
 func TestServer_HelpGoesToStdoutAndAWrongActionToStderr(t *testing.T) {
-	if code, out, _ := runServerCmd(t, "", "--help"); code != 0 || !strings.Contains(out, "agentop server add <name> <url>") {
+	if code, out, _ := runServerCmd(t, "", "--help"); code != 0 || !strings.Contains(out, "cortex server add <name> <url>") {
 		t.Errorf("--help: exit %d, stdout:\n%s", code, out)
 	}
 	if code, _, errOut := runServerCmd(t, "", "frobnicate"); code != 2 || !strings.Contains(errOut, `unknown action "frobnicate"`) {

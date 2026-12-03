@@ -10,21 +10,21 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/toolscan"
 )
 
-const toolsUsage = `agentop tools — read agent logs to measure tool use
+const toolsUsage = `cortex tools — read agent logs to measure tool use
 
 Usage:
-  agentop tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
+  cortex tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
 
 Actions:
   scan   consult local coding agent logs to determine agent tool use
 
-Run "agentop tools scan --help" for the detail.
+Run "cortex tools scan --help" for the detail.
 `
 
-const toolsScanUsage = `agentop tools scan — consult local coding agent logs to determine agent tool use
+const toolsScanUsage = `cortex tools scan — consult local coding agent logs to determine agent tool use
 
 Usage:
-  agentop tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
+  cortex tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
 
 Currently scan only consults Claude Code logs.
 
@@ -44,7 +44,7 @@ Flags:
                   gets defer: auto; without it, the YAML block is printed
 
 Transcripts record tools that were called, never tools that were offered, so a
-name agentop does not recognise is never proposed for removal.
+name cortex does not recognise is never proposed for removal.
 `
 
 // thinEvidenceTools is the number of distinct called tools below which the scan
@@ -106,7 +106,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	// finds nothing used, so it would propose removing every tool it knows —
 	// the opposite of what someone reaching for 0 means. --all says it explicitly.
 	if *days <= 0 {
-		fmt.Fprintln(stderr, "agentop: --days must be positive (use --all for no window)")
+		fmt.Fprintln(stderr, "cortex: --days must be positive (use --all for no window)")
 		return 2
 	}
 	daysSet := false
@@ -116,7 +116,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 	if *all && daysSet {
-		fmt.Fprintln(stderr, "agentop: --all and --days are mutually exclusive")
+		fmt.Fprintln(stderr, "cortex: --all and --days are mutually exclusive")
 		return 2
 	}
 	window := *days
@@ -128,7 +128,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	if *write != "" {
 		if cfg, path, statsURL, err := serverTarget(*write); err == nil {
 			if err := praxisRefusal(cfg, path, statsURL); err != nil {
-				fmt.Fprintf(stderr, "agentop: %v\n", err)
+				fmt.Fprintf(stderr, "cortex: %v\n", err)
 				return 1
 			}
 		}
@@ -138,7 +138,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	if scanDir == "" {
 		d, err := toolscan.DefaultProjectsDir()
 		if err != nil {
-			fmt.Fprintf(stderr, "agentop: locating transcripts: %v\n", err)
+			fmt.Fprintf(stderr, "cortex: locating transcripts: %v\n", err)
 			return 1
 		}
 		scanDir = d
@@ -146,11 +146,11 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 
 	res, err := toolscan.Scan(scanDir, window, strings.Split(*keep, ","))
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: scanning %s: %v\n", scanDir, err)
+		fmt.Fprintf(stderr, "cortex: scanning %s: %v\n", scanDir, err)
 		return 1
 	}
 	if res.Files == 0 {
-		fmt.Fprintf(stderr, "agentop: no transcripts found under %s — nothing to infer from\n", scanDir)
+		fmt.Fprintf(stderr, "cortex: no transcripts found under %s — nothing to infer from\n", scanDir)
 		return 1
 	}
 
@@ -180,7 +180,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 			scope = "any of your transcripts"
 			advice = "Use Claude Code for a while and re-run,"
 		}
-		fmt.Fprintf(stderr, "\nagentop: not writing %s — the scan observed no tool calls in %s,\n"+
+		fmt.Fprintf(stderr, "\ncortex: not writing %s — the scan observed no tool calls in %s,\n"+
 			"so it has no evidence for what you do not use. %s\n"+
 			"or paste the block above yourself once you have checked it.\n",
 			*write, scope, advice)
@@ -193,7 +193,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	// legitimate light users, so warn instead and name the two ways out. Thin
 	// evidence is a property of the input, not an error.
 	if len(res.Called) < thinEvidenceTools {
-		fmt.Fprintf(stderr, "\nagentop: thin evidence — only %d distinct tool(s) seen in %d transcript(s).\n"+
+		fmt.Fprintf(stderr, "\ncortex: thin evidence — only %d distinct tool(s) seen in %d transcript(s).\n"+
 			"  A short history makes this list aggressive: anything unseen counts as unused.\n"+
 			"  Consider --all, or check the list above before relying on it. Undo any name by\n"+
 			"  deleting it from remove: in the config.\n", len(res.Called), res.Files)
@@ -201,7 +201,7 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 
 	changed, err := toolscan.PatchConfig(*write, res.Candidates)
 	if err != nil {
-		fmt.Fprintf(stderr, "agentop: %v\n", err)
+		fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
 	if changed {
