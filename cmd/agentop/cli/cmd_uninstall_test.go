@@ -856,8 +856,6 @@ func TestUninstallPurgeKeepsCortexDirForARestoredKeyPointingIntoIt(t *testing.T)
 	}
 }
 
-// --purge deletes ~/.cortex only when no removal before it failed.
-// Something left without a failure, PATH lines the user edited, does not stop it.
 // A record that cannot be read hides the project files it names, which still point
 // into ~/.cortex, and it is the only copy of their earlier values. So uninstall keeps
 // it and --purge keeps ~/.cortex, and both rows say why (#1955).
@@ -900,6 +898,8 @@ func TestUninstallPurgeKeepsCortexDirForAnUnreadableRecord(t *testing.T) {
 	}
 }
 
+// --purge deletes ~/.cortex only when no removal before it failed.
+// Something left without a failure, PATH lines the user edited, does not stop it.
 func TestUninstallPurgeKeepsCortexDirAfterAFailure(t *testing.T) {
 	const keptRow, leftLine = "kept ~/.cortex, as a removal above failed\n",
 		"    ~/.cortex — once the fixes above are done: rm -rf ~/.cortex\n"
@@ -2169,6 +2169,40 @@ func TestUninstallStopsCodexsUpdaterWhenNoAppServerRuns(t *testing.T) {
 	wantLines(t, code, 0, out, markLine("✓", "unrouted")+"Codex no longer goes through Cortex\n")
 	if !slices.Equal(f.steps, []string{"stop-updater"}) {
 		t.Errorf("the daemon saw %v, want only the updater stopped", f.steps)
+	}
+}
+
+// A Codex record that cannot be read hides the dotenv file it names, which still points
+// into ~/.cortex. So uninstall keeps it and --purge keeps ~/.cortex, as for Claude Code's
+// record (#1955). The default file is still unrouted, without the record.
+func TestUninstallPurgeKeepsCortexDirForAnUnreadableCodexRecord(t *testing.T) {
+	sc := newUninstallScene(t)
+	sc.setUp(t)
+	def := codexEnabledIn(t, sc, &fakeCodexDaemon{})
+	state := filepath.Join(sc.home, codexStateRel)
+	proj := filepath.Join(sc.home, "proj", ".env")
+	routed := readFile(t, def)
+	writeHomeFile(t, proj, routed)
+	const damaged = `{"settings": "` // truncated, as a hand edit can leave it
+	writeHomeFile(t, state, damaged)
+
+	code, out := sc.uninstall(t, "--yes", "--purge")
+	wantLines(t, code, 1, out,
+		markLine("!", "unrouted")+"kept Codex's record ~/.cortex/codex-state.json: uninstall cannot read it",
+		"fix: then delete ~/.cortex/codex-state.json\n",
+		markLine("·", "purged")+"kept ~/.cortex: ~/.cortex/codex-state.json cannot be read and names a file that may still point into it",
+		"\n  Left behind:\n", "    ~/.cortex/codex-state.json\n")
+	if row := consentRow(out, "delete"); strings.Contains(row, ".cortex") {
+		t.Errorf("--purge asked to delete ~/.cortex and then kept it: %q", row)
+	}
+	if got := readFile(t, state); got != damaged {
+		t.Errorf("the unreadable record changed:\n%s", got)
+	}
+	if got := readFile(t, proj); got != routed {
+		t.Errorf("the project's file changed:\n%s", got)
+	}
+	if got := readCodexEnv(t, def); len(got) != 0 {
+		t.Errorf("~/.codex/.env still holds %v, want it unrouted", got)
 	}
 }
 

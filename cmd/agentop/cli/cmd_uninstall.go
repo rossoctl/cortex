@@ -816,10 +816,14 @@ func planUnrouteCodex(env *setupEnv) []removal {
 	// about what enable wrote (codexValues).
 	want := codexValues(env.configPath())
 	named := ""
-	if st, err := readState(state); err == nil && st != nil {
+	st, recErr := readState(state)
+	if st != nil {
 		named = st.Settings
 	}
 	var rs []removal
+	if recErr != nil {
+		rs = append(rs, keepUnreadableCodexRecord(env, state, recErr))
+	}
 	switch {
 	case named == "":
 	case !filepath.IsAbs(named):
@@ -829,14 +833,36 @@ func planUnrouteCodex(env *setupEnv) []removal {
 	}
 	if (named == "" || !filepath.IsAbs(named) || !samePath(named, def)) && codexProxyIn(def, want) {
 		// Without a record of its own: it restores nothing, and leaves the record alone
-		// unless the record names no file, as one that cannot be read does.
+		// unless the record names no file.
 		record := ""
-		if named == "" {
+		if named == "" && recErr == nil {
 			record = state
 		}
 		rs = append(rs, unrouteCodex(env, def, record, want))
 	}
 	return rs
+}
+
+// keepUnreadableCodexRecord is the row for Codex's record when it is there and cannot be
+// read, as keepUnreadableRecord is for Claude Code's (#1955).
+func keepUnreadableCodexRecord(env *setupEnv, state string, err error) removal {
+	rec := env.tilde(state)
+	return removal{
+		label: "unrouted",
+		keep: &kept{
+			what: "Codex's record " + rec,
+			why:  "uninstall cannot read it, so it cannot find the file Cortex changed (" + err.Error() + ")",
+			left: rec,
+			fix: []string{
+				`in the file ` + rec + ` names under "settings", restore each key whose "prior" is not null, and remove each other line of ` +
+					strings.Join(codexKeys, ", ") + " that still points at Cortex",
+				"then stop Codex's auto-updater and wait for it to exit: " + codexUpdaterStopByHand + "; " + codexUpdaterWaitByHand,
+				"then, if Codex's app-server runs: " + codexHomeEnv + "=<that file's directory> " + codexDaemonRestartCmd,
+				"then delete " + rec,
+			},
+		},
+		needsCortexDir: rec + " cannot be read and names a file that may still point into it",
+	}
 }
 
 // keepRelativeCodexEntry is the row for a record that names its dotenv file by a relative
