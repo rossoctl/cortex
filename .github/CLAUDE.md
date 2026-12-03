@@ -26,6 +26,12 @@ Also: `release-smoke-linux.yaml` and `release-smoke-macos.yaml` (install a just-
 `ci.yaml`'s Python job pip-installs `python-keycloak==5.3.1`, two majors behind the
 `>=7.1.1,<8` that `requirements.txt` declares. CI does not test the declared version.
 
+**Give each setup-go cache key one job per OS.** The key is the hash of
+`cache-dependency-path`, and setup-go saves only when the key misses. The first job
+that ends saves the key, and every later job restores that cache and does not save.
+In #2311, the short moca job saved the cortex leg's key with no `-race` builds, and
+the cortex leg went from 2.7 to 6.6 min. A second job on the same key sets `cache: false`.
+
 ### moca-conformance
 
 The job builds moca's `moca-egress-conformance` runner from a clone of

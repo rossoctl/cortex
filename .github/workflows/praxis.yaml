@@ -151,10 +151,12 @@ jobs:
         continue-on-error: ${{ steps.changes.outputs.blocking != 'true' }}
         run: cargo test --locked
 
+      # No cache: the key would be the one ci.yaml's cortex leg saves, and the first job to
+      # save a key owns it (setup-go saves only on a miss). This job has no -race builds.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: cmd/cortex/go.mod
-          cache-dependency-path: cmd/cortex/go.sum
+          cache: false
 
       # Runs from the repo root: the command names praxis/ and cmd/cortex. rustup reads
       # rust-toolchain.toml only below praxis/, so the step names that toolchain itself.
