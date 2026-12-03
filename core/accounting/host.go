@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/config"
@@ -171,9 +172,14 @@ type Options struct {
 //
 // It holds nothing per request beyond the handle it leaves on the request's own pctx, and
 // nothing per thread beyond what accountant.Trackers keeps (the library bounds that to 10,000
-// threads) plus one BillingMode per (session, thread) in threadBilling, for keep-alive pings
-// (design §5.7), and one last forwarded body per (session, thread) in siblings, for
-// EntryFacts.SharedWarm. Both are bounded the same way (threadBillingCap/threadBillingTrimTo).
+// threads) plus one BillingMode per (session, thread) in billingMode, for keep-alive pings
+// (design §5.7); one billed-tier bit per thread in tiers (accountant/host/record.TierStore,
+// cortex#2136); and one last forwarded body per (session, thread) in siblings, for
+// EntryFacts.SharedWarm. billingMode and siblings are bounded the same way
+// (threadBillingCap/threadBillingTrimTo); tiers keeps its own, separate bound
+// (record.TierStoreMax/TierStoreTrimTo) -- the two used to share one map and one trim (see
+// billingModeEntry's doc comment), split so each store's eviction no longer depends on the
+// other's.
 type Host struct {
 	trackers *accountant.Trackers
 	resolver pricing.Resolver
@@ -212,9 +218,15 @@ type Host struct {
 	// is also under mu, so the two can never interleave, and no Add can land after Wait has
 	// started (review finding — Add concurrent with Wait on a zero-count WaitGroup is
 	// documented misuse, which a keeper Ping or an in-flight observe racing shutdown could hit).
-	closed        bool
-	recorders     []session.Recorder
-	threadBilling map[threadBillingKey]threadBillingEntry
+	closed      bool
+	recorders   []session.Recorder
+	billingMode map[threadBillingKey]billingModeEntry
+	// tiers remembers, per thread, whether its last write was billed at the 1h tier (billedOneHour,
+	// cortex#2136). A thread's billing mode and its billed tier used to share one map entry
+	// (threadBillingEntry); they are two unrelated facts with no call site that ever wrote both
+	// together, so they now live in two independently-bounded stores (billingModeEntry's doc
+	// comment). Never nil after New.
+	tiers *record.TierStore
 	// pingFacts holds the latest keep-alive ping's facts per (session, thread), until the
 	// thread's next priced request takes them (ping.go). Bounded by pingFactsCap.
 	pingFacts map[threadBillingKey]pingEntry
@@ -307,16 +319,24 @@ type threadBillingKey struct {
 	thread  string
 }
 
-// threadBillingEntry is one Host.threadBilling value: the thread's last-seen billing mode, and
-// when it was recorded, so trimThreadBillingLocked can drop the oldest entries the way
+// billingModeEntry is one Host.billingMode value: the thread's last-seen billing mode, and when
+// it was recorded, so trimBillingModeLocked can drop the oldest entries the way
 // accountant.Trackers.trim drops its oldest threads.
-type threadBillingEntry struct {
+//
+// This used to also carry tierKnown/billed1h (the billed-tier bit, cortex#2136), sharing one map
+// and one trim with the billing mode. The two facts have independent writers (setThreadBilling
+// writes mode/lastSeen; billedOneHour writes the tier bit) that never run in the same critical
+// section, and no reader needs them atomically together, so they were split: the tier bit moved
+// to Host.tiers (accountant/host/record.TierStore), which keeps its own bound. billedOneHour used
+// to update the tier bit only on an entry setThreadBilling had already made ("one trimmed since
+// has no mode to keep") -- an artifact of the two facts sharing one entry, not a business rule:
+// TierStore.Set has no such gate, and a (session, thread) pair billedOneHour has not yet seen
+// through setThreadBilling cannot arise on the request path (setThreadBilling always runs first,
+// synchronously, for the same key RequestEnd hands billedOneHour), so dropping the gate changes no
+// real request's behavior. See TestHost_BilledOneHour_RemembersTierWithNoBillingModeEntry.
+type billingModeEntry struct {
 	mode     accountant.BillingMode
 	lastSeen time.Time
-	// tierKnown is true once a priced request of the thread wrote to the cache. billed1h is
-	// whether the last such write was billed at the 1h tier (billedOneHour, #2136).
-	tierKnown bool
-	billed1h  bool
 }
 
 // New builds a Host. With a SnapshotPath it restores the saved Tracker state, when there is a
@@ -336,6 +356,7 @@ func New(o Options) *Host {
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
 		thinking:     newThinkingCounts(0),
+		tiers:        record.NewTierStore(),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
@@ -573,7 +594,7 @@ func (h *Host) ThreadBilling(session, thread string) accountant.Billing {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	e, ok := h.threadBilling[threadBillingKey{session: session, thread: thread}]
+	e, ok := h.billingMode[threadBillingKey{session: session, thread: thread}]
 	if !ok {
 		return accountant.Billing{Mode: accountant.BillingUnknown}
 	}
@@ -587,15 +608,14 @@ func (h *Host) ThreadBilling(session, thread string) accountant.Billing {
 func (h *Host) setThreadBilling(session, thread string, mode accountant.BillingMode) (seen bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.threadBilling == nil {
-		h.threadBilling = map[threadBillingKey]threadBillingEntry{}
+	if h.billingMode == nil {
+		h.billingMode = map[threadBillingKey]billingModeEntry{}
 	}
 	key := threadBillingKey{session: session, thread: thread}
-	// The billed tier (tierKnown, billed1h) is the thread's, not this request's: it is kept.
-	e, seen := h.threadBilling[key]
+	e, seen := h.billingMode[key]
 	e.mode, e.lastSeen = mode, h.now()
-	h.threadBilling[key] = e
-	h.trimThreadBillingLocked()
+	h.billingMode[key] = e
+	h.trimBillingModeLocked()
 	return seen
 }
 
@@ -618,44 +638,39 @@ func (h *Host) setThreadBilling(session, thread string, mode accountant.BillingM
 // reporting, with no caller on this decision's path. A thread whose entry was trimmed meets the
 // asked tier again on its next read-only turn.
 func (h *Host) billedOneHour(key threadBillingKey, asked1h bool, cacheWrite, cacheWrite1h int) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	e, ok := h.threadBilling[key]
+	tierKey := record.PingKey(key.session, key.thread)
 	if cacheWrite > 0 {
 		oneHour := cacheWrite1h > 0
-		// Only an entry RequestEnd made is updated: one trimmed since has no mode to keep.
-		if ok {
-			e.tierKnown, e.billed1h = true, oneHour
-			h.threadBilling[key] = e
-		}
+		h.tiers.Set(tierKey, oneHour, h.now())
 		return oneHour
 	}
-	if ok && e.tierKnown {
-		return e.billed1h
+	if billed1h, ok := h.tiers.Get(tierKey); ok {
+		return billed1h
 	}
 	return asked1h
 }
 
-// trimThreadBillingLocked drops the (session, thread) pairs seen longest ago, down to
-// threadBillingTrimTo, once threadBilling holds more than threadBillingCap — the same amortized
+// trimBillingModeLocked drops the (session, thread) pairs seen longest ago, down to
+// threadBillingTrimTo, once billingMode holds more than threadBillingCap — the same amortized
 // trim accountant.Trackers.trim uses for its own thread bound (library
 // internal/engine/state.go:84-114): the sort runs only on the call that crosses the cap, not on
-// every insert. Callers hold h.mu.
-func (h *Host) trimThreadBillingLocked() {
-	if len(h.threadBilling) <= threadBillingCap {
+// every insert. Callers hold h.mu. tiers (the billed-tier bit) keeps its own, separate bound —
+// see billingModeEntry's doc comment.
+func (h *Host) trimBillingModeLocked() {
+	if len(h.billingMode) <= threadBillingCap {
 		return
 	}
 	type aged struct {
 		key threadBillingKey
 		at  time.Time
 	}
-	all := make([]aged, 0, len(h.threadBilling))
-	for k, e := range h.threadBilling {
+	all := make([]aged, 0, len(h.billingMode))
+	for k, e := range h.billingMode {
 		all = append(all, aged{k, e.lastSeen})
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
-	for _, a := range all[:len(h.threadBilling)-threadBillingTrimTo] {
-		delete(h.threadBilling, a.key)
+	for _, a := range all[:len(h.billingMode)-threadBillingTrimTo] {
+		delete(h.billingMode, a.key)
 	}
 }
 
