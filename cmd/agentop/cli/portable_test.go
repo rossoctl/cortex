@@ -240,13 +240,17 @@ func TestPortableObserveOptions_NothingOutsideTheDirectory(t *testing.T) {
 // TestPortableObserve_TheViewerGetsNothingThatWritesHome holds the options the TUI is
 // ACTUALLY given (observeRunOptions, which runObserve calls) to the portable promise,
 // against a decoy $HOME: every callback in them is invoked, and $HOME must not change.
-// The off case is the control -- the same calls do write the decoy home -- so the
-// measurement is shown to see a write.
+//
+// TWO SEPARATE MEASUREMENTS. written is what the callbacks did to the decoy home, by
+// fingerprint; offers is what the options leave switched on that the TUI would write
+// with by itself (yank, rename) or act on (the install's pipeline). The control -- the
+// same calls with portable mode off -- asserts on written ALONE, so it proves the
+// fingerprint sees a real write, and cannot pass on an option check.
 func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
 	prev := portableReq
 	t.Cleanup(func() { portableReq = prev })
 
-	run := func(t *testing.T) (changed []string) {
+	run := func(t *testing.T) (written, offers []string) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
@@ -271,41 +275,50 @@ func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
 			t.Fatal(err)
 		}
 		opts := observeRunOptions(f, "http://127.0.0.1:47801/", "http://127.0.0.1:47801/", true, prefsPath, false)
+		// A settings change, the way the viewer saves one.
 		if opts.Save != nil {
-			_ = opts.Save(tui.UserSettings{})
+			if err := opts.Save(tui.UserSettings{Theme: "light"}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
 		}
 		if opts.Harvest != nil {
 			_, _ = opts.Harvest()
 		}
-		if opts.LocalConfigPath != "" || opts.LocalStatsURL != "" {
-			changed = append(changed, "offers to edit "+opts.LocalConfigPath)
-		}
-		// `y` writes ~/.cortex/agentop-events from inside the TUI rather than through a
-		// callback here; NoYank is what turns it off (TestDetail_NoYankRefusesAndWritesNothing
-		// holds the TUI to it).
-		if opts.NoYank == "" {
-			changed = append(changed, "y writes ~/.cortex/agentop-events")
-		}
-		if opts.NoRename == "" {
-			changed = append(changed, "r writes ~/.cortex/session-metadata.json")
-		}
 		after := portableFingerprint(t, home)
 		for p, v := range after {
 			if before[p] != v {
-				changed = append(changed, p)
+				written = append(written, p)
 			}
 		}
-		return changed
+
+		if opts.LocalConfigPath != "" || opts.LocalStatsURL != "" {
+			offers = append(offers, "the install's pipeline edit ("+opts.LocalConfigPath+")")
+		}
+		// `y` and `r` write ~/.cortex from inside the TUI rather than through a callback
+		// here; NoYank and NoRename are what turn them off (TestDetail_NoYankRefusesAndWritesNothing
+		// and TestRename_NoRenameRefusesAndSavesNothing hold the TUI to them).
+		if opts.NoYank == "" {
+			offers = append(offers, "y, which writes ~/.cortex/agentop-events")
+		}
+		if opts.NoRename == "" {
+			offers = append(offers, "r, which writes ~/.cortex/session-metadata.json")
+		}
+		return written, offers
 	}
 
 	portableReq = portable.Request{On: true}
-	if changed := run(t); len(changed) > 0 {
-		t.Errorf("`cortex --portable observe` would write the decoy $HOME: %v", changed)
+	written, offers := run(t)
+	if len(written) > 0 {
+		t.Errorf("`cortex --portable observe` wrote the decoy $HOME: %v", written)
 	}
+	if len(offers) > 0 {
+		t.Errorf("`cortex --portable observe` leaves on: %v", offers)
+	}
+
 	portableReq = portable.Request{}
-	if changed := run(t); len(changed) == 0 {
-		t.Error("control: with portable mode off the same calls wrote nothing to $HOME, so the " +
-			"measurement above cannot see a write")
+	if written, _ := run(t); len(written) == 0 {
+		t.Error("control: with portable mode off, Save and Harvest wrote nothing to the decoy " +
+			"$HOME, so the measurement above cannot see a write")
 	}
 }
 
