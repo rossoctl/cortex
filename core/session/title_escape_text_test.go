@@ -28,6 +28,14 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 		"token\x1b[1" + key,
 		"token\x1b[" + strings.Repeat("0;", 32) + "31m" + key,
 		"token\x1b" + key,
+		// From the bot review: an escape before ESC + the key's first letter. The squeeze kept
+		// only a run's first sequence, so it dropped "ESC g" with the key's "g".
+		"fix \x1b[0m\x1b" + key,
+		"\x1b[0m\x1b" + key,
+		"fix \x1b(B\x1b" + key,
+		"fix \x1b7\x1b" + key,
+		"fix \x1b[0m\x1b[1" + key,
+		"fix \x1b[31m\x1b[1;2" + key,
 	} {
 		if got := sanitizeTitle(in); strings.Contains(got, "GGGGGGGG") {
 			t.Errorf("%q\n -> %q, still holds the key", in, got)
