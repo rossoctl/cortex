@@ -14,6 +14,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     # Markdown cannot trip CodeQL; docs-only PRs skip it.
     paths-ignore:
@@ -32,6 +34,7 @@ permissions: {}
 
 jobs:
   codeql:
+    if: github.event.pull_request.draft != true
     name: CodeQL Analysis (${{ matrix.language }})
     runs-on: ubuntu-latest
     permissions:

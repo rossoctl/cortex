@@ -10,6 +10,8 @@ on:
       - main
   # Build (without pushing) on PRs, so a broken Dockerfile fails before merge
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
     # Docs edits can't break an image build, so docs-only PRs skip it. One edge:
@@ -37,6 +39,7 @@ permissions:
 
 jobs:
   build-and-push:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
