@@ -120,6 +120,7 @@ func renderUnitFor(goos string, p servicePaths) string {
   <key>ProgramArguments</key>
   <array>
     <string>` + xmlStr(p.binary) + `</string>
+    <string>serve</string>
     <string>--supervise</string>
     <string>--config</string>
     <string>` + xmlStr(p.configFile) + `</string>
@@ -164,7 +165,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=` + shQuote(p.binary) + supervise + ` --config ` + shQuote(p.configFile) + `
+ExecStart=` + shQuote(p.binary) + ` serve` + supervise + ` --config ` + shQuote(p.configFile) + `
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=5

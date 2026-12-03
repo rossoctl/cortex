@@ -267,9 +267,42 @@ func buildStubCortex(t *testing.T, dir string) string {
 	return stub
 }
 
-// TestShimHandsTheArgvToCortex is the shim's contract in one test: it runs
-// `cortex agentop <the args it was given>`, with argv[0] the resolved cortex, and
-// gives back whatever cortex exited with.
+// TestShimTranslatesTheCommandLine is the shim's contract: every `agentop …` form
+// becomes the `cortex …` that runs the same thing.
+//
+// The interesting row is the last one. Commands are top-level in cortex now, so most
+// of this is the identity — but a bare `agentop --endpoint X` opened the VIEWER,
+// while a bare `cortex --endpoint X` is read as a proxy command line, because the
+// legacy flags-only form has to keep starting the proxy. So a leading flag needs an
+// explicit `observe`, and the information flags are the exception to that.
+func TestShimTranslatesTheCommandLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		in   []string
+		want string
+		why  string
+	}{
+		{"no arguments", nil, "", "a bare cortex opens the viewer, same as a bare agentop"},
+		{"a command", []string{"service", "status", "--json"}, "service status --json", "commands are top-level"},
+		{"a command with flags", []string{"doctor", "--json"}, "doctor --json", "the flags belong to the command"},
+		{"help alone", []string{"--help"}, "--help", "cortex's root help, not the viewer's"},
+		{"version alone", []string{"--version"}, "--version", "cortex's version line"},
+		{"help, short", []string{"-h"}, "-h", "same"},
+		{"viewer flags", []string{"--endpoint", "http://x"}, "observe --endpoint http://x",
+			"a leading flag would otherwise be read as a proxy command line"},
+		{"viewer flag and info flag", []string{"--endpoint", "x", "--help"},
+			"observe --endpoint x --help", "not info-only, so the viewer gets it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := strings.Join(translate(tc.in), " "); got != tc.want {
+				t.Errorf("translate(%q) = %q, want %q (%s)", tc.in, got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// TestShimHandsTheArgvToCortex drives the built binary: the translated argv reaches
+// cortex, argv[0] is the resolved cortex, and the exit code comes back unchanged.
 func TestShimHandsTheArgvToCortex(t *testing.T) {
 	dir := realTempDir(t)
 	shim := buildShim(t, dir)
@@ -288,7 +321,8 @@ func TestShimHandsTheArgvToCortex(t *testing.T) {
 	if want := "argv0=" + stub; !strings.Contains(string(out), want) {
 		t.Errorf("want %q in the output:\n%s", want, out)
 	}
-	if want := "args=" + shimenv.Namespace + " service status --json"; !strings.Contains(string(out), want) {
+	// No "agentop" word any more: the command goes through at the top level.
+	if want := "args=service status --json"; !strings.Contains(string(out), want) {
 		t.Errorf("want %q in the output:\n%s", want, out)
 	}
 }

@@ -29,55 +29,61 @@ func usageText(t *testing.T) string {
 	return buf.String()
 }
 
-// The viewer must be reachable by name. Subcommands were discoverable only by
-// typing --help, so a user who never did saw a TUI and concluded that was all
-// agentop offered — the service commands least visible of all, and those are what
-// you need when Cortex is down.
-func TestRootUsage_ListsObserveFirst(t *testing.T) {
+// The viewer must be reachable by name as well as by a bare `cortex`, so someone
+// reading --help can see what the no-argument form does.
+func TestRootUsage_ListsObserveAndServe(t *testing.T) {
 	out := usageText(t)
-	if !strings.Contains(out, "agentop observe") {
-		t.Errorf("usage does not mention the observe subcommand:\n%s", out)
+	for _, want := range []string{"cortex observe", "cortex serve"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("usage does not mention %q:\n%s", want, out)
+		}
 	}
-	// Listed above the deprecated bare form, so the reader meets the supported
-	// spelling first.
-	obs := strings.Index(out, "agentop observe")
-	bare := strings.Index(out, "deprecated")
-	if obs < 0 || bare < 0 || obs > bare {
-		t.Errorf("observe should be listed before the deprecated bare form:\n%s", out)
+	// The bare form is the first line: it is what a user gets by typing the
+	// binary's name, so it should not be buried under the command list.
+	if bare := strings.Index(out, "cortex  "); bare < 0 || bare > strings.Index(out, "cortex observe") {
+		t.Errorf("the bare form should be listed before the named commands:\n%s", out)
 	}
 }
 
-// Bare agentop still works, but the usage says it is going away — otherwise the
-// deprecation exists only in a commit message.
-func TestRootUsage_MarksBareInvocationDeprecated(t *testing.T) {
+// A bare `cortex` opens the viewer and is NOT deprecated — that was the shape of
+// bare `agentop`, which this replaced. A usage text still calling it deprecated
+// would tell users to stop doing the thing the design now wants them to do.
+func TestRootUsage_DoesNotDeprecateTheBareForm(t *testing.T) {
 	out := usageText(t)
-	if !strings.Contains(out, "deprecated") {
-		t.Errorf("usage does not mark bare agentop deprecated:\n%s", out)
-	}
-	if !strings.Contains(out, "future release") {
-		t.Errorf("usage does not say the behaviour will change:\n%s", out)
-	}
-}
-
-// Every subcommand main dispatches must appear in the usage, or the discovery
-// problem this change fixes reappears for the next one added.
-func TestRootUsage_ListsEverySubcommand(t *testing.T) {
-	out := usageText(t)
-	for _, name := range dispatchableSubcommands {
-		if !strings.Contains(out, "agentop "+name) {
-			t.Errorf("usage omits the %q subcommand:\n%s", name, out)
+	// "cortex" was in this list before the commands moved to the top level: back then
+	// the usage must not have pushed a reader towards `cortex agentop ...`. Now every
+	// line of the usage is a cortex line, so that element contradicted the change it
+	// was meant to guard. The deprecation guard is what this test is actually for.
+	for _, stale := range []string{"deprecated", "future release"} {
+		if strings.Contains(out, stale) {
+			t.Errorf("usage still says %q:\n%s", stale, out)
 		}
 	}
 }
 
-// The unknown-subcommand error must name the same set main dispatches, so a typo
-// gets a complete list rather than a stale one.
-func TestUnknownSubcommandMessage_NamesEverySubcommand(t *testing.T) {
-	msg := unknownSubcommandMessage("bogus")
+// Every command main dispatches must appear in the usage, or the discovery problem
+// this design fixes reappears for the next one added.
+func TestRootUsage_ListsEveryCommand(t *testing.T) {
+	out := usageText(t)
+	for _, name := range append([]string{serveCmd}, dispatchableSubcommands...) {
+		if !strings.Contains(out, "cortex "+name) {
+			t.Errorf("usage omits the %q command:\n%s", name, out)
+		}
+	}
+}
+
+// The unknown-command error must name the same set main dispatches, so a typo gets
+// a complete list rather than a stale one — serve included, since a user types it
+// even though the host supplies it.
+func TestUnknownCommandMessage_NamesEveryCommand(t *testing.T) {
+	msg := unknownCommandMessage("bogus")
 	if !strings.Contains(msg, `"bogus"`) {
 		t.Errorf("message does not quote the input: %q", msg)
 	}
-	for _, name := range dispatchableSubcommands {
+	if !strings.HasPrefix(msg, proxyBinary+": ") {
+		t.Errorf("message should be prefixed with the binary name: %q", msg)
+	}
+	for _, name := range append([]string{serveCmd}, dispatchableSubcommands...) {
 		if !strings.Contains(msg, name) {
 			t.Errorf("message omits %q: %q", name, msg)
 		}
@@ -141,7 +147,7 @@ func TestRootUsage_DocumentsVersion(t *testing.T) {
 	}
 	// And the flag list is labelled as the viewer's, not the binary's, so a
 	// reader does not expect --version to appear among them.
-	if !strings.Contains(out, "agentop observe") || !strings.Contains(out, "Viewer flags") {
+	if !strings.Contains(out, "cortex observe") || !strings.Contains(out, "Viewer flags") {
 		t.Errorf("usage does not scope the flag list to the viewer:\n%s", out)
 	}
 }

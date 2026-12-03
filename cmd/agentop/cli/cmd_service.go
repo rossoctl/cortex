@@ -1315,6 +1315,14 @@ func serviceIsCurrent(goos string, p servicePaths) bool {
 	if !updaterUnitCurrent(goos, p) {
 		return false
 	}
+	// A unit written before the proxy moved behind `serve` starts the viewer on a
+	// restart, not the proxy. The version check alone does not catch it: every
+	// `make dev-install` build has the version "dev", so a dev install would keep a
+	// stale unit forever. Checked on the text, which is what launchd and systemd
+	// actually run.
+	if body, err := os.ReadFile(p.unitFile); err == nil && !unitStartsServe(string(body)) { //nolint:gosec // path we wrote
+		return false
+	}
 	unit, err := os.ReadFile(p.unitFile) //nolint:gosec // path we wrote
 	if err != nil {
 		return false
@@ -1416,4 +1424,53 @@ func portOfAddr(addr string) string {
 		return port
 	}
 	return addr
+}
+
+// unitStartsServe reports whether a service unit's body starts the proxy with the
+// `serve` command.
+//
+// The proxy used to be a flags-only start, so a unit from before that change reads
+// `<cortex> --supervise --config X`. Handing that command line to a current cortex
+// still starts the proxy — the legacy form is supported permanently — but the unit is
+// not what setup writes now, and `serviceIsCurrent` has to say so or a dev install
+// (version "dev" on every build) would never be rewritten.
+//
+// Matched on the word with its surrounding spaces, in either the launchd XML
+// (`<string>serve</string>`) or the systemd ExecStart (`… serve --config …`), so that
+// a path containing "serve" does not count.
+func unitStartsServe(body string) bool {
+	// launchd: ProgramArguments is one <string> per argument, so an exact element is
+	// already position-exact and an executable path holding the word cannot match.
+	if strings.Contains(body, "<string>"+serveCmd+"</string>") {
+		return true
+	}
+	// systemd: only the argument straight after the executable counts. The first
+	// version of this tested strings.Contains(body, " serve "), which is true of a unit
+	// whose ExecStart path merely contains the word - /home/me/my serve dir/cortex -
+	// and the fixture beside it used a path without spaces, so it could not fail.
+	for _, line := range strings.Split(body, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+		if !ok {
+			continue
+		}
+		if args := execStartArgs(rest); len(args) > 1 && args[1] == serveCmd {
+			return true
+		}
+	}
+	return false
+}
+
+// execStartArgs splits a systemd ExecStart value into its arguments, honouring the
+// double quotes systemd wants around a path that has spaces in it. Splitting on
+// whitespace first is what misreads such a path, so the quoted executable comes off
+// before anything else does.
+func execStartArgs(v string) []string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimLeft(v, "-@:+!") // systemd's ExecStart prefix characters
+	if strings.HasPrefix(v, `"`) {
+		if end := strings.Index(v[1:], `"`); end >= 0 {
+			return append([]string{v[1 : end+1]}, strings.Fields(v[end+2:])...)
+		}
+	}
+	return strings.Fields(v)
 }

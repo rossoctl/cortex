@@ -2,9 +2,9 @@
 
 Reference for `agentop`. For a first tour, read [Using agentop](../../docs/using-agentop.md).
 
-Every command here is also `cortex agentop <sub>`. The commands live in the `cortex`
+Every command here is also `cortex <command>`. The commands live in the `cortex`
 binary ([`cli/`](cli/)), and `agentop` is a shim ([`main.go`](main.go)) that execs
-`cortex agentop "$@"` — so there is one binary to install and one version number to
+`cortex "$@"` — so there is one binary to install and one version number to
 keep current. Both spellings work and always will; this page uses the short one.
 
 `agentop` works with the local Cortex on a laptop, and with an AuthBridge sidecar in a cluster.
@@ -32,7 +32,7 @@ Or build from source. The commands are in `cortex`, so build that one; build the
 too if you want to type `agentop`:
 
 ```sh
-make cortex agentop   # ./bin/cortex and ./bin/agentop
+make cortex   # ./bin/cortex and ./bin/agentop
 ```
 
 `agentop` looks for `cortex` beside itself first, then on `PATH`, so a `./bin` with

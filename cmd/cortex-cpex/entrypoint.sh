@@ -19,7 +19,7 @@ cleanup() {
 trap cleanup TERM INT
 
 echo "[entrypoint] Starting cortex-cpex..."
-/usr/local/bin/cortex-cpex "$@" &
+/usr/local/bin/cortex-cpex serve "$@" &
 CRITICAL_PIDS="$CRITICAL_PIDS $!"
 
 # shellcheck disable=SC2086

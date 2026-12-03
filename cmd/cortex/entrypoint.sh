@@ -25,7 +25,7 @@ trap cleanup TERM INT
 
 # --- Phase 1: cortex (HTTP forward + reverse proxies) ---
 echo "[entrypoint] Starting cortex..."
-/usr/local/bin/cortex "$@" &
+/usr/local/bin/cortex serve "$@" &
 CRITICAL_PIDS="$CRITICAL_PIDS $!"
 
 # Block until any critical process exits, then terminate the container

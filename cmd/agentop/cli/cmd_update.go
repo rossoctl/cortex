@@ -145,7 +145,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 	// An RC moves only forward, as in the automatic update: only --ref takes it back.
 	//
 	// Both names, though the two now answer from one binary — agentop is a shim that
-	// execs `cortex agentop`, so a post-merge pair cannot disagree. Kept because the
+	// execs `cortex`, so a post-merge pair cannot disagree. Kept because the
 	// loop is also what catches a pair that is NOT one install: an agentop from
 	// before the merge, which was stamped separately, or a cortex missing from
 	// binDir, which makes the shim answer nothing. The notice names which binary it

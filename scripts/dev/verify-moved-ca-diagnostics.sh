@@ -70,7 +70,7 @@ start_proxy() {
   done
   rm -f "$cfg.bak"
 
-  HOME="$home" "$BIN" --config "$cfg" >"$WORK/proxy-$tag.log" 2>&1 &
+  HOME="$home" "$BIN" serve --config "$cfg" >"$WORK/proxy-$tag.log" 2>&1 &
   PROXY_PID=$!
   LAST_LOG="$WORK/proxy-$tag.log"
   for _ in $(seq 1 50); do

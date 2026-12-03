@@ -1405,7 +1405,7 @@ run_install() {
 			_ri_skip=1
 			;;
 		# agentop installed, cortex gone. agentop is a shim that execs
-		# `cortex agentop`, so it answers nothing at all in this state.
+		# `cortex`, so it answers nothing at all in this state.
 		repair-nocortex)
 			mkdir -p "${T_RUN}/home/.local/bin"
 			cp "${TMP}/fake-agentop" "${T_RUN}/home/.local/bin/agentop"

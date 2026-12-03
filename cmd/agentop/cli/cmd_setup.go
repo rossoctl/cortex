@@ -214,7 +214,7 @@ func runSetup(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "agentop: %v\n", err)
 		return 1
 	}
-	// argvPrefix, not os.Args[0]: under `cortex agentop setup` the program is
+	// argvPrefix, not os.Args[0]: under `cortex setup` the program is
 	// cortex, and a remedy that said "re-run: cortex setup" would name a command
 	// that does not exist — or, worse, one word away from starting the proxy.
 	env.argv = append(append(append([]string{}, argvPrefix...), "setup"), args...)

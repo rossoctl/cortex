@@ -31,10 +31,10 @@ func TestDocsUseTheProxyPgrepPattern(t *testing.T) {
 				"  one sends the user after a different set of processes.", doc, pgrepProxyPattern)
 		}
 		// And specifically not the pattern this replaced, which also matches every
-		// `cortex agentop <sub>` process.
+		// `cortex <command>` process.
 		if regexp.MustCompile(`pgrep -l?x cortex`).MatchString(body) {
 			t.Errorf("%s still says `pgrep -x cortex`, which now also matches an agentop "+
-				"command: the shim execs `cortex agentop <sub>`, so that pattern lists — and in "+
+				"command: the shim execs `cortex <command>`, so that pattern lists — and in "+
 				"troubleshooting.md kills — the user's own viewer", doc)
 		}
 	}
@@ -57,17 +57,25 @@ func TestPgrepPatternSeparatesProxiesFromCommands(t *testing.T) {
 		want    bool
 		why     string
 	}{
-		// The proxy, in every shape it is started in.
-		{"/u/.local/bin/cortex --config /u/.cortex/config.yaml", true, "service"},
-		{"/u/.local/bin/cortex --supervise --config /u/.cortex/config.yaml", true, "supervisor"},
-		{"/u/.local/bin/cortex --local", true, "by hand"},
-		{"cortex --local", true, "by hand, on PATH"},
-		{"./bin/cortex --local", true, "from a build tree"},
+		// The proxy as units and docs start it now.
+		{"/u/.local/bin/cortex serve --config /u/.cortex/config.yaml", true, "service"},
+		{"/u/.local/bin/cortex serve --supervise --config /u/.cortex/config.yaml", true, "supervisor"},
+		{"/u/.local/bin/cortex serve --local", true, "by hand"},
+		{"cortex serve", true, "serve with no flags"},
+		{"./bin/cortex serve --local", true, "from a build tree"},
 
-		// The agentop commands, which run as `cortex agentop <sub>` since the merge.
-		{"/u/.local/bin/cortex agentop observe", false, "the viewer"},
-		{"/u/.local/bin/cortex agentop exec -- claude", false, "an exec session"},
-		{"/u/.local/bin/cortex agentop service status", false, "a service query"},
+		// The legacy flags-only start. Every released cortex accepts it, install.ps1
+		// and setup's own calls still use it, so it is a proxy and must match.
+		{"/u/.local/bin/cortex --config /u/.cortex/config.yaml", true, "legacy service unit"},
+		{"/u/.local/bin/cortex --supervise --config /u/.cortex/config.yaml", true, "legacy supervisor"},
+		{"cortex --local", true, "legacy, by hand"},
+
+		// The commands, which are top-level now. None of them is a proxy.
+		{"/u/.local/bin/cortex", false, "the bare viewer"},
+		{"/u/.local/bin/cortex observe", false, "the viewer"},
+		{"/u/.local/bin/cortex exec -- claude", false, "an exec session"},
+		{"/u/.local/bin/cortex service status", false, "a service query"},
+		{"/u/.local/bin/cortex doctor", false, "doctor"},
 
 		// Anything that merely mentions cortex. These are what the missing anchor
 		// matched, and `kill` is what troubleshooting.md does with the result.

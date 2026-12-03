@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/accounting/reqstats"
 	"github.com/rossoctl/cortex/core/auth"
@@ -379,30 +380,50 @@ func warnCostLedgerNeedsSessions(cfg *config.Config, defaultOn bool, logger *slo
 		"fix", "set session.enabled: true, or cost_ledger.enabled: false to say the ledger is not wanted")
 }
 
+// main gives the whole command line to the agentop commands, with the proxy
+// registered as `serve`.
+//
+// One dispatch, in one place (approach A of #2313): cli owns the list of command
+// names, so the usage text and the unknown-command message cannot disagree with what
+// actually runs. The proxy is injected rather than imported because the dependency
+// only goes one way — cmd/cortex imports cli, so cli cannot import the proxy.
 func main() {
-	// Before every flag is declared, let alone parsed: `cortex agentop <sub>` is a
-	// different command line with its own flags. See runAgentop.
-	if code, handled := runAgentop(os.Args); handled {
-		os.Exit(code)
-	}
-	configPath := flag.String("config", "", "path to config YAML file")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	local := flag.Bool("local", false,
+	cli.SetVersion(version, versionLine(), revision)
+	cli.SetServe(serve)
+	os.Exit(cli.Main(os.Args[:1], os.Args[1:]))
+}
+
+// serveCmd is the word that selects the proxy. Spelled once here and read by the
+// supervisor, which has to put it back on its child's command line.
+const serveCmd = "serve"
+
+// serve runs the proxy. Reached by `cortex serve [flags]`, by the legacy flags-only
+// command line that every released version accepts, and by a bare `cortex` on a moca
+// host (see cli's dispatch).
+//
+// Its own flag set, not the global one: the global set belongs to no command now, and
+// `cortex serve --help` has to print the proxy's flags rather than the root usage.
+// ExitOnError keeps the previous behaviour of a bad flag — exit 2 with the usage.
+func serve(args []string) int {
+	fs := flag.NewFlagSet("cortex serve", flag.ExitOnError)
+	configPath := fs.String("config", "", "path to config YAML file")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	local := fs.Bool("local", false,
 		"run with a built-in local config (forward-only TLS bridge + protocol parsers) that decrypts and parses an agent's egress; no --config, cluster, Keycloak, or SPIRE needed")
 	// --demo is what this flag used to be called. Kept working so a command
 	// already in someone's shell history or notes does not start failing, and
 	// listed as a deprecated alias rather than hidden: an empty usage string
 	// still prints the flag, just with a blank description that reads like a bug.
-	demoDeprecated := flag.Bool("demo", false, "deprecated alias for -local")
-	supervise := flag.Bool("supervise", false,
+	demoDeprecated := fs.Bool("demo", false, "deprecated alias for -local")
+	supervise := fs.Bool("supervise", false,
 		"restart the proxy if it exits (launchd cannot be relied on for this; see supervise.go)")
-	writeConfigOnly := flag.Bool("write-config", false,
+	writeConfigOnly := fs.Bool("write-config", false,
 		"with -local: create the built-in config (and its directory) if absent, then exit")
-	caDir := flag.String("ca-dir", "",
+	caDir := fs.String("ca-dir", "",
 		"CA directory for --local (auto-generated); defaults to ~/"+cortexDirName+"/"+caDirName)
-	metricsPush := flag.String("metrics-push", "",
+	metricsPush := fs.String("metrics-push", "",
 		"with -local, for a config it writes new: on (the built-in default) or off. An existing config is kept as it is")
-	flag.Parse()
+	fs.Parse(args) //nolint:errcheck // ExitOnError never returns
 	// Positional words reach here only by mistake, and one of those mistakes is
 	// specific enough to name: a post-merge `agentop` shim handing `agentop <sub>`
 	// to a cortex from BEFORE the merge, which has no such namespace. runAgentop
@@ -416,26 +437,25 @@ func main() {
 	// warning is what this binary can say; an older cortex says nothing at all,
 	// which is why the shim's doc comment names the mixed pair as unresolvable from
 	// its side and install.sh and setup always install both together.
-	if flag.NArg() > 0 {
+	if fs.NArg() > 0 {
 		slog.Warn("ignoring arguments that are not flags",
-			"args", flag.Args(),
-			"hint", "if this was `cortex "+agentopSubcommand+" …`, this cortex predates the agentop commands: reinstall so both halves match")
+			"args", fs.Args())
 	}
 	// Whether --metrics-push was given at all, so an empty --metrics-push= is refused
 	// rather than read as the default.
 	metricsPushGiven := false
-	flag.Visit(func(f *flag.Flag) { metricsPushGiven = metricsPushGiven || f.Name == "metrics-push" })
+	fs.Visit(func(f *flag.Flag) { metricsPushGiven = metricsPushGiven || f.Name == "metrics-push" })
 	if *supervise {
 		// Before anything binds: this process starts a child that does the real work.
 		if err := runSupervisor("supervise"); err != nil {
 			log.Fatalf("supervise: %v", err)
 		}
-		return
+		return 0
 	}
 
 	if *showVersion {
 		fmt.Println(versionLine())
-		return
+		return 0
 	}
 
 	bootstrap.InitLogging("cortex")
@@ -504,7 +524,7 @@ func main() {
 			// the middle of that output reads like something went wrong. The plain
 			// notice above is the one exception. Failures still surface:
 			// writeLocalConfig's error is fatal above.
-			return
+			return 0
 		}
 		slog.Info("local mode — using the built-in config; edit it to hot-reload",
 			"config", p, "ca_dir", absCA)
@@ -1571,6 +1591,7 @@ func main() {
 	}
 	metricsCancel()
 	slog.Info("stopped", "took", time.Since(stopping).Round(time.Millisecond))
+	return 0
 }
 
 // startTransparentProxy serves the outbound transparent listener in a goroutine,

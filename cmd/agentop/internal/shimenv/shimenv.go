@@ -14,16 +14,6 @@ import (
 	"strings"
 )
 
-// Namespace is the subcommand that routes into the agentop commands: the shim execs
-// `cortex agentop …`, and cmd/cortex dispatches on os.Args[1] == Namespace.
-//
-// Here rather than in each half, because a drift between them is silent and nasty:
-// cortex would not recognise the word, parse it as a positional argument, and start
-// the proxy instead of running the command. cmd/cortex cannot import this package —
-// it is internal to cmd/agentop — so cli re-exports the value as cli.Namespace and
-// cortex's agentopSubcommand is defined from that. One definition, two readers.
-const Namespace = "agentop"
-
 // Mark names a process the shim has exec'd, so that a "cortex" which is really
 // another copy of the shim exits instead of exec'ing forever — a `cp agentop cortex`,
 // or a PATH where something named cortex is the shim, would otherwise spin a laptop's
@@ -40,7 +30,7 @@ const Mark = "CORTEX_AGENTOP_SHIM"
 // names a command that exists.
 //
 // Without it, `agentop setup` ends its advice on "re-run:
-// /Users/x/.local/bin/cortex agentop setup", because the shim sets argv[0] to the
+// /Users/x/.local/bin/cortex setup", because the shim sets argv[0] to the
 // cortex it resolved — which is correct for `ps` and for what cortex reports about
 // itself, and wrong for quoting back at a human. Removed with Mark, for the same
 // reason.

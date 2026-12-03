@@ -23,6 +23,6 @@ func refuseUnsupported(goos, cmd string, stderr io.Writer) bool {
 		return false
 	}
 	fmt.Fprintf(stderr, "agentop: `agentop %s` is not supported on Windows yet (#1520).\n"+
-		"  Run the proxy in a terminal instead: cortex --local\n", cmd)
+		"  Run the proxy in a terminal instead: cortex serve --local\n", cmd)
 	return true
 }

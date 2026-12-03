@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rossoctl/cortex/cmd/agentop/cli"
 	"github.com/rossoctl/cortex/core/listener/vmcontrol"
 )
 
@@ -17,8 +18,11 @@ import (
 // MOCA_EGRESS_CONTROL_SOCK names a path. vmcontrol_off.go stands in elsewhere.
 
 const (
-	envTenancy     = "MOCA_TENANCY"
-	envControlSock = "MOCA_EGRESS_CONTROL_SOCK"
+	envTenancy = "MOCA_TENANCY"
+	// Taken from cli, not spelled again: cli.Main reads the same variable to decide
+	// that a bare `cortex` on a moca host serves instead of opening the viewer, and two
+	// copies of the literal can drift apart with nothing to catch it.
+	envControlSock = cli.MocaControlSockEnv
 	envControlUIDs = "MOCA_EGRESS_CONTROL_UIDS"
 	// The cap variables keep moca-egress's names, so one deployment
 	// configures either proxy.

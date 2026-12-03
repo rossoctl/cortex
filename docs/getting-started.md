@@ -15,7 +15,7 @@ Setup lists what it will change and asks once (`Continue? [Y/n]`).
 It does these steps:
 
 - It installs `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
-  the proxy, and the `agentop` commands as `cortex agentop <sub>`. `agentop` is a small
+  the proxy, and the `agentop` commands as `cortex <command>`. `agentop` is a small
   shim that execs it, so both spellings do the same thing and there is one version to
   keep current.
 - It adds `~/.local/bin` to `PATH` in your shell profile.

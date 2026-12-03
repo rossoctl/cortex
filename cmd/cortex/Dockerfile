@@ -40,7 +40,7 @@ COPY cmd/cortex/go.mod cmd/cortex/go.sum cmd/cortex/
 RUN cd cmd/cortex && n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
 
 COPY core/ core/
-# The agentop commands: cmd/cortex imports cmd/agentop/cli, so `cortex agentop
+# The agentop commands: cmd/cortex imports cmd/agentop/cli, so `cortex
 # <sub>` is in the image too. The shim in cmd/agentop itself is not built here —
 # an image has no second binary to install — but its directory comes along,
 # since the module is one replace target.

@@ -213,7 +213,7 @@ pipeline:
 $praxis_block
 EOF
 	HOME="$dir/home" CORTEX_GATEWAY_TOKEN_FILE="$tmp/token" \
-		"$CORTEX_BIN" --config "$dir/config.yaml" >"$dir/cortex.log" 2>&1 &
+		"$CORTEX_BIN" serve --config "$dir/config.yaml" >"$dir/cortex.log" 2>&1 &
 	cortex_pid=$!
 	pids="$pids $cortex_pid"
 	wait_http "http://127.0.0.1:$health/healthz" 200

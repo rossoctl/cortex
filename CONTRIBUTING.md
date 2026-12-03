@@ -32,7 +32,7 @@ Setup installs the binaries into `~/.local/bin` and does not edit your shell pro
 It tells you when that directory is not on your `PATH`.
 
 Test the agentop commands while you change code. They live in `cmd/agentop/cli`, which
-`cortex` links — `cmd/agentop` itself is the shim that execs `cortex agentop`. `-short`
+`cortex` links — `cmd/agentop` itself is the shim that execs `cortex`. `-short`
 skips the setup, service, doctor and uninstall scenes, so a run takes about 20 s:
 
 ```bash
@@ -285,7 +285,7 @@ Prefer not to compile from source? Every `v*` release attaches prebuilt `cortex`
 [Releases page](https://github.com/rossoctl/cortex/releases).
 
 **Take both.** `cortex` is the whole of Cortex — the proxy, and the agentop commands
-as `cortex agentop <sub>`. `agentop` is a shim that execs the `cortex` beside it or on
+as `cortex <command>`. `agentop` is a shim that execs the `cortex` beside it or on
 `PATH`, so an `agentop` on its own exits 127 and answers nothing.
 
 ```sh
