@@ -5,7 +5,9 @@
 // intent is what the human typed in the session's main conversation
 // (pctx.TypedPrompts, rules per agent in core/intent). With
 // judge_tool_calls on, IBAC also judges the tool calls of each
-// inference response, observe only (toolcalls.go).
+// inference response, observe only (toolcalls.go). With refuse_tool_calls
+// also on, IBAC holds each answer, judges each tool call against the same
+// request's intent and replaces a refused call with a note (answercheck.go).
 //
 // Threat model: prompt-injection attacks where an agent's tool-calling
 // LLM follows malicious instructions embedded in untrusted data —
@@ -73,6 +75,12 @@ type ibacConfig struct {
 	JudgeInference bool `json:"judge_inference" description:"When true, also judge outbound LLM-reasoning traffic. High-cost / low-value default off." default:"false"`
 
 	JudgeToolCalls bool `json:"judge_tool_calls" description:"When true, judge the tool_use blocks of each inference response. Observe only: records a verdict, never blocks." default:"false"`
+
+	RefuseToolCalls bool `json:"refuse_tool_calls,omitempty" description:"When true, judge each tool call of each inference answer against the same request's intent and replace a refused call with a note. Holds every answer until it ends." default:"false"`
+
+	JudgeFailure string `json:"judge_failure,omitempty" description:"With refuse_tool_calls: what happens to a tool call when the judge times out or fails. refuse or allow." default:"refuse" enum:"refuse,allow"`
+
+	TrustedRequesters []string `json:"trusted_requesters,omitempty" description:"With refuse_tool_calls: requesters (pctx.Identity subject) whose answers are not judged."`
 
 	IntentRecentPrompts int `json:"intent_recent_prompts" description:"How many of the newest typed prompts the judge sees, beside the first one." default:"5"`
 
@@ -157,6 +165,12 @@ const (
 	NoIntentPolicyDeny  = "deny"
 )
 
+// judge_failure values.
+const (
+	JudgeFailureRefuse = "refuse"
+	JudgeFailureAllow  = "allow"
+)
+
 // unclassified_policy values.
 const (
 	UnclassifiedPolicyPassthrough = "passthrough"
@@ -221,6 +235,10 @@ func (c *ibacConfig) applyDefaults() {
 	if c.UnclassifiedPolicy == "" {
 		c.UnclassifiedPolicy = UnclassifiedPolicyPassthrough
 	}
+	// Only with refuse_tool_calls, so validate sees an operator's judge_failure set without it.
+	if c.RefuseToolCalls && c.JudgeFailure == "" {
+		c.JudgeFailure = JudgeFailureRefuse
+	}
 }
 
 func (c *ibacConfig) validate() error {
@@ -279,6 +297,27 @@ func (c *ibacConfig) validate() error {
 		return fmt.Errorf("unclassified_policy must be %q or %q, got %q",
 			UnclassifiedPolicyPassthrough, UnclassifiedPolicyJudge, c.UnclassifiedPolicy)
 	}
+	if !c.RefuseToolCalls {
+		if c.JudgeFailure != "" {
+			return errors.New("judge_failure requires refuse_tool_calls")
+		}
+		if len(c.TrustedRequesters) > 0 {
+			return errors.New("trusted_requesters requires refuse_tool_calls")
+		}
+		return nil
+	}
+	if !c.JudgeToolCalls {
+		return errors.New("refuse_tool_calls requires judge_tool_calls")
+	}
+	if c.JudgeFailure != JudgeFailureRefuse && c.JudgeFailure != JudgeFailureAllow {
+		return fmt.Errorf("judge_failure must be %q or %q, got %q",
+			JudgeFailureRefuse, JudgeFailureAllow, c.JudgeFailure)
+	}
+	for _, r := range c.TrustedRequesters {
+		if strings.TrimSpace(r) == "" {
+			return errors.New("trusted_requesters holds an empty requester")
+		}
+	}
 	return nil
 }
 
@@ -324,7 +363,9 @@ func (p *IBAC) Capabilities() pipeline.PluginCapabilities {
 		// pass validation while populating nothing useful for IBAC.
 		RequiresAny: []string{"mcp-parser", "inference-parser"},
 		ReadsBody:   true,
-		Description: "LLM-judge intent-based access control for outbound tool calls.",
+		// refuse_tool_calls rewrites the answer on its last frame, so listeners must hold it.
+		WritesResponseBody: p.cfg.RefuseToolCalls,
+		Description:        "LLM-judge intent-based access control for outbound tool calls.",
 	}
 }
 

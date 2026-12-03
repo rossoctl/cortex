@@ -561,3 +561,57 @@ func TestFullDuplex_TornCollectedResponseRecordsCollectedBody(t *testing.T) {
 		t.Errorf("Inference = %+v, want the collected body's 1000 input tokens", ev.Inference)
 	}
 }
+
+// frameMutator rewrites the answer on the last response frame, the way IBAC's
+// refuse_tool_calls check does, and records whether the answer was already delivered then.
+type frameMutator struct {
+	lastSeen        bool
+	deliveredAtLast bool
+}
+
+func (*frameMutator) Name() string { return "frame-mutator" }
+func (*frameMutator) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{WritesResponseBody: true}
+}
+func (*frameMutator) OnRequest(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (*frameMutator) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (m *frameMutator) OnResponseFrame(_ context.Context, pctx *pipeline.Context, _ []byte, last bool) pipeline.Action {
+	if last {
+		m.lastSeen, m.deliveredAtLast = true, pctx.ResponseDelivered()
+		pctx.SetResponseBody([]byte("short"))
+	}
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// In FULL_DUPLEX_STREAMED, a body writer's last-frame rewrite reaches the client: the
+// listener holds the answer until the last frame and sends the rewritten body.
+func TestAnswerCheck_ExtprocFullDuplex(t *testing.T) {
+	m := &frameMutator{}
+	srv, _ := fdServer(t, m)
+	orig := []byte(`{"long":"original!!"}`)
+	stream := runFD(t, srv, []*extprocv3.ProcessingRequest{
+		{Request: &extprocv3.ProcessingRequest_RequestHeaders{RequestHeaders: &extprocv3.HttpHeaders{
+			Headers: makeHeaders(":method", "GET", ":path", "/x", ":authority", "api.example.com"),
+		}}},
+		fdResponseHeaders(":status", "200", "content-type", "application/json",
+			"content-length", strconv.Itoa(len(orig))),
+		fdResponseBody(orig[:4], false), fdResponseBody(orig[4:], true),
+	})
+	rs := stream.responses
+	if len(rs) < 3 {
+		t.Fatalf("got %d responses", len(rs))
+	}
+	if v, ok := setHeader(headerMutationOf(rs[1]), "content-length"); !ok || v != "5" {
+		t.Errorf("content-length = %q (set %v), want 5", v, ok)
+	}
+	if got := joinStreamed(t, rs[2:], true); string(got) != "short" {
+		t.Errorf("streamed body = %q, want short", got)
+	}
+	if !m.lastSeen || m.deliveredAtLast {
+		t.Errorf("last frame seen = %v, delivered at last frame = %v; want true, false", m.lastSeen, m.deliveredAtLast)
+	}
+}
