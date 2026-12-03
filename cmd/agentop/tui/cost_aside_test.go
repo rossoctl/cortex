@@ -29,11 +29,11 @@ func TestSessionCostCell_LabelsWhatIsNotMoney(t *testing.T) {
 		{"wide", 0, sub, sessionsCostAsideWidth, false, "$32.16 API equiv"},
 		{"narrow", 0, sub, 12, false, "$32.16 equiv"},
 		{"too narrow", 0, sub, 5, false, emptyCell},
-		{"large, narrow", 0, usage.Counts{CostAPIEquivalentMicros: 132_160_000}, agentsCostWidth, false, "$132 equiv"},
 		{"whole dollars", 0, usage.Counts{CostAPIEquivalentMicros: 1_234_560_000}, agentsCostWidth, false, "$1235 equiv"},
 		{"shortest label", 0, usage.Counts{CostAPIEquivalentMicros: 1_234_560_000}, 10, false, "$1235 eq"},
 		{"the larger figure", 0, usage.Counts{CostAPIEquivalentMicros: 1_000_000, CostUnknownMicros: 5_000_000}, 12, false, "$5 unknown"},
 		{"mixed cell", 1_200_000, mixed, sessionsCostAsideWidth, false, "$1.20"},
+		{"mixed, room for both", 1_200_000, mixed, 30, false, "$1.20 + $32.16 API equiv"},
 		{"mixed full text", 1_200_000, mixed, noLimit, true, "$1.20 + $32.16 API equiv"},
 	} {
 		if got := sessionCostCell(tc.spend, tc.c, false, tc.budget, nil, tc.withAside); got != tc.want {
@@ -58,14 +58,6 @@ func TestBandAndDrawer_ShowTheAPIEquivalentBesideTheMoney(t *testing.T) {
 	}
 	if figs[1].full != "$1.20" {
 		t.Errorf("drawer amount = %q, want the money alone", figs[1].full)
-	}
-}
-
-// An agent with only subscription traffic shows its API equivalent, labelled, not "$0.00".
-func TestAgentCostCell_LabelsWhatIsNotMoney(t *testing.T) {
-	c := usage.Counts{CostAPIEquivalentMicros: 32_160_000, PricedRequests: 2, PriceableRequests: 2}
-	if got, want := agentCostCellIn(c, nil, nil, agentsCostWidth), "$32.16 equiv"; got != want {
-		t.Errorf("cell = %q, want %q", got, want)
 	}
 }
 
@@ -179,14 +171,6 @@ func TestSessionCostCell_IncludesKeepAlive(t *testing.T) {
 	}
 }
 
-// A long unit is shortened to fit beside the label rather than the cell going blank.
-func TestSessionCostCell_ShortensALongUnit(t *testing.T) {
-	c := usage.Counts{CostUnknownMicros: 4_100_000}
-	if got := sessionCostCell(0, c, false, 16, []string{"very-long-credit-unit"}, false); got == emptyCell || lipgloss.Width(got) > 16 {
-		t.Errorf("cell = %q (%d wide), want a shortened unit within 16", got, lipgloss.Width(got))
-	}
-}
-
 // The events pane labels an exchange's cost that is not money, and a subagent block's header
 // adds it beside the money rather than into it.
 func TestEventsPane_LabelsCostThatIsNotMoney(t *testing.T) {
@@ -218,43 +202,50 @@ func TestEventsPane_LabelsCostThatIsNotMoney(t *testing.T) {
 	}
 }
 
-// The Usage pane's COST shows the API equivalent beside the money, as the band does.
-func TestRenderCostSummary_ShowsTheAPIEquivalent(t *testing.T) {
-	snap := &usage.Snapshot{Priced: true, Totals: usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 32_160_000,
-		PricedRequests: 2, PriceableRequests: 2}}
-	if got := renderCostSummary(snap); !strings.Contains(got, "COST $1.20 + $32.16 API equiv") {
-		t.Errorf("summary = %q, want the API equivalent beside the money", got)
+// The Agents pane's cost cell: a subscription-only agent's API equivalent, one with only
+// subscription pings, and one with money and API equivalent, which share the cell where both fit.
+func TestAgentCostCell_LabelsWhatIsNotMoney(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		c      usage.Counts
+		budget int
+		want   string
+	}{
+		{"subscription only", usage.Counts{CostAPIEquivalentMicros: 32_160_000, PricedRequests: 2, PriceableRequests: 2}, agentsCostWidth, "$32.16 equiv"},
+		{"pings only", usage.Counts{KeepAliveAPIEquivalentMicros: 2_000_000}, agentsCostWidth, "$2.00 equiv"},
+		{"money and API equivalent", usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 4_000_000, PricedRequests: 2, PriceableRequests: 2}, 30, "$1.20 + $4.00 API equiv"},
+	} {
+		if got := agentCostCellIn(tc.c, nil, nil, tc.budget); got != tc.want {
+			t.Errorf("%s: cell = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
-// Money and its aside share the cell where both fit, on the sessions and the Agents pane alike;
-// an agent with only keep-alive cost that is not money shows it.
-func TestCostCells_ShowBothWhereTheyFit(t *testing.T) {
-	mixed := usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 4_000_000, PricedRequests: 2, PriceableRequests: 2}
-	if got := sessionCostCell(1_200_000, mixed, false, 30, nil, false); got != "$1.20 + $4.00 API equiv" {
-		t.Errorf("sessions cell = %q, want both", got)
-	}
-	if got := agentCostCellIn(mixed, nil, nil, 30); got != "$1.20 + $4.00 API equiv" {
-		t.Errorf("agents cell = %q, want both", got)
-	}
-	if got := agentCostCellIn(usage.Counts{KeepAliveAPIEquivalentMicros: 2_000_000}, nil, nil, agentsCostWidth); got != "$2.00 equiv" {
-		t.Errorf("agents cell = %q, want the pings' API equivalent", got)
-	}
-}
-
-// A unit too long to leave the amount any room gives no cell, never the label alone.
-func TestSessionCostCell_NeverTheLabelAlone(t *testing.T) {
+// A unit too long for the column is shortened at every width, down to the em dash, and the cell
+// is never the label alone.
+func TestSessionCostCell_FitsALongUnit(t *testing.T) {
 	c := usage.Counts{CostUnknownMicros: 4_100_000}
-	if got := sessionCostCell(0, c, false, 10, []string{"very-long-credit-unit"}, false); strings.TrimSpace(got) == "unknown" || strings.TrimSpace(got) == "eq" {
-		t.Errorf("cell = %q, want an amount or the em dash", got)
+	for w := 9; w <= 16; w++ {
+		got := sessionCostCell(0, c, false, w, []string{"very-long-credit-unit"}, false)
+		if lipgloss.Width(got) > w || got == emptyCell || !strings.ContainsAny(got, "0123456789") {
+			t.Errorf("width %d: cell = %q, want an amount within the width", w, got)
+		}
 	}
 }
 
-// A window in several units names its cost that is not money, with no amount.
-func TestRenderCostSummary_NamesAsideInAMixedWindow(t *testing.T) {
-	snap := &usage.Snapshot{Priced: true, Currencies: []string{"USD", "credits"}, Totals: usage.Counts{
-		CostMicros: 1_200_000, CostAPIEquivalentMicros: 32_160_000, PricedRequests: 2, PriceableRequests: 2}}
-	if got := renderCostSummary(snap); !strings.Contains(got, "+ API equiv") {
-		t.Errorf("summary = %q, want the API equivalent named", got)
+// The Usage pane's COST shows the API equivalent beside the money, and in a window of several
+// units, which has no amount, names it.
+func TestRenderCostSummary_ShowsTheAPIEquivalent(t *testing.T) {
+	c := usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 32_160_000, PricedRequests: 2, PriceableRequests: 2}
+	for _, tc := range []struct {
+		units []string
+		want  string
+	}{
+		{nil, "COST $1.20 + $32.16 API equiv"},
+		{[]string{"USD", "credits"}, "+ API equiv"},
+	} {
+		if got := renderCostSummary(&usage.Snapshot{Priced: true, Currencies: tc.units, Totals: c}); !strings.Contains(got, tc.want) {
+			t.Errorf("units %v: summary = %q, want %q", tc.units, got, tc.want)
+		}
 	}
 }
