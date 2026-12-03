@@ -1,0 +1,431 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rossoctl/cortex/cmd/agentop/updatestatus"
+	"github.com/rossoctl/cortex/core/portable"
+)
+
+// portableReq is this process's resolved portable request, set once by Main.
+//
+// A package var rather than a parameter threaded through twenty command functions,
+// deliberately: every one of those signatures is covered by existing tests, and changing
+// them all to carry a value that is false in every ordinary run is exactly the kind of
+// wide diff that makes "nothing changes when the flag is off" hard to believe. The zero
+// value is "not requested", so a test that does not set it sees today's behaviour.
+var portableReq portable.Request
+
+// portableCommands are the commands that only exist in portable mode. Each one acts on
+// the portable DIRECTORY, which an installed Cortex does not have.
+var portableCommands = []string{"rm"}
+
+// interceptPortable reads a leading --portable off the command line and resolves the
+// request, returning the arguments with it removed.
+//
+// IT INTERCEPTS ONLY WHEN A COMMAND WORD FOLLOWS. `cortex --portable` and
+// `cortex --portable --yes` need no interception at all: Main already routes a first
+// argument starting with "-" to the proxy (the legacy flags-only start), so those reach
+// serve's own flag set, which registers --portable itself. Leaving them alone keeps ONE
+// parser for the serve case instead of two that can disagree -- and it is why
+// `--portable=false` works there without this function knowing anything about precedence.
+//
+// With no leading --portable this function's only effect is to resolve CORTEX_PORTABLE,
+// and with that unset it returns its input and the zero Request. That is what
+// TestPortableOff_InterceptIsIdentity asserts.
+func interceptPortable(args []string) (rest []string, req portable.Request, err error) {
+	flagGiven, flagValue := false, false
+	rest = args
+	if len(args) >= 2 && !strings.HasPrefix(args[1], "-") {
+		if v, ok, perr := portable.ParseFlagToken(args[0]); ok {
+			if perr != nil {
+				return nil, portable.Request{}, perr
+			}
+			flagGiven, flagValue = true, v
+			rest = args[1:]
+		}
+	}
+	req, err = portable.ResolveFromEnv(flagGiven, flagValue)
+	return rest, req, err
+}
+
+// portablePorts is the block the portable directory HERE records, or the default block
+// when there is no directory yet.
+//
+// Read from the descriptor rather than assumed, because --portable-port-base can move
+// the block: a client that assumed the default would silently read an installed Cortex's
+// stats port, or nothing at all, and `exec` would then hand a child the wrong proxy. The
+// descriptor is written before the proxy boots, so it is there to be read.
+func portablePorts() portable.Ports {
+	p, err := portableDir()
+	if err != nil {
+		return portable.DefaultPorts()
+	}
+	d, err := portable.ReadDescriptor(p.Descriptor)
+	if err != nil {
+		return portable.DefaultPorts()
+	}
+	return d.PortsOf()
+}
+
+// portableStatsURL is the stats endpoint of the portable proxy, which is where the
+// client commands read the running configuration from.
+func portableStatsURL() string {
+	return "http://" + portable.Addr(portablePorts().Stats) + "/"
+}
+
+// portableSessionAPIURL is the portable proxy's session API, for the viewer.
+func portableSessionAPIURL() string {
+	return "http://" + portable.Addr(portablePorts().SessionAPI) + "/"
+}
+
+// portableDir is the portable directory for the working directory, with the refusals
+// applied. It resolves and reads; it creates nothing.
+func portableDir() (portable.Paths, error) {
+	pwd, err := os.Getwd()
+	if err != nil {
+		return portable.Paths{}, err
+	}
+	dir, err := filepath.Abs(filepath.Join(pwd, portable.DirName))
+	if err != nil {
+		return portable.Paths{}, err
+	}
+	home, _ := os.UserHomeDir()
+	cortexDir := ""
+	if home != "" {
+		cortexDir = filepath.Join(home, ".cortex")
+	}
+	if why := portable.RefuseDir(dir, pwd, home, cortexDir); why != "" {
+		return portable.Paths{}, errors.New(why)
+	}
+	return portable.PathsFor(dir), nil
+}
+
+const portableRMUsage = `cortex --portable rm - delete this directory's portable Cortex
+
+Usage:
+  cortex --portable rm [--yes]
+
+Deletes ./` + portable.DirName + ` and nothing else: the config, the generated CA, the
+session history, the cost ledger and the descriptor all live in there, and nothing
+outside it was ever written. Your home directory, your shell profile and every agent's
+settings file are untouched because portable mode never wrote to them.
+
+It refuses a directory it cannot prove it created: the descriptor (` + portable.DescriptorFile + `)
+is that proof, and without one this deletes nothing.
+
+  --yes, -y   do not ask
+
+Exit status: 0 deleted, or nothing was there; 1 refused or failed; 2 a usage error.
+`
+
+// runPortableRM deletes the portable directory. Portable mode's "one command removes
+// every trace".
+//
+// An os.RemoveAll of a path derived from $PWD is only defensible because of two guards
+// that run first: portable.RefuseDir, which refuses $HOME, the working directory itself,
+// the root and an install's own ~/.cortex; and the DESCRIPTOR, which is the proof that
+// Cortex created this directory. A directory without a readable descriptor is refused
+// however much it looks like ours.
+func runPortableRM(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("rm", stderr)
+	fs.Usage = func() {}
+	var yes bool
+	fs.BoolVar(&yes, "yes", false, "")
+	fs.BoolVar(&yes, "y", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprint(stdout, portableRMUsage)
+			return 0
+		}
+		_, _ = fmt.Fprint(stderr, portableRMUsage)
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableRMUsage)
+		return 2
+	}
+	p, err := portableDir()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %v\n", err)
+		return 1
+	}
+	if _, serr := os.Stat(p.Dir); errors.Is(serr, os.ErrNotExist) {
+		_, _ = fmt.Fprintf(stdout, "Nothing to remove: %s does not exist.\n", p.Dir)
+		return 0
+	}
+	if _, derr := os.Stat(p.Descriptor); derr != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %s has no %s, so Cortex cannot tell that "+
+			"it created it. Nothing was deleted; remove it yourself if it is yours.\n",
+			p.Dir, portable.DescriptorFile)
+		return 1
+	}
+	if !yes {
+		_, _ = fmt.Fprintf(stdout, "This deletes %s and everything in it, including the session\n"+
+			"history (raw prompts and completions) and the cost ledger.\n", p.Dir)
+		ok, asked := portableAsk(stdout, os.Stdin, "Delete it? [y/N] ")
+		if !asked {
+			_, _ = fmt.Fprintln(stderr, "cortex --portable rm: there is nobody to ask; pass --yes")
+			return 1
+		}
+		if !ok {
+			_, _ = fmt.Fprintln(stdout, "Not deleted.")
+			return 0
+		}
+	}
+	if err := os.RemoveAll(p.Dir); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable rm: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "Deleted %s. Nothing of this Cortex is left on the machine.\n", p.Dir)
+	return 0
+}
+
+var portableUpdateUsage = `cortex --portable update - replace this binary with a published release
+
+Usage:
+  cortex --portable update [--check] [--list] [--to VERSION] [--force] [--yes]
+
+Downloads the release tarball, checks its SHA-256 against the release's checksums.txt,
+and replaces the running binary, keeping the previous one as <binary>-old. It stages the
+download INSIDE the portable directory, so this command writes nothing outside it except
+the binary it replaces - which it names before it does.
+
+A portable binary has no package manager behind it, so a run also looks for a newer
+release about once a day (every 20h, stamped in ` + portable.UpdateStampFile + ` inside the
+directory) and OFFERS it. It never installs one unattended: --yes approves the directory
+listing, not a replacement of your executable.
+
+A release is only offered once it is 6h old, measured from when its checksums.txt was
+uploaded, so nothing takes a release in the window where it might still be withdrawn. A
+publication time that cannot be established is NOT treated as old enough.
+
+  --check     do not install; exit 0 if current, ` + "10" + ` if a newer release is
+              available, 1 if the check failed. For scripts
+  --list      list the published releases, newest first
+  --to VER    install that exact release, including an older one or a release candidate
+  --force     waive both windows and install without asking. For CI and for a retry
+  --yes, -y   same as --force. Accepted because it is what everything else here spells
+
+Exit status: 0 done or already current, ` + "10" + ` with --check when one is available,
+1 on failure, 2 on a usage error.
+`
+
+// runPortableUpdate is `cortex --portable update`: the deliberate path to the same code
+// the daily offer runs, so there is one implementation of every decision and two ways in.
+func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("update", stderr)
+	fs.Usage = func() {}
+	check := fs.Bool("check", false, "")
+	list := fs.Bool("list", false, "")
+	to := fs.String("to", "", "")
+	force := fs.Bool("force", false, "")
+	fs.BoolVar(force, "yes", false, "")
+	fs.BoolVar(force, "y", false, "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprint(stdout, portableUpdateUsage)
+			return 0
+		}
+		_, _ = fmt.Fprint(stderr, portableUpdateUsage)
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableUpdateUsage)
+		return 2
+	}
+	if *check && *force {
+		_, _ = fmt.Fprintf(stderr, "cortex: --check does not install anything, so --force means "+
+			"nothing with it\n%s", portableUpdateUsage)
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	if *list {
+		return portableListReleases(ctx, stdout, stderr)
+	}
+	if *check {
+		tag, why := portableOfferableRelease(ctx, version)
+		if tag == "" {
+			_, _ = fmt.Fprintln(stdout, why)
+			return 0
+		}
+		_, _ = fmt.Fprintf(stdout, "%s is available (this is %s).\n", tag, displayVersion())
+		return portableUpdateExitAvailable
+	}
+
+	p, err := portableDir()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
+		return 1
+	}
+	// The directory may not exist yet: somebody can update before their first run. The
+	// stage needs somewhere to live, and it must still be inside the directory rather
+	// than in the system temp area.
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
+		return 1
+	}
+
+	tag := *to
+	switch {
+	case tag != "":
+		// An explicit --to waives both windows by construction: the user named a
+		// release, including an older one or a release candidate. That is the deliberate
+		// case the daily offer must not do on its own.
+	case *force:
+		// --force waives the 6-hour window and the 20-hour stamp. It still has to find
+		// a release to install.
+		tag = portableLatestRelease()
+		if tag == "" {
+			_, _ = fmt.Fprintln(stderr, "cortex --portable update: could not reach the release list")
+			return 1
+		}
+		if tag == version {
+			_, _ = fmt.Fprintf(stdout, "Already at %s. --force reinstalls it anyway.\n", tag)
+		}
+	default:
+		var why string
+		tag, why = portableOfferableRelease(ctx, version)
+		if tag == "" {
+			_, _ = fmt.Fprintln(stdout, why)
+			return 0
+		}
+		_, _ = fmt.Fprintf(stdout, "%s is available (this is %s).\nInstalling it replaces %s, "+
+			"keeping the old one beside it.\n", tag, displayVersion(), portableSelfPath())
+		ok, asked := portableAsk(stdout, os.Stdin, "Install it? [y/N] ")
+		if !asked {
+			_, _ = fmt.Fprintf(stderr, "cortex --portable update: there is nobody to ask; pass "+
+				"--force to install %s without being asked\n", tag)
+			return 1
+		}
+		if !ok {
+			_, _ = fmt.Fprintln(stdout, "Not installed.")
+			return 0
+		}
+	}
+	// The stamp is written here too, so a successful deliberate update does not leave the
+	// next start asking about a release it has just installed.
+	portableWriteStamp(p.Stamp)
+	if err := portableInstall(ctx, stdout, p, tag, false); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// portableListReleases prints the published releases, newest first.
+func portableListReleases(ctx context.Context, stdout, stderr io.Writer) int {
+	tags, err := portableReleaseTags(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cortex --portable update --list: %v\n", err)
+		return 1
+	}
+	latest := portableLatestRelease()
+	for _, t := range tags {
+		marks := []string{}
+		if t == latest {
+			marks = append(marks, "latest")
+		}
+		if t == version {
+			marks = append(marks, "this build")
+		}
+		if updatestatus.IsRC(t) {
+			marks = append(marks, "release candidate")
+		}
+		if len(marks) > 0 {
+			_, _ = fmt.Fprintf(stdout, "%s  (%s)\n", t, strings.Join(marks, ", "))
+			continue
+		}
+		_, _ = fmt.Fprintln(stdout, t)
+	}
+	return 0
+}
+
+// portableReleaseTags lists the repository's release tags, newest first.
+//
+// The GitHub API rather than the git tags: this binary has no checkout. Unauthenticated,
+// which is rate-limited per IP -- acceptable for a command somebody types, and the reason
+// the daily check does NOT use it (it reads the Latest redirect instead, which is one
+// request and no rate limit worth worrying about).
+func portableReleaseTags(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, portableReleasesAPI, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := releaseClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("listing releases: %s", resp.Status)
+	}
+	var rels []struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rels); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range rels {
+		// A draft is not published and a prerelease is deliberately not installable yet
+		// (release-binaries.yaml creates a stable release AS a prerelease, and
+		// release-promote.yaml clears the flag once both smoke workflows pass). Listing
+		// one would be offering a release the project has not finished testing.
+		if r.Draft || r.Prerelease || r.TagName == "" {
+			continue
+		}
+		out = append(out, r.TagName)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no published releases were returned")
+	}
+	return out, nil
+}
+
+// portableReleasesAPI lists the repository's releases. A var so a test can serve them.
+var portableReleasesAPI = "https://api.github.com/repos/rossoctl/cortex/releases?per_page=100"
+
+// portableUnsupported is the refusal for a command that manages an INSTALL, typed in
+// portable mode.
+//
+// Refused by name rather than allowed through, because every one of these would act on
+// ~/.cortex: `--portable setup` would install a service and edit agent settings files,
+// `--portable uninstall` would remove somebody's real install, and `--portable doctor`
+// would report on a Cortex that is not the one running. A portable run that silently
+// touched the install would break the one promise the mode makes, and the quiet version
+// of that failure is worse than an error.
+func portableUnsupported(name string) string {
+	return fmt.Sprintf("cortex: `--portable %s` does not exist: %s manages an installed Cortex "+
+		"under ~/.cortex, and portable mode writes only ./%s. Run `cortex %s` without --portable "+
+		"to act on an install, or `cortex --portable rm` to remove this directory.",
+		name, name, portable.DirName, name)
+}
+
+// portableOrDefaultStatsURL is the stats endpoint the client commands read by default:
+// the portable proxy's in portable mode, an install's otherwise.
+//
+// WITH PORTABLE MODE OFF THIS IS defaultCortexStatsURL, unchanged. That is the shape
+// every portable hook in this package takes, and it is what makes the off case a
+// one-line equality assertion rather than a behavioural test.
+func portableOrDefaultStatsURL() string {
+	if portableReq.On {
+		return portableStatsURL()
+	}
+	return defaultCortexStatsURL
+}

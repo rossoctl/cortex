@@ -1,0 +1,312 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/rossoctl/cortex/cmd/agentop/updatestatus"
+	"github.com/rossoctl/cortex/core/portable"
+)
+
+// Portable mode's self-update. A portable binary has no package manager behind it, so it
+// has to be able to offer its own replacement -- otherwise "download and run" becomes
+// "download, run, and remember to come back for a newer one".
+//
+// IT LIVES HERE, in cli, rather than in cmd/cortex, because everything it needs already
+// does: stageRelease downloads checksums.txt, verifies each tarball's SHA-256 and
+// extracts under a path-traversal rule, latestRelease reads the Latest redirect, and
+// updatestatus owns the version ordering. cmd/cortex imports this package already. The
+// alternative was a second copy of the download-and-verify code, which is the mistake the
+// prototype made in reverse (a whole second binary) and paid for.
+//
+// WHAT IT DELIBERATELY DOES NOT REUSE is installRelease, the ordinary update path: that
+// pipes install.sh to sh, which writes ~/.local/bin, edits a shell profile and installs a
+// service. Every one of those is a thing portable mode exists not to do.
+
+// The two windows, and they are easy to confuse.
+const (
+	// portableCheckEvery is how often to LOOK. Not 24 hours: a daily user starting work
+	// a little later each day skips a day every time, so a sub-daily window is what
+	// actually gives "about once a day".
+	portableCheckEvery = 20 * time.Hour
+	// portableReleaseWait is how old a release must be before it is OFFERED, so nothing
+	// takes a release in the window where it might still be withdrawn. The same number
+	// and the same reason as cortex's own update.wait.
+	portableReleaseWait = 6 * time.Hour
+)
+
+// portableUpdateExitAvailable is `update --check`'s exit code when a newer release
+// exists, so a script can branch on the code rather than parse the output.
+const portableUpdateExitAvailable = 10
+
+// portableNow is time.Now, a var so the window tests do not sleep.
+var portableNow = time.Now
+
+// portableReleaseTime answers when tag became COMPLETE -- the upload time of its
+// checksums.txt, not the tag's creation time, because the tarballs land one at a time and
+// checksums.txt is written over all of them.
+//
+// ok is false when the publication time cannot be established. AN UNKNOWN TIME IS NOT
+// "OLD ENOUGH": that reading turns a missing header into an instant offer of a release
+// minutes old, which is the one thing the 6-hour window exists to prevent.
+var portableReleaseTime = func(ctx context.Context, tag string) (time.Time, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead,
+		releaseDownloadBase+tag+"/checksums.txt", nil)
+	if err != nil {
+		return time.Time{}, false
+	}
+	resp, err := releaseClient.Do(req)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return time.Time{}, false
+	}
+	t, err := http.ParseTime(resp.Header.Get("Last-Modified"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// portableLatestRelease is latestRelease, a var so a test can serve one.
+var portableLatestRelease = latestRelease
+
+// PortableUpdateCheck is the daily offer, run between setup and serve.
+//
+// It returns replaced=true only when it has already exec'd... which it cannot, because
+// syscall.Exec does not return on success. So replaced is reachable only on Windows,
+// where the swap needs a restart the caller performs; see portableReplaceSelf.
+//
+// THREE ORDERINGS IN HERE ARE LOAD-BEARING, each paid for in the prototype:
+//
+//  1. THE STAMP IS WRITTEN BEFORE THE NETWORK REQUEST, not after a successful one. The
+//     install re-executes this binary, so the new process runs this same check; a stamp
+//     written only on success would be absent there and a DECLINED update would loop --
+//     offer, decline, restart, offer. It also stops a machine with no network from making
+//     the request on every start.
+//  2. IT NEVER INSTALLS UNATTENDED. --yes approves the DIRECTORY LISTING; a CI job that
+//     agreed to a directory did not agree to have its executable replaced. An unattended
+//     run prints one line and installs nothing. (The prototype names "--yes answers two
+//     different questions" as a known wart; here they are two questions.)
+//  3. IT RUNS BEFORE ANY PORT IS BOUND, so an accepted update is a plain syscall.Exec
+//     with nothing to unwind.
+func PortableUpdateCheck(stdout io.Writer, stdin io.Reader, p portable.Paths, unattended bool) (exit int, done bool) {
+	if !portableStampIsDue(p.Stamp) {
+		return 0, false
+	}
+	// (1) BEFORE the request.
+	portableWriteStamp(p.Stamp)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tag, why := portableOfferableRelease(ctx, version)
+	if tag == "" {
+		if why != "" {
+			// Not a warning: "no newer release" is the ordinary answer, and a run that
+			// says nothing about it looks like a run that did not check.
+			_, _ = fmt.Fprintf(stdout, "Update check: %s\n", why)
+		}
+		return 0, false
+	}
+	if unattended {
+		// (2)
+		_, _ = fmt.Fprintf(stdout, "A newer Cortex release is available: %s (this is %s). "+
+			"Not installed: this run is unattended. Run `cortex --portable update` to install it.\n",
+			tag, displayVersion())
+		return 0, false
+	}
+	_, _ = fmt.Fprintf(stdout, "\nA newer Cortex release is available: %s (this is %s).\n"+
+		"Installing it replaces this binary at %s, keeping the old one beside it.\n",
+		tag, displayVersion(), portableSelfPath())
+	ok, asked := portableAsk(stdout, stdin, "Install it now? [y/N] ")
+	if !asked || !ok {
+		_, _ = fmt.Fprintf(stdout, "Not installed. Starting %s.\n\n", displayVersion())
+		return 0, false
+	}
+	if err := portableInstall(ctx, stdout, p, tag, false); err != nil {
+		// A failed update must not stop a run that was going to work. The user asked to
+		// try; it did not work; the proxy they asked for still starts.
+		_, _ = fmt.Fprintf(stdout, "Update failed, continuing with %s: %v\n\n", displayVersion(), err)
+		return 0, false
+	}
+	return portableRestartSelf(stdout)
+}
+
+// portableStampIsDue reports whether it is time to look again. A missing or unreadable
+// stamp means yes: a first run should check.
+func portableStampIsDue(path string) bool {
+	b, err := os.ReadFile(path) //nolint:gosec // a path this process derived from $PWD
+	if err != nil {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
+	if err != nil {
+		return true
+	}
+	return portableNow().Sub(t) >= portableCheckEvery
+}
+
+// portableWriteStamp records that a check happened. A failure is ignored on purpose: a
+// read-only directory must not stop the proxy from starting, and the only cost is one
+// extra request on the next start.
+func portableWriteStamp(path string) {
+	_ = os.WriteFile(path, []byte(portableNow().UTC().Format(time.RFC3339)+"\n"), 0o600)
+}
+
+// portableOfferableRelease is the newest release worth offering over self, or "" and the
+// reason there is none.
+func portableOfferableRelease(ctx context.Context, self string) (tag, why string) {
+	latest := portableLatestRelease()
+	if latest == "" {
+		return "", "could not reach the release list; keeping this build"
+	}
+	if !updatestatus.IsRelease(self) {
+		// A dev build, or a main-channel build, can be AHEAD of every release. Offering
+		// to replace it with an older one is a downgrade dressed as an update.
+		return "", fmt.Sprintf("this is %s, not a release build, so it can be newer than %s; "+
+			"run `cortex --portable update --to %s` to install that one deliberately",
+			displayVersion(), latest, latest)
+	}
+	if !updatestatus.Newer(latest, self) {
+		return "", fmt.Sprintf("%s is the newest release", self)
+	}
+	t, ok := portableReleaseTime(ctx, latest)
+	if !ok {
+		return "", fmt.Sprintf("%s exists but its publication time could not be established, so "+
+			"it is not offered yet (a release is offered once it is %s old, in case it is withdrawn)",
+			latest, portableReleaseWait)
+	}
+	if age := portableNow().Sub(t); age < portableReleaseWait {
+		return "", fmt.Sprintf("%s was published %s ago; it is offered once it is %s old, in case "+
+			"it is withdrawn", latest, age.Round(time.Minute), portableReleaseWait)
+	}
+	return latest, ""
+}
+
+// portableSelfPath is this executable, resolved. The binary is usually NOT on PATH in
+// portable mode -- it was downloaded into a directory -- so every path printed and every
+// path written is absolute.
+func portableSelfPath() string { return portableSelfPathFn() }
+
+// portableSelfPathFn is portableSelfPath's implementation, a var so the swap tests can
+// point it at a stand-in: replacing the running test binary would replace the thing
+// reporting the result.
+var portableSelfPathFn = func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "the running binary"
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		return resolved
+	}
+	return exe
+}
+
+// portableInstall downloads tag, verifies it, and replaces this executable with it.
+//
+// The stage is INSIDE the portable directory, not os.TempDir(): a download into the
+// system temp area is a write outside the one directory portable mode promised to write.
+// It is removed whether the install succeeds or fails, so the directory still holds
+// exactly what the approval listing named.
+func portableInstall(ctx context.Context, stdout io.Writer, p portable.Paths, tag string, provenance bool) error {
+	name := proxyBinary + "_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	_, _ = fmt.Fprintf(stdout, "Downloading %s and checking its SHA-256 against checksums.txt...\n", name)
+	check := func(n string, d []byte) error { return nil }
+	if provenance {
+		check = func(n string, d []byte) error { return provenanceCheckFn(ctx, n, d, tag) }
+	}
+	stage, _, err := stageRelease(ctx, tag, []string{name}, p.Dir, check)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	return portableReplaceSelf(stdout, filepath.Join(stage, proxyBinary))
+}
+
+// portableReplaceSelf puts newBin where this executable is, keeping the old one as
+// <self>-old.
+//
+// os.Rename, not a copy: a rename within one filesystem is atomic, so there is no moment
+// at which the path holds half a binary. The staging directory is inside the portable
+// directory, which is inside the working directory, so the two are on the same filesystem
+// by construction -- which is a second reason not to stage in os.TempDir(), where they
+// routinely are not.
+//
+// The old binary is KEPT rather than deleted: it is the only way back if the new one does
+// not start, and on a portable install there is no package manager to reinstall from.
+func portableReplaceSelf(stdout io.Writer, newBin string) error {
+	self := portableSelfPath()
+	if !filepath.IsAbs(self) {
+		return errors.New("cannot locate the running binary to replace")
+	}
+	old := self + "-old"
+	// Removed first: a rename onto an existing file is fine, but a <self>-old left from a
+	// previous update is a file whose mode and owner we did not set.
+	_ = os.Remove(old)
+	if err := os.Rename(self, old); err != nil {
+		return fmt.Errorf("moving %s aside: %w", self, err)
+	}
+	if err := os.Rename(newBin, self); err != nil {
+		// Put it back. A failure here leaves no cortex at all, which is worse than a
+		// failed update.
+		if rerr := os.Rename(old, self); rerr != nil {
+			return fmt.Errorf("installing %s failed (%v) AND restoring %s failed (%v); the previous "+
+				"binary is at %s", self, err, self, rerr, old)
+		}
+		return fmt.Errorf("installing %s: %w", self, err)
+	}
+	if err := os.Chmod(self, 0o755); err != nil { //nolint:gosec // an executable
+		return fmt.Errorf("making %s executable: %w", self, err)
+	}
+	_, _ = fmt.Fprintf(stdout, "Installed. The previous binary is at %s.\n", old)
+	return nil
+}
+
+// portableRestartSelf replaces this process with the new binary, same arguments.
+//
+// syscall.Exec, so there is ONE PID throughout: the terminal, the signals and the shell's
+// job all carry over, and the user's Ctrl-C still reaches the thing they started. It does
+// not return on success.
+//
+// Windows has no exec, so there the caller is told to restart and this returns an exit
+// code instead. Said rather than silently skipped: a Windows user who was told "restarting"
+// and got nothing would reasonably conclude the update failed.
+func portableRestartSelf(stdout io.Writer) (int, bool) {
+	self := portableSelfPath()
+	if runtime.GOOS == "windows" {
+		_, _ = fmt.Fprintf(stdout, "Installed. Run %s again to start the new version.\n", self)
+		return 0, true
+	}
+	_, _ = fmt.Fprintf(stdout, "Restarting %s...\n\n", self)
+	err := syscall.Exec(self, os.Args, os.Environ()) //nolint:gosec // our own path, our own argv
+	// Only reachable on failure.
+	_, _ = fmt.Fprintf(stdout, "The new binary was installed but could not be started: %v\n"+
+		"Run %s again.\n", err, self)
+	return 1, true
+}
+
+// portableAsk puts a question and OBSERVES WHETHER AN ANSWER ARRIVED, rather than
+// detecting a terminal: os.Stdin.Stat() cannot tell a terminal from /dev/null, since both
+// are character devices, so a ModeCharDevice test says yes to `cortex --portable
+// < /dev/null` and prints the prompt to nobody.
+func portableAsk(stdout io.Writer, stdin io.Reader, prompt string) (ok, asked bool) {
+	_, _ = fmt.Fprint(stdout, prompt)
+	sc := bufio.NewScanner(stdin)
+	if !sc.Scan() {
+		_, _ = fmt.Fprintln(stdout)
+		return false, false
+	}
+	a := strings.ToLower(strings.TrimSpace(sc.Text()))
+	return a == "y" || a == "yes", true
+}

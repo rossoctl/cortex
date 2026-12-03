@@ -1,0 +1,273 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/rossoctl/cortex/core/plugins"
+	"github.com/rossoctl/cortex/core/portable"
+)
+
+// portableMode is set when this process was started in portable mode (--portable, or
+// CORTEX_PORTABLE in the environment). It is the writing half of core/portable: that
+// package decides whether the mode was asked for and what the directory must look like,
+// and this file is what creates it.
+//
+// NOT localInstall, and the difference is load-bearing in both directions.
+//
+// localInstall stays FALSE in portable mode, and that is what keeps nine $HOME writers
+// off with no new code: the accountant's snapshot, the machine id, the plugin store, the
+// bundled price-list cache, the update trigger and the script plugin's slot directory are
+// each already gated on it, and the cost ledger and session archive fall back to
+// ~/.cortex only when their dir is unset (the generated config sets both).
+//
+// But the LISTENER PLAN needs the value localInstall would have given it. A portable run
+// has no iptables REDIRECTing anything, so the transparent listener must not be bound --
+// and omitting transparent_proxy_addr does not remove it, it relocates it to ":8082" on
+// every interface. Hence noRedirectInFront(), which is the only expression either call
+// site reads.
+var portableMode bool
+
+// noRedirectInFront reports whether nothing REDIRECTs traffic to this process, so the
+// transparent (enforce-redirect) listeners are not bound.
+//
+// Two reasons it can be true, and they are different facts about the deployment:
+// a local install (~/.cortex, whichever flag started it) and a portable run. Neither
+// has iptables in front of it.
+//
+// WITH PORTABLE MODE OFF THIS IS EXACTLY localInstall, which is what lets
+// TestPortableOff_ListenerPlanIsUnchanged assert equality rather than sample.
+func noRedirectInFront() bool { return localInstall || portableMode }
+
+// portableSetupResult is what setting up a portable directory produced.
+type portableSetupResult struct {
+	// ConfigPath is the generated config, for --config's normal load-and-watch path.
+	ConfigPath string
+	// Paths is every path inside the directory, for the descriptor and the update check.
+	Paths portable.Paths
+	// Ports is the block this run uses, for the descriptor and the ready banner.
+	Ports portable.Ports
+	// Approved is false when the user was asked and said no. Not an error: they were
+	// asked and they answered, which is success.
+	Approved bool
+}
+
+// setupPortable resolves the portable directory, prints every path it will create, asks,
+// and then creates them. It returns the generated config's path for *configPath.
+//
+// ORDER: resolve, refuse, PRINT, ask, create. Nothing is created before the question is
+// answered, which is the property the whole mode is for -- and the listing prints under
+// --yes too, so a CI log shows what was made.
+//
+// stdin is a parameter so a test can answer; yes skips the question but not the listing.
+func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.Ports, req portable.Request) (portableSetupResult, error) {
+	pwd, err := os.Getwd()
+	if err != nil {
+		return portableSetupResult{}, fmt.Errorf("portable mode: cannot determine the working directory: %w", err)
+	}
+	dir, err := filepath.Abs(filepath.Join(pwd, portable.DirName))
+	if err != nil {
+		return portableSetupResult{}, fmt.Errorf("portable mode: %w", err)
+	}
+	// Both are allowed to be unresolvable: a bare `env -i`, a scratch container. That is
+	// exactly the case portable mode is for, so it drops the refusals that need them
+	// rather than refusing the run.
+	home, _ := os.UserHomeDir()
+	cortexDir, _ := defaultCortexDir()
+	if why := portable.RefuseDir(dir, pwd, home, cortexDir); why != "" {
+		return portableSetupResult{}, fmt.Errorf("portable mode refuses this directory: %s", why)
+	}
+
+	p := portable.PathsFor(dir)
+	// A directory that already exists is reused, but only when it is one of ours. A
+	// non-empty directory with no descriptor is refused: whatever is in there, it is not
+	// something `--portable rm` may later delete.
+	existing, err := portableDirState(p)
+	if err != nil {
+		return portableSetupResult{}, err
+	}
+
+	printPortableListing(stdout, p, ports, req, existing)
+	if !existing.ours {
+		if !yes {
+			ok, asked := askPortable(stdout, stdin)
+			if !asked {
+				return portableSetupResult{}, errors.New("portable mode: there is nobody to ask " +
+					"(stdin is not a terminal, and nothing was piped in). Pass --yes to approve the " +
+					"listing above without being asked; nothing has been created")
+			}
+			if !ok {
+				fmt.Fprintln(stdout, "Not approved. Nothing was created.")
+				return portableSetupResult{Approved: false}, nil
+			}
+		} else {
+			fmt.Fprintln(stdout, "--yes: creating the above without asking.")
+		}
+	}
+
+	if err := createPortableDir(p, ports, existing); err != nil {
+		return portableSetupResult{}, err
+	}
+	return portableSetupResult{ConfigPath: p.Config, Paths: p, Ports: ports, Approved: true}, nil
+}
+
+// portableDirStateResult says what is already at the portable path.
+type portableDirStateResult struct {
+	// ours is true when a descriptor this version understands is there, so the directory
+	// is a portable directory from an earlier run and is reused without a new question.
+	ours bool
+	// configWrittenFor is the directory the existing config's paths point at, from the
+	// descriptor. Different from Paths.Dir means the directory was copied or moved.
+	configWrittenFor string
+}
+
+// portableDirState reads what is already at the portable path, and refuses a directory
+// that is not ours.
+//
+// A NON-EMPTY DIRECTORY WITH NO USABLE DESCRIPTOR IS REFUSED. The descriptor is the proof
+// of authorship that makes `--portable rm`'s os.RemoveAll of a $PWD-derived path
+// defensible, so a directory without one must not become one that has one.
+func portableDirState(p portable.Paths) (portableDirStateResult, error) {
+	entries, err := os.ReadDir(p.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return portableDirStateResult{}, nil
+	}
+	if err != nil {
+		return portableDirStateResult{}, fmt.Errorf("portable mode: %s: %w", p.Dir, err)
+	}
+	d, derr := portable.ReadDescriptor(p.Descriptor)
+	if derr == nil {
+		return portableDirStateResult{ours: true, configWrittenFor: d.Dir}, nil
+	}
+	if len(entries) == 0 {
+		return portableDirStateResult{}, nil // an empty directory is as good as none
+	}
+	return portableDirStateResult{}, fmt.Errorf("portable mode refuses this directory: %s exists, "+
+		"holds %d entries and has no %s that this version can read, so Cortex cannot tell that it "+
+		"created it. `--portable rm` deletes what it is pointed at, and it will not be pointed at "+
+		"a directory it cannot prove it owns. Move or remove that directory, or run from another one",
+		p.Dir, len(entries), portable.DescriptorFile)
+}
+
+// printPortableListing prints every path portable mode will create, before anything is.
+func printPortableListing(w io.Writer, p portable.Paths, ports portable.Ports, req portable.Request, st portableDirStateResult) {
+	fmt.Fprintf(w, "\nCortex portable mode (%s).\n\n", req.Why)
+	if st.ours {
+		fmt.Fprintf(w, "Reusing the portable directory that is already here:\n\n    %s\n\n", p.Dir)
+	} else {
+		fmt.Fprintf(w, "This will create ONE directory, and write nothing anywhere else:\n\n    %s\n\n", p.Dir)
+	}
+	width := 0
+	cg := portableContextGuruAvailable()
+	for _, e := range portable.Listing(cg) {
+		if len(e.Rel) > width {
+			width = len(e.Rel)
+		}
+	}
+	for _, e := range portable.Listing(cg) {
+		fmt.Fprintf(w, "    %-*s  %s  %s\n", width, e.Rel, e.Mode, e.What)
+	}
+	fmt.Fprintf(w, `
+Nothing outside that directory is written or changed: not your home directory, not
+an installed Cortex's ~/%s, not your shell profile, not any agent's settings file,
+and no service is installed. Loopback only, on ports %d-%d. Stop it with Ctrl-C.
+
+To remove every trace afterwards:
+
+    cortex --portable rm
+
+`, cortexDirName, ports.Forward, ports.Health)
+}
+
+// askPortable puts the question. asked is false when no answer arrived at all.
+//
+// It OBSERVES WHETHER AN ANSWER ARRIVED rather than detecting a terminal, because
+// os.Stdin.Stat() cannot tell a terminal from /dev/null -- both are character devices,
+// so ModeCharDevice says yes to `cortex --portable < /dev/null` and the prompt is
+// printed to nobody. Distinguishing them needs an ioctl, which means a dependency this
+// repo's `go mod tidy -diff` gate would have to carry for one question.
+func askPortable(stdout io.Writer, stdin io.Reader) (ok, asked bool) {
+	fmt.Fprint(stdout, "Create it? [y/N] ")
+	sc := bufio.NewScanner(stdin)
+	if !sc.Scan() {
+		fmt.Fprintln(stdout)
+		return false, false
+	}
+	ans := strings.ToLower(strings.TrimSpace(sc.Text()))
+	return ans == "y" || ans == "yes", true
+}
+
+// createPortableDir writes the directory. Every path it touches is inside p.Dir, and
+// portable.Listing() names every one of them.
+//
+// The config is written only when absent, as --local's is: the file's own header invites
+// editing it, and a second run must not destroy those edits. The descriptor and the
+// .gitignore are rewritten, because they are Cortex's own records rather than the user's.
+func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirStateResult) error {
+	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) {
+		// A copied or moved directory. Its config holds ABSOLUTE paths naming the old
+		// place -- core refuses a relative cost ledger, archive or CA dir -- so a run
+		// here would write its sessions and cost somewhere else entirely, silently, and
+		// outside the directory the user is standing in. Refused with the fix rather
+		// than rewritten: rewriting is a feature of its own and this is the safe half.
+		return fmt.Errorf("portable mode: this directory records that its config was written for "+
+			"%s, and it is now at %s, so it was copied or moved. Every path in %s is absolute (core "+
+			"refuses a relative cost ledger, session archive or CA directory), so running here would "+
+			"write to the old location instead of this one. Delete %s and run again to regenerate it "+
+			"for this directory; the other directory is not affected",
+			st.configWrittenFor, p.Dir, portable.ConfigFile, p.Config)
+	}
+	// 0700 throughout: the CA's private key and raw prompts are in here.
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		return fmt.Errorf("portable mode: %w", err)
+	}
+	// MkdirAll leaves an existing directory's mode alone, so a directory created by
+	// something else (or by an older build) would stay 0755 while holding a CA key.
+	if err := os.Chmod(p.Dir, 0o700); err != nil {
+		return fmt.Errorf("portable mode: %w", err)
+	}
+	for _, d := range []string{p.CADir, p.Sessions, p.Cost} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return fmt.Errorf("portable mode: %w", err)
+		}
+	}
+	// "*" ignores every file in this directory INCLUDING ITSELF, so `git status` says
+	// nothing and `git add -A` in a checkout cannot commit the session history. The
+	// repository's own .gitignore is never touched: that would be a write outside the
+	// approved directory.
+	if err := os.WriteFile(p.GitIgnore, []byte(portable.GitIgnoreBody), 0o644); err != nil { //nolint:gosec // one "*" line, meant to be readable
+		return fmt.Errorf("portable mode: %w", err)
+	}
+	if _, err := os.Stat(p.Config); errors.Is(err, os.ErrNotExist) {
+		body := portable.ConfigYAML(p, ports, portableContextGuruAvailable())
+		if err := os.WriteFile(p.Config, []byte(body), 0o600); err != nil {
+			return fmt.Errorf("portable mode: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("portable mode: %s: %w", p.Config, err)
+	}
+	// Written BEFORE boot, so a start that then fails on a port still leaves a directory
+	// `--portable rm` can prove it owns.
+	return writePortableDescriptor(p, ports)
+}
+
+// portableContextGuruAvailable reports whether this build registered context-guru, so the
+// generated config names it only when the binary can load it.
+//
+// A config naming an unregistered plugin is REJECTED AT BOOT ("a build with no -tags
+// registers no plugins and will reject any config that names one"), so this cannot be a
+// constant: the release `cortex` carries context-guru and a plain `go build ./cmd/cortex`
+// carries nothing.
+func portableContextGuruAvailable() bool {
+	for _, name := range plugins.RegisteredPlugins() {
+		if name == "context-guru" {
+			return true
+		}
+	}
+	return false
+}

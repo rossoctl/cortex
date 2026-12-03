@@ -133,7 +133,14 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, execUsage) }
 	printOnly := fs.Bool("print", false, "print the variables instead of running a command")
 	noRecord := fs.Bool("no-record", false, "ask Cortex not to record the child's session (Claude Code)")
-	statsURL := fs.String("cortex-stats-url", defaultCortexStatsURL, "stats URL of the running Cortex")
+	// In portable mode the default is the PORTABLE proxy's stats port, not an install's.
+	// That is the whole of what `--portable exec` is: this command already reads the
+	// RUNNING proxy's /config for the proxy URL and the CA paths ("so they always match
+	// the process that will serve the request"), so pointing it at the other port is
+	// enough, and it keeps exec's write-free path exactly as it is -- it reads an
+	// endpoint and sets variables for one child. An explicit --cortex-stats-url still
+	// wins, in both modes.
+	statsURL := fs.String("cortex-stats-url", portableOrDefaultStatsURL(), "stats URL of the running Cortex")
 	if err := fs.Parse(before); err != nil {
 		return 2
 	}

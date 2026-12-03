@@ -1,0 +1,351 @@
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/rossoctl/cortex/core/portable"
+)
+
+// The writes-only-here harness, and the helpers the portable tests share.
+//
+// This is the check that actually proves portable mode's promise, and it is deliberately
+// the crudest one here: build the real binary, point $HOME and $XDG_CACHE_HOME at decoy
+// directories, FINGERPRINT EVERYTHING OUTSIDE the portable directory, run, and compare.
+// Reasoning about which code paths write where is how the prototype missed context-guru's
+// SQLite file; a fingerprint across a real exec is what found it.
+//
+// XDG_CACHE_HOME is in the decoy set because os.UserCacheDir() is context-guru's fallback,
+// and the write there FAILS OPEN to memory -- so its absence proves nothing and only a
+// fingerprint of the place it would have gone does.
+
+var buildCortexOnce struct {
+	sync.Once
+	path string
+	err  error
+}
+
+// buildCortexForTest builds the binary once per test binary, with the plugin tags the
+// desktop artifact ships.
+//
+// WITH THE TAGS, not without: "a build with no tags registers no plugins and will reject
+// any config that names one", so a tagless build would make the generated config fail at
+// boot and the harness would be measuring the refusal rather than the run.
+func buildCortexForTest(t *testing.T) string {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("builds the binary")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skipf("no go toolchain: %v", err)
+	}
+	buildCortexOnce.Do(func() {
+		tags, terr := profileTagsForTest()
+		if terr != nil {
+			buildCortexOnce.err = terr
+			return
+		}
+		// Not t.TempDir(): this is built once for every test in the package and the
+		// first test's TempDir is removed when it ends.
+		dir, err := os.MkdirTemp("", "cortex-portable-bin.")
+		if err != nil {
+			buildCortexOnce.err = err
+			return
+		}
+		bin := filepath.Join(dir, "cortex")
+		args := []string{"build", "-o", bin}
+		if tags != "" {
+			args = append(args, "-tags", tags)
+		}
+		args = append(args, ".")
+		cmd := exec.Command("go", args...)
+		cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			buildCortexOnce.err = fmt.Errorf("go build: %w\n%s", err, out)
+			return
+		}
+		buildCortexOnce.path = bin
+	})
+	if buildCortexOnce.err != nil {
+		t.Fatalf("%v", buildCortexOnce.err)
+	}
+	return buildCortexOnce.path
+}
+
+// profileTagsForTest is the `local` profile's build tags, from scripts/profile-tags --
+// the one place they are defined, rather than a copy in a test that goes stale the next
+// time a plugin is added to the profile.
+func profileTagsForTest() (string, error) {
+	cmd := exec.Command("go", "-C", filepath.Join("..", "..", "scripts", "profile-tags"), "run", ".", "local")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("scripts/profile-tags: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// runCortexForTest runs the binary to completion and returns its combined output.
+func runCortexForTest(t *testing.T, bin string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+	out, _ := cmd.CombinedOutput()
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+// fingerprint is every path under root with its size, so a new, removed or changed file
+// is a difference. Mode is included because a tightened or loosened permission is a
+// change worth failing on.
+func fingerprint(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// A directory that vanishes mid-walk is not a finding; a file we cannot stat
+			// is recorded as such, so it cannot hide a change.
+			out[path] = "unreadable"
+			return nil //nolint:nilerr // recorded rather than fatal, deliberately
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			out[path] = "unreadable"
+			return nil
+		}
+		if d.IsDir() {
+			out[path] = "dir " + info.Mode().String()
+			return nil
+		}
+		out[path] = fmt.Sprintf("%d %s", info.Size(), info.Mode().String())
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %s: %v", root, err)
+	}
+	return out
+}
+
+// diffFingerprints names every difference, in a stable order.
+func diffFingerprints(before, after map[string]string) []string {
+	var out []string
+	for p, a := range after {
+		if b, ok := before[p]; !ok {
+			out = append(out, "CREATED  "+p+"  ("+a+")")
+		} else if b != a {
+			out = append(out, "CHANGED  "+p+"  ("+b+" -> "+a+")")
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			out = append(out, "REMOVED  "+p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// freePortBase finds a base whose whole block is free, and says so when it cannot.
+//
+// NOT the default block. The pinned 47800-47804 is held on any machine already running a
+// portable Cortex -- including the prototype on cortex-live-distribution, which pinned
+// the same block -- and a test that silently skipped on that would be a test that reports
+// `ok` while proving nothing. --portable-port-base exists partly for this.
+func freePortBase(t *testing.T) int {
+	t.Helper()
+	for base := 50810; base < 51200; base += portable.PortBlockSize {
+		free := true
+		var held []net.Listener
+		for i := 0; i < portable.PortBlockSize; i++ {
+			ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(base+i))
+			if err != nil {
+				free = false
+				break
+			}
+			held = append(held, ln)
+		}
+		for _, ln := range held {
+			_ = ln.Close()
+		}
+		if free {
+			return base
+		}
+	}
+	t.Skip("no free block of 5 consecutive ports in 50810-51200")
+	return 0
+}
+
+// TestPortableRun_WritesOnlyInsideItsOwnDirectory is portable mode's central promise,
+// held by measurement rather than by reasoning.
+func TestPortableRun_WritesOnlyInsideItsOwnDirectory(t *testing.T) {
+	bin := buildCortexForTest(t)
+	base := freePortBase(t)
+
+	run := t.TempDir()
+	work := filepath.Join(run, "work")
+	home := filepath.Join(run, "home")
+	cache := filepath.Join(run, "cache")
+	for _, d := range []string{work, home, cache} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Something already in the decoy home, so "nothing changed" is a claim about a
+	// directory that has contents rather than about an empty one.
+	decoy := filepath.Join(home, ".cortex", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(decoy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(decoy, []byte("# an install's config, which must not be touched\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	portDir := filepath.Join(work, portable.DirName)
+	beforeHome := fingerprint(t, home)
+	beforeCache := fingerprint(t, cache)
+	beforeWork := fingerprint(t, work)
+
+	cmd := exec.Command(bin, "--portable", "--yes", "--portable-port-base", strconv.Itoa(base))
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(),
+		"HOME="+home, "USERPROFILE="+home, "XDG_CACHE_HOME="+cache,
+		"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+	log := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting: %v", err)
+	}
+	stopped := false
+	defer func() {
+		if !stopped {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}()
+
+	// WAITS ON THE EVENT, NOT ON THE CLOCK: the proxy's own "health server listening"
+	// line is what says it is up, and the wait blocks on the channel lockedBuffer closes
+	// on the next write rather than polling. A hang here IS the failure, per
+	// CONTRIBUTING, so there is no timeout guard beside it -- the test binary's deadline
+	// is the backstop.
+	//
+	// A dial loop would need a sleep, and check-test-timing is right to refuse one: on a
+	// loaded runner the interval is what decides whether the test passes.
+	ready := "health server listening"
+	for {
+		out, grew := log.snapshot()
+		if strings.Contains(out, ready) {
+			break
+		}
+		if cmd.ProcessState != nil {
+			t.Fatalf("the proxy exited before it was ready:\n%s", out)
+		}
+		<-grew
+	}
+
+	// Stop it the way the ready banner tells a user to, through the pid file, which is
+	// the only way to reach the process inside a macOS seatbelt sandbox.
+	pidBytes, err := os.ReadFile(filepath.Join(portDir, portable.PIDFile))
+	if err != nil {
+		t.Fatalf("reading the pid file: %v\n%s", err, log.String())
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	if err != nil {
+		t.Fatalf("the pid file does not hold a pid: %q", pidBytes)
+	}
+	if pid != cmd.Process.Pid {
+		t.Errorf("the pid file says %d and the process is %d: the file is how a user in a sandbox "+
+			"reaches this process, so a wrong number there is worse than no file", pid, cmd.Process.Pid)
+	}
+	if runtime.GOOS != "windows" {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			t.Fatalf("SIGINT: %v", err)
+		}
+	} else {
+		_ = cmd.Process.Kill()
+	}
+	_ = cmd.Wait()
+	stopped = true
+
+	// The measurement.
+	for _, c := range []struct {
+		name   string
+		root   string
+		before map[string]string
+	}{
+		{"the decoy $HOME", home, beforeHome},
+		{"the decoy $XDG_CACHE_HOME", cache, beforeCache},
+	} {
+		if d := diffFingerprints(c.before, fingerprint(t, c.root)); len(d) > 0 {
+			t.Errorf("portable mode wrote to %s, which is the one thing it promises not to do:\n  %s\n\n"+
+				"proxy output:\n%s", c.name, strings.Join(d, "\n  "), log.String())
+		}
+	}
+	// The working directory, minus the portable directory itself.
+	afterWork := fingerprint(t, work)
+	for p := range afterWork {
+		if p == portDir || strings.HasPrefix(p, portDir+string(filepath.Separator)) {
+			delete(afterWork, p)
+		}
+	}
+	for p := range beforeWork {
+		if p == portDir || strings.HasPrefix(p, portDir+string(filepath.Separator)) {
+			delete(beforeWork, p)
+		}
+	}
+	if d := diffFingerprints(beforeWork, afterWork); len(d) > 0 {
+		t.Errorf("portable mode wrote into the working directory OUTSIDE its own directory:\n  %s",
+			strings.Join(d, "\n  "))
+	}
+
+	// And the directory it did write must hold only what the prompt named.
+	assertOnlyListedPaths(t, portDir, log.String())
+}
+
+// assertOnlyListedPaths is "everything the approval prompt lists is everything that
+// exists". A file in that directory the prompt did not name is the one thing this mode
+// cannot ship with.
+//
+// A LISTED PATH MAY BE ABSENT and an unlisted one may never be present. The pid file is
+// removed on a clean shutdown and SQLite's -wal and -shm come and go with its
+// checkpoints, so the other direction would be a test that fails for being correct --
+// and TestListing_MatchesThePathsThatAreDerived in core/portable already holds the
+// listing to the full derived set.
+func assertOnlyListedPaths(t *testing.T, dir, logs string) {
+	t.Helper()
+	listed := map[string]bool{}
+	for _, rel := range portable.ListedPaths(portableContextGuruAvailable()) {
+		listed[rel] = true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if listed[name] {
+			continue
+		}
+		// A staging directory from an update in flight would be inside the directory and
+		// is removed when the update ends; one left here means an update died mid-way,
+		// which is worth seeing rather than tolerating.
+		t.Errorf("%s holds %q, which the approval prompt did not name. The prompt is the promise: "+
+			"add a line to portable.Listing(), or stop creating the file.\n\nproxy output:\n%s",
+			dir, name, logs)
+	}
+}
+
+// The child's output is collected with restart_test.go's lockedBuffer, which already
+// exists in this package for exactly this reason: os/exec writes Stdout and Stderr from
+// two goroutines, and the race detector is a CI gate. It carries a `grew` channel this
+// harness does not use, which is cheaper than a second type with the same name.
