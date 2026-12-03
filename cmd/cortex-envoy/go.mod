@@ -90,7 +90,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rossoctl/accountant v0.18.0 // indirect
 	github.com/rossoctl/accountant/metrics v0.18.0 // indirect
-	github.com/rossoctl/context-guru v0.7.16-0.20261203130611-493222163748 // indirect
+	github.com/rossoctl/context-guru v0.7.17 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
