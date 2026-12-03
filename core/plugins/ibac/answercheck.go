@@ -117,6 +117,8 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 	}
 	wg.Wait()
 
+	var failed int
+	var firstErr error
 	for i, c := range calls {
 		v := verdicts[i]
 		switch {
@@ -127,6 +129,11 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 				why, reason, judgeErr = "tool_call_too_long", reasonTooLong, nil
 			case errors.Is(v.err, ErrJudgeUncertain):
 				why = "judge_uncertain"
+			}
+			if judgeErr != nil {
+				if failed++; firstErr == nil {
+					firstErr = judgeErr
+				}
 			}
 			if p.cfg.JudgeFailure == JudgeFailureAllow {
 				p.recordCall(pctx, c, pipeline.ActionAllow, why, reason, intentText, judgeErr)
@@ -144,6 +151,13 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 			p.recordCall(pctx, c, pipeline.ActionDeny, "tool_call_refused", reason, intentText, nil)
 			notes[i] = refuseNote(c.Name, reason)
 		}
+	}
+	// The records hold each error, but an operator reads the log first: a judge that
+	// cannot be reached otherwise shows only as refused tool calls.
+	if failed > 0 {
+		slog.Warn("ibac: judge failed on tool calls in the answer",
+			"count", failed, "judge_failure", p.cfg.JudgeFailure,
+			"error", pipeline.SanitizeLogValue(preview(firstErr.Error(), 240)))
 	}
 	return p.applyNotes(pctx, protocol, calls, notes)
 }

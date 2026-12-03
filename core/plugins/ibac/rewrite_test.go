@@ -377,3 +377,12 @@ func TestRefuseNote(t *testing.T) {
 		t.Errorf("refuseNote = %q, want %q", got, want)
 	}
 }
+
+func TestRefuseNote_OnePeriod(t *testing.T) {
+	want := "[The agent gateway refused this Bash call: off task. The command did not run.]"
+	for _, reason := range []string{"off task", "off task.", "off task. ", "off task.."} {
+		if got := refuseNote("Bash", reason); got != want {
+			t.Errorf("refuseNote(%q) = %q, want %q", reason, got, want)
+		}
+	}
+}

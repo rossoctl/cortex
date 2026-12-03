@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -228,9 +229,15 @@ func TestAnswerCheck_JudgeTimeoutRefuses(t *testing.T) {
 	stub, srv := newStubJudge(t, "")
 	stub.hang = true
 	p := newRefuseIBAC(t, srv, "")
+	logs := captureWarns(t)
 	f := rewriteFormats[0]
 	pctx := answerPCtx(t, f, readReply(t, f.fixture))
 	lastFrame(p, pctx)
+	// One line for the answer, not one per call, with the count, the policy and the error.
+	if got := logs.String(); strings.Count(got, judgeWarn) != 1 || !strings.Contains(got, "count=2") ||
+		!strings.Contains(got, "judge_failure=refuse") || !strings.Contains(got, "error=") {
+		t.Errorf("logs = %q", got)
+	}
 	if !strings.Contains(answerText(f, pctx.ResponseBody), "the intent judge did not answer") {
 		t.Fatalf("answer text = %q", answerText(f, pctx.ResponseBody))
 	}
@@ -248,10 +255,14 @@ func TestAnswerCheck_JudgeTimeoutAllowed(t *testing.T) {
 	stub, srv := newStubJudge(t, "")
 	stub.hang = true
 	p := newRefuseIBAC(t, srv, `"judge_failure":"allow"`)
+	logs := captureWarns(t)
 	f := rewriteFormats[0]
 	in := readReply(t, f.fixture)
 	pctx := answerPCtx(t, f, bytes.Clone(in))
 	lastFrame(p, pctx)
+	if got := logs.String(); !strings.Contains(got, judgeWarn) || !strings.Contains(got, "judge_failure=allow") {
+		t.Errorf("logs = %q", got)
+	}
 	if pctx.ResponseBodyMutated() || !bytes.Equal(pctx.ResponseBody, in) {
 		t.Fatal("body changed")
 	}
@@ -629,8 +640,13 @@ func TestAnswerCheck_CallOverTheCap(t *testing.T) {
 		t.Run(tc.extra, func(t *testing.T) {
 			stub, srv := newStubJudge(t, "")
 			p := newRefuseIBAC(t, srv, tc.extra)
+			logs := captureWarns(t)
 			pctx := answerPCtx(t, f, bashAnswer(t, cmd))
 			lastFrame(p, pctx)
+			// A call over the cap is a config limit, not a judge failure.
+			if strings.Contains(logs.String(), judgeWarn) {
+				t.Errorf("logs = %q", logs.String())
+			}
 			if stub.calls.Load() != 0 {
 				t.Errorf("judge calls = %d, want 0", stub.calls.Load())
 			}
@@ -696,3 +712,17 @@ func TestAnswerCheck_ParallelJudgeCallsBounded(t *testing.T) {
 		t.Errorf("records = %d, want %d", n, len(cmds))
 	}
 }
+
+// captureWarns sends WARN and higher log lines to the returned buffer for the rest of the test.
+// The tests in this package do not run in parallel, so swapping the default logger is safe.
+func captureWarns(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+// judgeWarn is the start of the log line that names a judge failure on an answer.
+const judgeWarn = "ibac: judge failed on tool calls in the answer"

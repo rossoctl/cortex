@@ -13,8 +13,10 @@ import (
 	"github.com/rossoctl/cortex/core/parse/inference"
 )
 
-// refuseNote is the text that replaces a refused tool call.
+// refuseNote is the text that replaces a refused tool call. The judge's reason is usually
+// a sentence with its own period, so it is removed before the note adds one.
 func refuseNote(name, reason string) string {
+	reason = strings.TrimRight(strings.TrimSpace(reason), ".")
 	return "[The agent gateway refused this " + name + " call: " + reason + ". The command did not run.]"
 }
 

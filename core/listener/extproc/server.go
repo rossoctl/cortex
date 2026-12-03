@@ -74,6 +74,10 @@ type Server struct {
 	// sees only egress traffic.
 	OutboundOnly bool
 
+	// RecordAll records every outbound request and response, also one with no parsed
+	// extension, invocation or plugin data (listener.ext_proc_record_all).
+	RecordAll bool
+
 	// StampMaxNewPerMinute caps the sessions that X-Cortex-Session stamps may create
 	// per minute (session.stamp_max_new_per_minute). 0 means 30.
 	StampMaxNewPerMinute int
@@ -529,7 +533,7 @@ func (s *Server) recordOutboundResponseSession(pctx *pipeline.Context) {
 	// gate in recordInboundSession so outbound denials and plugin-public
 	// observability aren't dropped just because the response carried no
 	// MCP/Inference payload.
-	if ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
+	if s.RecordAll || ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
 		s.Sessions.Append(sid, ev)
 	}
 }
@@ -558,7 +562,7 @@ func (s *Server) recordOutboundSession(pctx *pipeline.Context, pinned string) {
 	sid := attribution.FiledSession(pinned, s.Sessions.ActiveSession)
 	ev := sessionevent.Request(pctx, pipeline.Outbound)
 	ev.Stamped = stamped(pctx)
-	if ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
+	if s.RecordAll || ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
 		s.Sessions.Append(sid, ev)
 	}
 }

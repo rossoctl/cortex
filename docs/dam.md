@@ -162,6 +162,7 @@ listener:
   ext_proc_addr: 127.0.0.1:9090
   session_api_addr: 127.0.0.1:9094
   ext_proc_outbound_only: true
+  ext_proc_record_all: true
   ext_proc_body_mode: full_duplex
   ext_proc_identity_header: "<the requester header that DAM's ext_authz sets>"
 session:
@@ -197,6 +198,10 @@ pipeline:
 - `listener.ext_proc_outbound_only: true`: the listener runs the outbound pipeline for
   every request and ignores `x-authbridge-direction`. Cortex refuses it when
   `pipeline.inbound` has plugins.
+- `listener.ext_proc_record_all: true`: the listener records every outbound request,
+  also the agent's own `curl` and `git`. Without it, the gateway records only model
+  calls, MCP calls and requests that a plugin marks. Each row takes memory, and disk in
+  the archive. A request with no session claim files under the active session.
 - `listener.ext_proc_body_mode: full_duplex`: the other value is `buffered`, the
   default. Cortex refuses other values. The Envoy filter below needs `full_duplex`.
 - `listener.ext_proc_max_body_bytes`: not set here. It is the largest body that
