@@ -1041,3 +1041,43 @@ func TestOnRequest_SetFactNone_IsNoIntent(t *testing.T) {
 		})
 	}
 }
+
+// An MCP call with no A2A intent is judged against the session's typed prompts.
+func TestOnRequest_TypedPromptsWhenNoA2A(t *testing.T) {
+	fj := &fakeJudge{verdict: "allow"}
+	p := newConfiguredIBAC(t, fj)
+	pctx := makePCtx(t)
+	pctx.Session = &pipeline.SessionView{ID: "s1"}
+	main := pipeline.SessionEvent{Seq: 1, Direction: pipeline.Outbound, Phase: pipeline.SessionRequest,
+		Client: &pipeline.EventClient{Name: "claude-code"},
+		Inference: &pipeline.InferenceExtension{Tools: []pipeline.InferenceTool{{Name: "Read"}},
+			Messages: []pipeline.InferenceMessage{{Role: "user", Content: "read the README"}}}}
+	pctx.SetSessionFacts(pipeline.SessionFacts{
+		LastIntent:   pipeline.SessionFact{State: pipeline.FactNone},
+		LastMainTurn: pipeline.SessionFact{State: pipeline.FactPresent, Event: &main},
+	})
+	if a := invokeOnRequest(p, pctx); a.Type != pipeline.Continue {
+		t.Fatalf("action = %v, want Continue", a.Type)
+	}
+	if fj.calls != 1 || fj.gotIntent != "[latest prompt]  read the README" {
+		t.Fatalf("judge calls = %d, intent = %q", fj.calls, fj.gotIntent)
+	}
+}
+
+func TestConfig_IntentDefaultsAndValidation(t *testing.T) {
+	p := NewIBAC()
+	if err := p.Configure(json.RawMessage(`{"judge_endpoint":"http://j","judge_model":"m","intent_recent_prompts":0}`)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if p.cfg.IntentRecentPrompts != 5 || p.cfg.IntentMaxChars != 4000 || p.cfg.JudgeToolCalls {
+		t.Errorf("defaults = %d, %d, %v; want 5, 4000, false", p.cfg.IntentRecentPrompts, p.cfg.IntentMaxChars, p.cfg.JudgeToolCalls)
+	}
+	for _, cfg := range []string{
+		`{"judge_endpoint":"http://j","judge_model":"m","intent_max_chars":100}`,
+		`{"judge_endpoint":"http://j","judge_model":"m","intent_recent_prompts":-1}`,
+	} {
+		if err := NewIBAC().Configure(json.RawMessage(cfg)); err == nil {
+			t.Errorf("Configure(%s) = nil, want an error", cfg)
+		}
+	}
+}
