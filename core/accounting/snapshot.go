@@ -91,7 +91,7 @@ func (h *Host) saveLoop() {
 // even that is large.
 func (h *Host) save() error {
 	now := h.now()
-	siblings := h.siblings.export(now)
+	siblings := h.siblings.Export(now)
 	siblingsRaw, serr := json.Marshal(siblings)
 	if serr != nil {
 		return serr
@@ -210,6 +210,6 @@ func (h *Host) restoreFrom(data []byte) error {
 	if err := h.trackers.Restore(f.State); err != nil {
 		return err
 	}
-	h.siblings.importFrom(f.Siblings, h.now())
+	h.siblings.Import(f.Siblings, h.now())
 	return nil
 }
