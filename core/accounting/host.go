@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/providerfacts"
 	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/config"
@@ -263,7 +264,7 @@ type Host struct {
 // ReadSetsTTLFunc reports whether a read sets the entry's TTL on this route (the keeper's own
 // readSetsTTL rule), so RequestEnd can set EntryFacts.Provider.ReadSetsTTL (accountant R# — see
 // internal/engine/compute.go's Provider.ReadSetsTTL doc) before it prices the request. provider is
-// Cortex's own wire-dialect classification (facts.Provider), the same one facts.For uses; a
+// Cortex's own wire-dialect classification (facts.Provider), the same one providerfacts.For uses; a
 // plugin that needs a richer provider enum (bschemas.ModelProvider) converts it itself —
 // core/accounting does not import context-guru. pinged is whether this request's thread carried
 // ping facts into this record (end's p.pinged).
@@ -704,7 +705,7 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	}
 	// The cache facts come from the bytes sent: the marks there are the ones the provider reads.
 	// forwarded is the billed copy (RequestEnd), so the marks are read from sent.
-	f := facts.For(provider, meta.Model, wire.AllMarksAsk1h(sent))
+	f := providerfacts.For(provider, meta.Model, wire.AllMarksAsk1h(sent))
 	// The thread's last ping, if one was sent since its previous request (design §5.8). Kept
 	// until Compute prices this request, so a request that books nothing leaves them.
 	if pf, ok := h.peekPing(meta.Session, thread.ID); ok {
@@ -862,7 +863,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	// second EndRequest (which overruleSibling may make) takes a fresh copy of the thread's
 	// state, so a lowering made before it would be lost (context-guru#1603).
 	h.overruleSibling(p, usage)
-	// THE BILLED TIER, NOT THE ASKED ONE. facts.For set the TTL from the marks before the
+	// THE BILLED TIER, NOT THE ASKED ONE. providerfacts.For set the TTL from the marks before the
 	// response, so a 1h ask that a gateway billed as 5m still reads 1h. The library would then
 	// judge the next requests by a 1h entry (cortex-wiring.md W6.6, accountant#56). LowerTTL
 	// must run before Compute, and only for a downgrade the bill proves.
