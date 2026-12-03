@@ -440,3 +440,88 @@ func TestProfileTagsForTest_MatchesThisBinary(t *testing.T) {
 			tags, cgo, want["-tags"], want["CGO_ENABLED"])
 	}
 }
+
+// portableNamedBinary is the built cortex under the name portable.ExecutableName, in a
+// directory of its own. A SYMLINK where the platform allows one, because that is the case
+// the name check has to survive: os.Executable resolves a symlink on Linux, so a check
+// written against it would see "cortex" and the link would do nothing. Windows gets a hard
+// link (a symlink there needs a privilege CI does not have), under the .exe spelling.
+func portableNamedBinary(t *testing.T) string {
+	t.Helper()
+	bin := buildCortexForTest(t)
+	named := filepath.Join(t.TempDir(), portable.ExecutableName)
+	link := os.Symlink
+	if runtime.GOOS == "windows" {
+		named += ".exe"
+		link = os.Link
+	}
+	if err := link(bin, named); err != nil {
+		t.Fatalf("naming the binary %s: %v", filepath.Base(named), err)
+	}
+	return named
+}
+
+// TestPortableNamed_TheNameTurnsPortableModeOn runs the real binary under the name
+// cortex-portable, with no --portable and no CORTEX_PORTABLE, and asserts it is the
+// PORTABLE path that ran -- not that the name check returns true, which
+// core/portable's tests already hold, but that both resolution points (cli.Main's
+// interception and serve's own flag set) reach it.
+func TestPortableNamed_TheNameTurnsPortableModeOn(t *testing.T) {
+	named := portableNamedBinary(t)
+	home, work := t.TempDir(), t.TempDir()
+	before, beforeWork := fingerprint(t, home), fingerprint(t, work)
+	env := append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "XDG_CACHE_HOME="+home,
+		"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+
+	// Bare, with nobody to answer the prompt: serve's resolution. It has to print the
+	// portable approval prompt naming the binary's name as what asked, and create nothing.
+	cmd := exec.Command(named)
+	cmd.Dir, cmd.Env = work, env
+	out, _ := cmd.CombinedOutput()
+	if want := "Cortex portable mode (the executable is named " + filepath.Base(named) + ")"; !strings.Contains(string(out), want) {
+		t.Errorf("a bare %s did not run portable mode; want %q in:\n%s", filepath.Base(named), want, out)
+	}
+	if cmd.ProcessState.ExitCode() == 0 {
+		t.Errorf("a bare %s with nobody to approve the directory exited 0:\n%s", filepath.Base(named), out)
+	}
+	if d := diffFingerprints(before, fingerprint(t, home)); len(d) > 0 {
+		t.Errorf("wrote under $HOME:\n  %s", strings.Join(d, "\n  "))
+	}
+	if d := diffFingerprints(beforeWork, fingerprint(t, work)); len(d) > 0 {
+		t.Errorf("created files without approval:\n  %s", strings.Join(d, "\n  "))
+	}
+}
+
+// TestPortableNamed_RefusesPortableFalse: under the name, --portable=false is refused at
+// both resolution points rather than obeyed. Obeyed, `cortex-portable --portable=false
+// --local --write-config` would write an install's config under $HOME from a binary whose
+// name promises it writes nothing there; the fingerprint is what proves it did not.
+func TestPortableNamed_RefusesPortableFalse(t *testing.T) {
+	named := portableNamedBinary(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"serve's flag set", []string{"--portable=false", "--local", "--write-config"}},
+		{"a command", []string{"--portable=false", "exec", "--", "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			before := fingerprint(t, home)
+			cmd := exec.Command(named, tc.args...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home,
+				"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+			out, _ := cmd.CombinedOutput()
+			if cmd.ProcessState.ExitCode() == 0 {
+				t.Errorf("%s %s exited 0:\n%s", filepath.Base(named), strings.Join(tc.args, " "), out)
+			}
+			if !strings.Contains(string(out), "run cortex instead") {
+				t.Errorf("the refusal does not say to run cortex instead:\n%s", out)
+			}
+			if d := diffFingerprints(before, fingerprint(t, home)); len(d) > 0 {
+				t.Errorf("wrote under $HOME before refusing:\n  %s\n%s", strings.Join(d, "\n  "), out)
+			}
+		})
+	}
+}

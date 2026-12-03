@@ -664,3 +664,129 @@ func TestPortableConfig_NamesOnlyRegisteredPlugins(t *testing.T) {
 		last = at
 	}
 }
+
+// TestIsPortableExecutable holds which names make a binary portable by itself. The name
+// check runs before any dispatch, on every invocation, so a name it was not meant to claim
+// would turn an ordinary cortex into a portable one: the false cases matter as much as
+// the true ones.
+func TestIsPortableExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		argv0 string
+		want  bool
+	}{
+		{"cortex-portable", true},
+		{"./cortex-portable", true},
+		{"/Users/me/bin/cortex-portable", true},
+		{"cortex-portable.exe", true},
+		{"cortex-portable.EXE", true},
+		// The rollback a portable update leaves beside itself (<self>-old), on both
+		// spellings of self: it has to stay portable, or rolling back reaches an install.
+		{"cortex-portable-old", true},
+		{"cortex-portable.exe-old", true},
+
+		{"cortex", false},
+		{"/usr/local/bin/cortex", false},
+		{"agentop", false},
+		{"cortex-old", false},
+		{"cortex-portable-dev", false},
+		{"my-cortex-portable", false},
+		{"cortex-portable2", false},
+		{"cortex-portable.sh", false},
+		{"cortex-portable-old-old", false},
+		{"Cortex-Portable", false},
+		{"/tmp/cortex-portable/cortex", false}, // the DIRECTORY's name is not the binary's
+		{"", false},
+	} {
+		if got := IsPortableExecutable(tc.argv0); got != tc.want {
+			t.Errorf("IsPortableExecutable(%q) = %v, want %v", tc.argv0, got, tc.want)
+		}
+	}
+}
+
+// TestPortableResolveNamed_TheNameAlwaysTurnsItOn: under ExecutableName portable mode is
+// on whatever the environment says, and an explicit --portable=false is refused rather
+// than obeyed (it would run the installing path from a binary whose name promises not to)
+// or ignored (the person would believe they had reached an install).
+func TestPortableResolveNamed_TheNameAlwaysTurnsItOn(t *testing.T) {
+	const self = "/home/me/bin/cortex-portable"
+	for _, tc := range []struct {
+		name         string
+		flagGiven    bool
+		flagValue    bool
+		env          string
+		envSet       bool
+		wantErr      string
+		wantOverride bool
+	}{
+		{name: "nothing else"},
+		{name: "flag true", flagGiven: true, flagValue: true},
+		{name: "env true", env: "true", envSet: true},
+		{name: "env empty is unset", env: "", envSet: true},
+		{name: "env false is overridden, out loud", env: "false", envSet: true, wantOverride: true},
+		{name: "env 0 is overridden, out loud", env: "0", envSet: true, wantOverride: true},
+		{name: "flag false is refused", flagGiven: true, flagValue: false, wantErr: "run cortex instead"},
+		{
+			name: "flag false is refused over env true", flagGiven: true, flagValue: false,
+			env: "true", envSet: true, wantErr: "run cortex instead",
+		},
+		{name: "bad env is still refused", env: "yes", envSet: true, wantErr: EnvVar},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveNamed(self, tc.flagGiven, tc.flagValue, tc.env, tc.envSet)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("ResolveNamed = %+v, nil; want an error containing %q", got, tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error %q does not contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ResolveNamed: %v", err)
+			}
+			if !got.On {
+				t.Fatal("On = false: a binary named cortex-portable must always run portable mode")
+			}
+			if !strings.Contains(got.Why, ExecutableName) {
+				t.Errorf("Why = %q; want it to name %s, so the prompt and the log line say what "+
+					"asked for portable mode", got.Why, ExecutableName)
+			}
+			if (got.Override != "") != tc.wantOverride {
+				t.Errorf("Override = %q, want set=%v", got.Override, tc.wantOverride)
+			}
+		})
+	}
+}
+
+// TestPortableResolveNamed_AnyOtherNameIsResolve: for every name that is not
+// ExecutableName, ResolveNamed is exactly Resolve. This is the off case's guarantee
+// carried through the new entry point -- every existing precedence rule, unchanged.
+func TestPortableResolveNamed_AnyOtherNameIsResolve(t *testing.T) {
+	type in struct {
+		flagGiven, flagValue bool
+		env                  string
+		envSet               bool
+	}
+	var inputs []in
+	for _, fg := range []bool{false, true} {
+		for _, fv := range []bool{false, true} {
+			for _, e := range []struct {
+				v   string
+				set bool
+			}{{"", false}, {"", true}, {"true", true}, {"false", true}, {"yes", true}} {
+				inputs = append(inputs, in{fg, fv, e.v, e.set})
+			}
+		}
+	}
+	for _, argv0 := range []string{"cortex", "/usr/local/bin/cortex", "agentop", "cortex-portable-dev", ""} {
+		for _, i := range inputs {
+			want, wantErr := Resolve(i.flagGiven, i.flagValue, i.env, i.envSet)
+			got, gotErr := ResolveNamed(argv0, i.flagGiven, i.flagValue, i.env, i.envSet)
+			if got != want || (gotErr == nil) != (wantErr == nil) {
+				t.Errorf("ResolveNamed(%q, %+v) = %+v, %v; Resolve = %+v, %v",
+					argv0, i, got, gotErr, want, wantErr)
+			}
+		}
+	}
+}

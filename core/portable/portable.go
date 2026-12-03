@@ -18,6 +18,7 @@ package portable
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -207,10 +208,81 @@ func onOff(b bool) string {
 	return "off"
 }
 
-// ResolveFromEnv is Resolve reading the process environment, for the ordinary call.
+// ExecutableName is the name that makes a cortex binary portable by itself: a copy,
+// hard link or symlink of cortex called cortex-portable runs portable mode on every
+// invocation, as if --portable were always given. It is a third way to ask, beside the
+// flag and EnvVar, for someone who keeps one binary for portable use and wants every
+// command it runs -- `cortex-portable exec -- claude`, `cortex-portable rm` -- to be the
+// portable one without having to remember the flag in front of each.
+const ExecutableName = "cortex-portable"
+
+// IsPortableExecutable reports whether argv0 names ExecutableName.
+//
+// argv0 is os.Args[0], NOT os.Executable(): a symlink called cortex-portable pointing at
+// an ordinary cortex has to count, and os.Executable resolves symlinks on Linux, where it
+// would answer "cortex" and the link would do nothing.
+//
+// Two suffixes are tolerated, and no others. ".exe", because that is the Windows spelling
+// of the same name. "-old", because a portable update keeps the replaced binary beside
+// itself as <self>-old (portableReplaceSelf in cmd/agentop/cli), and running that file is
+// the documented way back from an update that does not start: a rollback that silently
+// stopped being portable would act on an installed Cortex instead. Anything else --
+// cortex-portable-dev, my-cortex-portable -- is not the name, so this cannot claim a
+// binary by accident.
+func IsPortableExecutable(argv0 string) bool {
+	name := filepath.Base(argv0)
+	name = strings.TrimSuffix(name, "-old")
+	if ext := filepath.Ext(name); strings.EqualFold(ext, ".exe") {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return name == ExecutableName
+}
+
+// ResolveNamed is Resolve for a binary that may be called ExecutableName.
+//
+// Under that name portable mode is ALWAYS ON. The name is a choice made once, on disk, by
+// whoever named the file, so it outranks both the environment and the flag:
+//
+//   - An explicit --portable=false is REFUSED, not obeyed and not ignored. Obeyed, a
+//     binary whose name promises portable mode would run the installing path; ignored,
+//     the person who typed it would believe they had reached an install. The error says
+//     to run cortex instead, which is the binary that can do it.
+//   - CORTEX_PORTABLE=false is overridden and the override is reported, exactly as the
+//     flag's override of the variable is: an exported variable is invisible, so a run
+//     that ignores it says so.
+//   - An unreadable CORTEX_PORTABLE is still an error, for the reason
+//     TestPortableResolve_RefusesAnUnreadableEnvValue gives: the typo would survive into
+//     every run that does not happen to be under this name.
+//
+// For any other name this is Resolve, unchanged.
+func ResolveNamed(argv0 string, flagGiven, flagValue bool, env string, envSet bool) (Request, error) {
+	if !IsPortableExecutable(argv0) {
+		return Resolve(flagGiven, flagValue, env, envSet)
+	}
+	// Resolve with no flag is the environment's answer alone, and the validation of it.
+	envReq, err := Resolve(false, false, env, envSet)
+	if err != nil {
+		return Request{}, err
+	}
+	name := filepath.Base(argv0)
+	if flagGiven && !flagValue {
+		return Request{}, fmt.Errorf("--portable=false: this binary is named %s, which always runs "+
+			"portable mode; run cortex instead to reach an installed Cortex", name)
+	}
+	r := Request{On: true, Why: "the executable is named " + name}
+	if envSet && strings.TrimSpace(env) != "" && !envReq.On {
+		r.Override = fmt.Sprintf("this binary is named %s, which wins over %s=%s in the environment; "+
+			"portable mode is on for this run", name, EnvVar, env)
+	}
+	return r, nil
+}
+
+// ResolveFromEnv is ResolveNamed reading the process's own name and environment, for the
+// ordinary call. Both callers -- cli.Main's interception and serve's own flag set -- come
+// through here, which is what makes the name reach every command.
 func ResolveFromEnv(flagGiven, flagValue bool) (Request, error) {
 	v, ok := os.LookupEnv(EnvVar)
-	return Resolve(flagGiven, flagValue, v, ok)
+	return ResolveNamed(os.Args[0], flagGiven, flagValue, v, ok)
 }
 
 // FlagTokens are the exact first-word spellings cli.Main recognises as a portable
