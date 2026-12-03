@@ -55,8 +55,8 @@ calls. We measured only Claude Code.
    ```
 
    openrc reads `supervise_daemon_args` only with `supervisor=supervise-daemon`.
-   Without that line, `rc-service start` blocks on the foreground `cortex`, and
-   `HOME` is not set.
+   DAM's `/etc/rc/user/rc.conf` already makes it the default for user services. The
+   line keeps the script correct without that default.
 
 4. Make it executable: `chmod 755 ~/.config/rc/init.d/cortex`. A new file gets mode
    0644, and `rc-service` cannot run it.
@@ -72,7 +72,6 @@ listener:
   stamp_attribution: true                  # only for the third way: both
 tls_bridge:
   passthrough_hosts: []
-  upstream_ca_bundle: /run/platform/ca-certificates.crt
 metrics_push:
   enabled: false
 ```
@@ -92,10 +91,6 @@ metrics_push:
   the package registries are on the built-in passthrough list. To see and tag them,
   bridge every host. The empty list intercepts every host except
   `passthrough_hosts_extra`.
-- `tls_bridge.upstream_ca_bundle`: extra roots that Cortex trusts, together with the
-  system roots, when it opens TLS again to the upstream. The gateway decrypts traffic
-  with DAM's CA. The service gets no `SSL_CERT_FILE`, so without this field Cortex
-  trusts only the system roots. If DAM's CA is not in them, each bridged call fails.
 - `metrics_push.enabled: false`: the built-in local config pushes metrics to
   `cortex-central`. In a DAM VM, that push goes out through the gateway, and DAM's gate
   asks a human to approve it.
@@ -253,10 +248,10 @@ Cortex refuses `trusted_requesters` and `judge_failure` without `refuse_tool_cal
 
 When IBAC cannot rebuild an answer, the client gets `502 ibac.rewrite_failed`. IBAC
 also gives this error for a compressed answer, an answer with a `Content-Encoding`. So
-the answer must reach `ext_proc` uncompressed. When IBAC runs, Cortex removes
-`Accept-Encoding` from the request, so the upstream sends the answer uncompressed. The
-502 occurs only when the upstream ignores that, or when an Envoy filter after `ext_proc`
-compresses the answer.
+the answer must reach `ext_proc` uncompressed. With `refuse_tool_calls: true`, Cortex
+removes `Accept-Encoding` from each model, MCP or A2A request, so the upstream sends the
+answer uncompressed. The 502 occurs only when the upstream ignores that, or when an
+Envoy filter after `ext_proc` compresses the answer.
 
 ### The Envoy filter and cluster
 
