@@ -98,3 +98,19 @@ func TestNoRecord_OlderProxyAndUsageErrors(t *testing.T) {
 		t.Fatalf("usage errors sent %d requests", n-before)
 	}
 }
+
+// The root usage advertises `cortex norecord`, so its --help must name itself that way. #2315
+// rewrote every other command's text and missed this one, and nothing failed.
+func TestNoRecord_HelpNamesCortex(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := runNoRecord([]string{"--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, want 0; stderr:\n%s", code, stderr.String())
+	}
+	help := stderr.String()
+	if !strings.Contains(help, "cortex norecord --yes SESSION") {
+		t.Errorf("--help does not name `cortex norecord`:\n%s", help)
+	}
+	if strings.Contains(help, "agentop") {
+		t.Errorf("--help still says agentop:\n%s", help)
+	}
+}

@@ -833,5 +833,5 @@ func TestTranslate_CodexStateRefused(t *testing.T) {
 
 func TestTranslate_CodexCompactRefused(t *testing.T) {
 	assertCodexRefused(t, `{"model":"gpt-5","input":[{"type":"message","role":"user","content":"hi"},{"type":"compaction_trigger"}]}`,
-		"Cortex cannot compact a Codex conversation on this server. Start a new Codex session, or move this agent to an OpenAI server with agentop server use.")
+		"Cortex cannot compact a Codex conversation on this server. Start a new Codex session, or move this agent to an OpenAI server with cortex server use.")
 }

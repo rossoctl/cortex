@@ -20,30 +20,30 @@ const norecordTimeout = 30 * time.Second
 // mid-session): DELETE /v1/sessions/{id}?norecord=1, the erase route with its guards.
 //
 // TWO STEPS, the second with --yes: the first says what would be erased and changes nothing. An
-// erase cannot be undone, and inside Claude Code (`! agentop norecord <id>`) there is no prompt to
+// erase cannot be undone, and inside Claude Code (`! cortex norecord <id>`) there is no prompt to
 // answer, so --yes is the confirmation.
 func runNoRecord(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("agentop norecord", flag.ContinueOnError)
+	fs := flag.NewFlagSet("cortex norecord", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	yes := fs.Bool("yes", false, "stop the recording and erase; without it, only say what would be erased")
 	endpoint := fs.String("endpoint", "",
 		"session API URL of the proxy (default: the Cortex installed on this machine)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop norecord — stop recording a session, and erase what Cortex holds of it
+		fmt.Fprint(stderr, `cortex norecord — stop recording a session, and erase what Cortex holds of it
 
 Usage:
-  agentop norecord SESSION          say what would be erased; changes nothing
-  agentop norecord --yes SESSION    stop recording SESSION and erase it
+  cortex norecord SESSION          say what would be erased; changes nothing
+  cortex norecord --yes SESSION    stop recording SESSION and erase it
 
-SESSION is the session's id, as agentop's Sessions pane and "agentop export" show it. For
+SESSION is the session's id, as the viewer's Sessions pane and "cortex export" show it. For
 Claude Code it is Claude Code's own session id. Inside Claude Code:
-  ! agentop norecord --yes <id>
+  ! cortex norecord --yes <id>
 
 Cortex erases the session, in memory and on disk, as the Sessions pane's x does, and keeps
 none of its later calls in the session archive: the session's next requests are still
 answered, and shown live, but not recorded. That lasts, also across a restart and however
 long the session waits, until the session is erased again (x) or all sessions are cleared
-(X), and an "agentop import" refuses the session meanwhile. The cost ledger and usage totals are kept: they hold no content.
+(X), and an "cortex import" refuses the session meanwhile. The cost ledger and usage totals are kept: they hold no content.
 
 Not erased: the agent's own transcript (Claude Code's ~/.claude/projects/.../<id>.jsonl)
 is the agent's file, not Cortex's.
@@ -53,7 +53,7 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 		fmt.Fprintln(stderr, "\nFlags:")
 		fs.PrintDefaults()
 	}
-	// Flags before or after the session: `agentop norecord <id> --yes` is how it reads aloud.
+	// Flags before or after the session: `cortex norecord <id> --yes` is how it reads aloud.
 	var ids []string
 	for rest := args; ; {
 		if err := fs.Parse(rest); err != nil {
@@ -68,7 +68,7 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 		ids, rest = append(ids, fs.Arg(0)), fs.Args()[1:]
 	}
 	if len(ids) != 1 || ids[0] == "" {
-		fmt.Fprintln(stderr, "agentop norecord: name one session: agentop norecord [--yes] SESSION")
+		fmt.Fprintln(stderr, "cortex norecord: name one session: cortex norecord [--yes] SESSION")
 		return 2
 	}
 	id := ids[0]
@@ -77,8 +77,8 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 		target = localSessionEndpoint()
 	}
 	if target == "" {
-		fmt.Fprintln(stderr, "agentop norecord: no --endpoint given and no local Cortex is configured")
-		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
+		fmt.Fprintln(stderr, "cortex norecord: no --endpoint given and no local Cortex is configured")
+		fmt.Fprintln(stderr, "  is Cortex installed and running? `cortex service status`")
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), norecordTimeout)
@@ -86,7 +86,7 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 	client := apiclient.New(target)
 	conversation := session.IsConversation(id)
 	if !conversation {
-		fmt.Fprintf(stderr, "agentop norecord: %q is a shared bucket, not one conversation: Cortex never stops recording it.\n"+
+		fmt.Fprintf(stderr, "cortex norecord: %q is a shared bucket, not one conversation: Cortex never stops recording it.\n"+
 			"  Erase it with the Sessions pane's x instead.\n", id)
 		return 2
 	}
@@ -94,7 +94,7 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 	if !*yes {
 		list, err := client.ListSessionsArchived(ctx)
 		if err != nil {
-			fmt.Fprintf(stderr, "agentop norecord: %v\n", err)
+			fmt.Fprintf(stderr, "cortex norecord: %v\n", err)
 			return 1
 		}
 		for _, s := range list.Sessions {
@@ -112,13 +112,13 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 	res, err := client.StopRecording(ctx, id, true)
 	switch {
 	case errors.Is(err, apiclient.ErrNoRecordUnsupported):
-		fmt.Fprintf(stderr, "agentop norecord: %v\n", err)
+		fmt.Fprintf(stderr, "cortex norecord: %v\n", err)
 		return 1
 	case err != nil:
-		fmt.Fprintf(stderr, "agentop norecord: nothing changed: %v\n", err)
+		fmt.Fprintf(stderr, "cortex norecord: nothing changed: %v\n", err)
 		return 1
 	case res.ArchiveError != "":
-		fmt.Fprintf(stderr, "agentop norecord: stopped recording session %s and erased it from memory, but not from disk: %s\n",
+		fmt.Fprintf(stderr, "cortex norecord: stopped recording session %s and erased it from memory, but not from disk: %s\n",
 			id, res.ArchiveError)
 		return 1
 	}
@@ -126,8 +126,8 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 		// Nothing was held under the id: most often a mistyped id, and then the real session is
 		// still recorded. Said so, on stderr, though the mark is set.
 		fmt.Fprintf(stdout, "Cortex held nothing of session %s; its calls will not be recorded from now on.\n", id)
-		fmt.Fprintln(stderr, "agentop norecord: no session by that id was recorded yet. If the id is mistyped, the session you meant is still recorded:")
-		fmt.Fprintln(stderr, "  check the id on agentop's Sessions pane, or run `agentop norecord ID` without --yes to see what it would erase")
+		fmt.Fprintln(stderr, "cortex norecord: no session by that id was recorded yet. If the id is mistyped, the session you meant is still recorded:")
+		fmt.Fprintln(stderr, "  check the id on the viewer's Sessions pane, or run `cortex norecord ID` without --yes to see what it would erase")
 		return 0
 	}
 	disk := ""
