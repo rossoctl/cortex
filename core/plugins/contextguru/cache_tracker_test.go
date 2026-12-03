@@ -20,8 +20,9 @@ import (
 // registered name); the test puts it in the plugin's pipeline directly.
 
 type cacheSeen struct {
-	cold   bool
-	idleMs int64
+	cold         bool
+	idleMs       int64
+	maxCachedIdx int
 }
 
 var (
@@ -36,7 +37,7 @@ func (cacheProbe) Enabled(*cgcomponents.Ctx) bool { return true }
 func (cacheProbe) Reformat(_ *bschemas.BifrostChatRequest, _ *cgcomponents.Report, c *cgcomponents.Ctx) error {
 	cacheProbeMu.Lock()
 	defer cacheProbeMu.Unlock()
-	cacheProbeSeen = append(cacheProbeSeen, cacheSeen{cold: c.ColdCache, idleMs: c.IdleMs})
+	cacheProbeSeen = append(cacheProbeSeen, cacheSeen{cold: c.ColdCache, idleMs: c.IdleMs, maxCachedIdx: c.MaxCachedIdx})
 	return nil
 }
 

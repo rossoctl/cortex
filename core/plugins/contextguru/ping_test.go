@@ -12,6 +12,7 @@ import (
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/model"
@@ -253,4 +254,35 @@ func TestPingEmitter_PassesATimeoutWithItsProjectedCost(t *testing.T) {
 			t.Errorf("%s = %v, want %v (all: %v)", k, got[k], v, got)
 		}
 	}
+}
+
+// A ping must seed the restart grace (rossoctl/cortex#2277 item 1), the same as a real finished
+// request: KeepAlivePing calls markSeen with the report's own session/thread, under the exact key
+// lastThreadSeen later answers modes.Tracker.SetLastSeen with.
+func TestPingEmitter_SeedsTheRestartGrace(t *testing.T) {
+	// Not "s1": the restart-grace record (rossoctl/cortex#2277 item 1) now persists on disk for
+	// the life of the whole test binary, keyed by session, and many unrelated tests ping "s1".
+	const session = "s2277-pingemitter-seeds-grace"
+	p := configured(t, collapseEngine)
+	pctx := finishedPctx(200, pipeline.AgentRoleMain)
+	em := p.pingEmitter(pctx, session).(cgcomponents.KeepAliveEmitter)
+
+	ts := time.Now().Add(-5 * time.Second)
+	em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: session, Model: "claude-sonnet-5",
+		CacheRead: 48_000, Output: 1, Status: 200, TS: ts.UnixMilli(), Window: ts})
+
+	at, known, have := p.lastThreadSeen(thread.Key(session, ""))
+	if !have || !known {
+		t.Fatalf("lastThreadSeen(%q) = known=%v have=%v, want both true after a ping", thread.Key(session, ""), known, have)
+	}
+	if got := time.UnixMilli(at); got.Before(ts.Add(-time.Second)) || got.After(ts.Add(time.Second)) {
+		t.Errorf("lastThreadSeen recorded %v, want close to the ping's start %v", got, ts)
+	}
+}
+
+// A ping the host never built a markSeen callback for (a test's bare pingEmitter{}) must not
+// panic: markSeen is nil exactly like a test that builds the struct directly, same as acct and
+// client are left nil elsewhere in this file.
+func TestPingEmitter_WithNoMarkSeenDoesNotPanic(t *testing.T) {
+	pingEmitter{}.KeepAlivePing(cgcomponents.KeepAliveReport{Session: "s1", Status: 200})
 }

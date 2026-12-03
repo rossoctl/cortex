@@ -24,6 +24,10 @@ type pingEmitter struct {
 	// and facts are that thread's. Not the report's keeper thread, whose id ("a:<agent>") is the
 	// keeper's own form and names no accountant thread.
 	thread string
+	// markSeen is ContextGuru.markThreadSeen (rossoctl/cortex#2277 item 1): a ping refreshed the
+	// provider's entry, so it must seed the restart grace exactly as a real request does. nil in
+	// a test that builds a pingEmitter directly.
+	markSeen func(session, threadID string, t time.Time)
 }
 
 // pingEmitter is the emitter for the keep-alive entry pctx establishes.
@@ -40,7 +44,7 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 		acct = nil
 	}
 	return pingEmitter{acct: acct, session: pctx.SessionID, client: pctx.ClientInfo(), host: pctx.Host,
-		thread: accounting.ThreadOf(pctx).ID}
+		thread: accounting.ThreadOf(pctx).ID, markSeen: p.markThreadSeen}
 }
 
 // KeepAlivePing logs the ping and hands it to the accountant host, which refuses it, prices it,
@@ -48,6 +52,9 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 // context-guru type, so the conversion happens here: core/accounting sees only accountant types.
 func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	e.logEmitter.KeepAlivePing(r)
+	if e.markSeen != nil {
+		e.markSeen(r.Session, r.Thread, pingStart(r))
+	}
 	if e.acct == nil || e.session == "" {
 		return
 	}

@@ -151,3 +151,55 @@ func TestErase_DropsTheForwardedBody(t *testing.T) {
 		t.Error("EraseAllSessions left a forwarded body")
 	}
 }
+
+// The restart-grace record (threadSeenTable, rossoctl/cortex#2277 item 1) lives in the same
+// context-guru-state.db file as the session state, keyed by session, so an erase must remove it
+// too: a reused session id must not read as recently seen (review finding on #2295).
+func TestErase_DropsTheRestartGraceRecord(t *testing.T) {
+	p := freshPlugin(t)
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	now := time.Now()
+	p.markThreadSeen("s-erase-1", "", now)
+	p.markThreadSeen("s-erase-1", "sub", now)
+	p.markThreadSeen("s-erase-2", "", now)
+
+	if err := p.EraseSession(context.Background(), "s-erase-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, have := p.lastThreadSeen("s-erase-1"); have {
+		t.Error("the erased session's own thread is still in the restart-grace table")
+	}
+	if _, _, have := p.lastThreadSeen("s-erase-1\x00sub"); have {
+		t.Error("the erased session's subagent thread is still in the restart-grace table")
+	}
+	if _, _, have := p.lastThreadSeen("s-erase-2"); !have {
+		t.Error("EraseSession for s-erase-1 removed another session's restart-grace record")
+	}
+
+	if err := p.EraseAllSessions(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, have := p.lastThreadSeen("s-erase-2"); have {
+		t.Error("EraseAllSessions left a restart-grace record")
+	}
+}
+
+// Without this, threadSeenTable gained one row per (session, thread) ever seen and never lost
+// one -- the state database's own rows are pruned after cgstore.DefaultDiskRetention, but this
+// table only grew (review finding on #2295). pruneThreadSeen runs once per instance, from Init.
+func TestThreadSeenIsPrunedAtInit(t *testing.T) {
+	p := freshPlugin(t)
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	now := time.Now()
+	p.markThreadSeen("s-old", "", now.Add(-cgstore.DefaultDiskRetention-time.Hour))
+	p.markThreadSeen("s-recent", "", now.Add(-time.Hour))
+
+	second := freshPlugin(t)
+	t.Cleanup(func() { _ = second.Shutdown(context.Background()) })
+	if _, _, have := second.lastThreadSeen("s-old"); have {
+		t.Error("a row older than DefaultDiskRetention survived Init's prune")
+	}
+	if _, _, have := second.lastThreadSeen("s-recent"); !have {
+		t.Error("Init's prune removed a row still inside DefaultDiskRetention")
+	}
+}

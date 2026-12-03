@@ -330,14 +330,16 @@ type ContextGuru struct {
 	// and the time of each thread's last request. Without it the engine cannot tell how long a
 	// thread was idle, so it reads every request as warm (IdleMs -1, ColdCache false) and the
 	// sweep never applies a held answer (rossoctl/cortex#2277, rossoctl/context-guru#1611). One per
-	// plugin instance, like threads. Set by Configure.
+	// plugin instance, like threads. Set by Configure, which also gives it a last-seen lookup
+	// (lastThreadSeen, below) backed by p.store.
 	//
-	// It has no last-seen lookup (modes.Tracker.SetLastSeen). After a restart or a reload, the
-	// tracker's start-time rule answers for a thread it has not seen yet, and the engine still reads
-	// the thread's last request from the on-disk store, so the cold verdict holds across it. The two
-	// can disagree: on a 1-hour entry whose request body asks for 5 minutes, a request 5 to 60 minutes
-	// after a restart reads as warm with no cached prefix, so the engine may rewrite a prefix the
-	// provider still holds (opt-in 1-hour strategies only; rossoctl/cortex#2281).
+	// Its last-seen lookup only covers a thread under its own session id, never under the
+	// content-derived alias a headerless turn of the same conversation can arrive under (unlike
+	// the engine's own alias-widened idle/cold reading, apply.go's aliasSeenWrite). On a 1-hour
+	// entry whose request body asks for 5 minutes, a request 5 to 60 minutes after a restart can
+	// still read as warm with no cached prefix if the lookup has no record under either id, so the
+	// engine may rewrite a prefix the provider still holds (opt-in 1-hour strategies only;
+	// rossoctl/cortex#2281).
 	cache *modes.Tracker
 	// now is the engine's clock (apply.Opts.Now). Nil means time.Now. A test sets it to move a thread
 	// past its cache lifetime without waiting.
@@ -441,6 +443,11 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	p.cfg = decoded
 	p.threads = thread.New()
 	p.cache = modes.NewTracker(0)
+	// Seeds the restart grace from p.store (rossoctl/cortex#2277 item 1): without this, a fresh
+	// Tracker after a restart or a config reload knows no thread, so modes.Tracker's #759
+	// start-time rule alone decides every thread's first request -- a thread a keep-alive ping
+	// kept warm seconds ago reads exactly like one that has sat idle since this process started.
+	p.cache.SetLastSeen(p.lastThreadSeen)
 
 	// Engine config: default to the xhigh preset when none is supplied. xhigh includes the
 	// model-calling components (cache_aware_summarizer, extract_llm, extract_llm_sweep). They act
@@ -682,6 +689,9 @@ func (p *ContextGuru) Init(context.Context) error {
 	if old := p.stateDisk.Swap(attachStateDB(p.store, p.stateDB, p.statePath)); old != nil {
 		_ = old.Close()
 	}
+	// Once per instance, not once per request: threadSeenTable only grows (one row per
+	// session-thread ever seen), and nothing else prunes it (review finding on #2295).
+	pruneThreadSeen(p.stateDB, p.wallNow().UnixMilli())
 	registerLive(p) // an erase now reaches this instance; see liveInstances
 	if p.keeper != nil {
 		p.keeper.Start()
@@ -1070,6 +1080,12 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 	if sid != "" {
 		p.stashSent(pctx)
 		p.finishEngine(pctx)
+		// Independent of keep-alive: a thread's own real requests must seed the restart grace
+		// too, not just pings (rossoctl/cortex#2277 item 1). th is the same session/id pair
+		// OnRequest's BodyOpts call keyed this request's Tracker entry under.
+		if th := pipeline.GetState[cgThread](pctx, cgThreadStateKey); th != nil {
+			p.markThreadSeen(th.session, th.id, p.wallNow())
+		}
 	}
 	p.finishDefer(pctx)
 	if p.keeper == nil || pipeline.GetState[kaShadow](pctx, kaShadowStateKey) != nil {
@@ -1341,4 +1357,59 @@ func (p *ContextGuru) engineNow() time.Time {
 		return time.Time{}
 	}
 	return p.now()
+}
+
+// wallNow is p.now when a test set it, else the real clock -- unlike engineNow, never zero, because
+// markThreadSeen needs an actual timestamp to write, not "let the callee default it."
+func (p *ContextGuru) wallNow() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// lastThreadSeen is modes.Tracker's SetLastSeen lookup (wired in Configure). key is exactly
+// thread.Key(session, threadID), built the same way markThreadSeen built it when it wrote the
+// record: the Tracker itself builds this key (apply.go's turnKey/graceAliasKey) from a session id
+// (or, for a headerless turn, the content alias) and the thread id, so no translation happens
+// here. have=false for a key markThreadSeen never wrote, or with no state database to read from,
+// reads as "really new thread," same as having no lookup at all (modes.Tracker's #759 start-time
+// rule then answers instead, inside lastThreadSeen's own fail-open contract).
+//
+// This reads p.stateDB directly, not p.store: context-guru's own store.Disk refuses any key
+// outside its fixed prefix allowlist (store.StatePrefixes), so a key under this plugin's own
+// prefix would stay in memory only and never survive a restart or a config reload -- the one
+// thing this lookup exists for (review finding on #2295). p.stateDB is the same SQLite file
+// context-guru's own session_state table lives in, in a table of this plugin's own that
+// context-guru never reads or writes.
+func (p *ContextGuru) lastThreadSeen(key string) (atMs int64, known, have bool) {
+	if p.stateDB == nil || !ensureThreadSeenTable(p.stateDB) {
+		return 0, false, false
+	}
+	var at int64
+	if err := p.stateDB.QueryRow(`SELECT at_ms FROM `+threadSeenTable+` WHERE thread_key = ?`, key).Scan(&at); err != nil {
+		return 0, false, false
+	}
+	return at, true, true
+}
+
+// markThreadSeen records that session's threadID thread was active at t -- the fact
+// lastThreadSeen reads back after a restart or a config reload. session is the id the Tracker
+// itself keyed the thread under for this request or ping: OnFinish passes the session cgThread
+// recorded (res.Trace.Session, set in OnRequest from the engine's own apply.Trace), and a
+// keep-alive ping passes its own KeepAliveReport.Session, the id its Record was filed under.
+//
+// The write is monotone (MAX, never a plain overwrite): a slower ping landing after a newer real
+// request already wrote a later time must not move the clock backwards. With no state database
+// the record cannot survive a restart anyway, so nothing is written; the Tracker's own in-memory
+// record already covers this process's own lifetime.
+func (p *ContextGuru) markThreadSeen(session, threadID string, t time.Time) {
+	if p.stateDB == nil || session == "" || t.IsZero() || !ensureThreadSeenTable(p.stateDB) {
+		return
+	}
+	if _, err := p.stateDB.Exec(`INSERT INTO `+threadSeenTable+`(thread_key, at_ms) VALUES (?, ?)
+		ON CONFLICT(thread_key) DO UPDATE SET at_ms = MAX(at_ms, excluded.at_ms)`,
+		thread.Key(session, threadID), t.UnixMilli()); err != nil {
+		slog.Warn("context-guru: could not record the thread's restart-grace activity", "error", err)
+	}
 }
