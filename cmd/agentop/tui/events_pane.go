@@ -121,6 +121,8 @@ type eventRow struct {
 	// quiet is rowQuiet's answer for an exchange row, so the row's ink moves with it when
 	// sortEventRows reorders the rows.
 	quiet bool
+	// keyMark is set on the tool row whose DURATION is its group's sort key (#2202).
+	keyMark bool
 }
 
 // invocations returns every plugin invocation the row's ACTION/PLUGIN cell and the inactive
@@ -144,6 +146,8 @@ func (m *model) eventRowKinds(n int) []eventRowKind {
 	kinds := make([]eventRowKind, n)
 	for i, vr := range m.visibleRows[:min(len(m.visibleRows), n)] {
 		switch {
+		case vr.tool != nil && vr.keyMark:
+			kinds[i] = eventRowToolKey
 		case vr.tool != nil:
 			kinds[i] = eventRowTool
 		case vr.quiet:
@@ -431,11 +435,27 @@ func (m *model) rebuildEventsTable() {
 		// tools left their exchange, and on a column with no tool value they all
 		// collected at one end of the table.
 		//
+		// On DURATION the group's key is the largest DURATION of its rows, and the tool
+		// that sets it gets the mark (#2202). Strict less: a tie keeps the exchange, or
+		// the first tool. On every other column the key is the exchange's own value.
+		//
 		// Member rows take the block branch above and never reach this — safe
 		// because blocks exist only while no sort is active (see the collection
 		// above), so a row the sort needs cannot be skipped by a block.
 		if sortCol != nil {
 			k := rowKey{val: sortCol.sortKey(cc), exchange: j}
+			// An imported exchange's tool DURATION cells show importedNA, so they add nothing.
+			if sortCol.id == colDuration && !cc.row.event.Imported() {
+				mark := -1
+				for i := range ts {
+					if v := numKey(ts[i].duration(now)); k.val.less(v) {
+						k.val, mark = v, i
+					}
+				}
+				if mark >= 0 {
+					m.visibleRows[len(m.visibleRows)-len(ts)+mark].keyMark = true
+				}
+			}
 			for range len(ts) + 1 {
 				keys = append(keys, k)
 			}

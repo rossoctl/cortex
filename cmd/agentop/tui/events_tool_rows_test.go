@@ -181,11 +181,131 @@ func TestToolRows_SortByDuration(t *testing.T) {
 	m.sortCol, m.sortDesc = colDuration, true
 	m.rebuildEventsTable()
 	i, row := toolRowAt(t, m, "long")
-	if i != 2 || m.visibleRows[1].resp == nil || m.visibleRows[1].resp.Seq != 2 {
-		t.Errorf("the 38s tool is row %d, want 2 under its 2s exchange, below the 4.4s exchange", i)
+	if i != 1 || exchangeResp(m.visibleRows[0]).Seq != 2 || exchangeResp(m.visibleRows[2]).Seq != 4 {
+		t.Errorf("the 38s tool is row %d: the 38s tool and its 2s exchange must be above the 4.4s exchange", i)
 	}
 	if got := toolCell(m, row, colIndex); got != "┗⚒" {
 		t.Errorf("# = %q, want ┗⚒", got)
+	}
+}
+
+// exchangeSeqs is the response seq of each exchange row, in table order.
+func exchangeSeqs(m *model) []uint64 {
+	var seqs []uint64
+	for _, r := range m.visibleRows {
+		if r.tool == nil {
+			seqs = append(seqs, exchangeResp(r).Seq)
+		}
+	}
+	return seqs
+}
+
+// A running tool counts with its time so far: as it grows past the other exchange, its
+// group moves up.
+func TestToolRows_SortByDurationRunningToolMovesUp(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""))
+	events[3].Duration = 4400 * time.Millisecond
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{trTool(2, "run", "Bash", 99, -1, "")}})
+	m.sortCol, m.sortDesc = colDuration, true
+	m.rebuildEventsTable()
+	if got := exchangeResp(m.visibleRows[0]).Seq; got != 4 {
+		t.Errorf("at 1s of the tool, row 0 is the exchange of seq %d, want 4", got)
+	}
+	m.now = func() time.Time { return tlAt(110) }
+	m.rebuildEventsTable()
+	if i, _ := toolRowAt(t, m, "run"); i != 1 || exchangeResp(m.visibleRows[0]).Seq != 2 {
+		t.Errorf("at 11s of the tool, it is row %d, want 1 under exchange 1 in row 0", i)
+	}
+}
+
+// A lost tool shows no DURATION, so it counts as 0, whatever its End − Start.
+func TestToolRows_SortByDurationLostTool(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""))
+	events[3].Duration = 4400 * time.Millisecond
+	lost := trTool(2, "lost", "Bash", 20, 80, "")
+	lost.Lost = true
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{lost}})
+	m.sortCol, m.sortDesc = colDuration, true
+	m.rebuildEventsTable()
+	if got := exchangeResp(m.visibleRows[0]).Seq; got != 4 {
+		t.Errorf("row 0 is the exchange of seq %d, want 4: a lost tool must not move its group", got)
+	}
+	if i, _ := toolRowAt(t, m, "lost"); m.visibleRows[i].keyMark {
+		t.Error("the lost tool has the key mark")
+	}
+}
+
+// An imported exchange's tools show no DURATION, so they do not move its group or get the mark.
+func TestToolRows_SortByDurationImportedTool(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""))
+	events[0].Source, events[1].Source = importedSrc, importedSrc
+	events[3].Duration = 4400 * time.Millisecond
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{trTool(2, "long", "Bash", 12, 50, "")}})
+	m.sortCol, m.sortDesc = colDuration, true
+	m.rebuildEventsTable()
+	if got := exchangeResp(m.visibleRows[0]).Seq; got != 4 {
+		t.Errorf("row 0 is the exchange of seq %d, want 4: an imported tool must not move its group", got)
+	}
+	if i, _ := toolRowAt(t, m, "long"); m.visibleRows[i].keyMark {
+		t.Error("the imported exchange's tool has the key mark")
+	}
+}
+
+func TestToolRows_SortByDurationAscending(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""), trExchange(3, 30, ""))
+	events[3].Duration, events[5].Duration = 4400*time.Millisecond, 3*time.Second
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{trTool(2, "long", "Bash", 12, 50, "")}})
+	m.sortCol, m.sortDesc = colDuration, false
+	m.rebuildEventsTable()
+	if got := exchangeSeqs(m); !slices.Equal(got, []uint64{6, 4, 2}) {
+		t.Errorf("DURATION▲ exchange order = %v, want [6 4 2]: the group with the 38s tool is last", got)
+	}
+}
+
+// Only DURATION ranks a group by its tools: COST orders the exchanges as with no tool rows.
+func TestToolRows_SortByCostIgnoresTools(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""))
+	events[3].Duration = 4400 * time.Millisecond
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{trTool(2, "long", "Bash", 62, -1, "")}})
+	bare := toolRowsModel(t, events, nil)
+	for _, x := range []*model{m, bare} {
+		x.sortCol, x.sortDesc = colCost, true
+		x.rebuildEventsTable()
+	}
+	if got, want := exchangeSeqs(m), exchangeSeqs(bare); !slices.Equal(got, want) {
+		t.Errorf("COST▼ exchange order = %v, want %v as with no tool rows", got, want)
+	}
+}
+
+// The tool that sets its group's DURATION key has the mark (#2202 rule 9). A tie keeps the
+// key on the exchange, and between tools on the first one.
+func TestToolRows_KeyMark(t *testing.T) {
+	longer := []timeline.Tool{trTool(2, "a", "Bash", 12, 50, "")}
+	for _, tc := range []struct {
+		name  string
+		tools []timeline.Tool
+		col   eventColumnID
+		want  map[string]bool
+	}{
+		{"longer than its exchange", longer, colDuration, map[string]bool{"a": true}},
+		{"equal to its exchange", []timeline.Tool{trTool(2, "a", "Bash", 12, 14, "")}, colDuration, map[string]bool{"a": false}},
+		{"two equal tools", []timeline.Tool{trTool(2, "a", "Bash", 12, 50, ""), trTool(2, "b", "Read", 12, 50, "")},
+			colDuration, map[string]bool{"a": true, "b": false}},
+		{"COST sort", longer, colCost, map[string]bool{"a": false}},
+		{"arrival order", longer, "", map[string]bool{"a": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""))
+			events[3].Duration = 4400 * time.Millisecond
+			m := toolRowsModel(t, events, &timeline.Timeline{Tools: tc.tools})
+			m.sortCol, m.sortDesc = tc.col, true
+			m.rebuildEventsTable()
+			for id, want := range tc.want {
+				if i, _ := toolRowAt(t, m, id); m.visibleRows[i].keyMark != want {
+					t.Errorf("tool %q: keyMark = %v, want %v", id, !want, want)
+				}
+			}
+		})
 	}
 }
 
