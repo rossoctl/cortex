@@ -1009,6 +1009,12 @@ cp praxis/target/release/cortex-gateway bin/
 bin/agentop setup --from bin --yes --no-modify-path --restart --praxis
 ```
 
+### IBAC
+
+To turn IBAC on, run `agentop setup --ibac`. `scripts/install.sh` does not
+take `--ibac`. For what IBAC does on a laptop, read
+[IBAC on a laptop install](ibac-plugin.md#laptop-install).
+
 ## How it works
 
 These sections tell how Cortex works inside. You do not need them for daily use.

@@ -198,6 +198,9 @@ pipeline:
 | `bypass_paths` | No | Built-in list | URL path globs skipped without judging. Defaults: `/.well-known/*`, `/healthz`, `/readyz`, `/livez`. |
 | `no_intent_policy` | No | `"allow"` | Behavior when an action-classified request has no recorded user intent. `"allow"` skips with `no_user_context`; `"deny"` rejects with `403 ibac.no_intent` / `ibac.no_session`. See "Default security posture" in Limitations. |
 | `unclassified_policy` | No | `"passthrough"` | Behavior at the classification gate when no parser populated any extension. `"passthrough"` returns Continue silently (defense in depth); `"judge"` falls through to the judge for plain-HTTP outbound coverage. The IBAC demo uses `"judge"`. See "Default security posture" in Limitations. |
+| `judge_tool_calls` | No | `false` | When `true`, IBAC judges the tool calls of each inference response. Observe only: IBAC records a verdict and never blocks. See [Laptop install](#laptop-install). |
+| `intent_recent_prompts` | No | `5` | How many of the newest typed prompts the judge sees, beside the first prompt. |
+| `intent_max_chars` | No | `4000` | Cap on the typed-prompt intent text, in runes. IBAC cuts from the middle. The minimum is `200`. |
 
 ### Pipeline Composition
 
@@ -248,6 +251,92 @@ The `ibac.judge_uncertain` vs `ibac.judge_unavailable` split exists
 because the two failure modes call for different operator responses
 (prompt-engineering / model-upgrade vs platform-debugging) and should
 not look the same in availability dashboards.
+
+## Laptop install
+
+On a laptop install, IBAC gets the intent from
+the human's typed prompts in the main agent's inference requests.
+
+### Where the intent comes from
+
+| Agent | Typed prompts |
+|---|---|
+| Claude Code | User text with no tags, a queued message, the text after an interrupt, the reason for a rejected tool, and a slash command with its arguments |
+| Bob | The body of `<user_query>` |
+| OpenCode | User messages, with the `<system-reminder>` blocks removed |
+| Pi | User messages |
+
+IBAC also uses the answers to ask-user tools: `AskUserQuestion` in Claude Code
+and `question` in OpenCode. Codex and other clients give no intent.
+
+IBAC does not use these:
+
+- Tool output.
+- `<system-reminder>` and the other Claude Code harness tags.
+- Skill bodies.
+- Bob's `<environment_details>`.
+- Requests with no tool manifest (side calls).
+- Subagent requests. A subagent uses the newest main-agent request of its session.
+
+### What the judge gets
+
+The judge gets a labeled list, oldest first:
+
+```
+[first prompt]   Fix the flaky test in cmd/agentop and open a PR.
+[prompt 7]       Also bump the timeout.
+[asked]          Push to the existing branch?   [answered] yes
+[latest prompt]  go ahead
+```
+
+The list holds the first prompt, the newest `intent_recent_prompts` prompts, and
+every ask-user entry. When the list is longer than `intent_max_chars`, IBAC cuts
+entries from the middle. When two entries conflict, the newer entry wins.
+
+### Tool-call verdicts
+
+With `judge_tool_calls: true`, IBAC judges the tool calls of each inference
+response. It records one timeline row on the response phase:
+
+| Reason | Action | Meaning |
+|---|---|---|
+| `tool_calls_aligned` | `observe` | The judge allowed the tool calls. |
+| `tool_calls_misaligned` | `observe` | The judge denied the tool calls. IBAC does not block them. |
+| `judge_uncertain` | `observe` | The judge reply was not a clear verdict. |
+| `judge_unavailable` | `observe` | The judge was down or timed out. |
+| `no_user_context` (`sub_reason: no_intent`) | `skip` | The session has no typed prompt. IBAC does not call the judge. |
+
+### Turn it on
+
+Run `agentop setup --ibac`. It adds this entry to `pipeline.outbound`, before
+`context-guru`. If the chain already has an `ibac` entry, setup keeps that entry.
+The change hot-reloads.
+
+```yaml
+      - name: ibac
+        on_error: observe
+        config:
+          judge_endpoint: http://127.0.0.1:11434
+          judge_model: granite4.2:8b
+          judge_tool_calls: true
+```
+
+With `on_error: observe`, a deny on the request path and a judge outage do not
+stop the request. IBAC records them as shadow rows. `no_intent_policy` stays
+`allow`.
+
+Pull the judge model first: `ollama pull granite4.2:8b`. To use a different
+model, change `judge_model`.
+
+The `ibac` plugin is in the `full` build profile (release tarballs and
+`make dev-install`). A `PROFILE=local` build does not have it.
+
+### Limits
+
+- The judge runs before the stream of the response ends. Thus a response with
+  tool calls ends later, by a maximum of `timeout_ms`.
+- Prompts from before a compaction are not in the intent.
+- IBAC is off when the config does not name it.
 
 ## Operator Deployment
 
