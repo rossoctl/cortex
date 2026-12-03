@@ -91,7 +91,7 @@ completions (decision 10). The live checks are under "For a human after review".
    With `refuse_tool_calls` on: when
    `intent.MainTurn(pctx.Subagent(), pctx.Extensions.Inference)` is true, the intent is
    `formatPrompts(intent.Prompts(clientName, pctx.Extensions.Inference), cfg.IntentRecentPrompts, cfg.IntentMaxChars)`,
-   with `clientName` from `pctx.ClientInfo()` (nil gives ""). When it is false (a subagent
+   with `clientName` from `pctx.ClientInfo().Name` (a nil `ClientInfo()` gives ""). When it is false (a subagent
    request, or a request with no tools), there is no intent, and decision 9
    (`no_intent_policy`) applies. Never `pctx.LastIntent()` and never `pctx.TypedPrompts()`:
    both can read another request by session id. The observe path of `toolcalls.go` with
@@ -129,7 +129,7 @@ completions (decision 10). The live checks are under "For a human after review".
     `pctx.StatusCode/100 != 2`, or the folded answer has no tool call. For protocol
     `responses` (Codex, out of scope) with tool calls, it records a Skip with reason
     `unsupported_protocol` and changes nothing.
-14. **One PR.** The estimate is about 1400 counted lines, under 2000.
+14. **One PR.** The estimate is about 1440 counted lines, under 2000.
 15. **T2 is already written and reviewed.** Commit `60f99d3dd` ("Feat: Rebuild a model
     answer with refused tool calls as notes", only `core/plugins/ibac/rewrite.go` and
     `rewrite_test.go`) on ref `refs/base/ibac-2215-t2` holds it, from the first run of this
@@ -274,7 +274,8 @@ Depends on: T2 (`refuseToolCalls`, `refuseNote`).
 - Modify: `core/plugins/ibac/toolcalls.go` (`OnResponseFrame`: the gate at line 31 and the
   last-frame branch after `FinishResponse`)
 - Create: `core/plugins/ibac/answercheck.go`
-- Test: `core/plugins/ibac/answercheck_test.go`; config cases added to `plugin_test.go`
+- Test: `core/plugins/ibac/answercheck_test.go`; config cases added to `plugin_test.go`;
+  `core/listener/extproc/fullduplex_test.go` (one new test, `TestAnswerCheck_ExtprocFullDuplex`)
 
 **Interfaces:**
 - Consumes: `refuseToolCalls`, `refuseNote` (T2).
@@ -376,18 +377,25 @@ Depends on: T2 (`refuseToolCalls`, `refuseNote`).
     `inference-parser` in its `init`; it does not import `ibac`, so there is no cycle), then
     `plugins.Build` of a chain `[inference-parser, ibac]` with `judge_tool_calls: true`,
     `refuse_tool_calls: true`: the pipeline's `WritesResponseBody()` is true, and the
-    pipeline's response-frame run (`RunResponseFrame` or the name the pipeline uses; read
-    `core/pipeline/pipeline.go`) with one last frame holding the whole body rewrites
+    pipeline's `RunResponseFrame(ctx, pctx, body, true)` (`core/pipeline/pipeline.go:299`)
+    with one last frame holding the whole body rewrites
     `pctx.ResponseBody`. Laptop case (issue comment, "Laptop"): the same chain with
     `judge_tool_calls: true` and no `refuse_tool_calls` → the pipeline's
     `WritesResponseBody()` is false, so the listener streams the answer as today.
-  - `TestAnswerCheck_ExtprocFullDuplex` (issue comment item 2): in
-    `core/listener/extproc`, following the patterns of `fullduplex_test.go`, a full_duplex
-    response with a pipeline whose plugin declares `WritesResponseBody` and calls
-    `SetResponseBody` on its last frame: the body chunks Envoy gets back hold the rewritten
-    body, and the last frame came with `!pctx.ResponseDelivered()`. If a test of that
-    shape already exists there, name it in the summary and do not add one. Use a test
-    plugin, not IBAC, so `core/listener/extproc` does not import `ibac`.
+  - `TestAnswerCheck_ExtprocFullDuplex` (issue comment item 2), in
+    `core/listener/extproc/fullduplex_test.go`. The existing `TestFullDuplex_ResponseRewrite`
+    uses `responseMutator` (`server_contentlength_test.go`), which rewrites in `OnResponse`,
+    not in `OnResponseFrame`, so it does not cover IBAC's path: add this test. Add a test
+    plugin `frameMutator` in the same file: `Capabilities()` returns
+    `{WritesResponseBody: true}`, `OnResponseFrame(ctx, pctx, frame, last)` records
+    `pctx.ResponseDelivered()` into a field when `last` is true and then calls
+    `pctx.SetResponseBody([]byte("short"))`; `OnRequest` and `OnResponse` return `Continue`.
+    Copy the body of `TestFullDuplex_ResponseRewrite` with `fdServer(t, &frameMutator{})`:
+    `joinStreamed(t, rs[2:], true)` is `short`, content-length is set to `5`, and the
+    recorded `ResponseDelivered()` is false. Use the test plugin, not IBAC, so
+    `core/listener/extproc` does not import `ibac`. If this test fails because the listener
+    relays frames before the last one, stop and report it: that is a listener bug outside
+    this plan.
   - In `plugin_test.go`, a validation table: `judge_failure: allow` without
     `refuse_tool_calls` → error; `trusted_requesters: [owner]` without it → error;
     `trusted_requesters: [""]` with it → error; `judge_failure: maybe` → error;
@@ -465,9 +473,9 @@ Depends on: none. Write only these facts.
 
 | PR | Title | Parent | Tasks | estLines |
 |---|---|---|---|---|
-| P1 | `Feat: Refuse a model's tool calls in the agent gateway with IBAC` | (none) | T2, T3, T4 | 1400 |
+| P1 | `Feat: Refuse a model's tool calls in the agent gateway with IBAC` | (none) | T2, T3, T4 | 1440 |
 
-Estimate per task: T2 695 (already written), T3 620, T4 85.
+Estimate per task: T2 695 (already written), T3 660, T4 85.
 
 ## Gate
 
@@ -477,7 +485,7 @@ From the worktree root:
 (cd core && GOWORK=off go vet ./... && GOWORK=off go test -race ./pipeline/... ./plugins/... ./parse/inference/... ./intent/... ./listener/extproc/...) && test -z "$(gofmt -l core/pipeline core/plugins/ibac core/listener/extproc)" && pre-commit run --from-ref 55e32a800736f049417f3950ff5a64397ec6dff6 --to-ref HEAD
 ```
 
-Checked on the base 55e32a800 (2026-12-02): `gofmt -l core/pipeline core/plugins/ibac`
+Checked on the base 55e32a800 (2026-12-02): `gofmt -l core/pipeline core/plugins/ibac core/listener/extproc`
 prints nothing, and `cd core && GOWORK=off go vet ./...` exits 0. The gate is unchanged.
 
 ## For a human after review
