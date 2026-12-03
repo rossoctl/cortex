@@ -517,8 +517,11 @@ agentop is for, and the others are surfaces you visit and leave.
   Each tool call has its own row under the exchange whose response asked for it.
   The row shows the tool's name, not its command or arguments: `/` still finds
   them, and `Enter` opens the full call. Its `#` cell is `┣⚒` or `┗⚒` (the last tool of the exchange). A sort
-  orders the exchanges, and the tool rows stay under their exchange: a long tool does
-  not move its exchange up a DURATION sort. The tool's DURATION is measured
+  orders the exchanges, and the tool rows stay under their exchange. On DURATION, an
+  exchange ranks by the longest DURATION of the exchange and its tool rows. A running
+  tool counts with its time so far. A lost tool counts as 0. The `run` and `bg` spans
+  do not count. When a tool row sets the rank of its exchange, its DURATION cell is
+  bold. All other columns rank an exchange by its own value. The tool's DURATION is measured
   from outside the agent: from the reply to the next request of the same agent. So
   it includes the client's own delay, and it can miss a tool that started while the
   reply still streamed. `Enter` on a tool row opens the exchange whose request
