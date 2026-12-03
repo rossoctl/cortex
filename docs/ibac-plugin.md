@@ -456,6 +456,11 @@ With `refuse_tool_calls` on, these records replace the one observe record of
 The row Details are `tool`, `tool_call_id`, `verdict`, `reason`, `intent_preview` and
 `judge_error`.
 
+When the judge fails on one or more calls of an answer (`judge_unavailable` or
+`judge_uncertain`), IBAC also logs one WARN for that answer:
+`ibac: judge failed on tool calls in the answer`, with `count`, `judge_failure` and the
+first `error`. A call over `tool_call_max_chars` is not a judge failure and logs nothing.
+
 IBAC records one Skip row for the answer, and judges no call, for these reasons:
 
 | Reason | Meaning |
