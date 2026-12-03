@@ -32,6 +32,10 @@ cortex observe                          # in another terminal: watch it live
 
 `cortex` is Cortex's command. The older `agentop` spelling still works: it runs `cortex`.
 
+To try it without a service, or without launchd or systemd, read
+[Without a service](./docs/getting-started.md#without-a-service): `--install-only`,
+then `cortex serve --local` in its own terminal, and `Ctrl-C` stops it.
+
 **Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, and how to undo it.
 Then read **[Using cortex](./docs/using-agentop.md)**: each task, with a screen and its keys.
 
