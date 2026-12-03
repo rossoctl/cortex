@@ -719,6 +719,10 @@ func (b *bucket) noteUnit(g Group, label, unit string) {
 // docs/superpowers/specs/2026-09-09-pricing-consolidation-design.md.
 type eventCost struct {
 	micros int64
+	// apiEquivalentMicros and unknownMicros are this package's own figure for a record whose
+	// basis is not money (event.Event.IsMoney): Counts.CostAPIEquivalentMicros and
+	// Counts.CostUnknownMicros, never micros or tierMicros.
+	apiEquivalentMicros, unknownMicros int64
 	// tierMicros is the modelled cost of each rate tier, indexed by pricing.Tier.
 	//
 	// Filled from the published record's Tiers when there is one and from THIS package's own
@@ -800,7 +804,8 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 				pricing.TierOutput:     pricing.MicrosOrZero(tc.Output),
 			}
 		}
-		if ce.Incomplete {
+		// A caveat on the money only, as the ledger has it.
+		if ce.Incomplete && ce.IsMoney() {
 			// Disclosed, not deducted. micros, priced and provenance all stand: the
 			// figure exists, something priced it, and it came from where provenance
 			// says. Only exactness is withdrawn. See event.Event.Incomplete for why
@@ -890,6 +895,15 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 	}
 	ec := eventCost{micros: micros, priced: 1, priceable: 1, provenance: prov.String()}
 	ec.tierMicros = tiers
+	if haveRec && !ce.IsMoney() {
+		// The record's basis decides, as on the priced arm: not money, and no tier mix.
+		ec.micros, ec.tierMicros = 0, [pricing.NumTiers]int64{}
+		if ce.Basis == event.BasisSubscriptionEquivalent {
+			ec.apiEquivalentMicros = micros
+		} else {
+			ec.unknownMicros = micros
+		}
+	}
 	// The same exactness test the producer applies, on this package's OWN figure. There
 	// are two sources of cost here (see the type doc above) and a truncated stream
 	// reaching this fallback is priced prompt-only exactly as it would have been by the
@@ -904,7 +918,7 @@ func (a *Aggregator) costOf(e *model.SessionEvent, ce event.Event, haveRec bool)
 	if reason == "" && estimated1h {
 		reason = pricing.ReasonCacheWrite1hRateEstimated
 	}
-	if reason != "" {
+	if reason != "" && (!haveRec || ce.IsMoney()) {
 		ec.incomplete, ec.incompleteReason = 1, reason
 	}
 	return ec
@@ -1445,10 +1459,13 @@ func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *m
 		CacheWriteCostMicros: ec.tierMicros[pricing.TierCacheWrite],
 		CacheReadCostMicros:  ec.tierMicros[pricing.TierCacheRead],
 		OutputCostMicros:     ec.tierMicros[pricing.TierOutput],
-		PricedRequests:       ec.priced,
-		IncompleteRequests:   ec.incomplete,
-		PriceableRequests:    ec.priceable,
-		RefusedTokenRequests: refusedTokens,
+		// Nonzero only on a record this package priced whose basis is not money.
+		CostAPIEquivalentMicros: ec.apiEquivalentMicros,
+		CostUnknownMicros:       ec.unknownMicros,
+		PricedRequests:          ec.priced,
+		IncompleteRequests:      ec.incomplete,
+		PriceableRequests:       ec.priceable,
+		RefusedTokenRequests:    refusedTokens,
 	}
 	// The split is CARRIED rather than re-enumerated. Add is the one summation over Counts'
 	// fields, for the reason its own doc gives, and re-listing six of them here would be the

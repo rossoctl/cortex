@@ -574,6 +574,9 @@ func renderCostSummary(snap *usage.Snapshot) string {
 			cell = "COST " + money.Mixed + ": " + strings.Join(units, ", ")
 		} else {
 			cell = "COST " + money.Relabel(formatUSDTotalMicros(micros), unit, 0)
+			if aside := money.CostAside(snap.Totals, unit); aside != "" {
+				cell += " + " + aside
+			}
 		}
 	}
 	// Compared against PRICEABLE requests, not all of them. Requests counts every

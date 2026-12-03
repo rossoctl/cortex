@@ -200,7 +200,8 @@ func TestRow_AKeepAlivePingsFiguresAreBookedOnce(t *testing.T) {
 
 // A request's cost is money only on basis "usd" or none (a row written before the split): a
 // subscription request's goes to CostAPIEquivalentMicros, an unknown one's to CostUnknownMicros,
-// and neither enters the tier mix. The ring books the same record into the same fields.
+// and neither enters the tier mix or marks the money inexact. The ring books the same record into
+// the same fields.
 func TestRow_RequestCostFollowsItsBasis(t *testing.T) {
 	for _, tc := range []struct {
 		basis                    string
@@ -215,7 +216,7 @@ func TestRow_RequestCostFollowsItsBasis(t *testing.T) {
 		w := newTestWriter(t, dir, func() time.Time { return at })
 		ring := usage.New(usage.WithClock(func() time.Time { return at }))
 		rec, err := json.Marshal(event.Event{CostUSD: 0.003, Settled: true, Provenance: "configured", Basis: tc.basis,
-			Tiers: &event.TierCost{Input: 0.001, Output: 0.002}})
+			Tiers: &event.TierCost{Input: 0.001, Output: 0.002}, Incomplete: true, IncompleteReason: "output_uncounted"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -241,6 +242,9 @@ func TestRow_RequestCostFollowsItsBasis(t *testing.T) {
 			}
 			if hasMix := c.InputCostMicros != 0 || c.OutputCostMicros != 0; hasMix != (tc.money != 0) {
 				t.Errorf("basis %q, %s: tier mix %d/%d, want it only beside money", tc.basis, src, c.InputCostMicros, c.OutputCostMicros)
+			}
+			if inexact := c.IncompleteRequests == 1; inexact != (tc.money != 0) {
+				t.Errorf("basis %q, %s: IncompleteRequests = %d, want it only beside money", tc.basis, src, c.IncompleteRequests)
 			}
 			if c.PricedRequests != 1 {
 				t.Errorf("basis %q, %s: PricedRequests = %d, want 1", tc.basis, src, c.PricedRequests)

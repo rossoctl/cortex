@@ -537,7 +537,7 @@ func agentCostCellIn(c usage.Counts, units []string, byUnit map[string]int64, bu
 		return sessionMoneyCellIn(spend, c.Saturated, budget, units)
 	}
 	// No money, and request cost that is not money: that cost, labelled, as the sessions COST.
-	if c.CostAPIEquivalentMicros != 0 || c.CostUnknownMicros != 0 {
+	if money.HasCostAside(c) {
 		return sessionCostCell(0, c, c.Saturated, budget, units, false)
 	}
 	unit, ok := money.WindowUnit(units)

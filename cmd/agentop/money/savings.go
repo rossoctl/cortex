@@ -58,17 +58,33 @@ func SpendMicros(c usage.Counts) int64 {
 	return n
 }
 
-// CostAside labels the requests' cost that is not money, for beside the spend: "$32.16 API equiv"
-// on a subscription login, then "$4.10 unknown billing". "" when there is neither.
+// CostAside labels the cost that is not money, for beside the spend (SpendMicros): the requests
+// and keep-alive pings on a subscription login, "$32.16 API equiv", then those of unknown
+// billing, "$4.10 unknown billing". "" when there is neither.
 func CostAside(c usage.Counts, unit string) string {
+	equiv, unknown := AsideMicros(c)
 	var parts []string
-	if c.CostAPIEquivalentMicros != 0 {
-		parts = append(parts, Signed(c.CostAPIEquivalentMicros, unit)+" API equiv")
+	if equiv != 0 {
+		parts = append(parts, Signed(equiv, unit)+" API equiv")
 	}
-	if c.CostUnknownMicros != 0 {
-		parts = append(parts, Signed(c.CostUnknownMicros, unit)+" unknown billing")
+	if unknown != 0 {
+		parts = append(parts, Signed(unknown, unit)+" unknown billing")
 	}
 	return strings.Join(parts, " + ")
+}
+
+// AsideMicros is the cost CostAside shows: on a subscription login (requests and keep-alive
+// pings, at API rates), and of unknown billing.
+func AsideMicros(c usage.Counts) (apiEquivalent, unknown int64) {
+	apiEquivalent, _ = event.AddSat(c.CostAPIEquivalentMicros, c.KeepAliveAPIEquivalentMicros)
+	unknown, _ = event.AddSat(c.CostUnknownMicros, c.KeepAliveUnknownMicros)
+	return apiEquivalent, unknown
+}
+
+// HasCostAside reports whether c has cost that is not money (CostAside).
+func HasCostAside(c usage.Counts) bool {
+	equiv, unknown := AsideMicros(c)
+	return equiv != 0 || unknown != 0
 }
 
 // Signed is In for micros that may be negative: "-$0.12", "-2.50 credits".

@@ -317,7 +317,7 @@ func (m *model) addProjectRows(add agentRowAdder, agent string, a *agentRow, now
 	od := agentRowDesc{agent: agent, kind: agentRowProjectOther}
 	// Keep-alive spend keeps the row, and so does request cost that is not money.
 	if count, _ := m.subRowSessions(od); money.SpendMicros(other.Counts) == 0 && count == 0 &&
-		other.CostAPIEquivalentMicros == 0 && other.CostUnknownMicros == 0 {
+		!money.HasCostAside(other.Counts) {
 		return
 	}
 	n, last = sessions(od)

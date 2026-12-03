@@ -678,7 +678,8 @@ func (w *Writer) row(e *model.SessionEvent) (minute time.Time, r Row, ok bool) {
 				r.CacheReadCostMicros = pricing.MicrosOrZero(tc.CacheRead)
 				r.OutputCostMicros = pricing.MicrosOrZero(tc.Output)
 			}
-			if ev.Incomplete {
+			// A caveat on the money only: an inexact subscription figure is not in CostMicros.
+			if ev.Incomplete && ev.IsMoney() {
 				// The one caveat a persisted total cannot afford to lose. CostMicros here is
 				// a floor (a stream that died before its output count) or an approximation (a
 				// gateway reporting only a total), and without this counter a restart leaves

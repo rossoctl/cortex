@@ -401,7 +401,8 @@ func (m *model) rebuildSessionsTable() {
 		// and not floored — a negative net renders with a minus sign.
 		counts := usage.Counts{CostMicros: s.CostMicros, AvoidedMicros: s.AvoidedMicros, PenaltyMicros: s.PenaltyMicros,
 			KeepAliveMicros: s.KeepAliveMicros, InteractionMicros: s.InteractionMicros,
-			CostAPIEquivalentMicros: s.CostAPIEquivalentMicros, CostUnknownMicros: s.CostUnknownMicros}
+			CostAPIEquivalentMicros: s.CostAPIEquivalentMicros, CostUnknownMicros: s.CostUnknownMicros,
+			KeepAliveAPIEquivalentMicros: s.KeepAliveAPIEquivalentMicros, KeepAliveUnknownMicros: s.KeepAliveUnknownMicros}
 		net := money.NetMicros(counts)
 		// COST is the session's requests plus its keep-alive pings on an API key (money.SpendMicros).
 		spend := money.SpendMicros(counts)
@@ -698,7 +699,8 @@ func (m *model) sessionsListHasUnits(scope, project string) bool {
 // on a subscription login or of unknown billing (money.CostAside).
 func (m *model) sessionsListHasCostAside(scope, project string) bool {
 	for _, s := range m.sessions {
-		if (s.CostAPIEquivalentMicros != 0 || s.CostUnknownMicros != 0) && m.sessionListed(s, scope, project) {
+		if money.HasCostAside(usage.Counts{CostAPIEquivalentMicros: s.CostAPIEquivalentMicros, CostUnknownMicros: s.CostUnknownMicros,
+			KeepAliveAPIEquivalentMicros: s.KeepAliveAPIEquivalentMicros, KeepAliveUnknownMicros: s.KeepAliveUnknownMicros}) && m.sessionListed(s, scope, project) {
 			return true
 		}
 	}
@@ -736,9 +738,10 @@ func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, cu
 	}
 	// The compact form: the larger figure, "equiv" for API equivalent, at the money ladder's
 	// precision that fits.
-	micros, label := c.CostAPIEquivalentMicros, " equiv"
-	if c.CostUnknownMicros > micros {
-		micros, label = c.CostUnknownMicros, " unknown"
+	micros, unknown := money.AsideMicros(c)
+	label := " equiv"
+	if unknown > micros {
+		micros, label = unknown, " unknown"
 	}
 	if saturated {
 		label = partialMarker + label
@@ -749,7 +752,11 @@ func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, cu
 			if amount == "$0" {
 				continue
 			}
-			if short := money.Relabel(amount, unit, 0) + l; lipgloss.Width(short) <= budget {
+			room := budget - lipgloss.Width(l)
+			if room <= 0 {
+				continue
+			}
+			if short := money.Relabel(amount, unit, room) + l; lipgloss.Width(short) <= budget {
 				return short
 			}
 		}

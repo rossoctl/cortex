@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -147,14 +148,19 @@ func spendBandCells(s spendSummary, width int) []bandCell {
 	for span := range bare.Spans {
 		bare.Spans[span].Aside = ""
 	}
-	keep := len(spendBandCellsOf(bare, width))
+	keep := spendBandCellsOf(bare, width)
 	for _, span := range bandDropOrder {
-		if cells := spendBandCellsOf(s, width); len(cells) >= keep {
+		if cells := spendBandCellsOf(s, width); sameSpans(cells, keep) {
 			return cells
 		}
 		s.Spans[span].Aside = ""
 	}
-	return spendBandCellsOf(s, width)
+	return keep
+}
+
+// sameSpans reports whether a and b keep the same spans, by their labels.
+func sameSpans(a, b []bandCell) bool {
+	return slices.EqualFunc(a, b, func(x, y bandCell) bool { return x.label == y.label })
 }
 
 // spendBandCellsOf is spendBandCells as the spans' readings have it, asides and all.
@@ -498,7 +504,12 @@ func bandValue(r spanReading) string {
 	v := markMoney(amount, r.Unpriced, r.Priceable, r.Incomplete, r.Degraded, r.Clamped,
 		r.DaysOutsideRetention > 0)
 	if r.Aside != "" {
-		v += " + " + r.Aside
+		// A clamped span's aside is a floor too.
+		aside := r.Aside
+		if r.Clamped {
+			aside += partialMarker
+		}
+		v += " + " + aside
 	}
 	return v
 }

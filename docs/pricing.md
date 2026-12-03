@@ -766,7 +766,9 @@ its cost and saving are then in no dollar total. That covers a client that authe
 gateway with a JWT or an opaque key (#2074), and direct calls to Gemini (`x-goog-api-key`), Bedrock
 (a SigV4 `Authorization`), Azure OpenAI (`api-key`) and Vertex (an opaque `ya29.` bearer), which
 all read as `unknown`. A request that inference-router sends to a server with that server's own key
-takes the basis of that key instead.
+takes the basis of that key instead. A key that `static-inject`, `tokenbroker` or `token-exchange`
+writes does not: the basis follows the client's placeholder, or its missing credential, so with
+accounting on that spend reads as unknown billing.
 
 **Nothing in `avoided` is spend.** No consumer may add it to a cost, a budget or a usage
 total; a test in `core/cost/usage` asserts the aggregator's totals are unchanged by its
@@ -792,15 +794,16 @@ presence.
 
 **Spend in all**, in money, is `costMicros + pluginSpendMicros + keepAliveMicros`. agentop's cost
 headline, its breakdown rows and the TUI's spend figures show `costMicros + keepAliveMicros`: a
-keep-alive ping is billed on the caller's credential like a request. Each shows
-`costApiEquivalentMicros` and `costUnknownMicros` beside it, labelled: `$1.20 + $32.16 API equiv`.
-The metrics push counts request dollars on the same rule. The plugins' model calls stay on their
-own line. The subscription nets (`avoidedUnits − penaltyUnits − keepAliveUnits`, and the API
-equivalent net of `keepAliveApiEquivalentMicros`) and the unknown-billing net subtract the pings of
-their own basis the same way. The subscription and unknown-billing parts of the plugin and
-keep-alive spend are beside it, never in it: `pluginSpendUnits` and `keepAliveUnits` in usage-limit
-units, `pluginSpendUnknownMicros` and `keepAliveUnknownMicros` in dollars that may or may not have
-been charged.
+keep-alive ping is billed on the caller's credential like a request. Each shows the API equivalent
+(`costApiEquivalentMicros + keepAliveApiEquivalentMicros`) and the unknown billing
+(`costUnknownMicros + keepAliveUnknownMicros`) beside it, labelled: `$1.20 + $32.16 API equiv`. The
+metrics push counts request dollars on the same rule. The plugins' model calls stay on their own
+line. The subscription nets (`avoidedUnits − penaltyUnits − keepAliveUnits`, and the API equivalent
+net of `keepAliveApiEquivalentMicros`) and the unknown-billing net subtract the pings of their own
+basis the same way. The subscription and unknown-billing parts of the plugin and keep-alive spend
+are beside it, never in it: `pluginSpendUnits` and `keepAliveUnits` in usage-limit units,
+`pluginSpendUnknownMicros` and `keepAliveUnknownMicros` in dollars that may or may not have been
+charged.
 
 **`session-budget` counts keep-alive pings; no budget counts plugin model calls.** A keep-alive
 ping and a context operator's model call are sent by the context-guru plugin itself, not through

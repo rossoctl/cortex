@@ -3,6 +3,9 @@ package tui
 import (
 	"fmt"
 
+	"github.com/rossoctl/cortex/cmd/agentop/money"
+	"github.com/rossoctl/cortex/core/cost/pricing"
+	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -27,6 +30,9 @@ type subagentBlock struct {
 	// has not landed contributes nothing yet, like its cells.
 	tokens int
 	cost   float64
+	// aside is the block's cost that is not money (exchangeAside), by basis: beside cost, never
+	// in it.
+	aside usage.Counts
 	// msgs is the block's exchange count — the unit the # column numbers member
 	// rows in, so the header's rollup and the last row's number agree.
 	msgs int
@@ -54,8 +60,12 @@ func (b *subagentBlock) headerText(label string, open bool) string {
 	if b.msgs == 1 {
 		unit = "msg"
 	}
+	cost := formatUSDTotal(b.cost)
+	if aside := money.CostAside(b.aside, pricing.CurrencyUSD); aside != "" {
+		cost += " + " + aside
+	}
 	return fmt.Sprintf("%s─ %s · %d %s · %s tok · %s",
-		glyph, label, b.msgs, unit, humanizeCount(int64(b.tokens)), formatUSDTotal(b.cost))
+		glyph, label, b.msgs, unit, humanizeCount(int64(b.tokens)), cost)
 }
 
 // subagentLabel names a block. The wire carries only the 16-hex id, so a label a
@@ -127,7 +137,14 @@ func (m *model) collectSubagentBlocks(ctxs []cellContext) map[string]*subagentBl
 		}
 		b.rows = append(b.rows, j)
 		b.tokens += rowTokens(cc)
-		b.cost += rowCostUSD(cc)
+		switch m := pricing.MicrosOrZero(rowCostUSD(cc)); exchangeAside(exchangeResp(cc.row)) {
+		case " API equiv":
+			b.aside.CostAPIEquivalentMicros += m
+		case " unknown":
+			b.aside.CostUnknownMicros += m
+		default:
+			b.cost += rowCostUSD(cc)
+		}
 		if k := cc.row.event.SubagentKind; k != "" {
 			b.bob = true
 			b.subtask = b.subtask || k == pipeline.SubagentKindSubtask

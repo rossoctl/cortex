@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/usage"
+	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
 
@@ -134,5 +139,80 @@ func TestSpendBand_KeepsTheMostValuedAsides(t *testing.T) {
 	}
 	if !strings.HasSuffix(band, "+ $1266.72 API equiv") || strings.Count(band, "API equiv") == int(numSpendSpans) {
 		t.Errorf("%q: want THIS MONTH's aside kept and some others dropped", band)
+	}
+}
+
+// Where an aside would change which spans the band keeps, the aside goes and the span stays.
+func TestSpendBand_AnAsideNeverChangesTheSpansKept(t *testing.T) {
+	var s spendSummary
+	for span := range s.Spans {
+		s.Spans[span] = spanReading{Priced: true}
+	}
+	s.Spans[spanMonth].Aside = "$32.16 API equiv"
+	if band := renderSpendBand(s, 20, false)[0]; !strings.Contains(band, spendSpanDefs[spanMonth].label) {
+		t.Errorf("%q: want THIS MONTH, kept without its aside", band)
+	}
+}
+
+// A clamped span's aside carries the floor marker, as its money does.
+func TestBandValue_MarksAClampedAside(t *testing.T) {
+	got := bandValue(spanReading{Priced: true, Clamped: true, Aside: "$32.16 API equiv"})
+	if !strings.HasSuffix(got, "$32.16 API equiv"+partialMarker) {
+		t.Errorf("band value = %q, want the aside marked %q", got, partialMarker)
+	}
+}
+
+// A session whose only non-money cost is its keep-alive pings shows it, and so does its column.
+func TestSessionCostCell_IncludesKeepAlive(t *testing.T) {
+	c := usage.Counts{KeepAliveAPIEquivalentMicros: 2_000_000}
+	if got := sessionCostCell(0, c, false, sessionsCostAsideWidth, nil, false); got != "$2.00 API equiv" {
+		t.Errorf("cell = %q, want the pings' API equivalent", got)
+	}
+	m := &model{sessions: []session.SessionSummary{{ID: "s1", KeepAliveAPIEquivalentMicros: 2_000_000}}}
+	if !m.sessionsListHasCostAside("", "") {
+		t.Error("a session with only subscription pings does not widen COST")
+	}
+}
+
+// A long unit is shortened to fit beside the label rather than the cell going blank.
+func TestSessionCostCell_ShortensALongUnit(t *testing.T) {
+	c := usage.Counts{CostUnknownMicros: 4_100_000}
+	if got := sessionCostCell(0, c, false, 16, []string{"very-long-credit-unit"}, false); got == emptyCell || lipgloss.Width(got) > 16 {
+		t.Errorf("cell = %q (%d wide), want a shortened unit within 16", got, lipgloss.Width(got))
+	}
+}
+
+// The events pane labels an exchange's cost that is not money, and a subagent block's header
+// adds it beside the money rather than into it.
+func TestEventsPane_LabelsCostThatIsNotMoney(t *testing.T) {
+	resp := func(basis string, usd float64) *pipeline.SessionEvent {
+		raw, err := json.Marshal(event.Event{CostUSD: usd, Settled: true, Basis: basis})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &pipeline.SessionEvent{Phase: pipeline.SessionResponse, Plugins: map[string]json.RawMessage{event.Key: raw}}
+	}
+	if got := exchangeCostCell(eventRow{resp: resp(event.BasisSubscriptionEquivalent, 0.25)}); !strings.HasSuffix(got, " API equiv") {
+		t.Errorf("exchange cell = %q, want it labelled API equiv", got)
+	}
+	if got := exchangeCostCell(eventRow{resp: resp(event.BasisUSD, 0.25)}); strings.Contains(got, "equiv") {
+		t.Errorf("exchange cell = %q, want money unlabelled", got)
+	}
+	row := func(r *pipeline.SessionEvent) cellContext {
+		return cellContext{row: eventRow{event: &pipeline.SessionEvent{Subagent: "a1"}, resp: r}}
+	}
+	b := (&model{}).collectSubagentBlocks([]cellContext{row(resp(event.BasisUSD, 1.2)), row(resp(event.BasisSubscriptionEquivalent, 32.16))})["a1"]
+	b.msgs = 2
+	if got := b.headerText("explore", false); !strings.HasSuffix(got, "$1.20 + $32.16 API equiv") {
+		t.Errorf("block header = %q, want the API equivalent beside the money", got)
+	}
+}
+
+// The Usage pane's COST shows the API equivalent beside the money, as the band does.
+func TestRenderCostSummary_ShowsTheAPIEquivalent(t *testing.T) {
+	snap := &usage.Snapshot{Priced: true, Totals: usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 32_160_000,
+		PricedRequests: 2, PriceableRequests: 2}}
+	if got := renderCostSummary(snap); !strings.Contains(got, "COST $1.20 + $32.16 API equiv") {
+		t.Errorf("summary = %q, want the API equivalent beside the money", got)
 	}
 }
