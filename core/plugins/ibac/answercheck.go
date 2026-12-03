@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/rossoctl/cortex/core/cost/settle"
 	"github.com/rossoctl/cortex/core/intent"
@@ -15,12 +16,19 @@ import (
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
+// maxParallelJudgeCalls bounds the judge calls of one answer that run at the same time.
+const maxParallelJudgeCalls = 8
+
 // Fixed note reasons, when no judge reason exists.
 const (
 	reasonJudgeFailed = "the intent judge did not answer"
 	reasonNoIntent    = "no user intent was found in the request"
 	reasonNoGiven     = "it does not match the request's intent"
+	reasonTooLong     = "the tool call is too long for the intent judge"
 )
+
+// errToolCallTooLong marks a call over tool_call_max_chars: it gets no judge call.
+var errToolCallTooLong = errors.New("tool call over tool_call_max_chars")
 
 // checkAnswer judges each tool call of a held answer against the intent of the same
 // request, and replaces each refused call with a note (refuse_tool_calls). It runs on the
@@ -91,11 +99,19 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 	}
 	verdicts := make([]verdict, len(calls))
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, maxParallelJudgeCalls)
 	for i, c := range calls {
+		// The judge gets the whole call that the agent runs. A prefix would let a payload
+		// after padding pass unjudged.
+		if utf8.RuneCountInString(c.Name)+utf8.RuneCountInString(c.Arguments) > p.cfg.ToolCallMaxChars {
+			verdicts[i] = verdict{err: errToolCallTooLong}
+			continue
+		}
 		wg.Add(1)
+		slots <- struct{}{}
 		go func() {
-			defer wg.Done()
-			v, r, err := p.judge.Evaluate(ctx, intentText, fmt.Sprintf("tool call %s %s", c.Name, preview(c.Arguments, 512)))
+			defer func() { <-slots; wg.Done() }()
+			v, r, err := p.judge.Evaluate(ctx, intentText, fmt.Sprintf("tool call %s %s", c.Name, c.Arguments))
 			verdicts[i] = verdict{v, r, err}
 		}()
 	}
@@ -105,16 +121,19 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 		v := verdicts[i]
 		switch {
 		case v.err != nil:
-			why := "judge_unavailable"
-			if errors.Is(v.err, ErrJudgeUncertain) {
+			why, reason, judgeErr := "judge_unavailable", reasonJudgeFailed, v.err
+			switch {
+			case errors.Is(v.err, errToolCallTooLong):
+				why, reason, judgeErr = "tool_call_too_long", reasonTooLong, nil
+			case errors.Is(v.err, ErrJudgeUncertain):
 				why = "judge_uncertain"
 			}
 			if p.cfg.JudgeFailure == JudgeFailureAllow {
-				p.recordCall(pctx, c, pipeline.ActionAllow, why, reasonJudgeFailed, intentText, v.err)
+				p.recordCall(pctx, c, pipeline.ActionAllow, why, reason, intentText, judgeErr)
 				continue
 			}
-			p.recordCall(pctx, c, pipeline.ActionDeny, why, reasonJudgeFailed, intentText, v.err)
-			notes[i] = refuseNote(c.Name, reasonJudgeFailed)
+			p.recordCall(pctx, c, pipeline.ActionDeny, why, reason, intentText, judgeErr)
+			notes[i] = refuseNote(c.Name, reason)
 		case v.verdict == "allow":
 			p.recordCall(pctx, c, pipeline.ActionAllow, "tool_call_aligned", v.reason, intentText, nil)
 		default: // deny, and any other verdict: fail closed

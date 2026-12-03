@@ -78,9 +78,11 @@ type ibacConfig struct {
 
 	RefuseToolCalls bool `json:"refuse_tool_calls,omitempty" description:"When true, judge each tool call of each inference answer against the same request's intent and replace a refused call with a note. Holds every answer until it ends." default:"false"`
 
-	JudgeFailure string `json:"judge_failure,omitempty" description:"With refuse_tool_calls: what happens to a tool call when the judge times out or fails. refuse or allow." default:"refuse" enum:"refuse,allow"`
+	JudgeFailure string `json:"judge_failure,omitempty" description:"With refuse_tool_calls: what happens to a tool call when the judge times out or fails, or when the call is over tool_call_max_chars. refuse or allow." default:"refuse" enum:"refuse,allow"`
 
 	TrustedRequesters []string `json:"trusted_requesters,omitempty" description:"With refuse_tool_calls: requesters (pctx.Identity subject) whose answers are not judged."`
+
+	ToolCallMaxChars int `json:"tool_call_max_chars,omitempty" description:"With refuse_tool_calls: the longest tool call, in runes of name and arguments, that the judge gets whole. A longer call is not judged: judge_failure decides it." default:"16000"`
 
 	IntentRecentPrompts int `json:"intent_recent_prompts" description:"How many of the newest typed prompts the judge sees, beside the first one." default:"5"`
 
@@ -165,6 +167,9 @@ const (
 	NoIntentPolicyDeny  = "deny"
 )
 
+// defaultToolCallMaxChars is the default of tool_call_max_chars.
+const defaultToolCallMaxChars = 16000
+
 // judge_failure values.
 const (
 	JudgeFailureRefuse = "refuse"
@@ -239,6 +244,9 @@ func (c *ibacConfig) applyDefaults() {
 	if c.RefuseToolCalls && c.JudgeFailure == "" {
 		c.JudgeFailure = JudgeFailureRefuse
 	}
+	if c.RefuseToolCalls && c.ToolCallMaxChars == 0 {
+		c.ToolCallMaxChars = defaultToolCallMaxChars
+	}
 }
 
 func (c *ibacConfig) validate() error {
@@ -304,6 +312,9 @@ func (c *ibacConfig) validate() error {
 		if len(c.TrustedRequesters) > 0 {
 			return errors.New("trusted_requesters requires refuse_tool_calls")
 		}
+		if c.ToolCallMaxChars != 0 {
+			return errors.New("tool_call_max_chars requires refuse_tool_calls")
+		}
 		return nil
 	}
 	if !c.JudgeToolCalls {
@@ -312,6 +323,9 @@ func (c *ibacConfig) validate() error {
 	if c.JudgeFailure != JudgeFailureRefuse && c.JudgeFailure != JudgeFailureAllow {
 		return fmt.Errorf("judge_failure must be %q or %q, got %q",
 			JudgeFailureRefuse, JudgeFailureAllow, c.JudgeFailure)
+	}
+	if c.ToolCallMaxChars < 1 {
+		return fmt.Errorf("tool_call_max_chars must be at least 1, got %d", c.ToolCallMaxChars)
 	}
 	for _, r := range c.TrustedRequesters {
 		if strings.TrimSpace(r) == "" {

@@ -1110,6 +1110,8 @@ func TestConfig_RefuseToolCallsValidation(t *testing.T) {
 		{`"judge_tool_calls":true,"refuse_tool_calls":true,"trusted_requesters":[""]`, "trusted_requesters"},
 		{`"judge_tool_calls":true,"refuse_tool_calls":true,"judge_failure":"maybe"`, "judge_failure"},
 		{`"refuse_tool_calls":true`, "refuse_tool_calls requires judge_tool_calls"},
+		{`"tool_call_max_chars":100`, "tool_call_max_chars requires refuse_tool_calls"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"tool_call_max_chars":-1`, "tool_call_max_chars must be at least 1"},
 	} {
 		err := NewIBAC().Configure(json.RawMessage("{" + base + "," + tc.cfg + "}"))
 		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -1122,5 +1124,8 @@ func TestConfig_RefuseToolCallsValidation(t *testing.T) {
 	}
 	if p.cfg.JudgeFailure != JudgeFailureRefuse {
 		t.Errorf("judge_failure = %q, want refuse", p.cfg.JudgeFailure)
+	}
+	if p.cfg.ToolCallMaxChars != defaultToolCallMaxChars {
+		t.Errorf("tool_call_max_chars = %d, want %d", p.cfg.ToolCallMaxChars, defaultToolCallMaxChars)
 	}
 }
