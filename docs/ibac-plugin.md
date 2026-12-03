@@ -249,7 +249,7 @@ misconfigured something":
 | `ibac.judge_uncertain` | 403 | Judge LLM was reachable and responded, but the response was unparseable, ambiguous, or used an unknown verdict word. **Fail-closed deny.** | Check the judge model's prompt-following ability. Consider tightening the system prompt or upgrading to a more reliable model. |
 | `ibac.judge_unavailable` | 503 | Judge LLM was unreachable, timed out, or returned a 5xx. **Fail-closed availability.** | Check judge endpoint health and network reachability. Different from `ibac.judge_uncertain` so dashboards don't conflate model misbehavior with infrastructure outage. |
 | `ibac.no_intent` | 403 | No user intent recorded in the session — either `a2a-parser` is missing from the inbound chain, or the session has received no user message yet. **Fail-closed deny.** | Verify `a2a-parser` is in the inbound chain. If it is, check that the inbound A2A request actually carried a user-role message. |
-| `ibac.rewrite_failed` | 502 | IBAC refused a tool call but could not rebuild the answer. Or the answer is compressed (`Content-Encoding` is set and is not `identity`): IBAC cannot read its tool calls, thus it refuses the answer, also when the answer has no tool calls. | Check the answer format. IBAC rebuilds only Anthropic Messages and chat-completions answers. For a compressed answer, get identity encoding from upstream: remove `Accept-Encoding` from the request before it goes upstream. The forward proxy and the reverse proxy do this when a plugin reads the answer. The extproc listener does not: configure Envoy to remove it. |
+| `ibac.rewrite_failed` | 502 | IBAC refused a tool call but could not rebuild the answer. Or the answer is compressed (`Content-Encoding` is set and is not `identity`): IBAC cannot read its tool calls, thus it refuses the answer, also when the answer has no tool calls. | Check the answer format. IBAC rebuilds only Anthropic Messages and chat-completions answers. For a compressed answer, get identity encoding from upstream: remove `Accept-Encoding` from the request before it goes upstream. The forward proxy and the extproc listener do this when a plugin writes the answer. If a filter before ext_proc adds `Accept-Encoding` again, remove that filter. |
 
 The `ibac.judge_uncertain` vs `ibac.judge_unavailable` split exists
 because the two failure modes call for different operator responses
@@ -425,6 +425,12 @@ requester from a header.
 
 Use `no_intent_policy: deny` in a gateway, because an agent can send a request with no
 typed text.
+
+Behind Envoy, use `listener.ext_proc_body_mode: full_duplex`. In that mode Envoy applies no
+`message_timeout`. In `buffered` mode, Envoy's `message_timeout` (200 ms by default) bounds
+the judge calls. A judge that takes longer gets a 504. With `failure_mode_allow: true`,
+Envoy sends the answer unchecked. If you must use `buffered`, set `message_timeout` above
+`timeout_ms` and keep `failure_mode_allow: false`.
 
 A config with `refuse_tool_calls: true` logs one WARN at build, with the text
 "difference WritesResponseBody". The catalog lists IBAC as a body reader, and this config

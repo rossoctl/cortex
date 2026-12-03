@@ -3,10 +3,12 @@ package extproc
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
@@ -585,6 +587,50 @@ func (m *frameMutator) OnResponseFrame(_ context.Context, pctx *pipeline.Context
 		pctx.SetResponseBody([]byte("short"))
 	}
 	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// inferenceTagger marks each request as parsed inference, as inference-parser does.
+type inferenceTagger struct{}
+
+func (inferenceTagger) Name() string { return "inference-tagger" }
+func (inferenceTagger) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{}
+}
+func (inferenceTagger) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{}
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (inferenceTagger) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// A response body writer cannot read a compressed answer, and Envoy does not decode it for
+// ext_proc: the listener removes the client's Accept-Encoding so the upstream sends identity.
+func TestAnswerCheck_ExtprocRemovesAcceptEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		plugins []pipeline.Plugin
+		want    bool
+	}{
+		{"parsed with a body writer", []pipeline.Plugin{inferenceTagger{}, &frameMutator{}}, true},
+		{"parsed, no body writer", []pipeline.Plugin{inferenceTagger{}}, false},
+		{"body writer, not parsed", []pipeline.Plugin{&frameMutator{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := fdServer(t, tc.plugins...)
+			hdrs := func() *corev3.HeaderMap {
+				return makeHeaders(":method", "POST", ":path", "/v1/messages", ":authority", "api.example.com",
+					"accept-encoding", "gzip, br")
+			}
+			resp, _ := srv.handleOutbound(&mockStream{ctx: context.Background()}, hdrs(), nil)
+			bodyResp, _ := srv.handleOutboundBody(&mockStream{ctx: context.Background()}, hdrs(), []byte(`{}`))
+			for phase, r := range map[string]*extprocv3.ProcessingResponse{"headers": resp, "body": bodyResp} {
+				if got := slices.Contains(removed(t, r), "accept-encoding"); got != tc.want {
+					t.Errorf("%s phase: accept-encoding removed = %v, want %v (RemoveHeaders %v)", phase, got, tc.want, removed(t, r))
+				}
+			}
+		})
+	}
 }
 
 // In FULL_DUPLEX_STREAMED, a body writer's last-frame rewrite reaches the client: the
