@@ -8,7 +8,6 @@ import (
 
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
 	"github.com/rossoctl/cortex/core/model"
-	"github.com/tidwall/gjson"
 )
 
 // --- request ---
@@ -244,32 +243,22 @@ func parseAnthropicRequest(body []byte) *model.InferenceExtension {
 
 // --- usage (shared by response + streaming) ---
 
-// anthropicUsage mirrors the Messages API usage block. The true input size is
-// input_tokens + cache_creation_input_tokens + cache_read_input_tokens (cached
-// context still counts as input); promptTotal sums them.
+// anthropicUsage mirrors the Messages API usage block. raw is the block's own bytes,
+// captured by UnmarshalJSON below: the token-tier fields (input_tokens,
+// cache_creation_input_tokens, cache_read_input_tokens, cache_creation's 1h breakdown)
+// are read from it by toNeutral via accountant/host/usage.Parse (hostTiers), not by this
+// struct's own fields, so a malformed value (a string, a negative number, a relay's
+// off-shape cache_creation — the same off-shape cases TestAnthropic_OffShapeCacheCreationKeepsUsage
+// pins) reads leniently the one way accountant/host/usage.Parse itself decides, instead of
+// through a second, independently-maintained copy of that same leniency rule here.
 //
-// Cache fields are *int so an omitted field on the wire (e.g. message_start
-// on the ?beta=true path) stays absent in Present rather than being asserted
-// as a reported zero. OutputTokensDetails is a pointer for the same reason, and
-// it needs it more: it is absent on message_start and on message_stop, and
-// present only on message_delta.
+// OutputTokensDetails is still a typed pointer field: Reasoning has no
+// accountant/host/usage equivalent, so this dialect keeps reading it directly, the same
+// way it always did. The pointer is for the reason it always was: output_tokens_details
+// is absent on message_start and on message_stop, present only on message_delta, and a
+// details object forwarded without the count inside it must not assert the bit either.
 type anthropicUsage struct {
-	InputTokens              int  `json:"input_tokens"`
-	OutputTokens             int  `json:"output_tokens"`
-	CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
-
-	// CacheCreation splits CacheCreationInputTokens by TTL. ephemeral_1h_input_tokens
-	// is a SUBSET of CacheCreationInputTokens, never an addition to it — the object is
-	// a breakdown of the same total, as Anthropic's prompt-caching docs show. Absent
-	// on a request with no 1-hour breakpoints.
-	//
-	// RAW, READ LENIENTLY (cacheWrite1h): the breakdown is optional, and a typed
-	// field would make an off-shape value ([], a string from a relay or shim) fail
-	// the whole usage decode, losing every other count. An unreadable breakdown
-	// means "no 1h writes", nothing more. pricing.UsageFromInference applies the
-	// same rule to a 1h count larger than the total.
-	CacheCreation json.RawMessage `json:"cache_creation"`
+	raw json.RawMessage
 
 	// OutputTokensDetails splits output_tokens by what generated it. Anthropic reports
 	// one sub-field, thinking_tokens: the share spent on internal reasoning, a SUBSET of
@@ -279,40 +268,31 @@ type anthropicUsage struct {
 	} `json:"output_tokens_details"`
 }
 
-// toNeutral maps Anthropic's usage onto TokenUsage. Input and Output are
-// always emitted by the Messages API; cache sub-fields and the output-token
-// details are observed via their pointers so an absent field stays absent in
-// Present.
-//
-// Reasoning comes from output_tokens_details.thinking_tokens, verified against a live
-// claude-opus-5 turn and documented at
+// UnmarshalJSON keeps the block's own bytes (toNeutral's hostTiers call needs them) and
+// still decodes OutputTokensDetails the normal way. encoding/json calls this for a JSON
+// null the same as for an object; gjson.ParseBytes("null") and a nil raw both read as "no
+// tiers" in hostTiers, so neither case needs a check here.
+func (u *anthropicUsage) UnmarshalJSON(data []byte) error {
+	u.raw = append(json.RawMessage(nil), data...)
+	var aux struct {
+		OutputTokensDetails *struct {
+			ThinkingTokens *int `json:"thinking_tokens"`
+		} `json:"output_tokens_details"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	u.OutputTokensDetails = aux.OutputTokensDetails
+	return nil
+}
+
+// toNeutral maps Anthropic's usage onto TokenUsage: the token tiers via hostTiers
+// (accountant/host/usage.Parse on this block's own raw bytes), Reasoning on its own from
+// output_tokens_details.thinking_tokens, verified against a live claude-opus-5 turn and
+// documented at
 // https://platform.claude.com/docs/en/build-with-claude/thinking-steering-and-cost
 func (u anthropicUsage) toNeutral() parsercommon.TokenUsage {
-	n := parsercommon.TokenUsage{
-		Input:   u.InputTokens,
-		Output:  u.OutputTokens,
-		Present: parsercommon.KindInput | parsercommon.KindOutput,
-	}
-	if u.CacheReadInputTokens != nil {
-		n.CacheRead = *u.CacheReadInputTokens
-		n.Present |= parsercommon.KindCacheRead
-	}
-	if u.CacheCreationInputTokens != nil {
-		n.CacheWrite = *u.CacheCreationInputTokens
-		n.Present |= parsercommon.KindCacheWrite
-	}
-	// A SUBSET of CacheWrite above, never added to it. No Present bit of its own:
-	// it rides on KindCacheWrite, which the total already set.
-	//
-	// Checked against THIS frame's total, because the stream merge takes each
-	// counter's maximum on its own: a frame claiming more 1h writes than writes,
-	// followed by a larger total with no breakdown, would otherwise pass the
-	// subset check in pricing.UsageFromInference. A frame with no total is not
-	// checked here; the final check in UsageFromInference still applies.
-	if v, ok := cacheWrite1h(u.CacheCreation); ok &&
-		(u.CacheCreationInputTokens == nil || v <= *u.CacheCreationInputTokens) {
-		n.CacheWrite1h = v
-	}
+	n := hostTiers(u.raw)
 	// BOTH POINTERS: a details object forwarded without the count inside it reports
 	// nothing, and must not set the bit.
 	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ThinkingTokens != nil {
@@ -678,23 +658,4 @@ func parseAnthropicSSE(body []byte, ext *model.InferenceExtension) {
 		foldAnthropicFrame(data, state, ext)
 	}
 	state.finalize(ext)
-}
-
-// cacheWrite1h reads ephemeral_1h_input_tokens from a usage.cache_creation object.
-// ok is false when the field is absent or is not a non-negative whole number, and
-// when cache_creation itself is not an object: the caller then reports no 1h
-// writes, and the rest of the usage block is unaffected.
-func cacheWrite1h(raw json.RawMessage) (int, bool) {
-	if len(raw) == 0 || !gjson.ValidBytes(raw) {
-		return 0, false
-	}
-	obj := gjson.ParseBytes(raw)
-	if !obj.IsObject() {
-		return 0, false
-	}
-	v := obj.Get("ephemeral_1h_input_tokens")
-	if v.Type != gjson.Number || v.Num < 0 || v.Num != float64(int64(v.Num)) {
-		return 0, false
-	}
-	return int(v.Num), true
 }

@@ -252,14 +252,25 @@ func outputUncounted(inf *model.InferenceExtension) bool {
 	//
 	//	OpenAI     inferenceUsage.toNeutral gates every bit on a pointer, so an absent
 	//	           completion_tokens leaves KindOutput unset. The mask works.
-	//	Anthropic  anthropicUsage.toNeutral sets `Present: KindInput | KindOutput` in the
-	//	           struct literal, unconditionally, because the Messages API always
-	//	           carries both keys. The mask cannot work.
+	//	Anthropic  anthropicUsage.toNeutral now gates KindOutput on this event's own
+	//	           output_tokens key too (accountant/host/usage.Parse, via hostTiers —
+	//	           accountant#150), not unconditionally as it once did. The mask STILL
+	//	           cannot be trusted here: a message_start that reports output_tokens:0
+	//	           explicitly (several observed Messages API responses do, see
+	//	           TestSplitTokens_AnthropicSSE_Beta) sets the bit on the first frame the
+	//	           same as the old unconditional version did, with the real tally still to
+	//	           come on message_delta. Only a message_start that omits the key outright
+	//	           (TestAnthropic_StreamDropsA1hCountAboveItsOwnFrameTotal's fixture; see
+	//	           also TestPresentKinds_Anthropic_EventWithNeitherInputNorOutputKeyStaysUnasserted)
+	//	           is fixed by the narrower gate. Both wire shapes are real, so the mask
+	//	           still cannot discriminate in general.
 	//
 	// So checking the mask against the OpenAI path finds it correct and invites the
-	// conclusion that it generalizes. It does not, and Anthropic is where the bug lives.
+	// conclusion that it generalizes. It does not, and Anthropic is where the bug lives —
+	// narrower than it was, not gone.
 	//
-	// The mechanism, on a truncated Anthropic stream: message_start's usage goes through
+	// The mechanism, on a truncated Anthropic stream whose message_start reports
+	// output_tokens:0 explicitly: message_start's usage goes through
 	// mergeAnthropicUsageMaxSeen, which ORs Present and merges Input, CacheRead and
 	// CacheWrite — but never assigns Output. Output is assigned only in the
 	// message_delta arm. So the Output BIT arrives on the first frame while the Output

@@ -619,14 +619,32 @@ type inferenceStreamToolCall struct {
 	} `json:"function"`
 }
 
-// inferenceUsage decodes the OpenAI usage block. All fields are pointers
-// so "key absent" is distinguishable from "key present with value 0" —
-// a total-only response must not assert KindInput/KindOutput.
+// inferenceUsage decodes the OpenAI usage block. raw is the block's own bytes
+// (UnmarshalJSON below), the source toNeutral's hostTiers call reads the token tiers
+// from — prompt_tokens/completion_tokens (both cache counts included, subtracted out by
+// accountant/host/usage.Parse), and LiteLLM's Anthropic-named
+// cache_creation_input_tokens/cache_read_input_tokens fallback (cached_tokens wins over
+// cache_read_input_tokens when both are on the wire; accountant/host/usage.Parse applies
+// that same precedence). A wrong-typed or negative LiteLLM count reads as absent there
+// the same leniency rule (accountant#185/#187) applies everywhere else this package
+// reads one of these two fields, rather than this dialect's own, independently
+// maintained copy of it (the former lenientCount, now gone).
+//
+// TotalTokens, PromptTokensDetails and CompletionTokensDetails are still typed pointer
+// fields: TotalTokens for ReportedTotal (accountant/host/usage.Parse does not read
+// total_tokens at all — it has no tier to put it in), CompletionTokensDetails for
+// Reasoning (no accountant/host/usage equivalent), and PromptTokensDetails/
+// CacheCreationInputTokens/CacheReadInputTokens-presence purely for hasAny, so an
+// omitted or empty usage block still does not overwrite a prior chunk's state. Each
+// pointer is nil exactly when its key was absent, as it always was.
 type inferenceUsage struct {
+	raw json.RawMessage
+
 	PromptTokens     *int `json:"prompt_tokens"`
 	CompletionTokens *int `json:"completion_tokens"`
 	TotalTokens      *int `json:"total_tokens"`
-	// LiteLLM adds these when its upstream is Anthropic.
+	// LiteLLM adds these when its upstream is Anthropic. Read here for hasAny only;
+	// toNeutral reads their values through hostTiers instead (see above).
 	CacheCreationInputTokens lenientCount `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     lenientCount `json:"cache_read_input_tokens"`
 
@@ -638,9 +656,39 @@ type inferenceUsage struct {
 	} `json:"completion_tokens_details"`
 }
 
+// UnmarshalJSON keeps the block's own bytes (toNeutral's hostTiers call needs them)
+// alongside the normal field decode.
+func (u *inferenceUsage) UnmarshalJSON(data []byte) error {
+	u.raw = append(json.RawMessage(nil), data...)
+	var aux struct {
+		PromptTokens             *int         `json:"prompt_tokens"`
+		CompletionTokens         *int         `json:"completion_tokens"`
+		TotalTokens              *int         `json:"total_tokens"`
+		CacheCreationInputTokens lenientCount `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     lenientCount `json:"cache_read_input_tokens"`
+		PromptTokensDetails      *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+		CompletionTokensDetails *struct {
+			ReasoningTokens int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	u.PromptTokens, u.CompletionTokens, u.TotalTokens = aux.PromptTokens, aux.CompletionTokens, aux.TotalTokens
+	u.CacheCreationInputTokens, u.CacheReadInputTokens = aux.CacheCreationInputTokens, aux.CacheReadInputTokens
+	u.PromptTokensDetails, u.CompletionTokensDetails = aux.PromptTokensDetails, aux.CompletionTokensDetails
+	return nil
+}
+
 // lenientCount decodes a JSON integer as itself and any other value as absent,
 // so a wrong-typed count does not fail the decode of the whole reply.
 // null is absent, as it is for *int.
+//
+// Used only for hasAny's presence check now (see inferenceUsage) — toNeutral itself no
+// longer reads these fields' values, so this type's own leniency rule never reaches a
+// billed figure; accountant/host/usage.Parse's does instead (hostTiers).
 type lenientCount struct{ n *int }
 
 func (c *lenientCount) UnmarshalJSON(data []byte) error {
@@ -660,42 +708,18 @@ func (u inferenceUsage) hasAny() bool {
 		u.CacheCreationInputTokens.n != nil || u.CacheReadInputTokens.n != nil
 }
 
-// toNeutral maps OpenAI's usage onto TokenUsage. prompt_tokens includes
-// both cache counts on the wire — subtract them to get uncached input and
-// clamp at 0 for malformed responses. OpenAI sends no cache-write field.
-// LiteLLM's cache_creation_input_tokens and cache_read_input_tokens are
-// read when they are present; cached_tokens wins over
-// cache_read_input_tokens when both are on the wire. Each Present bit is set only when
-// its key was on the wire, so an absent key stays "not exposed"
-// (-1 sentinel) rather than "reported zero."
+// toNeutral maps OpenAI's usage onto TokenUsage: the token tiers via hostTiers
+// (accountant/host/usage.Parse on this block's own raw bytes — prompt_tokens includes
+// both cache counts on the wire, subtracted out there to get uncached input, clamped at
+// 0 for a malformed reply; OpenAI sends no cache-write field, so a write comes only from
+// LiteLLM's Anthropic-named fallback, same precedence as before). ReportedTotal and
+// Reasoning are read on their own, same as always — accountant/host/usage has no
+// equivalent for either.
 func (u inferenceUsage) toNeutral() parsercommon.TokenUsage {
-	usage := parsercommon.TokenUsage{}
+	usage := hostTiers(u.raw)
 	if u.TotalTokens != nil {
 		usage.ReportedTotal = *u.TotalTokens
 	}
-	if u.PromptTokens != nil {
-		usage.Input = *u.PromptTokens
-		usage.Present |= parsercommon.KindInput
-	}
-	if u.CompletionTokens != nil {
-		usage.Output = *u.CompletionTokens
-		usage.Present |= parsercommon.KindOutput
-	}
-	read := u.CacheReadInputTokens.n
-	if u.PromptTokensDetails != nil {
-		read = &u.PromptTokensDetails.CachedTokens
-	}
-	if read != nil {
-		usage.Input -= *read
-		usage.CacheRead = *read
-		usage.Present |= parsercommon.KindCacheRead
-	}
-	if write := u.CacheCreationInputTokens.n; write != nil {
-		usage.Input -= *write
-		usage.CacheWrite = *write
-		usage.Present |= parsercommon.KindCacheWrite
-	}
-	usage.Input = max(usage.Input, 0)
 	if u.CompletionTokensDetails != nil {
 		usage.Reasoning = u.CompletionTokensDetails.ReasoningTokens
 		usage.Present |= parsercommon.KindReasoning
