@@ -948,10 +948,12 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		// the key. A run keeps its first control rune and its first sequence, so a run of
 		// sequences cannot fill the window either.
 		if k := content.ANSILen(s[i:]); k > 0 {
-			// Except a sequence whose last byte starts a key: ESC + the "g" of "ghp_", or a CSI
-			// whose final byte is that "g", reads as a sequence. Dropped as the run's second one,
-			// it would take the key's first letter with it, and the rules would never see the prefix.
-			if !(lastCtl && lastSeq) || content.KeyPrefixAt(s[i+k-1:]) {
+			// Except the sequence that ends the run, right before visible text: ESC + the "h" of
+			// "hooks.slack.com", or the "g" of "ghp_", or a CSI whose final byte is that letter,
+			// reads as a sequence. Dropped as the run's second one, it would take the word's first
+			// letter with it, and no rule anchored on that word (a key prefix, a host, a command,
+			// "password:") would see it. One is kept at most per run: the text after it ends the run.
+			if !(lastCtl && lastSeq) || visibleAt(s[i+k:]) || content.KeyPrefixAt(s[i+k-1:]) {
 				flush()
 				if b.Len()+k > n {
 					return b.String(), true
@@ -987,6 +989,16 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		flush()
 	}
 	return b.String(), false
+}
+
+// visibleAt reports that s starts with a rune the fold shows: not whitespace, NUL, a control
+// rune, or the start of an ANSI sequence.
+func visibleAt(s string) bool {
+	if s == "" || content.ANSILen(s) > 0 {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return r != utf8.RuneError && r != 0 && !unicode.IsSpace(r) && !model.IsControlRune(r)
 }
 
 // dropSeveredMarker removes a redaction marker a clip cut short at t's end: "…[REDACTED:api_k",
