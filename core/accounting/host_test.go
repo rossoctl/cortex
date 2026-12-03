@@ -720,13 +720,13 @@ func TestHost_ThreadBillingIsBounded(t *testing.T) {
 	}
 
 	h.mu.Lock()
-	size := len(h.threadBilling)
+	size := len(h.billingMode)
 	h.mu.Unlock()
 	if size > threadBillingCap {
-		t.Errorf("threadBilling size = %d, want <= %d", size, threadBillingCap)
+		t.Errorf("billingMode size = %d, want <= %d", size, threadBillingCap)
 	}
 	if size != threadBillingTrimTo {
-		t.Errorf("threadBilling size = %d, want exactly %d after the one trim", size, threadBillingTrimTo)
+		t.Errorf("billingMode size = %d, want exactly %d after the one trim", size, threadBillingTrimTo)
 	}
 
 	// The most recently seen pair is kept.
