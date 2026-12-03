@@ -54,15 +54,15 @@ to change. Coordinate before you run any of them.
 
 The renames Kagenti → Rossoctl and abctl → agentop are complete. A new `kagenti` or `abctl`
 string outside `docs/superpowers/` (old records there are frozen, but
-new plans and specs still go there) is a mistake.
+new plans and specs still go there) is a mistake. The exceptions are code that removes a
+pre-rename binary, and the v0.4 file name `kagenti-extensions_<ver>_checksums.txt` that
+install-stats still counts.
 
 The commands are now top-level `cortex` commands - `cortex doctor`, `cortex import`,
 `cortex serve` - so new text says `cortex <command>`, not `agentop <command>`.
 `agentop` stays as the name of the shim that execs `cortex`, and as a frozen name on
 disk (`~/.cortex/agentop-config.yaml`, `AGENTOP_*`, the released tarball, the rc-file
-markers); those keep it. The exceptions are code that removes a
-pre-rename binary, and the v0.4 file name `kagenti-extensions_<ver>_checksums.txt` that
-install-stats still counts.
+markers); those keep it.
 
 AuthBridge → Cortex is partial on purpose. Say **Cortex** for the product and its binaries
 (`cortex`, `cortex-envoy`, `cortex-cpex`). Say **AuthBridge** for the injected sidecar
