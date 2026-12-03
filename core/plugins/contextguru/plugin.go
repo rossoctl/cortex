@@ -292,9 +292,15 @@ func hostOf(baseURL string) string {
 // carries no pctx, since it is shared across requests — OnRequest copies it per
 // request with staticModelFor so Complete can report its spend op to the right one.
 type ContextGuru struct {
-	cfg   contextGuruConfig
-	pipe  *cgcomponents.Pipeline
-	store cgstore.Store
+	cfg  contextGuruConfig
+	pipe *cgcomponents.Pipeline
+	// subagentPipe is pipe with cache_aware_summarizer removed (cortex#2289): that component has
+	// no thread gate of its own, and the empty subagent stash used to be the only thing keeping
+	// it off a Task subagent's thread. A request on an isSubagent(pctx) thread runs this pipe
+	// instead, so the sweep still gets its subagent prefix (extract_llm_sweep, unaffected by the
+	// removal) while the summarizer stays main-only. Built once in Configure, alongside pipe.
+	subagentPipe *cgcomponents.Pipeline
+	store        cgstore.Store
 	// stateDB is the session-state database Configure opened (stateDBFor), nil when the state
 	// is in memory only; statePath is its file. The handle is shared and never closed.
 	stateDB   *sql.DB
@@ -317,9 +323,12 @@ type ContextGuru struct {
 
 	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
 	// the last forwarded body the summarizer's prefix ask appends to; see incoming_anthropic.go.
-	// Separate from disp, which belongs to the keep-alive.
-	holds *credHolds
-	stash *sentStash
+	// Separate from disp, which belongs to the keep-alive. subagentStash is the matching store
+	// for Task subagent threads (cortex#2289), kept apart so subagent churn cannot evict the
+	// main thread's entry out of stash.
+	holds         *credHolds
+	stash         *sentStash
+	subagentStash *sentStash
 
 	// windows resolves a model's context window; see windows.go.
 	windows models.Resolver
@@ -488,6 +497,17 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	p.pipe = pipe
 	p.deferOn, _, _ = tooldefer.PipeOn(pipe)
 	warnDeferConfig(cfg.Preset, p.deferOn)
+	// subagentPipe (cortex#2289): same components, same per-component config, minus
+	// cache_aware_summarizer. cfg.Pipeline is already the preset-expanded name list by this
+	// point (LoadBytes' applyPreset), so WithComponent's removal is exactly what cfg.Build used
+	// above, less one name -- not a second, divergent config.
+	subagentCfg := *cfg
+	subagentCfg.Pipeline = cgconfig.WithComponent(cfg.Pipeline, "cache_aware_summarizer", false)
+	subagentPipe, err := subagentCfg.Build(logEmitter{})
+	if err != nil {
+		return fmt.Errorf("context-guru build subagent pipeline: %w", err)
+	}
+	p.subagentPipe = subagentPipe
 	// The database is opened here, before the store is built, so the state keys live a day in
 	// memory only when a database backs them, as in context-guru's own proxy: a session that
 	// returns later is loaded from the database. An explicit store.state_ttl_seconds wins.
@@ -601,7 +621,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	hd := newCortexDispatcher(newPingClient(p.localInstall))
 	hd.sentinel = p.sentinel
 	hd.rates = func() pricing.Resolver { return p.rates }
-	p.holds, p.stash = newCredHolds(hd), newSentStash()
+	p.holds, p.stash, p.subagentStash = newCredHolds(hd), newSentStash(), newSubagentSentStash()
 	slog.Info("context-guru configured",
 		"paths", inferencePaths, "modelConfigured", p.static != nil,
 		"engineBytes", len(engine), "stateDB", p.statePath)
@@ -762,7 +782,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		pctx.Skip("bypass")
 		return cont
 	}
-	if p.pipe == nil || len(pctx.Body) == 0 {
+	// cortex#2289: a subagent request runs subagentPipe, which lacks cache_aware_summarizer, so
+	// the summarizer never sees -- let alone splices -- a subagent's transcript. Everything else
+	// in the pipeline, including extract_llm_sweep, is unaffected: same components, same config.
+	pipe := p.pipe
+	if isSubagent(pctx) {
+		pipe = p.subagentPipe
+	}
+	if pipe == nil || len(pctx.Body) == 0 {
 		return cont
 	}
 	// The engine Store is keyed by session for per-caller isolation. With no
@@ -779,22 +806,21 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	var asker cgcomponents.PrefixAsker
 	if cli, ok := models.Incoming.(cheapmodel.Anthropic); ok {
 		cli.MaxTokens = cheapmodel.PrefixAskMaxTokens
-		asker = prefixAsker{stash: p.stash, cli: cli}
-		if !isSubagent(pctx) {
-			// The body as this plugin received it, kept on THIS request's own pctx, not in a
-			// map keyed by session (review finding): Claude Code sends one-shot calls (title,
-			// permission monitor) under the same session id as the main turn, so two requests
-			// on one session can overlap in flight. A session-keyed map let the later Store
-			// win regardless of which request it belonged to, so OnFinish could pair one
-			// request's received body with a DIFFERENT, concurrent request's forwarded body —
-			// silent context loss once the summarizer spliced the mismatched pair into the
-			// conversation. pctx is single-threaded per request (SetState's doc), so keying on
-			// it instead makes the pairing exact by construction. SetBody replaces pctx.Body
-			// rather than writing into it, so this snapshot is unaffected by what BodyOpts
-			// does below. OnFinish reads it back and stashes it beside the body that went
-			// upstream.
-			pipeline.SetState(pctx, pendingBodyStateKey, &pendingBody{body: pctx.Body})
-		}
+		asker = prefixAsker{stash: p.stash, subagentStash: p.subagentStash, cli: cli}
+		// The body as this plugin received it, kept on THIS request's own pctx, not in a
+		// map keyed by session (review finding): Claude Code sends one-shot calls (title,
+		// permission monitor) under the same session id as the main turn, so two requests
+		// on one session can overlap in flight. A session-keyed map let the later Store
+		// win regardless of which request it belonged to, so OnFinish could pair one
+		// request's received body with a DIFFERENT, concurrent request's forwarded body —
+		// silent context loss once the summarizer spliced the mismatched pair into the
+		// conversation. pctx is single-threaded per request (SetState's doc), so keying on
+		// it instead makes the pairing exact by construction. SetBody replaces pctx.Body
+		// rather than writing into it, so this snapshot is unaffected by what BodyOpts
+		// does below. OnFinish reads it back and stashes it beside the body that went
+		// upstream — in subagentStash for a Task subagent request (cortex#2289), so the
+		// sweep's ping-time question finds a prefix on a subagent thread too.
+		pipeline.SetState(pctx, pendingBodyStateKey, &pendingBody{body: pctx.Body})
 	}
 	// HeadTTL1h/HeadTTLMinBytes are cache.strategy: 1-hour-head's whole effect (cachePolicy):
 	// without them here, that strategy resolved a policy nothing read, and OnRequest asked for
@@ -812,7 +838,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
-	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
+	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider:    provider,
 		Body:        pctx.Body,
 		API:         api,

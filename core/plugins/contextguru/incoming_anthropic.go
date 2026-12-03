@@ -276,11 +276,22 @@ func anthropicCall(body []byte, host, model string) (accountant.ModelCall, bool)
 // Stash bounds. The engine proxy stashes no body over 1.5 MB, which is about 375k tokens of
 // Claude Code traffic: below the 900k at which the summarizer fires on a 1M window, so there the
 // ask would never find a prefix. These are sized for that window. Only main-agent bodies are
-// stashed, one entry per session.
+// stashed here, one entry per session; see subagentStash below for Task subagents.
 const (
 	maxStashSessions = 16
 	maxStashBody     = 8 << 20
 	maxStashBytes    = 96 << 20
+)
+
+// Subagent stash bounds (cortex#2289). A SECOND, smaller store, so a burst of short-lived
+// subagent threads can never evict the main thread's entry out of the store above. Measured on
+// the context-guru proxy: 114 of 122 subagent threads stayed under 100k tokens (about 0.4 MB),
+// and the largest reached 322k, so maxSubagentStashBody keeps the same per-body cap as the main
+// store rather than a tighter one.
+const (
+	maxSubagentStashSessions = 8
+	maxSubagentStashBody     = 8 << 20
+	maxSubagentStashBytes    = 32 << 20
 )
 
 // sentStash holds, per engine thread key (thread.Key(session, thread)), the last body forwarded upstream and accepted
@@ -292,6 +303,10 @@ type sentStash struct {
 	m     map[string]stashEntry
 	bytes int
 	seq   uint64
+
+	// maxSessions, maxBody and maxBytes are this instance's own bounds: newSentStash and
+	// newSubagentSentStash size them differently, so one type serves both stores.
+	maxSessions, maxBody, maxBytes int
 }
 
 type stashEntry struct {
@@ -300,9 +315,29 @@ type stashEntry struct {
 	seq                uint64
 }
 
-func newSentStash() *sentStash { return &sentStash{m: map[string]stashEntry{}} }
+func newSentStash() *sentStash {
+	return newBoundedSentStash(maxStashSessions, maxStashBody, maxStashBytes)
+}
 
-// put replaces the session's entry. A body over maxStashBody deletes the old entry rather than
+// newSubagentSentStash is the second, smaller store for Task subagent threads (cortex#2289).
+func newSubagentSentStash() *sentStash {
+	return newBoundedSentStash(maxSubagentStashSessions, maxSubagentStashBody, maxSubagentStashBytes)
+}
+
+func newBoundedSentStash(maxSessions, maxBody, maxBytes int) *sentStash {
+	return &sentStash{m: map[string]stashEntry{}, maxSessions: maxSessions, maxBody: maxBody, maxBytes: maxBytes}
+}
+
+// has reports whether session has an entry, so a caller holding two stores (prefixAsker) can
+// find which one a key belongs to without reading it.
+func (s *sentStash) has(session string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.m[session]
+	return ok
+}
+
+// put replaces the session's entry. A body over maxBody deletes the old entry rather than
 // leaving it: an older body would make Ask answer about a transcript missing everything since.
 func (s *sentStash) put(session string, provider bschemas.ModelProvider, preBody, forwarded []byte) {
 	if session == "" || len(forwarded) == 0 {
@@ -314,11 +349,11 @@ func (s *sentStash) put(session string, provider bschemas.ModelProvider, preBody
 		s.bytes -= len(old.forwarded) + len(old.preBody)
 		delete(s.m, session)
 	}
-	if len(forwarded) > maxStashBody || len(preBody) > maxStashBody {
+	if len(forwarded) > s.maxBody || len(preBody) > s.maxBody {
 		return
 	}
 	size := len(forwarded) + len(preBody)
-	for len(s.m) > 0 && (len(s.m) >= maxStashSessions || s.bytes+size > maxStashBytes) {
+	for len(s.m) > 0 && (len(s.m) >= s.maxSessions || s.bytes+size > s.maxBytes) {
 		oldestKey, oldest := "", uint64(0)
 		for k, e := range s.m {
 			if oldestKey == "" || e.seq < oldest {
@@ -420,9 +455,14 @@ const pendingBodyStateKey = "context-guru-pending-body"
 // this fix does not answer; it only removes the concrete risk of sending a mismatched body.
 // pctx.Redirected stays false under on_error: observe and after a refused redirect, so neither
 // case is affected.
+//
+// A SUBAGENT'S REQUEST IS STASHED TOO (cortex#2289), in subagentStash rather than stash: the
+// sweep's ping-time question reads whichever store holds the thread's key (prefixAsker, below),
+// and a second, smaller store keeps subagent churn from evicting the main thread's entry out of
+// the one above.
 func (p *ContextGuru) stashSent(pctx *pipeline.Context) {
 	pre := pipeline.GetState[pendingBody](pctx, pendingBodyStateKey)
-	if pre == nil || p.stash == nil || isSubagent(pctx) || pctx.StatusCode != 200 || pctx.Redirected() {
+	if pre == nil || p.stash == nil || pctx.StatusCode != 200 || pctx.Redirected() {
 		return
 	}
 	th := pipeline.GetState[cgThread](pctx, cgThreadStateKey)
@@ -430,13 +470,20 @@ func (p *ContextGuru) stashSent(pctx *pipeline.Context) {
 		return
 	}
 	provider, _ := dialectFor(pctx.Path)
-	p.stash.put(thread.Key(th.session, th.id), provider, pre.body, pctx.Body)
+	store := p.stash
+	if isSubagent(pctx) {
+		store = p.subagentStash
+	}
+	store.put(thread.Key(th.session, th.id), provider, pre.body, pctx.Body)
 }
 
 // prefixAsker is the components.PrefixAsker the engine receives on an Anthropic request.
+// stash holds main-agent bodies, subagentStash holds Task subagent bodies (cortex#2289): a
+// thread key lives in exactly one of the two, by construction (stashSent, above), so looking it
+// up in both and using whichever has it is enough to pick the matching store.
 type prefixAsker struct {
-	stash *sentStash
-	cli   cheapmodel.Anthropic
+	stash, subagentStash *sentStash
+	cli                  cheapmodel.Anthropic
 }
 
 // Also implements components.PrefixCoveredAsker (AskCovered, below): usePrefixAsk makes this
@@ -444,8 +491,23 @@ type prefixAsker struct {
 // PrefixCoveredAsker exists to close is live here, not theoretical.
 var _ cgcomponents.PrefixCoveredAsker = prefixAsker{}
 
+// storeFor is whichever of the two stores holds session's entry, nil if neither does.
+func (p prefixAsker) storeFor(session string) *sentStash {
+	if p.stash != nil && p.stash.has(session) {
+		return p.stash
+	}
+	if p.subagentStash != nil && p.subagentStash.has(session) {
+		return p.subagentStash
+	}
+	return nil
+}
+
 func (p prefixAsker) Ask(ctx context.Context, session, ask string) (string, cgcomponents.PrefixUsage, error) {
-	body := p.stash.get(session)
+	store := p.storeFor(session)
+	if store == nil {
+		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
+	}
+	body := store.get(session)
 	if len(body) == 0 {
 		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
 	}
@@ -454,7 +516,11 @@ func (p prefixAsker) Ask(ctx context.Context, session, ask string) (string, cgco
 }
 
 func (p prefixAsker) CoversSpan(session string, count int, hash string) bool {
-	return p.stash.CoversSpan(session, count, hash)
+	store := p.storeFor(session)
+	if store == nil {
+		return true
+	}
+	return store.CoversSpan(session, count, hash)
 }
 
 // AskCovered implements components.PrefixCoveredAsker: the engine's only path on Anthropic
@@ -462,7 +528,11 @@ func (p prefixAsker) CoversSpan(session string, count int, hash string) bool {
 // stash twice and could ask over a body a concurrent put already replaced (the race
 // PrefixCoveredAsker's doc describes). getCovered checks and reads under one lock instead.
 func (p prefixAsker) AskCovered(ctx context.Context, session string, count int, hash, ask string) (string, cgcomponents.PrefixUsage, error) {
-	body, err := p.stash.getCovered(session, count, hash)
+	store := p.storeFor(session)
+	if store == nil {
+		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
+	}
+	body, err := store.getCovered(session, count, hash)
 	if err != nil {
 		return "", cgcomponents.PrefixUsage{}, err
 	}

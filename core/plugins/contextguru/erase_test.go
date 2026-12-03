@@ -123,13 +123,16 @@ func TestErase_ReachesADrainingInstance(t *testing.T) {
 }
 
 // The forwarded-body stash holds content too: the erase removes the session's threads and keeps
-// another session's entry.
+// another session's entry. subagentStash (cortex#2289) holds a Task subagent's thread the same
+// way, under the same "session, NUL, thread" keys, and must be erased alongside stash.
 func TestErase_DropsTheForwardedBody(t *testing.T) {
 	p := freshPlugin(t)
 	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
 	p.stash.put("s1", bschemas.Anthropic, []byte("pre"), []byte("BODY"))
 	p.stash.put("s1\x00sub", bschemas.Anthropic, []byte("pre"), []byte("SUB BODY"))
 	p.stash.put("s2", bschemas.Anthropic, []byte("pre"), []byte("OTHER"))
+	p.subagentStash.put("s1\x00a:agent-1", bschemas.Anthropic, []byte("pre"), []byte("SUBAGENT BODY"))
+	p.subagentStash.put("s2\x00a:agent-2", bschemas.Anthropic, []byte("pre"), []byte("OTHER SUBAGENT"))
 
 	if err := p.EraseSession(context.Background(), "s1"); err != nil {
 		t.Fatal(err)
@@ -143,12 +146,21 @@ func TestErase_DropsTheForwardedBody(t *testing.T) {
 	if want := len("pre") + len("OTHER"); p.stash.bytes != want {
 		t.Errorf("stash bytes = %d, want %d", p.stash.bytes, want)
 	}
+	if p.subagentStash.get("s1\x00a:agent-1") != nil {
+		t.Error("the erased session's subagent body is still stashed")
+	}
+	if string(p.subagentStash.get("s2\x00a:agent-2")) != "OTHER SUBAGENT" {
+		t.Error("another session's subagent body went")
+	}
 
 	if err := p.EraseAllSessions(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if p.stash.get("s2") != nil || p.stash.bytes != 0 {
 		t.Error("EraseAllSessions left a forwarded body")
+	}
+	if p.subagentStash.get("s2\x00a:agent-2") != nil || p.subagentStash.bytes != 0 {
+		t.Error("EraseAllSessions left a subagent forwarded body")
 	}
 }
 
