@@ -85,7 +85,7 @@ Declared once per plugin instance. `pipeline.New` validates that every `Read` is
 plugin "guardrail" reads slot "mcp" but no earlier plugin writes it
 ```
 
-`ReadsBody: true` on *any* plugin in a chain causes `Pipeline.NeedsBody()` to return true, which the **listener** uses to negotiate Envoy's `ProcessingMode` (BUFFERED vs HEADERS-only). Without this, the gRPC ext_proc server never asks for the body and parsers see `pctx.Body == nil`.
+`ReadsBody: true` on *any* plugin in a chain causes `Pipeline.NeedsBody()` to return true, which the **listener** uses to negotiate Envoy's `ProcessingMode` (BUFFERED vs HEADERS-only). Without this, the gRPC ext_proc server never asks for the body and parsers see `pctx.Body == nil`. In `full_duplex` body mode the listener does not negotiate the mode: the Envoy filter config sets `FULL_DUPLEX_STREAMED` (see §9, "Bodies over 1 MiB").
 
 `WritesRequestBody: true` declares that the plugin may rewrite the request body via `pctx.SetBody`; `WritesResponseBody: true` declares the response side via `pctx.SetResponseBody`. The listener propagates the mutation to the wire, and only `WritesResponseBody` forfeits incremental SSE relay. See §6, "Body mutation" for the full body-mutation contract (capability rules, ordering constraints, Content-Encoding policy).
 
@@ -1103,6 +1103,61 @@ Trust rule: set the field only when an authorizer before `ext_proc` always
 overwrites or removes the client's copy. An example is Envoy `ext_authz` that
 sets the header with `OVERWRITE_IF_EXISTS_OR_ADD`. Cortex cannot check who set
 the header.
+
+#### Bodies over 1 MiB (`listener.ext_proc_body_mode`)
+
+`listener.ext_proc_body_mode` is a string: `buffered` (the default) or
+`full_duplex`. Restart to apply. Cortex refuses any other value at startup.
+
+`buffered` is the behaviour that Cortex had before this field. Cortex asks
+Envoy for `BUFFERED` bodies through `mode_override`. Envoy refuses a body that
+is larger than its buffer limit. A request gets Envoy's 413, and a response
+gets a 500. Envoy's default limit is 1 MiB.
+
+In `full_duplex`, the platform sets `FULL_DUPLEX_STREAMED` in the Envoy filter
+config, because Envoy does not support `mode_override` with that mode. Cortex
+sends no `mode_override`. Cortex collects the body chunks and runs the pipeline
+one time on the whole body. Then Cortex sends the body back in chunks of 64 KiB
+or less. When a plugin changed the body, Cortex sends the plugin's body. If
+not, Cortex sends the original bytes.
+
+The body does not wait in Envoy's buffer, so Envoy's buffer limit does not
+apply. `ext_proc_max_body_bytes` sets the limit for the memory that Cortex
+uses for one request.
+
+`listener.ext_proc_max_body_bytes` is an int. The default is 33554432 (32 MiB).
+The field applies only with `full_duplex`. Cortex refuses it with `buffered`,
+and Cortex refuses a negative value.
+
+- A request that is larger than the limit gets Cortex's own 413. Its session
+  row has `error.kind: "proxy_error"`.
+- When the pipeline reads response bodies, a response that is larger than the
+  limit gets Cortex's own 502, as in the forward proxy. Its session row has
+  `error.kind: "proxy_error"`.
+
+Cortex collects an SSE response whole before it dispatches the frames, as in
+`buffered` mode. The client gets the response when the stream ends.
+
+The Envoy filter block:
+
+```yaml
+- name: envoy.filters.http.ext_proc
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+    grpc_service:
+      envoy_grpc:
+        cluster_name: ext_proc_cluster
+    processing_mode:
+      request_header_mode: SEND
+      response_header_mode: SEND
+      request_body_mode: FULL_DUPLEX_STREAMED
+      response_body_mode: FULL_DUPLEX_STREAMED
+      request_trailer_mode: SEND
+      response_trailer_mode: SEND
+    allow_mode_override: false
+    # Without it Envoy removes Content-Length before the body comes back.
+    allow_content_length_header: true
+```
 
 ---
 

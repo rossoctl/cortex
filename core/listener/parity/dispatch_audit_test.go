@@ -109,6 +109,9 @@ var dispatchSites = map[string]dispatchClass{
 	// — the helper's own entry below covers what it does with whatever it is handed.
 	"extproc/server.go:Process:phaseCtx": finalizationDelivered,
 	"extproc/server.go:Process:finalCtx": finalizationDelivered,
+	// full_duplex only: the SSE events of a collected response torn before its end, dispatched
+	// ahead of the terminal frame on their own budget.
+	"extproc/server.go:Process:tornCtx": finalizationDelivered,
 	// Envoy is holding the response and waiting for our reply on a live stream: a reject becomes
 	// an ImmediateResponse, so these are in-flight even though one of them is a terminal frame.
 	// Anything left unsettled when the stream dies is picked up by the flush above.

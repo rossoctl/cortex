@@ -91,6 +91,16 @@ func warnCostLedgerInert(cfg *config.Config, logger *slog.Logger) {
 		"fix", "remove the cost_ledger block here; for durable local cost history run cortex --local, which does honour it")
 }
 
+// setExtProcBodyMode passes listener.ext_proc_body_mode and ext_proc_max_body_bytes to srv,
+// and logs the effective cap when full_duplex is on.
+func setExtProcBodyMode(srv *extproc.Server, cfg *config.Config, logger *slog.Logger) {
+	srv.FullDuplex = cfg.Listener.ExtProcBodyMode == config.ExtProcBodyModeFullDuplex
+	srv.MaxBodyBytes = cfg.Listener.ExtProcMaxBodyBytes
+	if srv.FullDuplex {
+		logger.Info("ext_proc: full_duplex body mode", "max_body_bytes", srv.BodyLimit())
+	}
+}
+
 // version is the cortex-envoy build version, sent as the metrics push's service.version.
 // Set at build time with -ldflags "-X main.version=<tag>": cmd/cortex-envoy/Dockerfile does it
 // from the VERSION build-arg, which .github/workflows/build.yaml sets to the image tag. "dev" in a
@@ -353,6 +363,7 @@ func main() {
 		OutboundOnly:         cfg.Listener.ExtProcOutboundOnly,
 		StampMaxNewPerMinute: cfg.Session.StampNewPerMinute(),
 	}
+	setExtProcBodyMode(extProcSrv, cfg, slog.Default())
 	grpcServers = append(grpcServers, startGRPCExtProc(extProcSrv, cfg.Listener.ExtProcAddr))
 
 	statsProvider := func() *auth.Stats {

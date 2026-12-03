@@ -102,7 +102,7 @@ func TestSessionConfig_StampNewPerMinuteDefault(t *testing.T) {
 
 // Laptop mode must not change: a config that sets none of the new keys renders without them.
 func TestNewFieldsOmitEmpty(t *testing.T) {
-	keys := []string{"upstream_proxy", "stamp_attribution", "ext_proc_outbound_only", "ext_proc_identity_header", "stamp_max_new_per_minute"}
+	keys := []string{"upstream_proxy", "stamp_attribution", "ext_proc_outbound_only", "ext_proc_identity_header", "stamp_max_new_per_minute", "ext_proc_body_mode", "ext_proc_max_body_bytes"}
 	for _, v := range []any{ListenerConfig{}, SessionConfig{}} {
 		y, err := yaml.Marshal(v)
 		if err != nil {
@@ -116,6 +116,41 @@ func TestNewFieldsOmitEmpty(t *testing.T) {
 			if strings.Contains(string(y), k) || strings.Contains(string(j), k) {
 				t.Errorf("zero %T renders %q:\nyaml: %s\njson: %s", v, k, y, j)
 			}
+		}
+	}
+}
+
+func TestExtProcBodyMode_Values(t *testing.T) {
+	for _, mode := range []string{"", "buffered", "full_duplex"} {
+		c := &Config{Listener: ListenerConfig{ExtProcBodyMode: mode}}
+		if err := validateEgressFields(c); err != nil {
+			t.Errorf("ext_proc_body_mode %q: %v, want accepted", mode, err)
+		}
+	}
+	c := &Config{Listener: ListenerConfig{ExtProcBodyMode: "streamed"}}
+	if err := validateEgressFields(c); err == nil || !strings.Contains(err.Error(), "listener.ext_proc_body_mode") {
+		t.Errorf("ext_proc_body_mode streamed: %v, want an error naming listener.ext_proc_body_mode", err)
+	}
+}
+
+func TestExtProcMaxBodyBytes_NeedsFullDuplex(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		max  int
+		ok   bool
+	}{
+		{"", 1 << 20, false},
+		{"buffered", 1 << 20, false},
+		{"full_duplex", 1 << 20, true},
+		{"full_duplex", -1, false},
+	} {
+		c := &Config{Listener: ListenerConfig{ExtProcBodyMode: tc.mode, ExtProcMaxBodyBytes: tc.max}}
+		err := validateEgressFields(c)
+		if tc.ok && err != nil {
+			t.Errorf("mode %q max %d: %v, want accepted", tc.mode, tc.max, err)
+		}
+		if !tc.ok && (err == nil || !strings.Contains(err.Error(), "listener.ext_proc_max_body_bytes")) {
+			t.Errorf("mode %q max %d: %v, want an error naming listener.ext_proc_max_body_bytes", tc.mode, tc.max, err)
 		}
 	}
 }

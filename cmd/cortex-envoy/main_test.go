@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/listener/extproc"
 )
 
 // captureWarns runs fn with a logger recording WARN records as JSON lines.
@@ -113,5 +114,46 @@ func TestCostLedgerInertClaim_NoLedgerOrAggregatorIsLinkedHere(t *testing.T) {
 			t.Fatalf("this guard matches on %s, which does not exist — the suffix is "+
 				"stale and the check above can no longer fail: %v", pkg, err)
 		}
+	}
+}
+
+// listener.ext_proc_body_mode reaches the ext_proc server, and full_duplex logs the
+// cap that applies: 32 MiB when ext_proc_max_body_bytes is unset.
+func TestSetExtProcBodyMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		max     int
+		wantFD  bool
+		wantLog float64 // 0: no log line
+	}{
+		{"unset", "", 0, false, 0},
+		{"buffered", config.ExtProcBodyModeBuffered, 0, false, 0},
+		{"full_duplex default cap", config.ExtProcBodyModeFullDuplex, 0, true, 32 << 20},
+		{"full_duplex set cap", config.ExtProcBodyModeFullDuplex, 1 << 20, true, 1 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			srv := &extproc.Server{}
+			setExtProcBodyMode(srv, &config.Config{Listener: config.ListenerConfig{
+				ExtProcBodyMode: tc.mode, ExtProcMaxBodyBytes: tc.max,
+			}}, slog.New(slog.NewJSONHandler(&buf, nil)))
+			if srv.FullDuplex != tc.wantFD || srv.MaxBodyBytes != tc.max {
+				t.Fatalf("FullDuplex=%v MaxBodyBytes=%d, want %v %d", srv.FullDuplex, srv.MaxBodyBytes, tc.wantFD, tc.max)
+			}
+			if tc.wantLog == 0 {
+				if buf.Len() != 0 {
+					t.Fatalf("want no log, got %s", buf.String())
+				}
+				return
+			}
+			var rec map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+				t.Fatalf("want one log line, got %q: %v", buf.String(), err)
+			}
+			if rec["msg"] != "ext_proc: full_duplex body mode" || rec["max_body_bytes"] != tc.wantLog {
+				t.Fatalf("log = %v, want max_body_bytes %v", rec, tc.wantLog)
+			}
+		})
 	}
 }
