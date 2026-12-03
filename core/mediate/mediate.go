@@ -39,7 +39,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rossoctl/cortex/core/auth"
 	"github.com/rossoctl/cortex/core/listener/egressallow"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/placeholder"
@@ -207,13 +206,20 @@ func Mediate(ctx context.Context, method string, u *url.URL, h http.Header, c Ca
 		}
 	}
 
-	// Credential resolution and rewrite. A placeholder counts in either
-	// form a client sends it: the bare handle, or the bearer form
-	// tokenexchange reads (auth.ExtractBearer) — a miss on either must
-	// fail closed, never forward the handle upstream. Only Authorization
-	// is inspected; a handle in another header is the host's business.
-	authz := strings.TrimSpace(h.Get("Authorization"))
-	hasPlaceholder := placeholder.IsPlaceholder(authz) || placeholder.IsPlaceholder(auth.ExtractBearer(authz))
+	// Credential resolution and rewrite. A placeholder counts in any
+	// spelling a client presents it — the bare handle, the bearer form,
+	// GitHub's "token" scheme, any extra whitespace — so the check looks
+	// at every whitespace-separated field of the header, and a miss on
+	// any of them fails closed, never forwarding the handle upstream.
+	// Only Authorization is inspected; a handle in another header is the
+	// host's business.
+	hasPlaceholder := false
+	for _, field := range strings.Fields(h.Get("Authorization")) {
+		if placeholder.IsPlaceholder(field) {
+			hasPlaceholder = true
+			break
+		}
+	}
 	cred, ok := resolveCredential(ctx, d.Resolver, c, u.Hostname())
 	if !ok {
 		if hasPlaceholder {

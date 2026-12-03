@@ -567,8 +567,8 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      # cortex, cortex-envoy and agentop: the changes job lists the ones a PR needs, and a
-      # push lists all three.
+      # cortex, cortex-envoy, agentop and mediated: the changes job lists the ones a
+      # PR needs, and a push lists all four.
       # agentop is published by release-binaries.yaml, so it has to build
       # under GOWORK=off here too. Omitting it let a missing go.sum entry
       # for a core transitive dep reach main: the workspace build used
@@ -665,8 +665,8 @@ jobs:
 
       # agentop's root package and tui are the slow ones, so each runs in shards
       # (scripts/dev/go-test-shards.sh). The other packages run in one go test. The three
-      # profiles are joined into one, so the last line is still one coverage total. bash -e
-      # stops the step when a shard script fails.
+      # shard profiles are joined into one, so the last line is still one coverage total.
+      # bash -e stops the step when a shard script fails.
       - name: Test
         env:
           AGENTOP_SYSTEMD_TESTS: ${{ matrix.binary == 'agentop' && 'required' || '' }}

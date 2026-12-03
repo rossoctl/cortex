@@ -40,6 +40,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -107,8 +108,8 @@ func main() {
 	// authentication: it serves its driver and nothing else. Refuse the
 	// command lines that would quietly measure the wrong mode, and the
 	// addresses a driver could not reach.
-	if *credentialsFile != "" && (len(credList) > 0 || *resolverMode != "map") {
-		log.Error("--credentials-file excludes --credential and needs --resolver-mode map")
+	if err := validateModes(*credentialsFile, credList, *resolverMode); err != nil {
+		log.Error("refusing contradictory flags", "err", err)
 		os.Exit(1)
 	}
 	if err := requireLoopback(*addr); err != nil {
@@ -182,7 +183,15 @@ func main() {
 	deps := mediate.Deps{Resolver: resolver, Limiter: &mediate.SessionLimiter{Cap: *cap}}
 	mux := newHandler(policy, deps, log)
 
-	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		// ReadTimeout bounds the body read too: a client that sends
+		// complete headers and an unfinished JSON body cannot hold the
+		// handler goroutine open past this.
+		ReadTimeout: 30 * time.Second,
+	}
 	go func() {
 		log.Info("mediated listening", "addr", *addr, "resolver", *resolverMode, "cap", *cap)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -214,7 +223,8 @@ func newHandler(policy mediate.Policy, deps mediate.Deps, log *slog.Logger) http
 		// A simple cross-origin form post carries form content types,
 		// not application/json; refusing them keeps a local browser off
 		// the endpoint.
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mt != "application/json" {
 			http.Error(w, "content-type must be application/json", http.StatusUnsupportedMediaType)
 			return
 		}
@@ -262,6 +272,20 @@ func newHandler(policy mediate.Policy, deps mediate.Deps, log *slog.Logger) http
 		}
 	})
 	return mux
+}
+
+// validateModes refuses the flag combinations that would silently
+// measure the wrong mode: --credentials-file excludes --credential and
+// needs map mode, and --credential needs map mode too — under miss a
+// seeded credential is dropped without a word.
+func validateModes(credentialsFile string, credList []string, mode string) error {
+	if credentialsFile != "" && (len(credList) > 0 || mode != "map") {
+		return fmt.Errorf("--credentials-file excludes --credential and needs --resolver-mode map")
+	}
+	if len(credList) > 0 && mode != "map" {
+		return fmt.Errorf("--credential needs --resolver-mode map")
+	}
+	return nil
 }
 
 // requireLoopback answers whether addr binds loopback only. The vehicle

@@ -37,7 +37,7 @@ func testHandler(t *testing.T, allow []string, resolver mediate.Resolver, cap in
 
 func postMediate(t *testing.T, h http.Handler, body string) (int, mediateResponse) {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/v1/mediate", strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/mediate", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
 	h.ServeHTTP(resp, req)
@@ -112,7 +112,7 @@ func TestMediateEndpointCap(t *testing.T) {
 
 func TestMediateEndpointRejectsRelativeURL(t *testing.T) {
 	h := testHandler(t, nil, mediate.MissResolver{}, 0)
-	req := httptest.NewRequest(http.MethodPost, "/v1/mediate",
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/mediate",
 		strings.NewReader(`{"method":"GET","url":"/relative","caller":{"session":"s1"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
@@ -208,13 +208,47 @@ func TestPerClientCredentialsIsolateTenants(t *testing.T) {
 // TestMediateEndpointRequiresJSONContentType pins the cross-origin guard.
 func TestMediateEndpointRequiresJSONContentType(t *testing.T) {
 	h := testHandler(t, nil, mediate.MissResolver{}, 0)
-	req := httptest.NewRequest(http.MethodPost, "/v1/mediate",
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/mediate",
 		strings.NewReader(`{"method":"GET","url":"https://example.com/","caller":{"session":"s1"}}`))
 	req.Header.Set("Content-Type", "text/plain")
 	resp := httptest.NewRecorder()
 	h.ServeHTTP(resp, req)
 	if resp.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status = %d, want 415", resp.Code)
+	}
+}
+
+// TestValidateModes pins the wrong-mode refusals: no seeded credential
+// may be silently dropped by a contradictory --resolver-mode.
+func TestValidateModes(t *testing.T) {
+	ok := []struct {
+		file  string
+		creds []string
+		mode  string
+	}{
+		{"", nil, "map"},
+		{"", nil, "miss"},
+		{"creds.json", nil, "map"},
+		{"", []string{"h=v"}, "map"},
+	}
+	for _, tc := range ok {
+		if err := validateModes(tc.file, tc.creds, tc.mode); err != nil {
+			t.Fatalf("validateModes(%q, %v, %q) = %v, want nil", tc.file, tc.creds, tc.mode, err)
+		}
+	}
+	bad := []struct {
+		file  string
+		creds []string
+		mode  string
+	}{
+		{"creds.json", nil, "miss"},
+		{"creds.json", []string{"h=v"}, "map"},
+		{"", []string{"h=v"}, "miss"},
+	}
+	for _, tc := range bad {
+		if err := validateModes(tc.file, tc.creds, tc.mode); err == nil {
+			t.Fatalf("validateModes(%q, %v, %q) accepted, want refusal", tc.file, tc.creds, tc.mode)
+		}
 	}
 }
 

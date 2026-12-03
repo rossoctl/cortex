@@ -126,7 +126,10 @@ func TestMediateNoCrossTenantCredential(t *testing.T) {
 
 func TestMediateFailsClosedOnUnresolvedPlaceholder(t *testing.T) {
 	// Both forms a client sends: the bare handle and the bearer form.
-	for _, authValue := range []string{"abph_mine", "Bearer abph_mine", "bearer abph_mine"} {
+	for _, authValue := range []string{
+		"abph_mine", "Bearer abph_mine", "bearer abph_mine",
+		"token abph_mine", "Bearer  abph_mine", "Bearer\tabph_mine",
+	} {
 		for name, resolver := range map[string]Resolver{
 			"miss":   MissResolver{},
 			"nil":    nil,
