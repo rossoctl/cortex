@@ -858,6 +858,48 @@ func TestUninstallPurgeKeepsCortexDirForARestoredKeyPointingIntoIt(t *testing.T)
 
 // --purge deletes ~/.cortex only when no removal before it failed.
 // Something left without a failure, PATH lines the user edited, does not stop it.
+// A record that cannot be read hides the project files it names, which still point
+// into ~/.cortex, and it is the only copy of their earlier values. So uninstall keeps
+// it and --purge keeps ~/.cortex, and both rows say why (#1955).
+func TestUninstallPurgeKeepsCortexDirForAnUnreadableRecord(t *testing.T) {
+	sc := newUninstallScene(t)
+	cfg, state := filepath.Join(sc.home, cortexCfgRel), filepath.Join(sc.home, stateRel)
+	proj := filepath.Join(sc.home, "proj", settingsRel)
+	writeHomeFile(t, proj, "{}\n")
+	sc.setUp(t, "--claude-code")
+	if code := claudeCodeEnable2(proj, cfg, state, true, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("fixture: enable %s exit %d", proj, code)
+	}
+	// One bad entry, as a hand edit leaves it, makes the whole record unreadable.
+	var st managedState
+	if err := json.Unmarshal([]byte(readFile(t, state)), &st); err != nil || len(st.OtherFiles) != 1 {
+		t.Fatalf("fixture: record %+v (%v), want two entries", st, err)
+	}
+	st.OtherFiles[0].Prior = nil
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHomeFile(t, state, string(b))
+	routed := readFile(t, proj)
+
+	code, out := sc.uninstall(t, "--yes", "--purge")
+	wantLines(t, code, 1, out,
+		markLine("!", "unrouted")+"kept Cortex's Claude Code record ~/.cortex/claude-code-state.json: uninstall cannot read it",
+		"fix: then delete ~/.cortex/claude-code-state.json\n",
+		markLine("·", "purged")+"kept ~/.cortex: ~/.cortex/claude-code-state.json cannot be read and holds what Claude Code's settings files had before enable",
+		"\n  Left behind:\n", "    ~/.cortex/claude-code-state.json\n")
+	if row := consentRow(out, "delete"); strings.Contains(row, ".cortex") {
+		t.Errorf("--purge asked to delete ~/.cortex and then kept it: %q", row)
+	}
+	if got := readFile(t, state); got != string(b) {
+		t.Errorf("the unreadable record changed:\n%s", got)
+	}
+	if got := readFile(t, proj); got != routed {
+		t.Errorf("the project's file changed:\n%s", got)
+	}
+}
+
 func TestUninstallPurgeKeepsCortexDirAfterAFailure(t *testing.T) {
 	const keptRow, leftLine = "kept ~/.cortex, as a removal above failed\n",
 		"    ~/.cortex — once the fixes above are done: rm -rf ~/.cortex\n"
