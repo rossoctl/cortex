@@ -54,6 +54,24 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 			t.Errorf("%q\n -> %q, still holds the password", in, got)
 		}
 	}
+	// The same drop for rules anchored on a word other than a key prefix: the run's second
+	// sequence took the "h" of the host, the "m" of mysql, the "p" of password, the "c" of curl.
+	for _, text := range []string{
+		"hooks.slack.com/services/T01ABCDEF/B02GHIJKL/Sunflower8Wk3Lp9Vb5Xr7",
+		"mysql -uroot -pSunflower",
+		"password: Sunflower",
+		"curl -u bob:Sunflower https://x.io",
+	} {
+		for _, pre := range []string{"fix \x1b[0m\x1b", "fix \x1b(B\x1b", "\x1b[0m\x1b"} {
+			if got := sanitizeTitle(pre + text); strings.Contains(got, "Sunflower") {
+				t.Errorf("%q\n -> %q, still holds the secret", pre+text, got)
+			}
+		}
+	}
+	// A run of sequences is still cut to its first one when no text follows the rest directly.
+	if got := sanitizeTitle("fix \x1b[0m\x1b[1m\x1b[2m\x1b[3m done"); strings.Count(got, "[") != 1 {
+		t.Errorf("run of sequences kept: %q", got)
+	}
 	// Escapes around plain words are shown as before, and nothing is redacted.
 	for in, want := range map[string]string{
 		"fix \x1b[1mbold\x1b[0m text":       "fix [1mbold [0m text",
