@@ -674,7 +674,7 @@ func (s *Server) prepareOutbound(pctx *pipeline.Context, strip []string) string 
 		}
 		if sid != session.DefaultSessionID { // the default bucket is for recording only
 			none := pipeline.SessionFact{State: pipeline.FactNone}
-			v, f := (*pipeline.SessionView)(nil), pipeline.SessionFacts{LastIntent: none, LastInference: none}
+			v, f := (*pipeline.SessionView)(nil), pipeline.SessionFacts{LastIntent: none, LastInference: none, LastMainTurn: none}
 			if s.Sessions != nil {
 				v, f = s.Sessions.ViewFacts(sid)
 			}

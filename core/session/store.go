@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/cost/event"
+	coreintent "github.com/rossoctl/cortex/core/intent" // intent is a test helper name in this package
 	"github.com/rossoctl/cortex/core/model"
 )
 
@@ -202,6 +203,8 @@ type entry struct {
 	// inferenceHost's class: a trim does not change them, and ViewFacts gives FactNone when the
 	// event left.
 	lastIntent, lastInference uint64
+	// lastMainTurn is the Seq of the newest event that intent.IsMainTurnEvent accepts, by the same rules.
+	lastMainTurn uint64
 
 	// hosts is the InferenceHosts table over this entry's events (applyHost). A LATEST-VALUE
 	// FOLD, in inferenceHost's class: a trim sheds nothing from it. ViewFacts adds the history's
@@ -677,6 +680,9 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 	if model.IsInferenceRequest(&event) {
 		sess.lastInference = event.Seq
 	}
+	if coreintent.IsMainTurnEvent(&event) {
+		sess.lastMainTurn = event.Seq
+	}
 	// A loop over the session's 1 to 3 (agent, host) pairs. The message scan was done above the
 	// lock, in prepareAppend.
 	sess.hosts = applyHost(sess.hosts, prep.host, event.Host, event.Seq)
@@ -893,6 +899,7 @@ func (s *Store) ViewFacts(sessionID string) (*model.SessionView, model.SessionFa
 	if v == nil {
 		hosts, known := s.keeperHostsLocked(sessionID)
 		return nil, model.SessionFacts{LastIntent: model.SessionFact{State: model.FactNone}, LastInference: model.SessionFact{State: model.FactNone},
+			LastMainTurn:   model.SessionFact{State: model.FactNone},
 			InferenceHosts: slices.Clone(hosts), HostsKnown: known}
 	}
 	// The keeper's table also holds the entry's events that it wrote. The merge takes the highest
@@ -908,6 +915,7 @@ func (s *Store) ViewFacts(sessionID string) (*model.SessionView, model.SessionFa
 		hosts = mergeHost(hosts, x)
 	}
 	return v, model.SessionFacts{LastIntent: factAt(v.Events, sess.lastIntent), LastInference: factAt(v.Events, sess.lastInference),
+		LastMainTurn:   factAt(v.Events, sess.lastMainTurn),
 		InferenceHosts: hosts, HostsKnown: known}
 }
 

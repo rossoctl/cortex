@@ -189,3 +189,31 @@ func TestFacts_AnEventOfNeitherKindChangesNothing(t *testing.T) {
 		t.Fatalf("LastInference moved: %+v, before %+v", after.LastInference, before.LastInference)
 	}
 }
+
+// LastMainTurn pins the newest main-agent request. A subagent request and a call with no tool
+// manifest do not move it.
+func TestFacts_LastMainTurn(t *testing.T) {
+	main := pipeline.SessionEvent{Direction: pipeline.Outbound, Phase: pipeline.SessionRequest,
+		Client: &model.EventClient{Name: "claude-code"}, Inference: &pipeline.InferenceExtension{Tools: []model.InferenceTool{{Name: "Bash"}}}}
+	sub := main
+	sub.Subagent = "a1"
+	side := pipeline.SessionEvent{Direction: pipeline.Outbound, Phase: pipeline.SessionRequest, Inference: &pipeline.InferenceExtension{}}
+
+	s := New(0, 0, 0)
+	s.Append("s", main)
+	s.Append("s", sub)
+	s.Append("s", side)
+	_, f := s.ViewFacts("s")
+	if f.LastMainTurn.State != model.FactPresent || f.LastMainTurn.Event.Seq != 1 {
+		t.Fatalf("LastMainTurn = %+v, want FactPresent at seq 1", f.LastMainTurn)
+	}
+
+	s.Append("t", sub)
+	s.Append("t", side)
+	if _, f := s.ViewFacts("t"); f.LastMainTurn != (model.SessionFact{State: model.FactNone}) {
+		t.Fatalf("no main turn: LastMainTurn = %+v, want FactNone", f.LastMainTurn)
+	}
+	if _, f := s.ViewFacts("none"); f.LastMainTurn != (model.SessionFact{State: model.FactNone}) {
+		t.Fatalf("no entry: LastMainTurn = %+v, want FactNone", f.LastMainTurn)
+	}
+}

@@ -6,20 +6,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/model"
 )
 
-func assistant(s string) pipeline.InferenceMessage {
-	return pipeline.InferenceMessage{Role: "assistant", Content: s}
+func assistant(s string) model.InferenceMessage {
+	return model.InferenceMessage{Role: "assistant", Content: s}
 }
 
 // toolResultMsg is a user message holding only a tool result: its text is empty.
-func toolResultMsg() pipeline.InferenceMessage { return pipeline.InferenceMessage{Role: "user"} }
+func toolResultMsg() model.InferenceMessage { return model.InferenceMessage{Role: "user"} }
 
 // conv grows a conversation the way Claude Code resends it: each call sends all of it.
-type conv []pipeline.InferenceMessage
+type conv []model.InferenceMessage
 
-func (c conv) with(m ...pipeline.InferenceMessage) conv {
+func (c conv) with(m ...model.InferenceMessage) conv {
 	return append(append(conv{}, c...), m...)
 }
 
@@ -41,9 +41,9 @@ func wantPrompts(t *testing.T, tl *Timeline, starts []float64, think []int64) {
 func TestPromptsToolLoopAndThinkTime(t *testing.T) {
 	var r rec
 	c := conv{user("fix the failing test")}
-	r.turn("", 0, 2, c, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("", 0, 2, c, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
 	c = c.with(assistant(""), toolResultMsg())
-	r.turn("", 5, 3, c, []pipeline.InferenceToolResult{result("t1", "ok")}, "end_turn")
+	r.turn("", 5, 3, c, []model.InferenceToolResult{result("t1", "ok")}, "end_turn")
 	c = c.with(assistant("done"), user("now add a test for it"))
 	r.turn("", 20, 2, c, nil, "end_turn")
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
@@ -95,10 +95,10 @@ func TestPromptsSubagentCallsJoinTheirPrompt(t *testing.T) {
 	var r rec
 	c := conv{user("survey the code")}
 	r.turn("", 0, 2, c, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "spawn1", Name: "Agent", Arguments: `{"description":"Survey","prompt":"..."}`})
+		model.InferenceToolCall{ID: "spawn1", Name: "Agent", Arguments: `{"description":"Survey","prompt":"..."}`})
 	r.turn("a7f3", 1, 30, conv{user("...")}, nil, "end_turn")
 	c = c.with(assistant(""), toolResultMsg())
-	r.turn("", 32, 1, c, []pipeline.InferenceToolResult{result("spawn1", "done\nagentId: a7f3")}, "end_turn")
+	r.turn("", 32, 1, c, []model.InferenceToolResult{result("spawn1", "done\nagentId: a7f3")}, "end_turn")
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	wantPrompts(t, tl, []float64{0}, []int64{0})
 	if p := tl.Prompts[0]; p.End == nil || !p.End.Equal(at(33)) {
@@ -145,15 +145,15 @@ func TestPromptsReviewShapes(t *testing.T) {
 	r.turn("", 40, 1, c, nil, "end_turn")
 	// Prompt 2 at 50s calls a tool; a background subagent works from 52s to 200s.
 	c = c.with(assistant("ok"), user("now write it up"))
-	r.turn("", 50, 1, c, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("", 50, 1, c, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
 	r.turn("bg", 52, 148, conv{user("...")}, nil, "end_turn")
 	// The tool's result comes with an image note, and later with a queued message.
-	tc := pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"}
+	tc := model.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"}
 	c = c.with(tc, user("[Image: original 2100x200, displayed at 2000x190]"))
-	r.turn("", 60, 1, c, []pipeline.InferenceToolResult{result("t1", "ok")}, "tool_use", pipeline.InferenceToolCall{ID: "t2", Name: "Bash"})
-	tc2 := pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}
+	r.turn("", 60, 1, c, []model.InferenceToolResult{result("t1", "ok")}, "tool_use", model.InferenceToolCall{ID: "t2", Name: "Bash"})
+	tc2 := model.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}
 	c = c.with(tc2, user(queuedIntro+"\nalso check lint"))
-	r.turn("", 300, 1, c, []pipeline.InferenceToolResult{result("t2", "ok")}, "end_turn")
+	r.turn("", 300, 1, c, []model.InferenceToolResult{result("t2", "ok")}, "end_turn")
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	// Think time runs from the hand-back's call (the agent's work, ending at 41s), not the
 	// suggestion call's end at 35s.
@@ -172,13 +172,13 @@ func TestPromptsReviewShapes(t *testing.T) {
 func TestPromptsReview2Shapes(t *testing.T) {
 	var r rec
 	c := conv{user("look into the flaky job")}
-	r.turn("", 0, 1, c, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "ToolSearch"})
+	r.turn("", 0, 1, c, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "ToolSearch"})
 	// A tool search's result carries "Tool loaded.": no prompt.
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"}, user("Tool loaded."))
-	r.turn("", 5, 1, c, []pipeline.InferenceToolResult{result("t1", "")}, "tool_use", pipeline.InferenceToolCall{ID: "t2", Name: "Skill"})
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"}, user("Tool loaded."))
+	r.turn("", 5, 1, c, []model.InferenceToolResult{result("t1", "")}, "tool_use", model.InferenceToolCall{ID: "t2", Name: "Skill"})
 	// A skill the model called comes back with its body: no prompt.
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}, user("Base directory for this skill: /x/skills/y\n\n# Steps\n1. Do a thing."))
-	r.turn("", 10, 1, c, []pipeline.InferenceToolResult{result("t2", "")}, "end_turn")
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}, user("Base directory for this skill: /x/skills/y\n\n# Steps\n1. Do a thing."))
+	r.turn("", 10, 1, c, []model.InferenceToolResult{result("t2", "")}, "end_turn")
 	// The compaction's request: no prompt.
 	c = c.with(assistant("done"), user(compactionRequest+"\n\nYour task is to create a detailed summary of the conversation so far."))
 	r.turn("", 20, 5, c, nil, "end_turn")
@@ -192,11 +192,11 @@ func TestPromptsReview2Shapes(t *testing.T) {
 	r.turn("", 50, 1, c, nil, "end_turn")
 	// A typed line that starts "[Image:" is the person's: a prompt at 60s.
 	c = c.with(assistant("ok"), user("[Image: the chart] why does the line dip?"))
-	r.turn("", 60, 1, c, nil, "tool_use", pipeline.InferenceToolCall{ID: "t3", Name: "Bash"})
+	r.turn("", 60, 1, c, nil, "tool_use", model.InferenceToolCall{ID: "t3", Name: "Bash"})
 	// Typed while the tool ran, in the wrapper: a prompt at 70s, with no think time.
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t3"},
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t3"},
 		user(queuedIntro+"\nalso check the weekend runs\n\nThis is how Claude Code surfaces messages the user sends mid-turn."))
-	r.turn("", 70, 1, c, []pipeline.InferenceToolResult{result("t3", "ok")}, "end_turn")
+	r.turn("", 70, 1, c, []model.InferenceToolResult{result("t3", "ok")}, "end_turn")
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	wantPrompts(t, tl, []float64{0, 60, 70}, []int64{0, 9000, 0})
 }
@@ -207,24 +207,24 @@ func TestPromptsReview2Shapes(t *testing.T) {
 func TestPromptsInterruptAndRejection(t *testing.T) {
 	var r rec
 	c := conv{user("tidy the config")}
-	r.turn("", 0, 1, c, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Edit"})
-	rejected := pipeline.InferenceToolResult{ToolUseID: "t1", IsError: true,
+	r.turn("", 0, 1, c, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Edit"})
+	rejected := model.InferenceToolResult{ToolUseID: "t1", IsError: true,
 		Content: rejectedIntro + " The tool use was rejected. STOP what you are doing and wait for the user to tell you how to proceed."}
 	// Interrupted: the result, the interrupt line, then the person's words: a prompt at 10s.
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"},
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"},
 		user("[Request interrupted by user for tool use]\nno, keep the old key names"))
-	r.turn("", 10, 1, c, []pipeline.InferenceToolResult{rejected}, "tool_use", pipeline.InferenceToolCall{ID: "t2", Name: "Edit"})
+	r.turn("", 10, 1, c, []model.InferenceToolResult{rejected}, "tool_use", model.InferenceToolCall{ID: "t2", Name: "Edit"})
 	// Rejected with a reason, in the result itself: a prompt at 20s.
-	withReason := pipeline.InferenceToolResult{ToolUseID: "t2", IsError: true,
+	withReason := model.InferenceToolResult{ToolUseID: "t2", IsError: true,
 		Content: rejectedIntro + " To tell you how to proceed, " + rejectedReason + "\nonly touch the dev file"}
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}, toolResultMsg())
-	r.turn("", 20, 1, c, []pipeline.InferenceToolResult{rejected, withReason}, "tool_use", pipeline.InferenceToolCall{ID: "t3", Name: "Edit"})
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}, toolResultMsg())
+	r.turn("", 20, 1, c, []model.InferenceToolResult{rejected, withReason}, "tool_use", model.InferenceToolCall{ID: "t3", Name: "Edit"})
 	// Rejected with no words, and a tool's own text: no prompt.
-	silent := pipeline.InferenceToolResult{ToolUseID: "t3", IsError: true, Content: rejectedIntro + " The tool use was rejected."}
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t3"}, toolResultMsg())
-	r.turn("", 30, 1, c, []pipeline.InferenceToolResult{rejected, withReason, silent}, "tool_use", pipeline.InferenceToolCall{ID: "t4", Name: "ToolSearch"})
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t4"}, user("Tool loaded."))
-	r.turn("", 40, 1, c, []pipeline.InferenceToolResult{rejected, withReason, silent, result("t4", "")}, "end_turn")
+	silent := model.InferenceToolResult{ToolUseID: "t3", IsError: true, Content: rejectedIntro + " The tool use was rejected."}
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t3"}, toolResultMsg())
+	r.turn("", 30, 1, c, []model.InferenceToolResult{rejected, withReason, silent}, "tool_use", model.InferenceToolCall{ID: "t4", Name: "ToolSearch"})
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t4"}, user("Tool loaded."))
+	r.turn("", 40, 1, c, []model.InferenceToolResult{rejected, withReason, silent, result("t4", "")}, "end_turn")
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	if len(tl.Prompts) != 3 || !tl.Prompts[1].Start.Equal(at(10)) || !tl.Prompts[2].Start.Equal(at(20)) {
 		t.Fatalf("prompts = %+v, want starts at 0, 10 and 20s", tl.Prompts)
@@ -237,16 +237,16 @@ func TestPromptsInterruptAndRejection(t *testing.T) {
 func TestPromptsInterruptThinkTimeAndPhantoms(t *testing.T) {
 	var r rec
 	c := conv{user("tidy the config")}
-	r.turn("", 0, 1, c, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Edit"})
-	cancelled := func(id string) pipeline.InferenceToolResult {
-		return pipeline.InferenceToolResult{ToolUseID: id, IsError: true, Content: rejectedIntro + " The tool use was rejected."}
+	r.turn("", 0, 1, c, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Edit"})
+	cancelled := func(id string) model.InferenceToolResult {
+		return model.InferenceToolResult{ToolUseID: id, IsError: true, Content: rejectedIntro + " The tool use was rejected."}
 	}
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"},
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t1"},
 		user("[Request interrupted by user for tool use]\nno, keep the old names"))
-	r.turn("", 100, 1, c, []pipeline.InferenceToolResult{cancelled("t1")}, "tool_use", pipeline.InferenceToolCall{ID: "t2", Name: "Edit"})
-	withReason := pipeline.InferenceToolResult{ToolUseID: "t2", IsError: true, Content: rejectedIntro + " " + rejectedReason + "\nonly the dev file"}
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}, toolResultMsg())
-	r.turn("", 200, 1, c, []pipeline.InferenceToolResult{cancelled("t1"), withReason}, "tool_use", pipeline.InferenceToolCall{ID: "t3", Name: "Skill"})
+	r.turn("", 100, 1, c, []model.InferenceToolResult{cancelled("t1")}, "tool_use", model.InferenceToolCall{ID: "t2", Name: "Edit"})
+	withReason := model.InferenceToolResult{ToolUseID: "t2", IsError: true, Content: rejectedIntro + " " + rejectedReason + "\nonly the dev file"}
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "t2"}, toolResultMsg())
+	r.turn("", 200, 1, c, []model.InferenceToolResult{cancelled("t1"), withReason}, "tool_use", model.InferenceToolCall{ID: "t3", Name: "Skill"})
 	// Phantoms: tool text before the interrupt line, a compaction request after it, a reason that
 	// is only a reminder.
 	for i, phantom := range []string{
@@ -255,13 +255,13 @@ func TestPromptsInterruptThinkTimeAndPhantoms(t *testing.T) {
 		"[Request interrupted by user]\n" + compactionRequest + " Summarize.",
 	} {
 		id := "p" + string(rune('a'+i))
-		c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: id}, user(phantom))
-		r.turn("", float64(300+10*i), 1, c, []pipeline.InferenceToolResult{cancelled(id)}, "tool_use", pipeline.InferenceToolCall{ID: "q", Name: "Bash"})
+		c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: id}, user(phantom))
+		r.turn("", float64(300+10*i), 1, c, []model.InferenceToolResult{cancelled(id)}, "tool_use", model.InferenceToolCall{ID: "q", Name: "Bash"})
 	}
-	reminderOnly := pipeline.InferenceToolResult{ToolUseID: "q", IsError: true,
+	reminderOnly := model.InferenceToolResult{ToolUseID: "q", IsError: true,
 		Content: rejectedIntro + " " + rejectedReason + "\n<system-reminder>todo list</system-reminder>"}
-	c = c.with(pipeline.InferenceMessage{Role: "assistant", ToolUseIDs: "q"}, toolResultMsg())
-	r.turn("", 400, 1, c, []pipeline.InferenceToolResult{reminderOnly}, "end_turn")
+	c = c.with(model.InferenceMessage{Role: "assistant", ToolUseIDs: "q"}, toolResultMsg())
+	r.turn("", 400, 1, c, []model.InferenceToolResult{reminderOnly}, "end_turn")
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	wantPrompts(t, tl, []float64{0, 100, 200}, []int64{0, 99000, 99000})
 }
@@ -322,9 +322,9 @@ func BenchmarkHumanText(b *testing.B) {
 
 // claudeCodeEvents marks a synthetic session's events as Claude Code's, as the proxy does from
 // the User-Agent: the prompt rule is Claude Code's.
-func claudeCodeEvents(evs []pipeline.SessionEvent) []pipeline.SessionEvent {
+func claudeCodeEvents(evs []model.SessionEvent) []model.SessionEvent {
 	for i := range evs {
-		evs[i].Client = &pipeline.EventClient{Name: "claude-code"}
+		evs[i].Client = &model.EventClient{Name: "claude-code"}
 	}
 	return evs
 }
@@ -336,7 +336,7 @@ func TestPromptsClaudeCodeOnly(t *testing.T) {
 	r.turn("", 0, 1, c, nil, "end_turn")
 	r.turn("", 10, 1, c.with(assistant("ok"), user("<turn_aborted>x</turn_aborted>")), nil, "end_turn")
 	for i := range r.events {
-		r.events[i].Client = &pipeline.EventClient{Name: "codex"}
+		r.events[i].Client = &model.EventClient{Name: "codex"}
 		r.events[i].Inference.AgentRole = ""
 	}
 	if tl := Build("s", r.events, time.Time{}); len(tl.Prompts) != 0 || len(tl.Turns) != 2 {
@@ -352,8 +352,8 @@ func TestPromptsClip(t *testing.T) {
 	c = c.with(assistant("ok"), user("two"))
 	r.turn("", 100, 60, c, nil, "end_turn") // spans the window's start
 	c = c.with(assistant("ok"), user("three"))
-	r.add(pipeline.SessionEvent{At: at(300), Phase: pipeline.SessionRequest, RequestID: "open", Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools, Messages: c, Stream: true}})
+	r.add(model.SessionEvent{At: at(300), Phase: model.SessionRequest, RequestID: "open", Host: "llm.example",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Tools: tools, Messages: c, Stream: true}})
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	tl.Clip(at(150), at(400))
 	if len(tl.Prompts) != 2 || tl.Prompts[0].Index != 2 || tl.Prompts[1].Index != 3 || tl.Prompts[1].End != nil {
@@ -364,8 +364,8 @@ func TestPromptsClip(t *testing.T) {
 // An open call leaves its prompt open.
 func TestPromptsOpenCallLeavesThePromptOpen(t *testing.T) {
 	var r rec
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "r1", Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools, Messages: conv{user("go")}, Stream: true}})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "r1", Host: "llm.example",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Tools: tools, Messages: conv{user("go")}, Stream: true}})
 	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
 	if len(tl.Prompts) != 1 || tl.Prompts[0].End != nil {
 		t.Errorf("prompts = %+v, want one, still open", tl.Prompts)

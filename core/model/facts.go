@@ -29,6 +29,7 @@ type SessionFact struct {
 type SessionFacts struct {
 	LastIntent    SessionFact // the newest event that IsIntent accepts
 	LastInference SessionFact // the newest event that IsInferenceRequest accepts
+	LastMainTurn  SessionFact // the newest event that intent.IsMainTurnEvent accepts
 
 	// InferenceHosts is the session's table: the store entry's events and the archive's history.
 	InferenceHosts InferenceHosts
