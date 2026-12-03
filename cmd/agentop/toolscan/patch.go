@@ -142,6 +142,10 @@ func addToolfilterRemove(path string, lines []string, start, end, tf int, candid
 			}
 			return append(out, pad+"  "+remove)
 		}
+		// engine: with no value, or with only comments under it, means preset
+		// xhigh to the plugin. Once it gets a child it is no longer null, so
+		// write that preset out. Else the engine has no preset and runs nothing.
+		nullEngine := blockEnd(lines, engine, end) == engine+1
 		if components >= 0 {
 			at = blockEnd(lines, components, end)
 			add = body(childIndent(lines, components, end))
@@ -149,6 +153,9 @@ func addToolfilterRemove(path string, lines []string, start, end, tf int, candid
 			at = blockEnd(lines, engine, end)
 			pad := strings.Repeat(" ", childIndent(lines, engine, end))
 			add = append([]string{pad + "components:"}, body(len(pad)+2)...)
+			if nullEngine {
+				add = append([]string{pad + "preset: xhigh"}, add...)
+			}
 		}
 	}
 	out := append(append(append([]string{}, lines[:at]...), add...), lines[at:]...)

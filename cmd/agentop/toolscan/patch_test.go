@@ -392,3 +392,33 @@ func TestPatchConfig_InlineMappingIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// TestPatchConfig_NullEngineGetsThePresetWritten: engine: with no value, or
+// with only comments under it, runs as preset xhigh. The new components: key
+// makes the engine non-null, so the writer writes preset: xhigh too. Else the
+// engine has no preset and runs nothing.
+func TestPatchConfig_NullEngineGetsThePresetWritten(t *testing.T) {
+	const head = "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n"
+	const tail = "      - name: tool-prune\n        config:\n          remove: []\n"
+	const block = "            preset: xhigh\n            components:\n              toolfilter:\n                remove: [WebSearch]\n"
+	for name, tc := range map[string]struct{ in, want string }{
+		"no value":      {head + tail, head + block + tail},
+		"only comments": {head + "            # preset: high\n" + tail, head + block + "            # preset: high\n" + tail},
+		"no candidates": {head + tail, head + tail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeConfig(t, tc.in)
+			names := []string{"WebSearch"}
+			if name == "no candidates" {
+				names = nil
+			}
+			changed, err := PatchConfig(p, names)
+			if err != nil || changed != (names != nil) {
+				t.Fatalf("changed %v, err %v", changed, err)
+			}
+			if out, _ := os.ReadFile(p); string(out) != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", out, tc.want)
+			}
+		})
+	}
+}
