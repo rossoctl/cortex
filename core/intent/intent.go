@@ -102,32 +102,47 @@ func claudeCodeText(inf *model.InferenceExtension, i int) string {
 		}
 		return timeline.RejectedReason(inf.Messages[prev].ToolUseIDs, inf.ToolResults)
 	}
-	// A command tag quoted inside another injected block (a reminder, a tool output) is not typed.
-	if s := timeline.WithoutInjected(m.Content, "command-name", "command-message", "command-args"); strings.Contains(s, "<command-name>") {
-		return strings.TrimSpace(tagText(s, "command-name") + " " + tagText(s, "command-args"))
+	// A slash command: a whole <command-name> block that no other injected block holds. A tag
+	// quoted inside a reminder or a tool output is not typed. Read the name and the arguments
+	// from the raw text: the arguments are typed, and can hold any tag.
+	if k := strings.Index(m.Content, "<command-name>"); k >= 0 && strings.Contains(m.Content[k:], "</command-name>") &&
+		!timeline.InsideInjected(m.Content[:k]) {
+		cmd := m.Content[k:]
+		return strings.TrimSpace(tagText(cmd, "command-name") + " " + tagText(cmd, "command-args"))
 	}
 	return timeline.HumanText(m.Content)
 }
 
-// bobText is the trimmed body of each <user_query> block, joined by "\n". The rest of a Bob
-// user message (<environment_details>) is harness text.
+// bobText is the trimmed body of the first <user_query> block that is not in Bob's
+// <environment_details> block. Bob writes the environment block, then one <user_query>, then
+// the mentioned files. Hook text can come before or after the block. A block after the first
+// <user_query> is in a mentioned file. A repo controls text in the block (file paths, branch
+// and mode names), and a line in that text can forge the block's close. Bob writes the real
+// close after it, so a close line after the query gives "". With no other typed prompt, IBAC
+// then applies no_intent_policy (default allow: the judge is skipped).
+// shortcut: hook text is trusted, and a close line that a mentioned file or the typed text
+// holds also gives "". Upgrade when Bob escapes the block.
 func bobText(inf *model.InferenceExtension, i int) string {
-	var qs []string
-	for s := inf.Messages[i].Content; ; {
-		_, after, ok := strings.Cut(s, "<user_query>")
-		if !ok {
-			break
+	s := inf.Messages[i].Content + "\n" // a close on the last line is a close line
+	k := strings.Index(s, "<environment_details>")
+	const closeLine = "\n</environment_details>\n"
+	skipped := false
+	if q := strings.Index(s, "<user_query>"); k >= 0 && (q < 0 || k < q) {
+		var ok bool
+		if _, s, ok = strings.Cut(s[k:], closeLine); !ok {
+			return ""
 		}
-		body, rest, ok := strings.Cut(after, "</user_query>")
-		if !ok {
-			break
-		}
-		if t := strings.TrimSpace(body); t != "" {
-			qs = append(qs, t)
-		}
-		s = rest
+		skipped = true
 	}
-	return strings.Join(qs, "\n")
+	_, after, ok := strings.Cut(s, "<user_query>")
+	if !ok {
+		return ""
+	}
+	body, _, ok := strings.Cut(after, "</user_query>")
+	if !ok || skipped && strings.Contains(after, closeLine) {
+		return ""
+	}
+	return strings.TrimSpace(body)
 }
 
 // tagText is the trimmed text inside the first <tag>...</tag> of s, or "".
