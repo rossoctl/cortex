@@ -1040,3 +1040,45 @@ func TestWriteEventsReport_GroupsASubagentBlock(t *testing.T) {
 		t.Errorf("rows = %q, want %q", got, want)
 	}
 }
+
+// R8, R12: every SESSION cell that a sessions report prints is a --session value that reaches
+// that session, a pending bucket's too, and no two rows print the same one. Two buckets of one
+// agent are what made two rows alike: the pane's search reads a bucket's agent, and neither the
+// agent nor the bucket's title is the end of its id.
+func TestReportSessions_EachSessionCellWorksAsSession(t *testing.T) {
+	sessions := append(reportSessionsFixture(),
+		session.SessionSummary{ID: "pending:claude-code@4343.1700000002", UpdatedAt: tlAt(-2), EventCount: 2})
+	api := &fakeSessionAPI{sessions: sessions, events: map[string][]pipeline.SessionEvent{}}
+	for _, s := range sessions {
+		api.events[s.ID] = trExchange(1, -60, "")
+	}
+	cells := writeSessions(t, api, SessionsReport{Columns: []string{"session"}})[1:]
+	seen := map[string]bool{}
+	buckets := 0
+	for _, cell := range cells {
+		if seen[cell] {
+			t.Errorf("two rows print SESSION %q", cell)
+		}
+		seen[cell] = true
+		if strings.HasPrefix(cell, "pending:") {
+			buckets++
+		}
+	}
+	// The fixture's third bucket is folded into a session, so it has no row.
+	if buckets != 2 {
+		t.Errorf("SESSION cells = %q, want both listed buckets by id", cells)
+	}
+	for _, cell := range cells {
+		var out bytes.Buffer
+		err := WriteEventsReport(context.Background(), &out,
+			EventsReport{ReportOptions: reportOptions(t, api), Session: cell, NoTools: true})
+		if err != nil {
+			t.Errorf("--session %q: %v", cell, err)
+			continue
+		}
+		// The header names the session it read: "<title> (<id>)" when it has a title, else the id.
+		if title, _ := reportLines(t, out.String()); !strings.HasPrefix(title, cell+" · ") && !strings.Contains(title, "("+cell+")") {
+			t.Errorf("--session %q read another session: %q", cell, title)
+		}
+	}
+}
