@@ -9,7 +9,8 @@
 //     wants (W6.3).
 //   - facts: classifies the destination provider and gives the cache facts (accountant.EntryFacts)
 //     for a provider and model (W6, cached-prefix.md).
-//   - skip.go: SkipReason says when not to call Compute, and why (W6.1).
+//   - skip: the shared github.com/rossoctl/accountant/host/skip package says when not to call
+//     Compute, and why (W6.1); host.go calls skip.Reason, skip.Rejected and skip.ServerHeldHistory.
 //   - thread.go: ThreadOf gives the accountant.Thread for a request (W5.2).
 //
 // core/accounting imports only the standard library, github.com/rossoctl/accountant, OTel, and

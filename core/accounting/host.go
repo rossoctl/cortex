@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/skip"
 	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
-	"github.com/tidwall/gjson"
 )
 
 // computeWait bounds how long Compute waits for a request's record to be ended. The work is a
@@ -676,7 +676,7 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	}
 	// The provider holds part of the prompt, so this body is not the prefix it bills: no record
 	// at all, or the library would read the missing history as a client edit (W6.1, #899).
-	if format == wire.FormatResponses && responsesServerHeldHistory(client) {
+	if format == wire.FormatResponses && skip.ServerHeldHistory(client) {
 		p.serverHeld = true
 		return
 	}
@@ -810,9 +810,9 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	}
 	p.computed = true
 
-	in := SkipInput{Status: pctx.StatusCode, Rounds: 1 + len(pctx.ResendReasons()), SessionID: pctx.SessionID,
+	in := skip.Input{Status: pctx.StatusCode, Rounds: 1 + len(pctx.ResendReasons()), SessionID: pctx.SessionID,
 		UnplacedDeferral: p.unplaced}
-	if why := SkipReason(in); why != "" {
+	if why := skip.Reason(in); why != "" {
 		h.release(p, why)
 		return accountant.Result{}, false
 	}
@@ -831,7 +831,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		return accountant.Result{}, false
 	}
 	in.ServerHeldHistory = p.serverHeld
-	if why := SkipReason(in); why != "" {
+	if why := skip.Reason(in); why != "" {
 		h.release(p, why)
 		return accountant.Result{}, false
 	}
@@ -1124,24 +1124,4 @@ func modelChangeOp(pctx *pipeline.Context, from, to string) (accountant.Operatio
 			At:   &accountant.Position{Section: accountant.SectionTools, Index: 0},
 		}},
 	}, true
-}
-
-// responsesServerHeldHistory says whether a Responses body leaves part of its prompt on the
-// provider's side: previous_response_id (earlier turns of a response chain), conversation (a
-// stored conversation, by id string or object), or an input item of type item_reference. Ported
-// from the context-guru proxy's rule of the same name (proxy/accountant_wire.go).
-func responsesServerHeldHistory(body []byte) bool {
-	if gjson.GetBytes(body, "previous_response_id").String() != "" {
-		return true
-	}
-	switch c := gjson.GetBytes(body, "conversation"); {
-	case c.Type == gjson.String && c.String() != "", c.IsObject():
-		return true
-	}
-	held := false
-	gjson.GetBytes(body, "input").ForEach(func(_, it gjson.Result) bool {
-		held = it.Get("type").String() == "item_reference"
-		return !held
-	})
-	return held
 }
