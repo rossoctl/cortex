@@ -49,7 +49,7 @@ func eraseTargets(p *ContextGuru) []*ContextGuru {
 //   - the session state, every thread: in memory, in the writes not yet flushed, and in
 //     context-guru-state.db (store.Memory.EraseSession), with the session's rewind payloads that
 //     no other session owns;
-//   - the last forwarded body (sentStash);
+//   - the last forwarded body, main agent and Task subagents alike (stash, subagentStash);
 //   - the keep-alive entries, which hold the masked body a ping resends (Keeper.RetireSession);
 //   - the restart-grace record (threadSeenTable, rossoctl/cortex#2277 item 1): it lives in the
 //     same context-guru-state.db file, keyed by session, so an erase must remove it too, or a
@@ -71,6 +71,7 @@ func (p *ContextGuru) EraseSession(_ context.Context, sessionID string) error {
 			}
 		}
 		q.stash.forget(sessionID)
+		q.subagentStash.forget(sessionID)
 		if q.keeper != nil {
 			q.keeper.RetireSession("", sessionID)
 		}
@@ -93,6 +94,7 @@ func (p *ContextGuru) EraseAllSessions(context.Context) error {
 			}
 		}
 		q.stash.forgetAll()
+		q.subagentStash.forgetAll()
 		if q.keeper != nil {
 			q.keeper.Forget("") // tenant "": one process, one deployment (keeperKey)
 		}

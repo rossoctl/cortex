@@ -178,25 +178,32 @@ func TestSentStashReplacesAndDropsOversizedBodies(t *testing.T) {
 	}
 }
 
-// OnFinish stashes a successful main-agent request: the forwarded body for Ask, the received one
-// for CoversSpan. A subagent or a failed request stashes nothing.
+// OnFinish stashes a successful main-agent request in stash: the forwarded body for Ask, the
+// received one for CoversSpan. A successful subagent request stashes the same pair in
+// subagentStash instead (cortex#2289), so the sweep's ping-time question finds a prefix on a
+// subagent thread too, without letting subagent churn evict the main thread's own entry out of
+// stash. A failed request stashes nothing, in either store.
 func TestOnFinishStashesOnlySuccessfulMainRequests(t *testing.T) {
 	for name, tc := range map[string]struct {
-		role   pipeline.AgentRole
-		status int
-		want   bool
+		role     pipeline.AgentRole
+		status   int
+		wantMain bool
+		wantSub  bool
 	}{
-		"main 200": {pipeline.AgentRoleMain, 200, true},
-		"subagent": {pipeline.AgentRoleSubagent, 200, false},
-		"main 500": {pipeline.AgentRoleMain, 500, false},
+		"main 200":     {pipeline.AgentRoleMain, 200, true, false},
+		"subagent 200": {pipeline.AgentRoleSubagent, 200, false, true},
+		"main 500":     {pipeline.AgentRoleMain, 500, false, false},
 	} {
 		p := configured(t, `{`+offline+`}}`)
 		pctx := anthropicPctx("gw", tc.role)
 		invokeReq(p, pctx)
 		pctx.StatusCode = tc.status
 		p.OnFinish(context.Background(), pctx)
-		if got := p.stash.get(engineKey(pctx)) != nil; got != tc.want {
-			t.Errorf("%s: stashed=%v, want %v", name, got, tc.want)
+		if got := p.stash.get(engineKey(pctx)) != nil; got != tc.wantMain {
+			t.Errorf("%s: stashed in stash=%v, want %v", name, got, tc.wantMain)
+		}
+		if got := p.subagentStash.get(engineKey(pctx)) != nil; got != tc.wantSub {
+			t.Errorf("%s: stashed in subagentStash=%v, want %v", name, got, tc.wantSub)
 		}
 	}
 }
@@ -532,3 +539,60 @@ func TestStashIsKeyedByThread(t *testing.T) {
 		t.Fatalf("step 3: nothing stashed under the rewind's thread %q: its prefix ask would find nothing", th.ID)
 	}
 }
+
+// cortex#2289. Before this fix, OnRequest never snapshotted a subagent's body (isSubagent
+// skipped pendingBodyStateKey) and OnFinish never stashed one (isSubagent skipped stashSent), so
+// the sweep's ping-time question on a Task subagent's thread always came back ErrNoPrefix --
+// metrics.go's sweep_no_prefix gate, seen on every subagent ping in the live report. subagentStash
+// fixes that: a subagent's body is stashed there instead of in stash, under the SAME key
+// (thread.Key(session, threadID)) the sweep asks with (extract_sweep.go's
+// thread.Key(c.Session, c.Thread)), so prefixAsker finds it in whichever store holds it.
+func TestSubagentThreadIsStashedAndAnsweredForTheSweep(t *testing.T) {
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		_, _ = io.WriteString(w, `{"model":"claude-sonnet-5","content":[{"type":"text","text":"summary"}],`+
+			`"usage":{"input_tokens":1,"cache_read_input_tokens":9,"output_tokens":2}}`)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+
+	p := configured(t, `{`+offline+`}}`)
+	pctx := anthropicPctx(u.Host, pipeline.AgentRoleSubagent)
+	pctx.Scheme = "http"
+	pctx.Headers.Set(pipeline.ClaudeCodeAgentIDHeader, "agent-1")
+	invokeReq(p, pctx)
+	th, ok := requestThread(pctx)
+	if !ok || th.ID == thread.Primary {
+		t.Fatalf("setup: thread = %+v, ok=%v, want a subagent thread of its own", th, ok)
+	}
+	pctx.StatusCode = 200
+	p.OnFinish(context.Background(), pctx)
+
+	session := engineKey(pctx)
+	// Item 5 (cortex#2289 proposal): the stored key equals the key the sweep asks with.
+	sweepKey := thread.Key(session, th.ID)
+
+	if p.stash.get(sweepKey) != nil {
+		t.Fatal("a subagent's body landed in the main store: a burst of subagent threads could evict the main thread's own entry")
+	}
+	if p.subagentStash.get(sweepKey) == nil {
+		t.Fatal("a subagent's body was not stashed anywhere: the sweep's ping-time question would find no prefix (sweep_no_prefix)")
+	}
+
+	cli, ok := p.anthropicIncoming(pctx)
+	if !ok {
+		t.Fatal("no incoming model")
+	}
+	a := prefixAsker{stash: p.stash, subagentStash: p.subagentStash, cli: cli}
+	reply, _, err := a.Ask(context.Background(), sweepKey, "anything else worth offloading?")
+	if err != nil || reply != "summary" {
+		t.Fatalf("Ask on the subagent's thread = %q, %v; want summary, nil (the regression: this used to be ErrNoPrefix)", reply, err)
+	}
+	if !strings.Contains(gotBody, "anything else worth offloading?") {
+		t.Fatalf("upstream got body %q, want the subagent's stashed prefix plus the ask", gotBody)
+	}
+}
+
+// erase_test.go's TestErase_DropsTheForwardedBody covers subagentStash too (cortex#2289 item 4).

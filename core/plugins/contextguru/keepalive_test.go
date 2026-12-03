@@ -617,8 +617,8 @@ func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 		t.Fatalf("setup: %d live entries, want 1", n)
 	}
 	pipeline.SetState(a, cgThreadStateKey, &cgThread{session: "engine-key", id: thread.Primary})
-	pipeline.SetState(a, pendingBodyStateKey, &pendingBody{body: a.Body}) // so stashSent writes
-	p.stash = &sentStash{}                                                // and its write panics
+	pipeline.SetState(a, pendingBodyStateKey, &pendingBody{body: a.Body})                               // so stashSent writes
+	p.stash = &sentStash{maxSessions: maxStashSessions, maxBody: maxStashBody, maxBytes: maxStashBytes} // and its write (nil map) panics
 	func() {
 		defer func() {
 			if recover() == nil {

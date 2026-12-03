@@ -608,7 +608,18 @@ func (s *Server) handleOutbound(stream extprocv3.ExternalProcessor_ProcessServer
 
 	s.recordOutboundSession(pctx, sid)
 
-	return withRemovedHeaders(withHeaderMutation(passResponse(), pctx, originalHeaders), strip), pctx
+	return withRemovedHeaders(withHeaderMutation(passResponse(), pctx, originalHeaders), s.withEncodingRemoved(pctx, strip)), pctx
+}
+
+// withEncodingRemoved adds accept-encoding to strip when a response body writer must read
+// this response. Envoy has no decoder in front of ext_proc, so the upstream must send identity
+// bytes, as the forward proxy's stripForUpstream arranges.
+func (s *Server) withEncodingRemoved(pctx *pipeline.Context, strip []string) []string {
+	parsed := pctx.Extensions.Inference != nil || pctx.Extensions.MCP != nil || pctx.Extensions.A2A != nil
+	if parsed && pctx.Headers.Values("Accept-Encoding") != nil && s.OutboundPipeline.ForPctx(pctx).WritesResponseBody() {
+		return append(strip, "accept-encoding")
+	}
+	return strip
 }
 
 func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessServer, headers *corev3.HeaderMap, body []byte) (*extprocv3.ProcessingResponse, *pipeline.Context) {
@@ -655,7 +666,7 @@ func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessSe
 
 	s.recordOutboundSession(pctx, sid)
 
-	resp := withRemovedHeaders(withHeaderMutation(passBodyResponse(), pctx, originalHeaders), strip)
+	resp := withRemovedHeaders(withHeaderMutation(passBodyResponse(), pctx, originalHeaders), s.withEncodingRemoved(pctx, strip))
 	return withBodyMutation(resp, pctx), pctx
 }
 
