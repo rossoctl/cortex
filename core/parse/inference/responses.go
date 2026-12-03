@@ -237,9 +237,14 @@ func parseResponsesRequest(body []byte) *model.InferenceExtension {
 // --- usage (shared by response + streaming) ---
 
 // responsesUsage mirrors the Responses API's usage block, confirmed from a
-// live response.completed event. Pointer fields let an absent nested details
-// object stay absent in Present rather than asserting a reported zero — the
-// same convention the other two dialects use.
+// live response.completed event. raw is the block's own bytes (UnmarshalJSON below);
+// toNeutral's hostTiers call reads the token tiers from it, the same way the other two
+// dialects now do.
+//
+// TotalTokens and OutputTokensDetails are still typed pointer fields: TotalTokens for
+// ReportedTotal (no accountant/host/usage equivalent), OutputTokensDetails for Reasoning
+// (likewise). InputTokensDetails stays too, for hasAny only — toNeutral reads its values
+// through hostTiers instead.
 //
 // usage.attribution (a per-prior-message token breakdown, richer than either
 // other dialect's usage block) is not modeled: nothing downstream reads a
@@ -248,6 +253,8 @@ func parseResponsesRequest(body []byte) *model.InferenceExtension {
 // that wants it can decode it separately as model.RawJSON without
 // touching this struct.
 type responsesUsage struct {
+	raw json.RawMessage
+
 	InputTokens  *int `json:"input_tokens"`
 	OutputTokens *int `json:"output_tokens"`
 	TotalTokens  *int `json:"total_tokens"`
@@ -261,46 +268,57 @@ type responsesUsage struct {
 	} `json:"output_tokens_details"`
 }
 
+// UnmarshalJSON keeps the block's own bytes (toNeutral's hostTiers call needs them)
+// alongside the normal field decode.
+func (u *responsesUsage) UnmarshalJSON(data []byte) error {
+	u.raw = append(json.RawMessage(nil), data...)
+	var aux struct {
+		InputTokens        *int `json:"input_tokens"`
+		OutputTokens       *int `json:"output_tokens"`
+		TotalTokens        *int `json:"total_tokens"`
+		InputTokensDetails *struct {
+			CachedTokens     int `json:"cached_tokens"`
+			CacheWriteTokens int `json:"cache_write_tokens"`
+		} `json:"input_tokens_details"`
+		OutputTokensDetails *struct {
+			ReasoningTokens int `json:"reasoning_tokens"`
+		} `json:"output_tokens_details"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	u.InputTokens, u.OutputTokens, u.TotalTokens = aux.InputTokens, aux.OutputTokens, aux.TotalTokens
+	u.InputTokensDetails, u.OutputTokensDetails = aux.InputTokensDetails, aux.OutputTokensDetails
+	return nil
+}
+
 func (u responsesUsage) hasAny() bool {
 	return u.InputTokens != nil || u.OutputTokens != nil || u.TotalTokens != nil ||
 		u.InputTokensDetails != nil || u.OutputTokensDetails != nil
 }
 
-// toNeutral maps the Responses API's usage onto TokenUsage. input_tokens is
-// a TOTAL that includes both cached_tokens and cache_write_tokens as
-// subsets, not three independent counts — verified by summing a live
-// response's usage.attribution.items (a per-prior-message breakdown not
-// otherwise modeled here): every item's own input_tokens included its own
-// cached_tokens as a subset, and both columns summed across items to
-// exactly the top-level input_tokens (12862) and cached_tokens (11008)
-// totals on that sample. So both sub-fields are subtracted out here, the
-// same shape inferenceUsage.toNeutral uses for Chat Completions'
-// prompt_tokens/cached_tokens, extended to the one additional sub-field this
-// API reports that Chat Completions doesn't.
+// toNeutral maps the Responses API's usage onto TokenUsage: the token tiers via hostTiers
+// (accountant/host/usage.Parse on this block's own raw bytes — input_tokens is a TOTAL
+// that includes both cached_tokens and cache_write_tokens as subsets, not three
+// independent counts, verified by summing a live response's usage.attribution.items: every
+// item's own input_tokens included its own cached_tokens as a subset, and both columns
+// summed across items to exactly the top-level input_tokens (12862) and cached_tokens
+// (11008) totals on that sample; accountant/host/usage.Parse subtracts both the same way).
+// ReportedTotal and Reasoning are read on their own, same as always.
+//
+// accountant/host/usage.Parse checks cached_tokens and cache_write_tokens for presence
+// INDIVIDUALLY (gjson .Exists() on each path), not "the details object exists at all" —
+// stricter than this dialect's own previous rule, which asserted both Present bits
+// whenever input_tokens_details was non-nil even if one of its two sub-fields was never
+// actually on the wire (a plain, non-pointer int inside the details struct always decodes
+// to 0, read by the old code as "reported zero" rather than "not exposed"). The same
+// class of per-field precision fix as cortex#2272/#2278's side effects when their
+// equivalents moved to accountant/host — not an upstream regression to guard against, a
+// correctness improvement to document (see TestResponsesUsage_CacheWriteDetailsMissingKeyStaysAbsent).
 func (u responsesUsage) toNeutral() parsercommon.TokenUsage {
-	usage := parsercommon.TokenUsage{}
+	usage := hostTiers(u.raw)
 	if u.TotalTokens != nil {
 		usage.ReportedTotal = *u.TotalTokens
-	}
-	if u.InputTokens != nil {
-		usage.Input = *u.InputTokens
-		usage.Present |= parsercommon.KindInput
-	}
-	if u.OutputTokens != nil {
-		usage.Output = *u.OutputTokens
-		usage.Present |= parsercommon.KindOutput
-	}
-	if u.InputTokensDetails != nil {
-		cached := u.InputTokensDetails.CachedTokens
-		cacheWrite := u.InputTokensDetails.CacheWriteTokens
-		usage.Input -= cached + cacheWrite
-		if usage.Input < 0 {
-			usage.Input = 0
-		}
-		usage.CacheRead = cached
-		usage.Present |= parsercommon.KindCacheRead
-		usage.CacheWrite = cacheWrite
-		usage.Present |= parsercommon.KindCacheWrite
 	}
 	if u.OutputTokensDetails != nil {
 		usage.Reasoning = u.OutputTokensDetails.ReasoningTokens
