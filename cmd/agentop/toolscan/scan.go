@@ -184,12 +184,12 @@ func (r *Result) YAMLBlock() string {
 	// An engine with components but no preset runs no preset, which turns
 	// every compaction off. So the block names the built-in preset.
 	b.WriteString("            preset: xhigh\n")
-	b.WriteString("            components:\n")
-	b.WriteString("              toolfilter:\n")
 	if len(r.Candidates) == 0 {
-		b.WriteString("                remove: []\n")
+		// An empty toolfilter block would replace the preset's own block.
 		return b.String()
 	}
+	b.WriteString("            components:\n")
+	b.WriteString("              toolfilter:\n")
 	fmt.Fprintf(&b, "                remove: [%s]\n", strings.Join(r.Candidates, ", "))
 	return b.String()
 }

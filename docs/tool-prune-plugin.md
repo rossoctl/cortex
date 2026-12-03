@@ -298,9 +298,10 @@ It reads `~/.claude/projects/**/*.jsonl`, deduplicates tool calls by their
 unique `tool_use` block id (a transcript is rewritten on every resume, so raw
 occurrences would inflate heavily-resumed sessions), and windows to the last
 `--days` (30 by default). Without `--write` it prints the YAML block; with
-`--write` it patches the `engine.components.toolfilter.remove:` list of the
-`context-guru` entry in place, or the `remove:` list of the `tool-prune` entry when
-the config has no `context-guru` entry. It does this idempotently and without reformatting the rest of the file.
+`--write` it creates the `engine.components.toolfilter.remove:` list of the
+`context-guru` entry when it is missing, and updates it in place when it exists. Under
+preset `ultrahigh` it also writes `defer: auto` into a new block. For a config with
+no `context-guru` entry it patches the `remove:` list of the `tool-prune` entry. It does this idempotently and without reformatting the rest of the file.
 With `--write` it refuses to write when the scan observed no tool calls,
 because then each tool that it knows would look unused.
 

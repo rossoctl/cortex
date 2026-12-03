@@ -151,7 +151,7 @@ client-side settings (`--allowedTools`, disabling unused MCP servers).
   `agentop configure claude-code enable` sets all six variables from your running
   config, which is the reliable way to get them right.
 - **The prune list removes nothing** — expected until you opt in: the
-  `toolfilter` `remove:` list ships empty. Run the scan above. If it refuses, you have no
+  default config has no `toolfilter` list. `agentop tools scan --write` creates one. Run the scan above. If it refuses, you have no
   transcript history for it to reason from yet.
 - **The proxy won't start** — read `~/.cortex/proxy.log`; a port conflict is logged
   at `ERROR`. Every listener is pinned to loopback on 47600–47604, so a clash

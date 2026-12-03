@@ -219,7 +219,7 @@ func TestPlanContextGuru(t *testing.T) {
 				t.Errorf("outbound = %v, want %v\n%s", names, tc.names, updated)
 			}
 			preset, remove := cgEngine(t, cfg)
-			if preset != tc.preset || remove == nil || !slices.Equal(remove, tc.remove) {
+			if preset != tc.preset || (remove == nil && len(tc.remove) > 0) || !slices.Equal(remove, tc.remove) {
 				t.Errorf("preset %q remove %v, want %q %v\n%s", preset, remove, tc.preset, tc.remove, updated)
 			}
 			if strings.Contains(updated, "tool-prune comment") {

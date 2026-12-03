@@ -377,13 +377,12 @@ pipeline:
         config:
           engine:
             preset: xhigh
-            components:
-              toolfilter:
-                # The prune list: tool definitions to stop sending. Empty does
-                # nothing. agentop tools scan --write <this file> fills it, and
-                # the config is hot-reloaded, so no restart. mcp__<server>
-                # removes every tool of that server.
-                remove: []
+            # To stop sending some tool definitions, add a prune list. Run
+            # agentop tools scan --write <this file>. It adds the list under
+            # components: toolfilter: remove:, and the config is hot-reloaded.
+            # Do not add an empty toolfilter block by hand: a toolfilter block
+            # replaces the preset's whole toolfilter block, so under preset
+            # ultrahigh it turns tool deferral off.
 `
 }
 
