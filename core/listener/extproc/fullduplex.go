@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -49,7 +50,7 @@ type fullDuplexState struct {
 	respHeld    *extprocv3.ProcessingResponse // the header reply, held while the body is collected
 	respCollect bool
 	respBody    []byte
-	respOverCap bool
+	respDone    bool // the over-cap 502 went out: send nothing more for the response phase
 }
 
 // BodyLimit is the most body bytes the listener holds: maxBodySize in buffered mode, the
@@ -127,18 +128,17 @@ func (s *Server) fullDuplexStep(stream extprocv3.ExternalProcessor_ProcessServer
 	case *extprocv3.ProcessingRequest_ResponseBody:
 		body, eos := r.ResponseBody.GetBody(), r.ResponseBody.GetEndOfStream()
 		switch {
-		case fd.respOverCap:
-			return s.fdPassTruncated(fd, nil, body, eos)
+		case fd.respDone:
+			return nil
 		case !fd.respCollect:
 			return streamedChunks(responsePhase, body, eos)
 		case len(fd.respBody)+len(body) > s.BodyLimit():
-			slog.Warn("ext_proc: response body over the full_duplex limit; it goes to the client unread",
-				"direction", fd.direction, "limit", s.BodyLimit())
-			pipeline.SetState(fd.pctx, responseTruncatedKey, &responseTruncatedMark{})
-			fd.pctx.ResponseBody = nil
-			held := append(fd.respBody, body...)
-			fd.respBody, fd.respCollect, fd.respOverCap = nil, false, true
-			return s.fdPassTruncated(fd, fd.respHeld, held, eos)
+			// Fail closed, as buffered mode and the forward proxy do: no response plugin read it.
+			slog.Warn("ext_proc: response body over the full_duplex limit", "direction", fd.direction,
+				"limit", s.BodyLimit())
+			s.recordOverCapResponse(fd)
+			fd.respHeld, fd.respBody, fd.respCollect, fd.respDone = nil, nil, false, true
+			return []*extprocv3.ProcessingResponse{immediateResponse(http.StatusBadGateway, "response body too large")}
 		}
 		fd.respBody = append(fd.respBody, body...)
 		if eos {
@@ -147,14 +147,15 @@ func (s *Server) fullDuplexStep(stream extprocv3.ExternalProcessor_ProcessServer
 		return nil
 
 	case *extprocv3.ProcessingRequest_ResponseTrailers:
+		if fd.respDone {
+			return nil
+		}
 		var out []*extprocv3.ProcessingResponse
 		if fd.respCollect {
 			out = s.fdFinishResponse(stream, fd, false)
 			if len(out) == 1 && isImmediate(out[0]) {
 				return out
 			}
-		} else if fd.respOverCap {
-			s.recordResponseSession(fd.pctx, fd.direction)
 		}
 		return append(out, &extprocv3.ProcessingResponse{
 			Response: &extprocv3.ProcessingResponse_ResponseTrailers{ResponseTrailers: &extprocv3.TrailersResponse{}},
@@ -213,22 +214,6 @@ func (s *Server) fdFinishResponse(stream extprocv3.ExternalProcessor_ProcessServ
 	fd.respBody, fd.respCollect, fd.respHeld = nil, false, nil
 	resp := s.handleResponseBody(stream.Context(), body, fd.pctx, fd.direction, true)
 	return splitForFullDuplex(resp, responsePhase, body, endOfStream)
-}
-
-// fdPassTruncated relays response bytes of a body over the cap without reading them: head
-// (the held header reply, when not nil), then body in chunks. It counts the bytes and
-// records the response row at body end.
-func (s *Server) fdPassTruncated(fd *fullDuplexState, head *extprocv3.ProcessingResponse, body []byte, endOfStream bool) []*extprocv3.ProcessingResponse {
-	fd.pctx.ResponseBytes += int64(len(body))
-	var out []*extprocv3.ProcessingResponse
-	if head != nil {
-		out = append(out, head)
-	}
-	out = append(out, streamedChunks(responsePhase, body, endOfStream)...)
-	if endOfStream {
-		s.recordResponseSession(fd.pctx, fd.direction)
-	}
-	return out
 }
 
 // tornStream gives a response that was being collected when the stream ended its collected
@@ -292,14 +277,29 @@ func (s *Server) recordOverCapRequest(fd *fullDuplexState, size int) {
 	s.Sessions.Append(sid, resp)
 }
 
-// responseTruncatedKey marks a response whose body went past the full_duplex cap and was
-// relayed unread. The response recorders set SessionEvent.Truncated from it.
-const responseTruncatedKey = "extproc.response-truncated"
-
-type responseTruncatedMark struct{}
-
-func responseTruncated(pctx *pipeline.Context) bool {
-	return pipeline.GetState[responseTruncatedMark](pctx, responseTruncatedKey) != nil
+// recordOverCapResponse records the 502 row of a response over the cap, as
+// forwardproxy.bufferResponseBody does, and marks the response recorded so the flush in
+// Process runs no response phase over a body no plugin read. RunFinish still runs there.
+func (s *Server) recordOverCapResponse(fd *fullDuplexState) {
+	pctx := fd.pctx
+	pipeline.SetState(pctx, responseRecordedKey, &responseRecorded{})
+	upstream := pctx.StatusCode
+	pctx.StatusCode = 0 // not delivered: OutcomeFromContext reports an error, not an allow
+	if s.Sessions == nil {
+		return
+	}
+	fail := &pipeline.EventError{
+		Kind:    "proxy_error",
+		Message: fmt.Sprintf("response body over the %d-byte buffer limit", s.BodyLimit()),
+		Code:    strconv.Itoa(upstream),
+	}
+	if fd.direction == "inbound" {
+		s.Sessions.Append(inboundSessionID(pctx), sessionevent.Response(pctx, pipeline.Inbound, http.StatusBadGateway, fail))
+		return
+	}
+	ev := sessionevent.Response(pctx, pipeline.Outbound, http.StatusBadGateway, fail)
+	ev.Stamped = stamped(pctx)
+	s.Sessions.Append(attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession), ev)
 }
 
 func isImmediate(r *extprocv3.ProcessingResponse) bool {

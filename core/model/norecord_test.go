@@ -87,23 +87,3 @@ func TestSessionEvent_StampedIsLenient(t *testing.T) {
 		t.Fatalf("stamped=true: Stamped=%v err=%v, want true", e.Stamped, err)
 	}
 }
-
-func TestSessionEvent_TruncatedIsLenient(t *testing.T) {
-	for _, v := range []string{`"yes"`, `"true"`, `1`, `0.5`, `null`, `{}`} {
-		var e SessionEvent
-		if err := e.UnmarshalJSON([]byte(`{"at":"2026-11-18T09:00:00Z","direction":"outbound","phase":"response","host":"h","truncated":` + v + `}`)); err != nil {
-			t.Fatalf("truncated=%s: %v, want the row decoded", v, err)
-		}
-		if e.Truncated || e.Host != "h" {
-			t.Fatalf("truncated=%s: Truncated=%v Host=%q, want false and the row's other fields", v, e.Truncated, e.Host)
-		}
-	}
-	var e SessionEvent
-	if err := e.UnmarshalJSON([]byte(`{"host":"h","truncated":true}`)); err != nil || !e.Truncated {
-		t.Fatalf("truncated=true: Truncated=%v err=%v, want true", e.Truncated, err)
-	}
-	out, err := SessionEvent{Host: "h", Truncated: true}.MarshalJSON()
-	if err != nil || !strings.Contains(string(out), `"truncated":true`) {
-		t.Fatalf("MarshalJSON = %s, %v; want \"truncated\":true", out, err)
-	}
-}

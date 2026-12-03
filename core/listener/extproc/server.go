@@ -151,13 +151,6 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			return
 		}
 		if (sawResponseHeaders || sawResponseBody) && !responseWasRecorded(pctx) {
-			if responseTruncated(pctx) {
-				// A full_duplex response over the cap went out unread: no phase, no frame (fullduplex.go).
-				pctx.MarkResponseDelivered()
-				s.recordResponseSession(pctx, requestDirection)
-				p.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
-				return
-			}
 			// ONE PER DISPATCH, the rule at every finalization site: the phase below and the terminal
 			// frame each get their own budget, because they run in order and a shared one lets a slow
 			// plugin in the phase spend what the settle needs. See httpx.TeardownContext.
@@ -514,7 +507,6 @@ func (s *Server) recordInboundResponseSession(pctx *pipeline.Context) {
 		return
 	}
 	ev := sessionevent.Response(pctx, pipeline.Inbound, pctx.StatusCode, nil)
-	ev.Truncated = responseTruncated(pctx)
 	if pctx.Extensions.A2A == nil && pctx.Extensions.Invocations == nil && ev.Plugins == nil {
 		return
 	}
@@ -533,7 +525,6 @@ func (s *Server) recordOutboundResponseSession(pctx *pipeline.Context) {
 	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
 	ev := sessionevent.Response(pctx, pipeline.Outbound, pctx.StatusCode, nil)
 	ev.Stamped = stamped(pctx)
-	ev.Truncated = responseTruncated(pctx)
 	// Auth / Plugins alone qualify for recording; matches the widened
 	// gate in recordInboundSession so outbound denials and plugin-public
 	// observability aren't dropped just because the response carried no

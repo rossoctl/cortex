@@ -188,7 +188,6 @@
   "tunnelReason": "client-rejected-ca",
   "bytesUp": 100,
   "bytesDown": 2000,
-  "truncated": true,
   "httpMethod": "POST",
   "httpPath": "/v1/messages",
   "upgradeStripped": "websocket",

@@ -294,34 +294,54 @@ func TestFullDuplex_RequestOverCapIs413(t *testing.T) {
 	}
 }
 
-func TestFullDuplex_ResponseOverCapPassesTruncated(t *testing.T) {
-	srv, store := newStreamedServer(t)
-	srv.FullDuplex, srv.MaxBodyBytes = true, 1<<20
-	body := []byte(`{"pad":"` + strings.Repeat("a", 2<<20-10) + `"}`)
-	reqs := append(splitStreamRequests()[:2],
-		fdResponseHeaders(":status", "200", "content-type", "application/json"))
-	reqs = append(reqs, fdChunks(body, 64<<10, true, fdResponseBody)...)
+// A response over the cap fails closed, as in buffered mode and in the forward proxy: no
+// response plugin read it, so none of it may reach the client. Envoy can send more chunks and
+// trailers before it acts on the 502; they get no reply. A stream torn after the cap records
+// the same single row.
+func TestFullDuplex_ResponseOverCapIs502(t *testing.T) {
+	for _, eos := range []bool{true, false} {
+		t.Run("eos="+strconv.FormatBool(eos), func(t *testing.T) {
+			counter := &responseCounter{}
+			srv, store := fdServer(t, inferenceparser.NewInferenceParser(), counter)
+			srv.MaxBodyBytes = 1 << 20
+			body := bytes.Repeat([]byte("a"), 2<<20)
+			reqs := append(splitStreamRequests()[:2],
+				fdResponseHeaders(":status", "200", "content-type", "application/json"))
+			reqs = append(reqs, fdChunks(body, 64<<10, eos, fdResponseBody)...)
+			if eos {
+				reqs = append(reqs, &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_ResponseTrailers{
+					ResponseTrailers: &extprocv3.HttpTrailers{},
+				}})
+			}
+			stream := runFD(t, srv, reqs)
 
-	stream := runFD(t, srv, reqs)
-
-	var chunks []*extprocv3.ProcessingResponse
-	for _, r := range stream.responses {
-		if _, ok := r.Response.(*extprocv3.ProcessingResponse_ResponseBody); ok {
-			chunks = append(chunks, r)
-		}
-	}
-	if got := joinStreamed(t, chunks, true); !bytes.Equal(got, body) {
-		t.Errorf("echoed %d bytes, want the original %d", len(got), len(body))
-	}
-	ev := responseEvent(t, store)
-	if ev == nil {
-		t.Fatal("no response row")
-	}
-	if !ev.Truncated {
-		t.Error("response row Truncated = false")
-	}
-	if ev.BytesDown != 2<<20 {
-		t.Errorf("BytesDown = %d, want %d", ev.BytesDown, 2<<20)
+			var resp []*extprocv3.ProcessingResponse
+			for _, r := range stream.responses {
+				switch r.Response.(type) {
+				case *extprocv3.ProcessingResponse_RequestHeaders, *extprocv3.ProcessingResponse_RequestBody:
+				default:
+					resp = append(resp, r)
+				}
+			}
+			if len(resp) != 1 {
+				t.Fatalf("got %d response-phase replies, want exactly one ImmediateResponse", len(resp))
+			}
+			im, ok := resp[0].Response.(*extprocv3.ProcessingResponse_ImmediateResponse)
+			if !ok || im.ImmediateResponse.GetStatus().GetCode() != 502 {
+				t.Fatalf("response = %v, want ImmediateResponse 502", resp[0])
+			}
+			ev := responseEvent(t, store)
+			if ev == nil {
+				t.Fatal("no response row")
+			}
+			if ev.StatusCode != 502 || ev.Error == nil || ev.Error.Kind != "proxy_error" ||
+				!strings.Contains(ev.Error.Message, "1048576") || ev.Error.Code != "200" {
+				t.Errorf("response row = status %d error %+v", ev.StatusCode, ev.Error)
+			}
+			if got := counter.count(); got != 0 {
+				t.Errorf("response phases = %d, want 0 for a body no plugin read", got)
+			}
+		})
 	}
 }
 
@@ -539,36 +559,5 @@ func TestFullDuplex_TornCollectedResponseRecordsCollectedBody(t *testing.T) {
 	}
 	if ev.Inference == nil || ev.Inference.InputTokens != 1000 {
 		t.Errorf("Inference = %+v, want the collected body's 1000 input tokens", ev.Inference)
-	}
-	if ev.Truncated {
-		t.Error("Truncated = true on a response under the cap")
-	}
-}
-
-// A stream that ends in the middle of an over-cap response records one Truncated row and
-// runs no response phase: the body went out unread.
-func TestFullDuplex_TornOverCapResponseRecordsTruncatedRow(t *testing.T) {
-	counter := &responseCounter{}
-	srv, store := fdServer(t, inferenceparser.NewInferenceParser(), counter)
-	srv.MaxBodyBytes = 1 << 20
-	body := bytes.Repeat([]byte("a"), 2<<20)
-	reqs := append(splitStreamRequests()[:2],
-		fdResponseHeaders(":status", "200", "content-type", "application/json"))
-	reqs = append(reqs, fdChunks(body, 64<<10, false, fdResponseBody)...)
-
-	runFD(t, srv, reqs)
-
-	ev := responseEvent(t, store)
-	if ev == nil {
-		t.Fatal("no response row for a torn over-cap response")
-	}
-	if !ev.Truncated {
-		t.Error("Truncated = false")
-	}
-	if ev.BytesDown != 2<<20 {
-		t.Errorf("BytesDown = %d, want %d", ev.BytesDown, 2<<20)
-	}
-	if got := counter.count(); got != 0 {
-		t.Errorf("response phases = %d, want 0 for a body relayed unread", got)
 	}
 }

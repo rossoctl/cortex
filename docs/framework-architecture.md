@@ -1131,8 +1131,9 @@ and Cortex refuses a negative value.
 
 - A request that is larger than the limit gets Cortex's own 413. Its session
   row has `error.kind: "proxy_error"`.
-- A response that is larger than the limit goes to the client, and Cortex does
-  not read it. Its session row has `truncated: true`.
+- When the pipeline reads response bodies, a response that is larger than the
+  limit gets Cortex's own 502, as in the forward proxy. Its session row has
+  `error.kind: "proxy_error"`.
 
 Cortex collects an SSE response whole before it dispatches the frames, as in
 `buffered` mode. The client gets the response when the stream ends.

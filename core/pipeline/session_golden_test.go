@@ -90,7 +90,6 @@ func goldenEvent() SessionEvent {
 		NoRecord:        true,
 		SessionHeader:   "x-session-id",
 		Stamped:         true,
-		Truncated:       true,
 		DialAddr:        "203.0.113.7:443",
 	}
 }
