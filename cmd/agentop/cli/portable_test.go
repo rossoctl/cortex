@@ -1,6 +1,11 @@
 package cli
 
 import (
+	"flag"
+	"fmt"
+	iofs "io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -230,4 +235,87 @@ func TestPortableObserveOptions_NothingOutsideTheDirectory(t *testing.T) {
 	if named.Save == nil {
 		t.Error("a --prefs file the user named is not saved to")
 	}
+}
+
+// TestPortableObserve_TheViewerGetsNothingThatWritesHome holds the options the TUI is
+// ACTUALLY given (observeRunOptions, which runObserve calls) to the portable promise,
+// against a decoy $HOME: every callback in them is invoked, and $HOME must not change.
+// The off case is the control -- the same calls do write the decoy home -- so the
+// measurement is shown to see a write.
+func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+
+	run := func(t *testing.T) (changed []string) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		// Something for the harvest to find, so "no write" is not merely "nothing to do".
+		proj := filepath.Join(home, ".claude", "projects", "-work")
+		if err := os.MkdirAll(proj, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"summary","summary":"a title","sessionId":"s1"}` + "\n"
+		if err := os.WriteFile(filepath.Join(proj, "s1.jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := portableFingerprint(t, home)
+
+		fs := flag.NewFlagSet("observe", flag.ContinueOnError)
+		f := registerObserveFlags(fs)
+		if err := fs.Parse(nil); err != nil {
+			t.Fatal(err)
+		}
+		prefsPath, err := userConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := observeRunOptions(f, "http://127.0.0.1:47801/", "http://127.0.0.1:47801/", true, prefsPath, false)
+		if opts.Save != nil {
+			_ = opts.Save(tui.UserSettings{})
+		}
+		if opts.Harvest != nil {
+			_, _ = opts.Harvest()
+		}
+		if opts.LocalConfigPath != "" || opts.LocalStatsURL != "" {
+			changed = append(changed, "offers to edit "+opts.LocalConfigPath)
+		}
+		after := portableFingerprint(t, home)
+		for p, v := range after {
+			if before[p] != v {
+				changed = append(changed, p)
+			}
+		}
+		return changed
+	}
+
+	portableReq = portable.Request{On: true}
+	if changed := run(t); len(changed) > 0 {
+		t.Errorf("`cortex --portable observe` would write the decoy $HOME: %v", changed)
+	}
+	portableReq = portable.Request{}
+	if changed := run(t); len(changed) == 0 {
+		t.Error("control: with portable mode off the same calls wrote nothing to $HOME, so the " +
+			"measurement above cannot see a write")
+	}
+}
+
+// portableFingerprint is every path under root with its size and mode.
+func portableFingerprint(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	_ = filepath.WalkDir(root, func(path string, d iofs.DirEntry, err error) error {
+		if err != nil {
+			out[path] = "unreadable"
+			return nil //nolint:nilerr // recorded, so it cannot hide a change
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			out[path] = "unreadable"
+			return nil //nolint:nilerr // recorded, so it cannot hide a change
+		}
+		out[path] = fmt.Sprintf("%d %s", info.Size(), info.Mode())
+		return nil
+	})
+	return out
 }

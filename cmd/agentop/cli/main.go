@@ -871,7 +871,24 @@ func runObserve(args []string) int {
 	// address would point [l] at it and take away the in-cluster default, so a
 	// working `kubectl port-forward` on 9094 could not be reached with the one key
 	// that exists for exactly that.
-	opts := tui.RunOptions{Endpoint: *endpoint, Version: displayVersion()}
+	opts := observeRunOptions(f, *endpoint, local, localUp, prefsPath, *prefs != "")
+	if *endpoint == "" {
+		opts.Lister = cluster.NewLister()
+		opts.PortForwarder = cluster.NewPortForwarder()
+	}
+	if err := tui.Run(ctx, opts); err != nil {
+		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// observeRunOptions is the viewer's options from what runObserve resolved, portable
+// mode's restrictions applied. Separate from runObserve so a test can hold the options
+// the TUI is actually given -- not only portableObserveOptions -- to the portable
+// promise, without starting the TUI.
+func observeRunOptions(f observeFlags, endpoint, local string, localUp bool, prefsPath string, prefsGiven bool) tui.RunOptions {
+	opts := tui.RunOptions{Endpoint: endpoint, Version: displayVersion()}
 	opts.Harvest = observeHarvester(f, os.Stderr)
 	opts.UpdateFile, opts.ServiceInstall = updateNoticeInputs()
 	if prefsPath != "" {
@@ -884,16 +901,8 @@ func runObserve(args []string) int {
 		// proxy that is not running would apply an edit nothing reloads.
 		opts.LocalConfigPath, opts.LocalStatsURL = localEditTargets()
 	}
-	portableObserveOptions(&opts, *prefs != "")
-	if *endpoint == "" {
-		opts.Lister = cluster.NewLister()
-		opts.PortForwarder = cluster.NewPortForwarder()
-	}
-	if err := tui.Run(ctx, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
-		return 1
-	}
-	return 0
+	portableObserveOptions(&opts, prefsGiven)
+	return opts
 }
 
 // portableObserveOptions takes out of the viewer everything that would act OUTSIDE the
