@@ -17,6 +17,9 @@ var (
 	toolfilterKey    = regexp.MustCompile(`^(\s*)toolfilter:\s*(#.*)?$`)
 	listItem         = regexp.MustCompile(`^\s*-\s`)
 	removeKey        = regexp.MustCompile(`^(\s*)remove:\s*.*$`)
+	engineKey        = regexp.MustCompile(`^(\s*)engine:\s*(#.*)?$`)
+	componentsKey    = regexp.MustCompile(`^(\s*)components:\s*(#.*)?$`)
+	ultrahighPreset  = regexp.MustCompile(`^\s*preset:\s*["']?ultrahigh["']?\s*(#.*)?$`)
 )
 
 // PatchConfig rewrites the prune list in the YAML at path, in place, and
@@ -75,7 +78,7 @@ func PatchConfig(path string, candidates []string) (changed bool, err error) {
 				return changed, err
 			}
 		}
-		return false, fmt.Errorf("context-guru entry in %s has no remove: key under engine.components.toolfilter — add remove: [] there and re-run", path)
+		return addToolfilterRemove(path, lines, start, end, tf, candidates)
 	}
 
 	start, end := entrySpan(lines, toolPruneEntry)
@@ -86,6 +89,96 @@ func PatchConfig(path string, candidates []string) (changed bool, err error) {
 		return changed, err
 	}
 	return false, fmt.Errorf("tool-prune entry in %s has no `remove:` key under config: — add `remove: []` and re-run", path)
+}
+
+// addToolfilterRemove writes the remove: line when the context-guru entry has
+// none. The default config leaves the toolfilter block out on purpose: a
+// toolfilter block replaces the preset's whole toolfilter block, so an empty
+// one turns off the deferral of preset ultrahigh. With no candidates there is
+// nothing to write, so the file stays as it is. tf is the index of the
+// toolfilter: line, or -1 when the entry has none.
+func addToolfilterRemove(path string, lines []string, start, end, tf int, candidates []string) (bool, error) {
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	remove := fmt.Sprintf("remove: [%s]", strings.Join(candidates, ", "))
+	var add []string
+	at := 0
+	if tf >= 0 {
+		// A toolfilter block with no remove: key. Add the key under it.
+		at = tf + 1
+		add = []string{strings.Repeat(" ", childIndent(lines, tf, end)) + remove}
+	} else {
+		engine, components := -1, -1
+		ultrahigh := false
+		for i := start + 1; i < end; i++ {
+			switch {
+			case engineKey.MatchString(lines[i]) && engine < 0:
+				engine = i
+			case componentsKey.MatchString(lines[i]) && engine >= 0 && components < 0:
+				components = i
+			case ultrahighPreset.MatchString(lines[i]):
+				ultrahigh = true
+			}
+		}
+		if engine < 0 {
+			return false, fmt.Errorf("context-guru entry in %s has no engine: key — add engine: preset: <name> there and re-run", path)
+		}
+		// The new block replaces the preset's toolfilter block, so keep the
+		// deferral that preset ultrahigh turns on.
+		body := func(indent int) []string {
+			pad := strings.Repeat(" ", indent)
+			out := []string{pad + "toolfilter:"}
+			if ultrahigh {
+				out = append(out, pad+"  defer: auto")
+			}
+			return append(out, pad+"  "+remove)
+		}
+		if components >= 0 {
+			at = blockEnd(lines, components, end)
+			add = body(childIndent(lines, components, end))
+		} else {
+			at = blockEnd(lines, engine, end)
+			pad := strings.Repeat(" ", childIndent(lines, engine, end))
+			add = append([]string{pad + "components:"}, body(len(pad)+2)...)
+		}
+	}
+	out := append(append(append([]string{}, lines[:at]...), add...), lines[at:]...)
+	if err := writeFileAtomic(path, []byte(strings.Join(out, "\n"))); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// childIndent is the indent of the first content line under lines[i], or two
+// spaces deeper than lines[i] when the block has none.
+func childIndent(lines []string, i, end int) int {
+	for j := i + 1; j < end; j++ {
+		if t := strings.TrimSpace(lines[j]); t != "" && !strings.HasPrefix(t, "#") {
+			if n := leadingSpaces(lines[j]); n > leadingSpaces(lines[i]) {
+				return n
+			}
+			break
+		}
+	}
+	return leadingSpaces(lines[i]) + 2
+}
+
+// blockEnd is the index after the last content line of the block that starts
+// at lines[i]. Trailing blank and comment lines stay outside the block.
+func blockEnd(lines []string, i, end int) int {
+	last := i
+	for j := i + 1; j < end; j++ {
+		t := strings.TrimSpace(lines[j])
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if leadingSpaces(lines[j]) <= leadingSpaces(lines[i]) {
+			break
+		}
+		last = j
+	}
+	return last + 1
 }
 
 // entrySpan returns the first line of the list item that entry matches, and

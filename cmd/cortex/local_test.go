@@ -143,12 +143,7 @@ func TestDemoConfig_WriteLoadsAndValidates(t *testing.T) {
 	}
 	var cgCfg struct {
 		Engine struct {
-			Preset     string `json:"preset"`
-			Components struct {
-				Toolfilter struct {
-					Remove *[]string `json:"remove"`
-				} `json:"toolfilter"`
-			} `json:"components"`
+			Preset string `json:"preset"`
 		} `json:"engine"`
 	}
 	if err := json.Unmarshal(cg.Config, &cgCfg); err != nil {
@@ -157,8 +152,10 @@ func TestDemoConfig_WriteLoadsAndValidates(t *testing.T) {
 	if cgCfg.Engine.Preset != "xhigh" {
 		t.Errorf("context-guru engine.preset = %q, want xhigh", cgCfg.Engine.Preset)
 	}
-	if r := cgCfg.Engine.Components.Toolfilter.Remove; r == nil || len(*r) != 0 {
-		t.Errorf("context-guru engine.components.toolfilter.remove must be present and empty, got %s", cg.Config)
+	// A toolfilter block replaces the preset's whole block, so the default
+	// config must not carry one (rossoctl/cortex#2302).
+	if !strings.Contains(string(cg.Config), `"preset":"xhigh"`) || strings.Contains(string(cg.Config), "toolfilter") {
+		t.Errorf("context-guru config must name the preset and carry no toolfilter block, got %s", cg.Config)
 	}
 }
 

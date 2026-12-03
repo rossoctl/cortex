@@ -315,23 +315,56 @@ func TestPatchConfig_FallsBackToToolPrune(t *testing.T) {
 }
 
 // TestPatchConfig_ContextGuruWithoutRemoveKey: a context-guru entry with no
-// toolfilter remove: line is an error with the hand fix. The tool-prune list
-// is not changed in its place, because context-guru reads the other list.
+// toolfilter remove: line gets one. The default config has no toolfilter block,
+// because a toolfilter block replaces the preset's whole block. The tool-prune
+// list is not changed in its place, because context-guru reads the other list.
 func TestPatchConfig_ContextGuruWithoutRemoveKey(t *testing.T) {
-	for name, body := range map[string]string{
-		"no toolfilter":    "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n            preset: xhigh\n      - name: tool-prune\n        config:\n          remove: []\n",
-		"remove elsewhere": "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n            components:\n              toolfilter:\n                defer: auto\n              other:\n                remove: []\n",
+	const head = "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n"
+	const tail = "      - name: tool-prune\n        config:\n          remove: []\n"
+	for name, tc := range map[string]struct{ in, want string }{
+		"no components": {
+			head + "            preset: xhigh\n" + tail,
+			head + "            preset: xhigh\n            components:\n              toolfilter:\n                remove: [WebSearch]\n" + tail,
+		},
+		"no components, ultrahigh keeps defer": {
+			head + "            preset: ultrahigh\n            # note\n" + tail,
+			head + "            preset: ultrahigh\n            components:\n              toolfilter:\n                defer: auto\n                remove: [WebSearch]\n            # note\n" + tail,
+		},
+		"components without toolfilter": {
+			head + "            preset: xhigh\n            components:\n              other:\n                a: 1\n" + tail,
+			head + "            preset: xhigh\n            components:\n              other:\n                a: 1\n              toolfilter:\n                remove: [WebSearch]\n" + tail,
+		},
+		"toolfilter without remove": {
+			head + "            components:\n              toolfilter:\n                defer: auto\n              other:\n                remove: []\n",
+			head + "            components:\n              toolfilter:\n                remove: [WebSearch]\n                defer: auto\n              other:\n                remove: []\n",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := writeConfig(t, body)
-			_, err := PatchConfig(p, []string{"WebSearch"})
-			want := "context-guru entry in " + p + " has no remove: key under engine.components.toolfilter — add remove: [] there and re-run"
-			if err == nil || err.Error() != want {
-				t.Fatalf("err = %v, want %q", err, want)
+			p := writeConfig(t, tc.in)
+			changed, err := PatchConfig(p, []string{"WebSearch"})
+			if err != nil || !changed {
+				t.Fatalf("changed %v, err %v", changed, err)
 			}
-			if out, _ := os.ReadFile(p); string(out) != body {
-				t.Errorf("the file changed:\n%s", out)
+			if out, _ := os.ReadFile(p); string(out) != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", out, tc.want)
+			}
+			// A second run is a no-op.
+			if changed, err := PatchConfig(p, []string{"WebSearch"}); err != nil || changed {
+				t.Errorf("second run: changed %v, err %v", changed, err)
 			}
 		})
+	}
+}
+
+// TestPatchConfig_NoCandidatesNoBlock: with nothing to prune, a config without
+// a toolfilter block stays as it is. An empty block would replace the preset's.
+func TestPatchConfig_NoCandidatesNoBlock(t *testing.T) {
+	body := "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n            preset: ultrahigh\n"
+	p := writeConfig(t, body)
+	if changed, err := PatchConfig(p, nil); err != nil || changed {
+		t.Fatalf("changed %v, err %v", changed, err)
+	}
+	if out, _ := os.ReadFile(p); string(out) != body {
+		t.Errorf("the file changed:\n%s", out)
 	}
 }

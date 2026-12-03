@@ -211,8 +211,8 @@ func TestYAMLBlock(t *testing.T) {
 		t.Errorf("block should not emit an on_error line:\n%s", got)
 	}
 	empty := (&Result{}).YAMLBlock()
-	if !strings.HasSuffix(empty, "              toolfilter:\n                remove: []\n") {
-		t.Errorf("no candidates should render an empty list:\n%s", empty)
+	if strings.Contains(empty, "toolfilter") || strings.Contains(empty, "components") {
+		t.Errorf("no candidates should render no toolfilter block (it would replace the preset's):\n%s", empty)
 	}
 }
 

@@ -157,6 +157,8 @@ engine:
       always_defer: [mcp__github]
 ```
 
+The default config that `cortex --local` and `agentop setup` write has no `toolfilter` block, so it keeps the preset's block. `agentop tools scan --write` adds the block when it has names to remove, and repeats `defer: auto` for preset `ultrahigh`.
+
 `Configure` logs a WARN when the preset defers tools and the block turned deferral off. `agentop doctor` reports the same condition, so it does not need a read of the proxy log (rossoctl/cortex#2302).
 
 **When the provider refuses.** On a 400 or 422 to a deferred request, the plugin has the forward proxy send the request without deferral (`Resend`, reason `tool_defer_refused`). The client never sees that refusal: Claude Code would turn its tool search off for the session. If the original succeeds, the refusal was deferral's, so the plugin turns deferral off for that model until a restart. If the original is refused because its transcript names a tool that `tools` lacks, the plugin sends it once more with a deferred stub for that tool (`tool_defer_stub`).

@@ -34,13 +34,12 @@ var contextGuruEntryLines = []string{
 	"  config:",
 	"    engine:",
 	"      preset: xhigh",
-	"      components:",
-	"        toolfilter:",
-	"          # The prune list: tool definitions to stop sending. Empty does",
-	"          # nothing. agentop tools scan --write <this file> fills it, and",
-	"          # the config is hot-reloaded, so no restart. mcp__<server>",
-	"          # removes every tool of that server.",
-	"          remove: []",
+	"      # To stop sending some tool definitions, add a prune list. Run",
+	"      # agentop tools scan --write <this file>. It adds the list under",
+	"      # components: toolfilter: remove:, and the config is hot-reloaded.",
+	"      # Do not add an empty toolfilter block by hand: a toolfilter block",
+	"      # replaces the preset's whole toolfilter block, so under preset",
+	"      # ultrahigh it turns tool deferral off.",
 }
 
 // contextGuruParsers are the plugins that context-guru goes after when the list
@@ -475,12 +474,18 @@ func removePath(keys, names []string, indent int) []string {
 	return append(out, pad(indent+2*len(keys))+"remove: "+flowNames(names))
 }
 
-// contextGuruEntry is contextGuruEntryLines with names as the remove list.
+// contextGuruEntry is contextGuruEntryLines, plus a toolfilter block that holds
+// names as the remove list. With no names it adds no block, so the preset's own
+// toolfilter block stays in force.
 func contextGuruEntry(names []string) []string {
 	out := slices.Clone(contextGuruEntryLines)
-	last := len(out) - 1
-	out[last] = strings.Replace(out[last], "[]", flowNames(names), 1)
-	return out
+	if len(names) == 0 {
+		return out
+	}
+	return append(out,
+		"      components:",
+		"        toolfilter:",
+		"          remove: "+flowNames(names))
 }
 
 func flowNames(names []string) string {
