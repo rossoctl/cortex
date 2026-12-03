@@ -249,7 +249,7 @@ misconfigured something":
 | `ibac.judge_uncertain` | 403 | Judge LLM was reachable and responded, but the response was unparseable, ambiguous, or used an unknown verdict word. **Fail-closed deny.** | Check the judge model's prompt-following ability. Consider tightening the system prompt or upgrading to a more reliable model. |
 | `ibac.judge_unavailable` | 503 | Judge LLM was unreachable, timed out, or returned a 5xx. **Fail-closed availability.** | Check judge endpoint health and network reachability. Different from `ibac.judge_uncertain` so dashboards don't conflate model misbehavior with infrastructure outage. |
 | `ibac.no_intent` | 403 | No user intent recorded in the session — either `a2a-parser` is missing from the inbound chain, or the session has received no user message yet. **Fail-closed deny.** | Verify `a2a-parser` is in the inbound chain. If it is, check that the inbound A2A request actually carried a user-role message. |
-| `ibac.rewrite_failed` | 502 | IBAC refused a tool call but could not rebuild the answer. | Check the answer format. IBAC rebuilds only Anthropic Messages and chat-completions answers. |
+| `ibac.rewrite_failed` | 502 | IBAC refused a tool call but could not rebuild the answer. Or the answer is compressed (`Content-Encoding` is set and is not `identity`): IBAC cannot read its tool calls, thus it refuses the answer, also when the answer has no tool calls. | Check the answer format. IBAC rebuilds only Anthropic Messages and chat-completions answers. For a compressed answer, get identity encoding from upstream: remove `Accept-Encoding` from the request before it goes upstream. The forward proxy and the reverse proxy do this when a plugin reads the answer. The extproc listener does not: configure Envoy to remove it. |
 
 The `ibac.judge_uncertain` vs `ibac.judge_unavailable` split exists
 because the two failure modes call for different operator responses
@@ -377,9 +377,14 @@ Each refused call becomes this note:
   `finish_reason` becomes `stop`.
 
 IBAC changes only the first choice of a chat-completions answer. All other blocks, calls,
-usage fields and ids stay the same. An answer with no refused call stays byte for byte the
-same. IBAC never returns 403 for an answer. When IBAC cannot rebuild the answer, it
-returns `502 ibac.rewrite_failed`.
+usage fields and ids stay the same. An uncompressed answer with no refused call stays byte
+for byte the same. IBAC never returns 403 for an answer. When IBAC cannot rebuild the
+answer, it returns `502 ibac.rewrite_failed`.
+
+IBAC cannot read a compressed answer (`Content-Encoding` is set and is not `identity`).
+For a 2xx Anthropic Messages or chat-completions answer that is not delivered and not from a
+trusted requester, IBAC returns `502 ibac.rewrite_failed`, also when the answer has no tool
+calls. Get identity encoding from upstream (see [Status Codes & Reasons](#status-codes--reasons)).
 
 OpenAI Responses answers are not judged. IBAC records a Skip with reason
 `unsupported_protocol`.

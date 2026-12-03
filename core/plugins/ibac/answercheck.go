@@ -150,7 +150,7 @@ func (p *IBAC) applyNotes(pctx *pipeline.Context, protocol string, calls []pipel
 	return pipeline.Action{Type: pipeline.Continue}
 }
 
-// rewriteFailed is the action when IBAC refused a tool call but cannot rebuild the answer:
+// rewriteFailed is the action when IBAC cannot rebuild the answer:
 // the call must not run, and a 502 is not the 403 that an agent reads as an auth failure.
 func rewriteFailed(pctx *pipeline.Context, err error) pipeline.Action {
 	msg := preview(err.Error(), 240)
@@ -160,7 +160,7 @@ func rewriteFailed(pctx *pipeline.Context, err error) pipeline.Action {
 		Reason:  "rewrite_failed",
 		Details: map[string]string{"error": msg},
 	})
-	slog.Warn("ibac: cannot rebuild the answer with refused tool calls", "error", pipeline.SanitizeLogValue(msg))
+	slog.Warn("ibac: cannot rebuild the answer", "error", pipeline.SanitizeLogValue(msg))
 	return pipeline.DenyStatus(502, "ibac.rewrite_failed", msg)
 }
 
