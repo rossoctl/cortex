@@ -30,8 +30,10 @@ import (
 //
 // Logprobs spell the text again, a token of a few characters at a time, so a per-line pass never
 // sees a secret in them. A chat choice's logprobs.content (and .refusal) tokens, and a Responses
-// delta's logprobs tokens, are blocks of their own; when a token changes, its "bytes" are written
-// for the new text and its "top_logprobs" (alternatives that spell the old one) are emptied.
+// delta's logprobs tokens, are blocks of their own, and so is each logprobs list a Responses event
+// that is not a delta repeats whole (output_text.done, completed), and a legacy completion's
+// logprobs.tokens. When a token changes, its "bytes" are written for the new text and its
+// "top_logprobs" (alternatives that spell the old one) are emptied.
 // Gemini's logprobsResult is not reassembled: only the per-line pass reads it.
 //
 // The reassembled fields are not the only text in a data line: a gateway can repeat the text in
@@ -335,7 +337,10 @@ func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) {
 		st.Redacted, st.Text = s, true
 		return out, st
 	}
-	splices = append(splices, r.redactBlocks(pieces, &st)...)
+	// A body with no line end at its end was cut (a capture at its size cap, a stream that broke):
+	// a block may stop mid-secret, whichever line the cut fell in.
+	truncated := !strings.HasSuffix(body, "\n") && !strings.HasSuffix(body, "\r")
+	splices = append(splices, r.redactBlocks(pieces, truncated, &st)...)
 	if len(splices) == 0 {
 		return b, st
 	}
@@ -415,6 +420,9 @@ type sseData struct {
 		Logprobs     struct {
 			Content partList `json:"content"`
 			Refusal partList `json:"refusal"`
+			// Tokens is a legacy completion's (/v1/completions): strings, with top_logprobs
+			// beside them, one object of alternatives per token.
+			Tokens partList `json:"tokens"`
 		} `json:"logprobs"`
 		Delta struct {
 			ToolCalls []struct {
@@ -483,6 +491,17 @@ func classify(payload string) event {
 		}
 		if sp, ok := lits[pathKey(append(append([]any(nil), entry...), "top_logprobs")...)]; ok {
 			p.companions = append(p.companions, companion{sp[0], sp[1], false})
+		}
+	}
+	// A Responses event that is not a delta repeats the logprobs whole: output_text.done at its
+	// top, content_part.done in its part, output_item.done in its item's content, completed in its
+	// response's output. Each list is a block of its own, as the deltas' are.
+	if strings.HasPrefix(d.Type, "response.") && !strings.HasSuffix(d.Type, ".delta") {
+		for _, path := range logprobLists(payload) {
+			block := "r/" + d.Type + "/" + d.ItemID + "/" + idx(d.OutputIndex) + "/" + idx(d.ContentIndex) + pathKey(path.at...)
+			for m := 0; m < path.n; m++ {
+				logprob(append(append([]any(nil), path.at...), m), block)
+			}
 		}
 	}
 	switch {
@@ -574,6 +593,17 @@ func classify(payload string) event {
 			for m := range c.Logprobs.Refusal {
 				logprob([]any{"choices", k, "logprobs", "refusal", m}, ch+"logprobs_refusal")
 			}
+			// A legacy completion's tokens are strings; their alternatives are one array beside
+			// them, emptied whole when any token changes.
+			for m := range c.Logprobs.Tokens {
+				n := len(ev.pieces)
+				at([]any{"choices", k, "logprobs", "tokens", m}, ch+"logprobs_tokens", kindText)
+				if len(ev.pieces) > n {
+					if sp, ok := lits[pathKey("choices", k, "logprobs", "top_logprobs")]; ok {
+						ev.pieces[n].companions = append(ev.pieces[n].companions, companion{sp[0], sp[1], false})
+					}
+				}
+			}
 			for i := first; i < len(ev.pieces); i++ {
 				ev.pieces[i].choice = c.Index
 			}
@@ -605,6 +635,50 @@ func classify(payload string) event {
 
 // pathKey is a path's key in literalPaths: "/" before each element, each object key quoted, each
 // array position bare, so a key that holds a "." or a digit cannot pass for another path.
+// logprobList is a "logprobs" array of n entries, at path at.
+type logprobList struct {
+	at []any
+	n  int
+}
+
+// logprobLists finds the "logprobs" arrays of a JSON document, down to where literalPaths still
+// records an entry's token and its top_logprobs.
+func logprobLists(doc string) []logprobList {
+	var v any
+	if json.Unmarshal([]byte(doc), &v) != nil {
+		return nil
+	}
+	var out []logprobList
+	var walk func(v any, path []any)
+	walk = func(v any, path []any) {
+		if len(path) >= maxDeltaDepth-3 {
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				p := append(append([]any(nil), path...), k)
+				if a, ok := x[k].([]any); ok && k == "logprobs" {
+					out = append(out, logprobList{p, len(a)})
+					continue
+				}
+				walk(x[k], p)
+			}
+		case []any:
+			for i, c := range x {
+				walk(c, append(append([]any(nil), path...), i))
+			}
+		}
+	}
+	walk(v, nil)
+	return out
+}
+
 func pathKey(elems ...any) string {
 	var b strings.Builder
 	for _, e := range elems {
@@ -620,8 +694,9 @@ func pathKey(elems ...any) string {
 }
 
 // redactBlocks joins the pieces of each block, redacts the joined text, and returns the splices
-// that put each piece's share of the result back into its delta.
-func (r *Redactor) redactBlocks(pieces []piece, st *SSEStats) []splice {
+// that put each piece's share of the result back into its delta. When the body was truncated, each
+// block's end is read as a clipped text's too (cutKeyEnd): the cut may have stopped any of them.
+func (r *Redactor) redactBlocks(pieces []piece, truncated bool, st *SSEStats) []splice {
 	byBlock := map[string][]int{}
 	var order []string
 	for i, p := range pieces {
@@ -644,6 +719,9 @@ func (r *Redactor) redactBlocks(pieces []piece, st *SSEStats) []splice {
 		joined := b.String()
 		kind := pieces[idx[0]].kind
 		reps := r.blockReplacements(joined, kind, offs, st)
+		if truncated {
+			reps = cutKeyEnd(joined, reps, st)
+		}
 		if len(reps) == 0 {
 			continue
 		}
@@ -661,6 +739,18 @@ func (r *Redactor) redactBlocks(pieces []piece, st *SSEStats) []splice {
 		}
 	}
 	return out
+}
+
+// cutKeyEnd adds to the replacements of a block in a truncated body (sorted, none overlapping) the one for a secret
+// the capture cut short of its rule at the block's end ("ghp_" and a few letters), as RedactCutKey
+// reads it, unless a replacement already reaches into it.
+func cutKeyEnd(joined string, reps []replacement, st *SSEStats) []replacement {
+	start, cat, ok := cutKeyAt(joined)
+	if !ok || len(reps) > 0 && reps[len(reps)-1].end > start {
+		return reps
+	}
+	st.Redacted[cat]++
+	return append(reps, replacement{start, len(joined), marker(cat)})
 }
 
 // blockReplacements redacts a block's joined text, with two passes whose results are merged:
@@ -942,7 +1032,13 @@ var deltaFields = set("text", "thinking", "partial_json", "signature", "delta", 
 // and its alternatives, the companions of its token.
 var spanFields = set("bytes", "top_logprobs")
 
-const maxDeltaDepth = 8
+// elemFields are the keys of the string arrays whose elements literalPaths records: a legacy
+// completion's logprobs tokens.
+var elemFields = set("tokens")
+
+// A response.completed's logprob entry is 8 deep (response, output, i, content, j, logprobs, m),
+// its top_logprobs one more.
+const maxDeltaDepth = 9
 
 // literalPaths returns the string literals of a valid JSON document whose path (pathKey) classify
 // may ask for, each as its span [start, end) with quotes. Of duplicate keys, the last is kept, as
@@ -957,6 +1053,9 @@ func literalPaths(doc string) map[string][2]int {
 		// starts: its whole span is recorded when it closes.
 		record string
 		start  int
+		// strs is true for an array of strings literalPaths records (elemFields): each element
+		// at its index.
+		strs bool
 	}
 	out := map[string][2]int{}
 	var stack []frame
@@ -981,16 +1080,17 @@ func literalPaths(doc string) map[string][2]int {
 			}
 			i++
 		case '{', '[':
-			prefix, record := "", ""
+			prefix, record, strs := "", "", false
 			if d := len(stack); d > 0 && d < maxDeltaDepth {
 				if p := stack[d-1].prefix; p != "" || d == 1 {
 					prefix = p + "/" + elem()
 					if stack[d-1].obj && spanFields[key] {
 						record = prefix
 					}
+					strs = c == '[' && stack[d-1].obj && elemFields[key]
 				}
 			}
-			stack = append(stack, frame{obj: c == '{', prefix: prefix, record: record, start: i})
+			stack = append(stack, frame{obj: c == '{', prefix: prefix, record: record, start: i, strs: strs})
 			expectKey = c == '{'
 			i++
 		case '}', ']':
@@ -1007,6 +1107,8 @@ func literalPaths(doc string) map[string][2]int {
 			} else if d := len(stack); d > 0 && d <= maxDeltaDepth && stack[d-1].obj && deltaFields[key] &&
 				(stack[d-1].prefix != "" || d == 1) {
 				out[stack[d-1].prefix+"/"+strconv.Quote(key)] = [2]int{i, end}
+			} else if d := len(stack); d > 0 && stack[d-1].strs {
+				out[stack[d-1].prefix+"/"+strconv.Itoa(stack[d-1].n)] = [2]int{i, end}
 			}
 			i = end
 		default:

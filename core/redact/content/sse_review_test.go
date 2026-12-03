@@ -70,7 +70,9 @@ func TestSSE_CutMidLineJoinsItsBlock(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: the test's own stream does not read at %d", name, c)
 			}
-			want := Apply(visible, New().Find(visible, Context{}))
+			// Redacted whole, and its end read as a clipped text's: "DB_PASSWORD=Hnt7" at the cut
+			// is the start of a password.
+			want, _ := RedactCutKey(Apply(visible, New().Find(visible, Context{})))
 			out, _ := redactSSE(in)
 			got, ok := cutBlock(out)
 			if !ok || got != want {
@@ -177,6 +179,192 @@ func TestSSE_LogprobTokens(t *testing.T) {
 			t.Errorf("%s: no marker in the logprob tokens: %q", name, tokens.String())
 		}
 	}
+}
+
+// From the hostile review: the Responses API repeats the logprobs whole on events that are not
+// deltas: output_text.done at its top, content_part.done in its part, output_item.done in its
+// item, and response.completed in its output, 8 levels deep. Each is a block of its own.
+func TestSSE_LogprobTokensOnDoneEvents(t *testing.T) {
+	key := fakes()["openai"]
+	text := "the key is " + key + " ok"
+	var lp []any
+	for i := 0; i < len(text); i += 4 {
+		tok := text[i:min(i+4, len(text))]
+		bs := make([]int, len(tok))
+		for j := range tok {
+			bs[j] = int(tok[j])
+		}
+		lp = append(lp, map[string]any{"token": tok, "logprob": -0.1, "bytes": bs,
+			"top_logprobs": []any{map[string]any{"token": tok, "logprob": -0.1, "bytes": bs}}})
+	}
+	part := map[string]any{"type": "output_text", "text": text, "logprobs": lp}
+	item := map[string]any{"type": "message", "id": "msg_1", "content": []any{part}}
+	ids := map[string]any{"item_id": "msg_1", "output_index": 0, "content_index": 0}
+	event := func(typ string, fields map[string]any) string {
+		m := map[string]any{"type": typ}
+		for k, v := range fields {
+			m[k] = v
+		}
+		return "event: " + typ + "\ndata: " + mustMarshal(m) + "\n\n"
+	}
+	with := func(a, b map[string]any) map[string]any {
+		m := map[string]any{}
+		for k, v := range a {
+			m[k] = v
+		}
+		for k, v := range b {
+			m[k] = v
+		}
+		return m
+	}
+	for name, in := range map[string]string{
+		"output_text.done":  event("response.output_text.done", with(ids, map[string]any{"text": text, "logprobs": lp})),
+		"content_part.done": event("response.content_part.done", with(ids, map[string]any{"part": part})),
+		"output_item.done":  event("response.output_item.done", map[string]any{"output_index": 0, "item": item}),
+		"completed":         event("response.completed", map[string]any{"response": map[string]any{"id": "r1", "output": []any{item}}}),
+	} {
+		out, _ := redactSSE(in)
+		for _, l := range dataLines(out) {
+			mustBeJSON(t, name, l)
+			var toks strings.Builder
+			collectStrings(l, "token", &toks)
+			if strings.Contains(toks.String(), key[8:]) {
+				t.Errorf("%s: the logprob tokens spell the key: %q", name, toks.String())
+			}
+			if !strings.Contains(toks.String(), "[REDACTED:") {
+				t.Errorf("%s: no marker in the logprob tokens: %q", name, toks.String())
+			}
+			// The bytes, the alternatives' included, spell no part of the key's tail either.
+			var bs strings.Builder
+			collectBytes(l, &bs)
+			if strings.Contains(bs.String(), key[8:16]) {
+				t.Errorf("%s: the logprob bytes spell the key: %q", name, bs.String())
+			}
+		}
+	}
+}
+
+// From the hostile review: a legacy completion (/v1/completions, as vLLM and gateways stream it)
+// has its logprobs as choices[k].logprobs.tokens, strings, and top_logprobs, one object per token.
+func TestSSE_LegacyCompletionLogprobs(t *testing.T) {
+	key := fakes()["openai"]
+	text := "the key is " + key + " ok"
+	var toks []string
+	var top []any
+	for i := 0; i < len(text); i += 4 {
+		toks = append(toks, text[i:min(i+4, len(text))])
+		top = append(top, map[string]any{text[i:min(i+4, len(text))]: -0.1})
+	}
+	in := "data: " + mustMarshal(map[string]any{"object": "text_completion", "choices": []any{map[string]any{
+		"index": 0, "text": text, "logprobs": map[string]any{"tokens": toks, "top_logprobs": top,
+			"token_logprobs": make([]float64, len(toks))}}}}) + "\n\ndata: [DONE]\n\n"
+	out, _ := redactSSE(in)
+	if strings.Contains(out, key[8:16]) {
+		t.Errorf("key kept: %q", out)
+	}
+	for _, l := range dataLines(out) {
+		if l == "[DONE]" {
+			continue
+		}
+		mustBeJSON(t, "legacy", l)
+		var ev struct {
+			Choices []struct {
+				Logprobs struct {
+					Tokens []string         `json:"tokens"`
+					Top    []map[string]any `json:"top_logprobs"`
+				} `json:"logprobs"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(l), &ev); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(ev.Choices[0].Logprobs.Tokens, "")
+		if strings.Contains(got, key[8:]) || !strings.Contains(got, "[REDACTED:") {
+			t.Errorf("tokens: %q", got)
+		}
+		if len(ev.Choices[0].Logprobs.Top) != 0 {
+			t.Errorf("alternatives kept: %v", ev.Choices[0].Logprobs.Top)
+		}
+	}
+}
+
+// From the hostile review: a capture cut inside a key leaves a fragment shorter than the key's
+// rule. The block the cut left open has its end read as RedactCutKey reads a clipped text.
+func TestSSE_CutInsideAKey(t *testing.T) {
+	key := fakes()["github"]
+	for _, n := range []int{6, 12, 30} {
+		in := `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"my token ` + key[:n]
+		out, st := redactSSE(in)
+		if strings.Contains(out, key[4:n]) || !st.CutOff {
+			t.Errorf("cut at %d: %q (CutOff %v)", n, out, st.CutOff)
+		}
+	}
+	// The cut may fall in a later line: the block before it still stops mid-key.
+	in := `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"my token ` + key[:12] + `"}}` + "\n\nda"
+	if out, _ := redactSSE(in); strings.Contains(out, key[4:12]) {
+		t.Errorf("cut after the line: %q", out)
+	}
+	// A whole body ending in a key prefix is not a cut key.
+	in = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"prefix ghp_"}}` + "\n\n"
+	if out, _ := redactSSE(in); out != in {
+		t.Errorf("changed: %q", out)
+	}
+}
+
+// collectBytes appends the text of every "bytes" array of numbers in line's JSON.
+func collectBytes(line string, b *strings.Builder) {
+	var v any
+	if json.Unmarshal([]byte(line), &v) != nil {
+		return
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, c := range x {
+				if a, ok := c.([]any); ok && k == "bytes" {
+					for _, n := range a {
+						if f, ok := n.(float64); ok {
+							b.WriteByte(byte(f))
+						}
+					}
+					continue
+				}
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	walk(v)
+}
+
+// collectStrings appends every string under key in line's JSON.
+func collectStrings(line, key string, b *strings.Builder) {
+	var v any
+	if json.Unmarshal([]byte(line), &v) != nil {
+		return
+	}
+	var walk func(v any, k string)
+	walk = func(v any, k string) {
+		switch x := v.(type) {
+		case map[string]any:
+			for kk, c := range x {
+				walk(c, kk)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c, k)
+			}
+		case string:
+			if k == key {
+				b.WriteString(x)
+			}
+		}
+	}
+	walk(v, "")
 }
 
 // logprobEntry is one logprobs entry as the providers send it.
