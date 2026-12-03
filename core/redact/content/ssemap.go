@@ -3,8 +3,6 @@ package content
 import (
 	"encoding/json"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -63,24 +61,14 @@ func MapSSEBlocks(b []byte, mapFn func(text string, json bool) (string, func()),
 				ri++
 			}
 			if text, changed := share(joined, offs[k], offs[k+1], reps[ri:]); changed {
-				splices = append(splices, splice{pieces[i].start, pieces[i].end, encodeJSONString(text)})
+				splices = append(splices, pieceSplices(pieces[i], text)...)
 			}
 		}
 	}
 	if len(splices) == 0 {
 		return b
 	}
-	sort.Slice(splices, func(i, j int) bool { return splices[i].start < splices[j].start })
-	var out strings.Builder
-	out.Grow(len(body))
-	last := 0
-	for _, s := range splices {
-		out.WriteString(body[last:s.start])
-		out.WriteString(s.text)
-		last = s.end
-	}
-	out.WriteString(body[last:])
-	return []byte(out.String())
+	return []byte(applySplices(body, splices))
 }
 
 // tokenSpan is how far past a token's start in the original its replaced text may reach: a
@@ -120,6 +108,8 @@ func tokenEdits(orig, mapped string, tokens *regexp.Regexp) ([]replacement, bool
 			end = len(orig) - len(next)
 		case next == "":
 			return nil, false // two tokens side by side: where one ends is not known
+		case pos >= len(orig):
+			return nil, false // a token after the original is used up: an insertion, not an edit
 		default:
 			// The replaced text is short, the text after it need not be: the next literal must
 			// START within the span, and is checked whole where it does.
@@ -182,21 +172,27 @@ func ssePieces(body string) []piece {
 				ps++
 			}
 			payload := body[ps:le]
-			switch {
-			case payload == "[DONE]":
+			if payload == "[DONE]" {
 				msg++
+				ls = next
+				continue
+			}
+			ev, ok := event{}, false
+			switch {
 			case json.Valid([]byte(payload)):
-				ev := classify(payload)
+				ev, ok = classify(payload), true
+			case next == len(body):
+				// The body's last line, cut mid-JSON, read closed as SSE reads it.
+				var cut int
+				if ev, _, cut, ok = cutEvent(payload); ok {
+					openCut(&ev, cut, len(payload))
+				}
+			}
+			if ok {
 				if ev.newMessage {
 					msg++
 				}
-				for _, p := range ev.pieces {
-					p.start, p.end, p.block = ps+p.start, ps+p.end, strconv.Itoa(msg)+"/"+p.block
-					if p.choice >= 0 {
-						p.block += "/" + strconv.Itoa(choiceGen[p.choice])
-					}
-					pieces = append(pieces, p)
-				}
+				pieces = append(pieces, placePieces(ev, ps, msg, choiceGen)...)
 				for _, c := range ev.finished {
 					choiceGen[c]++
 				}

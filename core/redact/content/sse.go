@@ -28,11 +28,22 @@ import (
 //     content_index and summary_index;
 //   - Gemini: each candidate's parts' text, its thought parts apart.
 //
+// Logprobs spell the text again, a token of a few characters at a time, so a per-line pass never
+// sees a secret in them. A chat choice's logprobs.content (and .refusal) tokens, and a Responses
+// delta's logprobs tokens, are blocks of their own; when a token changes, its "bytes" are written
+// for the new text and its "top_logprobs" (alternatives that spell the old one) are emptied.
+// Gemini's logprobsResult is not reassembled: only the per-line pass reads it.
+//
 // The reassembled fields are not the only text in a data line: a gateway can repeat the text in
-// another field (reasoning_details, logprobs tokens), or a line can hold a field the shape does not
-// name. So every data line also goes through the JSON layer on its own, with the reassembled
-// fields blanked out, and every other line (a comment, "event:", "id:", trailing text) is redacted
-// as text.
+// another field (reasoning_details), or a line can hold a field the shape does not name. So every
+// data line also goes through the JSON layer on its own, with the reassembled fields blanked out,
+// and every other line (a comment, "event:", "id:", trailing text) is redacted as text.
+//
+// A capture cut mid-line (the body capped at its size, or a stream that broke) ends in a data line
+// that is not JSON. That last line is closed (closeJSON) and read as the event it was, so its
+// delta joins its block and a secret across the cut is seen whole; a literal the cut left open is
+// written back without a closing quote. One event's data spread over several "data:" lines is
+// not joined: each line is read on its own.
 //
 // A tool call's arguments are JSON: the whole block is redacted by the JSON layer (keys as
 // context), after closing what a cut-off stream left open; else as text. A signature_delta's
@@ -53,6 +64,9 @@ type SSEStats struct {
 	// were not JSON, redacted as text.
 	Other, Unassembled                int
 	SkippedBinary, SkippedBinaryBytes int
+	// CutOff is true when the body's last data line was cut mid-JSON (a capture capped at its
+	// size, or a stream that broke) and was read closed, its deltas joined with their blocks.
+	CutOff bool
 	// Text is true when the body had no "data:" line and was redacted as text.
 	Text bool
 }
@@ -74,6 +88,150 @@ type piece struct {
 	block      string
 	kind       blockKind
 	choice     int // a chat choice's index, or -1
+	// open is true for a literal the capture cut off: it ends at the line's end, with no closing
+	// quote, and is written back without one.
+	open bool
+	// companions are the values that repeat the piece's text in another form: a logprob token's
+	// bytes and its alternatives. When the piece changes, they are rewritten (pieceSplices).
+	companions []companion
+}
+
+// companion is a value body[start:end] tied to a piece; bytes says it is the piece's text as an
+// array of UTF-8 byte values, else it is emptied.
+type companion struct {
+	start, end int
+	bytes      bool
+}
+
+// pieceSplices write text, a piece's new share of its block, back into the body: the literal (with
+// no closing quote when the capture cut it off), and its companions, the bytes as the new text's
+// and the alternatives emptied, since they spell the old text.
+func pieceSplices(p piece, text string) []splice {
+	lit := encodeJSONString(text)
+	if p.open {
+		lit = strings.TrimSuffix(lit, `"`)
+	}
+	out := []splice{{p.start, p.end, lit}}
+	for _, c := range p.companions {
+		v := "[]"
+		if c.bytes {
+			var b strings.Builder
+			b.WriteByte('[')
+			for i := 0; i < len(text); i++ {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteString(strconv.Itoa(int(text[i])))
+			}
+			b.WriteByte(']')
+			v = b.String()
+		}
+		out = append(out, splice{c.start, c.end, v})
+	}
+	return out
+}
+
+// applySplices returns body with the splices applied. A splice inside one applied already is
+// dropped: a companion rewritten whole holds the line pass's edits of its own strings.
+func applySplices(body string, splices []splice) string {
+	sort.SliceStable(splices, func(i, j int) bool { return splices[i].start < splices[j].start })
+	var out strings.Builder
+	out.Grow(len(body))
+	last := 0
+	for _, s := range splices {
+		if s.start < last {
+			continue
+		}
+		out.WriteString(body[last:s.start])
+		out.WriteString(s.text)
+		last = s.end
+	}
+	out.WriteString(body[last:])
+	return out.String()
+}
+
+// placePieces returns ev's pieces at their place in the body (the payload starts at ps), each in
+// its block: scoped to its message and, for a chat choice, to the choice's generation.
+func placePieces(ev event, ps, msg int, choiceGen map[int]int) []piece {
+	out := make([]piece, 0, len(ev.pieces))
+	for _, p := range ev.pieces {
+		p.start, p.end, p.block = ps+p.start, ps+p.end, strconv.Itoa(msg)+"/"+p.block
+		if p.choice >= 0 {
+			p.block += "/" + strconv.Itoa(choiceGen[p.choice])
+		}
+		if len(p.companions) > 0 {
+			cs := make([]companion, len(p.companions))
+			for i, c := range p.companions {
+				cs[i] = companion{ps + c.start, ps + c.end, c.bytes}
+			}
+			p.companions = cs
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// cutEvent reads a data line the capture cut mid-JSON (a body capped at its size, or a stream that
+// broke): what closeJSON makes of it, classified, its offsets in doc. cut is where the payload's
+// own bytes end in doc. ok is false when even the closed text is not JSON.
+func cutEvent(payload string) (ev event, doc string, cut int, ok bool) {
+	doc, cut = closeJSON(payload)
+	if !json.Valid([]byte(doc)) {
+		return event{}, "", 0, false
+	}
+	return classify(doc), doc, cut, true
+}
+
+// openCut moves a cut line's pieces from the closed text onto the payload, n bytes long, whose
+// own bytes end at cut: a piece past the cut goes, one across it ends at the line's end and is
+// open, and so is a companion across it.
+func openCut(ev *event, cut, n int) {
+	kept := ev.pieces[:0]
+	for _, p := range ev.pieces {
+		if p.start >= cut {
+			continue
+		}
+		if p.end > cut {
+			p.end, p.open = n, true
+		}
+		var cs []companion
+		for _, c := range p.companions {
+			if c.start < cut {
+				c.end = min(c.end, n)
+				if c.end > cut {
+					c.end = n
+				}
+				cs = append(cs, c)
+			}
+		}
+		p.companions = cs
+		kept = append(kept, p)
+	}
+	ev.pieces = kept
+	var prot [][2]int
+	for _, sp := range ev.protect {
+		if sp[0] < cut {
+			prot = append(prot, [2]int{sp[0], min(sp[1], n)})
+		}
+	}
+	ev.protect = prot
+}
+
+// clipToCut keeps the replacements of a closed text that touch the payload's own bytes, which end
+// at cut, and ends one across the cut at n, the payload's length, without the closing quote the
+// capture never held.
+func clipToCut(reps []replacement, cut, n int) []replacement {
+	out := reps[:0]
+	for _, rp := range reps {
+		if rp.start >= cut {
+			continue
+		}
+		if rp.end > cut {
+			rp.end, rp.text = n, strings.TrimSuffix(rp.text, `"`)
+		}
+		out = append(out, rp)
+	}
+	return out
 }
 
 // splice replaces body[start:end] by text.
@@ -125,7 +283,17 @@ func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) {
 				msg++ // the end of a completion: the next one's blocks are new
 				break
 			}
-			if !json.Valid([]byte(payload)) {
+			ev, doc, cut, cutOff := event{}, payload, len(payload), false
+			switch {
+			case json.Valid([]byte(payload)):
+				ev = classify(payload)
+			case next == len(body):
+				// The body's last line, cut mid-JSON: the capture stopped at its size cap, or the
+				// stream broke. Read as the event it was, closed, so the deltas before the cut
+				// still join their blocks and a secret across the cut is seen whole.
+				ev, doc, cut, cutOff = cutEvent(payload)
+			}
+			if !cutOff && !json.Valid([]byte(payload)) {
 				st.Unassembled++
 				if out, s := r.Bytes([]byte(payload)); len(s) > 0 {
 					st.addAll(s)
@@ -133,25 +301,25 @@ func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) {
 				}
 				break
 			}
-			ev := classify(payload)
 			if ev.newMessage {
 				msg++
 			}
 			if !ev.known {
 				st.Other++
 			}
-			for _, p := range ev.pieces {
-				p.start, p.end, p.block = ps+p.start, ps+p.end, strconv.Itoa(msg)+"/"+p.block
-				if p.choice >= 0 {
-					p.block += "/" + strconv.Itoa(choiceGen[p.choice])
-				}
-				pieces = append(pieces, p)
+			// The rest of the line, with the reassembled and protected fields blanked out: read in
+			// the closed text, before a cut line's pieces are moved to the line's end.
+			reps := r.lineReplacements(doc, ev, &st)
+			if cutOff {
+				st.CutOff = true
+				openCut(&ev, cut, len(payload))
+				reps = clipToCut(reps, cut, len(payload))
 			}
+			pieces = append(pieces, placePieces(ev, ps, msg, choiceGen)...)
 			for _, c := range ev.finished {
 				choiceGen[c]++ // a finished choice: a later chunk for its index is a new block
 			}
-			// The rest of the line, with the reassembled and protected fields blanked out.
-			for _, rp := range r.lineReplacements(payload, ev, &st) {
+			for _, rp := range reps {
 				splices = append(splices, splice{ps + rp.start, ps + rp.end, rp.text})
 			}
 		case line != "":
@@ -171,17 +339,7 @@ func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) {
 	if len(splices) == 0 {
 		return b, st
 	}
-	sort.Slice(splices, func(i, j int) bool { return splices[i].start < splices[j].start })
-	var out strings.Builder
-	out.Grow(len(body))
-	last := 0
-	for _, s := range splices {
-		out.WriteString(body[last:s.start])
-		out.WriteString(s.text)
-		last = s.end
-	}
-	out.WriteString(body[last:])
-	return []byte(out.String()), st
+	return []byte(applySplices(body, splices)), st
 }
 
 func (st *SSEStats) merge(js JSONStats) {
@@ -249,10 +407,16 @@ type sseData struct {
 	ContentBlock struct {
 		Type string `json:"type"`
 	} `json:"content_block"`
-	Choices []struct {
+	// Logprobs is the Responses API's per-delta logprobs; a chat choice has its own.
+	Logprobs partList `json:"logprobs"`
+	Choices  []struct {
 		Index        int     `json:"index"`
 		FinishReason *string `json:"finish_reason"`
-		Delta        struct {
+		Logprobs     struct {
+			Content partList `json:"content"`
+			Refusal partList `json:"refusal"`
+		} `json:"logprobs"`
+		Delta struct {
 			ToolCalls []struct {
 				Index int `json:"index"`
 			} `json:"tool_calls"`
@@ -305,6 +469,22 @@ func classify(payload string) event {
 		}
 		return strconv.Itoa(*p)
 	}
+	// logprob is one logprobs entry at entry: its token is a piece of block, and its bytes and
+	// alternatives (top_logprobs) are the piece's companions, which spell the same text.
+	logprob := func(entry []any, block string) {
+		n := len(ev.pieces)
+		at(append(append([]any(nil), entry...), "token"), block, kindText)
+		if len(ev.pieces) == n {
+			return
+		}
+		p := &ev.pieces[n]
+		if sp, ok := lits[pathKey(append(append([]any(nil), entry...), "bytes")...)]; ok {
+			p.companions = append(p.companions, companion{sp[0], sp[1], true})
+		}
+		if sp, ok := lits[pathKey(append(append([]any(nil), entry...), "top_logprobs")...)]; ok {
+			p.companions = append(p.companions, companion{sp[0], sp[1], false})
+		}
+	}
 	switch {
 	case d.Type == "message_start" || d.Type == "response.created" || d.Type == "message_stop" ||
 		d.Type == "response.completed":
@@ -347,7 +527,12 @@ func classify(payload string) event {
 		case strings.Contains(d.Type, "reasoning"):
 			kind = kindThinking
 		}
-		at([]any{"delta"}, "r/"+d.Type+"/"+d.ItemID+"/"+idx(d.OutputIndex)+"/"+idx(d.ContentIndex)+"/"+idx(d.SummaryIndex), kind)
+		block := "r/" + d.Type + "/" + d.ItemID + "/" + idx(d.OutputIndex) + "/" + idx(d.ContentIndex) + "/" + idx(d.SummaryIndex)
+		at([]any{"delta"}, block, kind)
+		// The delta's logprobs spell its text again, a token at a time: a block of their own.
+		for m := range d.Logprobs {
+			logprob([]any{"logprobs", m}, block+"/logprobs")
+		}
 	case len(d.Choices) > 0:
 		ev.known = true
 		// The choice index tells a body's completions apart, and messages scope the blocks: the
@@ -380,6 +565,14 @@ func classify(payload string) event {
 					pos = "i" + strconv.Itoa(*item.Index)
 				}
 				at([]any{"choices", k, "delta", "reasoning_details", m, "text"}, ch+"reasoning_details/"+pos, kindThinking)
+			}
+			// The logprobs spell the choice's content (and refusal) again, a token at a time: a
+			// per-line pass cannot see a secret split over tokens, so they are blocks of their own.
+			for m := range c.Logprobs.Content {
+				logprob([]any{"choices", k, "logprobs", "content", m}, ch+"logprobs")
+			}
+			for m := range c.Logprobs.Refusal {
+				logprob([]any{"choices", k, "logprobs", "refusal", m}, ch+"logprobs_refusal")
 			}
 			for i := first; i < len(ev.pieces); i++ {
 				ev.pieces[i].choice = c.Index
@@ -463,7 +656,7 @@ func (r *Redactor) redactBlocks(pieces []piece, st *SSEStats) []splice {
 				ri++
 			}
 			if text, changed := share(joined, offs[k], offs[k+1], reps[ri:]); changed {
-				out = append(out, splice{pieces[i].start, pieces[i].end, encodeJSONString(text)})
+				out = append(out, pieceSplices(pieces[i], text)...)
 			}
 		}
 	}
@@ -743,7 +936,11 @@ func share(joined string, a, b int, reps []replacement) (string, bool) {
 // those paths. literalPaths records nothing else, so a wide or deeply nested line (a function
 // call's arguments, nested at a prompt's choosing) costs no more than reading it.
 var deltaFields = set("text", "thinking", "partial_json", "signature", "delta", "content", "refusal",
-	"reasoning_content", "reasoning", "arguments", "transcript")
+	"reasoning_content", "reasoning", "arguments", "transcript", "token")
+
+// spanFields are the keys whose value literalPaths records whole, whatever it is: a logprob's bytes
+// and its alternatives, the companions of its token.
+var spanFields = set("bytes", "top_logprobs")
 
 const maxDeltaDepth = 8
 
@@ -756,6 +953,10 @@ func literalPaths(doc string) map[string][2]int {
 		obj    bool
 		prefix string // the container's pathKey; "" deeper than maxDeltaDepth
 		n      int
+		// record is the container's own pathKey when it is a spanFields value, and start where it
+		// starts: its whole span is recorded when it closes.
+		record string
+		start  int
 	}
 	out := map[string][2]int{}
 	var stack []frame
@@ -780,16 +981,22 @@ func literalPaths(doc string) map[string][2]int {
 			}
 			i++
 		case '{', '[':
-			prefix := ""
+			prefix, record := "", ""
 			if d := len(stack); d > 0 && d < maxDeltaDepth {
 				if p := stack[d-1].prefix; p != "" || d == 1 {
 					prefix = p + "/" + elem()
+					if stack[d-1].obj && spanFields[key] {
+						record = prefix
+					}
 				}
 			}
-			stack = append(stack, frame{obj: c == '{', prefix: prefix})
+			stack = append(stack, frame{obj: c == '{', prefix: prefix, record: record, start: i})
 			expectKey = c == '{'
 			i++
 		case '}', ']':
+			if t := stack[len(stack)-1]; t.record != "" {
+				out[t.record] = [2]int{t.start, i + 1}
+			}
 			stack = stack[:len(stack)-1]
 			expectKey = false
 			i++
