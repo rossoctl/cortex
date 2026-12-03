@@ -30,6 +30,36 @@ var portableReq portable.Request
 // the portable DIRECTORY, which an installed Cortex does not have.
 var portableCommands = []string{"rm"}
 
+// portableWorks are the ordinary commands that know about portable mode: each reads the
+// portable instance's addresses from the descriptor and writes nothing outside the
+// directory. serve is not here because it is dispatched before this list is consulted.
+var portableWorks = []string{"exec", "observe", "update"}
+
+// portableRefusesCommand reports whether portable mode refuses a command by name.
+//
+// AN ALLOWLIST, NOT A LIST OF THE DANGEROUS ONES. A refusal list missed the deprecated
+// `claude-code` alias, which edits the installed Claude Code settings file, and every
+// command it did not name -- pipeline, cost, pricing, tools, server, norecord, export,
+// experimental -- read or changed the INSTALL's Cortex while the user stood in a portable
+// directory. A command added later is refused here until somebody makes it portable and
+// adds it above. A name that is no command at all is left to the unknown-command message.
+func portableRefusesCommand(name string) bool {
+	for _, ok := range portableWorks {
+		if name == ok {
+			return false
+		}
+	}
+	if name == "claude-code" {
+		return true
+	}
+	for _, c := range dispatchableSubcommands {
+		if name == c {
+			return true
+		}
+	}
+	return false
+}
+
 // interceptPortable reads a leading --portable off the command line and resolves the
 // request, returning the arguments with it removed.
 //
@@ -53,6 +83,13 @@ func interceptPortable(args []string) (rest []string, req portable.Request, err 
 			}
 			flagGiven, flagValue = true, v
 			rest = args[1:]
+			if args[1] == serveCmd {
+				// serve resolves portable mode again from ITS OWN flag set, so the token
+				// moves behind the word rather than being dropped: dropped, `cortex
+				// --portable serve` started an ordinary proxy, and `--portable=false
+				// serve` with CORTEX_PORTABLE set started a portable one.
+				rest = append([]string{serveCmd, args[0]}, args[2:]...)
+			}
 		}
 	}
 	req, err = portable.ResolveFromEnv(flagGiven, flagValue)
@@ -454,7 +491,7 @@ var portableReleasesAPI = "https://api.github.com/repos/rossoctl/cortex/releases
 // touched the install would break the one promise the mode makes, and the quiet version
 // of that failure is worse than an error.
 func portableUnsupported(name string) string {
-	return fmt.Sprintf("cortex: `--portable %s` does not exist: %s manages an installed Cortex "+
+	return fmt.Sprintf("cortex: `--portable %s` does not exist: %s acts on an installed Cortex "+
 		"under ~/.cortex, and portable mode writes only ./%s. Run `cortex %s` without --portable "+
 		"to act on an install, or `cortex --portable rm` to remove this directory.",
 		name, name, portable.DirName, name)

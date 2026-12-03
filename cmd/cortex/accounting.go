@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/accounting/push"
@@ -58,7 +59,7 @@ func startMetricsPush(c *config.Config, rates pricing.Resolver) (*accounting.Sin
 			idPath = filepath.Join(dir, machineIDFile)
 		}
 	}
-	mp, shutdown, err := push.Start(c.MetricsPush.Resolve(os.Getenv), version, idPath)
+	mp, shutdown, err := push.Start(c.MetricsPush.Resolve(metricsPushEnv), version, idPath)
 	// The YAML block was already validated by config.Load, so a refusal here comes from the
 	// METRICS_PUSH_* environment: runtime input, so a WARN and no push, never a failed start.
 	if err != nil {
@@ -66,4 +67,19 @@ func startMetricsPush(c *config.Config, rates pricing.Resolver) (*accounting.Sin
 		return nil, nil, func(context.Context) error { return nil }
 	}
 	return accounting.NewSink(mp, rates), mp, shutdown
+}
+
+// metricsPushEnv is the environment the metrics push block resolves against: os.Getenv,
+// except that portable mode ignores the METRICS_PUSH* variables.
+//
+// The generated portable config says `metrics_push: enabled: false`, and Resolve applies
+// the environment AFTER the file, so an exported METRICS_PUSH=true -- left in a shell rc
+// for an install -- turned the push on for a run that was told it writes one directory
+// you can delete. In portable mode the push follows the file alone: editing the file to
+// enabled: true is the explicit way to send it.
+func metricsPushEnv(name string) string {
+	if portableMode && strings.HasPrefix(name, "METRICS_PUSH") {
+		return ""
+	}
+	return os.Getenv(name)
 }

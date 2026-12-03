@@ -317,9 +317,11 @@ func Main(prefix, args []string) int {
 			// it is the command somebody reaching for the variables will type, because
 			// portable mode has no settings file to write them into.
 			return runExec(append([]string{"--print"}, args[1:]...), os.Stdout, os.Stderr)
-		case "setup", "doctor", "uninstall", "service", "configure", "script", "import":
-			fmt.Fprintln(os.Stderr, portableUnsupported(args[0]))
-			return 2
+		default:
+			if portableRefusesCommand(args[0]) {
+				fmt.Fprintln(os.Stderr, portableUnsupported(args[0]))
+				return 2
+			}
 		}
 	}
 
@@ -882,6 +884,7 @@ func runObserve(args []string) int {
 		// proxy that is not running would apply an edit nothing reloads.
 		opts.LocalConfigPath, opts.LocalStatsURL = localEditTargets()
 	}
+	portableObserveOptions(&opts, *prefs != "")
 	if *endpoint == "" {
 		opts.Lister = cluster.NewLister()
 		opts.PortForwarder = cluster.NewPortForwarder()
@@ -891,6 +894,29 @@ func runObserve(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// portableObserveOptions takes out of the viewer everything that would act OUTSIDE the
+// portable directory, and leaves every option alone with portable mode off.
+//
+//   - Save writes the viewer's settings to the user config under $HOME, unless --prefs
+//     named a file: a path somebody typed is one they chose.
+//   - Harvest merges Claude Code's session titles into ~/.cortex/session-metadata.json.
+//     The titles the proxy serves still show; the filesystem scan, and its write, do not
+//     happen.
+//   - LocalConfigPath and LocalStatsURL are an INSTALL's config and stats server
+//     (localEditTargets reads ~/.cortex/config.yaml), so `e` would edit and reload the
+//     install's pipeline while the screen showed the portable instance's sessions.
+//     Cleared, the viewer does not offer the edit at all.
+func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
+	if !portableReq.On {
+		return
+	}
+	if !prefsGiven {
+		opts.Save = nil
+	}
+	opts.Harvest = nil
+	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
 }
 
 // updateNoticeInputs gives the update status file and whether the service unit

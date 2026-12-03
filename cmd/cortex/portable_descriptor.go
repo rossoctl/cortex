@@ -1,15 +1,33 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rossoctl/cortex/core/portable"
 )
 
 // writePortableDescriptor writes the descriptor and the pid file, from one os.Getpid().
+//
+// IT REFUSES WHILE ANOTHER PROCESS IS SERVING THE DIRECTORY. Both files are written
+// before any port is bound, so a second start used to overwrite the running server's pid
+// with its own and then fail on the ports -- leaving files that named a process that had
+// exited, while the one serving could no longer be found by them. In a sandbox the pid
+// file is the only way to find it.
 func writePortableDescriptor(p portable.Paths, ports portable.Ports) error {
+	if pid := portableRecordedPID(p); pid > 0 && pid != os.Getpid() && portablePIDAlive(pid) {
+		return fmt.Errorf("portable mode: %s records pid %d, which is still running: another "+
+			"`cortex --portable` is serving this directory. Stop it with `kill %d` (or Ctrl-C in "+
+			"its terminal) and start again. If no Cortex is running here, delete %s",
+			p.PID, pid, pid, p.PID)
+	}
 	created := time.Now().UTC()
 	if old, err := portable.ReadDescriptor(p.Descriptor); err == nil && !old.CreatedAt.IsZero() {
 		created = old.CreatedAt // first creation, never updated
@@ -54,8 +72,47 @@ func writePortableDescriptor(p portable.Paths, ports portable.Ports) error {
 
 // removePortablePIDFile deletes the pid file on a clean shutdown. A file naming a dead
 // process -- or worse, a pid the OS has since reused -- misleads more than no file does.
+//
+// A failure is REPORTED, with the path: a pid file left behind names a process that has
+// exited, and the stop command the banner advertised would then aim at a pid the OS may
+// reuse.
 func removePortablePIDFile(p portable.Paths) {
-	if err := os.Remove(p.PID); err != nil && !os.IsNotExist(err) {
-		return
+	if err := os.Remove(p.PID); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("portable mode: could not remove the pid file; delete it before trusting it",
+			"path", p.PID, "error", err)
 	}
+}
+
+// portableRecordedPID is the pid the pid file names, or 0 when there is none.
+func portableRecordedPID(p portable.Paths) int {
+	b, err := os.ReadFile(p.PID)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// portablePIDAlive reports whether pid may be a running process. A pid that cannot be
+// probed counts as ALIVE: inside a macOS seatbelt sandbox signalling a process outside it
+// is "operation not permitted" while that process plainly holds the ports, and a false
+// "dead" here is the overwrite this check exists to stop. The refusal names the file to
+// delete for the case where that guess is wrong.
+func portablePIDAlive(pid int) bool { return portablePIDAliveFn(pid) }
+
+// portablePIDAliveFn is portablePIDAlive's implementation, a var so a test can answer
+// for a pid it does not own.
+var portablePIDAliveFn = func(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false // Windows: no such process
+	}
+	if runtime.GOOS == "windows" {
+		return true // FindProcess opened it, so it exists
+	}
+	err = proc.Signal(syscall.Signal(0))
+	return err == nil || !errors.Is(err, os.ErrProcessDone)
 }

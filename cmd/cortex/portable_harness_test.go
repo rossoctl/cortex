@@ -367,3 +367,46 @@ func assertOnlyListedPaths(t *testing.T, dir, logs string) {
 // exists in this package for exactly this reason: os/exec writes Stdout and Stderr from
 // two goroutines, and the race detector is a CI gate. It carries a `grew` channel this
 // harness does not use, which is cheaper than a second type with the same name.
+
+// TestPortableRun_RefusesLocalBeforeWritingTheInstall. --local's block writes the
+// installed config under $HOME, and with --write-config returns success having done so.
+// Portable mode was resolved AFTER that block, so `CORTEX_PORTABLE=true cortex --local
+// --write-config` exited 0 with ~/.cortex/config.yaml written, and without --write-config
+// refused only once the write had happened.
+func TestPortableRun_RefusesLocalBeforeWritingTheInstall(t *testing.T) {
+	bin := buildCortexForTest(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+	}{
+		{"the flag", []string{"--portable", "--local", "--write-config"}, ""},
+		{"the environment", []string{"--local", "--write-config"}, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			before := fingerprint(t, home)
+			cmd := exec.Command(bin, tc.args...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home,
+				"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"="+tc.env)
+			out, _ := cmd.CombinedOutput()
+			if cmd.ProcessState.ExitCode() == 0 {
+				t.Errorf("--portable with --local exited 0:\n%s", out)
+			}
+			if d := diffFingerprints(before, fingerprint(t, home)); len(d) > 0 {
+				t.Errorf("--portable with --local wrote under $HOME before refusing:\n  %s\n%s",
+					strings.Join(d, "\n  "), out)
+			}
+		})
+	}
+	// The explicit false still reaches an install from a shell that exports the variable.
+	home := t.TempDir()
+	cmd := exec.Command(bin, "--portable=false", "--local", "--write-config")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home,
+		"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=true")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("--portable=false --local --write-config with CORTEX_PORTABLE=true: %v\n%s", err, out)
+	}
+}

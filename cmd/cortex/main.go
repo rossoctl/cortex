@@ -493,6 +493,23 @@ func serve(args []string) int {
 		slog.Warn("--demo has been renamed to --local; it still works but will be removed",
 			"use", "--local")
 	}
+	// Portable mode is RESOLVED before --local's block, which writes the installed config
+	// under $HOME (and, with --write-config, returns success having done so): refusing
+	// `--portable --local` after that block would refuse it having already broken the
+	// promise. An explicit --portable=false still wins over CORTEX_PORTABLE here, so an
+	// install stays reachable from a shell that exports it.
+	portableReq, perr := portable.ResolveFromEnv(portableGiven, *portableFlag)
+	if perr != nil {
+		log.Fatalf("%v", perr)
+	}
+	if portableReq.Override != "" {
+		// An exported CORTEX_PORTABLE is invisible, so a run that ignores it says so.
+		slog.Warn("portable mode: " + portableReq.Override)
+	}
+	if portableReq.On && (*local || *demoDeprecated) {
+		log.Fatal("--portable and --local are mutually exclusive: --local installs its config " +
+			"and CA under $HOME, which is the one thing portable mode exists not to do")
+	}
 	if *local || *demoDeprecated {
 		if *configPath != "" {
 			log.Fatal("--local and --config are mutually exclusive")
@@ -570,19 +587,8 @@ func serve(args []string) int {
 	// everything after this point is the ordinary file-based load-and-watch path. That
 	// is deliberate -- the fewer paths portable mode has of its own, the less there is
 	// that only it can break.
-	portableReq, perr := portable.ResolveFromEnv(portableGiven, *portableFlag)
-	if perr != nil {
-		log.Fatalf("%v", perr)
-	}
-	if portableReq.Override != "" {
-		// An exported CORTEX_PORTABLE is invisible, so a run that ignores it says so.
-		slog.Warn("portable mode: " + portableReq.Override)
-	}
 	if portableReq.On {
 		switch {
-		case *local || *demoDeprecated:
-			log.Fatal("--portable and --local are mutually exclusive: --local installs its config " +
-				"and CA under $HOME, which is the one thing portable mode exists not to do")
 		case *configPath != "":
 			log.Fatal("--portable and --config are mutually exclusive: portable mode generates its " +
 				"own config inside the directory it asks you to approve, so that every path in it " +
@@ -788,7 +794,7 @@ func serve(args []string) int {
 				var sink *accounting.Sink
 				sink, pushMP, stopMetricsPush = startMetricsPush(c, pricingRegistry)
 				acctHost = newAccountingHost(c, pricingRegistry, sink)
-			} else if c.MetricsPush.Resolve(os.Getenv).On() {
+			} else if c.MetricsPush.Resolve(metricsPushEnv).On() {
 				slog.Info("metrics push off — accounting is off, so there are no savings counters to push")
 			}
 		}

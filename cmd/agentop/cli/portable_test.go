@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rossoctl/cortex/cmd/agentop/tui"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -86,6 +87,9 @@ func TestPortableIntercept_OnlyBeforeACommand(t *testing.T) {
 		{args: []string{"--portable", "exec", "--", "claude"},
 			wantRest: []string{"exec", "--", "claude"}, wantOn: true},
 		{args: []string{"--portable", "rm"}, wantRest: []string{"rm"}, wantOn: true},
+		// serve re-resolves from its own flag set, so the token moves behind the word.
+		{args: []string{"--portable", "serve", "--yes"}, wantRest: []string{"serve", "--portable", "--yes"}, wantOn: true},
+		{args: []string{"--portable=false", "serve"}, wantRest: []string{"serve", "--portable=false"}, wantOn: false},
 		{args: []string{"-portable", "update"}, wantRest: []string{"update"}, wantOn: true},
 		{args: []string{"--portable=true", "rm"}, wantRest: []string{"rm"}, wantOn: true},
 		{args: []string{"--portable=false", "rm"}, wantRest: []string{"rm"}, wantOn: false},
@@ -146,7 +150,10 @@ func TestPortableIntercept_TheEnvironmentAloneTurnsItOn(t *testing.T) {
 // through: `--portable setup` would install a service and edit agent settings files, and
 // the quiet version of that failure is worse than an error.
 func TestPortableUnsupported_NamesTheCommandAndTheAlternative(t *testing.T) {
-	for _, name := range []string{"setup", "doctor", "uninstall", "service", "configure", "script", "import"} {
+	for _, name := range []string{"setup", "doctor", "uninstall", "service", "configure", "script", "import", "claude-code", "pipeline"} {
+		if !portableRefusesCommand(name) {
+			t.Errorf("portable mode lets %q through to the install", name)
+		}
 		msg := portableUnsupported(name)
 		if !strings.Contains(msg, name) {
 			t.Errorf("the refusal for %q does not name it: %q", name, msg)
@@ -157,5 +164,70 @@ func TestPortableUnsupported_NamesTheCommandAndTheAlternative(t *testing.T) {
 		if !strings.Contains(msg, "--portable rm") {
 			t.Errorf("the refusal for %q does not offer the portable alternative: %q", name, msg)
 		}
+	}
+}
+
+// TestPortableRefusesCommand_IsAnAllowlist. A refusal list missed the deprecated
+// `claude-code` alias -- which edits the installed Claude Code settings -- and every
+// command it did not name read or changed the install's Cortex from inside a portable
+// directory. So every dispatchable command is refused unless it is one that knows about
+// portable mode, and a command added later starts out refused.
+func TestPortableRefusesCommand_IsAnAllowlist(t *testing.T) {
+	works := map[string]bool{}
+	for _, c := range portableWorks {
+		works[c] = true
+	}
+	for _, c := range append([]string{"claude-code"}, dispatchableSubcommands...) {
+		if got := portableRefusesCommand(c); got == works[c] {
+			t.Errorf("portableRefusesCommand(%q) = %v; want %v", c, got, !works[c])
+		}
+	}
+	// Not a command: left to the unknown-command message, which lists the real ones.
+	if portableRefusesCommand("no-such-command") {
+		t.Error("an unknown word is refused as an install command rather than reported as unknown")
+	}
+}
+
+// TestPortableObserveOptions_NothingOutsideTheDirectory. The viewer's settings save, the
+// Claude metadata harvest (~/.cortex/session-metadata.json) and the pipeline edit (an
+// install's config and stats server) each act outside the portable directory; portable
+// mode drops all three, keeps a --prefs file the user named, and with portable mode off
+// changes nothing.
+func TestPortableObserveOptions_NothingOutsideTheDirectory(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	full := func() tui.RunOptions {
+		return tui.RunOptions{
+			Save:            func(tui.UserSettings) error { return nil },
+			Harvest:         func() (map[string]tui.SessionMetadata, error) { return nil, nil },
+			LocalConfigPath: "/home/u/.cortex/config.yaml",
+			LocalStatsURL:   "http://127.0.0.1:47602/",
+		}
+	}
+
+	portableReq = portable.Request{}
+	off := full()
+	portableObserveOptions(&off, false)
+	if off.Save == nil || off.Harvest == nil || off.LocalConfigPath == "" || off.LocalStatsURL == "" {
+		t.Errorf("portable mode is off and the viewer lost an option: %+v", off)
+	}
+
+	portableReq = portable.Request{On: true}
+	on := full()
+	portableObserveOptions(&on, false)
+	if on.Save != nil {
+		t.Error("portable observe saves the viewer's settings under $HOME")
+	}
+	if on.Harvest != nil {
+		t.Error("portable observe harvests into ~/.cortex/session-metadata.json")
+	}
+	if on.LocalConfigPath != "" || on.LocalStatsURL != "" {
+		t.Errorf("portable observe offers to edit the INSTALL's pipeline: %q %q",
+			on.LocalConfigPath, on.LocalStatsURL)
+	}
+	named := full()
+	portableObserveOptions(&named, true)
+	if named.Save == nil {
+		t.Error("a --prefs file the user named is not saved to")
 	}
 }

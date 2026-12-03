@@ -248,3 +248,64 @@ func TestSetupPortable_AReusedDirectoryKeepsItsPortBlock(t *testing.T) {
 		t.Errorf("repeating the directory's own --portable-port-base was refused: %v", err)
 	}
 }
+
+// TestPortableConfig_TheEnvironmentDoesNotTurnTheMetricsPushOn. Resolve applies the
+// METRICS_PUSH* environment after the file, so an exported METRICS_PUSH=true -- left in a
+// shell rc for an install -- overrode the generated `enabled: false` and started a push
+// to a collector from a run that promised to write one deletable directory.
+func TestPortableConfig_TheEnvironmentDoesNotTurnTheMetricsPushOn(t *testing.T) {
+	_, cfg := loadPortableConfig(t, false)
+	t.Setenv("METRICS_PUSH", "true")
+	t.Setenv("METRICS_PUSH_URL", "http://collector.example:4318")
+	prev := portableMode
+	t.Cleanup(func() { portableMode = prev })
+
+	portableMode = true
+	if got := cfg.MetricsPush.Resolve(metricsPushEnv); got.On() {
+		t.Errorf("portable mode pushes metrics because the environment said so: %+v", got)
+	}
+	// With portable mode off the environment still decides, as it always has.
+	portableMode = false
+	if got := cfg.MetricsPush.Resolve(metricsPushEnv); !got.On() {
+		t.Errorf("outside portable mode METRICS_PUSH=true no longer turns the push on: %+v", got)
+	}
+}
+
+// TestWritePortableDescriptor_RefusesWhileAnotherProcessServes. Both files are written
+// before any port is bound, so a second start overwrote the running server's pid with its
+// own and then failed on the ports, leaving the pid file naming a process that had exited.
+func TestWritePortableDescriptor_RefusesWhileAnotherProcessServes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), portable.DirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := portable.PathsFor(dir)
+	other := os.Getpid() + 1
+	if err := os.WriteFile(p.PID, []byte(fmt.Sprintf("%d\n", other)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := portablePIDAliveFn
+	t.Cleanup(func() { portablePIDAliveFn = prev })
+
+	portablePIDAliveFn = func(pid int) bool { return pid == other }
+	err := writePortableDescriptor(p, portable.DefaultPorts())
+	if err == nil || !strings.Contains(err.Error(), p.PID) {
+		t.Fatalf("a start while pid %d serves the directory: err = %v, want a refusal naming %s",
+			other, err, p.PID)
+	}
+	if got := portableRecordedPID(p); got != other {
+		t.Errorf("the refused start rewrote the pid file to %d; the running server is %d", got, other)
+	}
+	if _, err := os.Stat(p.Descriptor); err == nil {
+		t.Error("the refused start wrote a descriptor")
+	}
+
+	// A pid file left by a crash names a dead process, and is simply replaced.
+	portablePIDAliveFn = func(int) bool { return false }
+	if err := writePortableDescriptor(p, portable.DefaultPorts()); err != nil {
+		t.Fatalf("a stale pid file blocked the start: %v", err)
+	}
+	if got := portableRecordedPID(p); got != os.Getpid() {
+		t.Errorf("pid file says %d after the start, want %d", got, os.Getpid())
+	}
+}
