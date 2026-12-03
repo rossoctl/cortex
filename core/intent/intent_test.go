@@ -60,6 +60,19 @@ func TestClaudeCode_SlashCommand(t *testing.T) {
 	check(t, Prompts("claude-code", inf), []Prompt{typed("/sdd-fast 2066")})
 }
 
+// The arguments are typed text: a tag in them must not erase the command. And a typed
+// "<command-name>" with no close tag is not a command: the whole message is the prompt.
+func TestClaudeCode_SlashCommandEdgeTags(t *testing.T) {
+	inf := parse(t, messagesPath, `{"model":"m","messages":[
+		{"role":"user","content":"<command-name>/review</command-name><command-args>why does </system-reminder> appear</command-args>"},
+		{"role":"assistant","content":"ok"},
+		{"role":"user","content":"what does <command-name> do?"}]}`)
+	check(t, Prompts("claude-code", inf), []Prompt{
+		typed("/review why does </system-reminder> appear"),
+		typed("what does <command-name> do?"),
+	})
+}
+
 func TestClaudeCode_TypedTagIsDropped(t *testing.T) {
 	inf := parse(t, messagesPath, `{"model":"m","messages":[
 		{"role":"user","content":"why does <system-reminder> show up?"},

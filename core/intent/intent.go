@@ -102,9 +102,13 @@ func claudeCodeText(inf *model.InferenceExtension, i int) string {
 		}
 		return timeline.RejectedReason(inf.Messages[prev].ToolUseIDs, inf.ToolResults)
 	}
-	// A command tag quoted inside another injected block (a reminder, a tool output) is not typed.
-	if s := timeline.WithoutInjected(m.Content, "command-name", "command-message", "command-args"); strings.Contains(s, "<command-name>") {
-		return strings.TrimSpace(tagText(s, "command-name") + " " + tagText(s, "command-args"))
+	// A slash command: a whole <command-name> block that no other injected block holds. A tag
+	// quoted inside a reminder or a tool output is not typed. Read the name and the arguments
+	// from the raw text: the arguments are typed, and can hold any tag.
+	if k := strings.Index(m.Content, "<command-name>"); k >= 0 && strings.Contains(m.Content[k:], "</command-name>") &&
+		!timeline.InsideInjected(m.Content[:k]) {
+		cmd := m.Content[k:]
+		return strings.TrimSpace(tagText(cmd, "command-name") + " " + tagText(cmd, "command-args"))
 	}
 	return timeline.HumanText(m.Content)
 }

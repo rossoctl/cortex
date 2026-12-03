@@ -160,15 +160,26 @@ func HumanText(s string) string {
 	return t
 }
 
-// WithoutInjected returns s with each injected tag's blocks removed, except the tags in keep.
-func WithoutInjected(s string, keep ...string) string {
+// WithoutInjected returns s with each injected tag's blocks removed.
+func WithoutInjected(s string) string {
 	for _, tag := range injectedTags {
 		// An open or a close: a message can hold only the close of a block cut off before it.
-		if !slices.Contains(keep, tag) && (strings.Contains(s, "<"+tag) || strings.Contains(s, "</"+tag+">")) {
+		if strings.Contains(s, "<"+tag) || strings.Contains(s, "</"+tag+">") {
 			s = stripTag(s, "<"+tag, "</"+tag+">")
 		}
 	}
 	return s
+}
+
+// InsideInjected reports whether the end of s is inside an injected block: an injected tag
+// opens in s more times than it closes.
+func InsideInjected(s string) bool {
+	for _, tag := range injectedTags {
+		if strings.Count(s, "<"+tag) > strings.Count(s, "</"+tag+">") {
+			return true
+		}
+	}
+	return false
 }
 
 // stripTag removes each open...close block from s, pairing them by depth: real messages nest

@@ -130,6 +130,32 @@ func (s *Stream) Fold(frame []byte, ext *model.InferenceExtension) {
 // same values again, so it never double-counts.
 func (s *Stream) Finish(ext *model.InferenceExtension) { s.state.finalize(ext) }
 
+// FinishResponse reads the terminal frame of a response into ext. s is the Stream that
+// folded the earlier frames, or nil when there were none. sse is the response's
+// Content-Type check (text/event-stream). path must be query-free. The three shapes:
+//   - s is set: a stream ran. Fold the frame and Finish.
+//   - s is nil, the frame is not empty, sse is true and the frame has no SSE framing: one
+//     unframed event on the last call. It folds like any other chunk.
+//   - else: a whole body (ReadResponse), or nothing when the frame is empty.
+//
+// It returns true when the response was read as a stream.
+func FinishResponse(s *Stream, path string, sse bool, frame []byte, ext *model.InferenceExtension) bool {
+	if s == nil && len(frame) > 0 && sse && !CarriesSSEFraming(frame) {
+		s = NewStream(path)
+	}
+	if s == nil {
+		if len(frame) > 0 {
+			// A whole SSE body can come under Content-Type application/json (Codex), so the
+			// framing also selects the SSE reader.
+			ReadResponse(path, sse || CarriesSSEFraming(frame), frame, ext)
+		}
+		return false
+	}
+	s.Fold(frame, ext)
+	s.Finish(ext)
+	return true
+}
+
 // parseOpenAIRequest builds an InferenceExtension from an OpenAI
 // chat/completions (or completions) request body. Returns nil for an empty or
 // non-JSON body, and for one that is not an inference request. Every populated

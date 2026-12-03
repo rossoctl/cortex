@@ -41,23 +41,12 @@ func (p *IBAC) OnResponseFrame(ctx context.Context, pctx *pipeline.Context, fram
 		fold.stream.Fold(frame, &fold.ext)
 		return cont
 	}
-	// Same three terminal shapes as inference-parser's OnResponseFrame.
-	sse := settle.IsEventStream(pctx)
-	if fold == nil && len(frame) > 0 && sse && !inference.CarriesSSEFraming(frame) {
-		fold = &toolCallsFold{stream: inference.NewStream(path)} // one unframed event on the last call
+	// The same three terminal shapes as inference-parser's OnResponseFrame.
+	scratch, stream := &pipeline.InferenceExtension{}, (*inference.Stream)(nil)
+	if fold != nil {
+		scratch, stream = &fold.ext, fold.stream
 	}
-	var scratch *pipeline.InferenceExtension
-	switch {
-	case fold != nil:
-		fold.stream.Fold(frame, &fold.ext)
-		fold.stream.Finish(&fold.ext)
-		scratch = &fold.ext
-	case len(frame) > 0:
-		scratch = &pipeline.InferenceExtension{}
-		inference.ReadResponse(path, sse || inference.CarriesSSEFraming(frame), frame, scratch)
-	default:
-		return cont
-	}
+	inference.FinishResponse(stream, path, settle.IsEventStream(pctx), frame, scratch)
 	if len(scratch.ToolCalls) == 0 {
 		return cont
 	}

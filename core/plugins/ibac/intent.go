@@ -11,6 +11,10 @@ import (
 // maxPromptRunes caps each typed prompt, question and answer in the judge's intent.
 const maxPromptRunes = 1000
 
+// maxQuestionRunes caps an ask-user question. The agent writes it, so it is not the human's
+// intent: keep only enough to give the answer its meaning.
+const maxQuestionRunes = 200
+
 // formatPrompts writes the human's prompts as a labeled list for the judge, oldest first:
 //
 //	[first prompt]   Fix the flaky test in cmd/agentop and open a PR.
@@ -37,7 +41,7 @@ func formatPrompts(ps []intent.Prompt, recent, maxChars int) string {
 	for _, p := range ps {
 		if p.Kind == intent.KindAsked {
 			lines = append(lines, line{text: fmt.Sprintf("%-17s%s   [answered] %s", "[asked]",
-				preview(p.Question, maxPromptRunes), preview(p.Text, maxPromptRunes))})
+				preview(p.Question, maxQuestionRunes), preview(p.Text, maxPromptRunes))})
 			continue
 		}
 		n++

@@ -51,6 +51,16 @@ func TestFormatPrompts_CutsFromTheMiddle(t *testing.T) {
 	}
 }
 
+// The agent writes an ask-user question, so a tricked agent can put its own "intent" there.
+// It gets a short cap: enough to give the answer its meaning.
+func TestFormatPrompts_CapsTheAgentsQuestion(t *testing.T) {
+	q := strings.Repeat("q", 900)
+	got := formatPrompts([]intent.Prompt{{Kind: intent.KindAsked, Question: q, Text: "yes"}}, 5, 4000)
+	if strings.Contains(got, strings.Repeat("q", maxQuestionRunes+1)) {
+		t.Fatalf("question not cut to %d runes:\n%s", maxQuestionRunes, got)
+	}
+}
+
 func TestFormatPrompts_Empty(t *testing.T) {
 	if got := formatPrompts(nil, 5, 4000); got != "" {
 		t.Fatalf("formatPrompts(nil) = %q, want \"\"", got)

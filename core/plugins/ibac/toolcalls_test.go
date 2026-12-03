@@ -93,6 +93,18 @@ func TestToolCalls_StreamedAnthropic(t *testing.T) {
 	}
 }
 
+// An A2A intent, when present, wins over the typed prompts.
+func TestToolCalls_A2AIntentWins(t *testing.T) {
+	fj := &fakeJudge{verdict: "allow"}
+	p := newToolCallsIBAC(t, fj)
+	pctx := mainTurnPCtx("/v1/messages", "list the files")
+	pctx.Session = makePCtx(t).Session // holds the A2A intent "summarize my emails"
+	streamAnthropic(p, pctx)
+	if fj.gotIntent != "summarize my emails" {
+		t.Fatalf("judge intent = %q, want the A2A intent", fj.gotIntent)
+	}
+}
+
 func TestToolCalls_BufferedChatCompletions(t *testing.T) {
 	fj := &fakeJudge{verdict: "allow"}
 	p := newToolCallsIBAC(t, fj)
@@ -116,6 +128,21 @@ func TestToolCalls_BufferedChatCompletions(t *testing.T) {
 	// The scratch fold must not touch the request's extension, which inference-parser fills later.
 	if len(pctx.Extensions.Inference.ToolCalls) != 0 {
 		t.Errorf("request extension got ToolCalls: %+v", pctx.Extensions.Inference.ToolCalls)
+	}
+}
+
+// An event stream whose whole content is one unframed event, on the last call, with no
+// frames before it: it folds like a chunk (inference.FinishResponse).
+func TestToolCalls_OneUnframedEventOnTheLastCall(t *testing.T) {
+	fj := &fakeJudge{verdict: "allow"}
+	p := newToolCallsIBAC(t, fj)
+	pctx := mainTurnPCtx("/v1/chat/completions", "what is the weather")
+	pctx.ResponseHeaders = http.Header{"Content-Type": {"text/event-stream"}}
+	event := []byte(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function",` +
+		`"function":{"name":"get_weather","arguments":"{\"city\":\"NYC\"}"}}]},"finish_reason":"tool_calls"}]}`)
+	frame(p, pctx, event, true)
+	if fj.calls != 1 || !strings.Contains(fj.gotAction, "- get_weather:") {
+		t.Fatalf("judge calls = %d, action = %q, want get_weather judged", fj.calls, fj.gotAction)
 	}
 }
 

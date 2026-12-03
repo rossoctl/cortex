@@ -443,6 +443,26 @@ func TestOnRequest_NilSession_PolicyDeny_FailsClosed(t *testing.T) {
 	}
 }
 
+// Nil Session, but the request is a main-agent turn whose human typed a prompt: the typed
+// prompt is the intent, so IBAC judges it, even under policy=deny.
+func TestOnRequest_NilSession_TypedPromptIsJudged(t *testing.T) {
+	fj := &fakeJudge{verdict: "allow", reason: "ok"}
+	p := newConfiguredIBACDeny(t, fj)
+	p.cfg.JudgeInference = true
+
+	pctx := mainTurnPCtx("/v1/messages", "deploy the docs site")
+	pctx.Host = "llm.example.com"             // not a bypass host
+	pctx.Extensions.Inference.IsAction = true // as inference-parser sets it
+	action := invokeOnRequest(p, pctx)
+
+	if action.Type != pipeline.Continue {
+		t.Fatalf("got %v, want Continue", action.Type)
+	}
+	if fj.calls != 1 || !strings.Contains(fj.gotIntent, "deploy the docs site") {
+		t.Fatalf("judge calls = %d, intent = %q, want one call with the typed prompt", fj.calls, fj.gotIntent)
+	}
+}
+
 // Nil Session under policy=allow (default): the canonical "agent
 // self-action at startup" case. The agent (e.g. exgentic-a2a-tool-
 // calling) makes outbound calls during its bootstrap before any user
