@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +58,9 @@ func doctorRefine(env *setupEnv, s step, p stepPlan, prob *problem, fix string) 
 		}
 	case configStep:
 		doubt = checkBridgeOn(env)
+		if doubt == nil {
+			doubt = checkToolDeferConfig(env)
+		}
 	case serviceStep:
 		bad, doubt = checkServing(env)
 	case claudeCodeStep:
@@ -112,6 +117,58 @@ func checkBridgeOn(env *setupEnv) *problem {
 	_, restart := restartCommands(env)
 	return &problem{reason: "the TLS bridge is off, so Cortex reads no HTTPS traffic",
 		fix: []string{"set tls_bridge.mode: enabled, with a ca_dir, in " + env.tilde(env.configPath()) + "; then " + restart}}
+}
+
+// presetDefersTools is context-guru's own rule (v0.7.14, config/config.go
+// presets; context-guru's TestUltrahighIsXhighPlusDeferral pins it): ultrahigh
+// is the only shipped preset whose toolfilter sets `defer: auto`. Every other
+// preset leaves deferral off. KEEP IN STEP with contextGuruPresets
+// (cmd_config_migrate_contextguru.go), which lists every OTHER preset.
+const presetDefersTools = "ultrahigh"
+
+// checkToolDeferConfig advises when context-guru's engine preset defers tools
+// (ultrahigh) but the config's own components.toolfilter block turns deferral
+// off (rossoctl/cortex#2302): a components.toolfilter block replaces the
+// preset's whole toolfilter block instead of merging into it, so a block that
+// carries only a prune list (`remove: [...]`), with no `defer` key, loses the
+// preset's `defer: auto`. context-guru logs a WARN about this at every config
+// load (core/plugins/contextguru/tooldefer.go, warnDeferConfig); this is the
+// same check, so a person who never reads the proxy log still sees it.
+//
+// This reads engine.preset and engine.components.toolfilter.defer itself,
+// rather than asking the context-guru engine: that package's tooldefer, which
+// knows the rule exactly, also pulls in its model-probing deps (bifrost,
+// sonic, sqlite, …), and agentop builds without the plugin build tags that
+// gate those for the proxy (CLAUDE.md, "Plugins are opt-in build tags").
+func checkToolDeferConfig(env *setupEnv) *problem {
+	cfg, err := config.Load(env.configPath())
+	if err != nil {
+		return nil
+	}
+	at := slices.IndexFunc(cfg.Pipeline.Outbound.Plugins, func(e config.PluginEntry) bool { return e.Name == "context-guru" })
+	if at < 0 {
+		return nil
+	}
+	var cg struct {
+		Engine struct {
+			Preset     string `json:"preset"`
+			Components struct {
+				Toolfilter struct {
+					Defer string `json:"defer"`
+				} `json:"toolfilter"`
+			} `json:"components"`
+		} `json:"engine"`
+	}
+	if raw := cfg.Pipeline.Outbound.Plugins[at].Config; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &cg); err != nil {
+			return nil
+		}
+	}
+	if cg.Engine.Preset != presetDefersTools || cg.Engine.Components.Toolfilter.Defer == "auto" {
+		return nil
+	}
+	return &problem{reason: "context-guru's preset " + presetDefersTools + " defers tools, but its toolfilter block turns deferral off",
+		fix: []string{"add `defer: auto` to engine.components.toolfilter on the context-guru entry in " + env.tilde(env.configPath())}}
 }
 
 // checkServing asks the health endpoint the service step uses: /healthz must
