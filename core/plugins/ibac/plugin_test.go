@@ -1101,3 +1101,31 @@ func TestConfig_IntentDefaultsAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestConfig_RefuseToolCallsValidation(t *testing.T) {
+	const base = `"judge_endpoint":"http://j","judge_model":"m"`
+	for _, tc := range []struct{ cfg, wantErr string }{
+		{`"judge_failure":"allow"`, "judge_failure requires refuse_tool_calls"},
+		{`"trusted_requesters":["owner"]`, "trusted_requesters requires refuse_tool_calls"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"trusted_requesters":[""]`, "trusted_requesters"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"judge_failure":"maybe"`, "judge_failure"},
+		{`"refuse_tool_calls":true`, "refuse_tool_calls requires judge_tool_calls"},
+		{`"tool_call_max_chars":100`, "tool_call_max_chars requires refuse_tool_calls"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"tool_call_max_chars":-1`, "tool_call_max_chars must be at least 1"},
+	} {
+		err := NewIBAC().Configure(json.RawMessage("{" + base + "," + tc.cfg + "}"))
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("Configure(%s) = %v, want an error with %q", tc.cfg, err, tc.wantErr)
+		}
+	}
+	p := NewIBAC()
+	if err := p.Configure(json.RawMessage("{" + base + `,"judge_tool_calls":true,"refuse_tool_calls":true}`)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if p.cfg.JudgeFailure != JudgeFailureRefuse {
+		t.Errorf("judge_failure = %q, want refuse", p.cfg.JudgeFailure)
+	}
+	if p.cfg.ToolCallMaxChars != defaultToolCallMaxChars {
+		t.Errorf("tool_call_max_chars = %d, want %d", p.cfg.ToolCallMaxChars, defaultToolCallMaxChars)
+	}
+}

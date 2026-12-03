@@ -47,6 +47,9 @@ func (p *IBAC) OnResponseFrame(ctx context.Context, pctx *pipeline.Context, fram
 		scratch, stream = &fold.ext, fold.stream
 	}
 	inference.FinishResponse(stream, path, settle.IsEventStream(pctx), frame, scratch)
+	if p.cfg.RefuseToolCalls {
+		return p.checkAnswer(ctx, pctx, path, scratch.ToolCalls)
+	}
 	if len(scratch.ToolCalls) == 0 {
 		return cont
 	}
