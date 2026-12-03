@@ -91,3 +91,44 @@ func TestParseSetupFlags_IBAC(t *testing.T) {
 		t.Errorf("err %v, ibac %v", err, o.ibac)
 	}
 }
+
+// A body writer ahead of ibac fails pipeline.New, so ibac goes directly after the last parser.
+func TestEnableIBACText_GoesAfterTheLastParser(t *testing.T) {
+	const prune = "      - name: tool-prune\n        config:\n          remove: [WebSearch]\n"
+	out, changed, err := enableIBACText(ibacChainHead + prune)
+	if err != nil || !changed || out != ibacChainHead+ibacEntry+prune {
+		t.Errorf("changed=%v err=%v out =\n%s", changed, err, out)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(ibacChainHead+prune+ibacGuru), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := enableIBAC(path); err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != ibacChainHead+ibacEntry+prune+ibacGuru {
+		t.Errorf("file =\n%s", got)
+	}
+}
+
+func TestEnableIBACText_RefusesAWriterBeforeTheParsers(t *testing.T) {
+	src := praxisBase + "pipeline:\n  outbound:\n    plugins:\n      - name: tool-prune\n      - name: inference-parser\n"
+	if _, _, err := enableIBACText(src); err == nil {
+		t.Error("no error for tool-prune ahead of the parsers")
+	}
+	if _, _, err := enableIBACText(praxisBase + "pipeline:\n  outbound:\n    plugins:\n      - name: tool-prune\n"); err == nil {
+		t.Error("no error for a chain with no parser")
+	}
+}
+
+func TestIBACVerify_RefusesAWriterBeforeIBAC(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pipeline.Outbound.Plugins = []config.PluginEntry{{Name: "inference-parser"}, {Name: "tool-prune"}, {Name: "ibac"}}
+	if err := ibacVerify(cfg); err == nil {
+		t.Error("no error for tool-prune ahead of ibac")
+	}
+	cfg.Pipeline.Outbound.Plugins = []config.PluginEntry{{Name: "inference-parser"}, {Name: "ibac"}, {Name: "tool-prune"}}
+	if err := ibacVerify(cfg); err != nil {
+		t.Errorf("err %v", err)
+	}
+}

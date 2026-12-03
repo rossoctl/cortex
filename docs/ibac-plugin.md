@@ -308,8 +308,8 @@ response. It records one timeline row on the response phase:
 
 ### Turn it on
 
-Run `agentop setup --ibac`. It adds this entry to `pipeline.outbound`, before
-`context-guru`. If the chain already has an `ibac` entry, setup keeps that entry.
+Run `agentop setup --ibac`. It adds this entry to `pipeline.outbound`, directly after
+the last protocol parser. If the chain already has an `ibac` entry, setup keeps that entry.
 The change hot-reloads.
 
 ```yaml

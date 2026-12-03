@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/config"
@@ -22,22 +24,45 @@ func enableIBACText(src string) (out string, changed bool, err error) {
 			} `yaml:"outbound"`
 		} `yaml:"pipeline"`
 	}
+	before := ""
 	// A src that does not decode is left to SetPluginConfig, which says why.
 	if yaml.Unmarshal([]byte(src), &doc) == nil {
+		names := make([]string, 0, len(doc.Pipeline.Outbound.Plugins))
 		for _, p := range doc.Pipeline.Outbound.Plugins {
 			// A bare name, `- ibac`, counts too: it is the user's entry.
 			var e struct {
 				Name string `yaml:"name"`
 			}
-			if p.Kind == yaml.ScalarNode && p.Value == "ibac" || p.Decode(&e) == nil && e.Name == "ibac" {
+			if p.Kind == yaml.ScalarNode {
+				e.Name = p.Value
+			} else {
+				_ = p.Decode(&e)
+			}
+			if e.Name == "ibac" {
 				return src, false, nil
 			}
+			names = append(names, e.Name)
+		}
+		// A body reader: it goes directly after the last parser, ahead of every body writer.
+		last := -1
+		for i, n := range names {
+			if slices.Contains(contextGuruParsers, n) {
+				last = i
+			}
+		}
+		if last < 0 {
+			return "", false, errors.New("pipeline.outbound has no protocol parser for ibac to follow")
+		}
+		if err := ibacOrder(names[:last+1]); err != nil {
+			return "", false, err
+		}
+		if last+1 < len(names) {
+			before = names[last+1]
 		}
 	}
-	// A body reader: it goes ahead of context-guru, which rewrites the body.
 	changes := []edit.ConfigChange{
 		{Path: []string{"judge_endpoint"}, Value: edit.ScalarValue("http://127.0.0.1:11434"),
-			CreatePlugin: true, BeforePlugin: "context-guru", OnError: "observe"},
+			CreatePlugin: true, BeforePlugin: before, OnError: "observe"},
 		{Path: []string{"judge_model"}, Value: edit.ScalarValue("granite4.2:8b")},
 		{Path: []string{"judge_tool_calls"}, Value: edit.BoolValue(true)},
 	}
@@ -52,7 +77,7 @@ func enableIBACText(src string) (out string, changed bool, err error) {
 }
 
 // enableIBAC applies enableIBACText to the config at path, keeps the previous file, and writes
-// only a result that config.Load accepts and whose outbound chain holds ibac before context-guru.
+// only a result that config.Load accepts and that ibacVerify accepts.
 func enableIBAC(path string) (changed bool, err error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // the user's config
 	if err != nil {
@@ -65,23 +90,32 @@ func enableIBAC(path string) (changed bool, err error) {
 	if _, err := keepPreviousConfig(path, raw); err != nil {
 		return false, err
 	}
-	err = replaceConfig(path, out, func(cfg *config.Config) error {
-		ibac, guru := -1, -1
-		for i, e := range cfg.Pipeline.Outbound.Plugins {
-			switch e.Name {
-			case "ibac":
-				ibac = i
-			case "context-guru":
-				guru = i
-			}
-		}
-		if ibac < 0 {
-			return errors.New("the edit did not add an ibac entry")
-		}
-		if guru >= 0 && guru < ibac {
-			return errors.New("the edit put ibac after context-guru")
-		}
-		return nil
-	})
+	err = replaceConfig(path, out, ibacVerify)
 	return err == nil, err
+}
+
+// ibacVerify checks a candidate before the swap: the outbound chain holds ibac, and only
+// body readers come ahead of it (the reader-after-mutator rule that pipeline.New applies).
+func ibacVerify(cfg *config.Config) error {
+	names := make([]string, 0, len(cfg.Pipeline.Outbound.Plugins))
+	for _, e := range cfg.Pipeline.Outbound.Plugins {
+		if e.Name == "ibac" {
+			return ibacOrder(names)
+		}
+		names = append(names, e.Name)
+	}
+	return errors.New("the edit did not add an ibac entry")
+}
+
+// ibacOrder returns an error when an entry in ahead, the entries before ibac, is not a body
+// reader. shortcut: it also refuses a plugin that does not touch the body, because agentop
+// has no body-writer list; add one when such a plugin goes ahead of the parsers.
+func ibacOrder(ahead []string) error {
+	readers := config.BodyReaderPlugins()
+	for _, n := range ahead {
+		if !slices.Contains(readers, n) {
+			return fmt.Errorf("%s comes ahead of the protocol parsers, and ibac must come before every body writer", n)
+		}
+	}
+	return nil
 }
