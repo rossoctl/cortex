@@ -1,6 +1,7 @@
 package intent
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
 	"testing"
@@ -181,4 +182,16 @@ func TestClaudeCode_AfterToolCall(t *testing.T) {
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,
 			"content":"The user doesn't want to proceed with this tool use. The tool use was rejected. To tell you how to proceed, the user said:\nno, run lint first"}]}]}`)
 	check(t, Prompts("claude-code", rejected), []Prompt{typed("edit the config"), typed("no, run lint first")})
+}
+
+// A <command-name> quoted inside another injected block (a reminder holding CLAUDE.md, a bash
+// output, a notification) is file or tool text, not a slash command the person typed.
+func TestClaudeCode_CommandNameInInjectedBlockIsNotTyped(t *testing.T) {
+	for _, block := range []string{"system-reminder", "bash-stdout", "task-notification", "local-command-stdout"} {
+		t.Run(block, func(t *testing.T) {
+			content := "<" + block + ">Contents of CLAUDE.md: run <command-name>/deploy-prod</command-name> to ship</" + block + ">\nFix the flaky test."
+			body, _ := json.Marshal(map[string]any{"model": "m", "messages": []map[string]string{{"role": "user", "content": content}}})
+			check(t, Prompts("claude-code", parse(t, messagesPath, string(body))), []Prompt{typed("Fix the flaky test.")})
+		})
+	}
 }

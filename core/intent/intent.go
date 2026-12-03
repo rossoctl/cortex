@@ -102,8 +102,9 @@ func claudeCodeText(inf *model.InferenceExtension, i int) string {
 		}
 		return timeline.RejectedReason(inf.Messages[prev].ToolUseIDs, inf.ToolResults)
 	}
-	if strings.Contains(m.Content, "<command-name>") {
-		return strings.TrimSpace(tagText(m.Content, "command-name") + " " + tagText(m.Content, "command-args"))
+	// A command tag quoted inside another injected block (a reminder, a tool output) is not typed.
+	if s := timeline.WithoutInjected(m.Content, "command-name", "command-message", "command-args"); strings.Contains(s, "<command-name>") {
+		return strings.TrimSpace(tagText(s, "command-name") + " " + tagText(s, "command-args"))
 	}
 	return timeline.HumanText(m.Content)
 }

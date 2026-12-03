@@ -135,13 +135,7 @@ var crossSessionNote = "This came from another Claude session " + string(rune(0x
 // are taken out, trimmed: "" when the person typed none of it. Each tag is one pass that copies
 // what it keeps, so a message of many reminders costs its length, not its length squared.
 func HumanText(s string) string {
-	for _, tag := range injectedTags {
-		// An open or a close: a message can hold only the close of a block cut off before it.
-		if !strings.Contains(s, "<"+tag) && !strings.Contains(s, "</"+tag+">") {
-			continue
-		}
-		s = stripTag(s, "<"+tag, "</"+tag+">")
-	}
+	s = WithoutInjected(s)
 	// After the tags: a summary Claude Code prefixes with a reminder is still a summary, and so
 	// is the request that asks for one.
 	if t := strings.TrimSpace(s); strings.HasPrefix(t, compactionSummary) || strings.HasPrefix(t, compactionRequest) {
@@ -164,6 +158,17 @@ func HumanText(s string) string {
 		return ""
 	}
 	return t
+}
+
+// WithoutInjected returns s with each injected tag's blocks removed, except the tags in keep.
+func WithoutInjected(s string, keep ...string) string {
+	for _, tag := range injectedTags {
+		// An open or a close: a message can hold only the close of a block cut off before it.
+		if !slices.Contains(keep, tag) && (strings.Contains(s, "<"+tag) || strings.Contains(s, "</"+tag+">")) {
+			s = stripTag(s, "<"+tag, "</"+tag+">")
+		}
+	}
+	return s
 }
 
 // stripTag removes each open...close block from s, pairing them by depth: real messages nest
