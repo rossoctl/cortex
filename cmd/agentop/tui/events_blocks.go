@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/rossoctl/cortex/cmd/agentop/money"
+	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -60,9 +61,14 @@ func (b *subagentBlock) headerText(label string, open bool) string {
 	if b.msgs == 1 {
 		unit = "msg"
 	}
+	// As the sessions COST: a block with no money shows its aside alone.
 	cost := formatUSDTotal(b.cost)
 	if aside := money.CostAside(b.aside, pricing.CurrencyUSD); aside != "" {
-		cost += " + " + aside
+		if b.cost == 0 {
+			cost = aside
+		} else {
+			cost += " + " + aside
+		}
 	}
 	return fmt.Sprintf("%s─ %s · %d %s · %s tok · %s",
 		glyph, label, b.msgs, unit, humanizeCount(int64(b.tokens)), cost)
@@ -137,13 +143,15 @@ func (m *model) collectSubagentBlocks(ctxs []cellContext) map[string]*subagentBl
 		}
 		b.rows = append(b.rows, j)
 		b.tokens += rowTokens(cc)
-		switch m := pricing.MicrosOrZero(rowCostUSD(cc)); exchangeAside(exchangeResp(cc.row)) {
-		case " API equiv":
-			b.aside.CostAPIEquivalentMicros += m
-		case " unknown":
-			b.aside.CostUnknownMicros += m
-		default:
+		// By the record's basis, as exchangeAside labels it.
+		ev, _ := event.Record(exchangeResp(cc.row))
+		switch micros := pricing.MicrosOrZero(rowCostUSD(cc)); {
+		case ev.IsMoney():
 			b.cost += rowCostUSD(cc)
+		case ev.Basis == event.BasisSubscriptionEquivalent:
+			b.aside.CostAPIEquivalentMicros += micros
+		default:
+			b.aside.CostUnknownMicros += micros
 		}
 		if k := cc.row.event.SubagentKind; k != "" {
 			b.bob = true

@@ -154,11 +154,16 @@ func TestSpendBand_AnAsideNeverChangesTheSpansKept(t *testing.T) {
 	}
 }
 
-// A clamped span's aside carries the floor marker, as its money does.
-func TestBandValue_MarksAClampedAside(t *testing.T) {
-	got := bandValue(spanReading{Priced: true, Clamped: true, Aside: "$32.16 API equiv"})
-	if !strings.HasSuffix(got, "$32.16 API equiv"+partialMarker) {
-		t.Errorf("band value = %q, want the aside marked %q", got, partialMarker)
+// A clamped span's aside is a floor in every part, with the marker its money carries.
+func TestSpanReadings_MarkEachPartOfAClampedAside(t *testing.T) {
+	m := &model{}
+	m.spend.chains[spanHour].snap = &usage.Snapshot{Window: "1h0m0s", Priced: true, Totals: usage.Counts{
+		CostAPIEquivalentMicros: 32_160_000, CostUnknownMicros: 4_100_000, PricedRequests: 2, PriceableRequests: 2, Saturated: true}}
+	got := bandValue(m.spanReadings()[spanHour])
+	for _, want := range []string{damagedMarker + "$32.16 API equiv", damagedMarker + "$4.10 unknown billing"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("band value = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -206,6 +211,11 @@ func TestEventsPane_LabelsCostThatIsNotMoney(t *testing.T) {
 	if got := b.headerText("explore", false); !strings.HasSuffix(got, "$1.20 + $32.16 API equiv") {
 		t.Errorf("block header = %q, want the API equivalent beside the money", got)
 	}
+	// With no money, the aside alone, as the sessions COST reads.
+	none := (&model{}).collectSubagentBlocks([]cellContext{row(resp(event.BasisSubscriptionEquivalent, 32.16)), row(resp(event.BasisUnknown, 1.5))})["a1"]
+	if got := none.headerText("explore", false); !strings.HasSuffix(got, "tok · $32.16 API equiv + $1.50 unknown billing") {
+		t.Errorf("block header = %q, want the aside alone", got)
+	}
 }
 
 // The Usage pane's COST shows the API equivalent beside the money, as the band does.
@@ -214,5 +224,37 @@ func TestRenderCostSummary_ShowsTheAPIEquivalent(t *testing.T) {
 		PricedRequests: 2, PriceableRequests: 2}}
 	if got := renderCostSummary(snap); !strings.Contains(got, "COST $1.20 + $32.16 API equiv") {
 		t.Errorf("summary = %q, want the API equivalent beside the money", got)
+	}
+}
+
+// Money and its aside share the cell where both fit, on the sessions and the Agents pane alike;
+// an agent with only keep-alive cost that is not money shows it.
+func TestCostCells_ShowBothWhereTheyFit(t *testing.T) {
+	mixed := usage.Counts{CostMicros: 1_200_000, CostAPIEquivalentMicros: 4_000_000, PricedRequests: 2, PriceableRequests: 2}
+	if got := sessionCostCell(1_200_000, mixed, false, 30, nil, false); got != "$1.20 + $4.00 API equiv" {
+		t.Errorf("sessions cell = %q, want both", got)
+	}
+	if got := agentCostCellIn(mixed, nil, nil, 30); got != "$1.20 + $4.00 API equiv" {
+		t.Errorf("agents cell = %q, want both", got)
+	}
+	if got := agentCostCellIn(usage.Counts{KeepAliveAPIEquivalentMicros: 2_000_000}, nil, nil, agentsCostWidth); got != "$2.00 equiv" {
+		t.Errorf("agents cell = %q, want the pings' API equivalent", got)
+	}
+}
+
+// A unit too long to leave the amount any room gives no cell, never the label alone.
+func TestSessionCostCell_NeverTheLabelAlone(t *testing.T) {
+	c := usage.Counts{CostUnknownMicros: 4_100_000}
+	if got := sessionCostCell(0, c, false, 10, []string{"very-long-credit-unit"}, false); strings.TrimSpace(got) == "unknown" || strings.TrimSpace(got) == "eq" {
+		t.Errorf("cell = %q, want an amount or the em dash", got)
+	}
+}
+
+// A window in several units names its cost that is not money, with no amount.
+func TestRenderCostSummary_NamesAsideInAMixedWindow(t *testing.T) {
+	snap := &usage.Snapshot{Priced: true, Currencies: []string{"USD", "credits"}, Totals: usage.Counts{
+		CostMicros: 1_200_000, CostAPIEquivalentMicros: 32_160_000, PricedRequests: 2, PriceableRequests: 2}}
+	if got := renderCostSummary(snap); !strings.Contains(got, "+ API equiv") {
+		t.Errorf("summary = %q, want the API equivalent named", got)
 	}
 }

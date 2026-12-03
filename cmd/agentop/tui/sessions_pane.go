@@ -712,8 +712,8 @@ const sessionsCostAsideWidth = 16
 
 // sessionCostCell is the COST cell: the session's money (sessionMoneyCellIn), or, for a session
 // with none, what its requests cost that is not money, labelled (money.CostAside) in the longest
-// form that fits budget. A mixed session shows its money; withAside appends the rest, for the full
-// text a search reads.
+// form that fits budget. A mixed session shows both where they fit, else its money; withAside always
+// shows both, for the full text a search reads.
 func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, currencies []string, withAside bool) string {
 	unit, ok := money.WindowUnit(currencies)
 	aside := ""
@@ -722,8 +722,11 @@ func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, cu
 	}
 	if spend != 0 || aside == "" {
 		cell := sessionMoneyCellIn(spend, saturated, budget, currencies)
-		if withAside && aside != "" {
-			cell += " + " + aside
+		if aside != "" && cell != emptyCell {
+			// Both, where they fit; the full text always carries both.
+			if both := cell + " + " + aside; withAside || lipgloss.Width(both) <= budget {
+				return both
+			}
 		}
 		return cell
 	}
@@ -756,8 +759,9 @@ func sessionCostCell(spend int64, c usage.Counts, saturated bool, budget int, cu
 			if room <= 0 {
 				continue
 			}
-			if short := money.Relabel(amount, unit, room) + l; lipgloss.Width(short) <= budget {
-				return short
+			// An amount the unit leaves no room for is no cell: the label alone says nothing.
+			if a := money.Relabel(amount, unit, room); a != "" && lipgloss.Width(a+l) <= budget {
+				return a + l
 			}
 		}
 	}

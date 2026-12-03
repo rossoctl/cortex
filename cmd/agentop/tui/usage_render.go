@@ -572,6 +572,17 @@ func renderCostSummary(snap *usage.Snapshot) string {
 				units = append(units, sanitizeLabel(u))
 			}
 			cell = "COST " + money.Mixed + ": " + strings.Join(units, ", ")
+			// No amount for cost that is not money either, but it is named, not hidden.
+			if equiv, unknown := money.AsideMicros(snap.Totals); equiv != 0 || unknown != 0 {
+				var also []string
+				if equiv != 0 {
+					also = append(also, "API equiv")
+				}
+				if unknown != 0 {
+					also = append(also, "unknown billing")
+				}
+				cell += " + " + strings.Join(also, ", ")
+			}
 		} else {
 			cell = "COST " + money.Relabel(formatUSDTotalMicros(micros), unit, 0)
 			if aside := money.CostAside(snap.Totals, unit); aside != "" {

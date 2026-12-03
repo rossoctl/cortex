@@ -504,12 +504,7 @@ func bandValue(r spanReading) string {
 	v := markMoney(amount, r.Unpriced, r.Priceable, r.Incomplete, r.Degraded, r.Clamped,
 		r.DaysOutsideRetention > 0)
 	if r.Aside != "" {
-		// A clamped span's aside is a floor too.
-		aside := r.Aside
-		if r.Clamped {
-			aside += partialMarker
-		}
-		v += " + " + aside
+		v += " + " + r.Aside
 	}
 	return v
 }

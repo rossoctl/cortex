@@ -1277,7 +1277,11 @@ func (m *model) spanReadings() [numSpendSpans]spanReading {
 				r.USD = float64(money.SpendMicros(snap.Totals)) / 1e6
 				r.Priced = true
 				if unit, ok := money.WindowUnit(snap.Currencies); ok {
-					r.Aside = money.CostAside(snap.Totals, unit)
+					mark := ""
+					if figureIsShort(r.Degraded, r.Clamped) {
+						mark = damagedMarker // as the money: a floor
+					}
+					r.Aside = money.CostAsideMarked(snap.Totals, unit, mark)
 				}
 			}
 			r.Units, r.ByUnit = snap.Currencies, c.byUnit

@@ -61,14 +61,18 @@ func SpendMicros(c usage.Counts) int64 {
 // CostAside labels the cost that is not money, for beside the spend (SpendMicros): the requests
 // and keep-alive pings on a subscription login, "$32.16 API equiv", then those of unknown
 // billing, "$4.10 unknown billing". "" when there is neither.
-func CostAside(c usage.Counts, unit string) string {
+func CostAside(c usage.Counts, unit string) string { return CostAsideMarked(c, unit, "") }
+
+// CostAsideMarked is CostAside with mark before each amount: the marker the money beside it
+// carries, so a figure that is a floor reads as one in every part.
+func CostAsideMarked(c usage.Counts, unit, mark string) string {
 	equiv, unknown := AsideMicros(c)
 	var parts []string
 	if equiv != 0 {
-		parts = append(parts, Signed(equiv, unit)+" API equiv")
+		parts = append(parts, mark+Signed(equiv, unit)+" API equiv")
 	}
 	if unknown != 0 {
-		parts = append(parts, Signed(unknown, unit)+" unknown billing")
+		parts = append(parts, mark+Signed(unknown, unit)+" unknown billing")
 	}
 	return strings.Join(parts, " + ")
 }

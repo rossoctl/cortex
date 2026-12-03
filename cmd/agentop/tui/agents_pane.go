@@ -522,7 +522,7 @@ const agentsCostWidth = 12
 // with no split, or one wider than budget, the cell is money.Mixed.
 func agentCostCellIn(c usage.Counts, units []string, byUnit map[string]int64, budget int) string {
 	cell := agentCostCell(c)
-	if cell == emptyCell {
+	if cell == emptyCell && !money.HasCostAside(c) {
 		return cell
 	}
 	if len(units) > 1 {
@@ -534,7 +534,7 @@ func agentCostCellIn(c usage.Counts, units []string, byUnit map[string]int64, bu
 	// sessionMoneyCellIn fits a large figure and its clamp marker into budget. Zero stays here,
 	// because that function shows a zero as unpriced.
 	if spend := money.SpendMicros(c); spend > 0 {
-		return sessionMoneyCellIn(spend, c.Saturated, budget, units)
+		return sessionCostCell(spend, c, c.Saturated, budget, units, false)
 	}
 	// No money, and request cost that is not money: that cost, labelled, as the sessions COST.
 	if money.HasCostAside(c) {
