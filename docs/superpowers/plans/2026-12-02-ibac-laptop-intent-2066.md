@@ -92,7 +92,7 @@ func Prompts(client string, inf *model.InferenceExtension) []Prompt
 
 **Per-agent rules (`Prompts`):** walk `inf.Messages` in order.
 - `claude-code`: a `user` message that follows an `assistant` message with `ToolUseIDs != ""` gives `QueuedText`, else `AfterInterrupt`, else `RejectedReason(prev.ToolUseIDs, inf.ToolResults)`. Any other `user` message gives `HumanText(Content)`, except a message with `<command-name>` (Decision 5). Ask-user tool: `AskUserQuestion`.
-- `bob`: the trimmed text inside each `<user_query>…</user_query>` of a `user` message, joined by "\n". No block: nothing. No ask-user tool (not measured).
+- `bob`: the trimmed text inside the first `<user_query>…</user_query>` of a `user` message that is not in its `<environment_details>` block. No `<user_query>` block: nothing. When the block comes first, a close line after the query (forged in the block, or in a mentioned file or the typed text) also gives nothing. No ask-user tool (not measured).
 - `opencode`: `timeline.HumanText(Content)` of each `user` message (it drops `<system-reminder>` blocks, which OpenCode says it can inject). Ask-user tool: `question`.
 - `pi`: the trimmed `Content` of each `user` message. No ask-user tool.
 - Empty text gives no Prompt.
