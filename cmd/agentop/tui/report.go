@@ -149,8 +149,9 @@ func WriteSessionsReport(ctx context.Context, w io.Writer, r SessionsReport) err
 	// when no session names an agent (sessionsScope), so the viewer's list never goes empty. A
 	// report asked for one agent's sessions prints only those, or says there are none.
 	if r.Agent != "" {
+		scopes := reportAgentScopes(m.sessions, r.Agent)
 		m.sessions = slices.DeleteFunc(m.sessions, func(s session.SessionSummary) bool {
-			return !m.sessionListed(s, r.Agent, "")
+			return !slices.ContainsFunc(scopes, func(scope string) bool { return m.sessionListed(s, scope, "") })
 		})
 	}
 	// Every column, so --columns and --sort can name one the pane leaves out for this list.
@@ -163,6 +164,35 @@ func WriteSessionsReport(ctx context.Context, w io.Writer, r SessionsReport) err
 		picked = m.paneSessionsColumns()
 	}
 	return writeSessionsTable(w, built, picked, sortBy, desc)
+}
+
+// reportAgentScopes is the agent scopes that --agent flag names among list's sessions, each
+// spelled the way sessionListed compares it.
+//
+// A picker hands the viewer an agent spelled as the list spells it. A flag is typed, so it is
+// matched the way a person means it:
+//
+//   - "other", in any case, is Other.
+//   - Any other name folds as every read of an agent folds it (pipeline.AgentName), so a retired
+//     spelling such as bob-shell names bob, and a versioned label names its agent. The flag is
+//     lowercased first, because the fold's names are lowercase.
+//   - The folded name then matches each agent the list holds whose name it equals, ignoring
+//     case.
+//
+// None when no listed session belongs to that agent.
+func reportAgentScopes(list []session.SessionSummary, flag string) []string {
+	flag = strings.TrimSpace(flag)
+	if strings.EqualFold(flag, otherAgents) {
+		return []string{otherAgents}
+	}
+	want := pipeline.AgentName(strings.ToLower(flag))
+	var scopes []string
+	for _, s := range list {
+		if a := sessionAgent(s); a != "" && strings.EqualFold(a, want) && !slices.Contains(scopes, a) {
+			scopes = append(scopes, a)
+		}
+	}
+	return scopes
 }
 
 // paneSessionsColumns is the columns the sessions pane shows for the list m holds, given room:

@@ -1723,9 +1723,11 @@ such as `2h ago` in UPDATED is relative to when the report ran.
 included. Its flags:
 
 - `--agent <name>`: only the sessions of that agent, for example `claude-code`. `Other`
-  lists the sessions that name no agent. The viewer's agent scope lists every session when
-  none names an agent. This flag does not: when no session belongs to the agent, the
-  report prints `No session belongs to <name>.`
+  lists the sessions that name no agent. Case does not matter, so `Claude-Code` and `other`
+  work too. A retired spelling names the agent it became: `bob-shell` and `ibm-bob` list
+  the sessions of `bob`. The viewer's agent scope lists every session when none names an
+  agent. This flag does not: when no session belongs to the agent, the report prints
+  `No session belongs to <name>.`
 - `--columns <list>`: the columns to print, comma-separated, in that order. The default
   is the columns that the viewer shows for the list. A column prints when you name it,
   even one that the viewer leaves out, such as AGENT when the list holds one agent.

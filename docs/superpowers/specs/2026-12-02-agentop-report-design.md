@@ -70,6 +70,15 @@ session names an agent (`sessionsScope`), so that its list never goes empty; a r
 one agent's sessions prints only those. When nothing matches, the body is the TUI's empty-state
 sentence ("No session belongs to NAME.").
 
+The TUI's picker hands its scope an agent spelled as the list spells it. A flag is typed, so
+the report matches it the way a person means it (`reportAgentScopes`). `other`, in any case,
+is Other. Any other name is lowercased and folded the way every read of an agent folds one
+(`pipeline.AgentName`). So a retired spelling names the agent it became (`bob-shell` is
+`bob`), and a versioned label names its agent. The folded name then matches each agent the
+list holds, ignoring case, and those spellings go to `sessionListed`. An unknown name is not
+an error: agent names are an open set (an unrecognised client is named by its raw label), so
+no list can tell a typo from an agent with no sessions.
+
 **R7.** `report events` reads every event of the session. The first request is
 `GET /v1/sessions/{id}?view=summary&limit=2000` (`apiclient.GetSessionPage`). Each later
 request adds `&before=<seq>`, where `<seq>` is the lowest Seq among the session's own events
@@ -354,4 +363,5 @@ mutation-checked: change a formatter on one path only, and the test fails.
   puts BYTES, TOKENS, COST or HOST before METHOD keeps the tool's name under METHOD. The
   trailing text follows the last column a tool has a cell for. The pane's catalog order gives
   the same row as before.
-- **`--agent` filters the list itself (R6)**, rather than through the viewer's scope.
+- **`--agent` filters the list itself (R6)**, rather than through the viewer's scope. It
+  ignores case, accepts `other` for Other, and folds a retired spelling to its agent.

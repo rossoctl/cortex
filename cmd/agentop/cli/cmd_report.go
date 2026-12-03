@@ -124,7 +124,8 @@ func reportSessions(args []string, stdout, stderr io.Writer) int {
 	common := addReportFlags(fs)
 	agent := fs.String("agent", "",
 		"only this agent's sessions, as the viewer's agent scope lists them (claude-code, codex, …; "+
-			"Other for the sessions no agent is named for)")
+			"Other for the sessions no agent is named for). Case does not matter, and a retired "+
+			"spelling such as bob-shell names today's agent")
 	columns := fs.String("columns", "",
 		"comma-separated `list` of columns to print, in that order (default: the viewer's); "+
 			"--columns list names them")

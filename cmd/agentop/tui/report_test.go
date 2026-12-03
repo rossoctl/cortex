@@ -307,6 +307,37 @@ func TestWriteSessionsReport_AgentScope(t *testing.T) {
 	}
 }
 
+// --agent is typed, so it matches the way a person means it: case does not matter, "other" is
+// Other, and a retired spelling or a versioned label names the agent it folds to. Each flag
+// prints what the agent's own spelling prints.
+func TestWriteSessionsReport_AgentFlagFolds(t *testing.T) {
+	sessions := append(reportSessionsFixture(),
+		session.SessionSummary{ID: "55555555-bob", Agent: "bob", UpdatedAt: tlAt(-60)},
+		session.SessionSummary{ID: "66666666-unnamed", UpdatedAt: tlAt(-70)},
+		// An agent the proxy does not recognise is named by its raw label, capitals and all.
+		session.SessionSummary{ID: "77777777-custom", Agent: "MyAgent", UpdatedAt: tlAt(-80)})
+	api := &fakeSessionAPI{sessions: sessions}
+	for _, tc := range []struct{ flag, agent string }{
+		{"Claude-Code", "claude-code"},
+		{" CLAUDE-CODE ", "claude-code"},
+		{"claude-code/2.1.284", "claude-code"},
+		{"other", otherAgents},
+		{"OTHER", otherAgents},
+		{"bob-shell", "bob"},
+		{"Bob-Shell", "bob"},
+		{"ibm-bob", "bob"},
+		{"myagent", "MyAgent"},
+	} {
+		want := writeSessions(t, api, SessionsReport{Agent: tc.agent})
+		if len(want) < 2 {
+			t.Fatalf("--agent %s prints no session: %q", tc.agent, want)
+		}
+		if got := writeSessions(t, api, SessionsReport{Agent: tc.flag}); !slices.Equal(got, want) {
+			t.Errorf("--agent %q:\n got %q\nwant %q, what --agent %s prints", tc.flag, got, want, tc.agent)
+		}
+	}
+}
+
 // reportEventsFixture is a session of three exchanges: the second asked for a tool, the third is a
 // subagent's and went to a host the pane cuts.
 func reportEventsFixture(t *testing.T) ([]pipeline.SessionEvent, *timeline.Timeline) {
