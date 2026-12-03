@@ -70,8 +70,8 @@ install updates itself.
 
 The title bar shows one of these notices. When more than one applies, it shows the first:
 
-1. `· vX.Y.Z installed, quit and reopen agentop`, in green. The proxy already runs
-   vX.Y.Z. Only the open agentop still runs the old binary, so you do not need
+1. `· vX.Y.Z installed, quit and reopen cortex`, in green. The proxy already runs
+   vX.Y.Z. Only the open viewer still runs the old binary, so you do not need
    `cortex service restart`.
 2. `· update to vX.Y.Z failed, see cortex doctor`, in red.
 3. `· vX.Y.Z available`, in green: only when vX.Y.Z is newer than the installed release or
@@ -601,7 +601,7 @@ the viewer is for, and the others are surfaces you visit and leave.
   (an older proxy) keeps two rows that share one `#`:
 
   ```
-  agentop · ctx-abc-1234…
+  cortex · ctx-abc-1234…
 
    #   TIME          DIR   ACTION    PLUGIN             METHOD            STATUS   DURATION              BYTES              TOKENS                COST   HOST
    1   14:23:07.41   in    allow     jwt-validation                          200      118ms       ↑1.4kB ↓842B                                           weather-agent
@@ -697,7 +697,7 @@ the viewer is for, and the others are surfaces you visit and leave.
   legend entry.
 
   ```
-  agentop · http://localhost:9094 · usage · all
+  cortex · http://localhost:9094 · usage · all
 
     USAGE — all sessions — 10m0s @ 1m0s — tokens — by model
 
@@ -822,7 +822,7 @@ the viewer is for, and the others are surfaces you visit and leave.
   or `--kubernetes` was passed; `[L]` leaves it for the Cortex on this machine.
 
   ```
-  agentop · pick namespace
+  cortex · pick namespace
 
    NAMESPACE                       PODS
    team1                           2

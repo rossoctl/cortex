@@ -195,7 +195,7 @@ Other rules:
 (any ref that does not start with `v`), `cortex update` runs the website `install.sh`
 with some of them (`updateFlags` in
 [`cmd/agentop/cli/cmd_update.go`](../cmd/agentop/cli/cmd_update.go)). Some flags go to
-`cortex setup` unchanged (`hand_off`).
+`agentop setup` unchanged (`hand_off`).
 For a release tag (the newest release, or `--ref=vX`), `cortex update` does not run
 `install.sh`. It downloads and checks the tarballs itself, and checks the
 build-provenance attestation of each one (see *Re-running the installer is safe* in
