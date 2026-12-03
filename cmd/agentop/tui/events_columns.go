@@ -947,6 +947,16 @@ func anyColumnSelected(sel map[eventColumnID]bool) bool {
 	return false
 }
 
+// toolHasCell reports whether a tool row has a cell of its own under column id: the columns up to
+// DURATION, ACTION's blank included. A tool has no bytes, tokens, cost or host of its own.
+func toolHasCell(id eventColumnID) bool {
+	switch id {
+	case colIndex, colTime, colDir, colAction, colPlugin, colMethod, colStatus, colDuration:
+		return true
+	}
+	return false
+}
+
 // toolCells is the cells of tool row tr (#1776), whose exchange is cc. The columns up to
 // DURATION get the tool's own cells. At the first shown column after them, one last cell
 // holds the trailing text, and the table spans it to the right edge. sr is the row's search
@@ -958,14 +968,28 @@ func toolCells(cols []eventColumn, cc cellContext, tr eventRow, now time.Time) (
 
 // toolCellsAligned is toolCells, with each cell aligned the way its column declares when align is
 // set. A report aligns its own columns, so its cells are not.
+//
+// The cells go by column id, not position, because a report's --columns can put the columns in
+// any order. Each column up to the last one a tool has a cell for (toolHasCell) gets the tool's
+// cell, blank for a column it has none for, such as COST before METHOD. The trailing text is the
+// next cell, the row's last, and spans the columns after it. The pane's columns come in catalog
+// order, where the tool's columns come first, so there it spans from the first column after
+// DURATION, as toolCells says. When the last column is one of the tool's, nothing is left to span
+// and the trailing text goes in Dropped.
 func toolCellsAligned(cols []eventColumn, cc cellContext, tr eventRow, now time.Time, align bool) (table.Row, table.SearchRow) {
 	t := tr.tool
 	// The model writes the name and the preview, so a control rune must not reach the terminal.
 	name, trailing := sanitizeLabel(t.Name), sanitizeLabel(t.trailing(now))
-	row := make(table.Row, 0, len(cols))
+	last := -1
+	for i, c := range cols {
+		if toolHasCell(c.id) {
+			last = i
+		}
+	}
+	row := make(table.Row, 0, last+2)
 	var sr table.SearchRow
-	named, spanned := false, false
-	for _, c := range cols {
+	named := false
+	for _, c := range cols[:last+1] {
 		var v string
 		switch c.id {
 		case colIndex:
@@ -979,7 +1003,6 @@ func toolCellsAligned(cols []eventColumn, cc cellContext, tr eventRow, now time.
 			if cc.row.event.Subagent != "" && cc.m.subagentBlocks != nil {
 				v = "│"
 			}
-		case colAction:
 		case colMethod:
 			v, named = name, true
 		case colPlugin, colStatus, colDuration:
@@ -991,19 +1014,15 @@ func toolCellsAligned(cols []eventColumn, cc cellContext, tr eventRow, now time.
 			case c.id == colDuration:
 				v = t.durationCell(now)
 			}
-		default:
-			row = append(row, trailing)
-			spanned = true
-		}
-		if spanned {
-			break
 		}
 		if align {
 			v = c.align(v)
 		}
 		row = append(row, v)
 	}
-	if !spanned && trailing != "" {
+	if last+1 < len(cols) {
+		row = append(row, trailing)
+	} else if trailing != "" {
 		sr.Dropped = append(sr.Dropped, trailing)
 	}
 	if !named {

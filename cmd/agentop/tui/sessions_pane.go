@@ -424,6 +424,15 @@ func (m *model) buildSessionsRows(l sessionsLayout) sessionsBuild {
 		}
 		return newRowBuilder(q != "")
 	}
+	// SESSION's full value. The pane's search reads a pending bucket's agent there, as its cell
+	// shows. A report prints the id for every row, a bucket's too, so no two rows print the same
+	// SESSION and each is one --session takes.
+	idFull := func(id string) string {
+		if whole {
+			return id
+		}
+		return sessionIDSearch(id)
+	}
 	folded := m.foldedFigures()
 	for _, s := range m.sessions {
 		if !m.sessionListed(s, scope, project) || foldedInto(s) != "" {
@@ -437,9 +446,9 @@ func (m *model) buildSessionsRows(l sessionsLayout) sessionsBuild {
 		// mark, in its short form (sessionIDMark).
 		mark := sessionMark(s)
 		if idMark := sessionIDMark(s); showTitle || idMark == "" {
-			b.cut(sessionIDCell(s.ID, idW), func() string { return sessionIDSearch(s.ID) })
+			b.cut(sessionIDCell(s.ID, idW), func() string { return idFull(s.ID) })
 		} else {
-			b.cut(idMark+sessionIDCell(s.ID, idW-lipgloss.Width(idMark)), func() string { return sessionIDSearch(s.ID) })
+			b.cut(idMark+sessionIDCell(s.ID, idW-lipgloss.Width(idMark)), func() string { return idFull(s.ID) })
 		}
 		// s.Title straight off the summary, where sessionLabel reaches the same value by id
 		// through m.servedTitle. Two routes, equal only because they read the same slice —
@@ -546,7 +555,7 @@ func (m *model) buildSessionsRows(l sessionsLayout) sessionsBuild {
 		}
 		cached := m.events[id]
 		b := newRow()
-		b.cut(sessionIDCell(id, idW), func() string { return sessionIDSearch(id) })
+		b.cut(sessionIDCell(id, idW), func() string { return idFull(id) })
 		// These rows exist precisely because the server no longer lists the session, so there
 		// is no summary to carry a served title. Harvested metadata outlives the listing, so
 		// the cell can still fill from that. Named constant rather than a bare "" so the

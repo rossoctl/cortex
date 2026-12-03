@@ -145,11 +145,18 @@ func WriteSessionsReport(ctx context.Context, w io.Writer, r SessionsReport) err
 	if pv, err := m.client.GetPipeline(ctx); err == nil {
 		m.pipeline = pv
 	}
-	m.agentScope = r.Agent
+	// --agent narrows the list here, not through the viewer's scope. That scope narrows nothing
+	// when no session names an agent (sessionsScope), so the viewer's list never goes empty. A
+	// report asked for one agent's sessions prints only those, or says there are none.
+	if r.Agent != "" {
+		m.sessions = slices.DeleteFunc(m.sessions, func(s session.SessionSummary) bool {
+			return !m.sessionListed(s, r.Agent, "")
+		})
+	}
 	// Every column, so --columns and --sort can name one the pane leaves out for this list.
 	built := m.buildSessionsRows(sessionsLayout{whole: true, every: true})
-	if sentence := m.sessionsEmptySentence(len(built.ids)); sentence != "" {
-		_, err := fmt.Fprintln(w, sentence)
+	if r.Agent != "" && len(built.ids) == 0 {
+		_, err := fmt.Fprintf(w, "No session belongs to %s.\n", sanitizeLabel(r.Agent))
 		return err
 	}
 	if picked == nil {
@@ -275,7 +282,7 @@ func WriteEventsReport(ctx context.Context, w io.Writer, r EventsReport) error {
 	if err != nil {
 		return err
 	}
-	events, err := fetchReportEvents(ctx, m.client, id, m.linkedInto(id))
+	events, err := fetchReportEvents(ctx, m.client, id, m.linkedInto(id), r.Warn)
 	if err != nil {
 		if errors.Is(err, apiclient.ErrNotFound) {
 			return fmt.Errorf("%w %q on %s%s", ErrReportNoSession, id, m.endpoint, startsHint(list.Sessions, id))
@@ -327,30 +334,64 @@ func (m *model) reportSessionCost(id string) string {
 }
 
 // fetchReportEvents reads every event the proxy holds for session id, oldest first, a page at a
-// time from the newest, with the calls of the buckets linked into it merged in by time.
+// time from the newest, with the calls of the buckets linked into it merged in by time. It says on
+// warn, when warn is not nil, when it stopped short of the session's start.
 //
 // The viewer loads the newest page and pages back on demand. A report has no demand to wait for.
-// Paging stops at the page that holds the session's oldest event (OldestSeq), at an empty page,
-// and at a page that does not reach back past the last, so a proxy that ignores the cursor
-// cannot loop it.
-func fetchReportEvents(ctx context.Context, c *apiclient.Client, id string, buckets []linkedBucket) ([]pipeline.SessionEvent, error) {
+// Paging stops:
+//
+//   - at the page that holds the session's oldest event (OldestSeq), or at an empty page;
+//   - at a page with no event older than the last page's, so a proxy that ignores the cursor
+//     cannot loop the report or repeat a page in it. Events at or after the cursor are dropped
+//     first;
+//   - at a page newer than what is held: the session restarted while the report read it. Seq
+//     restarts at 1 with the store entry, so the cursor from before the restart answers with the
+//     new session's tail. Time is what stays comparable, as in the viewer (applyOlderPage);
+//   - when the proxy gives no Seq or no OldestSeq to page by.
+//
+// The first page's TotalEvents is how many events the session held when the report started. When
+// the pages hold fewer, the report says how many it left out.
+func fetchReportEvents(ctx context.Context, c *apiclient.Client, id string, buckets []linkedBucket,
+	warn io.Writer) ([]pipeline.SessionEvent, error) {
 	var pages [][]pipeline.SessionEvent
 	var before uint64
+	held, total, restarted := 0, 0, false
 	for {
 		view, err := c.GetSessionPage(ctx, id, before, apiclient.SnapshotEventLimit)
 		if err != nil {
 			return nil, err
 		}
-		if len(view.Events) == 0 {
+		page := view.Events
+		if before != 0 {
+			page = slices.DeleteFunc(slices.Clone(page), func(e pipeline.SessionEvent) bool { return e.Seq >= before })
+		}
+		if len(page) == 0 {
 			break
 		}
-		pages = append(pages, view.Events)
-		oldest := view.Events[0].Seq
-		if view.TotalEvents == 0 || view.OldestSeq == 0 || oldest == 0 || oldest <= view.OldestSeq ||
-			(before != 0 && oldest >= before) {
+		if len(pages) > 0 && page[len(page)-1].At.After(pages[len(pages)-1][0].At) {
+			restarted = true
+			break
+		}
+		if len(pages) == 0 {
+			total = view.TotalEvents
+		}
+		pages = append(pages, page)
+		held += len(page)
+		oldest := page[0].Seq
+		if view.TotalEvents == 0 || view.OldestSeq == 0 || oldest == 0 || oldest <= view.OldestSeq {
 			break
 		}
 		before = oldest
+	}
+	if warn != nil {
+		switch {
+		case restarted:
+			fmt.Fprintf(warn, "agentop report: the session restarted while the report read it; "+
+				"printing the %d events read before the restart\n", held)
+		case total > held:
+			fmt.Fprintf(warn, "agentop report: the proxy gave no page older than the %d events read; "+
+				"%d of the session's %d events are left out\n", held, total-held, total)
+		}
 	}
 	var events []pipeline.SessionEvent
 	for i := len(pages) - 1; i >= 0; i-- {

@@ -142,7 +142,8 @@ The report is the table alone. Its columns are the viewer's: SESSION, TITLE, AGE
 SERVER, UPDATED, EVENTS, TOKENS, COST, SAVED~, UNITS, CTX(1M). AGENT, SERVER and UNITS
 print when the viewer would show them: AGENT when the list holds two agents, SERVER when
 the proxy routes between servers, UNITS when a session on a subscription saved
-usage-limit units. --columns prints any of them. SESSION is the full id.
+usage-limit units. --columns prints any of them. SESSION is the full id, a pending
+bucket's too, so each works as --session.
 
 Column names are case-insensitive. SAVED names SAVED~, and CTX names CTX(1M). --sort
 orders numbers as numbers and UPDATED by time. Ties keep the viewer's order.
@@ -213,6 +214,10 @@ it the exchange's tool calls. A subagent's rows print together under a header ro
 an opened block does in the viewer. Under --sort the rows print flat, with no headers,
 and a tool row stays under its exchange. Ties keep arrival order. # is the arrival
 order, so it cannot be sorted on.
+
+When the report cannot read back to the session's start, it prints what it read and
+says why on stderr: how many events the proxy gave no page for, or that the session
+restarted while the report read it.
 
 The first line names the session, then its lifetime cost (the sessions pane's COST),
 then when the report read its data. --skip-summary leaves it out.

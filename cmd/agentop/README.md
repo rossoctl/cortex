@@ -1711,6 +1711,8 @@ A report cuts nothing. Ids, titles, hosts, plugin names and model names print wh
 each column is as wide as its widest cell. Each cell is the value that the `/` search of
 the pane finds. The viewer draws the same value cut to its column. Two cells show more
 than the pane does: SESSION is the full id, and UNITS adds the API-equivalent dollars.
+SESSION is the id on every row, a `pending:` bucket's too, where the pane shows the
+bucket's agent. So no two rows show the same SESSION, and each one works as `--session`.
 
 A sessions report is the table alone. An events report starts with one line that names
 the session and gives its lifetime cost, the COST cell of the session on the sessions
@@ -1720,8 +1722,10 @@ such as `2h ago` in UPDATED is relative to when the report ran.
 `agentop report sessions` prints every session that the proxy holds, the archive
 included. Its flags:
 
-- `--agent <name>`: only the sessions that the viewer lists under that agent scope, for
-  example `claude-code`. `Other` lists the sessions that name no agent.
+- `--agent <name>`: only the sessions of that agent, for example `claude-code`. `Other`
+  lists the sessions that name no agent. The viewer's agent scope lists every session when
+  none names an agent. This flag does not: when no session belongs to the agent, the
+  report prints `No session belongs to <name>.`
 - `--columns <list>`: the columns to print, comma-separated, in that order. The default
   is the columns that the viewer shows for the list. A column prints when you name it,
   even one that the viewer leaves out, such as AGENT when the list holds one agent.
@@ -1737,7 +1741,13 @@ included. Its flags:
 `agentop report events` prints every event that the proxy holds for the session, not
 only the newest 2,000 that the viewer loads first. One row is one exchange. The tool rows
 of an exchange follow it. The rows of a subagent print together under its header row, as
-an open block does in the viewer. Its flags:
+an open block does in the viewer.
+
+The report reads the session a page at a time, from the newest. It prints what it read
+and says so on stderr when it could not read back to the start: the proxy gave no older
+page, so the line says how many events are left out; or the session restarted while the
+report read it, so its new events carry the numbers of the old ones. Events that arrive
+while the report reads are not counted as left out. Its flags:
 
 - `--session <ID>`: the full id, or the end of one, such as the 8 characters in the
   SESSION column of the viewer. An end that matches two sessions is refused, and the

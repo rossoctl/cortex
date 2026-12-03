@@ -108,9 +108,16 @@ func TestReportSessions_EachCellIsThePanesFullCell(t *testing.T) {
 	}
 	want, got := paneFullCells(paneBuilt.rows, paneBuilt.full), rowsAsStrings(report.rows)
 	for r := range want {
+		// The one cell that differs: SESSION is the id on every row, where the pane's search
+		// reads a pending bucket's agent. So no two rows print the same SESSION.
+		want[r][0] = paneBuilt.ids[r]
 		if !slices.Equal(want[r], got[r]) {
 			t.Errorf("row %s:\npane   %q\nreport %q", report.ids[r], want[r], got[r])
 		}
+	}
+	bucket := slices.Index(report.ids, "pending:claude-code@4242.1700000000")
+	if bucket < 0 || got[bucket][0] != report.ids[bucket] {
+		t.Errorf("the pending bucket's SESSION is not its id: %q", got[max(bucket, 0)])
 	}
 	// The fixture exercises what the report exists for: the whole id and the whole title.
 	main := slices.Index(report.ids, "f3617c19-7424-4008-8224-7f90dfbc34d1")
@@ -289,6 +296,15 @@ func TestWriteSessionsReport_AgentScope(t *testing.T) {
 	if lines := sessionsLines(out.String()); !slices.Equal(lines, []string{"No session belongs to nobody."}) {
 		t.Errorf("report = %q", lines)
 	}
+
+	// The viewer's scope narrows nothing when no session names an agent. --agent still does.
+	unnamed := &fakeSessionAPI{sessions: []session.SessionSummary{{ID: "aaaa-unnamed", UpdatedAt: tlAt(-5)}}}
+	if lines := writeSessions(t, unnamed, SessionsReport{Agent: "claude-code"}); !slices.Equal(lines, []string{"No session belongs to claude-code."}) {
+		t.Errorf("report = %q, want no session: none belongs to claude-code", lines)
+	}
+	if lines := writeSessions(t, unnamed, SessionsReport{Agent: otherAgents}); len(lines) != 2 || !strings.HasPrefix(lines[1], "aaaa-unnamed ") {
+		t.Errorf("report = %q, want the session under Other", lines)
+	}
 }
 
 // reportEventsFixture is a session of three exchanges: the second asked for a tool, the third is a
@@ -422,19 +438,24 @@ func TestWriteEventsReport_PagesThroughTheWholeSession(t *testing.T) {
 	const n = 1600 // 3,200 events: two pages
 	held := exchanges(t, n)
 	for i := range held {
-		held[i].Seq = uint64(i + 1)
+		// Times rise with Seq, as the proxy records them: each event is stamped as it is built,
+		// just before the store numbers it. exchanges' responses overlap the next request.
+		held[i].Seq, held[i].At = uint64(i+1), tlAt(float64(i)-10_000)
 	}
 	api := &fakeSessionAPI{sessions: []session.SessionSummary{{ID: "sess-1"}},
 		events: map[string][]pipeline.SessionEvent{"sess-1": held}}
-	var out bytes.Buffer
+	var out, warn bytes.Buffer
 	err := WriteEventsReport(context.Background(), &out, EventsReport{
-		ReportOptions: reportOptions(t, api), Session: "sess-1", NoTools: true, Columns: []string{"#", "time"},
+		ReportOptions: reportOptions(t, api), Session: "sess-1", NoTools: true, Columns: []string{"#", "time"}, Warn: &warn,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := api.pages.Load(); got != 2 {
 		t.Errorf("pages = %d, want 2", got)
+	}
+	if warn.Len() != 0 {
+		t.Errorf("warn = %q, want nothing: the report read the whole session", warn.String())
 	}
 	_, lines := reportLines(t, out.String())
 	rows := lines[1:]
@@ -471,24 +492,97 @@ func TestWriteSessionsReport_UsesTheHarvest(t *testing.T) {
 	}
 }
 
-// A proxy that ignores the cursor answers the same page forever. The report stops after it.
-func TestFetchReportEvents_StopsWhenAPageDoesNotReachBack(t *testing.T) {
-	page := exchanges(t, 2)
-	for i := range page {
-		page[i].Seq = uint64(i + 10)
-	}
+// pagesServer answers a session page from page, given the request's before cursor, and counts the
+// requests.
+func pagesServer(t *testing.T, page func(before uint64) pipeline.SessionView) (*apiclient.Client, *atomic.Int32) {
+	t.Helper()
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		writeJSON(w, pipeline.SessionView{Events: page, TotalEvents: 100, OldestSeq: 1})
+		before, _ := strconv.ParseUint(r.URL.Query().Get("before"), 10, 64)
+		writeJSON(w, page(before))
 	}))
 	t.Cleanup(srv.Close)
-	events, err := fetchReportEvents(context.Background(), apiclient.New(srv.URL), "s", nil)
+	return apiclient.New(srv.URL), &calls
+}
+
+// seqFrom numbers events from first.
+func seqFrom(events []pipeline.SessionEvent, first uint64) []pipeline.SessionEvent {
+	for i := range events {
+		events[i].Seq = first + uint64(i)
+	}
+	return events
+}
+
+// A proxy that ignores the cursor answers the same page again. The report stops there, holds the
+// page once, and says how much of the session that leaves out.
+func TestFetchReportEvents_StopsWhenAPageDoesNotReachBack(t *testing.T) {
+	page := seqFrom(exchanges(t, 2), 10)
+	c, calls := pagesServer(t, func(uint64) pipeline.SessionView {
+		return pipeline.SessionView{Events: page, TotalEvents: 100, OldestSeq: 1}
+	})
+	var warn bytes.Buffer
+	events, err := fetchReportEvents(context.Background(), c, "s", nil, &warn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 || len(events) != 8 {
-		t.Errorf("calls = %d, events = %d; want 2 calls", calls.Load(), len(events))
+	if calls.Load() != 2 || len(events) != 4 {
+		t.Errorf("calls = %d, events = %d; want 2 calls and the page once", calls.Load(), len(events))
+	}
+	if !strings.Contains(warn.String(), "96 of the session's 100 events are left out") {
+		t.Errorf("warn = %q", warn.String())
+	}
+}
+
+// A session that restarts while the report pages answers the old cursor with its new tail: low
+// Seq, newer times. The report stops at what it read before the restart, and says so.
+func TestFetchReportEvents_StopsAtARestart(t *testing.T) {
+	before := seqFrom(exchanges(t, 2), 10)
+	after := seqFrom(trExchange(1, 0, ""), 1) // tlAt(0), after every event of the first page
+	c, calls := pagesServer(t, func(cursor uint64) pipeline.SessionView {
+		if cursor == 0 {
+			return pipeline.SessionView{Events: before, TotalEvents: 200, OldestSeq: 1}
+		}
+		return pipeline.SessionView{Events: after}
+	})
+	var warn bytes.Buffer
+	events, err := fetchReportEvents(context.Background(), c, "s", nil, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || len(events) != 4 || events[0].Seq != 10 {
+		t.Errorf("calls = %d, events = %d; want 2 calls and the first page alone", calls.Load(), len(events))
+	}
+	if want := "the session restarted while the report read it; printing the 4 events read before the restart\n"; !strings.HasSuffix(warn.String(), want) ||
+		strings.Count(warn.String(), "\n") != 1 {
+		t.Errorf("warn = %q, want one line ending %q", warn.String(), want)
+	}
+}
+
+// A proxy that sends totalEvents and no oldestSeq gives the report nothing to page by. It stops
+// after the first page and says how many events that leaves out. A whole session says nothing.
+func TestFetchReportEvents_SaysWhatItLeftOut(t *testing.T) {
+	page := seqFrom(exchanges(t, 2), 10)
+	for _, tc := range []struct {
+		name string
+		view pipeline.SessionView
+		warn string
+	}{
+		{"no oldestSeq", pipeline.SessionView{Events: page, TotalEvents: 5000},
+			"agentop report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
+		{"the whole session", pipeline.SessionView{Events: page}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, calls := pagesServer(t, func(uint64) pipeline.SessionView { return tc.view })
+			var warn bytes.Buffer
+			events, err := fetchReportEvents(context.Background(), c, "s", nil, &warn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 1 || len(events) != 4 || warn.String() != tc.warn {
+				t.Errorf("calls = %d, events = %d, warn = %q; want 1, 4, %q", calls.Load(), len(events), warn.String(), tc.warn)
+			}
+		})
 	}
 }
 
@@ -749,5 +843,68 @@ func TestBuildSessionsRows_KeysAreTheRowsFigures(t *testing.T) {
 	}
 	if c := at("44444444-cached"); c.events != len(trExchange(1, -400, "")) || !c.updated.IsZero() {
 		t.Errorf("the cached row = %+v, want its held events and no update time", c)
+	}
+}
+
+// A tool row's cells go by column, not position: under --columns that put COST before METHOD, the
+// tool's name is under METHOD, COST is blank, and the trailing text spans from the column after
+// the last one the tool has a cell for.
+func TestReportEvents_ToolCellsFollowTheColumns(t *testing.T) {
+	events, tl := reportEventsFixture(t)
+	// A lost StructuredOutput ends its run, which is the trailing text: "ends run".
+	tl.Tools[0].Name, tl.Tools[0].Lost = "StructuredOutput", true
+	m := &model{
+		now: func() time.Time { return tlAt(100) }, selectedSess: "sess-1",
+		events:       map[string][]pipeline.SessionEvent{"sess-1": events},
+		eventColumns: defaultColumnSelection(), sessionsData: map[string]SessionMetadata{},
+		timeline: timelineState{session: "sess-1", tl: tl, tools: indexTools(tl)},
+	}
+	// The tool row is the third, under the second exchange, which asked for it.
+	tool := func(names ...string) table.Row {
+		t.Helper()
+		cols, err := reportEventColumns(names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.buildEventsRows(events, eventsLayout{whole: true, cols: cols}).rows[2]
+	}
+	const trailing = "ends run"
+	for _, tc := range []struct {
+		names []string
+		want  table.Row
+	}{
+		// The pane's order: the trailing text spans from HOST.
+		{[]string{"#", "method", "host"}, table.Row{"┗⚒", "StructuredOutput", trailing}},
+		{[]string{"#", "cost", "method", "host"}, table.Row{"┗⚒", "", "StructuredOutput", trailing}},
+		{[]string{"host", "cost", "method"}, table.Row{"", "", "StructuredOutput"}},
+		{[]string{"cost", "#"}, table.Row{"", "┗⚒"}},
+	} {
+		if got := tool(tc.names...); !slices.Equal(got, tc.want) {
+			t.Errorf("%v: tool row = %q, want %q", tc.names, got, tc.want)
+		}
+	}
+}
+
+// An event that arrives while the report pages is newer than the report's first page, so it is not
+// one the report left out: what the session held is the first page's count.
+func TestFetchReportEvents_AnArrivalIsNotLeftOut(t *testing.T) {
+	held := seqFrom(exchanges(t, 4), 1)
+	for i := range held {
+		held[i].At = tlAt(float64(i))
+	}
+	c, calls := pagesServer(t, func(cursor uint64) pipeline.SessionView {
+		if cursor == 0 {
+			return pipeline.SessionView{Events: held[4:], TotalEvents: 8, OldestSeq: 1}
+		}
+		return pipeline.SessionView{Events: held[:4], TotalEvents: 9, OldestSeq: 1}
+	})
+	var warn bytes.Buffer
+	events, err := fetchReportEvents(context.Background(), c, "s", nil, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 || len(events) != 8 || warn.Len() != 0 {
+		t.Errorf("calls = %d, events = %d, warn = %q; want 2 calls, all 8 events and no warning",
+			calls.Load(), len(events), warn.String())
 	}
 }
