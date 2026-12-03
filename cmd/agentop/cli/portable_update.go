@@ -134,7 +134,7 @@ func PortableUpdateCheck(stdout io.Writer, stdin io.Reader, p portable.Paths, un
 		_, _ = fmt.Fprintf(stdout, "Not installed. Starting %s.\n\n", displayVersion())
 		return 0, false
 	}
-	if err := portableInstall(ctx, stdout, p, tag, false); err != nil {
+	if err := portableInstall(ctx, stdout, p, tag); err != nil {
 		// A failed update must not stop a run that was going to work. The user asked to
 		// try; it did not work; the proxy they asked for still starts.
 		_, _ = fmt.Fprintf(stdout, "Update failed, continuing with %s: %v\n\n", displayVersion(), err)
@@ -219,13 +219,19 @@ var portableSelfPathFn = func() string {
 // system temp area is a write outside the one directory portable mode promised to write.
 // It is removed whether the install succeeds or fails, so the directory still holds
 // exactly what the approval listing named.
-func portableInstall(ctx context.Context, stdout io.Writer, p portable.Paths, tag string, provenance bool) error {
-	name := proxyBinary + "_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
-	_, _ = fmt.Fprintf(stdout, "Downloading %s and checking its SHA-256 against checksums.txt...\n", name)
-	check := func(n string, d []byte) error { return nil }
-	if provenance {
-		check = func(n string, d []byte) error { return provenanceCheckFn(ctx, n, d, tag) }
+//
+// THE PROVENANCE CHECK IS THE SAME ONE `cortex update` RUNS, and fails closed the same
+// way. A SHA-256 match against checksums.txt proves the download is intact, not who built
+// it: anyone who can upload a release asset can replace both files. provenanceTUFOptions
+// keeps the check's trusted-root cache off disk in portable mode.
+func portableInstall(ctx context.Context, stdout io.Writer, p portable.Paths, tag string) error {
+	if !releaseTag.MatchString(tag) {
+		return fmt.Errorf("%q is not a release tag (want vX.Y.Z, such as v0.10.4)", tag)
 	}
+	name := proxyBinary + "_" + tag + "_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	_, _ = fmt.Fprintf(stdout, "Downloading %s, checking its SHA-256 against checksums.txt and "+
+		"its build provenance against the release workflow...\n", name)
+	check := func(n string, d []byte) error { return provenanceCheckFn(ctx, n, d, tag) }
 	stage, _, err := stageRelease(ctx, tag, []string{name}, p.Dir, check)
 	if err != nil {
 		return err
@@ -300,13 +306,30 @@ func portableRestartSelf(stdout io.Writer) (int, bool) {
 // detecting a terminal: os.Stdin.Stat() cannot tell a terminal from /dev/null, since both
 // are character devices, so a ModeCharDevice test says yes to `cortex --portable
 // < /dev/null` and prints the prompt to nobody.
+//
+// It READS ONE LINE AND NOTHING MORE when given a *bufio.Reader, which is how one run
+// asks twice (create the directory, then install an update) from one piped stdin: a
+// bufio.Scanner per question reads ahead a whole buffer, so on a pipe the first question
+// swallowed the second answer and `printf 'y\ny\n' | cortex --portable` saw EOF at the
+// update prompt. A terminal hides that, because each read there returns one line.
 func portableAsk(stdout io.Writer, stdin io.Reader, prompt string) (ok, asked bool) {
 	_, _ = fmt.Fprint(stdout, prompt)
-	sc := bufio.NewScanner(stdin)
-	if !sc.Scan() {
+	r, shared := stdin.(*bufio.Reader)
+	if !shared {
+		r = bufio.NewReader(stdin)
+	}
+	line, err := r.ReadString('\n')
+	if err != nil && line == "" {
 		_, _ = fmt.Fprintln(stdout)
 		return false, false
 	}
-	a := strings.ToLower(strings.TrimSpace(sc.Text()))
+	a := strings.ToLower(strings.TrimSpace(line))
 	return a == "y" || a == "yes", true
+}
+
+// PortableAsk is portableAsk for cmd/cortex, so the approval question and the update
+// offer read one stdin the same way. Pass the same *bufio.Reader to every question in a
+// run.
+func PortableAsk(stdout io.Writer, stdin io.Reader, prompt string) (ok, asked bool) {
+	return portableAsk(stdout, stdin, prompt)
 }

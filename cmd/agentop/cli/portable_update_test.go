@@ -2,12 +2,14 @@ package cli
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,6 +42,10 @@ type portableFakeRelease struct {
 	tags         []string
 	headCount    int
 	servedNoTime bool
+	// provenanceChecked is each "tag name" the stand-in provenance check was asked about,
+	// and provenanceErr what it answers.
+	provenanceChecked []string
+	provenanceErr     error
 }
 
 // newPortableFakeRelease builds a release whose cortex tarball holds bin's bytes.
@@ -99,6 +105,15 @@ func (f *portableFakeRelease) install(t *testing.T) {
 	releaseDownloadBase = f.srv.URL + "/releases/download/"
 	latestReleaseURL = f.srv.URL + "/releases/latest"
 	portableReleasesAPI = f.srv.URL + "/api/releases"
+	// The fake release has no attestation, so the provenance check -- which a portable
+	// install runs exactly as `cortex update` does -- is stood in for, and records what it
+	// was asked so a test can hold the install to having asked.
+	prevCheck := provenanceCheckFn
+	t.Cleanup(func() { provenanceCheckFn = prevCheck })
+	provenanceCheckFn = func(_ context.Context, name string, _ []byte, tag string) error {
+		f.provenanceChecked = append(f.provenanceChecked, tag+" "+name)
+		return f.provenanceErr
+	}
 }
 
 // portableTarGzWithBinary is a .tar.gz holding one executable entry.
@@ -404,7 +419,7 @@ func TestPortableUpdate_StagesInsideTheApprovedDirectory(t *testing.T) {
 	}
 
 	var out strings.Builder
-	if err := portableInstall(context.Background(), &out, p, "v1.2.0", false); err != nil {
+	if err := portableInstall(context.Background(), &out, p, "v1.2.0"); err != nil {
 		t.Fatalf("portableInstall: %v\n%s", err, out.String())
 	}
 	tmpAfter, err := os.ReadDir(os.TempDir())
@@ -544,4 +559,157 @@ func runPortableScript(t *testing.T, path string) string {
 		t.Fatalf("running %s: %v", path, err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// TestPortableInstall_RunsTheProvenanceCheckAndFailsClosed. A SHA-256 match against
+// checksums.txt proves the download is intact, not who built it: anyone who can upload a
+// release asset can replace both files. The first cut of portable mode passed
+// provenance=false from both callers, so a portable self-update replaced the executable
+// on that match alone while `cortex update` refused the same release.
+func TestPortableInstall_RunsTheProvenanceCheckAndFailsClosed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the swap is a rename of the running executable, which Windows refuses")
+	}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
+	f.install(t)
+	f.provenanceErr = fmt.Errorf("no attestation from the release workflow")
+
+	run := t.TempDir()
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self := filepath.Join(run, "cortex")
+	writePortableScript(t, self, "old")
+	prevSelf := portableSelfPathFn
+	t.Cleanup(func() { portableSelfPathFn = prevSelf })
+	portableSelfPathFn = func() string { return self }
+
+	var out strings.Builder
+	err := portableInstall(context.Background(), &out, p, "v1.2.0")
+	if err == nil {
+		t.Fatalf("an update whose provenance check failed was installed:\n%s", out.String())
+	}
+	want := "v1.2.0 " + proxyBinary + "_v1.2.0_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz"
+	if len(f.provenanceChecked) != 1 || f.provenanceChecked[0] != want {
+		t.Errorf("provenance was checked for %q, want exactly [%q]", f.provenanceChecked, want)
+	}
+	if got := runPortableScript(t, self); got != "old" {
+		t.Errorf("after a refused update %s prints %q, want \"old\"", self, got)
+	}
+}
+
+// TestProvenanceTUFOptions_PortableKeepsTheCacheOffDisk. The check's trusted root is
+// cached under ~/.sigstore by default, a write outside the portable directory; portable
+// mode keeps it in memory instead, and an installed Cortex keeps its cache.
+func TestProvenanceTUFOptions_PortableKeepsTheCacheOffDisk(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+
+	portableReq = portable.Request{}
+	if provenanceTUFOptions().DisableLocalCache {
+		t.Error("an installed Cortex lost its TUF cache: portable mode is off")
+	}
+	portableReq = portable.Request{On: true}
+	if !provenanceTUFOptions().DisableLocalCache {
+		t.Error("portable mode caches the Sigstore trusted root under ~/.sigstore, a write " +
+			"outside the one directory it promised to write")
+	}
+}
+
+// TestPortableUpdate_ToMustBeAReleaseTag: the tag goes into a file name in the stage and a
+// URL path, so it is held to releaseTag the way `cortex update --ref` is.
+func TestPortableUpdate_ToMustBeAReleaseTag(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, bad := range []string{"0.10.4", "v1.2", "../v1.2.3", "v1.2.3/x"} {
+		var out, errOut strings.Builder
+		if code := runPortableUpdate([]string{"--to", bad}, &out, &errOut); code != 2 {
+			t.Errorf("--to %q: exit %d, want 2 (a usage error)\n%s", bad, code, errOut.String())
+		}
+		if _, err := os.Stat(portable.DirName); err == nil {
+			t.Fatalf("--to %q created %s before refusing", bad, portable.DirName)
+		}
+	}
+}
+
+// TestPortableUpdate_BeforeTheFirstRunLeavesNoDirectory. An update before the first run
+// needs the directory for its stage. Left behind holding only the stamp, it was a
+// directory `cortex --portable` refused to adopt and `cortex --portable rm` refused to
+// delete, since neither could prove Cortex made it.
+func TestPortableUpdate_BeforeTheFirstRunLeavesNoDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the swap is a rename of the running executable, which Windows refuses")
+	}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
+	f.install(t)
+	portableFixedNow(t, now)
+	setPortableVersionForTest(t, "v1.1.0")
+	run := t.TempDir()
+	t.Chdir(run)
+	self := filepath.Join(run, "cortex")
+	writePortableScript(t, self, "old")
+	prevSelf := portableSelfPathFn
+	t.Cleanup(func() { portableSelfPathFn = prevSelf })
+	portableSelfPathFn = func() string { return self }
+
+	for _, c := range []struct {
+		name string
+		err  error
+	}{{"a successful update", nil}, {"a failed update", fmt.Errorf("refused")}} {
+		f.provenanceErr = c.err
+		var out, errOut strings.Builder
+		runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut)
+		if _, err := os.Lstat(filepath.Join(run, portable.DirName)); err == nil {
+			ents, _ := os.ReadDir(filepath.Join(run, portable.DirName))
+			t.Errorf("%s before the first run left %s behind (%d entries), with no descriptor:\n%s%s",
+				c.name, portable.DirName, len(ents), out.String(), errOut.String())
+		}
+	}
+}
+
+// TestPortableUpdate_RefusesADirectoryItDidNotMake. A directory with that name and no
+// descriptor is somebody else's; an update must not stage or stamp inside it.
+func TestPortableUpdate_RefusesADirectoryItDidNotMake(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	dir := filepath.Join(run, portable.DirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut strings.Builder
+	if code := runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut); code != 1 {
+		t.Errorf("exit %d, want 1\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), portable.DescriptorFile) {
+		t.Errorf("the refusal does not name the missing %s:\n%s", portable.DescriptorFile, errOut.String())
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Errorf("the update wrote into a directory it did not make: %v", ents)
+	}
+}
+
+// TestPortableAsk_OneReaderAnswersEveryQuestion. One run can ask twice -- create the
+// directory, then install an update -- from one stdin. A bufio.Scanner per question
+// reads ahead a whole buffer, so from a pipe the first question used up the second
+// answer and the update prompt saw EOF. A terminal hides that: each read returns a line.
+func TestPortableAsk_OneReaderAnswersEveryQuestion(t *testing.T) {
+	// An io.Reader that is not a *bufio.Reader, the way a pipe is, holding both answers.
+	pipe := bufio.NewReader(io.MultiReader(strings.NewReader("y\nyes\n")))
+	var out strings.Builder
+	for i, want := range []bool{true, true} {
+		ok, asked := portableAsk(&out, pipe, "? ")
+		if !asked || ok != want {
+			t.Fatalf("question %d: ok=%v asked=%v, want ok=%v asked=true: an earlier question "+
+				"read this one's answer", i+1, ok, asked, want)
+		}
+	}
+	if _, asked := portableAsk(&out, pipe, "? "); asked {
+		t.Error("a third question found an answer where the pipe had none left")
+	}
+	// The last line need not end in a newline.
+	if ok, asked := portableAsk(&out, bufio.NewReader(strings.NewReader("y")), "? "); !ok || !asked {
+		t.Errorf("an answer without a trailing newline: ok=%v asked=%v", ok, asked)
+	}
 }

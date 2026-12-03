@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/config"
@@ -190,4 +192,59 @@ func TestPortableConfig_BuildsAPipelineInThisBinary(t *testing.T) {
 		t.Fatalf("this build cannot start the config it generates: %v\n\n%s", err, body)
 	}
 	pipe.Stop(t.Context())
+}
+
+// TestSetupPortable_AReusedDirectoryKeepsItsPortBlock. A reused directory keeps its
+// config, and the config holds the addresses. The first cut wrote THIS run's block into
+// the listing and the descriptor anyway, so a directory made with --portable-port-base
+// and restarted without it bound one block while `exec`, `env` and `observe` looked in
+// another -- or found a different Cortex there.
+func TestSetupPortable_AReusedDirectoryKeepsItsPortBlock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	moved := portable.PortsFrom(49200)
+	var out strings.Builder
+	first, err := setupPortable(&out, strings.NewReader(""), true, moved, true, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("first run: %v\n%s", err, out.String())
+	}
+	if first.Ports != moved {
+		t.Fatalf("first run uses %+v, want the requested %+v", first.Ports, moved)
+	}
+
+	// Restarted with no flag: the block the config binds, everywhere.
+	out.Reset()
+	again, err := setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, out.String())
+	}
+	if again.Ports != moved {
+		t.Errorf("a reused directory runs with %+v, want the block its config was written with, %+v",
+			again.Ports, moved)
+	}
+	d, err := portable.ReadDescriptor(again.Paths.Descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.PortBase != moved.Base {
+		t.Errorf("the descriptor records port_base %d and the config binds %d: every client "+
+			"reads the descriptor, so it would look for the proxy in the wrong place", d.PortBase, moved.Base)
+	}
+	if want := fmt.Sprintf("ports %d-%d", moved.Base, moved.Health); !strings.Contains(out.String(), want) {
+		t.Errorf("the listing does not say %q:\n%s", want, out.String())
+	}
+
+	// Restarted with a DIFFERENT flag: refused, not silently ignored.
+	out.Reset()
+	_, err = setupPortable(&out, strings.NewReader(""), true, portable.PortsFrom(49300), true, portable.Request{On: true})
+	if err == nil {
+		t.Fatal("--portable-port-base 49300 on a directory written for 49200 was accepted, and " +
+			"would have been ignored")
+	}
+	if !strings.Contains(err.Error(), portable.ConfigFile) {
+		t.Errorf("the refusal does not name the config to delete: %v", err)
+	}
+	// The same flag again is fine.
+	if _, err := setupPortable(&out, strings.NewReader(""), true, moved, true, portable.Request{On: true}); err != nil {
+		t.Errorf("repeating the directory's own --portable-port-base was refused: %v", err)
+	}
 }

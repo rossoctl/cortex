@@ -16,6 +16,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -466,10 +467,11 @@ func serve(args []string) int {
 	// `--portable=false` is distinguishable from the flag being absent -- and that is
 	// what makes "the flag decides, in both directions" implementable at all. Same
 	// mechanism, and the same reason, as metricsPushGiven on the line above.
-	portableGiven := false
+	portableGiven, portablePortBaseGiven := false, false
 	fs.Visit(func(f *flag.Flag) {
 		metricsPushGiven = metricsPushGiven || f.Name == "metrics-push"
 		portableGiven = portableGiven || f.Name == portable.FlagName
+		portablePortBaseGiven = portablePortBaseGiven || f.Name == "portable-port-base"
 	})
 	if *supervise {
 		// Before anything binds: this process starts a child that does the real work.
@@ -591,8 +593,11 @@ func serve(args []string) int {
 		if why := portable.ValidPortBase(*portablePortBase); why != "" {
 			log.Fatalf("--portable-port-base %d: %s", *portablePortBase, why)
 		}
-		res, serr := setupPortable(os.Stdout, os.Stdin, *portableYes,
-			portable.PortsFrom(*portablePortBase), portableReq)
+		// ONE reader for every question this run asks, so piped answers are read one line
+		// per question rather than the first question's buffer swallowing the rest.
+		portableStdin := bufio.NewReader(os.Stdin)
+		res, serr := setupPortable(os.Stdout, portableStdin, *portableYes,
+			portable.PortsFrom(*portablePortBase), portablePortBaseGiven, portableReq)
 		if serr != nil {
 			log.Fatalf("%v", serr)
 		}
@@ -604,7 +609,7 @@ func serve(args []string) int {
 		// throughout, so the terminal, the signals and the shell's job all carry over.
 		// Replacing the binary under an already-serving instance holds five pinned
 		// ports and is a different problem.
-		if code, done := portableUpdateCheck(os.Stdout, os.Stdin, res.Paths, *portableYes); done {
+		if code, done := portableUpdateCheck(os.Stdout, portableStdin, res.Paths, *portableYes); done {
 			return code
 		}
 		portableMode = true

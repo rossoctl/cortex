@@ -1,14 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
+	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/portable"
 )
@@ -65,7 +64,13 @@ type portableSetupResult struct {
 // --yes too, so a CI log shows what was made.
 //
 // stdin is a parameter so a test can answer; yes skips the question but not the listing.
-func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.Ports, req portable.Request) (portableSetupResult, error) {
+//
+// ports is the block --portable-port-base asked for, and portsGiven whether it was given
+// at all. A REUSED DIRECTORY KEEPS ITS CONFIG, and the config holds the addresses, so the
+// block a reused directory binds is the one it was created with -- not the flag's. The
+// listing, the descriptor and therefore every client (`exec`, `env`, `observe`) take that
+// block too, and a flag naming a different one is refused rather than silently ignored.
+func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.Ports, portsGiven bool, req portable.Request) (portableSetupResult, error) {
 	pwd, err := os.Getwd()
 	if err != nil {
 		return portableSetupResult{}, fmt.Errorf("portable mode: cannot determine the working directory: %w", err)
@@ -90,6 +95,19 @@ func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.P
 	existing, err := portableDirState(p)
 	if err != nil {
 		return portableSetupResult{}, err
+	}
+	if existing.ours {
+		if _, cerr := os.Stat(p.Config); cerr == nil {
+			if portsGiven && ports.Base != existing.ports.Base {
+				return portableSetupResult{}, fmt.Errorf("portable mode: --portable-port-base %d, but "+
+					"%s was written for ports %d-%d and a reused directory keeps its config, so the "+
+					"flag would be ignored and every client would look for the proxy in the wrong "+
+					"place. Run without the flag to use %d-%d, or delete %s to regenerate it for %d",
+					ports.Base, p.Config, existing.ports.Base, existing.ports.Health,
+					existing.ports.Base, existing.ports.Health, p.Config, ports.Base)
+			}
+			ports = existing.ports
+		}
 	}
 
 	printPortableListing(stdout, p, ports, req, existing)
@@ -124,6 +142,9 @@ type portableDirStateResult struct {
 	// configWrittenFor is the directory the existing config's paths point at, from the
 	// descriptor. Different from Paths.Dir means the directory was copied or moved.
 	configWrittenFor string
+	// ports is the block the descriptor records, which is the block the existing config
+	// was written with.
+	ports portable.Ports
 }
 
 // portableDirState reads what is already at the portable path, and refuses a directory
@@ -142,7 +163,7 @@ func portableDirState(p portable.Paths) (portableDirStateResult, error) {
 	}
 	d, derr := portable.ReadDescriptor(p.Descriptor)
 	if derr == nil {
-		return portableDirStateResult{ours: true, configWrittenFor: d.Dir}, nil
+		return portableDirStateResult{ours: true, configWrittenFor: d.Dir, ports: d.PortsOf()}, nil
 	}
 	if len(entries) == 0 {
 		return portableDirStateResult{}, nil // an empty directory is as good as none
@@ -191,15 +212,11 @@ To remove every trace afterwards:
 // so ModeCharDevice says yes to `cortex --portable < /dev/null` and the prompt is
 // printed to nobody. Distinguishing them needs an ioctl, which means a dependency this
 // repo's `go mod tidy -diff` gate would have to carry for one question.
+//
+// cli.PortableAsk is the same reader as the update offer's, so one *bufio.Reader passed to
+// both answers both from a pipe.
 func askPortable(stdout io.Writer, stdin io.Reader) (ok, asked bool) {
-	fmt.Fprint(stdout, "Create it? [y/N] ")
-	sc := bufio.NewScanner(stdin)
-	if !sc.Scan() {
-		fmt.Fprintln(stdout)
-		return false, false
-	}
-	ans := strings.ToLower(strings.TrimSpace(sc.Text()))
-	return ans == "y" || ans == "yes", true
+	return cli.PortableAsk(stdout, stdin, "Create it? [y/N] ")
 }
 
 // createPortableDir writes the directory. Every path it touches is inside p.Dir, and

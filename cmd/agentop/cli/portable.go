@@ -196,10 +196,13 @@ var portableUpdateUsage = `cortex --portable update - replace this binary with a
 Usage:
   cortex --portable update [--check] [--list] [--to VERSION] [--force] [--yes]
 
-Downloads the release tarball, checks its SHA-256 against the release's checksums.txt,
+Downloads the release tarball, checks its SHA-256 against the release's checksums.txt
+and its build provenance against the release workflow (the same Sigstore check
+` + "`cortex update`" + ` runs, with the trusted root kept in memory rather than ~/.sigstore),
 and replaces the running binary, keeping the previous one as <binary>-old. It stages the
 download INSIDE the portable directory, so this command writes nothing outside it except
-the binary it replaces - which it names before it does.
+the binary it replaces - which it names before it does. Run before the first
+` + "`cortex --portable`" + `, it removes the directory it staged in again.
 
 A portable binary has no package manager behind it, so a run also looks for a newer
 release about once a day (every 20h, stamped in ` + portable.UpdateStampFile + ` inside the
@@ -244,6 +247,14 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableUpdateUsage)
 		return 2
 	}
+	if *to != "" && !releaseTag.MatchString(*to) {
+		// Checked here, not left to the download: the tag goes into a file name in the
+		// stage and a URL path, and a typo such as "0.10.4" is a usage error rather than
+		// a 404 from the release server.
+		_, _ = fmt.Fprintf(stderr, "cortex: --to %q is not a release tag (want vX.Y.Z, such as "+
+			"v0.10.4)\n%s", *to, portableUpdateUsage)
+		return 2
+	}
 	if *check && *force {
 		_, _ = fmt.Fprintf(stderr, "cortex: --check does not install anything, so --force means "+
 			"nothing with it\n%s", portableUpdateUsage)
@@ -272,10 +283,18 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	}
 	// The directory may not exist yet: somebody can update before their first run. The
 	// stage needs somewhere to live, and it must still be inside the directory rather
-	// than in the system temp area.
-	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+	// than in the system temp area -- so a directory this command creates is one it
+	// REMOVES again, and it writes no stamp there. Left behind, it would hold a stamp and
+	// no descriptor, which is a directory `cortex --portable` refuses to adopt and
+	// `cortex --portable rm` refuses to delete, because neither can prove Cortex made it.
+	// An existing directory without a descriptor is refused for the same reason.
+	created, err := portableUpdateDir(p)
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
 		return 1
+	}
+	if created {
+		defer func() { _ = os.Remove(p.Dir) }()
 	}
 
 	tag := *to
@@ -316,13 +335,37 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	// The stamp is written here too, so a successful deliberate update does not leave the
-	// next start asking about a release it has just installed.
-	portableWriteStamp(p.Stamp)
-	if err := portableInstall(ctx, stdout, p, tag, false); err != nil {
+	// next start asking about a release it has just installed -- but only into a
+	// directory that outlives this command.
+	if !created {
+		portableWriteStamp(p.Stamp)
+	}
+	if err := portableInstall(ctx, stdout, p, tag); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cortex --portable update: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// portableUpdateDir makes sure the portable directory exists for an update's stage, and
+// reports whether it had to create it. An existing directory must carry a descriptor this
+// version can read: anything else is a directory Cortex cannot prove it made, and an
+// update must not write into it.
+func portableUpdateDir(p portable.Paths) (created bool, err error) {
+	if _, serr := os.Stat(p.Dir); errors.Is(serr, os.ErrNotExist) {
+		if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+			return false, err
+		}
+		return true, nil
+	} else if serr != nil {
+		return false, serr
+	}
+	if _, derr := portable.ReadDescriptor(p.Descriptor); derr != nil {
+		return false, fmt.Errorf("%s exists and has no %s that this version can read, so Cortex "+
+			"cannot tell that it created it, and will not stage an update inside it. Move or "+
+			"remove that directory, or run from another one", p.Dir, portable.DescriptorFile)
+	}
+	return false, nil
 }
 
 // portableListReleases prints the published releases, newest first.

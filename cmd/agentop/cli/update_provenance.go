@@ -20,16 +20,33 @@ import (
 // attestationsAPI is the GitHub attestations endpoint; the key is "sha256:<hex>".
 var attestationsAPI = "https://api.github.com/repos/rossoctl/cortex/attestations/"
 
-// provenanceTrustedMaterial loads the Sigstore public-good trusted root (TUF, cached under ~/.sigstore).
+// provenanceTrustedMaterial loads the Sigstore public-good trusted root (TUF, cached under
+// ~/.sigstore, except in portable mode).
 var provenanceTrustedMaterial = func() (root.TrustedMaterial, error) {
-	// The TUF fetch takes no context, its default client has no timeout, and
-	// installRelease catches Ctrl-C: without this a stalled connection hangs the update.
+	return root.FetchTrustedRootWithOptions(provenanceTUFOptions())
+}
+
+// provenanceTUFOptions is the TUF client's configuration.
+//
+// The TUF fetch takes no context, its default client has no timeout, and installRelease
+// catches Ctrl-C: without the timeout a stalled connection hangs the update.
+//
+// IN PORTABLE MODE THE CACHE IS OFF. tuf.DefaultOptions caches the root under
+// ~/.sigstore, which is a write outside the one directory portable mode promised to
+// write -- and skipping the provenance check to avoid that write would leave a
+// self-update that replaces the executable on a same-origin checksums.txt match alone.
+// DisableLocalCache keeps the metadata in memory, so every portable update fetches the
+// root afresh and verifies it the same way an installed Cortex does.
+func provenanceTUFOptions() *tuf.Options {
 	opts := tuf.DefaultOptions()
 	opts.RepositoryBaseURL = tufMirror
 	f := fetcher.NewDefaultFetcher()
 	f.SetHTTPClient(&http.Client{Timeout: tufFetchTimeout})
 	opts.Fetcher = f
-	return root.FetchTrustedRootWithOptions(opts)
+	if portableReq.On {
+		opts.DisableLocalCache = true
+	}
+	return opts
 }
 
 // tufMirror and tufFetchTimeout are the TUF repository and the limit on each of its
