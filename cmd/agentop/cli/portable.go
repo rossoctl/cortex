@@ -34,6 +34,10 @@ var portableCommands = []string{"rm"}
 const portableNoYank = "yank is off in portable mode: it writes ~/.cortex/agentop-events, outside ./" +
 	portable.DirName
 
+// portableNoRename is what the viewer says when `r` is pressed in portable mode.
+const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/session-metadata.json, " +
+	"outside ./" + portable.DirName
+
 // portableWorks are the ordinary commands that know about portable mode: each reads the
 // portable instance's addresses from the descriptor and writes nothing outside the
 // directory. serve is not here because it is dispatched before this list is consulted.

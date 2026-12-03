@@ -213,6 +213,10 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	// colPicker is the Events pane's and can be left set after a message drops to Sessions, so it
 	// does not gate this (as with `/`).
 	if msg.String() == "r" && m.pane == paneSessions && m.editState.phase == editPhaseDone {
+		if m.noRename != "" {
+			m.refuse(m.noRename)
+			return nil
+		}
 		if id := m.selectedSessionID(); id != "" {
 			m.openRename(id)
 		}

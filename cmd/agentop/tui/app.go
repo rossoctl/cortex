@@ -381,6 +381,8 @@ func withGen(gen int, c tea.Cmd) tea.Cmd {
 type model struct {
 	// noYank is RunOptions.NoYank: why `y` is refused, or "" when it writes.
 	noYank string
+	// noRename is RunOptions.NoRename: why `r` is refused, or "" when it renames.
+	noRename string
 	// now is the clock event timestamps are measured against — today only the sessions
 	// pane's UPDATED column. nil means time.Now; see clock. The TUI's own timers (polls,
 	// flashes, retries) stay on the real clock whatever this is, because they measure the
@@ -3023,6 +3025,10 @@ type RunOptions struct {
 	// writes ~/.cortex/agentop-events/, which portable mode may not touch -- and it is
 	// the one writer the viewer has that does not come in through these options.
 	NoYank string
+	// NoRename, when set, is why `r` does not open: it is refused with this text. A
+	// nickname is saved to ~/.cortex/session-metadata.json by the TUI itself
+	// (saveNickname), like the yank, not through Save or Harvest.
+	NoRename string
 
 	// input replaces the terminal input, for tests only (nil: stdin, or the console when stdin
 	// is not a terminal, consoleInput). A test that wants no input at all passes an empty one.
@@ -3052,6 +3058,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 	m.updateFile = opts.UpdateFile
 	m.serviceInstall = opts.ServiceInstall
 	m.noYank = opts.NoYank
+	m.noRename = opts.NoRename
 	m.readUpdateNotice()
 	defer func() {
 		if m.activePF != nil {

@@ -919,6 +919,8 @@ func observeRunOptions(f observeFlags, endpoint, local string, localUp bool, pre
 //     Cleared, the viewer does not offer the edit at all.
 //   - `y` writes the focused event to ~/.cortex/agentop-events. That writer is inside
 //     the TUI rather than passed in, so NoYank turns it off by name.
+//   - `r` saves a session nickname to ~/.cortex/session-metadata.json, also from inside
+//     the TUI (saveNickname), so NoRename turns it off by name.
 func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	if !portableReq.On {
 		return
@@ -929,6 +931,7 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	opts.Harvest = nil
 	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
 	opts.NoYank = portableNoYank
+	opts.NoRename = portableNoRename
 }
 
 // updateNoticeInputs gives the update status file and whether the service unit

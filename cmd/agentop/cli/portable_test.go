@@ -286,6 +286,9 @@ func TestPortableObserve_TheViewerGetsNothingThatWritesHome(t *testing.T) {
 		if opts.NoYank == "" {
 			changed = append(changed, "y writes ~/.cortex/agentop-events")
 		}
+		if opts.NoRename == "" {
+			changed = append(changed, "r writes ~/.cortex/session-metadata.json")
+		}
 		after := portableFingerprint(t, home)
 		for p, v := range after {
 			if before[p] != v {
