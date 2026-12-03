@@ -94,6 +94,7 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
 	github.com/rossoctl/accountant v0.18.1-0.20261203101218-39fff624872a // indirect
+	github.com/rossoctl/accountant/host v0.18.1-0.20261203101218-39fff624872a // indirect
 	github.com/rossoctl/accountant/metrics v0.18.1-0.20261203101218-39fff624872a // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect

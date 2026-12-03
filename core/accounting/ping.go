@@ -20,7 +20,8 @@ import (
 const PingPurpose = event.PurposeKeepAlive
 
 // pingFactsCap and pingFactsTrimTo bound Host.pingFacts the way threadBillingCap bounds
-// threadBilling: one entry per (session, thread) that was pinged and has not yet made its next
+// billingMode (threadBilling's tier-bit half moved to accountant/host/record.TierStore,
+// accountant#150): one entry per (session, thread) that was pinged and has not yet made its next
 // priced request.
 const (
 	pingFactsCap    = threadBillingCap

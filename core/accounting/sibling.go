@@ -10,8 +10,9 @@ import (
 	"github.com/rossoctl/accountant"
 )
 
-// siblingsCap and siblingsTrimTo bound siblingStore over all sessions, the same way threadBilling
-// and the library's own Trackers are bounded (10,000 threads, trimmed to 9,000 by age).
+// siblingsCap and siblingsTrimTo bound siblingStore over all sessions, the same way billingMode
+// and the library's own Trackers are bounded (10,000 threads, trimmed to 9,000 by age) —
+// threadBilling's old single bound, now threadBillingCap/threadBillingTrimTo (accountant#150).
 // siblingThreadsCap bounds the threads of one session, so one busy session cannot push out the
 // others: a session past it drops its oldest thread. That thread can still be inside a 1h TTL. Then
 // it is a missed sibling, which overstates the rescue, as before this store.
