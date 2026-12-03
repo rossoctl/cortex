@@ -235,6 +235,22 @@ func TestToolRows_SortByDurationLostTool(t *testing.T) {
 	}
 }
 
+// An imported exchange's tools show no DURATION, so they do not move its group or get the mark.
+func TestToolRows_SortByDurationImportedTool(t *testing.T) {
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""))
+	events[0].Source, events[1].Source = importedSrc, importedSrc
+	events[3].Duration = 4400 * time.Millisecond
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{trTool(2, "long", "Bash", 12, 50, "")}})
+	m.sortCol, m.sortDesc = colDuration, true
+	m.rebuildEventsTable()
+	if got := exchangeResp(m.visibleRows[0]).Seq; got != 4 {
+		t.Errorf("row 0 is the exchange of seq %d, want 4: an imported tool must not move its group", got)
+	}
+	if i, _ := toolRowAt(t, m, "long"); m.visibleRows[i].keyMark {
+		t.Error("the imported exchange's tool has the key mark")
+	}
+}
+
 func TestToolRows_SortByDurationAscending(t *testing.T) {
 	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""), trExchange(3, 30, ""))
 	events[3].Duration, events[5].Duration = 4400*time.Millisecond, 3*time.Second
