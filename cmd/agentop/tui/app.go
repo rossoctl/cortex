@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/url"
@@ -675,9 +676,9 @@ type model struct {
 	flash      string
 	flashUntil time.Time
 	// flashSticky keeps the current flash up until the next keypress instead of
-	// expiring on flashUntil. Set only by setStickyFlash (yank), so every other
-	// flash producer keeps its timed behaviour.
+	// expiring on flashUntil: yank, refusals and errors (see notify).
 	flashSticky   bool
+	flashTone     flashTone
 	width, height int
 	// bodyHeight is the inner height available to panes (terminal height
 	// minus title + footer). Cached by layout() so rebuildEventsTable can
@@ -704,6 +705,11 @@ type model struct {
 	// cursor's row INDEX, and rather than indexing m.sessions because the rows are scoped and
 	// interleaved with cached-only entries, so position does not map back.
 	sessionRowIDs []string
+
+	// titleScroll scrolls the selected row's TITLE cell; see sessions_title_scroll.go.
+	titleScroll titleScroll
+	// noTitleScroll keeps every TITLE cell static. See WithoutTitleScroll.
+	noTitleScroll bool
 	eventsTbl     table.Model
 	pipelineTbl   table.Model
 	detailVp      viewport.Model
@@ -732,6 +738,11 @@ type model struct {
 	// detailAim is where Enter on a tool row puts the cursor once the tree holds it (#1795).
 	detailAim   *toolAim
 	searchInput textinput.Model
+	// renameID is the session `r` is naming while its prompt is open (rename.go); "" when closed.
+	renameID    string
+	renameInput textinput.Model
+	// saves are the nickname saves, in flight or done (rename.go); nil before the first.
+	saves *nicknameSaves
 
 	// visibleRows holds the eventRow for each rendered row in eventsTbl —
 	// one per network message. Populated by rebuildEventsTable so
@@ -973,6 +984,12 @@ type Option func(*model)
 // shift here every session would read as days old and render as an absolute date.
 func WithClock(fn func() time.Time) Option {
 	return func(m *model) { m.now = fn }
+}
+
+// WithoutTitleScroll keeps the selected row's TITLE cell static. No production caller: the
+// README demo needs the same frame on each run, and its pump waits for the ticks to stop.
+func WithoutTitleScroll() Option {
+	return func(m *model) { m.noTitleScroll = true }
 }
 
 // clock is the instant event timestamps are measured against. See model.now.
@@ -1388,6 +1405,7 @@ func (m *model) snapshotCmd(id string) tea.Cmd {
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	before, reserved := m.pane, m.spendDrawerReservesRows()
 	next, cmd := m.update(msg)
+	cmd = tea.Batch(cmd, m.armTitleScroll())
 	if m.spendDrawerReservesRows() != reserved {
 		// The drawer's rows depend on the pane now, and no other layout() call sees every pane change.
 		m.layout()
@@ -1469,6 +1487,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pane == paneEvents {
 			m.rebuildEventsTable()
 		}
+		return m, nil
+
+	case nicknameSavedMsg:
+		m.nicknameSaved(msg)
 		return m, nil
 
 	case harvestedMsg:
@@ -1554,6 +1576,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.sessionsData = map[string]SessionMetadata{}
 			}
 			for id, meta := range msg.meta {
+				// The nickname is the person's, set here (rename.go) and never by a harvest: one that
+				// started before a rename or a clear carries the old one, so a known session keeps
+				// the viewer's own.
+				if known, ok := m.sessionsData[id]; ok {
+					meta.Nickname = known.Nickname
+				}
 				m.sessionsData[id] = meta
 			}
 			// Repaint what names sessions. The sessions table is the only place a title is
@@ -1607,7 +1635,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.err != nil:
 			// The `A` press cannot open a pane whose contents failed to load, and it must not
 			// fail silently either.
-			m.setFlash("agents: " + msg.err.Error())
+			m.fail("agents: " + msg.err.Error())
 		default:
 			// msg.from, not m.pane: the caller was resolved when `A` was pressed, and this
 			// runs a round trip later. See agentRowsLoadedMsg.from.
@@ -1702,6 +1730,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case timelineTickMsg:
 		return m, m.handleTimelineTick(msg)
+
+	case titleScrollMsg:
+		return m, m.handleTitleScroll(msg)
 
 	case usageTickMsg:
 		// Stop when the pane loses focus, and drop ticks from a previous visit:
@@ -1856,7 +1887,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case catalogLoadedMsg:
 		if msg.err != nil {
-			m.setFlash("catalog fetch failed: " + msg.err.Error())
+			m.fail("catalog fetch failed: " + msg.err.Error())
 			return m, nil
 		}
 		m.catalog = msg.catalog
@@ -1927,7 +1958,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Older than the tail the snapshot holds: say so rather than leave the cursor
 				// somewhere the operator did not ask for.
 				m.revealSeq, m.revealSess = 0, ""
-				m.setFlash("that event is older than the loaded tail — the first row loads earlier pages")
+				m.refuse("that event is older than the loaded tail — the first row loads earlier pages")
 			}
 		}
 		// AND THE SESSIONS ROW, because the rebase above changed this session's CTX(1M)
@@ -2066,7 +2097,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.revealSess == strings.TrimPrefix(msg.where, "snapshot ") {
 				m.revealSeq, m.revealSess = 0, ""
 			}
-			m.setFlash(msg.where + " failed: " + msg.err.Error())
+			m.fail(msg.where + " failed: " + msg.err.Error())
 			// A failed tail snapshot has to re-arm [t] and leave the paged window
 			// described as it stands, rather than stranding the operator on a middle
 			// page whose footer claims a refresh is under way.
@@ -2312,7 +2343,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			)
 			if mErr != nil {
 				if bg {
-					m.setFlash("hot-reload failed: " + reason + "; rollback build failed too")
+					m.fail("hot-reload failed: " + reason + "; rollback build failed too")
 					m.editState = editState{phase: editPhaseDone}
 					return m, nil
 				}
@@ -2343,10 +2374,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		rbTarget := describeTarget(m.editState.store)
 		if bg {
 			if msg.Err != nil {
-				m.setFlash("hot-reload failed: " + msg.ReloadErr +
+				m.fail("hot-reload failed: " + msg.ReloadErr +
 					"; rollback failed: " + msg.Err.Error())
 			} else {
-				m.setFlash("hot-reload failed: " + msg.ReloadErr +
+				m.fail("hot-reload failed: " + msg.ReloadErr +
 					"; rolled back to previous " + rbTarget.Noun)
 			}
 			m.editState = editState{phase: editPhaseDone}
@@ -2710,9 +2741,8 @@ func (m *model) paneContent() (title, body string) {
 		title += m.scopeSuffix(m.agentScope, m.projectScope)
 		body = m.usageBody()
 	case paneAgents:
-		// The window is in the title because the figures are a day's, not a lifetime's, and
-		// this pane has no window cycle of its own to make that discoverable.
-		title = fmt.Sprintf("%s · %s · agents · %s", m.appName(), m.endpoint, m.agentsWindowLabel())
+		// No window here: the COST column header and the footer's `w` hint already name it.
+		title = fmt.Sprintf("%s · %s · agents", m.appName(), m.endpoint)
 		// THE HIGHLIGHTED ROW, not the committed scope: the band and the drawer follow the
 		// cursor here (spendScopeAgent), so the row is what every figure on screen describes.
 		// It used to name the committed scope, which put "scoped to claude-code" over a band
@@ -2753,6 +2783,9 @@ func (m *model) paneContent() (title, body string) {
 	}
 	if m.searching && m.searchPane != targetHelp {
 		body = m.searchPromptView() + "\n" + body
+	}
+	if m.renameID != "" && m.pane == paneSessions {
+		body = m.renameInput.View() + "\n" + body
 	}
 	return title, body
 }
@@ -2975,6 +3008,10 @@ type RunOptions struct {
 	UpdateFile string
 	// ServiceInstall is true when the laptop service unit exists.
 	ServiceInstall bool
+
+	// input replaces the terminal input, for tests only (nil: stdin, or the console when stdin
+	// is not a terminal, consoleInput). A test that wants no input at all passes an empty one.
+	input io.Reader
 }
 
 // Run starts the bubbletea program. See RunOptions for mode selection.
@@ -3036,10 +3073,31 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// terminal in its default state.
 	fmt.Fprint(os.Stdout, ansi.ResetModeAutoWrap)
 	defer fmt.Fprint(os.Stdout, ansi.SetModeAutoWrap)
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx))
+	popts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx)}
+	input := opts.input
+	if input == nil {
+		input = consoleInput() // Windows, stdin redirected: see console_windows.go (#2158)
+	}
+	if input != nil {
+		popts = append(popts, tea.WithInput(input))
+	}
+	p := tea.NewProgram(m, popts...)
 	_, err := p.Run()
+	// A rename still waiting on the metadata lock would die with the process: wait a little,
+	// then say so. The alt screen is down by now, so the warning reaches the terminal.
+	if !m.saves.wait(renameQuitWait) {
+		fmt.Fprintln(os.Stderr, "agentop: a session rename was still waiting for "+
+			"~/.cortex/session-metadata.json (another harvest holds it) and may not have been saved")
+	}
+	// A save that failed after the viewer quit never reached its flash: say it here.
+	for _, e := range m.saves.unreported() {
+		fmt.Fprintln(os.Stderr, "agentop: "+e)
+	}
 	return err
 }
+
+// renameQuitWait is how long quitting waits for a rename's save.
+const renameQuitWait = 3 * time.Second
 
 // shortHost renders an endpoint for a cramped footer: "http://localhost:9094"
 // becomes "localhost:9094". Display only — never used to dial.

@@ -106,27 +106,38 @@ func TestSearchDoc_TheCurrentRowSurvivesARedrawOfTheSameText(t *testing.T) {
 // narrower terminal, and Update is synchronous, so the whole TUI froze.
 //
 // GROWTH, NOT A TIME: CI runs under -race, which makes this ~20x slower than a laptop, so no one
-// bound fits both. Four times the line is about four times the work when the render is linear and
-// about sixteen when it is quadratic, on any machine.
+// bound fits both. Eight times the line is about eight times the work when the render is linear
+// and about sixty-four when it is quadratic, on any machine.
+//
+// A BOUND FAR FROM BOTH (#2165): with 4x the line and a bound of 8, one class of CI runner grew a
+// correct render about 8x and failed now and then, and a real regression took minutes under
+// -race. So 8x the line, small lines, and a bound of 24: about 3x above a correct render's
+// growth (7x measured) and 2x below the bug's (50x), and a regression fails in seconds. The two
+// sizes are still timed in turn, best of 5 each, so both see the same load. The ratio is logged,
+// so CI's runners show where they sit.
 func TestSearchDoc_RenderIsLinearInALongLine(t *testing.T) {
-	render := func(n int) time.Duration {
-		line := `  "completion": "` + strings.Repeat("filler words here ", n) + `",`
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			var d searchDoc
-			d.setLines([]string{line}, 200)
-			start := time.Now()
-			d.render("words")
-			best = min(best, time.Since(start)) // timing: measures how the cost scales
-			if len(d.matches) == 0 {
-				t.Fatal("no matches")
-			}
+	line := func(n int) string { return `  "completion": "` + strings.Repeat("filler words here ", n) + `",` }
+	smallLine, largeLine := line(500), line(4000)
+	render := func(l string) time.Duration {
+		var d searchDoc
+		d.setLines([]string{l}, 200)
+		start := time.Now()
+		d.render("words")
+		took := time.Since(start) // timing: measures how the cost scales
+		if len(d.matches) == 0 {
+			t.Fatal("no matches")
 		}
-		return best
+		return took
 	}
-	small, large := render(3000), render(12000)
-	if growth := float64(large) / float64(small); growth > 8 {
-		t.Errorf("4x the line took %.1fx the time (%v → %v): render is not linear", growth, small, large)
+	small, large := time.Duration(1<<63-1), time.Duration(1<<63-1)
+	for range 5 {
+		small = min(small, render(smallLine))
+		large = min(large, render(largeLine))
+	}
+	growth := float64(large) / float64(max(small, time.Microsecond))
+	t.Logf("8x the line took %.1fx the time (%v → %v)", growth, small, large)
+	if growth > 24 {
+		t.Errorf("8x the line took %.1fx the time (%v → %v): render is not linear", growth, small, large)
 	}
 }
 

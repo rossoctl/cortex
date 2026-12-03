@@ -556,7 +556,7 @@ func pairCalls(events []model.SessionEvent) []call {
 			// A side call carries the agent's whole context to ask for a status line or an
 			// away recap, so it is not the agent working. An imported transcript has no such
 			// calls to tell apart.
-			if !ok || (!e.Imported() && isSideCall(e.Inference)) {
+			if !ok || (!e.Imported() && IsSideCall(e.Inference)) {
 				continue
 			}
 			byReq[e.RequestID] = len(calls)
@@ -624,7 +624,7 @@ const progressPrompt = "Describe your most recent action in 3-5 words"
 // recaps of an unchanged conversation read as a retry: 74 hours of it on one session.
 const recapPrompt = "The user stepped away and is coming back"
 
-// isSideCall drops a call that is not an agent's work. The no-tools rule is Claude Code only
+// IsSideCall drops a call that is not an agent's work. The no-tools rule is Claude Code only
 // (AgentRole set): it holds because Claude always sends a manifest on real turns, while another
 // client's tool-less calls (Bob's security classifier) are real turns with real cost. The prompt
 // literals run for every client: they match Claude's own progress and recap prompt text, which
@@ -633,7 +633,7 @@ const recapPrompt = "The user stepped away and is coming back"
 //
 // SKIPS TRAILING SYSTEM MESSAGES, NOT NON-USER ONES: Claude Code appends a system message after
 // the prompt, and the message the literals must be tested against is the last non-system one.
-func isSideCall(inf *model.InferenceExtension) bool {
+func IsSideCall(inf *model.InferenceExtension) bool {
 	if inf.AgentRole != "" && len(inf.Tools) == 0 && inf.ToolCount == 0 {
 		return true
 	}

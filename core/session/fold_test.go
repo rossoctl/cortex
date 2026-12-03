@@ -51,15 +51,15 @@ func foldFixture(t *testing.T) []pipeline.SessionEvent {
 	}
 	var evs []pipeline.SessionEvent
 	evs = append(evs, turn("fix the flaky test in the session store", 1200,
-		event.Event{CostUSD: 0.25, Settled: true, Provenance: "configured",
-			Avoided: []event.Saving{{Component: "tool-prune", TokensAvoided: 100, USD: 0.01, Tier: "input"}}}, claude)...)
+		event.Event{CostUSD: 0.25, Settled: true, Provenance: "configured", InteractionUSD: 0.004,
+			Avoided: []event.Saving{{Basis: event.BasisUSD, Component: "tool-prune", TokensAvoided: 100, USD: 0.01, Tier: "input"}}}, claude)...)
 	evs = append(evs, turn("now explain why it was flaky", 800,
 		event.Event{CostUSD: 0.03, Settled: true, Currency: "Bobcoins"}, bob)...)
 	evs = append(evs, pipeline.SessionEvent{Phase: pipeline.SessionDenied,
 		Plugins: costRecord(t, event.Event{CostUSD: 0.05, Settled: true, Provenance: "authoritative"})})
 	evs = append(evs, turn("and the third thing", 0,
-		event.Event{Source: event.SourceUsageFallback,
-			Avoided: []event.Saving{{Component: "tool-prune", TokensAvoided: 200, USD: 0.02, Tier: "input"}}}, claude)...)
+		event.Event{Source: event.SourceUsageFallback, InteractionUSD: -0.001,
+			Avoided: []event.Saving{{Basis: event.BasisUSD, Component: "tool-prune", TokensAvoided: 200, USD: 0.02, Tier: "input"}}}, claude)...)
 	// A main-agent turn with a tool manifest, so the fixture carries a CTX figure.
 	evs = append(evs, pipeline.SessionEvent{Phase: pipeline.SessionResponse, Client: claude,
 		At: time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC),
@@ -137,8 +137,12 @@ func TestSummaryFold_ResumesFromJSON(t *testing.T) {
 	w, g := whole.Summary("s1"), resumed.Summary("s1")
 	if w.EventCount != g.EventCount || w.Title != g.Title || w.Agent != g.Agent || w.TotalTokens != g.TotalTokens ||
 		w.CostMicros != g.CostMicros || w.AvoidedMicros != g.AvoidedMicros || !slices.Equal(w.Currencies, g.Currencies) ||
-		w.InferenceHost != g.InferenceHost {
+		w.InferenceHost != g.InferenceHost || w.InteractionMicros != g.InteractionMicros {
 		t.Fatalf("resumed = %+v\nwhole   = %+v", g, w)
+	}
+	// The interaction is signed and survives the JSON: 0.004 - 0.001 (rossoctl/cortex#2139).
+	if g.InteractionMicros != 3_000 {
+		t.Errorf("resumed InteractionMicros = %d, want 3000", g.InteractionMicros)
 	}
 }
 
@@ -245,5 +249,19 @@ func TestSummaryFold_UnmarshalFoldsRetiredAgentSpellings(t *testing.T) {
 				t.Errorf("agent %q: label = %q, want it unchanged", a.name, a.label)
 			}
 		}
+	}
+}
+
+// The archive re-folds a session's history from its segments (foldSegments → SummaryFold.Add).
+// A saving archived before the accountant has no basis, and is dollars: the re-fold counts it as
+// the ledger does.
+func TestSummaryFold_CountsALegacySavingWithNoBasis(t *testing.T) {
+	f := NewSummaryFold()
+	f.Add("s1", &pipeline.SessionEvent{Phase: pipeline.SessionResponse, Plugins: map[string]json.RawMessage{
+		event.Key: json.RawMessage(`{"cost_usd":0.05,"settled":true,"avoided":[{"component":"tool-prune",` +
+			`"tokensAvoided":10210,"usd":0.00388,"tier":"cache_read","estimated":true}]}`),
+	}})
+	if got := f.Summary("s1").AvoidedMicros; got != 3_880 {
+		t.Errorf("AvoidedMicros = %d, want 3880 from the legacy saving", got)
 	}
 }

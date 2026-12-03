@@ -1,4 +1,7 @@
 version: 2
+# Every entry groups all its version updates into one weekly PR. Separate PRs on one
+# go.sum conflict when one of them merges, and each rebase runs full CI again: in
+# Oct-Nov 2026, 98 Dependabot PRs ran CI 310 times, 193 of them for /core.
 updates:
   # GitHub Actions
   - package-ecosystem: github-actions
@@ -9,6 +12,9 @@ updates:
       codeql-action:
         patterns:
           - "github/codeql-action/*"
+      # A dependency joins the first group that matches, so CodeQL stays above.
+      actions:
+        patterns: ["*"]
 
   # Go - core (the shared library — pulled in by every cmd/* binary
   # via replace directives, so updates here flow into everything).
@@ -16,6 +22,9 @@ updates:
     directory: /core
     schedule:
       interval: weekly
+    groups:
+      core:
+        patterns: ["*"]
     ignore:
       # gobwas/glob v1 is a breaking API change, not just the engine rewrite
       # its release notes describe: Compile went from returning the Glob
@@ -53,6 +62,9 @@ updates:
     directory: /cmd/cortex
     schedule:
       interval: weekly
+    groups:
+      cmd-cortex:
+        patterns: ["*"]
     ignore:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
@@ -61,10 +73,19 @@ updates:
       # v1.8+ is gated on the Go 1.27 move.
       - dependency-name: "github.com/maximhq/bifrost/core"
         versions: [">=1.8.0"]
+      # Indirect via cmd/agentop, which cortex links for `cortex`.
+      # Same range and same reason as the cmd/agentop entry below: go-tuf
+      # v2.5.0 needs Go 1.27. This entry has to exist separately, because a
+      # bump arriving through cortex's own go.mod would not consult that one.
+      - dependency-name: "github.com/theupdateframework/go-tuf/v2"
+        versions: [">=2.5.0"]
   - package-ecosystem: gomod
     directory: /cmd/cortex-envoy
     schedule:
       interval: weekly
+    groups:
+      cmd-cortex-envoy:
+        patterns: ["*"]
     ignore:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
@@ -78,22 +99,36 @@ updates:
     directory: /cmd/agentop
     schedule:
       interval: weekly
+    groups:
+      cmd-agentop:
+        patterns: ["*"]
     ignore:
       # See the core entry above for why glob v1 is blocked.
       - dependency-name: "github.com/gobwas/glob"
         update-types: ["version-update:semver-major"]
+      # go-tuf v2.5.0 and later need go 1.27, and so does the sigstore v1.11.3
+      # that v2.5.0 brings in (#2269). That is part of the Go 1.27 move in the
+      # bifrost entry above. Drop this range when that move is made.
+      - dependency-name: "github.com/theupdateframework/go-tuf/v2"
+        versions: [">=2.5.0"]
 
   # Go - storage backends (direct deps: go-redis, miniredis)
   - package-ecosystem: gomod
     directory: /core/storage/redis
     schedule:
       interval: weekly
+    groups:
+      core-storage-redis:
+        patterns: ["*"]
 
   # Rust - praxis workspace
   - package-ecosystem: cargo
     directory: /praxis
     schedule:
       interval: weekly
+    groups:
+      praxis:
+        patterns: ["*"]
     # openssl-src is transitive (openssl, vendored), so the default skips it. Its bump
     # is how cortex-gateway gets OpenSSL CVE fixes (praxis/README.md). With an allow
     # list, only listed dependencies update, so direct must stay.
@@ -101,15 +136,28 @@ updates:
       - dependency-type: direct
       - dependency-name: openssl-src
         dependency-type: indirect
+    ignore:
+      # praxis/filters must use the praxis-policy version that praxis-proxy uses.
+      # Two versions give two PluginFactory traits, and cortex-gateway does not
+      # compile (#2267). praxis-proxy 0.8.0 uses 0.6.0. Remove this rule when a
+      # praxis-proxy release uses 0.7.
+      - dependency-name: "praxis-policy"
+        versions: [">=0.7.0"]
 
   # Python - root (tests)
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
+    groups:
+      pip:
+        patterns: ["*"]
 
   # Docker - proxy-init (iptables init container, envoy-sidecar mode)
   - package-ecosystem: docker
     directory: /deploy/proxy-init
     schedule:
       interval: weekly
+    groups:
+      proxy-init:
+        patterns: ["*"]

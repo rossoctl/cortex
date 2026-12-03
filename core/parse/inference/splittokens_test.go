@@ -167,6 +167,50 @@ func TestSplitTokens_AnthropicSSE_Beta(t *testing.T) {
 	})
 }
 
+// A LiteLLM gateway streaming an Anthropic-shaped response has been seen to put the
+// TOTAL prompt in message_start (input_tokens only, no cache fields) and the true split
+// in message_delta (a smaller input_tokens, plus cache_read/cache_creation). Taking the
+// field-by-field max() across the two events double-counted the cache read on top of
+// the already-inclusive total (cortex#2253). The fix takes the whole input-side tier
+// set from the last event that reports input_tokens at all.
+func TestSplitTokens_AnthropicSSE_LiteLLMGatewayTotalThenSplit(t *testing.T) {
+	ext := &model.InferenceExtension{Model: "claude-opus-4-8"}
+	body := []byte("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7373,\"output_tokens\":0}}}\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":717,\"cache_read_input_tokens\":6656,\"output_tokens\":12}}\n")
+	parseAnthropicSSE(body, ext)
+
+	checkSplit(t, ext, model.InferenceExtension{
+		InputTokens:      717,
+		CacheReadTokens:  6656,
+		CacheWriteTokens: 0,
+		OutputTokens:     12,
+		PromptTokens:     7373,
+		CompletionTokens: 12,
+		TotalTokens:      7385,
+	})
+}
+
+// A message_delta usage block that omits input_tokens entirely (not a reported zero)
+// must not clear an earlier event's input-side tiers via
+// mergeAnthropicUsageMaxSeen's replacement rule.
+func TestSplitTokens_AnthropicSSE_DeltaOmitsInputTokens(t *testing.T) {
+	ext := &model.InferenceExtension{Model: "claude-opus-4-8"}
+	body := []byte("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":20,\"output_tokens\":0}}}\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n")
+	parseAnthropicSSE(body, ext)
+
+	checkSplit(t, ext, model.InferenceExtension{
+		InputTokens:      10,
+		CacheReadTokens:  20,
+		CacheWriteTokens: 100,
+		OutputTokens:     5,
+		PromptTokens:     130,
+		CompletionTokens: 5,
+		TotalTokens:      135,
+	})
+}
+
 // OpenAI JSON: inclusive-prompt normalization (Input = prompt - cached)
 // and reasoning pulled from completion_tokens_details.
 func TestSplitTokens_OpenAIJSON(t *testing.T) {

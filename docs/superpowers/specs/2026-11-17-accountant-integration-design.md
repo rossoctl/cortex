@@ -228,14 +228,36 @@ accounting:
   `pctx.SetAccountingThread(id, parent)`, which overrides the default. That keeps context-guru's
   own thread split where it exists. A difference between the two thread rules goes in the
   differences file. *Builder's call:* the exact setter name.
+- **Client compaction (R55).** If the context-guru plugin ran, it calls
+  `pctx.SetClientCompaction(accountant.CompactionUnknown)` on the first request after a client
+  compaction: the request that holds the summary (`thread.Result.AfterCompaction`). The host copies
+  it into `RequestMeta.Compaction`, and the accountant lists the changes that ended in
+  `Result.Compaction`. The verdict is always `unknown`, because the wire does not tell `/compact`
+  from an auto compaction. With no context-guru plugin, the host reports nothing.
+  `Host.Savings` copies `Result.Compaction` into `Extras.Compaction`, and the inference parser
+  writes it on the cost record as `event.Event.Compaction`
+  (`"compaction":{"trigger":"unknown","ended":[<ChangeID>...]}`). A compaction alone is a reason to
+  publish a record. No figure and no total reads it.
 - **Facts.** `facts.Provider` and `facts.For` (section 5.2). The host is the destination host after
   any redirect, because that is the server that billed.
+- **The billed tier (#2136).** `facts.For` sets the TTL from the marks, before the response. A
+  gateway can bill a 1h ask as 5m. So `Compute` checks the ask against the bill before it calls the
+  library's `Compute`, for a provider with an exact lifetime (Anthropic):
+  1. If the response wrote to the cache, its tier is 1h only when `CacheWrite1h >= CacheWrite`. The
+     thread remembers that tier, in its `threadBilling` entry.
+  2. If the response wrote nothing, the thread's remembered tier applies.
+  3. If the thread has no remembered tier, the asked tier applies.
+  4. If the ask was 1h and the tier is not 1h, call `Request.LowerTTL(5 * time.Minute)` and count
+     `llm.cache.ttl_downgrades`.
+
+  This is context-guru's rule (`accrec.BilledTTL`) and the accountant's W6.6. The tier is not in the
+  snapshot: after a restart, the asked tier applies until the thread's next write.
 - **Persistence (laptop only).** Write a `Snapshot()` every 60s to `~/.cortex/accountant-state.json`
   (mode 0600). `Restore` it at startup. Refuse a snapshot older than 1h, as the proxy does. The
   reason: no provider cache lives longer than 1h, so older state can only price a cache that has
   expired. In a cluster there is no snapshot, and a pod restart starts fresh (design §11 Q13).
-- **Memory.** The library limits `Trackers` to 10,000 threads. The host keeps nothing per thread
-  beyond that.
+- **Memory.** The library limits `Trackers` to 10,000 threads. The host keeps one `threadBilling`
+  entry per thread (billing mode and billed tier), with the same bound.
 
 ### 5.5 Context operators
 
@@ -247,6 +269,7 @@ including none.
      `Opts.ThreadOf` can be set.
   2. Call `pctx.ReportOps(res.Trace.Ops...)`.
   3. Set the thread from `res.Trace.Thread` with `pctx.SetAccountingThread` (section 5.4).
+     On the first request after a client compaction, call `pctx.SetClientCompaction` (section 5.4).
   4. Wrap `cgModel`. Each in-request model call adds a `KindSpend` op with `Call` = `ModelCall{Host,
      Model, Usage, Detached:false}` and an empty `ChangeID` (W4.6).
   - context-guru reports a replayed change on every turn under the same `ChangeID`, and the library
@@ -372,6 +395,57 @@ build. The builder decides which of #1412's commits those are. Its pricing of pi
    - It writes the ping's spend as a cost record (section 5.9).
 4. The next request on the thread gets a `rescue` cache effect under the ping's `ChangeID`
    (`ka:<thread>:<window>`), so the benefit is credited where it lands.
+
+**A prefix that a sibling kept warm (accountant R54, #2138).** Subagents of one session share
+`system` and `tools`. A request of one subagent refreshes that cache entry for all of them, so a
+ping does not get credit for it.
+
+- `core/accounting` keeps each `(session, thread)`'s last request: its time (`RequestMeta.At`),
+  its forwarded `Body`, its breakpoints and its own TTL. Hashes and sizes only (R2). `sibling.go`
+  holds it (`enter`, the host-facing `sharedWarm` is a thin wrapper for tests).
+- At `EndRequest`, if the request carries ping facts, it sets `EntryFacts.SharedWarm` to
+  `accountant.SharedWarmFrom(forwarded, siblings)`. A sibling is another thread of the session, on
+  the same model, whose last request was not after this one and is inside ITS OWN lifetime: a
+  breakpoint that asked for the 1-hour tier lives an hour regardless of the sibling's own TTL
+  (`bpLife`); every other breakpoint lives the sibling's own TTL (context-guru#1603). The provider
+  caches each model apart. If either model is unknown, the thread counts. The rescue leaves that
+  prefix out.
+- `enter` returns a `siblingRef` with the written entry, so the host can correct or withdraw it
+  once the request's own usage is known:
+  - **`overruleSibling`** (`Host.compute`, before `billedOneHour`'s `LowerTTL`): if this request's
+    own usage shows it WROTE part of the prefix `EntryFacts.SharedWarm` credited, the sibling's
+    write was not readable to it yet (the two started almost together), and it paid for the prefix
+    itself. The credit is cleared and the library gets the request again with `EndRequest`
+    (`req.EndRequest`, same thread, body and breakpoints, `SharedWarm` nil).
+  - **`lowerOneHour`** (`Host.compute`, when `billedOneHour` proves a 1-hour ask was billed at 5
+    minutes): the request's own entry's 1-hour breakpoints are downgraded to 5 minutes too, and its
+    TTL capped at 5 minutes, so a later sibling lookup does not credit an hour this entry never got.
+  - **`forget`** (`Host.release`, only for `rejected_status`): a rejected response wrote nothing, so
+    it is no sibling; the thread's entry reverts to whatever it held before (one level, `prev`).
+    Other skip reasons (a deferral that could not be placed, several upstream rounds, a timeout)
+    leave the entry: the request still went upstream and most likely wrote the cache. `forget` is
+    best-effort when the response is rejected before the record's own goroutine (`Host.end`) has
+    closed `pending.done`; see `Host.release`'s own comment.
+- The store has the same limits as `threadBilling`: 10,000 entries, trimmed to 9,000 by age. A
+  session keeps at most 64 threads; past that it drops its oldest, which can still be warm under a
+  1h TTL. The store is in the Host's snapshot (`export`/`importFrom`, hashes/sizes/times/TTLs
+  only, R2), so a sibling known before a restart is still known after one. `export` keeps only an
+  entry a breakpoint could still credit (age at most `siblingOneHourTTL`), which bounds the
+  siblings to about an hour of activity rather than by thread count.
+- The siblings are budgeted BEFORE the tracker state in the snapshot file, not after
+  (`Host.save`): the state reaches `snapshotMaxBytes` on ordinary long-running use
+  (`snapshotMaxBytes`'s own doc comment), and `trimSnapshot` packs it right up to whatever budget
+  it is given, so budgeting the state first would starve the siblings of almost every byte as soon
+  as the state is over the cap — the steady state the cap exists for, not a corner case. The
+  siblings get a hard share cap too (half the file, `trimSiblingsWire`), in case even the live set
+  is large; the state gets whatever is left after them and the file's own overhead. Past either
+  budget, the entries (siblings) or threads (state) seen longest ago are left out of the file, the
+  same way; both stay in memory.
+- A sibling that is missed (its record has not ended yet, or the process restarted before this
+  store was in the snapshot) overstates the rescue. `overruleSibling` and `forget` are the
+  corrections for a sibling the store should not have credited.
+- Not covered: a ping on a sibling thread also refreshes the shared prefix, and the store does not
+  record pings. Neither does R54 cover the `ttlRescue` of a head held at 1h.
 
 **The standalone record path.** A ping is not a proxied request, so no `settle` runs for it.
 `core/accounting` writes its record to the ledger and the usage aggregator directly, through a new

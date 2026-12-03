@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/rossoctl/cortex/cmd/agentop/money"
 	"github.com/rossoctl/cortex/core/cost/usage"
 )
 
@@ -351,11 +352,10 @@ type spendDrawerTickMsg struct{ gen uint64 }
 // Optional fields rather than a narrower struct, because a figure can be genuinely
 // unavailable rather than zero. "Today" is now measurable — the durable cost ledger
 // supplies it, and applyTodayFigure sets HasToday only when the server actually
-// served the "today" window AND priced it. "Saved" is measurable now too, from
-// usage.Counts.AvoidedMicros; it was not when this struct was written, and HasSaved is
-// still a separate flag rather than a SavedUSD > 0 test, because a deployment without
-// tool-prune must show NOTHING there rather than "saved $0.00" — which would assert that
-// pruning saved nothing when the truth is that nothing pruned.
+// served the "today" window AND priced it. The strip shows no saving: the accountant's figures
+// (saved, penalty, net, usage-limit units) are in the drawer and `agentop cost`
+// (money.AccountantLines). The gross SavedUSD/TodaySavedUSD fields that sat here were set and
+// never rendered, so they were removed rather than netted.
 type spendSummary struct {
 	WindowUSD   float64
 	WindowLabel string
@@ -519,36 +519,6 @@ type spendSummary struct {
 	// question about a different span, and one figure must never wear another's qualification.
 	TodayClamped bool
 
-	// SavedUSD is the WINDOW's avoided spend, and it is the FALLBACK reading — see
-	// TodaySavedUSD, which outranks it whenever the day has a figure of its own.
-	SavedUSD float64
-	HasSaved bool
-
-	// TodaySavedUSD is the DAY's avoided spend, and HasTodaySaved reports that it exists.
-	//
-	// A TWIN of SavedUSD rather than a span discriminator on one field, which is the shape
-	// every other pair on this struct already has: TodayUnpriced/Unpriced,
-	// TodayIncomplete/Incomplete, TodayClamped/Clamped. Their common reason applies here
-	// unchanged — it is a different question about a different span, and one figure must never
-	// wear another's qualification.
-	//
-	// IT EXISTS BECAUSE THE STRIP RENDERS THE SAVING AS THE HEADLINE'S PARTNER: renderSpendBand
-	// puts it directly after the today figure on the stated grounds that "the pair is the
-	// reading: what it cost and what it would have cost". The saving was read from the 1h ring,
-	// so the pair spanned two windows and only one of them was labelled — measured on a local
-	// proxy, "$64.1765 today  saved ~$1.0291" beside a day that had really avoided $2.1891,
-	// understating the figure next to it by 2.1x.
-	//
-	// FREE TO CARRY: usage.Counts.AvoidedMicros is on the same Totals applyTodayFigure already
-	// reads CostMicros from, so this is a field off a reply in hand rather than a second request.
-	//
-	// Set only alongside HasToday, so an unpriced or ring-served day leaves it unset. That is the
-	// rule TodayDegraded states for itself: those paths publish no cost figure, so there is
-	// nothing for a saving to be the partner of, and an unpartnered saving on this line is read
-	// as the window's.
-	TodaySavedUSD float64
-	HasTodaySaved bool
-
 	// Age is how long ago the window figure was fetched, and Stale reports that it is
 	// old enough to be worth saying — see spendStaleAfter. Age is only meaningful when
 	// Stale is set; a fresh figure reports neither, because the band must not carry a
@@ -644,7 +614,7 @@ func (m *model) spendHourAndDaySummary() spendSummary {
 		// column, so the arithmetic still holds) rather than being dropped, so tampering
 		// shows.
 		WindowLabel: sanitizeLabel(snap.Window),
-		Priced:      snap.Priced,
+		Priced:      money.SpendPriced(snap), // a ping-only window has a charge too
 		Priceable:   snap.Totals.PriceableRequests,
 		// Carried whether or not the window is priced: a snapshot cannot report an inexact
 		// figure without reporting a priced one, but reading it unconditionally means the
@@ -662,7 +632,7 @@ func (m *model) spendHourAndDaySummary() spendSummary {
 	// in depth. Reported as UNPRICED rather than clamped, so the strip renders "cost
 	// unavailable" — the same treatment the Cost pane already chose, because "$-5.0000
 	// /1h" on the strip reads as a refund nobody issued.
-	if negativeCost(snap.Totals.CostMicros) {
+	if negativeCost(money.SpendMicros(snap.Totals)) {
 		out.Priced = false
 	}
 	// Priceable minus priced, NOT requests minus priced. Requests counts every
@@ -693,7 +663,9 @@ func (m *model) spendHourAndDaySummary() spendSummary {
 	// reading the wire flag here would hand the renderer a figure the summary has
 	// already declined to publish.
 	if out.Priced {
-		out.WindowUSD = float64(snap.Totals.CostMicros) / 1e6
+		// The requests and the keep-alive pings on an API key (money.SpendMicros), as `agentop
+		// cost` heads its window: a ping is billed like any request.
+		out.WindowUSD = float64(money.SpendMicros(snap.Totals)) / 1e6
 	}
 	// The volume figures are read OUTSIDE the Priced guard: tokens, errors and the cache
 	// ratio are counted for traffic nothing could price, and suppressing them alongside
@@ -701,19 +673,6 @@ func (m *model) spendHourAndDaySummary() spendSummary {
 	out.Tokens = snap.Totals.Tokens
 	out.Errors = snap.Totals.Errors
 	out.CacheHitPct, out.HasCacheHit = cacheHitPct(snap.Totals)
-	// Savings, likewise outside it, and for the reason usage.Counts.AvoidedMicros gives:
-	// a saving is counted whether or not the response could be priced. A window that
-	// priced nothing and pruned something reports "cost unavailable" beside a real saved
-	// figure, and both are true.
-	//
-	// > 0 rather than != 0: the aggregate is a sum of non-negative figures, so a negative
-	// here means a broken producer, and the same defence-in-depth negativeCost applies to
-	// spend applies to this. A zero leaves HasSaved false, which is what makes the strip
-	// silent on a deployment that does not prune.
-	if av := snap.Totals.AvoidedMicros; av > 0 {
-		out.SavedUSD = float64(av) / 1e6
-		out.HasSaved = true
-	}
 	return out
 }
 
@@ -884,8 +843,8 @@ func unitCosts(snap *usage.Snapshot) map[string]int64 {
 	series := usage.FoldSeriesAcrossWindow(snap.Buckets)
 	out := make(map[string]int64, len(snap.Currencies))
 	for _, u := range snap.Currencies {
-		if c := series[u]; c.PricedRequests > 0 {
-			out[u] = c.CostMicros
+		if c := series[u]; money.HasSpend(c) {
+			out[u] = money.SpendMicros(c)
 		}
 	}
 	return out
@@ -1119,7 +1078,7 @@ func (m *model) applyTodayFigure(out *spendSummary) {
 	if snap.Window != usage.WindowToday {
 		return
 	}
-	if !snap.Priced {
+	if !money.SpendPriced(snap) {
 		return
 	}
 	// And it must not be NEGATIVE. Declined by leaving HasToday unset, which is this
@@ -1127,10 +1086,10 @@ func (m *model) applyTodayFigure(out *spendSummary) {
 	// Cost pane give an impossible number — the strip then falls back to its rolling
 	// figure rather than printing "$-5.0000 today". See negativeCost: the guarantee is
 	// upstream in core/sessionapi, and this is defence in depth.
-	if negativeCost(snap.Totals.CostMicros) {
+	if negativeCost(money.SpendMicros(snap.Totals)) {
 		return
 	}
-	out.TodayUSD = float64(snap.Totals.CostMicros) / 1e6
+	out.TodayUSD = float64(money.SpendMicros(snap.Totals)) / 1e6
 	out.HasToday = true
 	// Priceable minus priced, for the reason the window figure's gap is computed that
 	// way: Requests counts traffic that could never carry a price, so it never reaches
@@ -1157,22 +1116,6 @@ func (m *model) applyTodayFigure(out *spendSummary) {
 	// the arithmetic itself ran out of room. A day can be fully covered, wholly exact, read
 	// cleanly, and still be a floor — see usage.Counts.Saturated.
 	out.TodayClamped = snap.Totals.Saturated
-	// And the day's SAVING, which is not a claim about the figure above it but a second figure —
-	// the one the strip renders as its partner. Read here rather than in spendSummary's window
-	// block because it has to come off THIS reply: the window block reads the ring, and the ring
-	// is an hour.
-	//
-	// INSIDE every guard above, which is what keeps the pair honest in both directions. A day
-	// that published no cost must publish no saving either, or the saving renders next to the
-	// WINDOW's figure and reads as the window's.
-	//
-	// > 0 rather than != 0, and for the reason the window's own read gives: the aggregate is a sum
-	// of non-negative figures, so a negative one means a broken producer, and a zero must leave
-	// the flag unset so a deployment that prunes nothing says nothing rather than "saved $0.00".
-	if av := snap.Totals.AvoidedMicros; av > 0 {
-		out.TodaySavedUSD = float64(av) / 1e6
-		out.HasTodaySaved = true
-	}
 }
 
 // spanReading is one band cell's data: the figure, whether it can be shown at all, and every
@@ -1327,8 +1270,8 @@ func (m *model) spanReadings() [numSpendSpans]spanReading {
 			// at "<$0.0001"; the events table reads through it, this does not.) See
 			// TestRenderSpendBand_UnpricedZeroAndSubCentAreThreeDifferentCells, which pins all
 			// three cells.
-			if snap.Priced && !negativeCost(snap.Totals.CostMicros) {
-				r.USD = float64(snap.Totals.CostMicros) / 1e6
+			if money.SpendPriced(snap) && !negativeCost(money.SpendMicros(snap.Totals)) {
+				r.USD = float64(money.SpendMicros(snap.Totals)) / 1e6
 				r.Priced = true
 			}
 			r.Units, r.ByUnit = snap.Currencies, c.byUnit

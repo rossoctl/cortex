@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/model"
 )
 
 // t0 is a fixed clock so every span below reads as an offset in seconds.
@@ -17,13 +17,13 @@ func at(sec float64) time.Time { return t0.Add(time.Duration(sec * float64(time.
 // rec builds a session the way the proxy records one: Seq in order, each request paired
 // with its response by RequestID.
 type rec struct {
-	events []pipeline.SessionEvent
+	events []model.SessionEvent
 	n      int
 }
 
-func (r *rec) add(e pipeline.SessionEvent) *pipeline.SessionEvent {
+func (r *rec) add(e model.SessionEvent) *model.SessionEvent {
 	e.Seq = uint64(len(r.events) + 1)
-	e.Direction = pipeline.Outbound // Inbound is the zero value; see inbound for the other kind
+	e.Direction = model.Outbound // Inbound is the zero value; see inbound for the other kind
 	r.events = append(r.events, e)
 	return &r.events[len(r.events)-1]
 }
@@ -31,28 +31,28 @@ func (r *rec) add(e pipeline.SessionEvent) *pipeline.SessionEvent {
 func (r *rec) id() string { r.n++; return "r" + strings.Repeat("x", r.n) }
 
 // tools is the manifest every agent request carries; a request without one is a side call.
-var tools = []pipeline.InferenceTool{{Name: "Bash"}}
+var tools = []model.InferenceTool{{Name: "Bash"}}
 
 // turn records one model call by agent (empty = main), sending msgs and answering with calls.
-func (r *rec) turn(agent string, start, dur float64, msgs []pipeline.InferenceMessage, results []pipeline.InferenceToolResult, finish string, calls ...pipeline.InferenceToolCall) {
-	role := pipeline.AgentRoleMain
+func (r *rec) turn(agent string, start, dur float64, msgs []model.InferenceMessage, results []model.InferenceToolResult, finish string, calls ...model.InferenceToolCall) {
+	role := model.AgentRoleMain
 	if agent != "" {
-		role = pipeline.AgentRoleSubagent
+		role = model.AgentRoleSubagent
 	}
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(start), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example", Subagent: agent,
-		Inference: &pipeline.InferenceExtension{AgentRole: role, Tools: tools, Messages: msgs, ToolResults: results, Stream: true}})
-	r.add(pipeline.SessionEvent{At: at(start + dur), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example", Subagent: agent,
+	r.add(model.SessionEvent{At: at(start), Phase: model.SessionRequest, RequestID: id, Host: "llm.example", Subagent: agent,
+		Inference: &model.InferenceExtension{AgentRole: role, Tools: tools, Messages: msgs, ToolResults: results, Stream: true}})
+	r.add(model.SessionEvent{At: at(start + dur), Phase: model.SessionResponse, RequestID: id, Host: "llm.example", Subagent: agent,
 		StatusCode: 200, Duration: time.Duration(dur * float64(time.Second)),
-		Inference: &pipeline.InferenceExtension{FinishReason: finish, ToolCalls: calls}})
+		Inference: &model.InferenceExtension{FinishReason: finish, ToolCalls: calls}})
 }
 
-func user(s string) pipeline.InferenceMessage {
-	return pipeline.InferenceMessage{Role: "user", Content: s}
+func user(s string) model.InferenceMessage {
+	return model.InferenceMessage{Role: "user", Content: s}
 }
 
-func result(id, content string) pipeline.InferenceToolResult {
-	return pipeline.InferenceToolResult{ToolUseID: id, Content: content}
+func result(id, content string) model.InferenceToolResult {
+	return model.InferenceToolResult{ToolUseID: id, Content: content}
 }
 
 func findTool(t *testing.T, tl *Timeline, id string) Tool {
@@ -79,13 +79,13 @@ func findAgent(t *testing.T, tl *Timeline, id string) Agent {
 
 func TestToolSpansRunFromRequestingResponseToFirstResult(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("fix the bug")}
+	h := []model.InferenceMessage{user("fix the bug")}
 	r.turn("", 0, 5, h, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "t1", Name: "Bash", Arguments: `{"command":"go   test\n ./..."}`},
-		pipeline.InferenceToolCall{ID: "t2", Name: "Read", Arguments: `{"file_path":"/a/b.go"}`})
+		model.InferenceToolCall{ID: "t1", Name: "Bash", Arguments: `{"command":"go   test\n ./..."}`},
+		model.InferenceToolCall{ID: "t2", Name: "Read", Arguments: `{"file_path":"/a/b.go"}`})
 	// t1's result arrives first; the next request re-sends it, which must not move its end.
-	r.turn("", 7, 3, h, []pipeline.InferenceToolResult{result("t1", "ok")}, "tool_use")
-	r.turn("", 12, 2, h, []pipeline.InferenceToolResult{result("t1", "ok"), {ToolUseID: "t2", IsError: true}}, "end_turn")
+	r.turn("", 7, 3, h, []model.InferenceToolResult{result("t1", "ok")}, "tool_use")
+	r.turn("", 12, 2, h, []model.InferenceToolResult{result("t1", "ok"), {ToolUseID: "t2", IsError: true}}, "end_turn")
 
 	tl := Build("s", r.events, time.Time{})
 	t1, t2 := findTool(t, tl, "t1"), findTool(t, tl, "t2")
@@ -107,9 +107,9 @@ func TestToolSpansRunFromRequestingResponseToFirstResult(t *testing.T) {
 // request recorded before that response finished.
 func TestToolEndingBeforeItsResponseIsClampedToStart(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 10, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Read"})
-	r.turn("", 8, 1, h, []pipeline.InferenceToolResult{result("t1", "x")}, "end_turn")
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 10, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Read"})
+	r.turn("", 8, 1, h, []model.InferenceToolResult{result("t1", "x")}, "end_turn")
 	tool := findTool(t, Build("s", r.events, time.Time{}), "t1")
 	if tool.End == nil || !tool.End.Equal(tool.Start) {
 		t.Errorf("end = %v, want clamped to start %v", tool.End, tool.Start)
@@ -120,9 +120,9 @@ func TestToolEndingBeforeItsResponseIsClampedToStart(t *testing.T) {
 // parent's whole history, results included.
 func TestToolResultsInAnotherAgentDoNotCloseTheTool(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
-	r.turn("fork1", 2, 1, h, []pipeline.InferenceToolResult{result("t1", "x")}, "end_turn")
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("fork1", 2, 1, h, []model.InferenceToolResult{result("t1", "x")}, "end_turn")
 	if tool := findTool(t, Build("s", r.events, time.Time{}), "t1"); tool.End != nil {
 		t.Errorf("t1 closed at %v by another agent's request", tool.End)
 	}
@@ -130,18 +130,18 @@ func TestToolResultsInAnotherAgentDoNotCloseTheTool(t *testing.T) {
 
 func TestSideCallsAndProgressLabelsAreNotTurns(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
+	h := []model.InferenceMessage{user("go")}
 	r.turn("", 0, 1, h, nil, "end_turn")
 	// Titler: no tool manifest.
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(2), Phase: pipeline.SessionRequest, RequestID: id,
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Messages: h}})
+	r.add(model.SessionEvent{At: at(2), Phase: model.SessionRequest, RequestID: id,
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Messages: h}})
 	// A subagent's progress line: full context, but the last message asks for a status.
-	r.turn("a1", 3, 1, []pipeline.InferenceMessage{user("work"), user("Describe your most recent action in 3-5 words.")}, nil, "end_turn")
+	r.turn("a1", 3, 1, []model.InferenceMessage{user("work"), user("Describe your most recent action in 3-5 words.")}, nil, "end_turn")
 	// Not Claude Code: no AgentRole.
 	id = r.id()
-	r.add(pipeline.SessionEvent{At: at(4), Phase: pipeline.SessionRequest, RequestID: id,
-		Inference: &pipeline.InferenceExtension{Tools: tools, Messages: h}})
+	r.add(model.SessionEvent{At: at(4), Phase: model.SessionRequest, RequestID: id,
+		Inference: &model.InferenceExtension{Tools: tools, Messages: h}})
 
 	tl := Build("s", r.events, time.Time{})
 	if len(tl.Turns) != 1 {
@@ -154,13 +154,13 @@ func TestSideCallsAndProgressLabelsAreNotTurns(t *testing.T) {
 
 func TestBackgroundSubagentLinksBySpawnResultAndReturnsByMarker(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("survey this")}
+	h := []model.InferenceMessage{user("survey this")}
 	r.turn("", 0, 4, h, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "spawn1", Name: "Agent", Arguments: `{"description":"Survey the code","subagent_type":"Explore","prompt":"..."}`})
+		model.InferenceToolCall{ID: "spawn1", Name: "Agent", Arguments: `{"description":"Survey the code","subagent_type":"Explore","prompt":"..."}`})
 	// The subagent's first request precedes the spawning response's end: the tool runs mid-stream.
-	r.turn("a7f3", 3, 2, []pipeline.InferenceMessage{user("...")}, nil, "end_turn")
+	r.turn("a7f3", 3, 2, []model.InferenceMessage{user("...")}, nil, "end_turn")
 	h2 := append(h, user("ack"))
-	r.turn("", 6, 1, h2, []pipeline.InferenceToolResult{result("spawn1", "Async agent launched successfully.\nagentId: a7f3 (internal ID)")}, "end_turn")
+	r.turn("", 6, 1, h2, []model.InferenceToolResult{result("spawn1", "Async agent launched successfully.\nagentId: a7f3 (internal ID)")}, "end_turn")
 	// The result arrives later as a new message in main's history; the next request re-sends it.
 	h3 := append(h2, user(`Another Claude session sent a message:
 <agent-message from="a7f3">
@@ -186,10 +186,10 @@ func TestBackgroundSubagentLinksBySpawnResultAndReturnsByMarker(t *testing.T) {
 
 func TestTaskNotificationIsAReturn(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "s1", Name: "Agent", Arguments: `{"description":"d"}`})
-	r.turn("b2", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
-	r.turn("", 5, 1, []pipeline.InferenceMessage{user("go"),
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "s1", Name: "Agent", Arguments: `{"description":"d"}`})
+	r.turn("b2", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 5, 1, []model.InferenceMessage{user("go"),
 		{Role: "system", Content: "<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>"}}, nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
 	if len(tl.Returns) != 1 || tl.Returns[0].Agent != "b2" {
@@ -203,10 +203,10 @@ func TestTaskNotificationIsAReturn(t *testing.T) {
 func TestToolOfAnEndedSubagentIsLost(t *testing.T) {
 	for _, status := range []string{"completed", "killed"} {
 		var r rec
-		r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-		r.turn("b2", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "tool_use",
-			pipeline.InferenceToolCall{ID: "edit", Name: "Edit"}, pipeline.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
-		r.turn("", 5, 1, []pipeline.InferenceMessage{user("go"),
+		r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+		r.turn("b2", 1, 1, []model.InferenceMessage{user("p")}, nil, "tool_use",
+			model.InferenceToolCall{ID: "edit", Name: "Edit"}, model.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
+		r.turn("", 5, 1, []model.InferenceMessage{user("go"),
 			user("<task-notification>\n<task-id>b2</task-id>\n<status>" + status + "</status>")}, nil, "end_turn")
 		if x := findTool(t, Build("s", r.events, time.Time{}), "edit"); !x.Lost || x.End == nil || !x.End.Equal(x.Start) {
 			t.Errorf("%s: edit = %+v, want lost at its start", status, x)
@@ -221,11 +221,11 @@ func TestToolOfAnEndedSubagentIsLost(t *testing.T) {
 // either, and no notification closes it as one closes a sibling of a hand-back.
 func TestStructuredOutputOfAWorkflowAgentIsLost(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "wf", Name: "Workflow"})
-	r.turn("", 2, 1, []pipeline.InferenceMessage{user("go"), user("started")}, nil, "end_turn")
-	r.turn("w1", 3, 1, []pipeline.InferenceMessage{user("review")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "read", Name: "Read"},
-		pipeline.InferenceToolCall{ID: "so", Name: "StructuredOutput", Arguments: `{"findings":[]}`})
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "wf", Name: "Workflow"})
+	r.turn("", 2, 1, []model.InferenceMessage{user("go"), user("started")}, nil, "end_turn")
+	r.turn("w1", 3, 1, []model.InferenceMessage{user("review")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "read", Name: "Read"},
+		model.InferenceToolCall{ID: "so", Name: "StructuredOutput", Arguments: `{"findings":[]}`})
 	tl := Build("s", r.events, time.Time{})
 	for _, id := range []string{"so", "read"} {
 		if x := findTool(t, tl, id); !x.Lost || x.End == nil || !x.End.Equal(x.Start) {
@@ -238,10 +238,10 @@ func TestStructuredOutputOfAWorkflowAgentIsLost(t *testing.T) {
 // call ends at its result, as any tool does, not as lost.
 func TestStructuredOutputWithAResultEndsThere(t *testing.T) {
 	var r rec
-	r.turn("w1", 0, 1, []pipeline.InferenceMessage{user("review")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "so1", Name: "StructuredOutput", Arguments: `{}`})
-	r.turn("w1", 3, 1, []pipeline.InferenceMessage{user("review")}, []pipeline.InferenceToolResult{result("so1", "missing findings")}, "tool_use",
-		pipeline.InferenceToolCall{ID: "so2", Name: "StructuredOutput", Arguments: `{"findings":[]}`})
+	r.turn("w1", 0, 1, []model.InferenceMessage{user("review")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "so1", Name: "StructuredOutput", Arguments: `{}`})
+	r.turn("w1", 3, 1, []model.InferenceMessage{user("review")}, []model.InferenceToolResult{result("so1", "missing findings")}, "tool_use",
+		model.InferenceToolCall{ID: "so2", Name: "StructuredOutput", Arguments: `{"findings":[]}`})
 	tl := Build("s", r.events, time.Time{})
 	if x := findTool(t, tl, "so1"); x.Lost || x.End == nil || !x.End.Equal(at(3)) {
 		t.Errorf("rejected StructuredOutput = %+v, want it to end at its result", x)
@@ -252,10 +252,10 @@ func TestStructuredOutputWithAResultEndsThere(t *testing.T) {
 // while that response streams. So the notification can arrive before the tool's start.
 func TestToolOfASubagentEndedMidStreamIsLost(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("b2", 1, 4, []pipeline.InferenceMessage{user("p")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "edit", Name: "Edit"}, pipeline.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
-	r.turn("", 4, 1, []pipeline.InferenceMessage{user("go"),
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("b2", 1, 4, []model.InferenceMessage{user("p")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "edit", Name: "Edit"}, model.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
+	r.turn("", 4, 1, []model.InferenceMessage{user("go"),
 		user("<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>")}, nil, "end_turn")
 	if x := findTool(t, Build("s", r.events, time.Time{}), "edit"); !x.Lost || x.End == nil || !x.End.Equal(x.Start) {
 		t.Errorf("edit = %+v, want lost at its start", x)
@@ -266,11 +266,11 @@ func TestToolOfASubagentEndedMidStreamIsLost(t *testing.T) {
 // SendMessage resume starts a new run whose tools the earlier notification does not end.
 func TestToolOfARunningSubagentStaysOpen(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("b2", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
-	h := []pipeline.InferenceMessage{user("go"), user("<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>")}
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("b2", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	h := []model.InferenceMessage{user("go"), user("<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>")}
 	r.turn("", 5, 1, h, nil, "end_turn")
-	r.turn("b2", 10, 1, []pipeline.InferenceMessage{user("p"), user("more")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "test", Name: "Bash"})
+	r.turn("b2", 10, 1, []model.InferenceMessage{user("p"), user("more")}, nil, "tool_use", model.InferenceToolCall{ID: "test", Name: "Bash"})
 	r.turn("", 20, 1, append(h, user(`<agent-message from="b2"> still testing`)), nil, "end_turn")
 	if x := findTool(t, Build("s", r.events, time.Time{}), "test"); x.Lost || x.End != nil {
 		t.Errorf("test = %+v, want still in flight", x)
@@ -281,13 +281,13 @@ func TestToolOfARunningSubagentStaysOpen(t *testing.T) {
 // own notification, and its tools without a result are lost there too.
 func TestToolOfAResumedSubagentIsLostAtItsEnd(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("b2", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("b2", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
 	note := user("<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>")
-	h := []pipeline.InferenceMessage{user("go"), note}
+	h := []model.InferenceMessage{user("go"), note}
 	r.turn("", 5, 1, h, nil, "end_turn")
-	r.turn("b2", 10, 1, []pipeline.InferenceMessage{user("p"), user("more")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "edit", Name: "Edit"}, pipeline.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
+	r.turn("b2", 10, 1, []model.InferenceMessage{user("p"), user("more")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "edit", Name: "Edit"}, model.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
 	r.turn("", 30, 1, append(h, note), nil, "end_turn")
 	if x := findTool(t, Build("s", r.events, time.Time{}), "edit"); !x.Lost || x.End == nil || !x.End.Equal(x.Start) {
 		t.Errorf("edit = %+v, want lost at its start", x)
@@ -298,18 +298,18 @@ func TestToolOfAResumedSubagentIsLostAtItsEnd(t *testing.T) {
 // whose turn began before the fork's first request. Two forks from one turn take one each.
 func TestForksLinkToTheirOwnSpawnsInOrder(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "s1", Name: "Agent", Arguments: `{"description":"builder"}`})
-	r.turn("p1", 2, 1, []pipeline.InferenceMessage{user("build")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "f1", Name: "Agent", Arguments: `{"description":"fork one"}`},
-		pipeline.InferenceToolCall{ID: "f2", Name: "Agent", Arguments: `{"description":"fork two"}`})
-	r.turn("", 3, 1, []pipeline.InferenceMessage{user("go")}, []pipeline.InferenceToolResult{result("s1", "agentId: p1")}, "end_turn")
-	r.turn("k1", 4, 1, []pipeline.InferenceMessage{user("build"), user("fork directive one")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "s1", Name: "Agent", Arguments: `{"description":"builder"}`})
+	r.turn("p1", 2, 1, []model.InferenceMessage{user("build")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "f1", Name: "Agent", Arguments: `{"description":"fork one"}`},
+		model.InferenceToolCall{ID: "f2", Name: "Agent", Arguments: `{"description":"fork two"}`})
+	r.turn("", 3, 1, []model.InferenceMessage{user("go")}, []model.InferenceToolResult{result("s1", "agentId: p1")}, "end_turn")
+	r.turn("k1", 4, 1, []model.InferenceMessage{user("build"), user("fork directive one")}, nil, "end_turn")
 	r.events[len(r.events)-2].ParentSubagent = "p1"
-	r.turn("k2", 4.5, 1, []pipeline.InferenceMessage{user("build"), user("fork directive two")}, nil, "end_turn")
+	r.turn("k2", 4.5, 1, []model.InferenceMessage{user("build"), user("fork directive two")}, nil, "end_turn")
 	r.events[len(r.events)-2].ParentSubagent = "p1"
-	r.turn("p1", 6, 1, []pipeline.InferenceMessage{user("build")},
-		[]pipeline.InferenceToolResult{result("f1", "Fork started — processing in background"), result("f2", "Fork started — processing in background")}, "end_turn")
+	r.turn("p1", 6, 1, []model.InferenceMessage{user("build")},
+		[]model.InferenceToolResult{result("f1", "Fork started — processing in background"), result("f2", "Fork started — processing in background")}, "end_turn")
 
 	tl := Build("s", r.events, time.Time{})
 	for id, want := range map[string]struct{ parent, spawn, label string }{
@@ -326,8 +326,8 @@ func TestForksLinkToTheirOwnSpawnsInOrder(t *testing.T) {
 
 func TestSubagentWithNoMatchingSpawnStillGetsARow(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "end_turn")
-	r.turn("zz99887766", 2, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "end_turn")
+	r.turn("zz99887766", 2, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
 	a := findAgent(t, Build("s", r.events, time.Time{}), "zz99887766")
 	if a.Parent != MainAgent || a.SpawnTool != "" || a.Label != "subagent zz998877" {
 		t.Errorf("agent = %+v", a)
@@ -337,10 +337,10 @@ func TestSubagentWithNoMatchingSpawnStillGetsARow(t *testing.T) {
 // Before #1459 the proxy did not record which subagent sent a request.
 func TestSubagentTrafficWithoutAnIDIsOneRow(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "end_turn")
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(2), Phase: pipeline.SessionRequest, RequestID: id,
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleSubagent, Tools: tools, Messages: []pipeline.InferenceMessage{user("p")}}})
+	r.add(model.SessionEvent{At: at(2), Phase: model.SessionRequest, RequestID: id,
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleSubagent, Tools: tools, Messages: []model.InferenceMessage{user("p")}}})
 	a := findAgent(t, Build("s", r.events, time.Time{}), UnseparatedAgent)
 	if a.Parent != MainAgent || a.Label != "subagents (not separated)" {
 		t.Errorf("agent = %+v", a)
@@ -351,10 +351,10 @@ func TestSubagentTrafficWithoutAnIDIsOneRow(t *testing.T) {
 // one return, and an assistant message quoting the marker is none.
 func TestReturnsAreCountedOnceAndNotFromAssistantText(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
-	h := []pipeline.InferenceMessage{user("go"), {Role: "assistant", Content: `I will wait for <agent-message from="c3">`}}
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	h := []model.InferenceMessage{user("go"), {Role: "assistant", Content: `I will wait for <agent-message from="c3">`}}
 	r.turn("", 3, 1, h, nil, "end_turn")
 	h = append(h, user(`<agent-message from="c3"> result`))
 	for i := 0; i < 3; i++ {
@@ -367,7 +367,7 @@ func TestReturnsAreCountedOnceAndNotFromAssistantText(t *testing.T) {
 
 func TestReturnsNamingUnknownAgentsAreDropped(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user(`<agent-message from="elsewhere"> quoted from another session`)}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user(`<agent-message from="elsewhere"> quoted from another session`)}, nil, "end_turn")
 	if got := Build("s", r.events, time.Time{}).Returns; len(got) != 0 {
 		t.Errorf("returns = %+v, want none", got)
 	}
@@ -376,16 +376,16 @@ func TestReturnsNamingUnknownAgentsAreDropped(t *testing.T) {
 func TestHostsPairByRequestAndFoldBridgedOpens(t *testing.T) {
 	var r rec
 	// A bridged CONNECT open (no reason), then the decrypted request on the same host.
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "c1", Host: "api.example.com:443", Tunnel: true})
-	r.add(pipeline.SessionEvent{At: at(0.1), Phase: pipeline.SessionRequest, RequestID: "h1", Host: "api.example.com"})
-	r.add(pipeline.SessionEvent{At: at(9), Phase: pipeline.SessionResponse, RequestID: "h1", Host: "api.example.com", StatusCode: 502, Duration: 2 * time.Second})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "c1", Host: "api.example.com:443", Tunnel: true})
+	r.add(model.SessionEvent{At: at(0.1), Phase: model.SessionRequest, RequestID: "h1", Host: "api.example.com"})
+	r.add(model.SessionEvent{At: at(9), Phase: model.SessionResponse, RequestID: "h1", Host: "api.example.com", StatusCode: 502, Duration: 2 * time.Second})
 	// An opaque tunnel to the same host, by its :443 form.
-	r.add(pipeline.SessionEvent{At: at(3), Phase: pipeline.SessionRequest, RequestID: "t1", Host: "API.example.com:443", Tunnel: true, TunnelReason: pipeline.TunnelReason("passthrough-host")})
-	r.add(pipeline.SessionEvent{At: at(4), Phase: pipeline.SessionResponse, RequestID: "t1", Host: "api.example.com:443", Tunnel: true})
+	r.add(model.SessionEvent{At: at(3), Phase: model.SessionRequest, RequestID: "t1", Host: "API.example.com:443", Tunnel: true, TunnelReason: model.TunnelReason("passthrough-host")})
+	r.add(model.SessionEvent{At: at(4), Phase: model.SessionResponse, RequestID: "t1", Host: "api.example.com:443", Tunnel: true})
 	// Never answered.
-	r.add(pipeline.SessionEvent{At: at(5), Phase: pipeline.SessionRequest, RequestID: "o1", Host: "localhost:11434"})
+	r.add(model.SessionEvent{At: at(5), Phase: model.SessionRequest, RequestID: "o1", Host: "localhost:11434"})
 	// Inbound traffic is not egress.
-	r.add(pipeline.SessionEvent{At: at(6), Phase: pipeline.SessionRequest, RequestID: "i1", Host: "me"}).Direction = pipeline.Inbound
+	r.add(model.SessionEvent{At: at(6), Phase: model.SessionRequest, RequestID: "i1", Host: "me"}).Direction = model.Inbound
 
 	hs := Build("s", r.events, time.Time{}).Hosts
 	if len(hs) != 3 {
@@ -409,35 +409,35 @@ func TestHostsPairByRequestAndFoldBridgedOpens(t *testing.T) {
 func TestBridgedOpenFoldsIntoTheRowRecordedWithIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		next   []pipeline.SessionEvent
+		next   []model.SessionEvent
 		hosts  int
 		tunnel bool
 	}{
-		{"decrypted request", []pipeline.SessionEvent{
-			{At: at(1), Phase: pipeline.SessionRequest, RequestID: "h", Host: "api.example.com"},
-			{At: at(2), Phase: pipeline.SessionResponse, RequestID: "h", Host: "api.example.com", StatusCode: 200},
+		{"decrypted request", []model.SessionEvent{
+			{At: at(1), Phase: model.SessionRequest, RequestID: "h", Host: "api.example.com"},
+			{At: at(2), Phase: model.SessionResponse, RequestID: "h", Host: "api.example.com", StatusCode: 200},
 		}, 1, false},
-		{"redirected request", []pipeline.SessionEvent{
-			{At: at(1), Phase: pipeline.SessionRequest, RequestID: "h", Host: "gateway.example", RequestedHost: "api.example.com"},
-			{At: at(2), Phase: pipeline.SessionResponse, RequestID: "h", Host: "gateway.example", RequestedHost: "api.example.com", StatusCode: 200},
+		{"redirected request", []model.SessionEvent{
+			{At: at(1), Phase: model.SessionRequest, RequestID: "h", Host: "gateway.example", RequestedHost: "api.example.com"},
+			{At: at(2), Phase: model.SessionResponse, RequestID: "h", Host: "gateway.example", RequestedHost: "api.example.com", StatusCode: 200},
 		}, 1, false},
-		{"denial", []pipeline.SessionEvent{
-			{At: at(1), Phase: pipeline.SessionDenied, RequestID: "h", Host: "api.example.com", StatusCode: 403},
+		{"denial", []model.SessionEvent{
+			{At: at(1), Phase: model.SessionDenied, RequestID: "h", Host: "api.example.com", StatusCode: 403},
 		}, 1, false},
-		{"redirected denial", []pipeline.SessionEvent{
-			{At: at(1), Phase: pipeline.SessionDenied, RequestID: "h", Host: "gateway.example", RequestedHost: "api.example.com", StatusCode: 403},
+		{"redirected denial", []model.SessionEvent{
+			{At: at(1), Phase: model.SessionDenied, RequestID: "h", Host: "gateway.example", RequestedHost: "api.example.com", StatusCode: 403},
 		}, 1, false},
-		{"request to another host", []pipeline.SessionEvent{
-			{At: at(1), Phase: pipeline.SessionRequest, RequestID: "h", Host: "other.example"},
-			{At: at(2), Phase: pipeline.SessionResponse, RequestID: "h", Host: "other.example", StatusCode: 200},
+		{"request to another host", []model.SessionEvent{
+			{At: at(1), Phase: model.SessionRequest, RequestID: "h", Host: "other.example"},
+			{At: at(2), Phase: model.SessionResponse, RequestID: "h", Host: "other.example", StatusCode: 200},
 		}, 2, true},
-		{"denial for another host", []pipeline.SessionEvent{
-			{At: at(1), Phase: pipeline.SessionDenied, RequestID: "h", Host: "other.example", StatusCode: 403},
+		{"denial for another host", []model.SessionEvent{
+			{At: at(1), Phase: model.SessionDenied, RequestID: "h", Host: "other.example", StatusCode: 403},
 		}, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var r rec
-			r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "c", Host: "api.example.com:443", Tunnel: true})
+			r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "c", Host: "api.example.com:443", Tunnel: true})
 			for _, e := range tc.next {
 				r.add(e)
 			}
@@ -453,16 +453,16 @@ func TestBridgedOpenFoldsIntoTheRowRecordedWithIt(t *testing.T) {
 // A tunnel with a recorded close stayed opaque: the proxy records no close for a bridged one.
 // Whatever row follows its open, the tunnel keeps its span.
 func TestClosedTunnelIsNeverFolded(t *testing.T) {
-	for name, next := range map[string]pipeline.SessionEvent{
-		"request":    {At: at(1), Phase: pipeline.SessionRequest, RequestID: "h", Host: "api.example.com"},
-		"redirected": {At: at(1), Phase: pipeline.SessionRequest, RequestID: "h", Host: "gw.example", RequestedHost: "api.example.com"},
-		"denial":     {At: at(1), Phase: pipeline.SessionDenied, RequestID: "d", Host: "api.example.com", StatusCode: 403},
+	for name, next := range map[string]model.SessionEvent{
+		"request":    {At: at(1), Phase: model.SessionRequest, RequestID: "h", Host: "api.example.com"},
+		"redirected": {At: at(1), Phase: model.SessionRequest, RequestID: "h", Host: "gw.example", RequestedHost: "api.example.com"},
+		"denial":     {At: at(1), Phase: model.SessionDenied, RequestID: "d", Host: "api.example.com", StatusCode: 403},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var r rec
-			r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "c", Host: "api.example.com:443", Tunnel: true})
+			r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "c", Host: "api.example.com:443", Tunnel: true})
 			r.add(next)
-			r.add(pipeline.SessionEvent{At: at(5), Phase: pipeline.SessionResponse, RequestID: "c", Host: "api.example.com:443", Tunnel: true, StatusCode: 200})
+			r.add(model.SessionEvent{At: at(5), Phase: model.SessionResponse, RequestID: "c", Host: "api.example.com:443", Tunnel: true, StatusCode: 200})
 			hs := Build("s", r.events, time.Time{}).Hosts
 			if !slices.ContainsFunc(hs, func(h Host) bool { return h.Kind == KindTunnel && h.End != nil && h.End.Equal(at(5)) }) {
 				t.Errorf("hosts = %+v, want the tunnel kept and closed", hs)
@@ -473,10 +473,10 @@ func TestClosedTunnelIsNeverFolded(t *testing.T) {
 
 func TestClipKeepsOverlappingSpansAndEveryAgent(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "long", Name: "Bash"})
-	r.turn("", 100, 1, h, []pipeline.InferenceToolResult{result("long", "")}, "end_turn")
-	r.turn("x1", 200, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "long", Name: "Bash"})
+	r.turn("", 100, 1, h, []model.InferenceToolResult{result("long", "")}, "end_turn")
+	r.turn("x1", 200, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
 	tl.Clip(at(50), at(150))
 	if len(tl.Tools) != 1 || tl.Tools[0].ID != "long" {
@@ -508,10 +508,10 @@ func TestPreviewIsBounded(t *testing.T) {
 // the parent's returns, already counted, not the fork's.
 func TestForkInheritingADeliveryDoesNotRepeatTheReturn(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "s1", Name: "Agent"}, pipeline.InferenceToolCall{ID: "s2", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
-	h := []pipeline.InferenceMessage{user("go"), user(`<agent-message from="c3"> result`)}
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "s1", Name: "Agent"}, model.InferenceToolCall{ID: "s2", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	h := []model.InferenceMessage{user("go"), user(`<agent-message from="c3"> result`)}
 	r.turn("", 5, 1, h, nil, "end_turn")
 	r.turn("fk", 7, 1, append(h, user("fork directive")), nil, "end_turn")
 	if got := Build("s", r.events, time.Time{}).Returns; len(got) != 1 || got[0].Into != MainAgent {
@@ -523,11 +523,11 @@ func TestForkInheritingADeliveryDoesNotRepeatTheReturn(t *testing.T) {
 // spawn its parent made later, which belongs to a later child.
 func TestSubagentDoesNotClaimALaterSpawn(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "end_turn")
-	r.turn("orphan", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
-	r.turn("", 5, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use",
-		pipeline.InferenceToolCall{ID: "late", Name: "Agent", Arguments: `{"description":"later child"}`})
-	r.turn("child", 6, 1, []pipeline.InferenceMessage{user("q")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "end_turn")
+	r.turn("orphan", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 5, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "late", Name: "Agent", Arguments: `{"description":"later child"}`})
+	r.turn("child", 6, 1, []model.InferenceMessage{user("q")}, nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
 	if a := findAgent(t, tl, "orphan"); a.SpawnTool != "" {
 		t.Errorf("orphan claimed %q", a.SpawnTool)
@@ -541,7 +541,7 @@ func TestSubagentDoesNotClaimALaterSpawn(t *testing.T) {
 func TestOnlyNewMessagesAreScanned(t *testing.T) {
 	var r rec
 	big := user(strings.Repeat("x", 10_000))
-	h := []pipeline.InferenceMessage{big}
+	h := []model.InferenceMessage{big}
 	for i := 0; i < 20; i++ {
 		h = append(h, user(strings.Repeat("y", 100)))
 		r.turn("", float64(i), 0.5, slices.Clone(h), nil, "end_turn")
@@ -556,9 +556,9 @@ func TestOnlyNewMessagesAreScanned(t *testing.T) {
 // the last one.
 func TestReturnedAtIsTheLastReturn(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
-	h := []pipeline.InferenceMessage{user("go"), user(`<agent-message from="c3"> first`)}
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	h := []model.InferenceMessage{user("go"), user(`<agent-message from="c3"> first`)}
 	r.turn("", 5, 1, h, nil, "end_turn")
 	r.turn("", 9, 1, append(h, user(`<agent-message from="c3"> second`)), nil, "end_turn")
 	if a := findAgent(t, Build("s", r.events, time.Time{}), "c3"); a.ReturnedAt == nil || !a.ReturnedAt.Equal(at(9)) {
@@ -572,9 +572,9 @@ func TestReturnedAtIsTheLastReturn(t *testing.T) {
 func TestNotificationAfterADeliveredHandBackIsNotAReturn(t *testing.T) {
 	note := user("<task-notification>\n<task-id>c3</task-id>\n<status>completed</status>")
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
-	h := []pipeline.InferenceMessage{user("go"), user(`<agent-message from="c3"> report`)}
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "tool_use", model.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
+	h := []model.InferenceMessage{user("go"), user(`<agent-message from="c3"> report`)}
 	r.turn("", 5, 1, h, nil, "end_turn")
 	r.turn("", 200, 1, append(h, user("next question"), note), nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
@@ -588,8 +588,8 @@ func TestNotificationAfterADeliveredHandBackIsNotAReturn(t *testing.T) {
 	// Without a hand-back call, an <agent-message> is a message sent mid-run, and the
 	// notification is still the return.
 	r = rec{}
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
 	r.turn("", 5, 1, h, nil, "end_turn")
 	r.turn("", 200, 1, append(h, note), nil, "end_turn")
 	if a := findAgent(t, Build("s", r.events, time.Time{}), "c3"); a.ReturnedAt == nil || !a.ReturnedAt.Equal(at(200)) {
@@ -598,10 +598,10 @@ func TestNotificationAfterADeliveredHandBackIsNotAReturn(t *testing.T) {
 
 	// A resumed run that hands back again returns again, at its second <agent-message>.
 	r = rec{}
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "tool_use", model.InferenceToolCall{ID: "hb", Name: "SubagentHandback"})
 	r.turn("", 5, 1, h, nil, "end_turn")
-	r.turn("c3", 10, 1, []pipeline.InferenceMessage{user("p"), user("more")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "hb2", Name: "SubagentHandback"})
+	r.turn("c3", 10, 1, []model.InferenceMessage{user("p"), user("more")}, nil, "tool_use", model.InferenceToolCall{ID: "hb2", Name: "SubagentHandback"})
 	h2 := append(h, note, user(`<agent-message from="c3"> second report`))
 	r.turn("", 20, 1, h2, nil, "end_turn")
 	r.turn("", 300, 1, append(h2, user("thanks"), note), nil, "end_turn")
@@ -613,14 +613,14 @@ func TestNotificationAfterADeliveredHandBackIsNotAReturn(t *testing.T) {
 // Clip moves spans within their slices; a lost span's End must not point into one.
 func TestLostSpansSurviveClip(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
+	h := []model.InferenceMessage{user("go")}
 	// A turn with no response, then a later turn of the same agent: the first is lost.
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "dead", Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools, Messages: h}})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "dead", Host: "llm.example",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Tools: tools, Messages: h}})
 	// An answered tool and turn before the window, so Clip has to shift the lost ones down.
-	r.turn("", 10, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t0", Name: "Read"})
-	r.turn("", 20, 1, h, []pipeline.InferenceToolResult{result("t0", "")}, "end_turn")
-	r.turn("", 100, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("", 10, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t0", Name: "Read"})
+	r.turn("", 20, 1, h, []model.InferenceToolResult{result("t0", "")}, "end_turn")
+	r.turn("", 100, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
 	r.turn("", 200, 1, h, nil, "end_turn") // t1 never answered, and the agent moved on
 	tl := Build("s", r.events, time.Time{})
 	tl.Clip(at(50), at(150))
@@ -647,10 +647,10 @@ func TestLostSpansSurviveClip(t *testing.T) {
 // The same for a lost turn: one the clip shifts down past an answered turn it drops.
 func TestLostTurnSurvivesClip(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
+	h := []model.InferenceMessage{user("go")}
 	r.turn("", 0, 1, h, nil, "end_turn")
-	r.add(pipeline.SessionEvent{At: at(100), Phase: pipeline.SessionRequest, RequestID: "dead", Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools, Messages: h}})
+	r.add(model.SessionEvent{At: at(100), Phase: model.SessionRequest, RequestID: "dead", Host: "llm.example",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Tools: tools, Messages: h}})
 	r.turn("", 200, 1, h, nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
 	tl.Clip(at(50), at(150))
@@ -662,7 +662,7 @@ func TestLostTurnSurvivesClip(t *testing.T) {
 // A request refused before it was recorded leaves only the denial.
 func TestDenialWithoutARequestIsAHostSpan(t *testing.T) {
 	var r rec
-	r.add(pipeline.SessionEvent{At: at(1), Phase: pipeline.SessionDenied, RequestID: "x", Host: "evil.example:443", StatusCode: 403})
+	r.add(model.SessionEvent{At: at(1), Phase: model.SessionDenied, RequestID: "x", Host: "evil.example:443", StatusCode: 403})
 	hs := Build("s", r.events, time.Time{}).Hosts
 	if len(hs) != 1 || hs[0].Host != "evil.example" || !hs[0].Error || hs[0].End == nil {
 		t.Errorf("hosts = %+v, want one refused span", hs)
@@ -673,8 +673,8 @@ func TestDenialWithoutARequestIsAHostSpan(t *testing.T) {
 // request does not follow is an opaque tunnel, not a bridged CONNECT.
 func TestReasonlessOpenWithoutADecryptedRequestIsATunnel(t *testing.T) {
 	var r rec
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "t", Host: "github.com:443", Tunnel: true})
-	r.add(pipeline.SessionEvent{At: at(5), Phase: pipeline.SessionResponse, RequestID: "t", Host: "github.com:443", Tunnel: true, BytesDown: 9})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "t", Host: "github.com:443", Tunnel: true})
+	r.add(model.SessionEvent{At: at(5), Phase: model.SessionResponse, RequestID: "t", Host: "github.com:443", Tunnel: true, BytesDown: 9})
 	hs := Build("s", r.events, time.Time{}).Hosts
 	if len(hs) != 1 || hs[0].Kind != KindTunnel || hs[0].End == nil || !hs[0].End.Equal(at(5)) {
 		t.Errorf("hosts = %+v, want the tunnel kept and closed", hs)
@@ -684,11 +684,11 @@ func TestReasonlessOpenWithoutADecryptedRequestIsATunnel(t *testing.T) {
 // A reused or missing request id must not leave the earlier request drawn as in flight forever.
 func TestReusedRequestIDLosesTheEarlierRequest(t *testing.T) {
 	var r rec
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "same", Host: "a.example"})
-	r.add(pipeline.SessionEvent{At: at(1), Phase: pipeline.SessionRequest, RequestID: "same", Host: "a.example"})
-	r.add(pipeline.SessionEvent{At: at(2), Phase: pipeline.SessionResponse, RequestID: "same", Host: "a.example", StatusCode: 200})
-	r.add(pipeline.SessionEvent{At: at(3), Phase: pipeline.SessionRequest, Host: "b.example"})
-	r.add(pipeline.SessionEvent{At: at(4), Phase: pipeline.SessionResponse, Host: "b.example", StatusCode: 200})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "same", Host: "a.example"})
+	r.add(model.SessionEvent{At: at(1), Phase: model.SessionRequest, RequestID: "same", Host: "a.example"})
+	r.add(model.SessionEvent{At: at(2), Phase: model.SessionResponse, RequestID: "same", Host: "a.example", StatusCode: 200})
+	r.add(model.SessionEvent{At: at(3), Phase: model.SessionRequest, Host: "b.example"})
+	r.add(model.SessionEvent{At: at(4), Phase: model.SessionResponse, Host: "b.example", StatusCode: 200})
 	hs := Build("s", r.events, time.Time{}).Hosts
 	if len(hs) != 3 || !hs[0].Lost || hs[1].End == nil || !hs[1].End.Equal(at(2)) {
 		t.Errorf("hosts = %+v, want the first lost and the second answered", hs)
@@ -698,7 +698,7 @@ func TestReusedRequestIDLosesTheEarlierRequest(t *testing.T) {
 // A hung request that is itself the session's last event ages out against now.
 func TestHungLastRequestIsLostAgainstNow(t *testing.T) {
 	var r rec
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "h", Host: "slow.example"})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "h", Host: "slow.example"})
 	if hs := Build("s", r.events, at(30)).Hosts; hs[0].Lost {
 		t.Errorf("lost after 30s; want in flight")
 	}
@@ -710,10 +710,10 @@ func TestHungLastRequestIsLostAgainstNow(t *testing.T) {
 // Two identically worded hand-backs at different points in the history are two returns.
 func TestRepeatedIdenticalHandBackIsTwoReturns(t *testing.T) {
 	var r rec
-	r.turn("", 0, 1, []pipeline.InferenceMessage{user("go")}, nil, "tool_use", pipeline.InferenceToolCall{ID: "s1", Name: "Agent"})
-	r.turn("c3", 1, 1, []pipeline.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use", model.InferenceToolCall{ID: "s1", Name: "Agent"})
+	r.turn("c3", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
 	same := user(`<agent-message from="c3"> done`)
-	h := []pipeline.InferenceMessage{user("go"), same}
+	h := []model.InferenceMessage{user("go"), same}
 	r.turn("", 5, 1, h, nil, "end_turn")
 	r.turn("", 9, 1, append(h, user("again"), same), nil, "end_turn")
 	if got := Build("s", r.events, time.Time{}).Returns; len(got) != 2 {
@@ -725,7 +725,7 @@ func TestRepeatedIdenticalHandBackIsTwoReturns(t *testing.T) {
 // failed; neither reads as a clean reply.
 func TestReplyWithoutAFinishIsAnError(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
+	h := []model.InferenceMessage{user("go")}
 	r.turn("", 0, 1, h, nil, "")
 	r.turn("", 2, 1, h, nil, "refusal")
 	r.turn("", 4, 1, h, nil, "end_turn")
@@ -748,14 +748,14 @@ func TestReplyWithoutAFinishIsAnError(t *testing.T) {
 // gateway answered a buffered request with one.
 func TestBufferedReplyWithoutAFinishIsNotAnError(t *testing.T) {
 	var r rec
-	client := &pipeline.EventClient{Name: "bob"}
+	client := &model.EventClient{Name: "bob"}
 	cases := []struct{ asked, streamed, wantErr bool }{{false, false, false}, {true, false, true}, {false, true, true}}
 	for i, c := range cases {
 		id := r.id()
-		r.add(pipeline.SessionEvent{At: at(float64(i * 2)), Phase: pipeline.SessionRequest, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
-			Inference: &pipeline.InferenceExtension{Model: "router", Messages: []pipeline.InferenceMessage{user("go")}, Stream: c.asked}})
-		r.add(pipeline.SessionEvent{At: at(float64(i*2 + 1)), Phase: pipeline.SessionResponse, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
-			StatusCode: 200, Inference: &pipeline.InferenceExtension{Model: "router", ServedModel: "explorer", StreamedResponse: c.streamed}})
+		r.add(model.SessionEvent{At: at(float64(i * 2)), Phase: model.SessionRequest, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
+			Inference: &model.InferenceExtension{Model: "router", Messages: []model.InferenceMessage{user("go")}, Stream: c.asked}})
+		r.add(model.SessionEvent{At: at(float64(i*2 + 1)), Phase: model.SessionResponse, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
+			StatusCode: 200, Inference: &model.InferenceExtension{Model: "router", ServedModel: "explorer", StreamedResponse: c.streamed}})
 	}
 	tl := Build("s", r.events, time.Time{})
 	if len(tl.Turns) != len(cases) {
@@ -773,9 +773,9 @@ func TestBufferedReplyWithoutAFinishIsNotAnError(t *testing.T) {
 // tool.
 func TestEndSubtaskOfABobSubtaskIsLost(t *testing.T) {
 	var r rec
-	r.turn("st", 0, 1, []pipeline.InferenceMessage{user("count")}, nil, "tool_calls",
-		pipeline.InferenceToolCall{ID: "todo", Name: "update_todo_list"},
-		pipeline.InferenceToolCall{ID: "end", Name: "end_subtask"})
+	r.turn("st", 0, 1, []model.InferenceMessage{user("count")}, nil, "tool_calls",
+		model.InferenceToolCall{ID: "todo", Name: "update_todo_list"},
+		model.InferenceToolCall{ID: "end", Name: "end_subtask"})
 	tl := Build("s", r.events, time.Time{})
 	for _, id := range []string{"end", "todo"} {
 		if x := findTool(t, tl, id); !x.Lost || x.End == nil || !x.End.Equal(x.Start) {
@@ -788,7 +788,7 @@ func TestEndSubtaskOfABobSubtaskIsLost(t *testing.T) {
 // is not, nor is an agent's first call.
 func TestResentMarksARetry(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
+	h := []model.InferenceMessage{user("go")}
 	r.turn("", 0, 1, h, nil, "")
 	r.turn("", 5, 1, h, nil, "tool_use")
 	h2 := append(slices.Clone(h), user("next"))
@@ -804,13 +804,13 @@ func TestResentMarksARetry(t *testing.T) {
 // A background shell job runs from the result acknowledging it to the notification naming it.
 func TestBackgroundJobRunsUntilItsNotification(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
-	r.turn("", 2, 1, h, []pipeline.InferenceToolResult{result("t1", "Command running in background with ID: bk42. Output is being written to: /tmp/x")}, "end_turn")
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("", 2, 1, h, []model.InferenceToolResult{result("t1", "Command running in background with ID: bk42. Output is being written to: /tmp/x")}, "end_turn")
 	// The id quoted by the agent itself is not a delivery; the notification is.
-	h2 := append(h, pipeline.InferenceMessage{Role: "assistant", Content: "<task-notification><task-id>bk42</task-id>"})
+	h2 := append(h, model.InferenceMessage{Role: "assistant", Content: "<task-notification><task-id>bk42</task-id>"})
 	r.turn("", 30, 1, h2, nil, "end_turn")
-	r.turn("", 60, 1, append(h2, pipeline.InferenceMessage{Role: "user", Content: "<task-notification>\n<task-id>bk42</task-id>\n<status>completed</status>"}), nil, "end_turn")
+	r.turn("", 60, 1, append(h2, model.InferenceMessage{Role: "user", Content: "<task-notification>\n<task-id>bk42</task-id>\n<status>completed</status>"}), nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
 	if len(tl.Jobs) != 1 || tl.Jobs[0].ID != "bk42" || tl.Jobs[0].ToolUseID != "t1" || !tl.Jobs[0].Start.Equal(at(2)) || tl.Jobs[0].End == nil || !tl.Jobs[0].End.Equal(at(60)) {
 		t.Fatalf("jobs = %+v, want bk42 of t1 from 2s to 60s", tl.Jobs)
@@ -825,10 +825,10 @@ func TestBackgroundJobEndsAtTaskStop(t *testing.T) {
 		`{"message":"Successfully stopped background command bk42 on devbox","task_id":"bk42","task_type":"local_bash"}`,
 	} {
 		var r rec
-		h := []pipeline.InferenceMessage{user("go")}
-		r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
-		r.turn("", 2, 1, h, []pipeline.InferenceToolResult{result("t1", "Command running in background with ID: bk42.")}, "tool_use", pipeline.InferenceToolCall{ID: "t2", Name: "TaskStop"})
-		r.turn("", 26, 1, h, []pipeline.InferenceToolResult{result("t2", stopped)}, "end_turn")
+		h := []model.InferenceMessage{user("go")}
+		r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
+		r.turn("", 2, 1, h, []model.InferenceToolResult{result("t1", "Command running in background with ID: bk42.")}, "tool_use", model.InferenceToolCall{ID: "t2", Name: "TaskStop"})
+		r.turn("", 26, 1, h, []model.InferenceToolResult{result("t2", stopped)}, "end_turn")
 		r.turn("", 600, 1, h, nil, "end_turn")
 		tl := Build("s", r.events, at(900))
 		if len(tl.Jobs) != 1 || tl.Jobs[0].End == nil || !tl.Jobs[0].End.Equal(at(26)) {
@@ -840,9 +840,9 @@ func TestBackgroundJobEndsAtTaskStop(t *testing.T) {
 // A result that only quotes the acknowledgement, a file or diff read back, starts no job.
 func TestQuotedBackgroundMarkerStartsNoJob(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Read"})
-	r.turn("", 2, 1, h, []pipeline.InferenceToolResult{result("t1", `+	r.turn("", 2, 1, h, result("t1", "Command running in background with ID: bk42."))`)}, "end_turn")
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Read"})
+	r.turn("", 2, 1, h, []model.InferenceToolResult{result("t1", `+	r.turn("", 2, 1, h, result("t1", "Command running in background with ID: bk42."))`)}, "end_turn")
 	if tl := Build("s", r.events, time.Time{}); len(tl.Jobs) != 0 {
 		t.Errorf("jobs = %+v, want none", tl.Jobs)
 	}
@@ -852,7 +852,7 @@ func TestQuotedBackgroundMarkerStartsNoJob(t *testing.T) {
 // again later and get what a fresh Build would.
 func TestLoseUnansweredMatchesAFreshBuild(t *testing.T) {
 	var r rec
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: "h", Host: "slow.example"})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: "h", Host: "slow.example"})
 	cached := Build("s", r.events, at(30))
 	if cached.Hosts[0].Lost {
 		t.Fatal("lost after 30s; want in flight")
@@ -867,12 +867,12 @@ func TestLoseUnansweredMatchesAFreshBuild(t *testing.T) {
 // the prompt is found in the last message that is not a system one.
 func TestProgressLabelFollowedBySystemMessagesIsNotATurn(t *testing.T) {
 	var r rec
-	r.turn("a1", 0, 1, []pipeline.InferenceMessage{user("work")}, nil, "end_turn")
-	r.turn("a1", 2, 1, []pipeline.InferenceMessage{user("work"),
+	r.turn("a1", 0, 1, []model.InferenceMessage{user("work")}, nil, "end_turn")
+	r.turn("a1", 2, 1, []model.InferenceMessage{user("work"),
 		user("Describe your most recent action in 3-5 words using present tense (-ing)."),
 		{Role: "system", Content: "<total_tokens>14939408 tokens left</total_tokens>"}}, nil, "end_turn")
 	// The prompt quoted earlier in a real turn's history does not make it a side call.
-	r.turn("a1", 4, 1, []pipeline.InferenceMessage{user("Describe your most recent action in 3-5 words"), user("next")}, nil, "end_turn")
+	r.turn("a1", 4, 1, []model.InferenceMessage{user("Describe your most recent action in 3-5 words"), user("next")}, nil, "end_turn")
 	tl := Build("s", r.events, time.Time{})
 	if len(tl.Turns) != 2 || !tl.Turns[0].Start.Equal(at(0)) || !tl.Turns[1].Start.Equal(at(4)) {
 		t.Errorf("turns = %+v, want the 0s and 4s turns only", tl.Turns)
@@ -884,10 +884,10 @@ func TestProgressLabelFollowedBySystemMessagesIsNotATurn(t *testing.T) {
 // retry.
 func TestAwayRecapIsNotATurn(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
+	h := []model.InferenceMessage{user("go")}
 	r.turn("", 0, 1, h, nil, "end_turn")
 	recap := append(slices.Clone(h), user("The user stepped away and is coming back. Recap in under 40 words, 1-2 plain sentences."),
-		pipeline.InferenceMessage{Role: "system", Content: "<total_tokens>1 tokens left</total_tokens>"})
+		model.InferenceMessage{Role: "system", Content: "<total_tokens>1 tokens left</total_tokens>"})
 	r.turn("", 3600, 1, recap, nil, "end_turn")
 	r.turn("", 7200, 1, recap, nil, "end_turn")
 	if tl := Build("s", r.events, at(7200)); len(tl.Turns) != 1 {
@@ -898,9 +898,9 @@ func TestAwayRecapIsNotATurn(t *testing.T) {
 // failedConnect records a CONNECT to host that could not be dialed: no inference parse, no agent.
 func (r *rec) failedConnect(host string, sec float64) {
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(sec), Phase: pipeline.SessionRequest, RequestID: id, Host: host + ":443", Tunnel: true, TunnelReason: "dial-failed"})
-	r.add(pipeline.SessionEvent{At: at(sec), Phase: pipeline.SessionResponse, RequestID: id, Host: host + ":443", Tunnel: true, TunnelReason: "dial-failed",
-		StatusCode: 502, Error: &pipeline.EventError{Kind: "dial_failed"}})
+	r.add(model.SessionEvent{At: at(sec), Phase: model.SessionRequest, RequestID: id, Host: host + ":443", Tunnel: true, TunnelReason: "dial-failed"})
+	r.add(model.SessionEvent{At: at(sec), Phase: model.SessionResponse, RequestID: id, Host: host + ":443", Tunnel: true, TunnelReason: "dial-failed",
+		StatusCode: 502, Error: &model.EventError{Kind: "dial_failed"}})
 }
 
 // A tool whose agent never sent its result ends at the agent's first failed attempt to reach
@@ -908,16 +908,16 @@ func (r *rec) failedConnect(host string, sec float64) {
 // that attempt, nor is a call that reached the proxy and failed.
 func TestStrandedToolEndsAtTheFailedAttemptToReportBack(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
 	r.failedConnect("raw.githubusercontent.com", 100)
 	// A side call (no tool manifest) the client gave up on is its own failure, not t1's agent
 	// trying to report back.
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(200), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Messages: h}})
-	r.add(pipeline.SessionEvent{At: at(200), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example",
-		StatusCode: 499, Error: &pipeline.EventError{Kind: "client_canceled"}, Inference: &pipeline.InferenceExtension{}})
+	r.add(model.SessionEvent{At: at(200), Phase: model.SessionRequest, RequestID: id, Host: "llm.example",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Messages: h}})
+	r.add(model.SessionEvent{At: at(200), Phase: model.SessionResponse, RequestID: id, Host: "llm.example",
+		StatusCode: 499, Error: &model.EventError{Kind: "client_canceled"}, Inference: &model.InferenceExtension{}})
 	r.failedConnect("llm.example", 300)
 	r.failedConnect("llm.example", 301)
 	r.failedConnect("raw.githubusercontent.com", 36000) // the session's last event, ten hours on
@@ -932,17 +932,17 @@ func TestStrandedToolEndsAtTheFailedAttemptToReportBack(t *testing.T) {
 // agent finished and tried to report. An upstream error is not a dial failure and ends nothing.
 func TestToolEndsAtAFailedDialBeforeItsResult(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
 	if x := findTool(t, Build("s", r.events, at(60)), "t1"); x.End != nil {
 		t.Errorf("t1 = %+v, want it still running", x)
 	}
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(20), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example"})
-	r.add(pipeline.SessionEvent{At: at(20), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example", StatusCode: 502,
-		Error: &pipeline.EventError{Kind: "upstream_error"}})
+	r.add(model.SessionEvent{At: at(20), Phase: model.SessionRequest, RequestID: id, Host: "llm.example"})
+	r.add(model.SessionEvent{At: at(20), Phase: model.SessionResponse, RequestID: id, Host: "llm.example", StatusCode: 502,
+		Error: &model.EventError{Kind: "upstream_error"}})
 	r.failedConnect("llm.example", 30)
-	r.turn("", 28800, 1, h, []pipeline.InferenceToolResult{result("t1", "ok")}, "end_turn") // back online 8h later
+	r.turn("", 28800, 1, h, []model.InferenceToolResult{result("t1", "ok")}, "end_turn") // back online 8h later
 	if x := findTool(t, Build("s", r.events, at(28800)), "t1"); x.End == nil || !x.End.Equal(at(30)) {
 		t.Errorf("t1 = %+v, want it ended at the failed dial at 30s", x)
 	}
@@ -952,9 +952,9 @@ func TestToolEndsAtAFailedDialBeforeItsResult(t *testing.T) {
 // after its agent's last turn, when the agent was cut off.
 func TestStrandedJobEndsAtTheAgentsLastFailure(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
-	r.turn("", 2, 1, h, []pipeline.InferenceToolResult{result("t1", "Command running in background with ID: bk42.")}, "end_turn")
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("", 2, 1, h, []model.InferenceToolResult{result("t1", "Command running in background with ID: bk42.")}, "end_turn")
 	r.failedConnect("llm.example", 100)                  // after the job started, before the agent's last turn: not where it stopped
 	r.turn("", 500, 1, append(h, user("more")), nil, "") // cut mid-reply: the agent's last turn, and a failed one
 	r.failedConnect("llm.example", 900)
@@ -969,14 +969,14 @@ func TestStrandedJobEndsAtTheAgentsLastFailure(t *testing.T) {
 // that reached the model host is not a CONNECT that could not be dialed.
 func TestRecoveredOrAnsweredFailureEndsNoTool(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Agent"})
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Agent"})
 	r.turn("a1", 2, 1, h, nil, "end_turn")
 	r.failedConnect("llm.example", 10)
 	r.turn("a1", 11, 1, append(h, user("x")), nil, "end_turn")
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(20), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example"})
-	r.add(pipeline.SessionEvent{At: at(20), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example", StatusCode: 404})
+	r.add(model.SessionEvent{At: at(20), Phase: model.SessionRequest, RequestID: id, Host: "llm.example"})
+	r.add(model.SessionEvent{At: at(20), Phase: model.SessionResponse, RequestID: id, Host: "llm.example", StatusCode: 404})
 	tl := Build("s", r.events, at(30))
 	if x := findTool(t, tl, "t1"); x.End != nil {
 		t.Errorf("t1 = %+v, want it still running", x)
@@ -988,11 +988,11 @@ func TestRecoveredOrAnsweredFailureEndsNoTool(t *testing.T) {
 // ends at its failed report-back.
 func TestStrandedSubagentToolEndsAfterTheMainAgentRecovers(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "sp", Name: "Agent"})
-	r.turn("a1", 2, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "sp", Name: "Agent"})
+	r.turn("a1", 2, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
 	r.failedConnect("llm.example", 300)
-	r.turn("", 600, 1, append(h, user("agent failed")), []pipeline.InferenceToolResult{result("sp", "error")}, "end_turn")
+	r.turn("", 600, 1, append(h, user("agent failed")), []model.InferenceToolResult{result("sp", "error")}, "end_turn")
 	tl := Build("s", r.events, at(36000))
 	if x := findTool(t, tl, "t1"); x.End == nil || !x.End.Equal(at(300)) {
 		t.Errorf("t1 = %+v, want it ended at a1's failed report-back (300s)", x)
@@ -1003,13 +1003,13 @@ func TestStrandedSubagentToolEndsAfterTheMainAgentRecovers(t *testing.T) {
 // the first one through is not the other's recovery: each tool ends at the failed dial.
 func TestOneOutageEndsEveryStrandedSiblingsTool(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "sp1", Name: "Agent"}, pipeline.InferenceToolCall{ID: "sp2", Name: "Agent"})
-	r.turn("a1", 2, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t1", Name: "Bash"})
-	r.turn("a2", 2, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "t2", Name: "Bash"})
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "sp1", Name: "Agent"}, model.InferenceToolCall{ID: "sp2", Name: "Agent"})
+	r.turn("a1", 2, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t1", Name: "Bash"})
+	r.turn("a2", 2, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "t2", Name: "Bash"})
 	r.failedConnect("llm.example", 300)
-	r.turn("a2", 28800, 1, h, []pipeline.InferenceToolResult{result("t2", "ok")}, "end_turn")
-	r.turn("a1", 28801, 1, h, []pipeline.InferenceToolResult{result("t1", "ok")}, "end_turn")
+	r.turn("a2", 28800, 1, h, []model.InferenceToolResult{result("t2", "ok")}, "end_turn")
+	r.turn("a1", 28801, 1, h, []model.InferenceToolResult{result("t1", "ok")}, "end_turn")
 	tl := Build("s", r.events, at(28900))
 	for _, id := range []string{"t1", "t2"} {
 		if x := findTool(t, tl, id); x.End == nil || !x.End.Equal(at(300)) {
@@ -1022,13 +1022,13 @@ func TestOneOutageEndsEveryStrandedSiblingsTool(t *testing.T) {
 // failure that ends the Agent tool waiting on it.
 func TestLostTurnIsNotASuccess(t *testing.T) {
 	var r rec
-	h := []pipeline.InferenceMessage{user("go")}
-	r.turn("", 0, 1, h, nil, "tool_use", pipeline.InferenceToolCall{ID: "sp", Name: "Agent"})
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use", model.InferenceToolCall{ID: "sp", Name: "Agent"})
 	r.turn("a1", 2, 1, h, nil, "end_turn")
 	r.failedConnect("llm.example", 300)
 	for _, sec := range []float64{310, 320} { // unanswered; the second makes the first lost
-		r.add(pipeline.SessionEvent{At: at(sec), Phase: pipeline.SessionRequest, RequestID: r.id(), Host: "llm.example", Subagent: "a1",
-			Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleSubagent, Tools: tools, Messages: append(h, user("more"))}})
+		r.add(model.SessionEvent{At: at(sec), Phase: model.SessionRequest, RequestID: r.id(), Host: "llm.example", Subagent: "a1",
+			Inference: &model.InferenceExtension{AgentRole: model.AgentRoleSubagent, Tools: tools, Messages: append(h, user("more"))}})
 	}
 	r.failedConnect("llm.example", 330)
 	tl := Build("s", r.events, at(36000))
@@ -1039,22 +1039,22 @@ func TestLostTurnIsNotASuccess(t *testing.T) {
 
 // bobTurn records a chat-completions call from a known non-Claude client: no Subagent, no
 // AgentRole, attributed only by Client.
-func (r *rec) bobTurn(model string, start, dur float64, msgs []pipeline.InferenceMessage, results []pipeline.InferenceToolResult, calls ...pipeline.InferenceToolCall) {
+func (r *rec) bobTurn(modelName string, start, dur float64, msgs []model.InferenceMessage, results []model.InferenceToolResult, calls ...model.InferenceToolCall) {
 	id := r.id()
-	client := &pipeline.EventClient{Name: "bob"}
-	r.add(pipeline.SessionEvent{At: at(start), Phase: pipeline.SessionRequest, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
-		Inference: &pipeline.InferenceExtension{Model: model, Messages: msgs, ToolResults: results}})
-	r.add(pipeline.SessionEvent{At: at(start + dur), Phase: pipeline.SessionResponse, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
+	client := &model.EventClient{Name: "bob"}
+	r.add(model.SessionEvent{At: at(start), Phase: model.SessionRequest, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
+		Inference: &model.InferenceExtension{Model: modelName, Messages: msgs, ToolResults: results}})
+	r.add(model.SessionEvent{At: at(start + dur), Phase: model.SessionResponse, RequestID: id, Host: "api.us-east.bob.ibm.com", Client: client,
 		StatusCode: 200, Duration: time.Duration(dur * float64(time.Second)),
-		Inference: &pipeline.InferenceExtension{Model: model, FinishReason: "stop", ToolCalls: calls}})
+		Inference: &model.InferenceExtension{Model: modelName, FinishReason: "stop", ToolCalls: calls}})
 }
 
 // A known client that sends no Claude markers still gets turns, all on the single main row —
 // including its tool-less side calls, which are real model spend, labeled by model.
 func TestKnownNonClaudeClientGetsTurnsOnMainRow(t *testing.T) {
 	var r rec
-	r.bobTurn("premium-ide", 0, 10, []pipeline.InferenceMessage{user("hi")}, nil)
-	r.bobTurn("security", 12, 2, []pipeline.InferenceMessage{user("check")}, nil) // side call: no tools
+	r.bobTurn("premium-ide", 0, 10, []model.InferenceMessage{user("hi")}, nil)
+	r.bobTurn("security", 12, 2, []model.InferenceMessage{user("check")}, nil) // side call: no tools
 	tl := Build("s", r.events, at(30))
 	if len(tl.Turns) != 2 {
 		t.Fatalf("Turns = %d, want 2 (side calls of a non-Claude client are turns)", len(tl.Turns))
@@ -1077,17 +1077,17 @@ func TestKnownNonClaudeClientGetsTurnsOnMainRow(t *testing.T) {
 func TestUnknownClientGetsNoTurns(t *testing.T) {
 	var r rec
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example",
-		Client:    &pipeline.EventClient{Name: ""},
-		Inference: &pipeline.InferenceExtension{Model: "m", Messages: []pipeline.InferenceMessage{user("hi")}, Tools: tools}})
-	r.add(pipeline.SessionEvent{At: at(5), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example", StatusCode: 200})
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: id, Host: "llm.example",
+		Client:    &model.EventClient{Name: ""},
+		Inference: &model.InferenceExtension{Model: "m", Messages: []model.InferenceMessage{user("hi")}, Tools: tools}})
+	r.add(model.SessionEvent{At: at(5), Phase: model.SessionResponse, RequestID: id, Host: "llm.example", StatusCode: 200})
 	if tl := Build("s", r.events, at(10)); len(tl.Turns) != 0 {
 		t.Fatalf("Turns = %d, want 0 for an unknown client", len(tl.Turns))
 	}
 	var r2 rec
 	id2 := r2.id()
-	r2.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: id2, Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{Model: "m", Messages: []pipeline.InferenceMessage{user("hi")}, Tools: tools}})
+	r2.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: id2, Host: "llm.example",
+		Inference: &model.InferenceExtension{Model: "m", Messages: []model.InferenceMessage{user("hi")}, Tools: tools}})
 	if tl := Build("s2", r2.events, at(10)); len(tl.Turns) != 0 {
 		t.Fatalf("Turns = %d, want 0 for a nil Client", len(tl.Turns))
 	}
@@ -1097,11 +1097,11 @@ func TestUnknownClientGetsNoTurns(t *testing.T) {
 // Claude-Code marker machinery (returns, jobs) stays empty because Bob sends none of it.
 func TestBobSessionToolsCloseAndReturnsStayEmpty(t *testing.T) {
 	var r rec
-	r.bobTurn("premium-ide", 0, 10, []pipeline.InferenceMessage{user("list files")},
-		nil, pipeline.InferenceToolCall{ID: "call_1", Name: "read_dir", Arguments: `{"path":"/tmp"}`})
+	r.bobTurn("premium-ide", 0, 10, []model.InferenceMessage{user("list files")},
+		nil, model.InferenceToolCall{ID: "call_1", Name: "read_dir", Arguments: `{"path":"/tmp"}`})
 	// The next request carries the tool result by tool_call_id (the parser's parse shape).
-	r.bobTurn("premium-ide", 12, 8, []pipeline.InferenceMessage{user("list files")},
-		[]pipeline.InferenceToolResult{result("call_1", "file_a\nfile_b")})
+	r.bobTurn("premium-ide", 12, 8, []model.InferenceMessage{user("list files")},
+		[]model.InferenceToolResult{result("call_1", "file_a\nfile_b")})
 	tl := Build("s", r.events, at(30))
 	tool := findTool(t, tl, "call_1")
 	if tool.Name != "read_dir" {
@@ -1123,18 +1123,18 @@ func TestBobSessionToolsCloseAndReturnsStayEmpty(t *testing.T) {
 // while the no-tools rule stays Claude Code only.
 func TestPreMarkerRecapIsNotATurn(t *testing.T) {
 	var r rec
-	client := &pipeline.EventClient{Name: "claude-code"}
+	client := &model.EventClient{Name: "claude-code"}
 	id := r.id()
-	r.add(pipeline.SessionEvent{At: at(0), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example", Client: client,
-		Inference: &pipeline.InferenceExtension{Tools: tools, Messages: []pipeline.InferenceMessage{
+	r.add(model.SessionEvent{At: at(0), Phase: model.SessionRequest, RequestID: id, Host: "llm.example", Client: client,
+		Inference: &model.InferenceExtension{Tools: tools, Messages: []model.InferenceMessage{
 			user("The user stepped away and is coming back. Recap in under 40 words.")}}})
-	r.add(pipeline.SessionEvent{At: at(1), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example", Client: client,
-		StatusCode: 200, Inference: &pipeline.InferenceExtension{FinishReason: "end_turn"}})
+	r.add(model.SessionEvent{At: at(1), Phase: model.SessionResponse, RequestID: id, Host: "llm.example", Client: client,
+		StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "end_turn"}})
 	id = r.id()
-	r.add(pipeline.SessionEvent{At: at(2), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example", Client: client,
-		Inference: &pipeline.InferenceExtension{Tools: tools, Messages: []pipeline.InferenceMessage{user("go")}}})
-	r.add(pipeline.SessionEvent{At: at(3), Phase: pipeline.SessionResponse, RequestID: id, Host: "llm.example", Client: client,
-		StatusCode: 200, Inference: &pipeline.InferenceExtension{FinishReason: "end_turn"}})
+	r.add(model.SessionEvent{At: at(2), Phase: model.SessionRequest, RequestID: id, Host: "llm.example", Client: client,
+		Inference: &model.InferenceExtension{Tools: tools, Messages: []model.InferenceMessage{user("go")}}})
+	r.add(model.SessionEvent{At: at(3), Phase: model.SessionResponse, RequestID: id, Host: "llm.example", Client: client,
+		StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "end_turn"}})
 	tl := Build("s", r.events, at(4))
 	if len(tl.Turns) != 1 || !tl.Turns[0].Start.Equal(at(2)) {
 		t.Errorf("turns = %+v, want only the real call at 2s", tl.Turns)
@@ -1146,18 +1146,18 @@ func TestPreMarkerRecapIsNotATurn(t *testing.T) {
 func TestTimeline_BobChildTasks(t *testing.T) {
 	var r rec
 	child := func(id, kind string, start, dur float64) {
-		r.bobTurn("premium-ide", start, dur, []pipeline.InferenceMessage{user(id)}, nil)
+		r.bobTurn("premium-ide", start, dur, []model.InferenceMessage{user(id)}, nil)
 		for i := len(r.events) - 2; i < len(r.events); i++ {
 			r.events[i].Subagent, r.events[i].SubagentKind = id, kind
 		}
 	}
-	r.bobTurn("premium-ide", 0, 2, []pipeline.InferenceMessage{user("root")}, nil)
-	child("c-sub", pipeline.SubagentKindSubtask, 3, 2)
-	child("c-a", pipeline.SubagentKindSubagent, 6, 3)
-	child("c-b", pipeline.SubagentKindSubagent, 7, 3)
-	child("c-a", pipeline.SubagentKindSubagent, 10, 1)
-	r.bobTurn("router", 12, 1, []pipeline.InferenceMessage{user("route")}, nil)
-	r.bobTurn("premium-ide", 14, 2, []pipeline.InferenceMessage{user("root again")}, nil)
+	r.bobTurn("premium-ide", 0, 2, []model.InferenceMessage{user("root")}, nil)
+	child("c-sub", model.SubagentKindSubtask, 3, 2)
+	child("c-a", model.SubagentKindSubagent, 6, 3)
+	child("c-b", model.SubagentKindSubagent, 7, 3)
+	child("c-a", model.SubagentKindSubagent, 10, 1)
+	r.bobTurn("router", 12, 1, []model.InferenceMessage{user("route")}, nil)
+	r.bobTurn("premium-ide", 14, 2, []model.InferenceMessage{user("root again")}, nil)
 	tl := Build("s", r.events, at(30))
 
 	if len(tl.Agents) != 4 {
@@ -1184,7 +1184,7 @@ func TestTimeline_BobChildTasks(t *testing.T) {
 
 // streamed records a finished main turn with its stream timing, body size and output tokens.
 func (r *rec) streamed(start, dur, ttfb float64, bytesDown int64, outTokens int) {
-	r.turn("", start, dur, []pipeline.InferenceMessage{user(r.id())}, nil, "end_turn")
+	r.turn("", start, dur, []model.InferenceMessage{user(r.id())}, nil, "end_turn")
 	resp := &r.events[len(r.events)-1]
 	resp.Ttfb = time.Duration(ttfb * float64(time.Second))
 	resp.BytesDown = bytesDown
@@ -1194,8 +1194,8 @@ func (r *rec) streamed(start, dur, ttfb float64, bytesDown int64, outTokens int)
 
 // open records a main request that has no response yet.
 func (r *rec) open(start float64, id string) {
-	r.add(pipeline.SessionEvent{At: at(start), Phase: pipeline.SessionRequest, RequestID: id, Host: "llm.example",
-		Inference: &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools, Messages: []pipeline.InferenceMessage{user(id)}, Stream: true}})
+	r.add(model.SessionEvent{At: at(start), Phase: model.SessionRequest, RequestID: id, Host: "llm.example",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain, Tools: tools, Messages: []model.InferenceMessage{user(id)}, Stream: true}})
 }
 
 func TestBuild_TurnCarriesOutputTokens(t *testing.T) {

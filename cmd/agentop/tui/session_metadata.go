@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/observe/claude"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -87,7 +88,9 @@ func LoadSessionMetadata(path string) map[string]SessionMetadata {
 	// this bail-out buys is that the two readers agree on which files are too large, instead
 	// of one silently reading a prefix the other refuses whole.
 	const maxMetadataBytes = 16 << 20
-	f, err := os.Open(path) //nolint:gosec // operator-supplied path
+	// fsutil.Open: os.Open, retried on Windows while a harvest's or a rename's save holds the
+	// file, which a plain open met as a sharing violation, showing no titles that launch.
+	f, err := fsutil.Open(path)
 	if err != nil {
 		return out
 	}
@@ -109,6 +112,7 @@ func LoadSessionMetadata(path string) map[string]SessionMetadata {
 		// callers to reason about, so normalise it.
 		return out
 	}
+	claude.RedactStoredTitles(m) // a title harvested before the secret rules applied
 	return m
 }
 

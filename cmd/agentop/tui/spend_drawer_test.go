@@ -2127,6 +2127,31 @@ func TestREADME_StatesTheCurrentTwoColumnThreshold(t *testing.T) {
 	}
 }
 
+// A drawer row shows the net saving when the operators caused a penalty, and the accountant's
+// other figures in its note: the gross and the penalty, usage-limit units with their API
+// equivalent, plugin spend and keep-alive, each named.
+func TestDrawerFigures_ShowTheAccountantsFigures(t *testing.T) {
+	r := drawerRow{label: "claude-opus-5", counts: usage.Counts{
+		Requests: 3, PricedRequests: 3, PriceableRequests: 3, CostMicros: 1_000_000,
+		AvoidedMicros: 10_000, PenaltyMicros: 30_000,
+		AvoidedUnits: 4_500, AvoidedAPIEquivalentMicros: 1_000_000,
+		PluginSpendMicros: 40_000, KeepAliveMicros: 20_000, KeepAlivePings: 2,
+	}}
+	var parts []string
+	for _, f := range drawerFigures(r) {
+		parts = append(parts, f.full)
+	}
+	got := strings.Join(parts, " | ")
+	// The cost is the requests plus the API-key pings ($1.00 + $0.02), and the net is net of the
+	// pings too (0.01 - 0.03 - 0.02).
+	for _, want := range []string{"| $1.02 |", "net -$0.04", "penalty $0.03   keep-alive $0.02", "API equivalent net $1.00",
+		"plugin model calls $0.04", "keep-alive $0.02   2 pings"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("row = %q, missing %q", got, want)
+		}
+	}
+}
+
 // drawerChipped is the text a drawer line shows in color: only the three key hints change.
 var drawerChipped = strings.NewReplacer("[a]", " a ", "[w]", " w ", "[$]", " $ ")
 

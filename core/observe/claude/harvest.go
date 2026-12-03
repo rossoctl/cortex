@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/rossoctl/cortex/core/fsutil"
 )
 
 // ConfigDirEnv is the variable Claude Code itself honours for relocating its config
@@ -202,7 +204,7 @@ func Harvest(opts Options) (Result, error) {
 	}
 	res.Path = path
 
-	// SERIALISE THE WHOLE READ-MODIFY-WRITE under Merge. This has to cover the transcript scan
+	// SERIALISE THE WHOLE READ-MODIFY-WRITE. This has to cover the transcript scan
 	// too, not just the read and the save: the scan is the slow part, and it is what another run's
 	// rename lands inside. Measured before this existed, two concurrent Harvests over distinct
 	// config dirs left 2 of 6 sessions on disk, and the recovery pass below cannot close it — it is
@@ -210,11 +212,12 @@ func Harvest(opts Options) (Result, error) {
 	// window. It is kept as the second line of defence, for the unlocked paths.
 	//
 	// Best-effort: a filesystem that cannot flock still harvests, unlocked, on the footing every
-	// platform had before this. Not taken without Merge, where there is nothing to lose — that path
-	// replaces the file by definition.
+	// platform had before this. Taken without Merge too: a rebuild replaces the harvested entries,
+	// but it carries every nickname over from the file (keepNicknames), so a rename landing
+	// between that read and the save would be lost without it.
 	// The error is recorded, not returned: proceeding unlocked is the deliberate fallback, so a
 	// caller that wants to report the risk can, and one that does not still harvests.
-	if opts.Merge {
+	{
 		unlock, lerr := lockMetadata(path)
 		switch {
 		case lerr == nil:
@@ -284,11 +287,10 @@ func Harvest(opts Options) (Result, error) {
 		// session the fresher title is here. Keys only the file has are kept — that is
 		// what merging is for, and under Incremental it is also what carries every
 		// skipped session forward.
-		for id, m := range meta {
-			existing[id] = m
-		}
+		mergeHarvest(existing, meta)
 		meta = existing
 	}
+	keepNicknames(path, meta)
 	res.Total = len(meta)
 
 	if err := SaveMetadata(path, meta); err != nil {
@@ -297,8 +299,8 @@ func Harvest(opts Options) (Result, error) {
 
 	// SECOND LINE OF DEFENCE, not the concurrency mechanism. lockMetadata above is what actually
 	// serialises concurrent harvests; this pass runs behind it and matters only where the lock
-	// could not be taken — a filesystem that cannot flock, or a !unix build, where lockMetadata is
-	// a no-op.
+	// could not be taken — a filesystem that cannot lock, or a build with neither flock nor
+	// LockFileEx (plan9, wasm), where lockMetadata is a no-op.
 	//
 	// An earlier version of this comment argued the lock was unnecessary and that re-reading was
 	// enough. It is not, and the argument was wrong in a way worth recording so it is not made
@@ -585,7 +587,7 @@ func harvestedAt(m SessionMetadata, want string) time.Time {
 // A file holding JSON `null` decodes to a nil map, which is indistinguishable from an
 // empty object for merging purposes, so it is normalised rather than refused.
 func ReadMetadata(path string) (map[string]SessionMetadata, error) {
-	f, err := os.Open(path) //nolint:gosec // operator-supplied path
+	f, err := fsutil.Open(path) // os.Open, retried on Windows while a save holds the file
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]SessionMetadata{}, nil
@@ -635,6 +637,7 @@ func ReadMetadata(path string) (map[string]SessionMetadata, error) {
 	if m == nil {
 		return map[string]SessionMetadata{}, nil
 	}
+	RedactStoredTitles(m)
 	return m, nil
 }
 
@@ -714,6 +717,70 @@ var writeAll = func(w io.Writer, body []byte) (int, error) { return w.Write(body
 // syncFile flushes f to disk. A test seam that lets a Sync failure be injected.
 var syncFile = func(f *os.File) error { return f.Sync() }
 
+// mergeHarvest writes a harvest's entries over existing: the harvest wins per key, except the
+// Nickname, which no harvest knows and the person set (SetNickname).
+func mergeHarvest(existing, harvested map[string]SessionMetadata) {
+	for id, m := range harvested {
+		if m.Nickname == "" {
+			m.Nickname = existing[id].Nickname
+		}
+		existing[id] = m
+	}
+}
+
+// keepNicknames takes every Nickname in meta from the file at path as it is now, just before a
+// harvest saves over it. SetNickname is the only writer of a nickname, so the file is the truth
+// for them, and the copy the harvest read when it started may be stale: a rename or a clear made
+// while it ran. Under the lock that cannot happen; where the lock could not be taken this
+// narrows the race to the moments between this read and the save. It also keeps nicknames over
+// a rebuild (Merge false), which harvesting cannot bring back. A file deleted meanwhile took its
+// nicknames with it; one that cannot be read now leaves meta as it is, and the save that follows
+// reports what is wrong with the path.
+func keepNicknames(path string, meta map[string]SessionMetadata) {
+	latest, err := ReadMetadata(path)
+	if err != nil {
+		return
+	}
+	for id, m := range meta {
+		if m.Nickname != latest[id].Nickname {
+			m.Nickname = latest[id].Nickname
+			meta[id] = m
+		}
+	}
+	for id, e := range latest {
+		if _, ok := meta[id]; !ok && e.Nickname != "" {
+			meta[id] = SessionMetadata{Nickname: e.Nickname}
+		}
+	}
+}
+
+// SetNickname sets the nickname of session id in the metadata file at path, or clears it when
+// name is blank, under the harvest's lock. An entry with nothing else in it is removed when its
+// nickname is cleared. The nickname is trimmed and capped at MaxTitleLen runes.
+func SetNickname(path, id, name string) error {
+	unlock, err := lockMetadata(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	meta, err := ReadMetadata(path)
+	if err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if r := []rune(name); len(r) > MaxTitleLen {
+		name = strings.TrimSpace(string(r[:MaxTitleLen]))
+	}
+	entry := meta[id]
+	entry.Nickname = name
+	if name == "" && entry.Title == "" && entry.LogFile == "" && len(entry.Subagents) == 0 {
+		delete(meta, id)
+	} else {
+		meta[id] = entry
+	}
+	return SaveMetadata(path, meta)
+}
+
 // SaveMetadata writes the map atomically, creating ~/.cortex if needed.
 //
 // Same mechanics as saveUserConfig, for the same reasons: CreateTemp rather than a
@@ -782,7 +849,8 @@ func SaveMetadata(path string, meta map[string]SessionMetadata) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	// fsutil.Rename: os.Rename, retried on Windows while a reader has the file open.
+	if err := fsutil.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

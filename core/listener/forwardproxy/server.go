@@ -36,6 +36,7 @@ import (
 	"github.com/rossoctl/cortex/core/tlsbridge"
 	authtls "github.com/rossoctl/cortex/core/tlsconfig"
 	"github.com/rossoctl/cortex/core/translate"
+	"github.com/rossoctl/cortex/core/upstreamproxy"
 )
 
 // maxRequestBodySize caps a buffered request body. It is separate from
@@ -134,6 +135,12 @@ type Server struct {
 	// SessionIDHeaders and SessionIDHeadersFor for the defaults and how to turn it off.
 	SessionIDHeaders []string
 
+	// StampAttribution sets the X-Cortex-* attribution headers on each plain and
+	// bridged request, so that a recorder behind this proxy can file it (#2214
+	// part D). The praxis hop and CONNECT tunnels carry none. false sends none;
+	// see config.ListenerConfig.StampAttribution.
+	StampAttribution bool
+
 	// ClientAffinity files a request that carries no session header under the newest
 	// session of the SAME coding agent, instead of under ActiveSession() — the one
 	// global "most recently updated" id, which with two agents running files each
@@ -161,6 +168,21 @@ type Server struct {
 	// listener's dial behavior unchanged; see WithEgressGuard and
 	// config.ListenerConfig.EgressGuard.
 	EgressGuard *egressguard.Guard
+
+	// Self refuses every connection this proxy dials that reached this process's own
+	// listeners (egressguard.Self): the session API, health and stats ports, and the proxy's
+	// own. Always on, guard or no guard, and no permit opens it. Checked on each connection
+	// after the dial (CONNECT tunnels, transparent
+	// redirects, and through the transport, plain and bridged requests). nil refuses nothing.
+	Self *egressguard.Self
+
+	// UpstreamProxy, when non-nil, is the parent proxy (listener.upstream_proxy)
+	// that the proxy's own egress goes through: plain requests by
+	// Transport.Proxy, CONNECT tunnels (not the transparent listener) by a
+	// CONNECT to the parent. A target that the parent bypasses (loopback,
+	// NO_PROXY) is dialed directly. The egress guard does not judge the parent
+	// or a target behind it: the parent owns that check. nil dials directly.
+	UpstreamProxy *upstreamproxy.Parent
 
 	// Hop, when non-nil, sends each recorded request to cortex-gateway at the dial
 	// (praxis mode, #1721). nil in direct mode, and then serveOutbound is as before.
@@ -277,6 +299,26 @@ type Option func(*options)
 
 type options struct {
 	egress *egressguard.Guard
+	self   *egressguard.Self
+	stamp  bool
+	parent *upstreamproxy.Parent
+}
+
+// WithSelf refuses every connection the proxy dials that reached this process's own
+// listeners; see Server.Self. A nil Self refuses nothing.
+func WithSelf(s *egressguard.Self) Option {
+	return func(o *options) { o.self = s }
+}
+
+// WithStampAttribution sets Server.StampAttribution.
+func WithStampAttribution(on bool) Option {
+	return func(o *options) { o.stamp = on }
+}
+
+// WithUpstreamProxy sends the proxy's own egress through p (see
+// Server.UpstreamProxy). A nil p keeps every dial direct.
+func WithUpstreamProxy(p *upstreamproxy.Parent) Option {
+	return func(o *options) { o.parent = p }
 }
 
 // WithEgressGuard arms the SSRF dial guard (#1484): every destination the
@@ -337,11 +379,22 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 	} else if o.egress != nil {
 		transport.DialContext = o.egress.DialContext
 	}
+	if o.parent != nil {
+		transport.Proxy = o.parent.Proxy
+		// The dial to the parent itself skips the guard; every other dial keeps it.
+		transport.DialContext = o.parent.DialContext(transport.DialContext)
+	}
+	// After every other step of the dial: the check is on the connection's peer. Under mTLS a
+	// refused peer has had a TLS handshake, never a request.
+	transport.DialContext = o.self.WrapDialContext(transport.DialContext)
 
 	return &Server{
 		OutboundPipeline: outbound,
 		Sessions:         sessions,
 		EgressGuard:      o.egress,
+		Self:             o.self,
+		StampAttribution: o.stamp,
+		UpstreamProxy:    o.parent,
 		Client: &http.Client{
 			// No Client.Timeout — Go applies that to the entire
 			// request lifecycle including body read, which kills
@@ -634,6 +687,13 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// tr is the conversion a plugin asked for with pctx.Translate, nil for none.
 	var tr *translation
 	if !skipped {
+		// resendIfAsked asks the Resenders after a refused answer, so a plugin may make a change
+		// the provider can refuse (pipeline.Context.Resendable). Not for a WebSocket upgrade,
+		// which never resends, and not with a hop: resendIfAsked sends again on the direct
+		// client, so the second attempt would skip the gateway.
+		if s.Hop == nil && !upgradesToWebSocket(r.Header) {
+			pctx.SetResendable()
+		}
 		action := s.OutboundPipeline.Run(r.Context(), pctx)
 
 		// Send the request where the pipeline pointed it, before any row is recorded,
@@ -841,12 +901,19 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// Hop branch point 4: after the redirect re-check, dial the gateway in place of the origin.
 	var resp *http.Response
 	var err error
+	// The request-side work is done: everything from here is the upstream's time (or
+	// the hop's). Taken before both arms so the hop path reports the same figure, and
+	// only here — resendIfAsked's second client.Do follows a whole upstream round trip.
+	pctx.UpstreamSentAt = time.Now()
 	if hopped {
 		var answered bool
 		if resp, err, answered = s.hopDo(w, r, pctx, tl, pctx.OutboundSessionID); answered {
 			return
 		}
 	} else {
+		if s.StampAttribution {
+			stampAttribution(r.Header, pctx)
+		}
 		resp, err = client.Do(r)
 	}
 	// A Resender reads refused answers, and a 101 is not one — it is the upgrade
@@ -1376,6 +1443,10 @@ func (s *Server) resendIfAsked(r *http.Request, pctx *pipeline.Context, client *
 		// 101 branch in serveOutbound skips resendIfAsked entirely, and only that
 		// branch leaves the headers unstripped.
 		stripForUpstream(again, ownEncoding, false)
+		if s.StampAttribution {
+			// SyncRequestHeaders above removed the stamp: pctx.Headers never holds it.
+			stampAttribution(again.Header, pctx)
+		}
 		var err error
 		if resp, err = client.Do(again); err != nil {
 			return nil, err

@@ -59,14 +59,22 @@ func (m *eraseMarks) Cleared() {
 	}
 }
 
-// erasedAfter reports whether sid was erased, by a delete or a clear, after startedAt and
-// within the last eraseMarkTTL.
+// eraseSlack is how far after its mark an erase still covers a line's start. The mark is
+// Cortex's wall clock, which on Windows moves in ticks of up to about 16ms, so it can read
+// earlier than the erase; the gateway stamps startedAt from a finer clock. Without the slack, a
+// request that started just before the erase could carry a time after the mark, and its line,
+// with the request's whole prompt history, would bring the erased session back. A line that
+// truly starts within the slack after an erase is dropped too, the safe side for an erase.
+const eraseSlack = 100 * time.Millisecond
+
+// erasedAfter reports whether sid was erased, by a delete or a clear, after startedAt, within
+// eraseSlack of the mark, and within the last eraseMarkTTL.
 func (m *eraseMarks) erasedAfter(sid string, startedAt time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	for _, at := range []time.Time{m.ids[sid], m.lastClear} {
-		if !at.IsZero() && now.Sub(at) <= eraseMarkTTL && at.After(startedAt) {
+		if !at.IsZero() && now.Sub(at) <= eraseMarkTTL && !at.Add(eraseSlack).Before(startedAt) {
 			return true
 		}
 	}

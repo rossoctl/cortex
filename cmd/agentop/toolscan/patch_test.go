@@ -245,3 +245,180 @@ func TestIsBlockList(t *testing.T) {
 		t.Error("bare key followed by another key misdetected as a block list")
 	}
 }
+
+const contextGuruConfig = `pipeline:
+  outbound:
+    plugins:
+      - name: inference-parser
+      - name: context-guru
+        on_error: enforce
+        config:
+          engine:
+            preset: xhigh
+            components:
+              summarize:
+                remove: [keep-me]
+              toolfilter:
+                # The prune list.
+                remove: []
+              other:
+                remove: [keep-me-too]
+      - name: tool-prune
+        config:
+          remove: [OldTool]
+`
+
+// TestPatchConfig_ContextGuruPath: with a context-guru entry, only its
+// toolfilter remove: line changes. A remove: of another component, and
+// tool-prune's list, stay. A second run is a no-op.
+func TestPatchConfig_ContextGuruPath(t *testing.T) {
+	p := writeConfig(t, contextGuruConfig)
+	changed, err := PatchConfig(p, []string{"NotebookEdit", "WebSearch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("expected the file to change")
+	}
+	out, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(contextGuruConfig,
+		"                remove: []\n", "                remove: [NotebookEdit, WebSearch]\n", 1)
+	if string(out) != want {
+		t.Errorf("more than the toolfilter remove line changed:\n%s", out)
+	}
+	changed, err = PatchConfig(p, []string{"NotebookEdit", "WebSearch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed {
+		t.Error("a second run with the same candidates changed the file")
+	}
+}
+
+// TestPatchConfig_FallsBackToToolPrune: a config with no context-guru entry
+// keeps the tool-prune path.
+func TestPatchConfig_FallsBackToToolPrune(t *testing.T) {
+	p := writeConfig(t, sampleConfig)
+	if _, err := PatchConfig(p, []string{"WebSearch"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(sampleConfig, "          remove: []\n", "          remove: [WebSearch]\n", 1); string(out) != want {
+		t.Errorf("tool-prune remove line not patched alone:\n%s", out)
+	}
+}
+
+// TestPatchConfig_ContextGuruWithoutRemoveKey: a context-guru entry with no
+// toolfilter remove: line gets one. The default config has no toolfilter block,
+// because a toolfilter block replaces the preset's whole block. The tool-prune
+// list is not changed in its place, because context-guru reads the other list.
+func TestPatchConfig_ContextGuruWithoutRemoveKey(t *testing.T) {
+	const head = "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n"
+	const tail = "      - name: tool-prune\n        config:\n          remove: []\n"
+	for name, tc := range map[string]struct{ in, want string }{
+		"no components": {
+			head + "            preset: xhigh\n" + tail,
+			head + "            preset: xhigh\n            components:\n              toolfilter:\n                remove: [WebSearch]\n" + tail,
+		},
+		"no components, ultrahigh keeps defer": {
+			head + "            preset: ultrahigh\n            # note\n" + tail,
+			head + "            preset: ultrahigh\n            components:\n              toolfilter:\n                defer: auto\n                remove: [WebSearch]\n            # note\n" + tail,
+		},
+		"components without toolfilter": {
+			head + "            preset: xhigh\n            components:\n              other:\n                a: 1\n" + tail,
+			head + "            preset: xhigh\n            components:\n              other:\n                a: 1\n              toolfilter:\n                remove: [WebSearch]\n" + tail,
+		},
+		"toolfilter without remove": {
+			head + "            components:\n              toolfilter:\n                defer: auto\n              other:\n                remove: []\n",
+			head + "            components:\n              toolfilter:\n                remove: [WebSearch]\n                defer: auto\n              other:\n                remove: []\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeConfig(t, tc.in)
+			changed, err := PatchConfig(p, []string{"WebSearch"})
+			if err != nil || !changed {
+				t.Fatalf("changed %v, err %v", changed, err)
+			}
+			if out, _ := os.ReadFile(p); string(out) != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", out, tc.want)
+			}
+			// A second run is a no-op.
+			if changed, err := PatchConfig(p, []string{"WebSearch"}); err != nil || changed {
+				t.Errorf("second run: changed %v, err %v", changed, err)
+			}
+		})
+	}
+}
+
+// TestPatchConfig_NoCandidatesNoBlock: with nothing to prune, a config without
+// a toolfilter block stays as it is. An empty block would replace the preset's.
+func TestPatchConfig_NoCandidatesNoBlock(t *testing.T) {
+	body := "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n            preset: ultrahigh\n"
+	p := writeConfig(t, body)
+	if changed, err := PatchConfig(p, nil); err != nil || changed {
+		t.Fatalf("changed %v, err %v", changed, err)
+	}
+	if out, _ := os.ReadFile(p); string(out) != body {
+		t.Errorf("the file changed:\n%s", out)
+	}
+}
+
+// TestPatchConfig_InlineMappingIsRefused: components: {} or toolfilter: {} is
+// not a block. The writer must not add a second key. It returns an error and
+// leaves the file as it is.
+func TestPatchConfig_InlineMappingIsRefused(t *testing.T) {
+	const head = "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n            preset: xhigh\n"
+	for name, body := range map[string]string{
+		"components {}":          head + "            components: {}\n",
+		"components with keys":   head + "            components: {other: {a: 1}}\n",
+		"toolfilter {}":          head + "            components:\n              toolfilter: {}\n",
+		"toolfilter with remove": head + "            components:\n              toolfilter: {defer: auto}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeConfig(t, body)
+			changed, err := PatchConfig(p, []string{"WebSearch"})
+			if err == nil || changed {
+				t.Fatalf("changed %v, err %v; want an error", changed, err)
+			}
+			if out, _ := os.ReadFile(p); string(out) != body {
+				t.Errorf("the file changed:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestPatchConfig_NullEngineGetsThePresetWritten: engine: with no value, or
+// with only comments under it, runs as preset xhigh. The new components: key
+// makes the engine non-null, so the writer writes preset: xhigh too. Else the
+// engine has no preset and runs nothing.
+func TestPatchConfig_NullEngineGetsThePresetWritten(t *testing.T) {
+	const head = "pipeline:\n  outbound:\n    plugins:\n      - name: context-guru\n        config:\n          engine:\n"
+	const tail = "      - name: tool-prune\n        config:\n          remove: []\n"
+	const block = "            preset: xhigh\n            components:\n              toolfilter:\n                remove: [WebSearch]\n"
+	for name, tc := range map[string]struct{ in, want string }{
+		"no value":      {head + tail, head + block + tail},
+		"only comments": {head + "            # preset: high\n" + tail, head + block + "            # preset: high\n" + tail},
+		"no candidates": {head + tail, head + tail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeConfig(t, tc.in)
+			names := []string{"WebSearch"}
+			if name == "no candidates" {
+				names = nil
+			}
+			changed, err := PatchConfig(p, names)
+			if err != nil || changed != (names != nil) {
+				t.Fatalf("changed %v, err %v", changed, err)
+			}
+			if out, _ := os.ReadFile(p); string(out) != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", out, tc.want)
+			}
+		})
+	}
+}

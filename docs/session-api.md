@@ -42,7 +42,7 @@ through DNS rebinding. The stats server applies the same check.
 {"sessions": [{
   "id": "…", "createdAt": "…", "updatedAt": "…", "eventCount": 42, "active": true,
   "title": "…", "agent": "claude-code", "totalTokens": 1186300, "costMicros": 254600,
-  "avoidedMicros": 3700, "promptContext": {"tokens": 16384, "stated": true,
+  "avoidedMicros": 3700, "penaltyMicros": 900, "promptContext": {"tokens": 16384, "stated": true,
   "at": "2026-10-15T20:01:02Z", "msgs": 12}, "inferenceHost": "api.anthropic.com",
   "procs": ["41963.1791718279766260000"], "lastRequestAt": "…"
 }, {
@@ -76,6 +76,29 @@ knowing by name:
   the inference-router keeps its pins in the plugin store
   (`~/.cortex/plugin-state.json`), which a restart keeps, so both of agentop's
   counts include such a resumed session.
+- **`avoidedMicros`** and **`penaltyMicros`** — what the session's context
+  operators saved and what they caused, priced by the accountant, basis `usd`
+  only. `interactionMicros` is the value of the tokens no operator owns on the
+  session's rescued requests (signed). Net saved is `avoidedMicros −
+  penaltyMicros + interactionMicros` and may be negative. Beside them, absent at
+  zero like every figure here: `avoidedUnits`, `penaltyUnits` and
+  `avoidedApiEquivalentMicros` for savings on a subscription login (usage-limit
+  milli-units, and their API-equivalent dollars, which are not money),
+  `avoidedUnknownMicros` for savings whose billing mode is unknown, and
+  `pluginSpendMicros`, `pluginSpendUnits`, `pluginSpendUnknownMicros` for the
+  operators' own model calls, which are not in `costMicros`.
+  `keepAliveMicros`, `keepAliveUnits`, `keepAliveApiEquivalentMicros`,
+  `keepAliveUnknownMicros` and `keepAlivePings` are the context-guru keep-alive
+  pings on the session's threads, split by basis as `/v1/usage` splits them. A
+  ping is not an event of the session: it is in no `eventCount`, `totalTokens`
+  or `costMicros`, and it does not refresh `updatedAt` or make the session
+  active. agentop's COST column shows `costMicros + keepAliveMicros`, and its
+  SAVED column is net of `keepAliveMicros`. These figures are the resident
+  session's own: the archive keeps events, so a session's pings from before a
+  restart are not in them. The billing mode
+  comes from the shape of the client's credential: a JWT-shaped bearer counts as
+  a subscription login, and an opaque bearer, a Gemini key or no credential as
+  unknown. See [`pricing.md`](pricing.md#cost-records).
 - **`inferenceServer`** — the name of the inference-router server that the
   request which set `inferenceHost` was routed to, from that request's
   `modify/routed` invocation. Empty when that request was not routed. It moves
@@ -117,7 +140,8 @@ knowing by name:
   bucket linked to two sessions, or with calls after its process's last claim,
   stays a row of its own.
 - **`?archived=true`** adds history where the proxy runs a session archive
-  (`session.archive`, laptop only): every session the archive holds and memory
+  (`session.archive`: a local install, or a `cortex-envoy` with
+  `session.archive.dir` set): every session the archive holds and memory
   does not, marked `resident: false`, plus a top-level `archive` object —
   `{bytes, maxBytes, retentionDays}` and, only when nonzero, `droppedEvents`,
   `writeErrors`, `droppedRenames`, `droppedCaptures`, `paused`, `failedClosed`, any of which means the history has
@@ -204,7 +228,7 @@ value is ignored, so an older proxy answers with the event alone.
 
 ## `GET /v1/sessions/{id}/timeline` — agents, tools and hosts on one time axis
 
-**This is the endpoint for per-tool and per-call timings, and it carries no prompts.**
+**This is the endpoint for per-tool and per-call timings, and it carries no message bodies** (a tool's `preview` can repeat text from the prompt).
 Each `tools[]` entry is a named span with `start`, `end` and a `preview` of the
 tool's own argument; each `turns[]` entry is one model call. Both are derived from
 the events, so neither needs the message bodies — reach for this rather than a
@@ -233,7 +257,9 @@ the whole list.
  "tools":   [{"agent": "main", "id": "toolu_…", "name": "Bash", "start": "…", "end": "…",
               "preview": "go test ./...", "seq": 13}],
  "returns": [{"agent": "a1bf9707ee0e71012", "into": "main", "at": "…", "seq": 90}],
- "hosts":   [{"host": "api.github.com", "kind": "tunnel", "start": "…", "end": "…", "status": 200, "seq": 7}]}
+ "hosts":   [{"host": "api.github.com", "kind": "tunnel", "start": "…", "end": "…", "status": 200, "seq": 7}],
+ "prompts": [{"index": 2, "start": "…", "end": "…", "firstSeq": 30, "lastSeq": 88, "thinkMs": 41250,
+              "source": "derived"}]}
 ```
 
 **`seq` does not mean the same event on every span, which matters when joining.**
@@ -291,6 +317,32 @@ has no spawn link: nothing on the wire names the call that started it.
   no `liveTokens`. The envoy-sidecar (ext_proc) and the reverse proxy do not
   give `liveTokens`. `liveTokens` is calculated on each read. It is not part of
   the cached timeline.
+- A **prompt** groups the turns that one human instruction caused (#1922): the
+  tool loop, the subagents it spawned and the retries, until the person types
+  again. Claude Code only: a call whose client is Claude Code (or that was
+  imported from its transcripts). Another agent's calls keep their turns and
+  start no prompt. Derived from the request bodies (`source: "derived"`). A
+  main-agent call starts a prompt when its newest user message is new since the
+  agent's previous call and holds text once the messages Claude Code injects are
+  removed: `<system-reminder>` (nested ones too), slash-command scaffolding and
+  local output, `<task-notification>`, `<agent-message>` and the lines around it,
+  `<bash-input>`, `<bash-stdout>` and `<bash-stderr>`,
+  `<user-prompt-submit-hook>`, `<tools-used-before-summary>`, an interrupt
+  notice, an `[Image: …]` note, and a compaction summary (also behind a
+  reminder). Not a prompt: a tool result, a retry (`resent`), a
+  suggestion-mode call, and the side calls left out of `turns`. Each turn, a
+  subagent's too, belongs to the prompt open when it started, so a background
+  subagent still working in a later prompt counts there. A prompt typed while
+  tools ran (its text beside their results) has no `thinkMs`. `start` is the
+  first call's request, and `end` is the end of the last call to finish (absent
+  while one is open). A call that runs past the next prompt's start, such as a
+  background subagent's, carries `end` past it, so prompts can overlap. `index`
+  is the session's numbering, kept in a `?from=`/`?to=` window. `firstSeq` and `lastSeq` are the first and last calls'
+  request events. `thinkMs` is the person's time before the prompt: from the end
+  of the previous prompt's last main-agent call to this one's start. It is absent
+  on the first prompt. No prompt text is carried. Computed on each build, never
+  stored, so an older session gains prompts when the rules improve. Omitted when
+  empty, so an older agentop decodes the timeline unchanged.
 - A **tool** runs from the response that requested it to the agent's first
   request carrying its result (`inference.toolResults[].toolUseId`). A tool
   Claude Code started while the response was still streaming can have its
@@ -380,10 +432,14 @@ curl -s 'localhost:9094/v1/sessions/<id>/search?q=retry%20budget'
 ## `DELETE /v1/sessions`
 
 Clears every session: the in-memory store, and the session archive where one
-runs. **The cost ledger is kept** — spend totals, no content. Answers
+runs. Each plugin that keeps session data of its own then erases all of it
+(`pipeline.SessionEraser`; today the context-guru plugin, see below). **The cost
+ledger is kept** — spend totals, no content. Answers
 `{sessions, archivedSessions, bytes}`; a failed disk half is a 500 adding
-`archiveError`, with memory cleared regardless. The store clears under its
-lock before the archive is waited on, for up to 10s.
+`archiveError`, with memory cleared regardless. A plugin that fails to erase is a
+500 adding `pluginErrors`, a list of `"<plugin>: <error>"`; the rest of the erase
+stands. The store clears under its lock before the archive is waited on, for up
+to 10s. The plugins are asked after that, with their own 10s bound.
 
 This is the one state-changing route pair on an unauthenticated API, so both
 are guarded against a browser: DELETE only (a cross-site DELETE needs a
@@ -396,13 +452,45 @@ the server must have been built with clearing allowed
 
 **The accountant's per-session state is not cleared** by either `DELETE` route.
 That is the Tracker state (in memory, and in `~/.cortex/accountant-state.json` on
-a local install) and the billing mode of each thread's last request (in
-`core/accounting.Host`). They hold session and thread ids, content hashes and a
-billing mode, never content. The state has no time bound while the process runs:
-the in-memory maps keep at most 10,000 threads and drop the oldest, and the
-snapshot file, rewritten every 60s, holds what memory holds. A snapshot older than
-1h is not restored at startup, so a proxy stopped for more than an hour starts
-without it. This applies to both `DELETE` routes.
+a local install), the billing mode of each thread's last request and any keep-alive
+ping facts not yet credited (both in `core/accounting.Host`). The accountant's
+state holds session and thread ids, content hashes and a billing mode, never
+content. It has no time bound while the process runs: the in-memory maps keep at most
+10,000 threads and drop the oldest. The snapshot file, rewritten every 60s, holds
+what memory holds, except that it leaves out the threads seen longest ago once the
+file would pass 20 MiB. A snapshot older than 1h is not restored at startup, so a
+proxy stopped for more than an hour starts without it. This applies to both
+`DELETE` routes.
+
+**The context-guru plugin erases its own data** (#1962), in every instance still running,
+including one that a config reload left draining:
+
+- **Its session state:** the summary checkpoint, the other text the plugin made from the
+  conversation, and the counts and ids. It goes from memory, from the writes not yet flushed,
+  and from `~/.cortex/context-guru-state.db` on a local install (see
+  [context-guru-plugin.md](context-guru-plugin.md)). A write that was waiting for the disk
+  cannot bring it back.
+- **Its rewind payloads** (the original tool outputs behind a marker) that no other session
+  also stashed, and the records of who stashed them.
+- **Its forwarded-body stash** (`sentStash`): the last body the plugin sent upstream.
+- **Its keep-alive entries:** the masked credential and the thread's last request body, which
+  a ping re-sends. So an erased session gets no more pings.
+
+What it keeps:
+
+- **The incoming-model credential holds.** A `model.source: incoming` component (on by
+  default, preset `xhigh`) holds the Anthropic caller's credential, masked, one hold per
+  distinct host+credential pair, shared across every session that uses it — so it is not keyed
+  to a session an erase could target. A hold is released, on a timer, at most
+  `holdSweepInterval` (10m) past `incomingHoldTTL` (2h) idle, whether or not a later request
+  arrives; until released it can still make a billed call on that credential.
+- **The thread tracker:** hashes and counts, no text.
+- **For one session only** (`DELETE /v1/sessions/{id}`): the engine's results that are keyed by
+  content, not by session (`extract_llm` rewrites, sweep marks). They cannot be told apart by
+  session. `DELETE /v1/sessions` removes them too.
+
+A request of the erased session that arrives during the erase is new traffic, and the plugin
+keeps what it writes after the erase, as the session store does.
 
 An erased session comes back on the next `agentop import` while its transcript
 is still on disk. It comes back as an imported session. The erase keeps a
@@ -415,15 +503,65 @@ This applies to both `DELETE` routes. See
 Erases one session: the store's entry and, where the archive runs, its files —
 a session only the archive holds too. The same four guards as
 `DELETE /v1/sessions` (pinned in `core/sessionapi/delete_test.go`) and the
-same answer shape, each count 0 or 1. **404** when neither half held the id;
-**500** with `archiveError` when the disk half failed (memory is erased
-regardless). The cost ledger, usage totals and inference-router pins are
+same answer shape, each count 0 or 1. Each plugin that keeps session data of
+its own erases that session's (see `DELETE /v1/sessions` for what the
+context-guru plugin removes and keeps). **404** when neither the store nor the
+archive held the id; the plugins erase it even then, because after a restart a
+plugin's file can hold a session that neither one holds. **500** with
+`archiveError` when the disk half failed, or with `pluginErrors` when a plugin
+failed (the rest is erased regardless). The cost ledger, usage totals and inference-router pins are
 kept. An agent still using the session brings it back with its next request.
 agentop's `x` drives it, one request per session for an agent-wide erase —
 see [`laptop-service.md`](laptop-service.md) for the user-facing story.
 The next `agentop import` brings an erased session back from its transcript, as
 an imported session. Its cost is not counted again: the erase kept the ledger
 rows, and a forget record tells the import which turns those rows hold.
+
+**`?norecord=1`** (or `true`) also stops the session's recording, for a session
+that is already running (#1923): the erase and the opt-out of [keeping a
+session out of the archive](#keeping-a-session-out-of-the-archive), in one step
+under the store's lock, so no call of the session reaches the archive between
+the two. Afterwards the archive keeps a marker and none of the session's later
+calls, flagged or not, as if it had sent `X-Cortex-Record: off`. The marker is
+sticky in the same way, and an import refuses the session. The answer adds
+`"noRecord": true`. A session the proxy has not seen is not a 404: its marker
+is set ahead of its first call. Any other value of `norecord`, the key in
+another case, and an id no session-id header can carry (longer than the store
+files, or with a control character) are a 400 that erases nothing. A later
+plain `DELETE` or a `DELETE /v1/sessions` removes the marker, and the session
+records again. The same four guards apply, and the same trust: the person at
+the machine may erase any session, so this may erase what came before, which
+the header may not. Not for the `default` or a pending bucket, which hold other
+clients' calls: for those it is a plain erase, without `noRecord`.
+`agentop norecord` and the Sessions pane's `R` drive it. The agent's own
+transcript is not touched.
+
+## Sessions by header in ext_proc
+
+The `ext_proc` listener (`cortex-envoy`) reads only an explicit
+`session.id_headers` list. Without a list, it does not read session headers,
+because an A2A sidecar must keep its outbound calls in the inbound session that
+IBAC reads. With a list:
+
+- The request and response rows file under the session that the request named.
+  Else they file under the active session, else under `default`.
+- The listener removes the `X-Cortex-*` headers before the request goes upstream.
+
+**Stamps at the recorder.** A Cortex in front of the recorder can stamp
+`X-Cortex-Session` on its requests (`listener.stamp_attribution`, see
+[`framework-architecture.md`](framework-architecture.md)). To file by the stamp,
+list `x-cortex-session` first in `id_headers`.
+
+- The listener ignores a value over 128 bytes or outside `[A-Za-z0-9._:@-]`.
+  It counts the value in `ext_proc.stamp_rejected` on `/stats`.
+- The listener makes at most `session.stamp_max_new_per_minute` (default 30)
+  new sessions from stamps per minute. Over the cap, the row files as
+  unstamped, and `ext_proc.stamp_sessions_capped` increases.
+
+**Archive.** `cortex-envoy` keeps a session archive only when
+`session.archive.dir` is set, and `session.archive.enabled` is not `false`. It
+serves `?archived=true` and `?raw=1`. It does no usage replay and no claim
+restore.
 
 ## Keeping a session out of the archive
 
@@ -446,18 +584,25 @@ A client keeps its own session out of the session archive by sending
   process or client affinity. What it already held stays: the session-id header
   is client-asserted, so a request must not be able to erase another session's
   history by naming it.
-- **Sticky.** The archive keeps a content-free marker for the session, also
-  across a restart, for `retention_days` after its last event. A resumed session
-  without the header stays withheld, and sending `on` later does not resume
-  recording. An import refuses a withheld session. An opt-out that did not fit
+- **Sticky per session id.** The archive keeps a content-free marker for the
+  session, also across a restart. A marker does not expire with
+  `retention_days`: it stays until a delete or a clear. A session continued
+  without the header, under the same id (`claude --continue` after
+  `agentop exec --no-record`), stays withheld, also after a restart and however
+  long after, and is still listed with `noRecord`. Sending `on` later does not
+  resume recording. An import refuses a withheld session. An opt-out that did not fit
   while the archive was failed closed is not remembered across a restart: the
   session records again until it next sends the header.
 - **Only [`DELETE /v1/sessions/{id}`](#delete-v1sessionsid--erase-one-session)
   erases**, and `DELETE /v1/sessions` (which also clears the markers). After a
   delete, the session records again unless it still sends the header, and the
-  next `agentop import` can bring it back from its transcript.
+  next `agentop import` can bring it back from its transcript. With
+  `?norecord=1` the delete keeps the session withheld instead: that is how a
+  session already running stops its recording.
 - **What it does not cover.** The store holds the rows in memory as usual, and
-  the live streams carry them, flagged `noRecord`. The cost ledger and usage
+  the live streams carry them. A flagged request's rows carry `noRecord`; the
+  rows of a session continued without the header carry no flag, and the
+  session's list row shows `noRecord`. The cost ledger and usage
   totals count the session: their rows carry no content. Plugins with their own
   per-session state, such as context-guru's database, are not covered (#1962).
 
@@ -1019,6 +1164,11 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   [Keeping a session out of the archive](#keeping-a-session-out-of-the-archive)).
   Absent otherwise, and on every row of `default` and of a pending bucket. Such
   rows are in the store and on the live streams as usual; the archive keeps none.
+- `stamped` — `true` on a row that `X-Cortex-Session` named (see
+  [Sessions by header in ext_proc](#sessions-by-header-in-ext_proc)). Absent
+  when false. In a deployment where the VM Cortex stamps, a row without it
+  means that the VM Cortex was stopped or bypassed. It is a signal, never a
+  decision.
 - `a2a` / `mcp` / `inference` — protocol parser payloads (one at most).
 - `invocations` — per-plugin invocation records for every plugin that ran on
   the pipeline pass, structured `{inbound: [...], outbound: [...]}`. Each entry
@@ -1149,6 +1299,17 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   before headers (the 502 cases above), on request rows, and on tunnel rows —
   an opaque tunnel has no headers to time. agentop's detail pane renders the
   split as a `timing:` line.
+- `addedMs` — on a delivered response row, the wall time from request entry to
+  the request being handed to the upstream: what the proxy's own request-side
+  work (the inbound pipeline, body rewrites, header sync) added before the origin
+  saw anything. `ttfbMs` − `addedMs` is then the origin's time to answer. All
+  three listeners set `pctx.UpstreamSentAt` at their own send moment (before the
+  forward proxy's first `client.Do`, hop included; before the reverse proxy's
+  `ServeHTTP`; when ext_proc answers the last request-phase message), once, so a
+  resend does not bill the first upstream round trip to the proxy. It feeds
+  `llm.inference.added_seconds`. Absent when the request never left (a denial,
+  a refused destination), under one millisecond, on request rows and on tunnel
+  rows.
 - `requestedHost` — present only when a plugin redirected the request: the
   host the client asked for. `host` is where the request actually went, and
   usage, the cost ledger and pricing all follow `host`.
@@ -1365,6 +1526,13 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   It is present also on rows from a Bob child task (a subagent or a subtask):
   the child's own `X-Task-Id`, when the request also sends a different, usable
   `X-Parent-Task-Id`. The Claude Code header wins when a request sends both.
+  It is present also on rows from a Codex subagent (its own `Thread-Id`, when
+  it sends `X-Codex-Parent-Thread-Id`, on a User-Agent or `Originator` that
+  starts with `codex`) and from an OpenCode subagent (its own
+  `X-Opencode-Session-Id`, when it sends `X-Opencode-Parent-Session-Id`).
+  `parentSubagent` follows below. This is context-guru's rule
+  (`agent.Client.SubagentID`), and a test in `core/plugins/contextguru` fails
+  when the two disagree.
 - `subagentKind` — Bob only: `subtask` when the request's tool list has
   `end_subtask`, else `subagent`. It is `subagent` also when no inference
   parser ran. Absent on Claude Code rows and on every row without a Bob
@@ -1374,6 +1542,13 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   only when the spawner was itself an agent, so on a row that names a
   `subagent` an absent `parentSubagent` means the conversation started it. The
   two keys together give a row's place in the session's tree of agents.
+  - **Codex:** the `X-Codex-Parent-Thread-Id` the subagent sent. Codex names
+    the main conversation's thread there too, and no Codex header tells that
+    thread apart. So if no row of the session has this value as its
+    `subagent`, the conversation started the subagent.
+  - **OpenCode:** the `X-Opencode-Parent-Session-Id` the subagent sent. It is
+    absent when that parent is the session the row is filed in
+    (`X-Session-Id`), because that parent is the conversation.
 
 ## Invocation action vocabulary
 

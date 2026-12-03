@@ -54,6 +54,20 @@ func jsonString(raw json.RawMessage) string {
 // rawStringLen is the length of the JSON string raw, or 0 when it is not a string.
 func rawStringLen(raw json.RawMessage) int { return len(jsonString(raw)) }
 
+// responseOpaque is the opaque string of one RESPONSE content block, for InferenceThinking.Opaques:
+// a "thinking" block's signature, a "redacted_thinking" block's data, else "". It decodes the JSON
+// string the same way accountant.OpaqueKey reads it from a later request, so the two hash equal and
+// the recorded count is found again (accountant design D16). Any other block type has no opaque.
+func responseOpaque(typ string, signature, data json.RawMessage) string {
+	switch typ {
+	case "thinking":
+		return jsonString(signature)
+	case "redacted_thinking":
+		return jsonString(data)
+	}
+	return ""
+}
+
 // anthropicTool is an Anthropic tool definition. The schema lives under
 // input_schema (vs OpenAI's nested function.parameters).
 type anthropicTool struct {
@@ -341,6 +355,7 @@ func parseAnthropicJSON(body []byte, ext *model.InferenceExtension) {
 	var thinking model.InferenceThinking
 	for _, blk := range resp.Content {
 		thinking.Add(blk.Type, rawStringLen(blk.Thinking), rawStringLen(blk.Signature), rawStringLen(blk.Data))
+		thinking.AddOpaque(responseOpaque(blk.Type, blk.Signature, blk.Data))
 		switch blk.Type {
 		case "text":
 			if blk.Text != "" {
@@ -516,6 +531,15 @@ func foldAnthropicFrame(frame []byte, state *inferenceStreamState, ext *model.In
 		// A thinking block's text and signature follow as deltas, which add only bytes.
 		if ev.ContentBlock != nil {
 			state.thinking.Add(ev.ContentBlock.Type, 0, 0, rawStringLen(ev.ContentBlock.Data))
+			// Start accumulating the block's opaque string for pricing when the client sends it
+			// back: a redacted_thinking block's data is whole here, a thinking block's signature
+			// follows as signature_delta frames (addThinkSignature).
+			switch ev.ContentBlock.Type {
+			case "thinking":
+				state.openThinkBlock(ev.Index, "")
+			case "redacted_thinking":
+				state.openThinkBlock(ev.Index, jsonString(ev.ContentBlock.Data))
+			}
 		}
 	case "content_block_delta":
 		if ev.Delta == nil {
@@ -532,6 +556,7 @@ func foldAnthropicFrame(frame []byte, state *inferenceStreamState, ext *model.In
 			state.thinking.TextBytes += rawStringLen(ev.Delta.Thinking)
 		case "signature_delta":
 			state.thinking.SignatureBytes += rawStringLen(ev.Delta.Signature)
+			state.addThinkSignature(ev.Index, jsonString(ev.Delta.Signature))
 		}
 	case "content_block_stop":
 		state.closeAnthropicTool()
@@ -566,8 +591,8 @@ func foldAnthropicFrame(frame []byte, state *inferenceStreamState, ext *model.In
 }
 
 // mergeAnthropicUsageMaxSeen updates every sub-field this function owns with
-// max-seen semantics so a later event carrying zero cannot clobber an earlier
-// real count. See foldAnthropicFrame for why both events need this.
+// max-seen semantics, EXCEPT Input (below), so a later event carrying zero cannot
+// clobber an earlier real count. See foldAnthropicFrame for why both events need this.
 //
 // EVERY SUB-FIELD IT OWNS: Present is unioned here for ALL kinds, so any kind whose bit
 // this sets must have its value merged here too. Split across two places, a bit arrives
@@ -576,6 +601,31 @@ func foldAnthropicFrame(frame []byte, state *inferenceStreamState, ext *model.In
 //
 // Output is deliberately NOT here: it is cumulative on the wire rather than max-seen,
 // and foldAnthropicFrame assigns it directly.
+//
+// Input is REPLACED, not maxed, by the last event that reports a NONZERO input_tokens
+// (cortex#2253). A LiteLLM gateway streaming an Anthropic-shaped response has been seen
+// to put the TOTAL prompt in message_start's input_tokens (7373, no cache fields
+// reported in that event) and then the true split in message_delta (input_tokens 717,
+// cache_read_input_tokens 6656 — the same 7373, split). Taking the max of the two
+// input_tokens values (7373) together with the max of cache_read (6656, maxed against
+// message_start's unreported 0) double-counted the cache read on top of the
+// already-inclusive total: 14,029 billed for a prompt of 7,373. Each event's own
+// input_tokens is self-consistent with that same event's own cache fields, so the
+// latest NONZERO input_tokens is the one to trust.
+//
+// "nonzero" also covers message_delta omitting input_tokens entirely (decodes to the Go
+// zero value, same as a reported zero): either way there is nothing to trust there, and
+// Input is left at the earlier event's value. That is what keeps a real Anthropic
+// stream correct (the full split is reported once, in message_start, with
+// message_delta carrying output only) and keeps a later event's reported zero from
+// clobbering a real earlier count (TestSSEEquivalence/zero_in_a_later_frame_does_not_clobber).
+//
+// CacheRead/CacheWrite/CacheWrite1h keep max-seen semantics, unchanged by this fix: a
+// frame can raise cache_creation_input_tokens in a later event without repeating
+// input_tokens at all (see TestAnthropic_StreamDropsA1hCountAboveItsOwnFrameTotal), and
+// that update must still take effect; starting each from 0 (never reported before) makes
+// a plain max() against a later real count correct on its own, with no grouping to
+// Input needed.
 func mergeAnthropicUsageMaxSeen(state *inferenceStreamState, incoming parsercommon.TokenUsage) {
 	// Presence is a union across events: once a sub-field is observed on
 	// the wire, later events that omit it must not clear the bit. Kept beside the
@@ -593,7 +643,7 @@ func mergeAnthropicUsageMaxSeen(state *inferenceStreamState, incoming parsercomm
 	if incoming.Reasoning > state.usage.Reasoning {
 		state.usage.Reasoning = incoming.Reasoning
 	}
-	if incoming.Input > state.usage.Input {
+	if incoming.Input > 0 {
 		state.usage.Input = incoming.Input
 	}
 	if incoming.CacheRead > state.usage.CacheRead {

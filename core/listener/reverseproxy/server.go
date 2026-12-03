@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/listener/internal/bodycount"
 	"github.com/rossoctl/cortex/core/listener/internal/bodyread"
@@ -234,6 +235,24 @@ func NewServer(inbound *pipeline.Holder, sessions *session.Store, backendURL str
 	return s, nil
 }
 
+// RefuseOwnListeners refuses every connection the proxy dials that reached this process's own
+// listeners (egressguard.Self): the session API, health and stats ports. Transparent inbound
+// forwards to 127.0.0.1 on the port the client addressed, and CheckDst passes a client that
+// addressed this pod's own IP on one of those ports; such a connection is not forwarded. A
+// refused dial is the 502 of any failed dial. A nil Self refuses nothing. Call it before the server serves.
+func (s *Server) RefuseOwnListeners(self *egressguard.Self) {
+	if self == nil {
+		return
+	}
+	base, ok := s.proxy.Transport.(*http.Transport)
+	if !ok || base == nil {
+		base = http.DefaultTransport.(*http.Transport)
+	}
+	t := base.Clone()
+	t.DialContext = self.WrapDialContext(t.DialContext)
+	s.proxy.Transport = t
+}
+
 // NewTransparentServer creates a reverse proxy whose forwarding target is
 // resolved per connection from the original destination recovered by
 // transparentproxy.InboundListener, rather than from a fixed backend URL. A
@@ -416,6 +435,10 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r = r.WithContext(context.WithValue(r.Context(), pctxKey{}, pctx))
+	// The request-side work is done; ServeHTTP dials the backend next. Same moment the
+	// forward proxy takes before its client.Do, so llm.inference.added_seconds means
+	// one thing on every listener.
+	pctx.UpstreamSentAt = time.Now()
 	s.proxy.ServeHTTP(w, r)
 }
 

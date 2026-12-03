@@ -1,0 +1,13 @@
+{
+  "model": "gpt-5",
+  "messages": [
+    {"role": "system", "content": "You are opencode.\n<env>\nWorking directory: /home/me/repo\nPlatform: linux\n</env>"},
+    {"role": "user", "content": "Rename foo to bar in the core package."},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "skill", "arguments": "{\"name\":\"refactor\"}"}}]},
+    {"role": "tool", "tool_call_id": "call_1", "content": "<skill_content name=\"refactor\">\nAlways rename the tests too.\n</skill_content>"},
+    {"role": "assistant", "content": "", "tool_calls": [{"id": "call_2", "type": "function", "function": {"name": "question", "arguments": "{\"questions\":[{\"question\":\"Rename in the tests too?\",\"header\":\"Tests\",\"options\":[{\"label\":\"yes\"}]}]}"}}]},
+    {"role": "tool", "tool_call_id": "call_2", "content": "yes, the tests too"},
+    {"role": "user", "content": "<system-reminder>\nPlan mode is off.\n</system-reminder>\nthanks, then run the tests"}
+  ],
+  "tools": [{"type": "function", "function": {"name": "skill", "parameters": {"type": "object"}}}, {"type": "function", "function": {"name": "question", "parameters": {"type": "object"}}}]
+}

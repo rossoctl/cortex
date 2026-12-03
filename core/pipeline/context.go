@@ -14,6 +14,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/capabilities"
+	"github.com/rossoctl/cortex/core/intent"
 	"github.com/rossoctl/cortex/core/model"
 )
 
@@ -135,6 +136,17 @@ type Context struct {
 	// duration is usually asking the timeline for.
 	ResponseHeadersAt time.Time
 
+	// UpstreamSentAt is the wall-clock time the listener handed the request to
+	// the upstream: just before the first client.Do (forward proxy, hop path
+	// included), just before the reverse proxy's ServeHTTP, or when ext_proc
+	// answered the last request-phase message and Envoy forwarded. Set by the
+	// listener, once, at the FIRST send: a resend (forward proxy resendIfAsked)
+	// comes after an upstream round trip, and counting from it would bill the
+	// origin's time to the proxy. StartedAt → UpstreamSentAt is the time the
+	// proxy's own request-side work added (SessionEvent.Added). Zero when the
+	// request never left (a denial, a refused destination).
+	UpstreamSentAt time.Time
+
 	// requestID backs RequestID(), which generates it on first use. See
 	// requestid.go for why it is lazy rather than a constructor argument.
 	requestID string
@@ -142,6 +154,9 @@ type Context struct {
 	// resendReasons are the reasons Resenders named, in order, for each resend this
 	// request has had. See MarkResend.
 	resendReasons []string
+	// resendable is set by a listener that asks the Resenders after a refused answer. See
+	// SetResendable.
+	resendable bool
 
 	// client and clientParsed memoize ClientInfo's answer.
 	//
@@ -461,19 +476,29 @@ type Context struct {
 	// clientBody is the request body before the first plugin, kept by Pipeline.Run only when
 	// the pipeline has an accountant. See ClientBody.
 	clientBody []byte
+	// billed maps the forwarded body to the body the provider bills. See SetBilledBody.
+	billed func(forwarded []byte) (billed []byte, unplaced bool)
 	// opsMu guards reportedOps and opsSealed: an engine's model calls report from goroutines
 	// of their own (OpReporter), beside the request goroutine.
 	opsMu sync.Mutex
 	// reportedOps are the context operations plugins reported, in call order. See ReportOps.
 	reportedOps []accountant.Operation
-	// opsSealed is set by Run right before RequestEnd reads the ops; an op reported after it is
-	// dropped and counted (lateOpsDropped).
+	// opsSealed is set by Run right before RequestEnd reads the ops. An op reported after it
+	// goes to lateOps, or is dropped and counted (lateOpsDropped) when lateOps is nil.
 	opsSealed bool
+	// lateOps is the accountant's handler for ops reported after the seal (LateOpsAccountant),
+	// set with opsSealed under opsMu. Nil when the accountant has none.
+	lateOps func([]accountant.Operation) int
 	// accountingThread, accountingParent and accountingThreadSet hold SetAccountingThread's
 	// choice of thread.
 	accountingThread    string
 	accountingParent    string
 	accountingThreadSet bool
+	// clientCompaction holds SetClientCompaction's verdict: "" or an accountant.CompactionTrigger.
+	clientCompaction accountant.CompactionTrigger
+	// billingOverride and billingOverrideSet hold SetBillingOverride's pin.
+	billingOverride    accountant.BillingMode
+	billingOverrideSet bool
 	// billing and billingSet hold BillingSnapshot's answer, captured once by the FIRST
 	// Pipeline.Run call on this pctx (inbound or outbound, whichever runs first) — before any
 	// plugin, inbound or outbound, can rewrite the credential header accountant.BillingFrom
@@ -641,6 +666,42 @@ func (c *Context) LastInference() SessionFact {
 		}
 	}
 	return factOf(nil)
+}
+
+// TypedPrompts returns what the human typed in the session's main conversation, oldest first
+// (intent.Prompts). The current request when it is a main-agent turn, else the session's
+// LastMainTurn: from the listener's facts when set, else the newest such event in
+// Session.Events. nil when there is none. shortcut: prompts before a compaction are lost;
+// keep a per-session list if measurement shows the first prompt matters after one.
+func (c *Context) TypedPrompts() []intent.Prompt {
+	if inf := c.Extensions.Inference; intent.MainTurn(c.Subagent(), inf) {
+		return intent.Prompts(clientName(c.ClientInfo()), inf)
+	}
+	if c.Session == nil {
+		return nil
+	}
+	var e *SessionEvent
+	if c.factsSet {
+		e = c.facts.LastMainTurn.Event
+	} else {
+		for i := len(c.Session.Events) - 1; i >= 0 && e == nil; i-- {
+			if intent.IsMainTurnEvent(&c.Session.Events[i]) {
+				e = &c.Session.Events[i]
+			}
+		}
+	}
+	if e == nil {
+		return nil
+	}
+	return intent.Prompts(clientName(e.Client), e.Inference)
+}
+
+// clientName is the client's Name, or "" for nil.
+func clientName(c *EventClient) string {
+	if c == nil {
+		return ""
+	}
+	return c.Name
 }
 
 // InferenceHosts is the InferenceHosts table of the request's session, and SessionFacts.HostsKnown:

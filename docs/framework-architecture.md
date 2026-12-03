@@ -85,7 +85,7 @@ Declared once per plugin instance. `pipeline.New` validates that every `Read` is
 plugin "guardrail" reads slot "mcp" but no earlier plugin writes it
 ```
 
-`ReadsBody: true` on *any* plugin in a chain causes `Pipeline.NeedsBody()` to return true, which the **listener** uses to negotiate Envoy's `ProcessingMode` (BUFFERED vs HEADERS-only). Without this, the gRPC ext_proc server never asks for the body and parsers see `pctx.Body == nil`.
+`ReadsBody: true` on *any* plugin in a chain causes `Pipeline.NeedsBody()` to return true, which the **listener** uses to negotiate Envoy's `ProcessingMode` (BUFFERED vs HEADERS-only). Without this, the gRPC ext_proc server never asks for the body and parsers see `pctx.Body == nil`. In `full_duplex` body mode the listener does not negotiate the mode: the Envoy filter config sets `FULL_DUPLEX_STREAMED` (see §9, "Bodies over 1 MiB").
 
 `WritesRequestBody: true` declares that the plugin may rewrite the request body via `pctx.SetBody`; `WritesResponseBody: true` declares the response side via `pctx.SetResponseBody`. The listener propagates the mutation to the wire, and only `WritesResponseBody` forfeits incremental SSE relay. See §6, "Body mutation" for the full body-mutation contract (capability rules, ordering constraints, Content-Encoding policy).
 
@@ -911,8 +911,15 @@ hosts; ports are stripped before matching. Any change requires a pod restart,
 like every other `listener.*` field. Do **not** add hosts here that need IBAC
 or token-exchange policy applied — bypass means bypass. It exists for traffic
 whose recording floods the session store and crowds out the user intent a
-guardrail needs (see the intent pin in the session store gotcha in
-[`CLAUDE.md`](../CLAUDE.md#gotchas-and-known-issues)).
+guardrail needs.
+
+The session store has a backstop, the intent pin, but only when
+`session.max_events` is set. The store then pins the most recent inbound A2A
+request against FIFO eviction. Only the latest intent is pinned, so stale
+intents cannot fill the buffer. IBAC's `pctx.LastIntent()` can still find no
+event after a delete, a `max_sessions` eviction, a `ttl` expiry, a restart, or
+before the first inbound request. Use `skip_hosts` first when the noisy traffic
+is identifiable infrastructure.
 
 #### Forwarding WebSocket upgrades
 
@@ -1036,6 +1043,134 @@ A permitted tunnel's open row carries `dialAddr`, the checked address that
 was dialed — the audit trail that pairs the name the client asked for with
 the address the proxy reached. Restart to apply, like every `listener.*`
 field. See `core/listener/egressguard` for the refusal set's exact rules.
+
+#### Sending Cortex's own egress through a parent proxy (`listener.upstream_proxy`)
+
+A string. The default is empty, which means off. Restart to apply. The value is
+an `http://host:port` URL.
+
+- Plain and bridged requests, CONNECT tunnels and the TLS bridge's origin probe
+  go through the parent.
+- The field is explicit. Cortex never reads it from `HTTPS_PROXY`, because on a
+  laptop `HTTPS_PROXY` points at Cortex itself.
+- Bypass: `NO_PROXY`, else `no_proxy`. Cortex reads it once at startup, with the
+  rules of `golang.org/x/net/http/httpproxy`. Loopback and `localhost` never go
+  through the parent.
+- Cortex refuses the field together with `mtls`.
+- With `egress_guard` on, the guard does not judge the dial to the parent. It
+  continues to judge every direct dial. `egress_allow_hosts` still applies.
+- The bridge's probe adds one `HEAD https://host/` per new host at the parent.
+- The transparent listener does not use the parent.
+
+#### Stamping attribution for a recorder behind the proxy (`listener.stamp_attribution`)
+
+A bool. The default is `false`. Restart to apply. When it is `true`, the forward
+proxy sets these headers on plain and bridged requests:
+
+- `X-Cortex-Session`, but not when the session is empty or `default`.
+- `X-Cortex-Proc`.
+- `X-Cortex-Agent`.
+- `X-Cortex-Chain-Session`.
+
+The praxis hop does not get these headers. It sends `X-Cortex-Attribution`.
+An opaque CONNECT tunnel cannot carry a header, so its traffic stays
+unattributed downstream. The TLS bridge tunnels the hosts in its passthrough
+list (`DefaultPassthroughHosts`: GitHub, the Go module proxy, package
+registries). To stamp them, set `tls_bridge.passthrough_hosts: []` and make the
+tools trust Cortex's CA (`SSL_CERT_FILE`, `GIT_SSL_CAINFO`,
+`NODE_EXTRA_CA_CERTS`).
+
+Trust rule: a stamp is a claim. Any process in the VM can write it. A stamp
+names a session only, and never sets the identity. The forward proxy always
+removes the client's own `X-Cortex-*` headers.
+
+#### Running every ext_proc request as outbound (`listener.ext_proc_outbound_only`)
+
+A bool. The default is `false`. Restart to apply. When it is `true`, every
+`ext_proc` request runs the outbound pipeline. The listener does not read
+`x-authbridge-direction`, and removes it from the upstream request. Cortex
+refuses the field together with a non-empty `pipeline.inbound`. Use it for an
+egress gateway that the agent cannot bypass.
+
+#### Recording every outbound request (`listener.ext_proc_record_all`)
+
+A bool. The default is `false`. Restart to apply. By default, the `ext_proc`
+listener records an outbound request only when a parser or a plugin marks it:
+a model call, an MCP call, or a plugin's invocation or data. A plain request
+from a tool, such as `curl` or `git`, leaves no row. When the field is `true`,
+the listener records every outbound request and its response, as the forward
+proxy does. A `skip_hosts` match still records nothing.
+
+Use it at an egress gateway, to see the agent's own traffic. Each row takes
+memory, and disk when `session.archive` is on. A request with no session claim
+files under the active session.
+
+#### Reading the requester from a header (`listener.ext_proc_identity_header`)
+
+A string. The default is empty, which means off. Restart to apply. On the
+outbound path, a value of at most 128 bytes in `[A-Za-z0-9._:@-]` sets the
+requester (`identity.subject`). The listener removes the header from the
+upstream request. The header never overwrites an identity that is already set.
+
+Trust rule: set the field only when an authorizer before `ext_proc` always
+overwrites or removes the client's copy. An example is Envoy `ext_authz` that
+sets the header with `OVERWRITE_IF_EXISTS_OR_ADD`. Cortex cannot check who set
+the header.
+
+#### Bodies over 1 MiB (`listener.ext_proc_body_mode`)
+
+`listener.ext_proc_body_mode` is a string: `buffered` (the default) or
+`full_duplex`. Restart to apply. Cortex refuses any other value at startup.
+
+`buffered` is the behaviour that Cortex had before this field. Cortex asks
+Envoy for `BUFFERED` bodies through `mode_override`. Envoy refuses a body that
+is larger than its buffer limit. A request gets Envoy's 413, and a response
+gets a 500. Envoy's default limit is 1 MiB.
+
+In `full_duplex`, the platform sets `FULL_DUPLEX_STREAMED` in the Envoy filter
+config, because Envoy does not support `mode_override` with that mode. Cortex
+sends no `mode_override`. Cortex collects the body chunks and runs the pipeline
+one time on the whole body. Then Cortex sends the body back in chunks of 64 KiB
+or less. When a plugin changed the body, Cortex sends the plugin's body. If
+not, Cortex sends the original bytes.
+
+The body does not wait in Envoy's buffer, so Envoy's buffer limit does not
+apply. `ext_proc_max_body_bytes` sets the limit for the memory that Cortex
+uses for one request.
+
+`listener.ext_proc_max_body_bytes` is an int. The default is 33554432 (32 MiB).
+The field applies only with `full_duplex`. Cortex refuses it with `buffered`,
+and Cortex refuses a negative value.
+
+- A request that is larger than the limit gets Cortex's own 413. Its session
+  row has `error.kind: "proxy_error"`.
+- When the pipeline reads response bodies, a response that is larger than the
+  limit gets Cortex's own 502, as in the forward proxy. Its session row has
+  `error.kind: "proxy_error"`.
+
+Cortex collects an SSE response whole before it dispatches the frames, as in
+`buffered` mode. The client gets the response when the stream ends.
+
+The Envoy filter block:
+
+```yaml
+- name: envoy.filters.http.ext_proc
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+    grpc_service:
+      envoy_grpc:
+        cluster_name: ext_proc_cluster
+    processing_mode:
+      request_header_mode: SEND
+      response_header_mode: SEND
+      request_body_mode: FULL_DUPLEX_STREAMED
+      response_body_mode: FULL_DUPLEX_STREAMED
+      request_trailer_mode: SEND
+      response_trailer_mode: SEND
+    allow_mode_override: false
+    # Without it Envoy removes Content-Length before the body comes back.
+    allow_content_length_header: true
+```
 
 ---
 

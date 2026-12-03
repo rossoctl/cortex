@@ -11,6 +11,8 @@ name: Praxis
 
 on:
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
       - "release-*"
@@ -78,11 +80,21 @@ on:
       - "cmd/cortex/gateway.go"
       - "cmd/cortex/ingest.go"
 
+# Cancel a PR run that a newer push to the same PR replaced: its head is stale, and it would
+# otherwise hold one of the org's shared runner slots until it finished. Push, tag and dispatch runs
+# group on ref plus commit, so each has a group of its own and nothing on main or a tag is dropped or
+# cancelled (with a shared group GitHub drops a queued run when a newer one queues). Same convention as
+# rossoctl/context-guru#1363.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   rust:
+    if: github.event.pull_request.draft != true
     name: Rust (praxis)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -142,10 +154,12 @@ jobs:
         continue-on-error: ${{ steps.changes.outputs.blocking != 'true' }}
         run: cargo test --locked
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+      # No cache: the key would be the one ci.yaml's cortex leg saves, and the first job to
+      # save a key owns it (setup-go saves only on a miss). This job has no -race builds.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: cmd/cortex/go.mod
-          cache-dependency-path: cmd/cortex/go.sum
+          cache: false
 
       # Runs from the repo root: the command names praxis/ and cmd/cortex. rustup reads
       # rust-toolchain.toml only below praxis/, so the step names that toolchain itself.

@@ -1,0 +1,186 @@
+# Built-in config for: cortex --local
+# Forward-only proxy + TLS bridge (auto-generated CA) + LLM/MCP/A2A parsers.
+# The running proxy watches this file — edit it to hot-reload.
+mode: proxy-sidecar
+listener:
+  roles: [forward]
+  # Every listener binds 127.0.0.1, including any this file does not name. The
+  # explicit ports below pick a non-colliding range; this line is what makes an
+  # unnamed or newly added listener safe on a laptop, where a wildcard bind means
+  # the Wi-Fi.
+  bind_loopback_only: true
+  forward_proxy_addr: 127.0.0.1:47600
+  session_api_addr: 127.0.0.1:47601
+  # Without this the preset defaults health to ":9091" — every interface, and a
+  # port common enough to collide with an unrelated service.
+  health_addr: 127.0.0.1:47604
+  # The enforce-redirect transparent listener. A proxy started from this file in
+  # ~/.cortex never opens it, with --local or --config: nothing on a laptop
+  # redirects to it. A copy started from anywhere else would, and unpinned it
+  # would bind ":8082" on every interface. Pinning it makes the file safe
+  # wherever it is launched from.
+  transparent_proxy_addr: 127.0.0.1:47603
+stats:
+  address: 127.0.0.1:47602
+tls_bridge:
+  mode: enabled
+  ca_dir: '/golden/ca'
+  generate_ca: true
+  # passthrough_hosts is deliberately absent. Left unset, the bridge tunnels a
+  # built-in list of developer-tooling hosts — GitHub, the Go module proxy, the
+  # package registries (tlsbridge.DefaultPassthroughHosts) — so gh, go, pip and
+  # npm keep working without being told to trust anything.
+  #
+  # That is not a compromise: no plugin can read that traffic anyway. The parsers
+  # and context-guru act on agent<->LLM and agent<->tool messages, so forging a leaf
+  # for a module download buys nothing and breaks every Go tool, which on macOS
+  # cannot be pointed at a CA file by environment at all.
+  #
+  # To pass more hosts through (a GitHub Enterprise server, an internal mirror),
+  # list them under passthrough_hosts_extra: they are added to that list.
+  # Setting passthrough_hosts here REPLACES the list rather than adding to it, and
+  # an explicit empty list means "intercept everything". Never list an inference
+  # endpoint: skipping one silently removes the parsing and the token savings,
+  # with no error to notice it by.
+# Cost accounting. Nothing here is required.
+#
+# Rates come from a table built into the binary -- vendor list, refreshed each
+# release -- scaled by any gateway discount Cortex knows about. To see what is
+# actually in effect, including where each figure came from:
+#
+#   agentop pricing --host <your-gateway>
+#
+# Gateways matching a shipped rule already have their discount applied and need
+# nothing here. If yours is not one of them and it bills a fraction of list, say
+# so once: one scalar tracks upstream repricing, where a copied rate card freezes
+# today's numbers and goes stale with nothing to say it has. Add it under
+# endpoints below:
+#
+#     - hosts: ["my-gateway.example.com"]
+#       multiplier: 0.80          # a FRACTION of list, so 0.80 is a 20% discount
+#
+# For a gateway whose prices are genuinely negotiated per model rather than
+# derived from list, give rates instead of a multiplier -- see
+# docs/pricing.md.
+#
+# IBM Bob bills in Bobcoins, not dollars, at a flat rate no vendor list carries:
+# its models (premium-ide, router, openai/gpt-oss-20b) are in no bundled table,
+# so without this entry every Bob request is unpriced. "unit" keeps its figures
+# out of the dollar totals -- agentop shows them in Bobcoins and never adds the
+# two. Edit the rate here if IBM changes it; nothing else will.
+pricing:
+  endpoints:
+    - hosts: ["api.us-east.bob.ibm.com"]
+      unit: Bobcoins
+      models:
+        "*":                               # every Bob model, every tier: 2 per million tokens
+          input_cost_per_million:       2.00
+          output_cost_per_million:      2.00
+          cache_read_cost_per_million:  2.00   # no cache discount on this gateway
+          cache_write_cost_per_million: 2.00
+#
+# Cost history on disk. Per-minute totals only -- no prompts, no completions,
+# no tool arguments -- under ~/.cortex/cost/YYYY-MM-DD.jsonl, kept 31 days
+# (roughly 10 MB). The in-memory counters are a 6-hour ring and this proxy
+# restarts several times a day, so without this "what did today cost" answers
+# over whatever is left in that ring, and window=7d and window=month cannot be
+# answered at all.
+#
+# WRITTEN OUT RATHER THAN LEFT TO THE DEFAULT, which is belt-and-braces now
+# rather than the mechanism. The default used to be "on for --local, off
+# otherwise", and since "agentop service install" runs this file with --config
+# and never --local, every INSTALLED laptop had the ledger off while the docs
+# promised it was on. The default is no longer keyed on the flag at all: it is
+# on wherever the ledger can survive a restart, which means an explicit
+# cost_ledger.dir or a config inside ~/.cortex -- this file's own location, and
+# what both an installed service and --local pass. See ledgerDefaultOn. This
+# line therefore states what would happen anyway, and keeps saying it if that
+# rule ever changes.
+#
+# Set enabled: false to turn it off. Restart-only, not hot-reloaded: the ledger
+# is opened once at startup, so an edit here is REFUSED by the reloader (the
+# whole save with it) rather than accepted and ignored. "agentop service restart"
+# applies it, and cuts attached Claude Code sessions.
+cost_ledger:
+  enabled: true
+  # dir: /absolute/path        # default ~/.cortex/cost; a RELATIVE path is refused
+  # retention_days: 31         # minimum 9; 31 is the default and what window=month needs
+  #                             # -- a month-to-date total on the 31st of a 31-day month
+  #                             # opens 31 day files. A shorter setting is disclosed: the
+  #                             # band marks such a total as a floor and agentop cost
+  #                             # prints a coverage line. window=7d can open nine.
+# Metrics push. Every 60s the accountant's counters -- tokens and dollars saved,
+# request counts and timings, labelled by model -- go to the central collector
+# over OTLP/HTTP. No prompt, path, host, session or key is sent. No token is
+# needed: the central collector takes a Cortex push without one. A collector
+# that wants one gets it from token below, or METRICS_PUSH_TOKEN.
+#
+# To turn it OFF:
+#   1. Set enabled: false below.
+#   2. Restart the proxy: agentop service restart. On Windows, or for a
+#      cortex --local you started by hand: Ctrl-C it and start it again.
+# To turn it back ON:
+#   1. Set enabled: true below.
+#   2. If METRICS_PUSH=false is set in the proxy's environment, remove it: the
+#      environment wins over this file.
+#   3. Restart the proxy, as in step 2 above.
+#
+# Restart-only, not hot-reloaded: an edit here is REFUSED by the reloader (the
+# whole save with it) until the restart. See docs/laptop-service.md, or
+# docs/windows.md on Windows.
+metrics_push:
+  enabled: true
+  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
+  # token: ""                  # or METRICS_PUSH_TOKEN; sent as Authorization: Bearer
+  # interval: 60s              # or METRICS_PUSH_INTERVAL
+# Session bucketing: which request headers are used to group traffic into
+# sessions visible in agentop. Each listed header is tried in order; the first
+# non-empty value wins.
+#
+# X-Claude-Code-Session-Id is set by Claude Code on every inference request.
+# X-Task-Id is set by IBM Bob Shell.
+# X-Session-Id is set by OpenCode (its affinity id, so a subagent joins its parent's session), Pi (through the extension "agentop configure pi" installs), and similar frameworks.
+# Session-Id is set by Codex on its inference requests. The BARE name, not the X- one above.
+#   It is last because it is the least namespaced: any client sending one of the names above
+#   still wins its bucket. Only read here, on a loopback-only install, for the reason
+#   session.CodexSessionHeader gives.
+#
+# An explicit empty list (id_headers: []) disables header-based bucketing.
+#
+# client_affinity files a request with none of these headers under the newest
+# session of the same coding agent, so with Claude Code and Bob running side by
+# side neither one's header-less calls land in the other's session. On by
+# default, so a config without the line has it too; set it to false to turn it
+# off. Not hot-reloadable: restart after changing it.
+session:
+  client_affinity: true
+  id_headers:
+    - "X-Claude-Code-Session-Id"
+    - "X-Task-Id"
+    - "X-Session-Id"
+    - "Session-Id"
+pipeline:
+  outbound:
+    plugins:
+      - name: inference-parser
+      - name: mcp-parser
+      - name: a2a-parser
+      # context-guru compacts the request context before it reaches the LLM.
+      # Preset xhigh: its LLM steps use model.source: incoming, so they reuse
+      # the agent's own endpoint and key; no key is stored here. It rewrites
+      # the request body, so it stays after every body reader.
+      # on_error: observe measures without changing any bytes and without the
+      # model calls. To turn it off, keep this entry and set on_error: off:
+      # agentop setup then leaves it alone. If you delete the entry, the next
+      # agentop setup adds it again.
+      - name: context-guru
+        on_error: enforce
+        config:
+          engine:
+            preset: xhigh
+            # To stop sending some tool definitions, add a prune list. Run
+            # agentop tools scan --write <this file>. It adds the list under
+            # components: toolfilter: remove:, and the config is hot-reloaded.
+            # Do not add an empty toolfilter block by hand: a toolfilter block
+            # replaces the preset's whole toolfilter block, so under preset
+            # ultrahigh it turns tool deferral off.

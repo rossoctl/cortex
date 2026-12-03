@@ -18,7 +18,15 @@ type ClearResult struct {
 	Bytes            int64 `json:"bytes"`
 	// ArchiveError is why the disk half failed. Memory is cleared even then.
 	ArchiveError string `json:"archiveError,omitempty"`
+	// NoRecord is true when StopRecording's erase also stopped the session's recording.
+	NoRecord bool `json:"noRecord,omitempty"`
 }
+
+// ErrNoRecordUnsupported is a proxy that answered StopRecording without stopping the recording:
+// it predates DELETE /v1/sessions/{id}?norecord=1, ignored the query, and erased the session
+// only. Its next calls are recorded again.
+var ErrNoRecordUnsupported = errors.New("this Cortex erased the session but predates stopping its recording: " +
+	"its next calls are recorded again; upgrade Cortex")
 
 // ErrClearUnsupported is a proxy that predates DELETE /v1/sessions.
 var ErrClearUnsupported = errors.New("this Cortex predates clearing sessions; upgrade it")
@@ -69,6 +77,31 @@ func (c *Client) DeleteSession(ctx context.Context, id string) (ClearResult, err
 		return ClearResult{}, ErrDeleteUnsupported
 	}
 	return eraseResult(path, code, body)
+}
+
+// StopRecording asks the proxy to stop recording one session and erase what it holds (#1923,
+// mid-session): DELETE /v1/sessions/{id}?norecord=1. Answers as DeleteSession, except that a
+// session the proxy has not seen is not ErrSessionGone (it is marked ahead of its first call), and
+// ErrNoRecordUnsupported when the proxy erased without stopping the recording. conversation says
+// whether id is one conversation's: the proxy never withholds a shared bucket, so for one of
+// those an answer without noRecord is no older proxy.
+func (c *Client) StopRecording(ctx context.Context, id string, conversation bool) (ClearResult, error) {
+	path := "/v1/sessions/" + pathSegment(id) + "?norecord=1"
+	code, body, err := c.sendDelete(ctx, path)
+	if err != nil {
+		return ClearResult{}, err
+	}
+	switch code {
+	case http.StatusNotFound:
+		return ClearResult{}, ErrSessionGone
+	case http.StatusMethodNotAllowed:
+		return ClearResult{}, ErrDeleteUnsupported
+	}
+	res, err := eraseResult(path, code, body)
+	if err == nil && conversation && !res.NoRecord {
+		return res, ErrNoRecordUnsupported
+	}
+	return res, err
 }
 
 // pathSegment escapes id as exactly one path segment. url.PathEscape leaves "." and ".." alone,

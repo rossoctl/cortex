@@ -443,6 +443,26 @@ func TestOnRequest_NilSession_PolicyDeny_FailsClosed(t *testing.T) {
 	}
 }
 
+// Nil Session, but the request is a main-agent turn whose human typed a prompt: the typed
+// prompt is the intent, so IBAC judges it, even under policy=deny.
+func TestOnRequest_NilSession_TypedPromptIsJudged(t *testing.T) {
+	fj := &fakeJudge{verdict: "allow", reason: "ok"}
+	p := newConfiguredIBACDeny(t, fj)
+	p.cfg.JudgeInference = true
+
+	pctx := mainTurnPCtx("/v1/messages", "deploy the docs site")
+	pctx.Host = "llm.example.com"             // not a bypass host
+	pctx.Extensions.Inference.IsAction = true // as inference-parser sets it
+	action := invokeOnRequest(p, pctx)
+
+	if action.Type != pipeline.Continue {
+		t.Fatalf("got %v, want Continue", action.Type)
+	}
+	if fj.calls != 1 || !strings.Contains(fj.gotIntent, "deploy the docs site") {
+		t.Fatalf("judge calls = %d, intent = %q, want one call with the typed prompt", fj.calls, fj.gotIntent)
+	}
+}
+
 // Nil Session under policy=allow (default): the canonical "agent
 // self-action at startup" case. The agent (e.g. exgentic-a2a-tool-
 // calling) makes outbound calls during its bootstrap before any user
@@ -1039,5 +1059,73 @@ func TestOnRequest_SetFactNone_IsNoIntent(t *testing.T) {
 				t.Errorf("invocation = %+v, want the no_intent path", inv)
 			}
 		})
+	}
+}
+
+// An MCP call with no A2A intent is judged against the session's typed prompts.
+func TestOnRequest_TypedPromptsWhenNoA2A(t *testing.T) {
+	fj := &fakeJudge{verdict: "allow"}
+	p := newConfiguredIBAC(t, fj)
+	pctx := makePCtx(t)
+	pctx.Session = &pipeline.SessionView{ID: "s1"}
+	main := pipeline.SessionEvent{Seq: 1, Direction: pipeline.Outbound, Phase: pipeline.SessionRequest,
+		Client: &pipeline.EventClient{Name: "claude-code"},
+		Inference: &pipeline.InferenceExtension{Tools: []pipeline.InferenceTool{{Name: "Read"}},
+			Messages: []pipeline.InferenceMessage{{Role: "user", Content: "read the README"}}}}
+	pctx.SetSessionFacts(pipeline.SessionFacts{
+		LastIntent:   pipeline.SessionFact{State: pipeline.FactNone},
+		LastMainTurn: pipeline.SessionFact{State: pipeline.FactPresent, Event: &main},
+	})
+	if a := invokeOnRequest(p, pctx); a.Type != pipeline.Continue {
+		t.Fatalf("action = %v, want Continue", a.Type)
+	}
+	if fj.calls != 1 || fj.gotIntent != "[latest prompt]  read the README" {
+		t.Fatalf("judge calls = %d, intent = %q", fj.calls, fj.gotIntent)
+	}
+}
+
+func TestConfig_IntentDefaultsAndValidation(t *testing.T) {
+	p := NewIBAC()
+	if err := p.Configure(json.RawMessage(`{"judge_endpoint":"http://j","judge_model":"m","intent_recent_prompts":0}`)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if p.cfg.IntentRecentPrompts != 5 || p.cfg.IntentMaxChars != 4000 || p.cfg.JudgeToolCalls {
+		t.Errorf("defaults = %d, %d, %v; want 5, 4000, false", p.cfg.IntentRecentPrompts, p.cfg.IntentMaxChars, p.cfg.JudgeToolCalls)
+	}
+	for _, cfg := range []string{
+		`{"judge_endpoint":"http://j","judge_model":"m","intent_max_chars":100}`,
+		`{"judge_endpoint":"http://j","judge_model":"m","intent_recent_prompts":-1}`,
+	} {
+		if err := NewIBAC().Configure(json.RawMessage(cfg)); err == nil {
+			t.Errorf("Configure(%s) = nil, want an error", cfg)
+		}
+	}
+}
+
+func TestConfig_RefuseToolCallsValidation(t *testing.T) {
+	const base = `"judge_endpoint":"http://j","judge_model":"m"`
+	for _, tc := range []struct{ cfg, wantErr string }{
+		{`"judge_failure":"allow"`, "judge_failure requires refuse_tool_calls"},
+		{`"trusted_requesters":["owner"]`, "trusted_requesters requires refuse_tool_calls"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"trusted_requesters":[""]`, "trusted_requesters"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"judge_failure":"maybe"`, "judge_failure"},
+		{`"refuse_tool_calls":true`, "refuse_tool_calls requires judge_tool_calls"},
+		{`"tool_call_max_chars":100`, "tool_call_max_chars requires refuse_tool_calls"},
+		{`"judge_tool_calls":true,"refuse_tool_calls":true,"tool_call_max_chars":-1`, "tool_call_max_chars must be at least 1"},
+	} {
+		err := NewIBAC().Configure(json.RawMessage("{" + base + "," + tc.cfg + "}"))
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("Configure(%s) = %v, want an error with %q", tc.cfg, err, tc.wantErr)
+		}
+	}
+	p := NewIBAC()
+	if err := p.Configure(json.RawMessage("{" + base + `,"judge_tool_calls":true,"refuse_tool_calls":true}`)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if p.cfg.JudgeFailure != JudgeFailureRefuse {
+		t.Errorf("judge_failure = %q, want refuse", p.cfg.JudgeFailure)
+	}
+	if p.cfg.ToolCallMaxChars != defaultToolCallMaxChars {
+		t.Errorf("tool_call_max_chars = %d, want %d", p.cfg.ToolCallMaxChars, defaultToolCallMaxChars)
 	}
 }

@@ -1404,6 +1404,13 @@ run_install() {
 			cp "${TMP}/fake-cortex" "${T_RUN}/home/.local/bin/cortex"
 			_ri_skip=1
 			;;
+		# agentop installed, cortex gone. agentop is a shim that execs
+		# `cortex`, so it answers nothing at all in this state.
+		repair-nocortex)
+			mkdir -p "${T_RUN}/home/.local/bin"
+			cp "${TMP}/fake-agentop" "${T_RUN}/home/.local/bin/agentop"
+			_ri_skip=1
+			;;
 		bare) _ri_skip=1 ;;
 	esac
 	if [ -n "${T_PIPE}" ]; then set -- -s -- "$@"; else set -- "${INSTALL_SH}" "$@"; fi
@@ -1970,6 +1977,15 @@ check "  and is never handed off to" "0" "$(t_nlog argv)"
 run_install ok bare
 check "repair: with no agentop installed it dies" "1 yes" \
 	"${T_ST} $(t_in "AUTHBRIDGE_SKIP_DOWNLOAD=1 but ${T_RUN}/home/.local/bin/agentop is missing" err)"
+# agentop's commands live in cortex now — agentop only execs it — so an agentop with
+# no cortex beside it answers nothing. probe_setup cannot tell that apart from an
+# agentop that predates setup: both just fail, and no_setup would then name the wrong
+# binary and offer a --ref that cannot fix a missing cortex. So cortex is checked for
+# by name, before the probe runs.
+run_install ok repair-nocortex
+check "repair: agentop installed but cortex missing dies naming cortex" "1 yes" \
+	"${T_ST} $(t_in "AUTHBRIDGE_SKIP_DOWNLOAD=1 but ${T_RUN}/home/.local/bin/cortex is missing" err)"
+check "  and never probing or handing off" "0 0" "$(t_nlog probe) $(t_nlog argv)"
 
 # --- --stop: stops what runs here, and nothing else ---
 # Piped, as the one-liner runs it, so the bootstrap is in play: --stop re-execs no

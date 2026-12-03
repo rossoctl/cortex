@@ -10,7 +10,7 @@ holds the repo-level pieces; this file is the index.
 | Install Cortex, see it work, and undo it | [Getting started](getting-started.md) |
 | Install and run Cortex on Windows (preview) | [Cortex on Windows](windows.md) |
 | Route your agent through Cortex | [Claude Code](agents/claude-code.md), [Codex](agents/codex.md), [OpenCode](agents/opencode.md), [IBM Bob](agents/bob.md), [Pi](agents/pi.md), [any other agent](agents/any-agent.md) |
-| Read the `agentop` screen | [Using agentop](using-agentop.md) |
+| See what agentop can do, with a screen for each task | [Using agentop](using-agentop.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
 
 ## Use Cortex every day
@@ -22,6 +22,8 @@ holds the repo-level pieces; this file is the index.
 | Use a server whose protocol Cortex cannot translate to | [`translation-server.md`](translation-server.md) |
 | Change Cortex with a small Python or shell script | [`script-plugin.md`](script-plugin.md) |
 | Run Cortex on a remote machine | [`remote.md`](remote.md) |
+| Run your agent in a nono sandbox | [`nono-sandbox.md`](nono-sandbox.md) |
+| Run Cortex with a DAM agent, in its VM, in its gateway, or both | [`dam.md`](dam.md) |
 | Add your agent's sessions from before Cortex | [`agentop import`](../cmd/agentop/README.md#importing-agent-history-agentop-import) |
 | Set model prices and gateway discounts | [`pricing.md`](pricing.md). To see the rates in effect, run `agentop pricing [--host <gateway>]` |
 | Set a daily spend cap for your agents | [`litellm-budget-track`](litellm-budget-track-plugin.md) |
@@ -108,7 +110,7 @@ Per-plugin reference docs: [a2a-parser](a2a-parser-plugin.md),
 - [`proposals/`](proposals/) — design records for work that has since shipped.
   They are kept for the reasoning, not as current documentation; each carries a
   status line pointing at the doc that describes present behaviour.
-- `assets/` — images used by the root README.
+- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using agentop](using-agentop.md), made by `scripts/readme-demo`.
 
 Dated implementation plans and design specs live in
 [`docs/superpowers/`](../docs/superpowers/).

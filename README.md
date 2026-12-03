@@ -28,6 +28,7 @@ agentop observe                         # in another terminal: watch it live
 ```
 
 **Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, and how to undo it.
+Then read **[Using agentop](./docs/using-agentop.md)**: each task, with a screen and its keys.
 
 Setup asks once before changing anything. If something looks wrong, `agentop doctor`
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
@@ -68,6 +69,10 @@ agents, then `S` on one.
 
 Guides: [inference servers](./docs/inference-servers.md) · [pricing](./docs/pricing.md)
 
+**All that agentop can do, with a screen and the keys for each task:
+[Using agentop](./docs/using-agentop.md).** It shows the timeline, the events and
+their details, spend by model and by agent, search, and the plugins that run.
+
 ## How it works
 
 <!-- Two copies of one drawing, so it follows the reader's GitHub theme. They differ
@@ -98,8 +103,8 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
 ## Your data stays on your machine
 
 - **Loopback only.** Cortex contacts the servers your agent asks for, or the one you
-  route it to. Its own calls: LiteLLM's public [price list](./docs/pricing.md), hourly
-  (`pricing.bundled: false` turns it off), and the model list of any server you add.
+  route it to. What else it sends, and to where, is in
+  [What leaves your machine](#what-leaves-your-machine).
 - **Your own CA,** created locally in `~/.cortex/ca`. Never added to a keychain by Cortex.
 - **Bad certificates aren't intercepted.** When a server's certificate fails, Cortex
   leaves that connection encrypted end to end.
@@ -107,6 +112,23 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
 - **History on disk** in [`~/.cortex/sessions`](./docs/laptop-service.md#session-history-is-kept-in-cortexsessions)
   and `~/.cortex/cost`. `agentop uninstall` removes Cortex;
   `--purge` also deletes `~/.cortex`.
+
+## What leaves your machine
+
+- **Savings metrics go to a central collector.** Every 60s Cortex pushes its counters (tokens
+  and dollars saved, request counts and timings, by model) to
+  `https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex`. No prompt, path, host,
+  session or key is sent. It is on in the built-in config, and the installer, `agentop setup`
+  and `cortex --local` say so when they write that config.
+  [Details](./docs/laptop-service.md#the-metrics_push-configuration).
+  - To turn it off: in `~/.cortex/config.yaml`, set `metrics_push.enabled: false`, then
+    restart the proxy. On macOS and Linux: `agentop service restart`. On Windows: `Ctrl-C` in
+    the terminal running `cortex --local`, and start it again.
+  - To turn it back on: set `metrics_push.enabled: true`, and restart the same way.
+  - On Windows, the installer's `-NoMetricsPush` writes a new config with it off
+    ([Windows guide](./docs/windows.md#metrics-push)).
+- **Cortex's own calls:** LiteLLM's public [price list](./docs/pricing.md), hourly
+  (`pricing.bundled: false` turns it off), and the model list of any server you add.
 
 ## Beyond the laptop
 

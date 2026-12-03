@@ -186,7 +186,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 		dialTarget = checked
 		pctx.DialedAddr = checked
 	}
-	upstream, err, memoized := s.dialUpstream(dialTarget, s.bridgeable(dst))
+	upstream, err, memoized := s.dialUpstream(dialTarget, s.bridgeable(dst), nil)
 	// dialFail remembers a pre-dial that failed where the bridge could take the
 	// connection: the connection continues with no upstream, because the bridge
 	// can still take it and a plugin redirect can send the decrypted request to a
@@ -195,6 +195,16 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 	// itself, not a memo hit: a re-dial would only repeat it, so tunnelOrDial
 	// closes with it instead.
 	var dialFail, freshDialFail error
+	if ref := (*egressguard.Refusal)(nil); errors.As(err, &ref) {
+		// This process's own listener (Server.Self): refused, and never handed to the bridge.
+		// As the guard's refusal above: recorded, with no status sent on this path.
+		slog.Warn("transparent-proxy: destination refused by own-listener check", "host", pipeline.SanitizeLogValue(host),
+			"dst", dst, "addr", ref.Addr.String())
+		pctx.StatusCode = http.StatusForbidden
+		tl.open(pipeline.TunnelDestPrivate)
+		tl.close(http.StatusForbidden, &pipeline.EventError{Kind: pipeline.ErrorKindDestinationPrivate, Message: ref.Error()}, 0, 0)
+		return
+	}
 	if err != nil {
 		if !s.bridgeable(dst) {
 			slog.Warn("transparent-proxy: upstream dial failed", "host", pipeline.SanitizeLogValue(host), "dst", dst, "error", err)
@@ -279,7 +289,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 				// dialTarget: the checked address, never re-resolved — same rule as
 				// handleConnect's fall-open re-dial. freshDialFail, when set, skips
 				// the re-dial: the pre-dial already failed on a real dial.
-				s.tunnelOrDial(clientConn, dialTarget, tl, freshDialFail)
+				s.tunnelOrDial(clientConn, dialTarget, nil, tl, freshDialFail)
 				return
 			}
 			slog.Info("tls-bridge passthrough", "host", pipeline.SanitizeLogValue(key), "reason", reason)
@@ -291,7 +301,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 	// dial; a memo hit is up to dialFailMemoTTL old, and the origin may have
 	// come back.
 	if upstream == nil {
-		s.tunnelOrDial(clientConn, dialTarget, tl, freshDialFail)
+		s.tunnelOrDial(clientConn, dialTarget, nil, tl, freshDialFail)
 		return
 	}
 	sent, received := tunnel(clientConn, upstream)

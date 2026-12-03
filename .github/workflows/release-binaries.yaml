@@ -1,7 +1,9 @@
 name: Release binaries
 
-# Cross-compiles the standalone `agentop` and `cortex` binaries and
-# attaches them (with SHA-256 checksums) to the GitHub Release for a `v*` tag.
+# Cross-compiles the `cortex` and `agentop` binaries and attaches them (with
+# SHA-256 checksums) to the GitHub Release for a `v*` tag. `cortex` carries the
+# agentop commands too (cmd/agentop/cli); `agentop` is the shim that execs
+# `cortex`, so there is one version number for both.
 # Both are pure-Go (CGO_ENABLED=0); each cmd module resolves core via its
 # `replace => ../../core`, so builds run per-module with GOWORK=off — no
 # workspace needed. workflow_dispatch runs a dry build that only uploads
@@ -131,7 +133,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: cmd/cortex/go.mod
 
@@ -184,11 +186,14 @@ jobs:
             os="${target%/*}"; arch="${target#*/}"
             bin="agentop"; [ "${os}" = windows ] && bin="agentop.exe"
 
-            echo "==> agentop ${os}/${arch}"
+            # No -X main.version: the shim has no version of its own to stamp. It
+            # execs the cortex beside it, and that binary answers --version — which is
+            # the point of merging them, so that the two cannot disagree.
+            echo "==> agentop ${os}/${arch} (shim)"
             ( cd cmd/agentop && \
               GOWORK=off CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" \
               go build -trimpath \
-                -ldflags "-s -w -X main.version=${VERSION}" \
+                -ldflags "-s -w" \
                 -o "${GITHUB_WORKSPACE}/dist/${bin}" . )
             pack "${os}" "dist/agentop_${TAG}_${os}_${arch}" "${bin}"
 
@@ -388,6 +393,14 @@ jobs:
           case "${TAG}" in
             main-latest | *-rc* | *-alpha* | *-beta*) prerelease="--prerelease" ;;
           esac
+          # Every other release is created as a prerelease too, until it is tested
+          # (#956). release-promote.yaml clears the flag, and gives it Latest, once
+          # both release smoke tests have passed on these binaries. Only on create:
+          # see the comment on the edit below for why an existing release keeps its
+          # flags. A tag spelled neither way (v0.9.0-pre1) stays a prerelease, since
+          # only vX.Y.Z is promoted.
+          staged=""
+          [ -n "${prerelease}" ] || staged="--prerelease"
           # Build release notes one line at a time so no single string
           # exceeds yamllint's 150-char cap. Single-quoted arguments keep
           # backticks literal (no shell expansion).
@@ -408,8 +421,11 @@ jobs:
               echo "::warning::Could not list the changes since the previous release; publishing ${TAG} without them."
             fi
           fi
-          add 'Prebuilt `agentop` and `cortex` binaries for linux and macOS (amd64/arm64),'
+          add 'Prebuilt `cortex` and `agentop` binaries for linux and macOS (amd64/arm64),'
           add 'and a Windows preview (see below).'
+          add '`cortex` now carries the agentop commands as well: `cortex <command>`.'
+          add '`agentop` is a small shim that execs it, so every `agentop …` command,'
+          add 'script and service unit keeps working and both report one version.'
           # The laptop cpex build is gone. Drop this, and the cortex-cpex_* copies above,
           # once no supported release ships a cpex laptop build.
           add 'The laptop cpex build is removed. `cortex-cpex_*` is a copy of `cortex_*`,'
@@ -437,12 +453,23 @@ jobs:
           add ''
           add 'Verify downloads with `sha256sum -c checksums.txt`, which lists the `.zip` files too.'
           add 'On macOS, clear the Gatekeeper quarantine after extracting:'
-          add '`xattr -dr com.apple.quarantine ./agentop`.'
+          add '`xattr -dr com.apple.quarantine ./cortex ./agentop`.'
           # Whoever is asked to try a release candidate lands on this page, and the
           # one-liner they already know will not install it.
           if [ -n "${prerelease}" ]; then
             add ''
             add 'This is a prerelease: the plain one-liner does not install it. To try it:'
+            add "    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --ref=${TAG}"
+          fi
+          # A new stable release is staged (${staged} above) until both release smoke
+          # tests pass. Nothing edits these notes when it is promoted, so this has to
+          # read true before and after. Not for an odd spelling (v0.9.0-pre1), which
+          # is staged but never promoted.
+          if [ -n "${staged}" ] && printf '%s\n' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            add ''
+            add 'A new release is published as a prerelease, and made a full release once the Linux'
+            add 'and macOS release smoke tests pass. If this one is still marked Pre-release, they'
+            add 'have not passed yet. To try it anyway:'
             add "    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --ref=${TAG}"
           fi
           # The rolling release is not a release, and its notes should not read like
@@ -455,8 +482,9 @@ jobs:
             add 'Install with:'
             add '    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --ref=main'
             add ''
-            add 'Each binary reports its own build (`agentop --version` -> `main-<sha>`). For a'
-            add 'supported install, use the plain one-liner, which installs the newest stable release.'
+            add 'The build is reported as `main-<sha>`, by `cortex --version` and by'
+            add '`agentop --version`, which asks the same binary. For a supported install, use'
+            add 'the plain one-liner, which installs the newest stable release.'
           fi
           # Windows (#1520), after the channel-specific block above, which replaces the notes
           # on main-latest: every release with Windows archives keeps this guidance.
@@ -511,6 +539,12 @@ jobs:
             # candidate takes the Latest badge and the plain one-liner installs it.
             # Flagging it here lets the tag decide, whichever path created the
             # release; for main-latest it changes nothing.
+            #
+            # Not ${staged}: a stable release that already exists has been Latest, or
+            # may be now, and flagging it would hand Latest back to the release before
+            # it. The auto-updater follows Latest both ways, so every install that
+            # checked before the smoke tests passed would go back a version. A
+            # release created from the Releases page first therefore skips the gate.
             if [ -n "${prerelease}" ]; then
               gh release edit "${TAG}" --prerelease >/dev/null
             fi
@@ -522,7 +556,7 @@ jobs:
             # tag at the wrong commit, so the two paths disagreed.
             gh release create "${TAG}" dist/*.tar.gz dist/*.zip dist/checksums.txt \
               --target "${GITHUB_SHA}" \
-              --title "${TAG}" --notes "${notes}" ${prerelease}
+              --title "${TAG}" --notes "${notes}" ${prerelease} ${staged}
           fi
 
       - name: Upload dry-run artifacts

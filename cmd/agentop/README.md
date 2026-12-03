@@ -2,6 +2,11 @@
 
 Reference for `agentop`. For a first tour, read [Using agentop](../../docs/using-agentop.md).
 
+Every command here is also `cortex <command>`. The commands live in the `cortex`
+binary ([`cli/`](cli/)), and `agentop` is a shim ([`main.go`](main.go)) that execs
+`cortex "$@"` — so there is one binary to install and one version number to
+keep current. Both spellings work and always will; this page uses the short one.
+
 `agentop` works with the local Cortex on a laptop, and with an AuthBridge sidecar in a cluster.
 It reads the proxy's [session API](../../docs/session-api.md).
 It shows the sessions, the live event stream of each session, and each event as JSON.
@@ -16,19 +21,22 @@ curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh
 
 [Getting started](../../docs/getting-started.md#install) tells what else the installer changes.
 
-Or download a prebuilt `agentop` for your platform (linux/macOS, amd64/arm64) from the
-[Releases page](https://github.com/rossoctl/cortex/releases) — see
+Or download the prebuilt `agentop` **and** `cortex` for your platform (linux/macOS,
+amd64/arm64) from the
+[Releases page](https://github.com/rossoctl/cortex/releases) — `agentop` alone does
+nothing without the `cortex` beside it, which is where the commands are — see
 [Download prebuilt binaries](../../CONTRIBUTING.md#prebuilt-release-binaries) for the download,
 checksum-verify, and macOS quarantine steps — and drop it on your PATH.
 
-Or build from source:
+Or build from source. The commands are in `cortex`, so build that one; build the shim
+too if you want to type `agentop`:
 
 ```sh
-cd cmd/agentop
-go build .
+make cortex   # ./bin/cortex and ./bin/agentop
 ```
 
-Either way you get a single binary (~10 MB; the linux build is fully static).
+`agentop` looks for `cortex` beside itself first, then on `PATH`, so a `./bin` with
+both in it works with no install. The linux builds are fully static.
 
 ## Updating (`agentop update`)
 
@@ -583,7 +591,7 @@ agentop is for, and the others are surfaces you visit and leave.
   DURATION for how long it stayed open and, in BYTES, what it carried each way.
   That STATUS is the CONNECT's own (200, or 502 when the destination could not be
   reached), never the destination's, which travels inside the client's TLS.
-  TOKENS reads prompt→output. TOKENS and COST carry what `tool-prune` saved in
+  TOKENS reads prompt→output. TOKENS and COST carry what the context operators saved in
   parentheses — `−` for a counted saving, `~` for a projected one.
 - **Detail**: one exchange in full, at the full width of the terminal: a
   REQUEST section, then a RESPONSE section, each the event as the proxy recorded
@@ -848,6 +856,11 @@ Layered on top of all of them:
   which `g`/`G` and the pinned close hint are what make affordable. The
   overlay is the one surface with no width or height budget to defend,
   so it is where completeness belongs.
+- **Footer notices**: a refused key says why in amber, and a failed action
+  says so in red. Both stay until the next key and at least three seconds,
+  cut in the middle when too long. A yank's path and a server switch's result
+  stay until the next key. Other notices, including a failed settings save,
+  last three seconds.
 
 ## Keybindings
 
@@ -881,7 +894,7 @@ Layered on top of all of them:
 | `↑` `↓` / `k` `j` | timeline | scroll the agent rows, then the host rows, when they do not all fit |
 | `Enter` | timeline | open the events pane at the cursor's first tool |
 | `Esc` | timeline | back to the pane it was opened from |
-| `$` | every pane except the two pickers, usage and timeline | expand the band into a breakdown — where the money went by rate tier, and who spent it by model, endpoint or agent — in place, so the table stays on screen. `$` again closes it; `Esc` does not, so it always backs out of the pane in one press. Needs 27 rows; refuses on the two pickers (nothing is connected yet), on the usage pane, which is already a breakdown with its own cycles, and on the timeline, whose `w` is its window. On the agents pane the breakdown — and the band above it, and the title — is scoped to the highlighted row, the same agent `↵` would scope to, read but never committed, and follows the cursor; leaving the pane returns both to the committed scope |
+| `$` | every pane except the two pickers, usage and timeline | expand the band into a breakdown — where the money went by rate tier, and who spent it by model, endpoint or agent — in place, so the table stays on screen. `$` again closes it; `Esc` does not, so it always backs out of the pane in one press. Needs 29 rows; refuses on the two pickers (nothing is connected yet), on the usage pane, which is already a breakdown with its own cycles, and on the timeline, whose `w` is its window. On the agents pane the breakdown — and the band above it, and the title — is scoped to the highlighted row, the same agent `↵` would scope to, read but never committed, and follows the cursor; leaving the pane returns both to the committed scope |
 | `a` | while the breakdown is open | cycle the axis: model / endpoint / agent. Not `g`, which is the global "jump to top" |
 | `w` | while the breakdown is open | cycle the span: the band's four — last 1h / today / 7 days / month. Without a cost ledger only the hour is distinct; see [Spans and the cost ledger](#spans-and-the-cost-ledger) |
 | `w` | agents | cycle the pane's window, drawer open or not: the rows, the title and the breakdown move together through the same four spans. Opens on today; the drawer's own span on other panes is left alone |
@@ -1122,6 +1135,8 @@ events:
 | `usage.window` | string | `10m0s` | usage-pane window: `10m0s`, `1h0m0s` or `6h0m0s` |
 | `timeline.window` | string | `5m` | timeline-pane window: `5m`, `1h`, `24h` or `all`. A session shorter than it shows `all` |
 | `usage.group` | string | `none` | usage-pane breakdown. `[b]` cycles `none`, `status`, `method`, `plugin`, `host`; a hand-edited file may also use `model`, `endpoint`, `session` or `agent` |
+| `theme` | string | `auto` | palette: `light`, `dark` or `auto`. `AGENTOP_THEME` overrides it. `auto` reads `COLORFGBG`, then asks the terminal, and takes `dark` when the terminal does not answer |
+| `zebra` | string | `on` | the stripe on every second table row: `on` or `off`. `AGENTOP_ZEBRA` overrides it. When the terminal reports its background, the stripe is a faint shade of that background; when it does not (Windows, tmux, screen), the palette's near-black or near-white, which is a heavy band on a tinted background. Turn it off there |
 
 List a column only to change it — the twelve are all visible until you hide one, and
 an unrecognised name or sort column is ignored. Inside an entry, always write
@@ -1149,8 +1164,8 @@ Column ids, in display order — the same headers the picker shows:
 | `STATUS` | HTTP status of the response: blank while it is on its way, `lost` when none came for 10 minutes |
 | `DURATION` | how long the exchange took |
 | `BYTES` | body bytes: ↑ request sent, ↓ response received; blank when the proxy counted nothing |
-| `TOKENS` | prompt→output tokens, and what `tool-prune` saved |
-| `COST` | the exchange's estimated cost, and what `tool-prune` saved |
+| `TOKENS` | prompt→output tokens, and what the context operators saved |
+| `COST` | the exchange's estimated cost, and what the context operators saved |
 | `HOST` | host the message was sent to |
 
 A narrow terminal also hides columns to fit, with a `→ N more columns` note in the
@@ -1614,6 +1629,16 @@ inside agentop. `agentop script` installs one in a single step:
   `loaded` and `notStarted`.
 
 `--config PATH` names another Cortex config, as for `agentop server`.
+
+### Finding unused tools (`agentop tools scan`)
+
+`agentop tools scan` reads your agent transcripts and proposes the tools to stop
+sending. Without `--write`, it prints the YAML block. With `--write CONFIG`, it
+changes one line in CONFIG: the `remove:` list under
+`engine.components.toolfilter` of the `context-guru` entry. When CONFIG has no
+`context-guru` entry, it changes the `remove:` list of the `tool-prune` entry. A
+second run with the same result changes nothing. Flags and details:
+[`tool-prune-plugin.md`](../../docs/tool-prune-plugin.md#where-the-list-comes-from).
 
 ### What your agents have spent (`agentop cost`)
 

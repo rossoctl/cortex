@@ -9,9 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
@@ -74,13 +78,17 @@ func inferencePctx(path string, body []byte) *pipeline.Context {
 	}
 }
 
-func TestConfigure_DefaultsBuildBalanced(t *testing.T) {
+func TestConfigure_DefaultsBuildXHigh(t *testing.T) {
 	p := configured(t, `{}`)
 	if p.pipe == nil || p.store == nil {
-		t.Fatal("empty config should default to the balanced preset and build a pipeline + store")
+		t.Fatal("empty config should default to the xhigh preset and build a pipeline + store")
 	}
-	if len(p.cfg.Paths) == 0 {
-		t.Fatal("paths should default to the inference paths")
+	want := configured(t, `{"engine":{"preset":"xhigh"}}`).pipe.Names()
+	if got := p.pipe.Names(); !slices.Equal(got, want) {
+		t.Errorf("default pipeline = %v, want the xhigh preset's %v", got, want)
+	}
+	if balanced := configured(t, `{"engine":{"preset":"balanced"}}`).pipe.Names(); slices.Equal(p.pipe.Names(), balanced) {
+		t.Errorf("default pipeline is balanced's %v, want xhigh", balanced)
 	}
 }
 
@@ -90,12 +98,98 @@ func TestConfigure_RejectsBadEngine(t *testing.T) {
 	}
 }
 
-func TestProviderFor(t *testing.T) {
-	if providerFor("/v1/messages") != bschemas.Anthropic {
-		t.Fatal("/v1/messages should map to anthropic")
+// model and paths are retired top-level keys, same as keep_alive: json.Unmarshal into
+// contextGuruConfig silently drops an unknown field, which would otherwise let `model: {...}`
+// or `paths: [...]` look respected when neither does anything any more -- cheap_model's rename
+// from model, and the hardcoded paths list, were both silent (review finding).
+func TestConfigure_WarnsOnRetiredModelAndPathsKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfg, want string
+	}{
+		{"model", `{"model":{"base_url":"http://x","model":"m"}}`, "model is retired"},
+		{"paths", `{"paths":["/v1/messages"]}`, "paths is retired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			defer slog.SetDefault(old)
+
+			if err := New().Configure(json.RawMessage(tc.cfg)); err != nil {
+				t.Fatalf("configure: %v", err)
+			}
+			if got := buf.String(); !strings.Contains(got, tc.want) {
+				t.Fatalf("log = %q, want it to contain %q", got, tc.want)
+			}
+		})
 	}
-	if providerFor("/v1/chat/completions") != bschemas.OpenAI {
-		t.Fatal("/v1/chat/completions should map to openai")
+}
+
+// Cortex cannot answer the engine's expand tool (no streamed-frame replacement, spec §4), so a
+// compacted body must never carry a reversible marker or the injected expand tool — whatever the
+// preset defaults to.
+func TestConfigure_NoReversibleMarkersEvenUnderAFullPreset(t *testing.T) {
+	p := configured(t, `{"engine": {"preset": "general"}}`)
+	pctx := inferencePctx("/v1/chat/completions", chatBody(bigToolOutput()))
+	invokeReq(p, pctx)
+	if bytes.Contains(pctx.Body, []byte("<<cg:")) {
+		t.Fatal("compacted body carries a reversible <<cg:…>> marker")
+	}
+	if bytes.Contains(pctx.Body, []byte("context_guru_expand")) {
+		t.Fatal("compacted body carries the expand tool")
+	}
+}
+
+func TestDialectFor(t *testing.T) {
+	cases := []struct {
+		path     string
+		provider bschemas.ModelProvider
+		api      string
+	}{
+		{"/v1/messages", bschemas.Anthropic, ""},
+		{"/anthropic/v1/messages", bschemas.Anthropic, ""},
+		{"/v1/responses", bschemas.OpenAI, "responses"},
+		{"/openai/v1/responses", bschemas.OpenAI, "responses"},
+		{"/v1/chat/completions", bschemas.OpenAI, ""},
+	}
+	for _, c := range cases {
+		p, api := dialectFor(c.path)
+		if p != c.provider || api != c.api {
+			t.Errorf("dialectFor(%q) = (%s, %q), want (%s, %q)", c.path, p, api, c.provider, c.api)
+		}
+	}
+}
+
+func TestConfigure_DefaultPathsIncludeResponses(t *testing.T) {
+	p := configured(t, `{}`)
+	for _, want := range []string{"/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"} {
+		if !p.gated(want) {
+			t.Errorf("default paths do not gate %s", want)
+		}
+	}
+}
+
+func TestOnRequest_CompactsAResponsesBody(t *testing.T) {
+	p := configured(t, collapseEngine)
+	// A plugin just configured is inside its cache clock's restart grace: a thread it has not seen
+	// reads as all cached, so its first request is not edited (modes.Tracker, rossoctl/cortex#2277).
+	// This test is about the Responses dialect, so it runs as a process that started two hours ago, past any cache lifetime.
+	p.cache.SetStartedAt(time.Now().Add(-2 * time.Hour).UnixMilli())
+	body := []byte(`{"model":"gpt-5.6","input":[` +
+		`{"type":"message","role":"user","content":"run it"},` +
+		`{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"c1","output":` + strconv.Quote(bigToolOutput()) + `}]}`)
+	// Not inferencePctx's shared "s1": the restart-grace record (rossoctl/cortex#2277 item 1) now
+	// persists on disk for the life of the whole test binary, keyed by session, and many unrelated
+	// tests ping "s1". A session unique to this test keeps it from reading another test's record.
+	pctx := inferencePctx("/v1/responses", body)
+	pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: "s-responses-compaction-2277"}, "s-responses-compaction-2277"
+	invokeReq(p, pctx)
+	if len(pctx.Body) >= len(body) {
+		t.Fatalf("Responses body not compacted: %d >= %d bytes", len(pctx.Body), len(body))
+	}
+	if !json.Valid(pctx.Body) {
+		t.Fatal("compacted Responses body is not valid JSON")
 	}
 }
 
@@ -108,6 +202,85 @@ func TestOnRequest_NonInferencePath_PassThrough(t *testing.T) {
 	}
 	if pctx.BodyMutated() {
 		t.Fatal("non-inference path must not be compacted")
+	}
+}
+
+// cache.strategy: 1-hour-head's whole effect is apply.Opts.HeadTTL1h/HeadTTLMinBytes relabelling
+// an existing head breakpoint's ttl to "1h" — nothing else reads cachePolicy's resolved fields.
+// Without wiring them into the OnRequest call (review finding), the strategy resolved a policy
+// nothing used, and the tools mark below would still read ttl "5m".
+func TestOnRequest_HeadTTL1hStrategyRelabelsAnExistingHeadBreakpoint(t *testing.T) {
+	p := configured(t, `{"engine":{"cache":{"strategy":"1-hour-head","head_ttl_min_bytes":1}}}`)
+	body, _ := json.Marshal(map[string]any{
+		"model": "claude-sonnet-4-5",
+		"tools": []map[string]any{
+			{"name": "Read", "description": "read a file", "input_schema": map[string]any{"type": "object"},
+				"cache_control": map[string]any{"type": "ephemeral", "ttl": "5m"}},
+		},
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	pctx := inferencePctx("/v1/messages", body)
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	if !pctx.BodyMutated() {
+		t.Fatal("expected the tools breakpoint to be relabelled (SetBody)")
+	}
+	if got := string(pctx.Body); !strings.Contains(got, `"ttl":"1h"`) {
+		t.Fatalf("tools cache_control ttl not relabelled to 1h: %s", got)
+	}
+}
+
+// A body already at ttl "1h" sets Trace.HeadTTL1h too (apply's own doc: "count it as head all
+// the same"), with nothing actually rewritten — reportResult's byte comparison must not read
+// that as a change (review suggestion: an earlier version called SetBody on identical bytes).
+func TestOnRequest_HeadTTL1hStrategyIsANoOpWhenAlreadyRelabelled(t *testing.T) {
+	p := configured(t, `{"engine":{"cache":{"strategy":"1-hour-head","head_ttl_min_bytes":1}}}`)
+	body, _ := json.Marshal(map[string]any{
+		"model": "claude-sonnet-4-5",
+		"tools": []map[string]any{
+			{"name": "Read", "description": "read a file", "input_schema": map[string]any{"type": "object"},
+				"cache_control": map[string]any{"type": "ephemeral", "ttl": "1h"}},
+		},
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	pctx := inferencePctx("/v1/messages", body)
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	if pctx.BodyMutated() {
+		t.Fatal("expected no SetBody: the body was already at ttl 1h")
+	}
+}
+
+// cache.strategy: 1-hour-always's whole effect is apply.Opts.OneHourFirst asking
+// keepalive.Keeper.OneHourFirst, which is exported as of context-guru v0.7.7 (review finding: an
+// earlier pass left this unwired on the belief that the decision was unexported, which stopped
+// being true once the dependency bumped). Without it wired, the strategy resolves a policy
+// nothing asks, and the tools mark below stays unrelabelled.
+func TestOnRequest_OneHourAlwaysStrategyRelabelsEveryExistingMark(t *testing.T) {
+	p := configured(t, `{"engine":{"cache":{"strategy":"1-hour-always"}}}`)
+	if err := p.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(t.Context()) })
+	body, _ := json.Marshal(map[string]any{
+		"model": "claude-sonnet-4-5",
+		"tools": []map[string]any{
+			{"name": "Read", "description": "read a file", "input_schema": map[string]any{"type": "object"},
+				"cache_control": map[string]any{"type": "ephemeral"}},
+		},
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	pctx := inferencePctx("/v1/messages", body)
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	if !pctx.BodyMutated() {
+		t.Fatal("expected the tools breakpoint to be relabelled (SetBody)")
+	}
+	if got := string(pctx.Body); !strings.Contains(got, `"ttl":"1h"`) {
+		t.Fatalf("tools cache_control ttl not relabelled to 1h: %s", got)
 	}
 }
 
@@ -159,6 +332,30 @@ func TestOnRequest_SentinelHeader_ShortCircuits(t *testing.T) {
 	}
 }
 
+// TestOnRequest_BypassHeader_PassesThroughByteForByte covers cortex#2240: the
+// context-guru proxy and the bifrost adapter both honor x-context-guru-bypass
+// (apply.Bypassed), but Cortex used to ignore it and always ran the pipeline.
+// A caller that sets the header must get its body back unchanged, and the
+// header itself must still be stripped before the request goes upstream.
+func TestOnRequest_BypassHeader_PassesThroughByteForByte(t *testing.T) {
+	p := configured(t, collapseEngine)
+	body := chatBody(bigToolOutput())
+	pctx := inferencePctx("/v1/chat/completions", body)
+	pctx.Headers.Set(apply.BypassHeader, "true")
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	if pctx.BodyMutated() {
+		t.Fatal("bypassed request must not be compacted")
+	}
+	if !bytes.Equal(pctx.Body, body) {
+		t.Fatalf("bypassed body changed: got %s, want %s", pctx.Body, body)
+	}
+	if pctx.Headers.Get(apply.BypassHeader) != "" {
+		t.Fatal("x-context-guru-bypass must be stripped before the request goes upstream")
+	}
+}
+
 // TestOnRequest_NoSession_Skips verifies that a request with neither session nor
 // identity is passed through untouched, so sessionless callers can't share one
 // empty engine-store key.
@@ -175,12 +372,79 @@ func TestOnRequest_NoSession_Skips(t *testing.T) {
 	}
 }
 
+// TestSessionID_ResolvesContextGuruOrder pins issue #2241: Cortex takes the
+// session id in context-guru's documented order. Before the fix, a Pi/OpenCode
+// request (id only in x-context-guru-session) and a Codex request (id only in
+// the session-id header) resolved to "" and skipped compaction, because sessionID
+// read pctx.SessionID and the identity subject only. Now both resolve an id.
+func TestSessionID_ResolvesContextGuruOrder(t *testing.T) {
+	piHeaders := http.Header{}
+	piHeaders.Set(apply.SessionHeader, "pi-sess-1") // x-context-guru-session
+
+	codexHeaders := http.Header{}
+	codexHeaders.Set("User-Agent", "codex_cli_rs/1.0.0 (x)")
+	codexHeaders.Set("session-id", "codex-sess-1")
+
+	cgSession := http.Header{}
+	cgSession.Set(apply.SessionHeader, "explicit-header")
+
+	cases := []struct {
+		name    string
+		headers http.Header
+		pctxSID string
+		body    []byte
+		want    string
+	}{
+		{"pi_x-context-guru-session_header", piHeaders, "", chatBody("x"), "pi-sess-1"},
+		{"codex_session-id_header", codexHeaders, "", chatBody("x"), "codex-sess-1"},
+		// pctx.SessionID (Cortex's A2A contextId / configured id_headers) still wins
+		// when no request carries an explicit x-context-guru-session header: the one
+		// case that worked before must not regress.
+		{"cortex_session_id_preserved", http.Header{}, "cortex-sess", chatBody("x"), "cortex-sess"},
+		// An explicit x-context-guru-session header beats pctx.SessionID.
+		{"explicit_header_beats_cortex_session_id", cgSession, "cortex-sess", chatBody("x"), "explicit-header"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pctx := &pipeline.Context{Headers: tc.headers, SessionID: tc.pctxSID, Body: tc.body}
+			if got := sessionID(pctx); got != tc.want {
+				t.Fatalf("sessionID() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigure_RejectsBadCacheMode(t *testing.T) {
+	if err := New().Configure(json.RawMessage(`{"cache_mode":"always"}`)); err == nil {
+		t.Fatal("expected error for cache_mode \"always\"")
+	}
+	for _, mode := range []string{"", "auto", "on", "off"} {
+		p := New()
+		if err := p.Configure(json.RawMessage(`{"cache_mode":"` + mode + `"}`)); err != nil {
+			t.Fatalf("cache_mode %q: unexpected error: %v", mode, err)
+		}
+		// Plumbing only: apply.Opts.CacheMode's own resolution (resolveCacheAware) is
+		// context-guru's behavior, not this plugin's, so this pins that the value reaches
+		// p.cfg (and so OnRequest's apply.Opts.CacheMode), not what the engine then does with it.
+		if p.cfg.CacheMode != mode {
+			t.Fatalf("cache_mode %q: p.cfg.CacheMode = %q", mode, p.cfg.CacheMode)
+		}
+	}
+}
+
 func TestConfigure_RejectsPartialModel(t *testing.T) {
-	if err := New().Configure(json.RawMessage(`{"model":{"base_url":"http://x"}}`)); err == nil {
+	if err := New().Configure(json.RawMessage(`{"cheap_model":{"base_url":"http://x"}}`)); err == nil {
 		t.Fatal("expected error when model.model is unset but base_url is set")
 	}
-	if err := New().Configure(json.RawMessage(`{"model":{"model":"gpt-4o-mini"}}`)); err == nil {
+	if err := New().Configure(json.RawMessage(`{"cheap_model":{"model":"gpt-4o-mini"}}`)); err == nil {
 		t.Fatal("expected error when model.base_url is unset but model is set")
+	}
+}
+
+func TestConfigure_RejectsNegativeMaxConcurrent(t *testing.T) {
+	cfg := `{"cheap_model":{"base_url":"http://x","model":"m","max_concurrent":-1}}`
+	if err := New().Configure(json.RawMessage(cfg)); err == nil {
+		t.Fatal("expected error for a negative model.max_concurrent")
 	}
 }
 
@@ -302,10 +566,13 @@ func TestReportResult_ForwardsOpsUnchanged(t *testing.T) {
 		Trace:   apply.Trace{Ops: append([]accountant.Operation(nil), wantOps...)},
 	}
 
-	out, changed := reportResult(pctx, res)
+	out, changed, ops := reportResult(pctx, res, nil)
 	if !changed || string(out) != `{"ok":true}` {
 		t.Fatalf("reportResult = (%q, %v), want (%q, true)", out, changed, `{"ok":true}`)
 	}
+	applied := pctx.SetBody(out)
+	stampDryRun(ops, !applied)
+	pctx.ReportOps(ops...)
 
 	gotOps := pctx.ReportedOps()
 	if len(gotOps) != 2 {
@@ -491,7 +758,7 @@ func usageServer(t *testing.T) *httptest.Server {
 // context-guru and carrying the dry-run state captured when the model was built. Run with -race.
 func TestCgModel_ConcurrentCompleteOnOneRequest(t *testing.T) {
 	srv := usageServer(t)
-	p := configured(t, `{"model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
+	p := configured(t, `{"cheap_model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
 	pctx := inferencePctx("/v1/chat/completions", nil)
 	pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
 	m := p.staticModelFor(pctx)
@@ -522,12 +789,87 @@ func TestCgModel_ConcurrentCompleteOnOneRequest(t *testing.T) {
 	}
 }
 
+// TestCgModel_MaxConcurrentBoundsInFlightCalls proves the cap actually bounds concurrency
+// (model.max_concurrent, mirroring context-guru-proxy's --cheap-model-concurrent): with the cap
+// at 2 and 6 calls fired at once against a server that blocks until released, no more than 2 are
+// ever in flight together, and all 6 still complete once released.
+func TestCgModel_MaxConcurrentBoundsInFlightCalls(t *testing.T) {
+	const maxConc, n = 2, 6
+	release := make(chan struct{})
+	var inFlight, peak atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		// Lower the count here, while the call is still inside Complete and so still holds its
+		// slot. Lowering it after Complete returns would race: Complete frees the slot in a
+		// deferred receive before it returns, so a waiting call can acquire and count itself
+		// before this call is uncounted, and a correct cap would report maxConc+1.
+		inFlight.Add(-1)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{"cheap_model":{"base_url":"`+srv.URL+`","model":"cheap-model","max_concurrent":`+
+		"2"+`}}`)
+	pctx := inferencePctx("/v1/chat/completions", nil)
+	pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
+	model := p.staticModelFor(pctx)
+	cm, ok := model.(cgModel)
+	if !ok {
+		t.Fatalf("staticModelFor returned %T, want cgModel", model)
+	}
+
+	// onAcquire fires the instant this call's semaphore slot is taken, in-process, with no
+	// network round trip to race against: a broken cap lets every call acquire with no
+	// blocking at all, so peak reaches n almost immediately rather than waiting on anything the
+	// HTTP server on the other end of Complete could delay. The real call still goes on to that
+	// server and blocks on release there, which is what lets this holding pattern exist for the
+	// test to observe at all.
+	atCap := make(chan struct{})
+	var atCapOnce sync.Once
+	cm.onAcquire = func() {
+		cur := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if cur <= p || peak.CompareAndSwap(p, cur) {
+				break
+			}
+		}
+		if cur >= maxConc {
+			atCapOnce.Do(func() { close(atCap) })
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := cm.Complete(context.Background(), "summarize"); err != nil {
+				t.Errorf("Complete: %v", err)
+			}
+		}()
+	}
+	// Wait for the cap to actually bind before releasing: a genuinely bounded run reaches
+	// maxConc and stays there, so this never hangs waiting for a release only a bug would need.
+	<-atCap
+	close(release)
+	wg.Wait()
+	pctx.ClearCurrentPlugin()
+
+	if got := peak.Load(); got > maxConc {
+		t.Fatalf("peak concurrent calls = %d, want at most %d (max_concurrent)", got, maxConc)
+	}
+	if ops := pctx.ReportedOps(); len(ops) != n {
+		t.Fatalf("ops = %d, want %d -- every call must still complete once released", len(ops), n)
+	}
+}
+
 // A model built while the plugin runs under on_error: observe reports its calls as DryRun and as
 // context-guru's, from what was captured at construction, not from whatever is dispatched when the
 // call returns: here the call returns while a later plugin, under enforce, is dispatched.
 func TestCgModel_OperatorAndDryRunCapturedAtConstruction(t *testing.T) {
 	srv := usageServer(t)
-	p := configured(t, `{"model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
+	p := configured(t, `{"cheap_model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
 	release, called := make(chan struct{}), make(chan struct{})
 	grab := &modelGrabber{p: p, after: func(m cgcomponents.Model) {
 		go func() {
@@ -570,7 +912,7 @@ func (w *waitPlugin) OnResponse(context.Context, *pipeline.Context) pipeline.Act
 // in the plugin's metrics and the pipeline's, and reading it races nothing. Run with -race.
 func TestCgModel_CompleteAfterRunIsDroppedAndCounted(t *testing.T) {
 	srv := usageServer(t)
-	p := configured(t, `{"model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
+	p := configured(t, `{"cheap_model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
 	grab := &modelGrabber{p: p}
 	pl, err := pipeline.New([]pipeline.Plugin{grab})
 	if err != nil {
@@ -622,6 +964,71 @@ func (g *modelGrabber) OnRequest(_ context.Context, pctx *pipeline.Context) pipe
 }
 func (g *modelGrabber) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
 	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// modelsForGrabber calls context-guru's modelsFor inside OnRequest, as OnRequest does, and
+// keeps the result, so a test can inspect it after the request — in particular under a policy
+// (observe) that invokeReq's bypass of pctx.SetCurrentPlugin cannot set, since
+// pipeline.Context.Observing reads the policy the pipeline itself stamped on dispatch.
+type modelsForGrabber struct {
+	p        *ContextGuru
+	provider bschemas.ModelProvider
+	api      string
+	out      cgcomponents.ModelSpec
+}
+
+func (g *modelsForGrabber) Name() string { return "context-guru" }
+func (g *modelsForGrabber) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{}
+}
+func (g *modelsForGrabber) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	g.out = g.p.modelsFor(pctx, g.provider, g.api)
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (g *modelsForGrabber) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// Under on_error: observe, modelsFor must build neither model: a real, billed call on the
+// agent's own credential is the opposite of a shadow pass that changes nothing (review
+// finding — cgModel.Complete and meteredDispatcher always send the HTTP call regardless of
+// dryRun, which only changes how the resulting op is reported). Checked for both dialects:
+// Anthropic also takes a credential hold as a side effect of building its incoming model
+// (anthropicIncoming), so this doubles as the test that observe takes no hold either.
+func TestModelsForBuildsNeitherModelUnderObserve(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider bschemas.ModelProvider
+		api      string
+		pctx     func(*ContextGuru) *pipeline.Context
+	}{
+		{"anthropic", bschemas.Anthropic, "", func(*ContextGuru) *pipeline.Context {
+			return anthropicPctx("gw", pipeline.AgentRoleMain)
+		}},
+		{"openai chat completions", bschemas.OpenAI, "", func(*ContextGuru) *pipeline.Context {
+			return inferencePctx("/v1/chat/completions", chatBody("hi"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := configured(t, `{`+offline+`}}`)
+			grab := &modelsForGrabber{p: p, provider: tc.provider, api: tc.api}
+			pl, err := pipeline.New([]pipeline.Plugin{grab}, pipeline.WithPolicies(pipeline.ErrorPolicyObserve))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pl.Run(context.Background(), tc.pctx(p))
+
+			if grab.out.Static != nil {
+				t.Error("modelsFor built a static model under observe")
+			}
+			if grab.out.Incoming != nil {
+				t.Error("modelsFor built an incoming model under observe")
+			}
+			if p.holds != nil && len(p.holds.d.held) != 0 {
+				t.Errorf("observe took %d credential hold(s), want 0", len(p.holds.d.held))
+			}
+		})
+	}
 }
 
 func metricValue(ms []pipeline.Metric, name string) float64 {

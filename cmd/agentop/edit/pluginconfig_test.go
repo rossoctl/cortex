@@ -438,3 +438,59 @@ func TestSetPluginConfig_RefusesOnlyTheLineBreaksItCannotCount(t *testing.T) {
 		assertYAML(t, strings.ReplaceAll(got, "\r\n", "\n"), strings.Replace(withRouter, "claude-code: ete", "claude-code: glm", 1))
 	})
 }
+
+// ibacAt is localConfig with an ibac entry after inference-parser.
+const ibacAt = `# The running proxy watches this file.
+mode: proxy-sidecar
+stats:
+  address: 127.0.0.1:47602
+pipeline:
+  outbound:
+    plugins:
+      - name: inference-parser
+      - name: ibac
+        config:
+          judge_model: granite4.2:8b
+      # Keep it last: it rewrites the request body.
+      - name: tool-prune
+        on_error: enforce
+        config:
+          remove: []
+session:
+  client_affinity: true
+`
+
+func TestSetPluginConfig_CreateAfterEntries(t *testing.T) {
+	ch := ConfigChange{Chain: "outbound", Plugin: "ibac", Path: []string{"judge_model"},
+		Value: ScalarValue("granite4.2:8b"), CreatePlugin: true, AfterEntries: 1}
+	assertYAML(t, apply(t, localConfig, ch), ibacAt)
+	// The next entry is found by its place, not its name: two entries that share a name,
+	// and a bare name, do not stop the edit.
+	for _, tail := range []string{
+		"      - name: script\n        config:\n          dir: a\n      - name: script\n        config:\n          dir: b\n",
+		"      - tool-prune\n",
+	} {
+		src := "pipeline:\n  outbound:\n    plugins:\n      - name: inference-parser\n" + tail
+		want := "pipeline:\n  outbound:\n    plugins:\n      - name: inference-parser\n" +
+			"      - name: ibac\n        config:\n          judge_model: granite4.2:8b\n" + tail
+		assertYAML(t, apply(t, src, ch), want)
+	}
+	// Zero, or no next entry: the end of the chain.
+	for _, n := range []int{0, 2} {
+		ch.AfterEntries = n
+		if out := apply(t, localConfig, ch); !strings.Contains(out, "          remove: []\n      - name: ibac\n") {
+			t.Errorf("AfterEntries %d: not appended at the end:\n%s", n, out)
+		}
+	}
+}
+
+func TestSetPluginConfig_CreateWithOnError(t *testing.T) {
+	ch := ConfigChange{Chain: "outbound", Plugin: "ibac", Path: []string{"judge_model"},
+		Value: ScalarValue("granite4.2:8b"), CreatePlugin: true, AfterEntries: 1, OnError: "observe"}
+	assertYAML(t, apply(t, localConfig, ch), strings.Replace(ibacAt, "      - name: ibac\n",
+		"      - name: ibac\n        on_error: observe\n", 1))
+	// An existing entry keeps its own on_error.
+	ch.Plugin = "tool-prune"
+	assertYAML(t, apply(t, localConfig, ch), strings.Replace(localConfig, "          remove: []\n",
+		"          remove: []\n          judge_model: granite4.2:8b\n", 1))
+}

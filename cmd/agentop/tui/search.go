@@ -169,6 +169,7 @@ func (m *model) searchKey(msg tea.KeyMsg) tea.Cmd {
 		if t == paneEvents {
 			m.searchDetails = !m.searchDetails
 			if s := m.surface(t); s != nil {
+				s.redraw() // the box decides which highlight the table draws
 				m.followQuery(s)
 			}
 		}

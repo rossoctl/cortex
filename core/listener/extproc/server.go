@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/rossoctl/cortex/core/attribution"
 	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/listener/internal/sessionevent"
 	"github.com/rossoctl/cortex/core/listener/internal/sseframe"
@@ -54,6 +55,42 @@ type Server struct {
 	// motivating case (OTel-collector traffic evicting the inbound
 	// A2A intent from the session buffer's FIFO window).
 	SkipHosts *skiphost.Matcher
+
+	// SessionIDHeaders is the explicit session.id_headers list. When it is not
+	// nil, an outbound request files under the first listed header that names a
+	// session, else the active session, else the default session, and its
+	// response files under the same session. Every X-Cortex-* attribution
+	// header is removed before the pipeline runs and is not forwarded. nil
+	// keeps the active-session filing and forwards the headers.
+	SessionIDHeaders []string
+
+	// IdentityHeader names the header that an authorizer before ext_proc sets
+	// to the requester. An outbound request with a valid value gets it as
+	// pctx.Identity's subject. The header is not forwarded. "" reads none.
+	IdentityHeader string
+
+	// OutboundOnly runs every request through the outbound pipeline and does
+	// not read x-authbridge-direction, which it removes. For a gateway that
+	// sees only egress traffic.
+	OutboundOnly bool
+
+	// RecordAll records every outbound request and response, also one with no parsed
+	// extension, invocation or plugin data (listener.ext_proc_record_all).
+	RecordAll bool
+
+	// StampMaxNewPerMinute caps the sessions that X-Cortex-Session stamps may create
+	// per minute (session.stamp_max_new_per_minute). 0 means 30.
+	StampMaxNewPerMinute int
+
+	// FullDuplex runs the full_duplex body mode: no mode_override, bodies assembled from
+	// FULL_DUPLEX_STREAMED chunks (listener.ext_proc_body_mode). See fullduplex.go.
+	FullDuplex bool
+
+	// MaxBodyBytes is the full_duplex body cap (listener.ext_proc_max_body_bytes); 0 means 32 MiB.
+	MaxBodyBytes int
+
+	now    func() time.Time // the cap's clock; time.Now when nil
+	stamps stampState
 }
 
 // Process handles the bidirectional ext_proc stream.
@@ -81,6 +118,12 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 	// all — and the gateway's cost header arrived on those headers.
 	var sawResponseHeaders, sawResponseBody bool
 
+	// fd holds the full_duplex per-stream state; nil in buffered mode.
+	var fd *fullDuplexState
+	if s.FullDuplex {
+		fd = &fullDuplexState{}
+	}
+
 	// Finisher dispatch runs once when Process returns — stream end is
 	// Envoy's signal that the request is finalized (response sent or
 	// abandoned). A stream that never reached Run (no RequestHeaders
@@ -94,6 +137,7 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		if requestDirection == "inbound" {
 			p = s.InboundPipeline
 		}
+		torn := fd.tornStream(pctx)
 		// THE FALLBACK FOR A RESPONSE WHOSE LAST BODY MESSAGE NEVER SAID end_of_stream, and the
 		// reason gating on that flag is safe at all: Envoy omits it when TRAILERS follow, and this
 		// server asks for no trailer phase, so it can legitimately never arrive. Without this such
@@ -168,6 +212,12 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 				// the accumulated body has never been dispatched, and a nil terminal frame
 				// would finalize the parsers over a body nothing ever read. The SSE arm sends
 				// only the terminal frame, since its frames went out per message.
+				if torn {
+					// full_duplex collected the SSE events unread: dispatch the complete ones first.
+					tornCtx, cancelTorn := httpx.TeardownContext(ctx)
+					_ = dispatchBufferedFrames(tornCtx, p, pctx, false)
+					cancelTorn()
+				}
 				finalCtx, cancelFinal := httpx.TeardownContext(ctx)
 				defer cancelFinal()
 				dispatchTerminalFrame(finalCtx, p, pctx)
@@ -190,12 +240,32 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			return status.Errorf(codes.Unknown, "cannot receive stream request: %v", err)
 		}
 
+		if fd != nil {
+			switch req.Request.(type) {
+			case *extprocv3.ProcessingRequest_ResponseHeaders:
+				sawResponseHeaders = true
+			case *extprocv3.ProcessingRequest_ResponseBody:
+				sawResponseBody = true
+			}
+			resps := s.fullDuplexStep(stream, fd, req)
+			pctx, requestDirection = fd.pctx, fd.direction
+			for _, r := range resps {
+				if err := stream.Send(r); err != nil {
+					return status.Errorf(codes.Unknown, "cannot send stream response: %v", err)
+				}
+			}
+			continue
+		}
+
 		var resp *extprocv3.ProcessingResponse
 
 		switch r := req.Request.(type) {
 		case *extprocv3.ProcessingRequest_RequestHeaders:
 			headers := r.RequestHeaders.Headers
-			direction := getHeader(headers, "x-authbridge-direction")
+			direction := ""
+			if !s.OutboundOnly {
+				direction = getHeader(headers, "x-authbridge-direction")
+			}
 
 			// The Envoy inbound listener APPENDS x-authbridge-direction (Lua
 			// headers():add), so a client that already sent one leaves two
@@ -203,7 +273,8 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			// "outbound" skip the inbound chain (jwt-validation) entirely. A
 			// request Envoy marked carries exactly one entry; more than that
 			// is a forgery, and there is no chain it can be safely routed to.
-			if countHeader(headers, "x-authbridge-direction") > 1 {
+			// OutboundOnly reads no direction, so there is nothing to forge.
+			if !s.OutboundOnly && countHeader(headers, "x-authbridge-direction") > 1 {
 				slog.Warn("ext_proc: rejecting request with duplicate x-authbridge-direction entries")
 				resp = immediateResponse(http.StatusBadRequest, "duplicate x-authbridge-direction header")
 				break
@@ -222,9 +293,11 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			} else if direction == "inbound" {
 				resp, pctx = s.handleInbound(stream, headers, nil)
 				requestDirection = direction
+				markUpstreamSent(pctx)
 			} else {
 				resp, pctx = s.handleOutbound(stream, headers, nil)
 				requestDirection = direction
+				markUpstreamSent(pctx)
 			}
 
 		case *extprocv3.ProcessingRequest_RequestBody:
@@ -236,9 +309,11 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			} else if pendingDirection == "inbound" {
 				resp, pctx = s.handleInboundBody(stream, pendingHeaders, body)
 				requestDirection = pendingDirection
+				markUpstreamSent(pctx)
 			} else {
 				resp, pctx = s.handleOutboundBody(stream, pendingHeaders, body)
 				requestDirection = pendingDirection
+				markUpstreamSent(pctx)
 			}
 			pendingHeaders = nil
 			pendingDirection = ""
@@ -267,6 +342,17 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		if err := stream.Send(resp); err != nil {
 			return status.Errorf(codes.Unknown, "cannot send stream response: %v", err)
 		}
+	}
+}
+
+// markUpstreamSent stamps pctx.UpstreamSentAt when the request phase is over: Envoy
+// forwards the request upstream as soon as it reads the answer the loop sends next,
+// so this is the ext_proc listener's "handed to the upstream" moment, the one the
+// two proxy listeners take before their own send. A nil pctx (a rejected stream)
+// is left alone.
+func markUpstreamSent(pctx *pipeline.Context) {
+	if pctx != nil && pctx.UpstreamSentAt.IsZero() {
+		pctx.UpstreamSentAt = time.Now()
 	}
 }
 
@@ -390,10 +476,11 @@ func (s *Server) recordInboundReject(pctx *pipeline.Context, action pipeline.Act
 // that guardrail plugins (rate-limit, policy, intent-based) depend on
 // to show operators what they blocked and why.
 //
-// Uses the same ActiveSession bucketing as recordOutboundSession: an
-// outbound call inherits the most-recently-updated session. When no
-// active session exists the event lands in DefaultSessionID. Matches
-// the correctness envelope of the accept path.
+// Files under pctx.OutboundSessionID when the listener pinned one
+// (SessionIDHeaders), else the same ActiveSession bucketing as
+// recordOutboundSession: an outbound call inherits the most-recently-updated
+// session. When no active session exists the event lands in
+// DefaultSessionID. Matches the correctness envelope of the accept path.
 //
 // Skips recording when no Invocations were appended — the deny came
 // from a plugin that didn't contribute diagnostic context, and a
@@ -402,11 +489,10 @@ func (s *Server) recordOutboundReject(pctx *pipeline.Context, action pipeline.Ac
 	if s.Sessions == nil || pctx.Extensions.Invocations == nil {
 		return
 	}
-	sid := s.Sessions.ActiveSession()
-	if sid == "" {
-		sid = session.DefaultSessionID
-	}
-	s.Sessions.Append(sid, sessionevent.Deny(pctx, action, pipeline.Outbound))
+	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
+	ev := sessionevent.Deny(pctx, action, pipeline.Outbound)
+	ev.Stamped = stamped(pctx)
+	s.Sessions.Append(sid, ev)
 }
 
 // recordInboundResponseSession appends a Phase:SessionResponse event for the
@@ -433,21 +519,21 @@ func (s *Server) recordInboundResponseSession(pctx *pipeline.Context) {
 
 // recordOutboundResponseSession appends a Phase:SessionResponse event for the
 // outbound direction, carrying whichever protocol extension the response
-// populated (MCP tool result, inference completion + token counts).
+// populated (MCP tool result, inference completion + token counts). It files
+// under the session the request pinned (pctx.OutboundSessionID), else the
+// active one.
 func (s *Server) recordOutboundResponseSession(pctx *pipeline.Context) {
 	if s.Sessions == nil {
 		return
 	}
-	sid := s.Sessions.ActiveSession()
-	if sid == "" {
-		sid = session.DefaultSessionID
-	}
+	sid := attribution.FiledSession(pctx.OutboundSessionID, s.Sessions.ActiveSession)
 	ev := sessionevent.Response(pctx, pipeline.Outbound, pctx.StatusCode, nil)
+	ev.Stamped = stamped(pctx)
 	// Auth / Plugins alone qualify for recording; matches the widened
 	// gate in recordInboundSession so outbound denials and plugin-public
 	// observability aren't dropped just because the response carried no
 	// MCP/Inference payload.
-	if ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
+	if s.RecordAll || ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
 		s.Sessions.Append(sid, ev)
 	}
 }
@@ -467,16 +553,16 @@ func (s *Server) rekeyInboundSession(pctx *pipeline.Context, direction string) {
 	s.Sessions.Rekey(session.DefaultSessionID, sid)
 }
 
-func (s *Server) recordOutboundSession(pctx *pipeline.Context) {
+// recordOutboundSession appends the request event under pinned, the listener's
+// own resolution ("" when it resolved none), else the active session.
+func (s *Server) recordOutboundSession(pctx *pipeline.Context, pinned string) {
 	if s.Sessions == nil {
 		return
 	}
-	sid := s.Sessions.ActiveSession()
-	if sid == "" {
-		sid = session.DefaultSessionID
-	}
+	sid := attribution.FiledSession(pinned, s.Sessions.ActiveSession)
 	ev := sessionevent.Request(pctx, pipeline.Outbound)
-	if ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
+	ev.Stamped = stamped(pctx)
+	if s.RecordAll || ev.MCP != nil || ev.Inference != nil || ev.Invocations != nil || ev.Plugins != nil {
 		s.Sessions.Append(sid, ev)
 	}
 }
@@ -498,6 +584,7 @@ func (s *Server) handleOutbound(stream extprocv3.ExternalProcessor_ProcessServer
 	// early return is one a later short-circuit can step in front of. The cost on a skipped host
 	// is one header lookup.
 	pctx.ResolveClient()
+	strip := s.headersToRemove(pctx.Headers)
 
 	// SkipHosts short-circuit: forward the request as a transparent
 	// proxy without running the pipeline or recording a session event.
@@ -507,29 +594,36 @@ func (s *Server) handleOutbound(stream extprocv3.ExternalProcessor_ProcessServer
 	if s.SkipHosts.Match(pctx.Host) {
 		// No pipeline ran, so pctx.Headers is its own original and only the X-Cortex-Record
 		// removal is emitted: the header is for Cortex only, also toward a skipped host (#1923).
-		return withHeaderMutation(passResponse(), pctx, pctx.Headers), nil
+		// The strip list is removed too, so a skipped host never gets a stamp or the identity header.
+		return withRemovedHeaders(withHeaderMutation(passResponse(), pctx, pctx.Headers), strip), nil
 	}
 
-	if s.Sessions != nil {
-		if aid := s.Sessions.ActiveSession(); aid != "" {
-			if v, f := s.Sessions.ViewFacts(aid); v != nil {
-				pctx.Session, pctx.SessionID = v, aid
-				pctx.SetSessionFacts(f)
-			}
-		}
-	}
+	sid := s.prepareOutbound(pctx, strip)
 
 	originalHeaders := pctx.Headers.Clone()
 	action := s.OutboundPipeline.Run(ctx, pctx)
+	// Assigned after Run, so a plugin's write is overwritten (see Context.OutboundSessionID).
+	pctx.OutboundSessionID = sid
 	if action.Type == pipeline.Reject {
 		s.recordOutboundReject(pctx, action)
 		s.OutboundPipeline.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
 		return rejectFromActionForRequest(action, pctx), nil
 	}
 
-	s.recordOutboundSession(pctx)
+	s.recordOutboundSession(pctx, sid)
 
-	return withHeaderMutation(passResponse(), pctx, originalHeaders), pctx
+	return withRemovedHeaders(withHeaderMutation(passResponse(), pctx, originalHeaders), s.withEncodingRemoved(pctx, strip)), pctx
+}
+
+// withEncodingRemoved adds accept-encoding to strip when a response body writer must read
+// this response. Envoy has no decoder in front of ext_proc, so the upstream must send identity
+// bytes, as the forward proxy's stripForUpstream arranges.
+func (s *Server) withEncodingRemoved(pctx *pipeline.Context, strip []string) []string {
+	parsed := pctx.Extensions.Inference != nil || pctx.Extensions.MCP != nil || pctx.Extensions.A2A != nil
+	if parsed && pctx.Headers.Values("Accept-Encoding") != nil && s.OutboundPipeline.ForPctx(pctx).WritesResponseBody() {
+		return append(strip, "accept-encoding")
+	}
+	return strip
 }
 
 func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessServer, headers *corev3.HeaderMap, body []byte) (*extprocv3.ProcessingResponse, *pipeline.Context) {
@@ -548,6 +642,7 @@ func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessSe
 	// At construction, as in handleOutbound: this body-phase entry point builds its own Context
 	// and reaches the same outbound recorders.
 	pctx.ResolveClient()
+	strip := s.headersToRemove(pctx.Headers)
 
 	// SkipHosts short-circuit: see handleOutbound for rationale. The
 	// body-phase entry point needs the same gate because Envoy may
@@ -558,30 +653,125 @@ func (s *Server) handleOutboundBody(stream extprocv3.ExternalProcessor_ProcessSe
 	if pat, matched := s.SkipHosts.MatchPattern(pctx.Host); matched {
 		slog.Info("ext_proc: skip_hosts match (body phase) — bypassing pipeline + session recording",
 			"host", pipeline.SanitizeLogValue(pctx.Host), "pattern", pat, "path", pipeline.SanitizeLogValue(pctx.Path))
-		return withHeaderMutation(allowBodyResponse(), pctx, pctx.Headers), nil // as in handleOutbound
+		return withRemovedHeaders(withHeaderMutation(allowBodyResponse(), pctx, pctx.Headers), strip), nil // as in handleOutbound
 	}
 
-	if s.Sessions != nil {
-		if aid := s.Sessions.ActiveSession(); aid != "" {
-			if v, f := s.Sessions.ViewFacts(aid); v != nil {
-				pctx.Session, pctx.SessionID = v, aid
-				pctx.SetSessionFacts(f)
-			}
-		}
-	}
+	sid := s.prepareOutbound(pctx, strip)
 
 	originalHeaders := pctx.Headers.Clone()
 	action := s.OutboundPipeline.Run(ctx, pctx)
+	// Assigned after Run, so a plugin's write is overwritten (see Context.OutboundSessionID).
+	pctx.OutboundSessionID = sid
 	if action.Type == pipeline.Reject {
 		s.recordOutboundReject(pctx, action)
 		s.OutboundPipeline.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
 		return rejectFromActionForRequest(action, pctx), nil
 	}
 
-	s.recordOutboundSession(pctx)
+	s.recordOutboundSession(pctx, sid)
 
-	resp := withHeaderMutation(passBodyResponse(), pctx, originalHeaders)
+	resp := withRemovedHeaders(withHeaderMutation(passBodyResponse(), pctx, originalHeaders), s.withEncodingRemoved(pctx, strip))
 	return withBodyMutation(resp, pctx), pctx
+}
+
+// headersToRemove lists the headers of h that must not reach upstream or a plugin: the
+// X-Cortex-* attribution headers when SessionIDHeaders is set, IdentityHeader, and
+// x-authbridge-direction when OutboundOnly. Names are lowercase, as on the wire. With every
+// field unset it returns nil and does no other work.
+func (s *Server) headersToRemove(h http.Header) []string {
+	var names []string
+	if s.SessionIDHeaders != nil {
+		// attribution.Strip owns the list of attribution headers, so it decides which of the
+		// X-Cortex-* headers present is one. Keys are canonical (headerMapToHTTP uses Set).
+		for k := range h {
+			if !strings.HasPrefix(k, "X-Cortex-") {
+				continue
+			}
+			one := http.Header{k: nil}
+			if attribution.Strip(one); len(one) == 0 {
+				names = append(names, strings.ToLower(k))
+			}
+		}
+	}
+	if s.IdentityHeader != "" && h.Values(s.IdentityHeader) != nil {
+		names = append(names, strings.ToLower(s.IdentityHeader))
+	}
+	if s.OutboundOnly && h.Values("x-authbridge-direction") != nil {
+		names = append(names, "x-authbridge-direction")
+	}
+	return names
+}
+
+// prepareOutbound fills the outbound pctx before the pipeline runs and returns the session id
+// to pin ("" when SessionIDHeaders is nil, which keeps the active-session filing). It reads
+// the session and identity headers, then removes strip from pctx.Headers.
+func (s *Server) prepareOutbound(pctx *pipeline.Context, strip []string) string {
+	var sid string
+	if s.SessionIDHeaders == nil {
+		if s.Sessions != nil {
+			if aid := s.Sessions.ActiveSession(); aid != "" {
+				if v, f := s.Sessions.ViewFacts(aid); v != nil {
+					pctx.Session, pctx.SessionID = v, aid
+					pctx.SetSessionFacts(f)
+				}
+			}
+		}
+	} else {
+		var header string
+		sid, header = s.resolveOutboundSession(pctx)
+		if header != "" {
+			pctx.SetAttribution("", "", header)
+			pctx.SessionSource = pipeline.SessionSourceHeader
+			pctx.SessionHeader = header
+		}
+		if sid != session.DefaultSessionID { // the default bucket is for recording only
+			none := pipeline.SessionFact{State: pipeline.FactNone}
+			v, f := (*pipeline.SessionView)(nil), pipeline.SessionFacts{LastIntent: none, LastInference: none, LastMainTurn: none}
+			if s.Sessions != nil {
+				v, f = s.Sessions.ViewFacts(sid)
+			}
+			if v == nil {
+				// An ID-only view, as forwardproxy's sessionViewFor: an empty id skips sessionbudget.
+				v = &pipeline.SessionView{ID: sid}
+			}
+			pctx.Session, pctx.SessionID = v, sid
+			pctx.SetSessionFacts(f)
+		}
+	}
+	if s.IdentityHeader != "" && pctx.Identity == nil {
+		// A claim of the authorizer before ext_proc; a value of the wrong shape names nobody.
+		if v := pctx.Headers.Get(s.IdentityHeader); validStamp(v) {
+			pctx.Identity = pipeline.SubjectIdentity(v)
+		}
+	}
+	for _, k := range strip {
+		pctx.Headers.Del(k)
+	}
+	return sid
+}
+
+// resolveOutboundSession is the session an outbound request files under when
+// SessionIDHeaders is set: the first listed header with a usable id, else the active
+// session, else the default session. header is the listed name that named it, "" for a
+// fallback.
+func (s *Server) resolveOutboundSession(pctx *pipeline.Context) (sid, header string) {
+	for _, name := range s.SessionIDHeaders {
+		if http.CanonicalHeaderKey(name) == attribution.HeaderSession {
+			if id := s.acceptStamp(pctx, name); id != "" {
+				return id, name
+			}
+			continue
+		}
+		if id, _ := session.IDHeaderFrom(pctx.Headers, []string{name}); id != "" {
+			return id, name
+		}
+	}
+	if s.Sessions != nil {
+		if aid := s.Sessions.ActiveSession(); aid != "" {
+			return aid, ""
+		}
+	}
+	return session.DefaultSessionID, ""
 }
 
 // handleResponseHeaders runs the response phase off the headers alone.
@@ -643,6 +833,12 @@ func (s *Server) handleResponseHeaders(ctx context.Context, headers *corev3.Head
 	// because the body phase runs the whole buffered dispatch — terminal frame included — and
 	// running both charges twice. requestHasBody makes the same distinction on the request side.
 	if pinned.NeedsBody() && !endOfStream {
+		if s.FullDuplex {
+			// Envoy refuses a mode_override with FULL_DUPLEX_STREAMED.
+			return &extprocv3.ProcessingResponse{
+				Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{}},
+			}
+		}
 		return &extprocv3.ProcessingResponse{
 			Response: &extprocv3.ProcessingResponse_ResponseHeaders{
 				ResponseHeaders: &extprocv3.HeadersResponse{},
@@ -852,9 +1048,9 @@ func (s *Server) handleResponseBody(ctx context.Context, body []byte, pctx *pipe
 		// AND IT IS NOT A ONE-WORD CHANGE, if anyone wants the whole turn here: appending to this
 		// field instead of replacing it duplicates the straddling bytes, because the joined value
 		// already carries them (measured: data: {"seq":2,"ta then data: {"seq":2,"tail":"x"}).
-		pctx.ResponseBody = appendBoundedBody(nil, withCarriedSSETail(pctx, body))
+		pctx.ResponseBody = appendBoundedBody(nil, withCarriedSSETail(pctx, body), s.BodyLimit())
 	} else {
-		pctx.ResponseBody = appendBoundedBody(pctx.ResponseBody, body)
+		pctx.ResponseBody = appendBoundedBody(pctx.ResponseBody, body, s.BodyLimit())
 	}
 
 	p := s.OutboundPipeline
@@ -1021,6 +1217,21 @@ func withHeaderMutation(resp *extprocv3.ProcessingResponse, pctx *pipeline.Conte
 	if len(set) == 0 && len(del) == 0 {
 		return resp
 	}
+	cr := commonResponse(resp)
+	if cr == nil {
+		return resp // ImmediateResponse or response-phase; nothing to forward.
+	}
+	// Append, never assign: composes with allowResponse's
+	// x-authbridge-direction removal.
+	cr.HeaderMutation.SetHeaders = append(cr.HeaderMutation.SetHeaders, set...)
+	cr.HeaderMutation.RemoveHeaders = append(cr.HeaderMutation.RemoveHeaders, del...)
+	return resp
+}
+
+// commonResponse is the CommonResponse of a request-phase response, created with its
+// HeaderMutation when absent. nil for any other response (an ImmediateResponse or a
+// response-phase one), which forwards no header change.
+func commonResponse(resp *extprocv3.ProcessingResponse) *extprocv3.CommonResponse {
 	var cr *extprocv3.CommonResponse
 	switch r := resp.Response.(type) {
 	case *extprocv3.ProcessingResponse_RequestHeaders:
@@ -1034,15 +1245,30 @@ func withHeaderMutation(resp *extprocv3.ProcessingResponse, pctx *pipeline.Conte
 		}
 		cr = r.RequestBody.Response
 	default:
-		return resp // ImmediateResponse or response-phase; nothing to forward.
+		return nil
 	}
 	if cr.HeaderMutation == nil {
 		cr.HeaderMutation = &extprocv3.HeaderMutation{}
 	}
-	// Append, never assign: composes with allowResponse's
-	// x-authbridge-direction removal.
-	cr.HeaderMutation.SetHeaders = append(cr.HeaderMutation.SetHeaders, set...)
-	cr.HeaderMutation.RemoveHeaders = append(cr.HeaderMutation.RemoveHeaders, del...)
+	return cr
+}
+
+// withRemovedHeaders adds names (lowercase) to the response's RemoveHeaders and drops any
+// SetHeaders entry for them, so a plugin that wrote one back cannot forward it. No-op for
+// an empty list.
+func withRemovedHeaders(resp *extprocv3.ProcessingResponse, names []string) *extprocv3.ProcessingResponse {
+	if len(names) == 0 {
+		return resp
+	}
+	cr := commonResponse(resp)
+	if cr == nil {
+		return resp
+	}
+	m := cr.HeaderMutation
+	m.SetHeaders = slices.DeleteFunc(m.SetHeaders, func(o *corev3.HeaderValueOption) bool {
+		return slices.Contains(names, strings.ToLower(o.GetHeader().GetKey()))
+	})
+	m.RemoveHeaders = append(m.RemoveHeaders, names...)
 	return resp
 }
 
@@ -1228,7 +1454,8 @@ func immediateResponse(httpStatus int, reason string) *extprocv3.ProcessingRespo
 	}
 }
 
-// appendBoundedBody appends src to dst, stopping at maxBodySize.
+// appendBoundedBody appends src to dst, stopping at limit (maxBodySize in buffered mode, the
+// full_duplex cap in full_duplex mode).
 //
 // This is the ONLY ceiling a response body has: Process's per-message maxBodySize check is in the
 // request-body case, and both callers here are on the response path. So this bounds a single
@@ -1236,25 +1463,25 @@ func immediateResponse(httpStatus int, reason string) *extprocv3.ProcessingRespo
 // Truncating rather than refusing keeps the prefix a parser may still be able to read — and says
 // so, because a JSON body cut short parses as nothing and the silence would otherwise look like a
 // response that carried no usage.
-func appendBoundedBody(dst, src []byte) []byte {
+func appendBoundedBody(dst, src []byte, limit int) []byte {
 	// COPIED, NOT ALIASED, even for the first message. Returning src hands back the protobuf
 	// message's own slice, so a later append into its spare capacity would write into memory
 	// Envoy's decoder owns — harmless today, because that message is discarded after this
 	// call, and not a property worth resting on. An oversized first message falls through to
 	// the room logic below, which truncates it to the cap and warns; that path is reachable
 	// rather than defence in depth, because nothing upstream of it bounds a response message.
-	if len(dst) == 0 && len(src) <= maxBodySize {
+	if len(dst) == 0 && len(src) <= limit {
 		return append([]byte(nil), src...)
 	}
-	room := maxBodySize - len(dst)
+	room := limit - len(dst)
 	if room <= 0 {
 		slog.Warn("extproc: response body past the buffer limit; the rest is dropped",
-			"limit", maxBodySize, "have", len(dst), "dropped", len(src))
+			"limit", limit, "have", len(dst), "dropped", len(src))
 		return dst
 	}
 	if len(src) > room {
 		slog.Warn("extproc: response body reached the buffer limit; truncating",
-			"limit", maxBodySize, "dropped", len(src)-room)
+			"limit", limit, "dropped", len(src)-room)
 		src = src[:room]
 	}
 	return append(dst, src...)

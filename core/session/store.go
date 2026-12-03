@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/cost/event"
+	coreintent "github.com/rossoctl/cortex/core/intent" // intent is a test helper name in this package
 	"github.com/rossoctl/cortex/core/model"
 )
 
@@ -78,8 +79,20 @@ type entry struct {
 	// the COST column scoped exactly like the TOKENS column beside it, which is the claim
 	// SessionSummary.CostMicros makes. ListSessions adds the history before this entry on top
 	// where a PriorKeeper has it (withPriorLocked); these running totals stay the entry's own.
-	cost    event.CostSum
-	avoided event.CostSum
+	cost event.CostSum
+	// avoided is the running total of the events' savings and plugin spends (event.Figures),
+	// by the same rules as cost.
+	avoided figureSum
+	// keepAlive is the running total of the keep-alive pings' spend on this session (only the
+	// KeepAlive* fields of event.Figures), and keepAlivePings how many there were. NOT OVER
+	// Events: a ping is not an event (Store.AddKeepAlive), so a trim does not touch them, and
+	// avoided keeps its invariant of equalling the sum over Events.
+	keepAlive      figureSum
+	keepAlivePings int64
+	// detached is the running total of the detached model calls' spend on this session (only
+	// the PluginSpend* fields of event.Figures). Not over Events, for the same reason as
+	// keepAlive: a detached call is not an event (Store.AddDetachedSpend).
+	detached figureSum
 	// units counts the priced events behind cost by the unit they were priced in, "" for USD.
 	// Maintained with cost, on append and on trim, and read by SessionSummary.Currencies — a
 	// count rather than a set because a trim has to know when the LAST event in a unit leaves.
@@ -190,6 +203,8 @@ type entry struct {
 	// inferenceHost's class: a trim does not change them, and ViewFacts gives FactNone when the
 	// event left.
 	lastIntent, lastInference uint64
+	// lastMainTurn is the Seq of the newest event that intent.IsMainTurnEvent accepts, by the same rules.
+	lastMainTurn uint64
 
 	// hosts is the InferenceHosts table over this entry's events (applyHost). A LATEST-VALUE
 	// FOLD, in inferenceHost's class: a trim sheds nothing from it. ViewFacts adds the history's
@@ -235,6 +250,11 @@ type Store struct {
 	// recorders are notified of every appended event. Registered at setup via
 	// AddRecorder, before the store serves traffic.
 	recorders []Recorder
+
+	// withheld are the ids that opted out (an own-session flag, MarkNoRecord, DeleteAndWithhold),
+	// so an entry created under one again starts marked noRecord: the opt-out is sticky per session
+	// id until a DELETE or CLEAR. Protected by mu.
+	withheld map[string]bool
 
 	// streams holds the live byte counter of each open inference response, by
 	// request ID (see TrackStream). It has its own lock so that the hot path
@@ -338,6 +358,7 @@ func (s *Store) MarkNoRecord(sessionID string) {
 	if sess := s.sessions[sessionID]; sess != nil {
 		sess.noRecord = true
 	}
+	s.rememberWithheldLocked(sessionID)
 	for _, r := range s.recorders {
 		if w, ok := r.(Withholder); ok {
 			w.Withhold(sessionID)
@@ -345,11 +366,92 @@ func (s *Store) MarkNoRecord(sessionID string) {
 	}
 }
 
+// AddKeepAlive adds one context-guru keep-alive ping's spend to sessionID's totals:
+// SessionSummary.KeepAlive*. Only the KeepAlive* fields of f are read. A ping is NOT AN EVENT OF
+// THE SESSION: it is not agent activity, so this appends nothing, publishes nothing, reaches no
+// Recorder (core/accounting.Host writes the ping to the cost recorders itself) and leaves
+// UpdatedAt and the active session alone — refreshing them would keep an idle session alive on
+// its own pings, the idle the keeper measures. A session the store does not hold (expired,
+// evicted, never seen) is not created for a ping: the spend is dropped here and stays in the
+// ledger and /v1/usage.
+func (s *Store) AddKeepAlive(sessionID string, f event.Figures) {
+	k := event.Figures{
+		KeepAliveMicros: f.KeepAliveMicros, KeepAliveUnits: f.KeepAliveUnits,
+		KeepAliveAPIEquivalentMicros: f.KeepAliveAPIEquivalentMicros, KeepAliveUnknownMicros: f.KeepAliveUnknownMicros,
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[sessionID]
+	if sess == nil {
+		return
+	}
+	sess.keepAlive.Add(k)
+	sess.keepAlivePings++
+}
+
+// AddDetachedSpend adds a detached model call's spend to sessionID's totals: only the
+// PluginSpend* fields of f, which is the call's event.Figures. A detached call finished after
+// the request it served was accounted (core/accounting.Host.LateOps), so it is not an event and
+// is not agent activity: it neither creates a session nor makes one active. An unknown
+// sessionID is ignored.
+func (s *Store) AddDetachedSpend(sessionID string, f event.Figures) {
+	d := event.Figures{
+		PluginSpendMicros: f.PluginSpendMicros, PluginSpendUnits: f.PluginSpendUnits,
+		PluginSpendUnknownMicros: f.PluginSpendUnknownMicros,
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess := s.sessions[sessionID]
+	if sess == nil {
+		return
+	}
+	sess.detached.Add(d)
+}
+
 // Withholder is optionally implemented by a Recorder that keeps a session's events (the
 // session archive): Withhold tells it, from now on, to keep none of sessionID's (#1923). Called
 // under the store's write lock. It may wait for its own writer, never for the store.
 type Withholder interface {
 	Withhold(sessionID string)
+}
+
+// MarkKeeper is optionally implemented by a Recorder that keeps a session's opt-out mark across
+// restarts (the session archive, #1923). Withheld reports whether sessionID is marked, so a store
+// entry created after a restart, by a session that sends no header any more (claude --continue),
+// is still listed as not recorded. Called under the store's READ lock, on agentop's poll: a
+// memory lookup that never blocks and never calls back into the store.
+type MarkKeeper interface {
+	Withheld(sessionID string) bool
+}
+
+// rememberWithheldLocked keeps sessionID's opt-out for the store's later entries under the id:
+// the opt-out is sticky per session id, not per entry, until a DELETE or CLEAR. A conversation's
+// id only, and only from an own-session flag (appendLocked), MarkNoRecord or DeleteAndWithhold.
+// Past maxWithheld ids a new one is not remembered here; the archive's mark still withholds it,
+// and lists it through MarkKeeper. s.mu held for writing.
+func (s *Store) rememberWithheldLocked(sessionID string) {
+	if !IsConversation(sessionID) || s.withheld[sessionID] {
+		return
+	}
+	if s.withheld == nil {
+		s.withheld = map[string]bool{}
+	}
+	if len(s.withheld) < maxWithheld {
+		s.withheld[sessionID] = true
+	}
+}
+
+// withheldLocked reports whether id's opt-out is remembered here or by a MarkKeeper. s.mu held.
+func (s *Store) withheldLocked(id string) bool {
+	if s.withheld[id] {
+		return true
+	}
+	for _, r := range s.recorders {
+		if mk, ok := r.(MarkKeeper); ok && mk.Withheld(id) {
+			return true
+		}
+	}
+	return false
 }
 
 // Append adds an event to the named session. Creates the session if it
@@ -524,6 +626,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 				// session had already been renamed and no candidate could ever beat it — the first
 				// prose message would be unnameable. rankNone is the "nothing has named it" rank.
 				titleRank: rankNone,
+				noRecord:  s.withheld[sessionID],
 			}
 			s.sessions[sessionID] = sess
 			s.entryStartedLocked(sessionID, seed)
@@ -543,6 +646,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 	}
 	if event.NoRecord {
 		sess.noRecord = true
+		s.rememberWithheldLocked(sessionID)
 	}
 
 	// Stamp the cursor before publishLocked below, so a subscriber streaming events
@@ -563,7 +667,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 	sess.money = append(sess.money, money)
 	sess.cost.Add(money.cost)
 	sess.avoided.Add(money.avoided)
-	if money.priced || money.avoided > 0 {
+	if money.priced || !money.avoided.IsZero() {
 		if sess.units == nil {
 			sess.units = make(map[string]int, 1)
 		}
@@ -623,6 +727,9 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 	if model.IsInferenceRequest(&event) {
 		sess.lastInference = event.Seq
 	}
+	if coreintent.IsMainTurnEvent(&event) {
+		sess.lastMainTurn = event.Seq
+	}
 	// A loop over the session's 1 to 3 (agent, host) pairs. The message scan was done above the
 	// lock, in prepareAppend.
 	sess.hosts = applyHost(sess.hosts, prep.host, event.Host, event.Seq)
@@ -663,7 +770,7 @@ func (s *Store) appendLocked(sessionID string, b *Bucket, event model.SessionEve
 			}
 			sess.cost.Sub(m.cost)
 			sess.avoided.Sub(m.avoided)
-			if m.priced || m.avoided > 0 {
+			if m.priced || !m.avoided.IsZero() {
 				if sess.units[m.unit]--; sess.units[m.unit] <= 0 {
 					delete(sess.units, m.unit)
 				}
@@ -839,6 +946,7 @@ func (s *Store) ViewFacts(sessionID string) (*model.SessionView, model.SessionFa
 	if v == nil {
 		hosts, known := s.keeperHostsLocked(sessionID)
 		return nil, model.SessionFacts{LastIntent: model.SessionFact{State: model.FactNone}, LastInference: model.SessionFact{State: model.FactNone},
+			LastMainTurn:   model.SessionFact{State: model.FactNone},
 			InferenceHosts: slices.Clone(hosts), HostsKnown: known}
 	}
 	// The keeper's table also holds the entry's events that it wrote. The merge takes the highest
@@ -854,6 +962,7 @@ func (s *Store) ViewFacts(sessionID string) (*model.SessionView, model.SessionFa
 		hosts = mergeHost(hosts, x)
 	}
 	return v, model.SessionFacts{LastIntent: factAt(v.Events, sess.lastIntent), LastInference: factAt(v.Events, sess.lastInference),
+		LastMainTurn:   factAt(v.Events, sess.lastMainTurn),
 		InferenceHosts: hosts, HostsKnown: known}
 }
 
@@ -1029,6 +1138,11 @@ func (s *Store) rekeyLocked(oldID, newID string) bool {
 	sess.ID = newID
 	s.sessions[newID] = sess
 	delete(s.sessions, oldID)
+	// A withheld session stays withheld under its new id, as the archive's mark does (#1923).
+	if s.withheld[oldID] {
+		delete(s.withheld, oldID)
+		s.rememberWithheldLocked(newID)
+	}
 	if s.activeID == oldID {
 		s.activeID = newID
 	}

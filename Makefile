@@ -34,10 +34,11 @@ pre-commit: ## Install pre-commit hooks (including commit-msg)
 ##@ Tests
 
 # Both run scripts/dev/go-coverage.sh over the Go modules that ship in a binary, with
-# -short: it skips cmd/agentop's setup, service, doctor and uninstall scenes, and a
-# run takes about 2 minutes instead of 7. `make test` also shards agentop's root
-# package (scripts/dev/go-test-shards.sh); `make coverage` does not, because that
-# script writes no profile. CI runs the full suite. For the same here, clear the flags:
+# -short: it skips the setup, service, doctor and uninstall scenes of the agentop
+# commands, and a run takes about 2 minutes instead of 7. `make test` also shards
+# cmd/agentop/cli, where those commands are
+# (scripts/dev/go-test-shards.sh); `make coverage` uses `go test -coverprofile`
+# for each module. CI runs the full suite. For the same here, clear the flags:
 # `make test TEST_FLAGS=`. To add the race detector: `TEST_FLAGS="-short -race"`.
 TEST_FLAGS ?= -short
 
@@ -70,18 +71,27 @@ endif
 
 # cortex's plugin set is resolved from a named profile via
 # scripts/profile-tags — the same helper CI uses — so the tag
-# list stays in sync without hand-maintenance. agentop links no plugins.
+# list stays in sync without hand-maintenance. The agentop commands link no plugins.
 
-# The commit agentop's title bar names, from git run in this tree. Go's own VCS stamp is wrong
-# in an in-repo worktree (.claude/worktrees/, .worktrees/): it takes the enclosing
-# checkout's HEAD and dirty state.
-AGENTOP_REV = $(shell git rev-parse --short=8 HEAD 2>/dev/null)
-AGENTOP_REVISION = $(if $(AGENTOP_REV),$(AGENTOP_REV)$(shell git status --porcelain 2>/dev/null | grep -q . && echo +dirty))
+# The commit the viewer's title bar names, from git run in this tree. Go's own VCS stamp
+# is wrong in an in-repo worktree (.claude/worktrees/, .worktrees/): it takes the
+# enclosing checkout's HEAD and dirty state.
+#
+# Stamped into cortex, not agentop: the commands are in that binary now, and agentop is
+# the shim that execs it. One -X, one version.
+BUILD_REV = $(shell git rev-parse --short=8 HEAD 2>/dev/null)
+BUILD_REVISION = $(if $(BUILD_REV),$(BUILD_REV)$(shell git status --porcelain 2>/dev/null | grep -q . && echo +dirty))
 
-agentop: ## Build agentop to ./bin/agentop
+# Depends on cortex, and that is load-bearing rather than tidy: the shim resolves the
+# cortex BESIDE it before falling back to PATH, so a ./bin with only the shim in it
+# silently drives the INSTALLED cortex from ~/.local/bin. `./bin/agentop doctor` would
+# then report on a release instead of on this tree, with nothing on screen saying so.
+agentop: cortex ## Build the agentop shim to ./bin/agentop (and the cortex it execs)
 	@mkdir -p $(BIN_DIR)
-	@echo "→ building agentop"
-	@cd cmd/agentop && GOWORK=off go build -ldflags "-X main.revision=$(AGENTOP_REVISION)" -o $(BIN_DIR)/agentop .
+	@echo "→ building agentop (shim for cortex)"
+	@# No -X: the shim carries no version of its own. It execs the cortex beside it,
+	@# which answers --version with the one number both halves now share.
+	@cd cmd/agentop && GOWORK=off go build -o $(BIN_DIR)/agentop .
 
 cortex: ## Build cortex to ./bin/cortex (PROFILE=full|lite|local, default full)
 	@mkdir -p $(BIN_DIR)
@@ -98,7 +108,7 @@ cortex: ## Build cortex to ./bin/cortex (PROFILE=full|lite|local, default full)
 	@TAGS=$$(go -C scripts/profile-tags run . $(or $(PROFILE),full)) && \
 		echo "→ building cortex (profile $(or $(PROFILE),full)): $$TAGS" && \
 		cd cmd/cortex && \
-		GOWORK=off go build -tags "$$TAGS" -o $(BIN_DIR)/cortex .
+		GOWORK=off go build -tags "$$TAGS" -ldflags "-X main.revision=$(BUILD_REVISION)" -o $(BIN_DIR)/cortex .
 
 ##@ Local Dev
 
@@ -111,9 +121,14 @@ cortex: ## Build cortex to ./bin/cortex (PROFILE=full|lite|local, default full)
 # removes the pre-rename abctl and authbridge-proxy. One code path, so a dev install
 # cannot drift from a release install.
 
+# Read when make reads this file, before the cortex and agentop prerequisites build, so
+# setup's "ready in" counts the build too.
+dev-install: DEV_INSTALL_STARTED := $(shell date +%s)
 dev-install: cortex agentop ## Build from this tree, install it with agentop setup, and restart the proxy (PROFILE=full|lite|local)
 	@# BIN_DIR's agentop, not the installed one: the agentop just built is the one that
-	@# knows how this tree installs. Setup leaves BIN_DIR in place; it deletes only a
+	@# knows how this tree installs — and it finds the cortex that carries setup beside
+	@# itself, in BIN_DIR, which is why both prerequisites above are needed and why this
+	@# does not reach for an installed cortex on PATH. Setup leaves BIN_DIR in place; it deletes only a
 	@# stage the installer made, and only when the installer says so. --yes, because a
 	@# build command that stops to ask is not a one-liner. --no-modify-path, because a
 	@# build target should not edit dotfiles; setup says so when ~/.local/bin is not
@@ -123,4 +138,4 @@ dev-install: cortex agentop ## Build from this tree, install it with agentop set
 	@# No @ on the line itself, so make prints the command before running it: the
 	@# restart is this line's doing and nothing else on screen says so, and a setup
 	@# that refuses names this same command as the one to re-run.
-	$(BIN_DIR)/agentop setup --from $(BIN_DIR) --yes --no-modify-path --restart
+	CORTEX_SETUP_STARTED=$(DEV_INSTALL_STARTED) $(BIN_DIR)/agentop setup --from $(BIN_DIR) --yes --no-modify-path --restart

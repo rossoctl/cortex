@@ -167,7 +167,7 @@ func (m *model) applyDetailEvent(msg detailEventLoadedMsg) {
 		// A footer flash rather than replacing the pane: what is already rendered is
 		// correct and useful, it is only missing the bodies, so destroying it to
 		// report the failure would be a net loss of information.
-		m.setFlash("could not load the full event: " + msg.err.Error())
+		m.fail("could not load the full event: " + msg.err.Error())
 		return
 	}
 	// Two records, and they do different jobs. The write-back puts the bodies in the

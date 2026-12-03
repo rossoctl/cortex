@@ -18,7 +18,7 @@ import (
 // the answer whenever the config cannot give one, which is not a rare path: a config
 // that will not load is one of the reasons the proxy cannot start, and that is exactly
 // when the fallback has something to say. Kept equal to the default in
-// cmd/agentop/setup_step_service.go, which picks it for the same reason.
+// cmd/agentop/cli/setup_step_service.go, which picks it for the same reason.
 const fallbackDefaultAddr = "127.0.0.1:47600"
 
 // configPathFromArgs finds the -config value in the arguments the supervisor is about

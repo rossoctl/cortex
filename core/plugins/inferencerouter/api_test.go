@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
 	"github.com/rossoctl/cortex/core/translate"
@@ -113,6 +114,48 @@ func TestSetAuth_TranslatedToAnthropic(t *testing.T) {
 	setAuth(pctx, route{key: "s-key"}, "anthropic-messages")
 	if got := pctx.Headers; len(got) != 1 || got.Get("X-Api-Key") != "s-key" {
 		t.Errorf("headers = %v, want only X-Api-Key: s-key", got)
+	}
+}
+
+// setAuth puts the server's own key on the wire, and that key — not the client's subscription
+// login — is what the server bills. setAuth must say so (rossoctl/cortex#2074), overriding
+// whatever BillingSnapshot captured from the client's own credential.
+func TestSetAuth_OverridesBillingFromTheServersOwnKey(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		clientHeader http.Header
+		r            route
+		translatedTo string
+		want         accountant.BillingMode
+	}{
+		{"setKey path, server key is an API key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{key: "sk-ant-api03-server-owned"}, "", accountant.BillingAPI},
+		{"translated to chat, server key is an API key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{key: "sk-ant-api03-server-owned"}, "chat-completions", accountant.BillingAPI},
+		// review finding on #2074's PR: BillingFrom cannot read an opaque provider key or a
+		// named auth_header, and must not pin BillingUnknown for either — r.key is always this
+		// server's own paid API credential, never "no credential at all".
+		{"auth_header api-key, opaque server key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{key: "gsk_opaque_groq_style_key", authHeader: "api-key"}, "", accountant.BillingAPI},
+		{"default header, opaque server key (Mistral-style)", http.Header{"X-Api-Key": {"client-key"}},
+			route{key: "opaque-mistral-style-key"}, "", accountant.BillingAPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pctx := &pipeline.Context{Headers: tc.clientHeader}
+			// BillingSnapshot, taken before setAuth runs on the real outbound chain, reflects
+			// only the client's own credential.
+			if mode := pctx.BillingSnapshot().Mode; mode == "" {
+				t.Fatal("client snapshot: empty mode")
+			}
+			setAuth(pctx, tc.r, tc.translatedTo)
+			got, ok := pctx.BillingOverride()
+			if !ok {
+				t.Fatal("BillingOverride: ok = false, want true")
+			}
+			if got != tc.want {
+				t.Errorf("BillingOverride = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

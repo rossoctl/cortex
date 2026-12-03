@@ -213,7 +213,7 @@ EOF
 	# The child must not reach the shared proxy or trust its CA from the caller's shell.
 	env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY -u all_proxy \
 		-u NO_PROXY -u no_proxy -u SSL_CERT_FILE -u SSL_CERT_DIR \
-		HOME="$home" "$s/bin/cortex" -supervise --config "$cfg" </dev/null >"$d/cortex.log" 2>&1 &
+		HOME="$home" "$s/bin/cortex" serve -supervise --config "$cfg" </dev/null >"$d/cortex.log" 2>&1 &
 	echo $! >"$d/supervisor.pid"
 	for _ in $(seq 300); do
 		if is_up "$mode" "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "http://127.0.0.1:$health/healthz" || true)" "$d/cortex.log"; then
@@ -393,7 +393,7 @@ sample() {
 	start=$(date +%s)
 	while :; do
 		for m in direct praxis; do
-			pid=$(pgrep -f "$s/bin/cortex --config $s/$m/" | head -1 || true)
+			pid=$(pgrep -f "$s/bin/cortex serve --config $s/$m/" | head -1 || true)
 			[ -n "$pid" ] && sample_one "$m" cortex "$pid"
 			if [ "$m" = praxis ]; then
 				gpid=$(pgrep -f "$s/bin/cortex-gateway -c $s/$m/" | head -1 || true)

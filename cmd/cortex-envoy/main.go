@@ -34,11 +34,13 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/accounting/push"
 	"github.com/rossoctl/cortex/core/auth"
 	"github.com/rossoctl/cortex/core/bootstrap"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/memstore"
+	"github.com/rossoctl/cortex/core/observe"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/reloader"
@@ -88,6 +90,22 @@ func warnCostLedgerInert(cfg *config.Config, logger *slog.Logger) {
 		"effect", "the whole cost_ledger block is ignored, including dir and retention_days",
 		"fix", "remove the cost_ledger block here; for durable local cost history run cortex --local, which does honour it")
 }
+
+// setExtProcBodyMode passes listener.ext_proc_body_mode and ext_proc_max_body_bytes to srv,
+// and logs the effective cap when full_duplex is on.
+func setExtProcBodyMode(srv *extproc.Server, cfg *config.Config, logger *slog.Logger) {
+	srv.FullDuplex = cfg.Listener.ExtProcBodyMode == config.ExtProcBodyModeFullDuplex
+	srv.MaxBodyBytes = cfg.Listener.ExtProcMaxBodyBytes
+	if srv.FullDuplex {
+		logger.Info("ext_proc: full_duplex body mode", "max_body_bytes", srv.BodyLimit())
+	}
+}
+
+// version is the cortex-envoy build version, sent as the metrics push's service.version.
+// Set at build time with -ldflags "-X main.version=<tag>": cmd/cortex-envoy/Dockerfile does it
+// from the VERSION build-arg, which .github/workflows/build.yaml sets to the image tag. "dev" in a
+// plain go build.
+var version = "dev"
 
 func main() {
 	configPath := flag.String("config", "", "path to config YAML file")
@@ -168,6 +186,9 @@ func main() {
 	// Recorder either (see warnCostLedgerInert), so none is added.
 	var acctHost *accounting.Host
 	acctDecided := false
+	// stopMetricsPush flushes and stops the metrics push started with the host. The machine id
+	// is per process here: a pod keeps no ~/.cortex.
+	stopMetricsPush := func(context.Context) error { return nil }
 
 	buildPipelines := func() (*pipeline.Pipeline, *pipeline.Pipeline, *config.Config, error) {
 		c, err := config.Load(*configPath)
@@ -200,7 +221,16 @@ func main() {
 		if !acctDecided {
 			acctDecided = true
 			if c.AccountingOn() {
-				acctHost = accounting.New(accounting.Options{Resolver: pricingRegistry})
+				var sink *accounting.Sink
+				mp, stop, perr := push.Start(c.MetricsPush.Resolve(os.Getenv), version, "")
+				// config.Load already refused a bad YAML block; a refusal here comes from the
+				// METRICS_PUSH_* environment, which only WARNs and turns the push off.
+				if perr != nil {
+					slog.Warn("metrics push off — the metrics_push block was refused", "error", perr)
+				} else {
+					sink, stopMetricsPush = accounting.NewSink(mp, pricingRegistry), stop
+				}
+				acctHost = accounting.New(accounting.OptionsFrom(c, pricingRegistry, sink))
 				slog.Info("accounting enabled — context savings are computed by the accountant")
 			}
 		}
@@ -296,6 +326,7 @@ func main() {
 	} else {
 		slog.Info("session tracking disabled")
 	}
+	arch := openEnvoyArchive(cfg, sessions)
 	// This binary builds a session store and stops there — no usage aggregator, no
 	// cost ledger — so a cost_ledger block in its config is loaded, validated, and
 	// thrown away. That is a deliberate absence (see the helper), but silence about
@@ -320,14 +351,29 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
 	var grpcServers []*grpc.Server
-	grpcServers = append(grpcServers, startGRPCExtProc(inboundH, outboundH, sessions, store, skipHosts, cfg.Listener.ExtProcAddr))
+	extProcSrv := &extproc.Server{
+		InboundPipeline:  inboundH,
+		OutboundPipeline: outboundH,
+		Sessions:         sessions,
+		Shared:           store,
+		SkipHosts:        skipHosts,
+		// The raw field, not SessionIDHeaders(): nil keeps the active-session filing.
+		SessionIDHeaders:     cfg.Session.IDHeaders,
+		IdentityHeader:       cfg.Listener.ExtProcIdentityHeader,
+		OutboundOnly:         cfg.Listener.ExtProcOutboundOnly,
+		RecordAll:            cfg.Listener.ExtProcRecordAll,
+		StampMaxNewPerMinute: cfg.Session.StampNewPerMinute(),
+	}
+	setExtProcBodyMode(extProcSrv, cfg, slog.Default())
+	grpcServers = append(grpcServers, startGRPCExtProc(extProcSrv, cfg.Listener.ExtProcAddr))
 
 	statsProvider := func() *auth.Stats {
 		sources := plugins.CollectStats(inboundH.Load())
 		sources = append(sources, plugins.CollectStats(outboundH.Load())...)
 		return auth.MergeStats(sources...)
 	}
-	statSrv, statErr := bootstrap.StartStatServer(cfg, rld.ConfigProvider(), statsProvider, rld.Handler(), pricingRegistry.Handler(), cfg.Stats.StatsAddress)
+	statSrv, statErr := bootstrap.StartStatServer(cfg, rld.ConfigProvider(), statsProvider, rld.Handler(), pricingRegistry.Handler(), cfg.Stats.StatsAddress,
+		observe.WithExtraStats("ext_proc", extProcSrv.StampStats))
 	if statErr != nil {
 		log.Fatalf("stat server listen: %v", statErr)
 	}
@@ -339,12 +385,14 @@ func main() {
 
 	var sessionAPISrv *sessionapi.Server
 	if cfg.Listener.SessionAPIAddr != "" && sessions != nil {
-		sessionAPISrv = sessionapi.New(
-			cfg.Listener.SessionAPIAddr,
-			sessions,
+		apiOpts := []sessionapi.Option{
 			sessionapi.WithPipelines(inboundH, outboundH),
 			sessionapi.WithCatalog(sessionapi.PluginsCatalog),
-		)
+		}
+		if arch != nil {
+			apiOpts = append(apiOpts, sessionapi.WithArchive(arch))
+		}
+		sessionAPISrv = sessionapi.New(cfg.Listener.SessionAPIAddr, sessions, apiOpts...)
 		go func() {
 			slog.Warn("session API listening — UNAUTHENTICATED; contains raw user content; never expose via ingress",
 				"addr", cfg.Listener.SessionAPIAddr)
@@ -386,6 +434,20 @@ func main() {
 	if sessions != nil {
 		sessions.Close()
 	}
+	// After the store, so the archive writes every event the store handed it.
+	if arch != nil {
+		if err := arch.Close(); err != nil {
+			slog.Warn("session archive: final flush failed", "error", err)
+		}
+	}
+
+	// The metrics push last, once the accountant has stopped observing: this flush carries
+	// every counter, and a collector that does not answer delays nothing above.
+	metricsCtx, metricsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := stopMetricsPush(metricsCtx); err != nil {
+		slog.Warn("metrics push: the final push failed", "error", err)
+	}
+	metricsCancel()
 }
 
 // newExtProcServer builds the ext_proc gRPC server: the ONLY grpc.NewServer
@@ -400,22 +462,16 @@ func main() {
 // listening socket: options cannot be added to a grpc.Server after
 // construction, so pinning this function pins the binary's receive limit.
 // TestStartGRPCExtProcKeepsDefaultRecvLimit does exactly that.
-func newExtProcServer(inbound, outbound *pipeline.Holder, sessions *session.Store, store pipeline.SharedStore, skipHosts *skiphost.Matcher) *grpc.Server {
+func newExtProcServer(es *extproc.Server) *grpc.Server {
 	srv := grpc.NewServer()
-	extprocv3.RegisterExternalProcessorServer(srv, &extproc.Server{
-		InboundPipeline:  inbound,
-		OutboundPipeline: outbound,
-		Sessions:         sessions,
-		Shared:           store,
-		SkipHosts:        skipHosts,
-	})
+	extprocv3.RegisterExternalProcessorServer(srv, es)
 	registerHealth(srv)
 	reflection.Register(srv)
 	return srv
 }
 
-func startGRPCExtProc(inbound, outbound *pipeline.Holder, sessions *session.Store, store pipeline.SharedStore, skipHosts *skiphost.Matcher, addr string) *grpc.Server {
-	srv := newExtProcServer(inbound, outbound, sessions, store, skipHosts)
+func startGRPCExtProc(es *extproc.Server, addr string) *grpc.Server {
+	srv := newExtProcServer(es)
 
 	go func() {
 		lis, err := net.Listen("tcp", addr)

@@ -2,6 +2,14 @@
 
 Removes unused tool definitions from outbound inference requests.
 
+> **Deprecated on the local install.** On a laptop, put the prune list in the
+> `context-guru` entry, at `engine.components.toolfilter.remove`. `agentop setup`
+> moves an existing `tool-prune` list there (see
+> [the upgrade migrations](laptop-service.md#the-upgrade-migrations)). In
+> toolfilter, `mcp__<server>` removes every tool of that server. The plugin stays
+> for the cluster shapes: the `envoy` profile builds `tool-prune`, not
+> `context-guru`.
+
 A Claude Code turn carries the full tool manifest on every request — tens of
 thousands of tokens of JSON schema, billed each time, largely for tools the
 agent will never call in a given deployment. The manifest is assembled by the
@@ -124,12 +132,14 @@ miss writes the manifest to cache (~1.25x the input rate), a hit reads it (~0.1x
 An aggregate averages the two into a number that describes neither, which is why
 this is per row.
 
-The plugin publishes the byte saving and the applicable rates on the request
-event; the paired response supplies the prompt token total behind the
-bytes-to-tokens ratio and the tier that picks the rate, so `agentop` finishes the
-arithmetic. Pairing is exact, on the proxy-stamped request id. A model with no
-rate shows the token saving with no dollar figure rather than one priced at
-another model's rate.
+The plugin reports each removed tool to Cortex's accountant as an operation
+(`pctx.ReportOps`). Once the response's usage is in, the accountant prices the
+change — its tokens by tier, from where the tool sat against the cache boundary
+— and `inference-parser` publishes the figure in the cost record's `avoided[]`
+(see [`pricing.md`](pricing.md#cost-records)). `agentop` only reads it. A model
+with no rate shows the token saving with no dollar figure rather than one priced
+at another model's rate. With accounting off (`accounting.enabled: false`) no
+saving is recorded.
 
 ### Why tokens are reported per tier and never summed
 
@@ -147,12 +157,11 @@ saves cache-*write* tokens and a hit saves cache-*read* tokens. Traffic that
 alternates shows both rows, and the honest headline is a range rather than a
 point.
 
-The bytes-to-tokens ratio is calibrated on your own traffic — prompt tokens over
-request bytes for the same request, both counted on the body actually sent so
-the two sides agree (after every request writer, not just tool-prune) — rather
-than bundling a tokenizer or assuming a constant.
+The tier comes from the tool's position, not from the request as a whole: a tool
+before the cache boundary saved cache-read (or cache-write, on a cold prefix)
+tokens, one after it saved input tokens.
 
-### The figure is gross, not net
+### The figure is gross; the penalty is beside it
 
 Changing the `remove` list changes the cached prompt prefix, so the first request
 after a change re-writes the whole prefix at the cache-**write** rate (~1.25x
@@ -164,8 +173,11 @@ change.**
 
 Two consequences worth being blunt about:
 
-- **`$ saved` is gross.** It counts what the removed definitions would have cost
-  and subtracts nothing for the re-warm. The row says so.
+- **`$ saved` is gross.** It counts what the removed definitions would have cost.
+  What the change caused — the re-written prefix after a list change — is the
+  accountant's penalty, carried beside it as `penaltyUsd` on the record and
+  `penaltyMicros` in the totals, and never subtracted from it. agentop shows the
+  net (saved minus penalty), which may be negative.
 - **The re-warm is invisible exactly when it is paid.** Applying a list change
   hot-reloads the config, which rebuilds the plugin and resets its counters — so
   the run that incurs the cost starts from zero.
@@ -190,7 +202,10 @@ aggregate:
   deliberately no tokens-avoided aggregate.
 - **Applied only.** Observe-mode projections are excluded, not counted separately — under
   `on_error: observe` every byte stayed on the wire, so the money was spent.
-- **Gross, not net.** Nothing subtracts the cache re-warm, exactly as for `$ saved`.
+- **Gross, with the penalty beside it.** `penaltyMicros` sums what the operators
+  caused; net is `avoidedMicros − penaltyMicros`, and is not floored.
+- **`basis: usd` only.** A request on a subscription login is valued in
+  usage-limit units (`avoidedUnits`), not dollars; see [`pricing.md`](pricing.md#cost-records).
 - **Never added to spend.** It is its own column everywhere it appears, and no surface may
   fold it into a cost total or a budget. A test in `core/cost/usage` asserts that the spend
   totals are unchanged by a saving's presence and that the saving still lands.
@@ -283,8 +298,10 @@ It reads `~/.claude/projects/**/*.jsonl`, deduplicates tool calls by their
 unique `tool_use` block id (a transcript is rewritten on every resume, so raw
 occurrences would inflate heavily-resumed sessions), and windows to the last
 `--days` (30 by default). Without `--write` it prints the YAML block; with
-`--write` it patches the `remove:` list of the `tool-prune` entry in place,
-idempotently and without reformatting the rest of the file.
+`--write` it creates the `engine.components.toolfilter.remove:` list of the
+`context-guru` entry when it is missing, and updates it in place when it exists. Under
+preset `ultrahigh` it also writes `defer: auto` into a new block. For a config with
+no `context-guru` entry it patches the `remove:` list of the `tool-prune` entry. It does this idempotently and without reformatting the rest of the file.
 With `--write` it refuses to write when the scan observed no tool calls,
 because then each tool that it knows would look unused.
 

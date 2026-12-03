@@ -47,6 +47,8 @@ type clearConfirm struct {
 	name string
 	// clearing is y pressed, with the request in flight.
 	clearing bool
+	// noRecord is R: eraseSession that also stops the session's recording (#1923, mid-session).
+	noRecord bool
 }
 
 type clearCountsMsg struct {
@@ -73,6 +75,20 @@ func (m *model) openSessionErase() tea.Cmd {
 		return nil
 	}
 	return m.openEraseConfirm(&clearConfirm{target: eraseSession, id: id})
+}
+
+// openSessionStopRecording is R on the sessions pane: stop recording the highlighted session and
+// erase it, after the same confirmation as x.
+func (m *model) openSessionStopRecording() tea.Cmd {
+	id := m.selectedSessionID()
+	if id == "" {
+		return nil
+	}
+	if !session.IsConversation(id) {
+		m.refuse("a shared bucket is not one conversation: Cortex never stops recording it; x erases it")
+		return nil
+	}
+	return m.openEraseConfirm(&clearConfirm{target: eraseSession, id: id, noRecord: true})
 }
 
 // openAgentErase is x on the agents pane: erase every session of the highlighted agent — or, on
@@ -131,9 +147,16 @@ func (m *model) clearConfirmKey(msg tea.KeyMsg) tea.Cmd {
 		if agent {
 			name = "of " + sanitizeLabel(cc.agent) + "'s sessions"
 		}
+		erase, noRecord := c.DeleteSession, cc.noRecord
+		if noRecord {
+			// The session stops recording; a bucket folded into it is erased as x would.
+			erase = func(ctx context.Context, id string) (apiclient.ClearResult, error) {
+				return c.StopRecording(ctx, id, session.IsConversation(id))
+			}
+		}
 		return func() tea.Msg {
-			msg := eraseSessions(ctx, c, ids)
-			msg.name, msg.agent = name, agent
+			msg := eraseSessions(ctx, erase, ids)
+			msg.name, msg.agent, msg.noRecord = name, agent, noRecord
 			return msg
 		}
 	case "n", "N", "esc", "q", "ctrl+c":
@@ -172,10 +195,13 @@ func (m *model) applyClearCounts(msg clearCountsMsg) {
 func (m *model) applyClearDone(msg clearDoneMsg) tea.Cmd {
 	m.clearConfirm = nil
 	if msg.err != nil {
-		if errors.Is(msg.err, apiclient.ErrClearUnsupported) {
-			m.setFlash(msg.err.Error())
-		} else {
-			m.setFlash("nothing cleared: " + msg.err.Error())
+		switch {
+		case errors.Is(msg.err, apiclient.ErrClearUnsupported):
+			m.refuse(msg.err.Error())
+		case errors.Is(msg.err, apiclient.ErrClearRefused):
+			m.refuse("nothing cleared: " + msg.err.Error())
+		default:
+			m.fail("nothing cleared: " + msg.err.Error())
 		}
 		return nil
 	}
@@ -183,7 +209,7 @@ func (m *model) applyClearDone(msg clearDoneMsg) tea.Cmd {
 	r := msg.res
 	switch {
 	case r.ArchiveError != "":
-		m.setFlash(fmt.Sprintf("cleared %d sessions from memory, but not from disk: %s", r.Sessions, r.ArchiveError))
+		m.fail(fmt.Sprintf("cleared %d sessions from memory, but not from disk: %s", r.Sessions, r.ArchiveError))
 	case r.ArchivedSessions > 0 || r.Bytes > 0:
 		m.setFlash(fmt.Sprintf("cleared %d sessions, and %d (%s) from disk; the cost ledger is kept",
 			r.Sessions, r.ArchivedSessions, formatBytes(r.Bytes)))
@@ -211,15 +237,18 @@ type erasedMsg struct {
 	res     apiclient.ClearResult
 	// err is the first outright failure, nil when every id was erased.
 	err error
+	// noRecord is R's erase: it also stopped the session's recording.
+	noRecord bool
 }
 
-// eraseSessions sends DELETE /v1/sessions/{id} for each id in turn. A 404 counts as gone: the
+// eraseSessions sends DELETE /v1/sessions/{id} for each id in turn, through erase (DeleteSession,
+// or StopRecording for R). A 404 counts as gone: the
 // session is not there. A 500 with sessions > 0 erased memory but not disk: that is an erase, from
 // memory only, and its archiveError is kept to say why disk was not; with sessions 0 it erased
 // nothing, and is a failure. A refusal or a proxy that predates the route stops the run, since
 // every remaining id would get the same answer; anything else is a failure, the first one kept,
 // and the run carries on.
-func eraseSessions(ctx context.Context, c *apiclient.Client, ids []string) erasedMsg {
+func eraseSessions(ctx context.Context, erase func(context.Context, string) (apiclient.ClearResult, error), ids []string) erasedMsg {
 	out := erasedMsg{asked: len(ids)}
 	fail := func(err error) {
 		if out.err == nil {
@@ -227,10 +256,15 @@ func eraseSessions(ctx context.Context, c *apiclient.Client, ids []string) erase
 		}
 	}
 	for _, id := range ids {
-		res, err := c.DeleteSession(ctx, id)
+		res, err := erase(ctx, id)
 		switch {
 		case errors.Is(err, apiclient.ErrSessionGone):
 			out.gone = append(out.gone, id)
+		case errors.Is(err, apiclient.ErrNoRecordUnsupported):
+			// Erased, but still recording: counted as erased, and said as a failure
+			// (erasedFlash, notifyErased), so nobody reads it as stopped.
+			out.gone = append(out.gone, id)
+			fail(err)
 		case errors.Is(err, apiclient.ErrClearRefused), errors.Is(err, apiclient.ErrDeleteUnsupported):
 			fail(err)
 			return out
@@ -257,6 +291,9 @@ func eraseSessions(ctx context.Context, c *apiclient.Client, ids []string) erase
 // erasedFlash is a per-session erase's result line. It counts erased whole and erased from memory
 // only together as erased, then says how many of those disk kept and how many failed outright.
 func erasedFlash(msg erasedMsg) string {
+	if msg.noRecord {
+		return stoppedFlash(msg)
+	}
 	mem := len(msg.memOnly)
 	erased := len(msg.gone) + mem
 	failed := msg.asked - erased
@@ -291,6 +328,37 @@ func erasedFlash(msg erasedMsg) string {
 	return head
 }
 
+// stoppedFlash is R's result line: erasedFlash's, led by whether the recording stopped. A proxy
+// that erased without stopping it says so first.
+func stoppedFlash(msg erasedMsg) string {
+	plain := msg
+	plain.noRecord = false
+	if errors.Is(msg.err, apiclient.ErrNoRecordUnsupported) {
+		plain.err = nil
+		return "NOT stopped: " + msg.err.Error() + " (" + erasedFlash(plain) + ")"
+	}
+	text := erasedFlash(plain)
+	if len(msg.gone)+len(msg.memOnly) == 0 {
+		return "recording not stopped: " + text
+	}
+	return "stopped recording; " + text + "; its next calls are not recorded"
+}
+
+// notifyErased shows erasedFlash: a refusal when the proxy cannot or will not erase, an error when
+// any session failed or stayed on disk, and otherwise a timed note.
+func (m *model) notifyErased(msg erasedMsg) {
+	text := erasedFlash(msg)
+	erased := len(msg.gone) + len(msg.memOnly)
+	switch {
+	case erased == 0 && (errors.Is(msg.err, apiclient.ErrDeleteUnsupported) || errors.Is(msg.err, apiclient.ErrClearRefused)):
+		m.refuse(text)
+	case len(msg.memOnly) > 0 || erased < msg.asked || errors.Is(msg.err, apiclient.ErrNoRecordUnsupported):
+		m.fail(text)
+	default:
+		m.setFlash(text)
+	}
+}
+
 // applyErased reports a per-session erase and forgets what agentop held about each session it
 // erased — from memory only too. Memory dropped that one, so the proxy soon stops listing it, and
 // events cached here would keep it as a cached-only row x could no longer erase; if its history
@@ -299,7 +367,7 @@ func erasedFlash(msg erasedMsg) string {
 func (m *model) applyErased(msg erasedMsg) tea.Cmd {
 	m.clearConfirm = nil
 	m.forgetSessions(slices.Concat(msg.gone, msg.memOnly))
-	m.setFlash(erasedFlash(msg))
+	m.notifyErased(msg)
 	if m.pane == paneAgents {
 		return tea.Batch(m.loadSessionsCmd(), m.fetchAgentRowsCmd(agentsOpenNever, paneNone))
 	}
@@ -410,6 +478,15 @@ func confirmText(cc *clearConfirm) (text, hint string) {
 			fmt.Fprintf(&b, "%s has no sessions on this Cortex.", sanitizeLabel(cc.agent))
 		}
 		hint = "[n] close"
+	case cc.noRecord:
+		hint = "[y] stop and erase  [n] keep"
+		where := "in memory and on disk"
+		if cc.list.Archive == nil {
+			where = "in memory; it keeps no history on disk"
+		}
+		fmt.Fprintf(&b, "Stop recording session %q%s, and erase it from this Cortex, %s?", cc.name, sessionFigures(cc.row), where)
+		b.WriteString("\n\nIts next calls are answered and shown live, but not recorded, also after a restart. " +
+			"The cost ledger is kept. The agent's own transcript is not touched. This cannot be undone.")
 	default:
 		what, them := "all "+formatCount(len(cc.ids))+" of "+sanitizeLabel(cc.agent)+"'s sessions", "one of these sessions"
 		if cc.target == eraseSession {

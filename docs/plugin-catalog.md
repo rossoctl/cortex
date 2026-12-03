@@ -6,8 +6,15 @@ doc, which holds its configuration and behavior.
 ## Plugins on a laptop
 
 A local install runs four plugins on the outbound pipeline: `inference-parser`,
-`mcp-parser`, `a2a-parser` and `tool-prune`. `tool-prune` does nothing until its
-`remove` list names a tool. Cortex also adds one [`script`](#script) slot at the
+`mcp-parser`, `a2a-parser` and [`context-guru`](#context-guru). The prune list is
+context-guru's `engine.components.toolfilter.remove`. It does nothing until it
+names a tool. On the local install, `tool-prune` is deprecated. `context-guru` runs
+preset `xhigh`, so it makes the request context smaller and makes extra model calls
+on the agent's own endpoint. Set its `on_error` to `observe` to measure it without
+changing any bytes **and without the model calls**: under `observe`, context-guru
+builds neither its static nor its incoming model, so every model-backed component
+degrades to deterministic/no-op, the same way the keep-alive keeper makes no ping
+under `observe`. Cortex also adds one [`script`](#script) slot at the
 end of the outbound pipeline. That slot runs each executable file in
 `~/.cortex/plugins`, and it does nothing while the folder is empty.
 
@@ -32,11 +39,18 @@ pipeline:
       - name: inference-parser
       - name: mcp-parser
       - name: a2a-parser
-      - name: tool-prune
+      - name: context-guru
         on_error: enforce
         config:
-          remove: []
+          engine:
+            preset: xhigh
 ```
+
+The default config has no `toolfilter` block. To stop sending some tool
+definitions, run `agentop tools scan --write ~/.cortex/config.yaml`. It adds the
+list under `components: toolfilter: remove:`. A `toolfilter` block replaces the
+preset's own block, so under preset `ultrahigh` the block needs `defer: auto`
+too. `--write` adds it for you. Do not add an empty `toolfilter` block by hand.
 
 ## Plugins
 

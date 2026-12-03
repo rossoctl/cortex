@@ -71,6 +71,9 @@ var builtinTools = map[string]map[string]bool{
 		"CronCreate", "CronDelete", "CronList", "ListAgents", "ScheduleWakeup",
 		"SendMessage", "ReportFindings", "Workflow", "EnterPlanMode", "EnterWorktree",
 		"ExitWorktree",
+		// Claude Code on Windows: its shell tool (Bash's counterpart there), and the deferred-tool
+		// and artifact tools its 2.1 manifests carry, observed in Windows sessions' manifests.
+		"PowerShell", "ToolSearch", "DeferredToolPlaceholder", "Artifact",
 	),
 	// Codex's tools are lowercase, which is exactly the per-client divergence T10 names.
 	"codex": set(

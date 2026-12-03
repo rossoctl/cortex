@@ -70,6 +70,16 @@ type Resolver interface {
 	CurrencyFor(endpoint, model string) string
 }
 
+// RawResolver is the optional capability a Resolver implements to hand back its Rates
+// unflattened — Thresholds included — for a caller that needs the tier boundaries
+// themselves rather than the one tier a known prompt size picks (for example, building
+// another host's own tiered-price shape from this card). Optional, unlike CurrencyFor
+// above: a Resolver without it still answers through Resolve's one flattened tier, which
+// is the behavior every such caller had before this interface existed.
+type RawResolver interface {
+	ResolveRaw(endpoint, model string) (Rates, Provenance)
+}
+
 // ProvenanceFromString is the inverse of String, for a level that has been through JSON.
 //
 // False for anything unrecognized rather than defaulting: provenance decides precedence and

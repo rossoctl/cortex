@@ -378,9 +378,13 @@ func (m *model) applyServerChoice() tea.Cmd {
 func (m *model) applyServerSwitched(msg serverSwitchedMsg) tea.Cmd {
 	m.serverSwitch = nil
 	m.serverNotice = ""
-	if text := serverSwitchedText(msg, msg.staying); switchFailed(msg) && m.pane == paneAgents {
+	text, failed := serverSwitchedText(msg, msg.staying), switchFailed(msg)
+	switch {
+	case failed && m.pane == paneAgents:
 		m.serverNotice = text
-	} else {
+	case failed:
+		m.fail(text)
+	default:
 		m.setStickyFlash(text)
 	}
 	if _, statsURL, ok := m.localCortexTarget(); !ok || statsURL != msg.statsURL {

@@ -3,8 +3,8 @@
 #   irm https://www.rossoctl.dev/cortex/install.ps1 | iex
 #
 # Piped to iex, the script takes its options from environment variables: CORTEX_VERSION,
-# CORTEX_INSTALL_DIR and CORTEX_NO_PATH=1. To pass them as parameters instead, without saving a
-# file:
+# CORTEX_INSTALL_DIR, CORTEX_NO_PATH=1 and CORTEX_NO_METRICS_PUSH=1. To pass them as parameters
+# instead, without saving a file:
 #
 #   & ([scriptblock]::Create((irm https://www.rossoctl.dev/cortex/install.ps1))) -Version v0.10.1
 #
@@ -15,9 +15,13 @@
 # What it does: finds the release (the latest, or the one asked for), downloads the two Windows
 # zips for this PC's architecture and checksums.txt, checks each zip's SHA-256 against
 # checksums.txt and stops on any mismatch, removes the "downloaded from the internet" mark,
-# unpacks both into one folder, and adds that folder to the USER Path if it is not there yet. It
+# unpacks both into one folder, and adds that folder to the USER Path if it is not there yet. If
+# there is no ~/.cortex/config.yaml, it has the new cortex write one, as `agentop setup` does on
+# macOS and Linux, and shows what that config's metrics push sends and how to stop it.
+# -NoMetricsPush writes it with the push off. A config that is there already is kept as it is. It
 # needs no administrator rights and changes nothing machine-wide. Running it again installs over
-# the same files. Works in Windows PowerShell 5.1 and PowerShell 7.
+# the same files, while cortex or agentop is running too: a file in use is renamed aside
+# (<name>.exe.old-<time>) and removed by a later run. Works in Windows PowerShell 5.1 and PowerShell 7.
 #
 # Not done on Windows yet (#1520): a background service, `agentop setup`, `update` and
 # `uninstall`. See docs/windows.md.
@@ -26,6 +30,9 @@ param(
     [string]$Version = $(if ($env:CORTEX_VERSION) { $env:CORTEX_VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:CORTEX_INSTALL_DIR) { $env:CORTEX_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }),
     [switch]$NoPath = $($env:CORTEX_NO_PATH -eq '1'),
+    # Write a new ~/.cortex/config.yaml with metrics_push.enabled: false. An existing config is
+    # kept as it is, push setting and all.
+    [switch]$NoMetricsPush = $($env:CORTEX_NO_METRICS_PUSH -eq '1'),
     [string]$Repo = 'rossoctl/cortex',
     # Where the release's files are, if not GitHub: a mirror that keeps the release layout
     # (<BaseUrl>/<file>). The checksums are then read from the mirror too.
@@ -176,6 +183,192 @@ param(
         if (-not $NoBroadcast -and -not (Test-PathHasDir $env:Path $Dir)) { $env:Path = $env:Path.TrimEnd(';') + ';' + $Dir }
     }
 
+    # Test-Writable reports whether File can be opened for writing with no one else sharing it:
+    # whether Copy-Item could replace it in place.
+    function Test-Writable([string]$File) {
+        try { [IO.File]::Open($File, 'Open', 'ReadWrite', 'None').Dispose(); return $true } catch { return $false }
+    }
+
+    # Remove-OldCopy deletes what Install-Executable left in Dir on an earlier run and nothing uses
+    # any more: the old copies (<name>.exe.old-<17 digits>), and a new file a run that died left
+    # unplaced (<name>.exe.new-<17 digits>). Only agentop's and cortex's: the folder is shared
+    # (~\.local\bin holds other tools' files), so nothing else is touched. One that cannot be
+    # deleted (still in use, say) stays, and its name is returned, so the install can say what
+    # stays without guessing why.
+    #
+    # KNOWN LIMIT: two installs into the same folder at the same time can delete each other's
+    # .new- or .old- files. A lost .new- file only makes that run fail and undo its steps; a lost
+    # .old- file means that run, if it then fails, cannot put its old file back. Such runs are
+    # unlikely, so there is no lock; a lock file in Dir is the fix if they become a problem.
+    function Remove-OldCopy([string]$Dir) {
+        if (-not (Test-Path -LiteralPath $Dir)) { return @() }
+        $kept = @()
+        foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File)) {
+            if ($f.Name -match '^(agentop|cortex)\.exe\.(old|new)-\d{17}$') {
+                try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } catch { $kept += $f.Name }
+            }
+        }
+        return $kept
+    }
+
+    # Write-KeptCopy says which of the installer's files stay in Dir after the cleanup, as
+    # Remove-OldCopy returns them: not one per target found in use. An old copy can stay from an
+    # earlier install (agentop running through two installs finds its target free the second
+    # time), and one found in use here may have been deleted after all. It says what stays, not
+    # why.
+    function Write-KeptCopy([string]$Dir, [string[]]$Kept) {
+        if ($Kept) {
+            Write-Step "Files from this or an earlier install stay in ${Dir}: $($Kept -join ', '). A later install removes them once nothing uses them."
+        }
+    }
+
+    # Install-Executable puts each staged exe in Dir and returns the names of the targets that were
+    # in use or could not be written. Windows will not write over a running program, but it does
+    # rename one, so the install is done with renames only:
+    #   1. each new file is copied beside its target as <name>.exe.new-<time>;
+    #   2. each target is renamed aside to <name>.exe.old-<time>, and its new file takes its name;
+    #   3. the old copies nothing holds are deleted; one still in use (an agentop.exe that an
+    #      `agentop exec` session runs) stays, and a later install removes it.
+    # What runs keeps running from its old copy, and what starts next gets the new version. A
+    # failure at any step undoes every step before it, so no target is ever missing, half written,
+    # or of a different version than the other: a target held open without sharing delete (an
+    # antivirus scan) cannot be renamed, and stops the install with nothing changed.
+    function Install-Executable([IO.FileInfo[]]$Exe, [string]$Dir) {
+        New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+        # One stamp for the run, that no file in Dir already has.
+        $t = Get-Date
+        do {
+            $stamp = $t.ToString('yyyyMMddHHmmssfff')
+            $t = $t.AddMilliseconds(1)
+            $taken = @($Exe | Where-Object {
+                (Test-Path -LiteralPath (Join-Path $Dir "$($_.Name).old-$stamp")) -or (Test-Path -LiteralPath (Join-Path $Dir "$($_.Name).new-$stamp"))
+            })
+        } while ($taken.Count)
+        $plan = @(foreach ($e in $Exe) {
+            $dest = Join-Path $Dir $e.Name
+            [pscustomobject]@{
+                Name = $e.Name; Source = $e.FullName; Dest = $dest; New = "$dest.new-$stamp"; Aside = "$dest.old-$stamp"
+                Existed = (Test-Path -LiteralPath $dest); Busy = $false; MovedAside = $false; InPlace = $false
+            }
+        })
+        try {
+            foreach ($p in $plan) {
+                try { Copy-Item -LiteralPath $p.Source -Destination $p.New -ErrorAction Stop }
+                catch { throw "Could not write $($p.New) ($($_.Exception.Message)). Nothing was changed." }
+                Unblock $p.New
+            }
+            foreach ($p in $plan) {
+                if ($p.Existed) {
+                    $p.Busy = -not (Test-Writable $p.Dest)
+                    try { [IO.File]::Move($p.Dest, $p.Aside) }
+                    catch { throw "Could not replace $($p.Dest): another program holds it open and does not let it be renamed (an antivirus scan, say). Close that program, or stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
+                    $p.MovedAside = $true
+                }
+                try { [IO.File]::Move($p.New, $p.Dest) }
+                catch { throw "Could not put the new $($p.Name) in place ($($_.Exception.Message)). Nothing was changed." }
+                $p.InPlace = $true
+            }
+        } catch {
+            $err = $_.Exception.Message
+            # Undone in reverse: each new file out of its target's name, each old one back under it.
+            $lost = @()
+            $rev = @($plan)
+            [array]::Reverse($rev)
+            foreach ($p in $rev) {
+                try {
+                    if ($p.InPlace) { [IO.File]::Delete($p.Dest); $p.InPlace = $false }
+                    if ($p.MovedAside) { [IO.File]::Move($p.Aside, $p.Dest); $p.MovedAside = $false }
+                } catch { $lost += "$($p.Aside) (rename it to $($p.Name))" }
+            }
+            foreach ($p in $plan) { Remove-Item -LiteralPath $p.New -Force -ErrorAction SilentlyContinue }
+            if ($lost) {
+                throw ($err.Replace(' Nothing was changed.', '') + " Putting the old files back failed too; do it by hand: " + ($lost -join '; ') + '.')
+            }
+            throw $err
+        }
+        foreach ($p in $plan) {
+            if ($p.MovedAside -and -not $p.Busy) {
+                try { [IO.File]::Delete($p.Aside) } catch { $p.Busy = $true }
+            }
+            Write-Step "Installed $($p.Dest)"
+        }
+        return @($plan | Where-Object { $_.Busy } | ForEach-Object { $_.Name })
+    }
+
+    # Initialize-CortexConfig has the installed cortex write ~/.cortex/config.yaml under
+    # CortexHome (cortex reads the home folder from USERPROFILE), as agentop setup does on macOS
+    # and Linux. Otherwise the first cortex --local writes it and starts pushing metrics, and the
+    # only word of the push is in the file. cortex prints what the push sends, how to stop it
+    # and how to restart; this shows those lines. A config that is there is kept as it is: there
+    # is no migration on Windows. A failure here only warns, because the binaries are installed.
+    function Initialize-CortexConfig([string]$Cortex, [string]$CortexHome, [switch]$NoMetricsPush) {
+        $ErrorActionPreference = 'Continue' # a native command's stderr must not stop the install
+        if (-not $CortexHome) {
+            Write-Step 'No home folder (USERPROFILE is empty), so no config was written. cortex --local writes one on its first run.'
+            return
+        }
+        $config = Join-Path $CortexHome '.cortex\config.yaml'
+        if (Test-Path -LiteralPath $config) {
+            Write-Step "Kept your config, $config, as it is."
+            if ($NoMetricsPush) {
+                Write-Host '    -NoMetricsPush applies only to a new config. To turn the push off in this one, set'
+                Write-Host '    metrics_push.enabled: false in it, then restart cortex --local (Ctrl-C, and start it again).'
+            }
+            return
+        }
+        $out = @()
+        $flagged = $false
+        if ($NoMetricsPush) {
+            # Its stderr is dropped: a release from before --metrics-push stops at the flag with
+            # Go's whole usage text, having written nothing, and the plain write below follows.
+            $out = @(& $Cortex --local --write-config --metrics-push=off 2>$null)
+            $flagged = ($LASTEXITCODE -eq 0) -and (Test-Path -LiteralPath $config)
+        }
+        if (-not $flagged) {
+            $out = @(& $Cortex --local --write-config)
+            $code = $LASTEXITCODE
+            if ($code -ne 0 -or -not (Test-Path -LiteralPath $config)) {
+                Write-Step "Could not write $config (cortex exited $code). cortex --local writes it on its first run."
+                if ($NoMetricsPush) {
+                    Write-Host "    Before that first run, run cortex --local --write-config, then set metrics_push.enabled: false in it."
+                }
+                return
+            }
+        }
+        $text = [IO.File]::ReadAllText($config)
+        $hasPush = $text -match '(?m)^metrics_push:'
+        if ($NoMetricsPush -and -not $flagged) {
+            # The same change --metrics-push=off makes, for a cortex without the flag.
+            $off = [regex]::Replace($text, '(?m)^(metrics_push:\r?\n  enabled:) true\b', '$1 false', 1)
+            if ($off -ne $text) {
+                [IO.File]::WriteAllText($config, $off)
+                $flagged = $true
+            } elseif ($hasPush) {
+                Write-Step "Wrote $config, but could not turn its metrics push off."
+                Write-Host '    Before you start cortex --local, set metrics_push.enabled: false in it.'
+                return
+            }
+        }
+        if (-not $hasPush) {
+            # A release from before the metrics push: its config sends nothing.
+            Write-Step "Wrote $config (this release has no metrics push)"
+            return
+        }
+        if ($NoMetricsPush) {
+            Write-Step "Wrote $config, with metrics push off (metrics_push.enabled: false)"
+            return
+        }
+        Write-Step "Wrote $config"
+        # cortex's own lines, without its "Wrote ..." line, which the step above says.
+        $notice = @($out | Where-Object { $_ -and ("$_" -notmatch '^Wrote ') })
+        if ($notice) {
+            foreach ($line in $notice) { Write-Host "    $line" }
+        } else {
+            # A release from before the notice writes the config and prints nothing.
+            Write-Host '    Metrics push is on in it. Its metrics_push block says what the push sends and how to turn it off.'
+        }
+    }
+
     function Install-Cortex {
         # TLS 1.2 for GitHub, which Windows PowerShell 5.1 does not always enable by default.
         try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -220,23 +413,9 @@ param(
                 if (-not ($exes | Where-Object Name -eq $want)) { throw "The release has no ${want}: nothing was installed." }
             }
 
-            # Check that every file can be replaced before replacing any: a running cortex.exe
-            # would otherwise fail after agentop.exe was already new, leaving two versions.
-            foreach ($exe in $exes) {
-                $dest = Join-Path $InstallDir $exe.Name
-                if (Test-Path -LiteralPath $dest) {
-                    try { [IO.File]::Open($dest, 'Open', 'ReadWrite', 'None').Dispose() }
-                    catch { throw "Could not write ${dest}: is it running? Stop cortex and agentop (Ctrl-C in their terminals), then run this again. Nothing was changed." }
-                }
-            }
-
-            New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-            foreach ($exe in $exes) {
-                $dest = Join-Path $InstallDir $exe.Name
-                Copy-Item -LiteralPath $exe.FullName -Destination $dest -Force
-                Unblock $dest
-                Write-Step "Installed $dest"
-            }
+            $inUse = @(Install-Executable $exes $InstallDir)
+            # After the install, so a refused one has deleted nothing.
+            $kept = @(Remove-OldCopy $InstallDir)
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -246,6 +425,19 @@ param(
         } else {
             Add-ToUserPath $InstallDir
         }
+
+        # cortex.exe now holds the agentop commands too, and on Windows the agentop
+        # shim runs it as a child rather than replacing itself with it. So the process
+        # holding cortex.exe open may be the proxy OR any running agentop command, and
+        # the remedy has to name both rather than assume `cortex --local`.
+        if ($inUse -contains 'cortex.exe') {
+            Write-Step 'cortex.exe was in use or could not be written. Whatever runs it keeps the old version until it exits: a proxy (Ctrl-C in its terminal, then cortex --local), or an agentop command, since agentop runs cortex.exe. What starts next gets the new one.'
+        }
+        if ($inUse -contains 'agentop.exe') {
+            Write-Step 'agentop.exe was in use or could not be written. What runs it now (an agentop exec session, agentop observe) keeps the old version until it exits; what starts next gets the new one.'
+        }
+        Write-KeptCopy $InstallDir $kept
+        Initialize-CortexConfig (Join-Path $InstallDir 'cortex.exe') $env:USERPROFILE -NoMetricsPush:$NoMetricsPush
 
         Write-Host ''
         Write-Host 'Next steps:'

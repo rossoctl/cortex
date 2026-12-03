@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/tidwall/gjson"
 )
@@ -737,5 +738,157 @@ func TestHost_ThreadBillingIsBounded(t *testing.T) {
 	if got := h.ThreadBilling("s", "t0"); got.Mode != accountant.BillingUnknown {
 		t.Errorf("ThreadBilling for the oldest pair = %q, want %q (it should have been trimmed)",
 			got.Mode, accountant.BillingUnknown)
+	}
+}
+
+// A completed operator spend must not be lost along with the never-priced savings when Compute
+// refuses the request for a reason about PRICING it, not about the spend itself: here, a
+// rejected status (review finding — the same loss happens on a multi-round primary request,
+// Compute's "upstream_rounds" reason, which this pins by the SkipReason it shares rather than by
+// reproducing a resend).
+func TestHost_SavingsKeepsASpendWhenComputeRefusesTheRequest(t *testing.T) {
+	h := newHost(t)
+	spendOp := accountant.Operation{
+		Kind:     accountant.KindSpend,
+		Operator: "context-guru.extract_llm",
+		Call: &accountant.ModelCall{
+			Model: "claude-haiku-4-5",
+			Usage: accountant.CallUsage{CostUSD: 0.02},
+		},
+	}
+	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"),
+		&operator{fwd: forwardedBody("hi"), ops: []accountant.Operation{spendOp}}, 500, coldUsage())
+	if res, ok := h.Compute(pctx); ok {
+		t.Fatalf("fixture broken: Compute priced a rejected-status request: %+v", res)
+	}
+	savings, extras, ok := h.Savings(pctx)
+	if !ok {
+		t.Fatal("Savings = ok false, want true for the kept spend")
+	}
+	if len(savings) != 0 {
+		t.Errorf("savings = %+v, want none: Compute refused the request, so nothing is priced", savings)
+	}
+	if len(extras.Spends) != 1 || extras.Spends[0].Operator != "context-guru.extract_llm" || extras.Spends[0].USD != 0.02 {
+		t.Errorf("spends = %+v, want the one completed spend at $0.02", extras.Spends)
+	}
+	if extras.Spends[0].Thread == "" {
+		t.Error("the kept spend has no thread")
+	}
+}
+
+// Counts no request could have reported are refused before Compute, as settle refuses them
+// (pricing.PlausibleUsage): an impossible report would be priced into an impossible saving.
+func TestHost_ComputeRefusesImplausibleUsage(t *testing.T) {
+	h := newHost(t)
+	for name, mutate := range map[string]func(u *pipeline.InferenceExtension){
+		"negative":         func(u *pipeline.InferenceExtension) { u.InputTokens = -5 },
+		"past the ceiling": func(u *pipeline.InferenceExtension) { u.CacheReadTokens = 2_000_000_000 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			usage := coldUsage()
+			mutate(&usage)
+			pctx := request(t, h, "s-"+name, "/v1/messages", clientBody("hi"),
+				&operator{fwd: forwardedBody("hi"), ops: []accountant.Operation{pruneOp()}}, 200, usage)
+			if res, ok := h.Compute(pctx); ok {
+				t.Errorf("Compute priced implausible counts: %+v", res)
+			}
+		})
+	}
+}
+
+// A wedged observation does not hold Close past closeObserveWait: shutdown has a grace period, and
+// an in-memory metric add that never returns must not use it up (review finding).
+func TestHost_CloseDoesNotWaitForAWedgedObservation(t *testing.T) {
+	h := New(Options{})
+	block := make(chan struct{})
+	defer close(block)
+	entered := make(chan struct{})
+	h.observeHook = func(accountant.RequestMeta) { close(entered); <-block }
+	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 200, coldUsage())
+	if _, ok := h.Compute(pctx); !ok {
+		t.Fatal("no Result")
+	}
+	<-entered
+	start := time.Now()
+	_ = h.Close()
+	// timing: the hook deliberately never returns, so the only way to confirm Close's grace
+	// period actually bounds the wait (rather than blocking forever) is to measure elapsed time.
+	if d := time.Since(start); d > closeObserveWait+500*time.Millisecond {
+		t.Errorf("Close took %v, want at most about %v", d, closeObserveWait)
+	}
+}
+
+// compactionMarker is a request plugin that records a client compaction, as the context-guru
+// plugin does on the first request after one.
+type compactionMarker struct{}
+
+func (compactionMarker) Name() string { return "compaction-marker" }
+func (compactionMarker) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{}
+}
+func (compactionMarker) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	pctx.SetClientCompaction(accountant.CompactionUnknown)
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (compactionMarker) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// #2137: a client compaction a plugin records reaches the accountant as RequestMeta.Compaction,
+// and the accountant answers with Result.Compaction (R55). A request with no verdict gets none.
+func TestHost_ReportsClientCompaction(t *testing.T) {
+	h := newHost(t)
+	var meta accountant.RequestMeta
+	h.metaHook = func(m accountant.RequestMeta) { meta = m }
+
+	plain := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{}, 200, coldUsage())
+	res, ok := h.Compute(plain)
+	if !ok {
+		t.Fatal("plain request: no Result")
+	}
+	if meta.Compaction != "" || res.Compaction != nil {
+		t.Fatalf("plain request: RequestMeta.Compaction = %q, Result.Compaction = %+v, want none", meta.Compaction, res.Compaction)
+	}
+
+	p, err := pipeline.New([]pipeline.Plugin{compactionMarker{}}, pipeline.WithAccountant(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := runOn(t, p, "s1", "/v1/messages", clientBody("summary"), 200, coldUsage())
+	res, ok = h.Compute(after)
+	if !ok {
+		t.Fatal("request after compaction: no Result")
+	}
+	if meta.Compaction != accountant.CompactionUnknown {
+		t.Errorf("RequestMeta.Compaction = %q, want %q", meta.Compaction, accountant.CompactionUnknown)
+	}
+	if res.Compaction == nil || res.Compaction.Trigger != accountant.CompactionUnknown {
+		t.Errorf("Result.Compaction = %+v, want a record with trigger %q", res.Compaction, accountant.CompactionUnknown)
+	}
+}
+
+// #2137: the compaction record reaches Extras, with the changes the compaction ended. Request 1
+// removes bigTool (change "test:big"). Request 2 is the first after a compaction, and its client
+// body no longer has bigTool, so the change ends on it.
+func TestHost_SavingsCarriesTheCompactionRecord(t *testing.T) {
+	h := newHost(t)
+	first := request(t, h, "s1", "/v1/messages", clientBody("hi"),
+		&operator{fwd: forwardedBody("hi"), ops: []accountant.Operation{pruneOp()}}, 200, coldUsage())
+	if _, ex, ok := h.Savings(first); !ok || ex.Compaction != nil {
+		t.Fatalf("request 1: Extras.Compaction = %+v (ok %v), want nil", ex.Compaction, ok)
+	}
+
+	p, err := pipeline.New([]pipeline.Plugin{compactionMarker{}}, pipeline.WithAccountant(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := runOn(t, p, "s1", "/v1/messages", forwardedBody("summary"), 200, coldUsage())
+	_, ex, ok := h.Savings(after)
+	if !ok {
+		t.Fatal("request 2: no Savings")
+	}
+	want := &event.CompactionRecord{Trigger: "unknown", Ended: []string{"test:big"}}
+	if !reflect.DeepEqual(ex.Compaction, want) {
+		t.Errorf("Extras.Compaction = %+v, want %+v", ex.Compaction, want)
 	}
 }

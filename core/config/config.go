@@ -74,6 +74,9 @@ type Config struct {
 	// operators saved. Absent means auto: on when the outbound pipeline has a context
 	// operator. See AccountingConfig.
 	Accounting *AccountingConfig `yaml:"accounting,omitempty" json:"accounting,omitempty"`
+	// MetricsPush says where the accountant's llm.savings.* counters are pushed. Absent, or
+	// with no URL, nothing is pushed. See MetricsPushConfig.
+	MetricsPush *MetricsPushConfig `yaml:"metrics_push,omitempty" json:"metrics_push,omitempty"`
 }
 
 // CostLedgerConfig configures the durable cost ledger.
@@ -317,8 +320,15 @@ type TLSBridgeConfig struct {
 	UpstreamInsecure bool `yaml:"upstream_insecure" json:"upstream_insecure"`
 	// PassthroughHosts are hosts to tunnel (never intercept). Distinct from
 	// listener.skip_hosts, which bypasses the whole pipeline; these still run the
-	// egress gate, they just aren't TLS-terminated.
+	// egress gate, they just aren't TLS-terminated. Set, it replaces the built-in default
+	// list; `passthrough_hosts: []` intercepts every host but PassthroughHostsExtra.
 	PassthroughHosts []string `yaml:"passthrough_hosts" json:"passthrough_hosts"`
+	// PassthroughHostsExtra are more hosts to tunnel, added to whichever list applies:
+	// PassthroughHosts when set, the built-in default list otherwise (none under
+	// fail_closed). So passing one more host through, such as a GitHub Enterprise server
+	// or an internal registry, does not mean copying the default list into
+	// PassthroughHosts and keeping the copy current by hand (#2149).
+	PassthroughHostsExtra []string `yaml:"passthrough_hosts_extra" json:"passthrough_hosts_extra"`
 	// Ports is the set of TCP ports to intercept as TLS. Empty => {443, 8443}.
 	// Only HTTP(S)-bearing ports belong here: the bridge serves the decrypted
 	// stream as HTTP/1.1 or h2, so terminating a non-HTTP TLS protocol (LDAPS,
@@ -649,6 +659,20 @@ type SessionConfig struct {
 	// Archive is the session archive, which persists sessions to disk on a laptop install. Nil
 	// means the binary's default. See SessionArchiveConfig.
 	Archive *SessionArchiveConfig `yaml:"archive,omitempty" json:"archive,omitempty"`
+
+	// StampMaxNewPerMinute caps how many new sessions X-Cortex-Session stamps can
+	// create per minute in the ext_proc listener. Over the cap, a stamp is ignored and
+	// the request files as if it carried none. 0 means the default, 30 (see
+	// StampNewPerMinute). Below 0 is refused. Restart-only.
+	StampMaxNewPerMinute int `yaml:"stamp_max_new_per_minute,omitempty" json:"stamp_max_new_per_minute,omitempty"`
+}
+
+// StampNewPerMinute is StampMaxNewPerMinute with the default applied: 30 when unset.
+func (s SessionConfig) StampNewPerMinute() int {
+	if s.StampMaxNewPerMinute == 0 {
+		return 30
+	}
+	return s.StampMaxNewPerMinute
 }
 
 // ClientAffinityEnabled reports whether header-less requests are filed by coding agent.
@@ -1204,7 +1228,60 @@ type ListenerConfig struct {
 	// enabled: false, as SessionConfig.Enabled is. Listener.* field:
 	// changing it requires a restart, like every other listener knob.
 	EgressGuard *EgressGuardConfig `yaml:"egress_guard,omitempty" json:"egress_guard,omitempty"`
+
+	// UpstreamProxy is the parent proxy that the forward proxy sends its own egress
+	// through: an http://host:port URL, for a forward proxy in an agent VM whose only
+	// way out is an egress gateway. Empty (the default) dials every destination
+	// directly. It is explicit, and HTTPS_PROXY is never read in its place, because on
+	// a laptop HTTPS_PROXY points at Cortex itself. Restart-only.
+	UpstreamProxy string `yaml:"upstream_proxy,omitempty" json:"upstream_proxy,omitempty"`
+
+	// StampAttribution makes the forward proxy add the X-Cortex-* attribution headers
+	// to the requests it sends upstream, so that a Cortex at an egress gateway files
+	// them under the session this proxy resolved. Off by default: no X-Cortex-* header
+	// leaves the proxy. Restart-only.
+	StampAttribution bool `yaml:"stamp_attribution,omitempty" json:"stamp_attribution,omitempty"`
+
+	// ExtProcOutboundOnly makes the ext_proc listener run the outbound pipeline for
+	// every request and ignore x-authbridge-direction, for an ext_proc that sees only
+	// egress (a gateway pod). It is refused with inbound plugins configured, which
+	// would never run. Restart-only.
+	ExtProcOutboundOnly bool `yaml:"ext_proc_outbound_only,omitempty" json:"ext_proc_outbound_only,omitempty"`
+
+	// ExtProcRecordAll makes the ext_proc listener record every outbound request and its
+	// response, as the forward proxy does: also one that no parser or plugin marked, such
+	// as a tool's curl or git at an egress gateway. Off by default: such a request leaves
+	// no row. Each row takes memory and, with session.archive, disk. skip_hosts still
+	// records nothing. Restart-only.
+	ExtProcRecordAll bool `yaml:"ext_proc_record_all,omitempty" json:"ext_proc_record_all,omitempty"`
+
+	// ExtProcIdentityHeader names the request header from which the ext_proc listener
+	// takes the requester's identity (the subject) on the outbound path. The listener
+	// removes the header before the request goes upstream. Set it only when an
+	// authorizer before ext_proc always overwrites or removes the client's copy.
+	// Cortex cannot check who set the header. Restart-only.
+	ExtProcIdentityHeader string `yaml:"ext_proc_identity_header,omitempty" json:"ext_proc_identity_header,omitempty"`
+
+	// ExtProcBodyMode sets how the ext_proc listener gets request and response
+	// bodies from Envoy: "buffered" (the default, also when empty) asks Envoy for
+	// BUFFERED bodies through mode_override, and Envoy's buffer limit applies.
+	// "full_duplex" expects FULL_DUPLEX_STREAMED in the Envoy filter config: the
+	// listener sends no mode_override and collects the body chunks itself, up to
+	// ExtProcMaxBodyBytes. Cortex refuses any other value. Restart-only.
+	ExtProcBodyMode string `yaml:"ext_proc_body_mode,omitempty" json:"ext_proc_body_mode,omitempty"`
+
+	// ExtProcMaxBodyBytes is the largest body that the ext_proc listener collects
+	// in full_duplex mode. 0 means 32 MiB. It applies only with ext_proc_body_mode:
+	// full_duplex; Cortex refuses it with buffered, and refuses a negative value.
+	// Restart-only.
+	ExtProcMaxBodyBytes int `yaml:"ext_proc_max_body_bytes,omitempty" json:"ext_proc_max_body_bytes,omitempty"`
 }
+
+// Values of ListenerConfig.ExtProcBodyMode.
+const (
+	ExtProcBodyModeBuffered   = "buffered"
+	ExtProcBodyModeFullDuplex = "full_duplex"
+)
 
 // EgressGuardConfig configures the forward proxy's SSRF dial guard.
 type EgressGuardConfig struct {
@@ -1320,6 +1397,12 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
+	return Parse(data)
+}
+
+// Parse is Load for a config already in memory: the same expansion, defaults and
+// validation.
+func Parse(data []byte) (*Config, error) {
 	expanded := os.Expand(string(data), func(key string) string {
 		if val, ok := os.LookupEnv(key); ok {
 			return val

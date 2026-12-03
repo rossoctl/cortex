@@ -52,12 +52,34 @@ RUN apk add --no-cache git ca-certificates gcc musl-dev
 
 WORKDIR /app
 
+ENV GOWORK=off
+# Let Go auto-download the toolchain version go.mod requires. The pinned
+# base image may lag the version cmd/cortex/go.mod asks for. GOTOOLCHAIN=auto means "download
+# the version go.mod asks for" — keeps the base image pin stable across
+# toolchain bumps. It is set before go mod download, which does the
+# toolchain download.
+ENV GOTOOLCHAIN=auto
+# Copy only the module files first, so the download layer below stays cached
+# until a go.mod or go.sum changes. go mod download needs the go.mod of each
+# replace target: core, core/storage/redis and cmd/agentop. Miss one and the
+# download layer fails with "reading ../<dir>/go.mod: no such file or directory"
+# before any source is copied.
+COPY core/go.mod core/go.sum core/
+COPY core/storage/redis/go.mod core/storage/redis/go.sum core/storage/redis/
+COPY cmd/agentop/go.mod cmd/agentop/go.sum cmd/agentop/
+COPY cmd/cortex/go.mod cmd/cortex/go.sum cmd/cortex/
+RUN cd cmd/cortex && n=0; until go mod download; do n=$((n+1)); [ "$n" -lt 3 ] || exit 1; sleep 5; done
+
 COPY core/ core/
+# The agentop commands: cmd/cortex imports cmd/agentop/cli, so `cortex
+# <sub>` is in the image too. The shim in cmd/agentop itself is not built here —
+# an image has no second binary to install — but its directory comes along,
+# since the module is one replace target.
+COPY cmd/agentop/ cmd/agentop/
 COPY cmd/cortex/ cmd/cortex/
 
 COPY --from=ffi /ffi/libcpex_ffi.a /libs/libcpex_ffi.a
 
-ENV GOWORK=off
 ENV CGO_ENABLED=1
 # musl folds libdl/libpthread into libc, so there is no separate -ldl to
 # link against (as there is on glibc). Keep -lm for the FFI's math symbols.
@@ -67,11 +89,6 @@ ENV CGO_ENABLED=1
 # limit reached"), but CPEX >= v0.2.0-alpha.2 wraps its cedar dispatch in
 # stacker::maybe_grow, so the FFI grows its own stack regardless of the host.
 ENV CGO_LDFLAGS="-L/libs -lcpex_ffi -lm"
-# Let Go auto-download the toolchain version go.mod requires. The pinned
-# base image may lag the version cmd/cortex/go.mod asks for. GOTOOLCHAIN=auto means "download
-# the version go.mod asks for" — keeps the base image pin stable across
-# toolchain bumps.
-ENV GOTOOLCHAIN=auto
 # Plugins are all opt-in, so the plugin set has to be named explicitly: build
 # with GO_BUILD_TAGS from the `cpex` profile (scripts/profile-tags).
 # The `cpex` tag itself is separate and always required — it selects the

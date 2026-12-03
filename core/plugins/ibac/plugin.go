@@ -1,7 +1,13 @@
 // Package ibac implements an Intent-Based Access Control plugin for
 // authbridge. IBAC denies outbound HTTP requests that don't align with
 // the user's most-recent declared intent (extracted from inbound A2A
-// messages and surfaced via pctx.LastIntent).
+// messages and surfaced via pctx.LastIntent). With no A2A intent, the
+// intent is what the human typed in the session's main conversation
+// (pctx.TypedPrompts, rules per agent in core/intent). With
+// judge_tool_calls on, IBAC also judges the tool calls of each
+// inference response, observe only (toolcalls.go). With refuse_tool_calls
+// also on, IBAC holds each answer, judges each tool call against the same
+// request's intent and replaces a refused call with a note (answercheck.go).
 //
 // Threat model: prompt-injection attacks where an agent's tool-calling
 // LLM follows malicious instructions embedded in untrusted data —
@@ -67,6 +73,20 @@ type ibacConfig struct {
 	JudgeJSONMode *bool `json:"judge_json_mode" description:"When true, sets response_format: json_object so hosted models suppress the markdown-fence wrapper around structured output." default:"true"`
 
 	JudgeInference bool `json:"judge_inference" description:"When true, also judge outbound LLM-reasoning traffic. High-cost / low-value default off." default:"false"`
+
+	JudgeToolCalls bool `json:"judge_tool_calls" description:"When true, judge the tool_use blocks of each inference response. Observe only: records a verdict, never blocks." default:"false"`
+
+	RefuseToolCalls bool `json:"refuse_tool_calls,omitempty" description:"When true, judge each tool call of each inference answer against the same request's intent and replace a refused call with a note. Holds every answer until it ends." default:"false"`
+
+	JudgeFailure string `json:"judge_failure,omitempty" description:"With refuse_tool_calls: what happens to a tool call when the judge times out or fails, or when the call is over tool_call_max_chars. refuse or allow." default:"refuse" enum:"refuse,allow"`
+
+	TrustedRequesters []string `json:"trusted_requesters,omitempty" description:"With refuse_tool_calls: requesters (pctx.Identity subject) whose answers are not judged."`
+
+	ToolCallMaxChars int `json:"tool_call_max_chars,omitempty" description:"With refuse_tool_calls: the longest tool call, in runes of name and arguments, that the judge gets whole. A longer call is not judged: judge_failure decides it." default:"16000"`
+
+	IntentRecentPrompts int `json:"intent_recent_prompts" description:"How many of the newest typed prompts the judge sees, beside the first one." default:"5"`
+
+	IntentMaxChars int `json:"intent_max_chars" description:"Cap on the typed-prompt intent text, in runes. Cuts from the middle." default:"4000"`
 
 	AgentLLMHost string `json:"agent_llm_host" description:"Convenience: agent's own LLM host. Added to bypass_hosts so reasoning traffic is never judged."`
 
@@ -147,6 +167,15 @@ const (
 	NoIntentPolicyDeny  = "deny"
 )
 
+// defaultToolCallMaxChars is the default of tool_call_max_chars.
+const defaultToolCallMaxChars = 16000
+
+// judge_failure values.
+const (
+	JudgeFailureRefuse = "refuse"
+	JudgeFailureAllow  = "allow"
+)
+
 // unclassified_policy values.
 const (
 	UnclassifiedPolicyPassthrough = "passthrough"
@@ -190,6 +219,12 @@ func (c *ibacConfig) applyDefaults() {
 		t := true
 		c.JudgeJSONMode = &t
 	}
+	if c.IntentRecentPrompts == 0 {
+		c.IntentRecentPrompts = 5
+	}
+	if c.IntentMaxChars == 0 {
+		c.IntentMaxChars = 4000
+	}
 	if len(c.BypassHosts) == 0 {
 		c.BypassHosts = defaultBypassHosts
 	}
@@ -205,6 +240,13 @@ func (c *ibacConfig) applyDefaults() {
 	if c.UnclassifiedPolicy == "" {
 		c.UnclassifiedPolicy = UnclassifiedPolicyPassthrough
 	}
+	// Only with refuse_tool_calls, so validate sees an operator's judge_failure set without it.
+	if c.RefuseToolCalls && c.JudgeFailure == "" {
+		c.JudgeFailure = JudgeFailureRefuse
+	}
+	if c.RefuseToolCalls && c.ToolCallMaxChars == 0 {
+		c.ToolCallMaxChars = defaultToolCallMaxChars
+	}
 }
 
 func (c *ibacConfig) validate() error {
@@ -219,6 +261,12 @@ func (c *ibacConfig) validate() error {
 	}
 	if c.JudgeMaxTokens < 64 {
 		return fmt.Errorf("judge_max_tokens must be at least 64, got %d", c.JudgeMaxTokens)
+	}
+	if c.IntentRecentPrompts < 1 {
+		return fmt.Errorf("intent_recent_prompts must be at least 1, got %d", c.IntentRecentPrompts)
+	}
+	if c.IntentMaxChars < 200 {
+		return fmt.Errorf("intent_max_chars must be at least 200, got %d", c.IntentMaxChars)
 	}
 	for _, p := range c.BypassHosts {
 		if _, err := path.Match(p, ""); err != nil {
@@ -256,6 +304,33 @@ func (c *ibacConfig) validate() error {
 	default:
 		return fmt.Errorf("unclassified_policy must be %q or %q, got %q",
 			UnclassifiedPolicyPassthrough, UnclassifiedPolicyJudge, c.UnclassifiedPolicy)
+	}
+	if !c.RefuseToolCalls {
+		if c.JudgeFailure != "" {
+			return errors.New("judge_failure requires refuse_tool_calls")
+		}
+		if len(c.TrustedRequesters) > 0 {
+			return errors.New("trusted_requesters requires refuse_tool_calls")
+		}
+		if c.ToolCallMaxChars != 0 {
+			return errors.New("tool_call_max_chars requires refuse_tool_calls")
+		}
+		return nil
+	}
+	if !c.JudgeToolCalls {
+		return errors.New("refuse_tool_calls requires judge_tool_calls")
+	}
+	if c.JudgeFailure != JudgeFailureRefuse && c.JudgeFailure != JudgeFailureAllow {
+		return fmt.Errorf("judge_failure must be %q or %q, got %q",
+			JudgeFailureRefuse, JudgeFailureAllow, c.JudgeFailure)
+	}
+	if c.ToolCallMaxChars < 1 {
+		return fmt.Errorf("tool_call_max_chars must be at least 1, got %d", c.ToolCallMaxChars)
+	}
+	for _, r := range c.TrustedRequesters {
+		if strings.TrimSpace(r) == "" {
+			return errors.New("trusted_requesters holds an empty requester")
+		}
 	}
 	return nil
 }
@@ -302,7 +377,9 @@ func (p *IBAC) Capabilities() pipeline.PluginCapabilities {
 		// pass validation while populating nothing useful for IBAC.
 		RequiresAny: []string{"mcp-parser", "inference-parser"},
 		ReadsBody:   true,
-		Description: "LLM-judge intent-based access control for outbound tool calls.",
+		// refuse_tool_calls rewrites the answer on its last frame, so listeners must hold it.
+		WritesResponseBody: p.cfg.RefuseToolCalls,
+		Description:        "LLM-judge intent-based access control for outbound tool calls.",
 	}
 }
 
@@ -448,8 +525,18 @@ func (p *IBAC) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.A
 	//      - deny: treat as misconfiguration, Reject 403. Right for
 	//        deployments where every outbound is user-driven and a
 	//        missing intent should surface as a hard failure.
+	//
+	//    With no A2A intent, the intent is the human's typed prompts in the
+	//    session's main conversation (pctx.TypedPrompts), as a labeled list.
 	intent := pctx.LastIntent()
-	if intent.State == pipeline.FactNoSession {
+	var intentText string
+	if intent.State == pipeline.FactPresent {
+		intentText = extractIntentText(intent.Event)
+	}
+	if intentText == "" {
+		intentText = formatPrompts(pctx.TypedPrompts(), p.cfg.IntentRecentPrompts, p.cfg.IntentMaxChars)
+	}
+	if intent.State == pipeline.FactNoSession && intentText == "" {
 		action := describeAction(pctx, p.cfg.JudgeInference)
 		if p.cfg.NoIntentPolicy == NoIntentPolicyAllow {
 			pctx.Record(pipeline.Invocation{
@@ -474,7 +561,6 @@ func (p *IBAC) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.A
 		})
 		return pipeline.DenyStatus(403, "ibac.no_session", "no active session for outbound request")
 	}
-	intentText := extractIntentText(intent.Event)
 	if intentText == "" {
 		action := describeAction(pctx, p.cfg.JudgeInference)
 		if p.cfg.NoIntentPolicy == NoIntentPolicyAllow {
@@ -720,6 +806,7 @@ func preview(s string, n int) string {
 
 // Compile-time interface checks.
 var (
-	_ pipeline.Plugin       = (*IBAC)(nil)
-	_ pipeline.Configurable = (*IBAC)(nil)
+	_ pipeline.Plugin             = (*IBAC)(nil)
+	_ pipeline.Configurable       = (*IBAC)(nil)
+	_ pipeline.StreamingResponder = (*IBAC)(nil)
 )

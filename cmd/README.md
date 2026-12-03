@@ -1,7 +1,20 @@
 # Cortex binaries
 
-Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` TUI.
+Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` shim.
 The table below shows which are published.
+
+`cortex` carries the agentop commands as well: `cortex <command>` runs
+[`agentop/cli`](agentop/cli/), the TUI and the setup, service, doctor, update,
+configure, cost and export commands. `agentop` is a small shim that execs
+`cortex "$@"`, so every existing `agentop …` command, script and service unit
+keeps working. One binary means one version number: two of them could disagree about
+each other, and did — see
+[issue #2304](https://github.com/rossoctl/cortex/issues/2304).
+
+The shim finds its `cortex` beside itself first and then on `PATH`. Beside first is
+what makes `install.sh` work: it stages both binaries in one directory and runs the
+staged `agentop setup --from <stage>` from inside it, before anything is on `PATH`.
+
 Proxy and envoy each pin one deployment shape and refuse a mismatching
 `mode:` at boot. Mode is selected at
 build time by which binary you run, not at runtime via a flag. The `authbridge-lite`
@@ -16,15 +29,23 @@ tags, `cpex` is `cortex` built with cgo and the `cpex` tag (see
 |---|---|---|---|---|
 | [`cortex/`](cortex/) | `proxy-sidecar` (default) | HTTP forward + reverse proxies | full, incl. parsers (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge` |
 | [`cortex-envoy/`](cortex-envoy/) | `envoy-sidecar` | gRPC ext_proc on `:9090` (hooked into Envoy) | full | `ghcr.io/rossoctl/cortex/authbridge-envoy` |
+| `cortex-extproc` _(image of `cortex-envoy`; `cmd/cortex-envoy/Dockerfile.extproc`)_ | `envoy-sidecar` | gRPC ext_proc on `:9090` (a platform runs its own Envoy) | the `envoy` profile | `ghcr.io/rossoctl/cortex/cortex-extproc`. cortex-envoy alone, distroless static, no Envoy and no shell. The name follows the product, because no other repository selects it by name yet. `authbridge-envoy` does not change |
 | `authbridge-lite` _(build variant of `cortex`)_ | `proxy-sidecar` | HTTP forward + reverse proxies | lite — `cortex` built with the `lite` profile, a sidecar minimum (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge-lite` |
 | `authbridge-cpex` _(build variant of `cortex`; [`cortex-cpex/`](cortex-cpex/) holds its Dockerfile and FFI pins)_ | `proxy-sidecar` | HTTP forward + reverse proxies | the `cpex` profile: sidecar plugins + `cpex` (needs cgo; links `libcpex_ffi.a` from the CPEX release pinned in `CPEX_FFI_VERSION`) | `ghcr.io/rossoctl/cortex/authbridge-cpex` |
-| [`agentop/`](agentop/) | n/a | n/a | n/a | not published as an image; released as a standalone binary by `release-binaries.yaml` |
+| [`agentop/`](agentop/) — the shim; [`agentop/cli/`](agentop/cli/) is the commands, linked into `cortex` | n/a | n/a | n/a | not published as an image; released as a binary by `release-binaries.yaml` |
 
 Each sidecar binary directory contains `main.go`, `go.mod`/`go.sum`,
 `Dockerfile`, and `entrypoint.sh`; `agentop/` has neither a Dockerfile nor an
 entrypoint, since it ships as a binary rather than an image, and `cortex-cpex/`
 has no Go code — only the image's `Dockerfile`, `entrypoint.sh` and the
-`CPEX_FFI_*` pins. The images carry the authbridge
+`CPEX_FFI_*` pins. `cortex/go.mod` replaces `github.com/rossoctl/cortex/cmd/agentop`
+with `../agentop`, as it does `core`: CI and the Dockerfiles build with `GOWORK=off`,
+where only the replace resolves it.
+
+The agentop commands add about 9 MB to every `cortex` build, the images included —
+mostly `sigstore-go`, which `agentop update` uses to verify a release's provenance.
+Against that, a laptop installs one 74 MB binary and a 2 MB shim instead of 65 MB plus
+25 MB. The images carry the authbridge
 binary and — for the envoy variant — the Envoy proxy itself. There is
 no bundled `spiffe-helper` daemon and no `SPIRE_ENABLED` gate: SVIDs
 are fetched in-process by `core/spiffe`'s Provider over the SPIRE
@@ -42,6 +63,25 @@ The session-events API at `:9094` is documented in
 [`../docs/framework-architecture.md`](../docs/framework-architecture.md#9-config-hot-reload), and the supporting
 ConfigMap contracts in
 [`cortex-demos/CLAUDE.md`](https://github.com/rossoctl/cortex-demos/blob/main/CLAUDE.md#configmaps-and-secrets-expected-at-runtime).
+
+The [hostegress build](#hostegress-build) also starts with no `--config` when
+`MOCA_EGRESS_CONTROL_SOCK` is set, and needs no `PATH` or `HOME`. It then
+requires `MOCA_EGRESS_CONTROL_UIDS` and, as moca's own egress proxy does,
+`MOCA_EGRESS_ALLOW`, whose entries here are `host:port`. It runs a built-in
+config ([`cortex/hostegress.yaml`](cortex/hostegress.yaml)): the forward proxy
+with the egress guard on, no session store, no hot-reload, and every listener
+on a loopback port the kernel picks. Any local process can reach that forward
+proxy, beside the VM listeners. On `SIGTERM` it stops at once, as moca's
+egress proxy does: it closes every listener and open connection, then exits 0.
+The socket, the uids and the allow list have no defaults here, so whatever
+starts it sets each one explicitly. It warns at startup naming any other
+`MOCA_EGRESS_` variable that is set, such as moca's resolver or permitted
+CIDRs, since this config reads none of them.
+
+Every `cortex` build sends systemd `READY=1` once it serves, when
+`NOTIFY_SOCKET` is set, so it can run as a `Type=notify` unit. Under
+`--supervise` the proxy child sends it, so such a unit needs
+`NotifyAccess=all`.
 
 ## Ports
 
@@ -122,6 +162,22 @@ local single-host setups typically pin them all to `127.0.0.1`. `cortex
   minimum). Same listener layout, but without parsers/OPA — agentop
   will only see denial events and basic auth-level invocations, not
   full A2A/MCP/Inference protocol context.
+
+## hostegress build
+
+`hostegress` is `cortex` built with the `hostegress` profile: the shared egress
+proxy on a MOCA host. It is the one build that links the moca driver
+(`include_driver_moca`), the VM control channel that
+[`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md) describes, and
+it carries `static-inject`. CI builds and tests it, and runs moca's egress
+conformance suite against it (see
+[`scripts/moca-conformance/`](../scripts/moca-conformance/));
+nothing publishes it yet.
+The channel runs on Unix only: a non-Unix `hostegress` build exits at startup
+when `MOCA_EGRESS_CONTROL_SOCK` is set. Every other `cortex` build ignores
+the VM control channel's variables (`MOCA_EGRESS_CONTROL_*`, `MOCA_TENANCY`,
+`MOCA_EGRESS_MAX_*`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
+set.
 
 ## cpex builds
 

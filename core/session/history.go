@@ -100,6 +100,7 @@ func (s *Store) Clear() int {
 	n := len(s.sessions)
 	s.sessions = make(map[string]*entry)
 	s.activeID = ""
+	s.withheld = nil // a clear also clears the archive's opt-out marks
 	// nil, as a store nothing has claimed from holds them; every writer allocates on first use.
 	for _, r := range s.recorders {
 		if c, ok := r.(Clearer); ok {
@@ -186,10 +187,14 @@ func (s *Store) withPriorLocked(sum *SessionSummary, id string, sess *entry) {
 	// bound, whichever side it was.
 	cost, avoided := sess.cost, sess.avoided
 	cost.Add(f.cost.Micros)
-	avoided.Add(f.avoided.Micros)
+	avoided.Merge(f.avoided)
+	// The entry's keep-alive spend is not over its events and the archive holds none (see
+	// SessionSummary.KeepAliveMicros), so it goes on top as ListSessions put it.
+	avoided.Merge(sess.keepAlive)
+	avoided.Merge(sess.detached)
 	cost.Saturated = cost.Saturated || f.cost.Saturated
-	avoided.Saturated = avoided.Saturated || f.avoided.Saturated
-	sum.CostMicros, sum.AvoidedMicros = cost.Micros, avoided.Micros
+	sum.CostMicros = cost.Micros
+	avoided.setOn(sum)
 	sum.Saturated = cost.Saturated || avoided.Saturated
 	// THE UNIT COUNTS, NOT THE RENDERED LISTS: currenciesOf renders dollars-only as nil, so a union
 	// of two rendered lists would drop "USD" from a session priced in dollars on one side only.

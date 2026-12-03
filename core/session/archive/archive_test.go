@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -527,7 +526,7 @@ func TestArchive_ENOSPCPausesUntilTheNextRetentionPass(t *testing.T) {
 	first := true
 	a.segHook = func(w *segmentWriter) {
 		if first {
-			w.out.w, first = failWriter{syscall.ENOSPC}, false
+			w.out.w, first = failWriter{diskFullErr}, false
 		}
 	}
 	r := newRecorder(a)
@@ -546,6 +545,24 @@ func TestArchive_ENOSPCPausesUntilTheNextRetentionPass(t *testing.T) {
 	tick(a)
 	if a.Stats().Paused {
 		t.Fatal("the retention pass did not resume the archive")
+	}
+}
+
+// A segment's writes are buffered, so a full disk often shows first when the segment closes (an
+// idle close, a rotation, the end of an import). That pauses the archive too, as a failed append
+// does (from the review: only an append's failure paused it).
+func TestArchive_AFullDiskAtACloseAlsoPauses(t *testing.T) {
+	a := openTest(t, t.TempDir(), newClock())
+	defer a.Close()
+	a.segHook = func(w *segmentWriter) { w.out.w = failWriter{diskFullErr} }
+	newRecorder(a).record("s1", synthSession(70, 1, 16)...)
+	settle(a)
+	if a.Stats().Paused {
+		t.Fatal("paused before the close: the event was not buffered, so this test shows nothing")
+	}
+	a.inWriter(func() { a.closeWriter(a.sessions["s1"]) })
+	if !a.Stats().Paused {
+		t.Fatal("a full disk at a segment's close did not pause the archive")
 	}
 }
 

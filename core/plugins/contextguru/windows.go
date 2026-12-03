@@ -1,0 +1,274 @@
+package contextguru
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/rossoctl/context-guru/agent"
+	cgcomponents "github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/lifecycle"
+	"github.com/rossoctl/context-guru/models"
+	"github.com/rossoctl/context-guru/models/litellm"
+	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/cost/pricing"
+	"github.com/rossoctl/cortex/core/pipeline"
+)
+
+// componentsModeFor maps the pipeline's error policy to context-guru's operating mode. A plugin
+// dispatched under on_error: observe runs on a copy whose output is discarded, so it reports
+// components.ModeObserve; otherwise the zero value, which the library reads as components.ModeSync.
+// It is set on apply.Opts (OnRequest) and lifecycle.Fin (finishEngine), the same detector the
+// plugin's other observe-mode branches use (cortex#2280 item 6).
+func componentsModeFor(pctx *pipeline.Context) cgcomponents.Mode {
+	if pctx.Observing() {
+		return cgcomponents.ModeObserve
+	}
+	return ""
+}
+
+// windowsConfig says where the plugin learns a model's context window. The engine needs it for
+// every fraction-of-window trigger — cache_aware_summarizer's shipped 0.9 among them — and
+// declines any such trigger unless the window is EXACT (Trigger.FracResolvable). Before this
+// existed the plugin passed no window at all, so those triggers could never fire in Cortex.
+type windowsConfig struct {
+	// ModelInfo is "litellm" (the LiteLLM public price/window map, fetched in the background
+	// and cached) or "off" (no network; only Windows and the engine's built-in table, which is
+	// never exact). Unset, it is "litellm" on a local install and "off" anywhere else, so a pod
+	// does not fetch from the public internet unless its config asks: see buildWindows.
+	ModelInfo string `json:"model_info"`
+	// ModelInfoURL overrides the map's URL. Empty means the public map. Setting it with
+	// ModelInfo unset turns the map on everywhere: the operator pointed the plugin at one.
+	ModelInfoURL string `json:"model_info_url"`
+	// Windows maps a model id, as the request names it, to its window in tokens. Checked first,
+	// and treated as exact: the operator wrote it for this model.
+	Windows map[string]int `json:"windows"`
+}
+
+// fixedWindows is the operator's own table. Exact by construction.
+type fixedWindows map[string]int
+
+func (f fixedWindows) Window(_ context.Context, model string) (int, bool) {
+	w, ok := f[strings.ToLower(strings.TrimSpace(model))]
+	return w, ok && w > 0
+}
+
+func (f fixedWindows) WindowExact(ctx context.Context, model string) (int, bool, bool) {
+	w, ok := f.Window(ctx, model)
+	return w, ok, ok
+}
+
+// buildWindows returns the resolver chain: the operator's table, then the LiteLLM map when it is
+// on (modelInfoOn), then the engine's built-in table as an inexact last resort.
+func buildWindows(c windowsConfig, local bool) models.Resolver {
+	chain := models.Chain{}
+	if len(c.Windows) > 0 {
+		f := make(fixedWindows, len(c.Windows))
+		for k, v := range c.Windows {
+			f[strings.ToLower(strings.TrimSpace(k))] = v
+		}
+		chain = append(chain, f)
+	}
+	if modelInfoOn(c, local) {
+		// A standalone client on the plugin's model transport, so on a local install the fetch
+		// ignores HTTPS_PROXY (which points at Cortex itself there) and is not routed back through
+		// this proxy (modelTransport). The map refreshes in the background, so a lookup never waits
+		// on the network; until the first fetch lands the chain falls through and the fraction
+		// triggers decline, which is the safe direction.
+		chain = append(chain, litellm.New(c.ModelInfoURL,
+			&http.Client{Timeout: 30 * time.Second, Transport: modelTransport(local)}, 0))
+	}
+	return append(chain, models.DefaultStatic())
+}
+
+// modelInfoOn says whether the LiteLLM map is fetched. An explicit model_info wins: "off" turns it
+// off, anything else on. Unset, a model_info_url turns it on, and otherwise it is on only on a
+// local install: every pod fetching the public map on its first gated request (and again after
+// every hot reload) is network egress a cluster operator did not ask for.
+func modelInfoOn(c windowsConfig, local bool) bool {
+	switch v := strings.TrimSpace(c.ModelInfo); {
+	case v != "":
+		return !strings.EqualFold(v, "off")
+	case strings.TrimSpace(c.ModelInfoURL) != "":
+		return true
+	default:
+		return local
+	}
+}
+
+// windowFor resolves the request's model window. exact is false whenever the answer came from a
+// guess, which keeps every fraction trigger declining rather than firing on it.
+func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (window int, exact bool) {
+	inf := pctx.Extensions.Inference
+	if p.windows == nil || inf == nil || inf.Model == "" {
+		return 0, false
+	}
+	w, ex, ok := models.ExactWindow(p.windows, ctx, inf.Model)
+	if !ok {
+		return 0, false
+	}
+	return w, ex
+}
+
+// compactionPointFor is apply.Opts.CompactionPoint and CompactionPointSource: C in provider-billed
+// tokens, where the conversation's OWN compaction mechanism acts, resolved through the library's
+// one entry point for the choice (lifecycle.CompactionSource.For) rather than a Cortex port of the
+// proxy's compactionPointFor (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
+//
+// UserSettings is false: Cortex does not read a client's own settings files (Claude Code's
+// settings.json, Bob's, Codex's config.toml) the way a local context-guru proxy install does, so
+// there is no Settings/BobWindow to pass either. That leaves Operator (this plugin's own window
+// table) and the built-in bootstrap table as the only sources, same as before this field existed.
+func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
+	inf := pctx.Extensions.Inference
+	if inf == nil || inf.Model == "" {
+		return 0, ""
+	}
+	cl := agent.Identify(pctx.Headers)
+	cp := lifecycle.CompactionSource{Operator: p.windows}.For(ctx, cl, inf.Model, window)
+	return cp.Tokens(window), string(cp.Source)
+}
+
+// resolverPricer adapts Cortex's own rate table (pricing.Resolver, the card cortexDispatcher.Price
+// already bills the keep-alive ping with) to the engine's modelinfo.Pricer, so
+// lifecycle.RequestRates builds SelfRates and RatesFor from it. The tier flattening and the
+// TokenRates shape are the library's (lifecycle.RatesOf); this is the one piece that is Cortex's
+// own — naming where its rates come from (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
+type resolverPricer struct {
+	res      pricing.Resolver
+	endpoint string
+}
+
+func (r resolverPricer) Price(_ context.Context, model string) (models.Price, bool) {
+	if r.res == nil || model == "" {
+		return models.Price{}, false
+	}
+	// Unflattened, via the optional RawResolver capability, so a long-context line survives as a
+	// models.Price.Tiers entry instead of being resolved away at the base tier (Resolve's own
+	// promptTotal=0 would otherwise silently halve a tiered model's rates for the component —
+	// must-fix review on #2238). A Resolver without the capability falls back to the one flattened
+	// tier, same as before this fix. Validity is rates.For(TierInput) below, same as before: a
+	// stub Resolver (fixedResolver in dispatcher_test.go) reports no provenance of its own.
+	rates := resolveRaw(r.res, r.endpoint, model)
+	in, ok := rates.For(pricing.TierInput)
+	if !ok {
+		return models.Price{}, false
+	}
+	out, _ := rates.For(pricing.TierOutput)
+	read, _ := rates.For(pricing.TierCacheRead)
+	write, ok := rates.For(pricing.TierCacheWrite)
+	if !ok {
+		write = in
+	}
+	pr := models.Price{Input: in, Output: out, CacheRead: read, CacheWrite: write}
+	return withTiers(pr, rates.Thresholds), true
+}
+
+// resolveRaw is res.Resolve, unflattened when the Resolver can (pricing.RawResolver); else the
+// one tier Resolve itself would have picked at promptTotal=0 (the lowest, or the only, tier).
+func resolveRaw(res pricing.Resolver, endpoint, model string) pricing.Rates {
+	if raw, ok := res.(pricing.RawResolver); ok {
+		rates, _ := raw.ResolveRaw(endpoint, model)
+		return rates
+	}
+	rates, _ := res.Resolve(endpoint, model, 0)
+	return rates
+}
+
+// withTiers copies pricing.Rates.Thresholds onto pr.Tiers, bounded by len(pr.Tiers) (the engine's
+// fixed tier count). A threshold rate the table left unset (ContextThreshold.Set false) keeps its
+// models.PriceTier field at 0, which modelinfo.Price.At already reads as "use the base rate" —
+// the same fallback ContextThreshold's own doc states for an unset tier.
+func withTiers(pr models.Price, thresholds []pricing.ContextThreshold) models.Price {
+	for i := range thresholds {
+		if i >= len(pr.Tiers) {
+			break
+		}
+		th := thresholds[i]
+		pr.Tiers[i].AbovePromptTokens = int64(th.AbovePromptTokens)
+		if th.Set[pricing.TierInput] {
+			pr.Tiers[i].Input = th.Rate[pricing.TierInput]
+		}
+		if th.Set[pricing.TierOutput] {
+			pr.Tiers[i].Output = th.Rate[pricing.TierOutput]
+		}
+		if th.Set[pricing.TierCacheRead] {
+			pr.Tiers[i].CacheRead = th.Rate[pricing.TierCacheRead]
+		}
+		if th.Set[pricing.TierCacheWrite] {
+			pr.Tiers[i].CacheWrite = th.Rate[pricing.TierCacheWrite]
+		}
+	}
+	return pr
+}
+
+// requestRatesFor is apply.Opts.SelfRates and RatesFor: the request's own model's rates, and a
+// lookup by any named model, both from the same card the dashboard bills with
+// (lifecycle.RequestRates). selfCtx and forCtx are the same context here: this plugin has only
+// the one.
+func (p *ContextGuru) requestRatesFor(ctx context.Context, pctx *pipeline.Context) (self cgcomponents.TokenRates, byModel func(string) cgcomponents.TokenRates) {
+	inf := pctx.Extensions.Inference
+	model := ""
+	if inf != nil {
+		model = inf.Model
+	}
+	pr := resolverPricer{res: p.rates, endpoint: pctx.Host}
+	return lifecycle.RequestRates(ctx, ctx, pr, model)
+}
+
+// finishEngine runs context-guru's steps after a response (lifecycle.Finish), with the session and
+// thread the engine used on this request's OnRequest (cgThread). The engine reads every one of
+// them back under that pair (apply.Opts.ThreadOf's host contract), so OnFinish must write them
+// under it too:
+//
+//   - It releases a cache-aware summary that the turn deferred
+//     (offload.ResolveDeferredCacheAwareSummary). This plugin sets Ctx.PrefixAsk on Anthropic, and
+//     without this call such a summary waits for the thread's next request or a fallback timer.
+//     The caller runs stashSent first, because the summary's side call reads this turn's stashed
+//     body.
+//   - It runs the warm sweep's question, if the trigger registered one (offload.ResolveWarmQuestion).
+//   - When the response has usage, it keeps the billed input for the next turn, under the session
+//     and under the thread. The size trigger reads only the thread's figure
+//     (Ctx.PrevBilledInputThread, Trigger.FracResolvable). Without it the trigger declines on
+//     every turn, and cache_aware_summarizer never fires (#2130). Billed input is fresh + cache
+//     read + cache write: the ruler a context window is stated in.
+//
+// A request the engine did not run on (no cgThread) has nothing to finish.
+func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
+	th := pipeline.GetState[cgThread](pctx, cgThreadStateKey)
+	if th == nil {
+		return
+	}
+	var billed int64
+	cacheRead := 0
+	inf := pctx.Extensions.Inference
+	if inf != nil {
+		billed = int64(inf.InputTokens) + int64(inf.CacheReadTokens) + int64(inf.CacheWriteTokens)
+		cacheRead = inf.CacheReadTokens
+	}
+	// The request ratio the accountant priced this turn with, kept for the thread's next turn
+	// (cortex#2280 item 5). 0, 0 when the accountant booked no figure for the request (no usage,
+	// or a ratio out of range or capped): lifecycle.Finish then keeps the thread's last ratio.
+	ratio, _ := accounting.RequestRatioOf(pctx)
+	// Read back, not recomputed: componentsModeFor(pctx) would read pctx.Observing(), which is
+	// always false here. OnFinish dispatches with no policy of its own (dispatchFinish does not set
+	// pctx's currentPolicy), so a request actually running under on_error: observe would otherwise
+	// silently report ModeSync to lifecycle.Finish too (cortex#2280 item 6, must-fix review).
+	mode := cgcomponents.Mode("")
+	if m := pipeline.GetState[cgMode](pctx, cgModeStateKey); m != nil {
+		mode = m.mode
+	}
+	lifecycle.Finish(lifecycle.Fin{
+		Store:       p.store,
+		Mode:        mode,
+		Session:     th.session,
+		ThreadID:    th.id,
+		UsageOK:     inf != nil && pctx.StatusCode < 400 && billed > 0,
+		Billed:      billed,
+		RatioTokens: ratio.Tokens,
+		RatioBytes:  ratio.Bytes,
+		Forwarded:   pctx.StatusCode >= 200 && pctx.StatusCode < 300,
+		CacheRead:   cacheRead,
+	})
+}

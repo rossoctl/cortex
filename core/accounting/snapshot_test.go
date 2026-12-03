@@ -2,7 +2,9 @@ package accounting
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -144,11 +146,247 @@ func TestSnapshot_CorruptIgnored(t *testing.T) {
 	}
 }
 
+// TestSnapshot_SiblingsSurviveARestart: a sibling known before a restart is still known after
+// one, from the snapshot file (context-guru#1603). Without it, a missed sibling overstates a
+// keep-alive rescue right after every restart.
+func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "accountant-state.json")
+	now := pingT0.Add(time.Minute)
+	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
+	fwdB, bpsB := parsed(t, subagentBody("task B"))
+	h.siblings.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = again.Close() })
+	fwdA, bpsA := parsed(t, subagentBody("task A"))
+	if got := again.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+		t.Error("a restart lost b's sibling entry")
+	}
+}
+
+// TestSnapshot_SiblingsSurviveAnOverCapState: an over-cap tracker state is the ordinary case the
+// cap exists for (snapshotMaxBytes's own doc comment), not a corner case, so it must not starve
+// the siblings of their share of the file (review finding on PR #2275: budgeting the state first
+// left the siblings almost nothing as soon as the state alone was over the cap).
+func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	h := hostWithThreads(t, path, "s-old", "s-mid", "s-new")
+	full, err := h.trackers.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd, bps := parsed(t, subagentBody("task"))
+	h.siblings.enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps, false)
+
+	prev := snapshotMaxBytes
+	// A file cap whose state budget, by itself, is a couple of threads short of the full state:
+	// the state is over the cap, the normal case the cap exists for.
+	snapshotMaxBytes = base64.StdEncoding.EncodedLen(len(full)-3) + snapshotFileOverhead
+	t.Cleanup(func() { snapshotMaxBytes = prev })
+	if err := h.save(); err != nil {
+		t.Fatalf("save over the state cap: %v", err)
+	}
+
+	again := New(Options{SnapshotPath: path, Now: h.now})
+	t.Cleanup(func() { _ = again.Close() })
+	fwdA, bpsA := parsed(t, subagentBody("task A"))
+	if got := again.siblings.sharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+		t.Error("the sibling was starved by an over-cap tracker state")
+	}
+}
+
+// TestSnapshot_SiblingsOverTheCapAreTrimmed: the sibling store is bounded by entry count
+// (siblingsCap), not by size, and each entry holds a whole forwarded Body, so it can push the
+// saved file past snapshotMaxBytes on its own, even with an empty tracker state (review finding
+// on PR #2275). save must trim it the same way it trims the tracker state, not skip the cap.
+func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	now := pingT0.Add(time.Minute)
+	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = h.Close() })
+
+	fwd, bps := parsed(t, subagentBody("task"))
+	for i := range 20 {
+		h.siblings.enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, false)
+	}
+	full, err := json.Marshal(h.siblings.export(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logs := captureWarn(t)
+	prev := snapshotMaxBytes
+	// A file cap with room for only about half the siblings, on top of the (empty) tracker state.
+	snapshotMaxBytes = snapshotFileOverhead + len(full)/2
+	t.Cleanup(func() { snapshotMaxBytes = prev })
+	for i := 0; i < 3; i++ {
+		if err := h.save(); err != nil {
+			t.Fatalf("save over the siblings cap: %v", err)
+		}
+	}
+	if n := strings.Count(logs.String(), "over its share of the snapshot's size limit"); n != 1 {
+		t.Errorf("%d WARNs for three saves over the siblings cap, want 1:\n%s", n, logs)
+	}
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > int64(snapshotMaxBytes) {
+		t.Fatalf("the saved file is %d bytes, over the %d cap", fi.Size(), snapshotMaxBytes)
+	}
+
+	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = again.Close() })
+	if n := again.siblings.len(); n == 0 || n >= 20 {
+		t.Errorf("restored siblings = %d, want some but fewer than 20 (trimmed)", n)
+	}
+	// The host's own memory still holds every entry: only the file was trimmed.
+	if n := h.siblings.len(); n != 20 {
+		t.Errorf("host's own memory holds %d siblings, want all 20", n)
+	}
+}
+
 func TestSnapshot_MissingFileIsSilent(t *testing.T) {
 	logs := captureWarn(t)
 	h := New(Options{SnapshotPath: filepath.Join(t.TempDir(), "accountant-state.json")})
 	t.Cleanup(func() { _ = h.Close() })
 	if logs.Len() != 0 {
 		t.Errorf("a first start logged:\n%s", logs)
+	}
+}
+
+// The periodic save is skipped when nothing changed: the library's Snapshot holds its tracker
+// lock for the whole marshal. A record marks the state changed; an idle host does not.
+func TestSnapshot_OnlyARecordMarksTheStateChanged(t *testing.T) {
+	h := New(Options{})
+	t.Cleanup(func() { _ = h.Close() })
+	if h.dirty.Load() {
+		t.Fatal("a new host is marked changed")
+	}
+	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 200, coldUsage())
+	if _, ok := h.Compute(pctx); !ok {
+		t.Fatal("no Result")
+	}
+	if !h.dirty.Load() {
+		t.Error("a priced request did not mark the state changed")
+	}
+}
+
+// hostWithThreads is a Host at path with one priced request on each session, each a minute
+// after the one before, so the sessions' threads are ordered oldest to newest.
+func hostWithThreads(t *testing.T, path string, sessions ...string) *Host {
+	t.Helper()
+	at := time.Now().Add(-time.Hour)
+	h := New(Options{SnapshotPath: path, Now: func() time.Time { return at }})
+	t.Cleanup(func() { _ = h.Close() })
+	for _, s := range sessions {
+		at = at.Add(time.Minute)
+		pctx := request(t, h, s, "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi"), ops: []accountant.Operation{pruneOp()}}, 200, coldUsage())
+		if _, ok := h.Compute(pctx); !ok {
+			t.Fatalf("%s: no Result", s)
+		}
+	}
+	return h
+}
+
+// Over snapshotMaxBytes the threads seen longest ago are left out of the file, and what is kept is
+// a snapshot the library itself restores. The cap is on the file, whose state is base64, not on the
+// raw state. One WARN per crossing.
+func TestSnapshot_OverTheCapDropsTheOldestThreads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	h := hostWithThreads(t, path, "s-old", "s-mid", "s-new")
+	full, err := h.trackers.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logs := captureWarn(t)
+	prev := snapshotMaxBytes
+	// A file cap whose state budget is 1 to 3 bytes short of the full state: one thread too many.
+	snapshotMaxBytes = base64.StdEncoding.EncodedLen(len(full)-3) + snapshotFileOverhead
+	t.Cleanup(func() { snapshotMaxBytes = prev })
+	if b := snapshotStateBudget(snapshotMaxBytes); b >= len(full) || b < len(full)-3 {
+		t.Fatalf("state budget %d for a %d-byte state", b, len(full))
+	}
+	for i := 0; i < 3; i++ {
+		if err := h.save(); err != nil {
+			t.Fatalf("save over the cap: %v", err)
+		}
+	}
+	if n := strings.Count(logs.String(), "over its size limit"); n != 1 {
+		t.Errorf("%d WARNs for three saves over the cap, want 1:\n%s", n, logs)
+	}
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > int64(snapshotMaxBytes) {
+		t.Fatalf("the saved file is %d bytes, over the %d cap", fi.Size(), snapshotMaxBytes)
+	}
+
+	again := New(Options{SnapshotPath: path}) // restores through the library's own Restore
+	t.Cleanup(func() { _ = again.Close() })
+	if strings.Contains(logs.String(), "not usable") {
+		t.Fatalf("the trimmed file did not restore:\n%s", logs)
+	}
+	state, err := again.trackers.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state) > snapshotStateBudget(snapshotMaxBytes) {
+		t.Errorf("restored state is %d bytes, over the %d budget", len(state), snapshotStateBudget(snapshotMaxBytes))
+	}
+	if strings.Contains(string(state), "s-old") {
+		t.Error("the oldest thread was kept")
+	}
+	for _, s := range []string{"s-mid", "s-new"} {
+		if !strings.Contains(string(state), s) {
+			t.Errorf("thread %s was dropped, want it kept", s)
+		}
+	}
+	// The host's memory still holds every thread: only the file was trimmed.
+	if mem, _ := h.trackers.Snapshot(); !strings.Contains(string(mem), "s-old") {
+		t.Error("the oldest thread left memory too")
+	}
+}
+
+// A snapshot format this code does not know is never trimmed by guessing: the file is removed, so
+// a restart starts fresh.
+func TestTrimSnapshot_UnknownVersionIsRefused(t *testing.T) {
+	for _, in := range []string{`{"version":2,"threads":[]}`, `{"version":1}`, `not json`, `{"version":1,"threads":[1]}`} {
+		if _, _, err := trimSnapshot([]byte(in), 1<<20); err == nil {
+			t.Errorf("trimSnapshot(%s) = no error, want a refusal", in)
+		}
+	}
+}
+
+func TestSnapshot_UntrimmableOverTheCapRemovesTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	h := hostWithThreads(t, path, "s1")
+	if err := h.save(); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureWarn(t)
+	prevMax, prevTrim := snapshotMaxBytes, trimSnapshotFn
+	snapshotMaxBytes = 10
+	trimSnapshotFn = func([]byte, int) ([]byte, int, error) {
+		return nil, 0, fmt.Errorf("snapshot version 2, can trim only 1")
+	}
+	t.Cleanup(func() { snapshotMaxBytes, trimSnapshotFn = prevMax, prevTrim })
+	for i := 0; i < 2; i++ {
+		if err := h.save(); err != nil {
+			t.Fatalf("save: %v", err)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the old file is still there (err %v), want it removed", err)
+	}
+	if n := strings.Count(logs.String(), "could not be trimmed"); n != 1 {
+		t.Errorf("%d WARNs for two saves, want 1:\n%s", n, logs)
 	}
 }

@@ -1011,6 +1011,13 @@ func TestValidateReloadable_RefusesTLSBridgeAndSPIFFEEdits(t *testing.T) {
 		t.Errorf("error doesn't mention tls_bridge.*: %v", err)
 	}
 
+	// The same for passthrough_hosts_extra (#2149), the key an operator adds a host to.
+	active = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled"}}
+	next = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", PassthroughHostsExtra: []string{"b.example.com"}}}
+	if err := validateReloadable(active, next); err == nil {
+		t.Fatal("a passthrough_hosts_extra edit was accepted")
+	}
+
 	// An unchanged tls_bridge block is fine.
 	active = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", PassthroughHosts: []string{"a.example.com"}}}
 	next = &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", PassthroughHosts: []string{"a.example.com"}}}
@@ -1418,5 +1425,45 @@ func TestValidateAccounting(t *testing.T) {
 		if !c.refused && err != nil {
 			t.Errorf("%s: refused: %v", c.name, err)
 		}
+	}
+}
+
+// accounting.subscription_weights are read once, when the accountant host is built, so a reload
+// that changes them is refused rather than accepted and not applied. Compared as resolved: an
+// absent block and one spelling out the defaults are the same weights.
+func TestValidateReloadable_RefusesASubscriptionWeightsChange(t *testing.T) {
+	with := func(w *config.SubscriptionWeights) *config.Config {
+		return &config.Config{Accounting: &config.AccountingConfig{Enabled: "true", SubscriptionWeights: w}}
+	}
+	changed := config.DefaultSubscriptionWeights()
+	changed.Output = 4
+	if err := validateReloadable(with(nil), with(&changed)); err == nil || !strings.Contains(err.Error(), "accounting.subscription_weights") {
+		t.Errorf("changed weights: err = %v, want a refusal naming accounting.subscription_weights", err)
+	}
+	same := config.DefaultSubscriptionWeights()
+	if err := validateReloadable(with(nil), with(&same)); err != nil {
+		t.Errorf("the defaults spelled out were refused: %v", err)
+	}
+}
+
+// metrics_push.* is read once at boot, when the push starts, so an edit needs a restart — and
+// the refusal names the block, never the token.
+func TestValidateReloadable_RefusesMetricsPushEdit(t *testing.T) {
+	active := &config.Config{}
+	next := &config.Config{MetricsPush: &config.MetricsPushConfig{URL: "https://c.example", Token: "s3cret"}}
+	err := validateReloadable(active, next)
+	if err == nil {
+		t.Fatal("adding a metrics_push block was accepted")
+	}
+	if !strings.Contains(err.Error(), "metrics_push.*") || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("error = %v, want metrics_push.* and no token", err)
+	}
+	same := &config.Config{MetricsPush: &config.MetricsPushConfig{URL: "https://c.example", Token: "s3cret"}}
+	if err := validateReloadable(next, same); err != nil {
+		t.Errorf("unchanged metrics_push block was refused: %v", err)
+	}
+	other := &config.Config{MetricsPush: &config.MetricsPushConfig{URL: "https://c.example", Token: "rotated"}}
+	if err := validateReloadable(next, other); err == nil {
+		t.Error("a token change was accepted")
 	}
 }

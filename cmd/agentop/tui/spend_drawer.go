@@ -378,15 +378,15 @@ func (m *model) toggleSpendDrawer() tea.Cmd {
 	// The PANE first, because its refusal has nothing to do with height and a height message
 	// there sends the reader to resize a terminal that was never the problem.
 	if ok, why := m.spendDrawerHost(); !ok {
-		m.setFlash(why)
+		m.refuse(why)
 		return nil
 	}
 	if !m.spendStripVisible() {
-		m.setFlash("spend: no room for the band on a terminal this short")
+		m.refuse("spend: no room for the band on a terminal this short")
 		return nil
 	}
 	if m.height < spendDrawerMinHeight {
-		m.setFlash(fmt.Sprintf("spend: the breakdown needs %d rows, this terminal has %d",
+		m.refuse(fmt.Sprintf("spend: the breakdown needs %d rows, this terminal has %d",
 			spendDrawerMinHeight, m.height))
 		return nil
 	}
@@ -715,7 +715,7 @@ func spendDrawerRows(snap *usage.Snapshot, keep int) []drawerRow {
 		if out[j].label == tailLabel {
 			return true
 		}
-		return out[i].counts.CostMicros > out[j].counts.CostMicros
+		return money.SpendMicros(out[i].counts) > money.SpendMicros(out[j].counts)
 	})
 	return out
 }
@@ -1019,7 +1019,7 @@ func drawerFigures(r drawerRow) []stripFigure {
 	var amount, note, req, tokens, saved stripFigure
 	figs := []stripFigure{plainFigure(r.label).inColumn(drawerLabelWidth, true)}
 	switch {
-	case negativeCost(r.counts.CostMicros):
+	case negativeCost(money.SpendMicros(r.counts)):
 		// AN IMPOSSIBLE FIGURE IS NOT A FIGURE, and this row is where that guard was missing.
 		// The gate below admits anything with PricedRequests > 0, so a series summing negative
 		// reached formatUSDCell and printed "$-5.0000" — a credit nobody issued, in a column of
@@ -1030,10 +1030,10 @@ func drawerFigures(r drawerRow) []stripFigure {
 		// here — every request priced, and the sum still impossible — so coverage is not what is
 		// wrong and naming it would point a reader at the rate table.
 		amount = plainFigure("cost unavailable")
-	case !unitOK && (r.counts.PricedRequests > 0 || r.counts.CostMicros > 0):
+	case !unitOK && (money.HasSpend(r.counts) || money.SpendMicros(r.counts) > 0):
 		// A row in several units has no amount; see money.Mixed.
 		amount = plainFigure(money.Mixed)
-	case r.counts.PricedRequests > 0 || r.counts.CostMicros > 0:
+	case money.HasSpend(r.counts) || money.SpendMicros(r.counts) > 0:
 		// Cents, through moneyFigureTotal: this column is scanned and compared down its length,
 		// which is the side of the precision rule cents is for. It read four decimals until the
 		// sessions table moved, and a drawer at "$1.0601" under a band at "$1.06" was the same
@@ -1045,7 +1045,7 @@ func drawerFigures(r drawerRow) []stripFigure {
 		// is what put this table out of line one row at a time. The words move to the last slot,
 		// where width pressure drops them first — which is where they were always going to go.
 		// The MARKER stays on the figure, so the fact never leaves the column.
-		full := moneyFigureTotal(float64(r.counts.CostMicros)/1e6, "",
+		full := moneyFigureTotal(float64(money.SpendMicros(r.counts))/1e6, "",
 			gapOf(r.counts), r.counts.PriceableRequests, r.counts.IncompleteRequests, nil,
 			r.counts.Saturated)
 		amount = plainFigure(money.Relabel(full.compact, unit, 0))
@@ -1105,12 +1105,35 @@ func drawerFigures(r drawerRow) []stripFigure {
 	// "$1.06" would read as a second spend figure with no way to tell which is which. The word is
 	// this figure's identity rather than an explanation of it, so it is not the part that yields;
 	// the strip's own saved figure made the same argument before it was replaced.
-	if r.counts.AvoidedMicros > 0 {
+	//
+	// NET OF THE PENALTY when the operators caused one (design §5.9): "net -$0.02" can be
+	// negative, and is not floored. The gross saving and the penalty go to the row's note, with
+	// the accountant's other figures (money.AccountantLines), so the column stays one figure.
+	if r.counts.AvoidedMicros != 0 || r.counts.PenaltyMicros != 0 || r.counts.InteractionMicros != 0 {
+		label, micros := "saved ", r.counts.AvoidedMicros
+		if r.counts.PenaltyMicros != 0 || r.counts.InteractionMicros != 0 {
+			label, micros = "net ", money.NetMicros(r.counts)
+		}
 		figure := money.Mixed
 		if unitOK {
-			figure = money.Relabel(formatUSDTotalMicros(r.counts.AvoidedMicros), unit, 0)
+			figure = money.Relabel(money.Signed(micros, ""), unit, 0)
 		}
-		saved = plainFigure("saved " + figure)
+		saved = plainFigure(label + figure)
+	}
+	if unitOK {
+		var extras []string
+		for _, l := range money.AccountantLines(r.counts, unit) {
+			if l.Label == "saved" && r.counts.PenaltyMicros == 0 && r.counts.InteractionMicros == 0 {
+				continue // the saved column already says it all
+			}
+			extras = append(extras, l.Label+" "+l.Figure)
+		}
+		if len(extras) > 0 {
+			if note.full != "" {
+				extras = append([]string{note.full}, extras...)
+			}
+			note = plainFigure(strings.Join(extras, "; "))
+		}
 	}
 
 	// THE COLUMNAR SLOTS, IN ORDER, each at its own width. A slot with nothing in it still occupies
@@ -1225,7 +1248,7 @@ func rankSeriesByCost(buckets []usage.Bucket) []seriesKey {
 			if totals[label] == nil {
 				totals[label] = &event.CostSum{}
 			}
-			totals[label].Add(c.CostMicros)
+			totals[label].Add(money.SpendMicros(c))
 		}
 	}
 	out := make([]seriesKey, 0, len(totals))

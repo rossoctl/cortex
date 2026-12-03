@@ -180,7 +180,7 @@ agent by itself, so run each agent's `agentop configure <agent> enable` again, o
 opencode service get env             # if you use OpenCode: none of it should point at Cortex
 grep '\.cortex/' ~/.claude/settings.json # should print nothing: Cortex's CA variables are gone
 ls ~/.local/bin/agentop ~/.local/bin/cortex 2>/dev/null # should print nothing
-pgrep -lx cortex                     # should print nothing
+pgrep -lf '^([^ ]*/)?cortex( serve( .*)?| -.*)$' # should print nothing
 ls ~/.cortex 2>/dev/null             # should print nothing, after --purge
 ```
 
@@ -593,7 +593,8 @@ incomplete. A WebSocket turn's response is the origin's messages for the turn, o
 config inside `~/.cortex`, which is what `agentop service install` and `--local` produce. A
 config outside `~/.cortex` runs the archive only when it names a `dir`. Without one the archive
 is off, and `enabled: true` is refused with a WARN naming the reason. So a cluster cannot start
-it by mounting a volume over `~/.cortex`.
+it by mounting a volume over `~/.cortex`. A sidecar (`cortex-envoy`) keeps an archive only when
+`session.archive.dir` is set. The laptop archive does not change.
 
 Where it can run, it is on by default only while `listener.bind_loopback_only` is true, as the
 generated config sets it. That is the one setting under which [clearing it](#clearing-it) works.
@@ -703,9 +704,20 @@ curl -X DELETE http://localhost:47601/v1/sessions/<id>
 ```
 
 Neither erases the savings accountant's own per-session state: ids, content hashes and the
-billing mode, no content, in memory and in `~/.cortex/accountant-state.json`. It stays until
-newer sessions push it out (at most 10,000 threads are kept), and a state file older than 1 hour
-is not read at startup (see [session-api.md](session-api.md#delete-v1sessions)).
+billing mode, no content, in memory and in `~/.cortex/accountant-state.json`, plus the
+keep-alive keeper's entries, which hold the caller's credential and the thread's last request
+body (the whole conversation), both masked, context-guru's incoming-model credential holds, and
+its forwarded-body stash. A keeper entry goes within 12 minutes with no particular wait, 16
+waiting on a person, or 36 waiting on its own tool call (the engine's wait plan raises the ping
+count for the wait; its background-wait count never applies here, since Cortex gives it no
+open-task data), or within 118 minutes (never more than 236) on a thread billed at the 1-hour
+tier. The incoming-model holds (one per distinct host+credential, shared across every session
+on it) are masked too, and go within 2h10m of their last use, on a timer, whether or not a later
+request arrives. The forwarded-body stash DOES hold content — the last body sent upstream, for up
+to 16 threads and 96 MiB total — evicted only when a newer thread's body needs the room, not on
+a timer. The rest stays until newer sessions push it out (at most 10,000 threads are
+kept), and a state file older than 1 hour is not read at startup (see
+[session-api.md](session-api.md#delete-v1sessions)).
 
 Either is refused — a 403 saying why — unless the request names a loopback host
 (`localhost`, `127.0.0.1` or `[::1]`), carries no `Origin` header, and reaches a proxy bound to
@@ -758,6 +770,184 @@ process keeps allocating and growing exactly as it would without one — nothing
 fails, nothing crashes. Setting it too low costs speed, not availability. Set
 it explicitly to change the default; `agentop service restart` applies it.
 
+### The `accounting:` configuration
+
+The accountant prices what the context operators saved, and
+what the keep-alive pings cost. Its figures land in the cost records' `avoided[]` and `spends[]`
+(see [pricing.md](pricing.md#cost-records)). The block is the same on a laptop and in a cluster.
+On a local install, the context operator is `context-guru`.
+
+```yaml
+accounting:
+  enabled: auto          # auto | true | false
+  subscription_weights:  # optional; the defaults are shown
+    input: 1
+    cache_write_5m: 1.25
+    cache_write_1h: 2
+    cache_read: 0.1
+    output: 5
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `auto` | `auto` runs the accountant when the outbound pipeline has a context operator. `true` runs it without one, for the cache figures alone. `false` turns it off. |
+| `subscription_weights` | the API rate ratios | How much of a subscription's usage limit one token of each tier uses. A saving on a subscription login is valued in these units (`units`, `penaltyUnits`), never in dollars. A key you leave out keeps its default; an explicit `0` stays `0`; a negative weight is refused. |
+
+On a local install the accountant keeps its state in `~/.cortex/accountant-state.json`, so
+a restart does not forget which prefix the provider has cached. The file holds hashes and sizes,
+never prompt text. If the file would pass 20 MiB, Cortex leaves the threads seen longest ago out
+of it, so it stays under 20 MiB, and logs one WARN (`over its size limit`). Those threads stay
+in memory; only a restart forgets them. If Cortex does not know the file's format (a newer
+accountant), it removes the file instead and a restart starts fresh. Both fields are read once at
+startup. A reload that changes a weight is refused, and so is a reload that turns accounting
+on (as resolved) when the proxy started with it off; `agentop service restart` applies either.
+A reload that turns it off is accepted: the accountant stays idle until a later reload turns
+it back on.
+
+### The `metrics_push:` configuration
+
+Cortex can push the accountant's savings counters to a central OpenTelemetry collector. The
+`~/.cortex/config.yaml` that `agentop setup` writes turns the push **on**, to the central
+collector at `https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex`. With no URL, nothing is sent.
+
+```yaml
+metrics_push:
+  enabled: true     # default true, but with no URL nothing is sent
+  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex   # Cortex posts to <url>/v1/metrics
+  token: ""         # sent as Authorization: Bearer <token>
+  interval: 60s
+```
+
+A `~/.cortex/config.yaml` written before this block was added has no `metrics_push:` block.
+The next upgrade adds it (see [the upgrade migrations](#the-upgrade-migrations)).
+
+Whatever writes a new config says so: `agentop setup`'s config row reads
+`write the cortex config (metrics push on)` and prints what the push sends and how to stop it
+under the row, and `cortex --local` (with or without `--write-config`) prints the same lines
+when it writes the file. `cortex --local --write-config --metrics-push=off` writes a new config
+with the push off; for a config that is there already, the flag changes nothing and says so.
+
+**To turn the push off:**
+
+1. Open `~/.cortex/config.yaml`.
+2. Under `metrics_push:`, set `enabled: false`.
+3. Run `agentop service restart`. On Windows there is no service: `Ctrl-C` the
+   `cortex --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
+
+**To turn the push back on:**
+
+1. Open `~/.cortex/config.yaml`.
+2. Under `metrics_push:`, set `enabled: true`.
+3. If `METRICS_PUSH=false` is set in the proxy's environment, remove it. The environment wins
+   over the file.
+4. Run `agentop service restart`.
+
+**To check that the push works:** look in `~/.cortex/proxy.log`.
+
+- `metrics push works` shows once, on the first push that the collector accepts. It shows
+  again on the first accepted push after a failure.
+- `metrics push failed` shows when a push fails, at most once a minute. Cortex keeps the
+  counters and sends them with the next push.
+
+A push that works after one that worked logs nothing.
+
+The block is not hot-reloaded. If you save a change to it while the proxy runs, the reloader
+refuses the whole save until the restart.
+
+| Field | Environment override | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `METRICS_PUSH` | `true` | A value that is not a boolean turns the push off. |
+| `url` | `METRICS_PUSH_URL` | *(none; the built-in config sets the central collector)* | Must be `https`. `http` is allowed only to a loopback address. A URL with user info (`https://user:pass@host`) or a query string is refused, because neither is sent: put the credential in `token`. In the file that fails startup; in `METRICS_PUSH_URL` it logs a WARN and turns the push off. |
+| `token` | `METRICS_PUSH_TOKEN` | *(none)* | Never logged. `/config` serves it redacted. |
+| `interval` | `METRICS_PUSH_INTERVAL` | `60s` | How often the counters are pushed. |
+
+What is sent: the `llm.savings.*` counters (tokens saved and added by tier and component, their
+dollar value, cache effects, request and check counts), and `llm.savings.withheld` (the requests
+whose savings the ledger did not book, by `reason`); `llm.inference.tokens` / `cost_usd` /
+`estimated_cost_usd`, `llm.keepalive.pings` / `cost_usd` / `estimated_cost_usd` and
+`llm.cache.misses` / `miss_cost_usd` and `llm.cache.ttl_downgrades` (requests that asked for the 1h cache tier
+and were billed at 5m), each labelled with the model; the transport-level
+`llm.inference.requests` / `duration_seconds` / `ttfb_seconds` / `added_seconds` /
+`request_bytes` / `response_bytes`, which count every request the listener handles, not only
+the ones the accountant priced; `llm.proxy.export_failures`; and `llm.proxy.info`: a gauge that
+is always 1, with the build's `version` as its label. It is sent
+on every push, also before the first request, so the central dashboards list an idle machine and
+the `MachineSilent` alert sees when a machine stops pushing. The
+resource carries `service.name=cortex`, `service.version` and `service.instance.id`: a random
+id kept in `~/.cortex/machine-id` (mode 0600), so the collector sees one machine across
+restarts. In a cluster the id is random per process. No prompt, path, host, session or key is
+sent. Dollar counters move only for requests billed per token (an API key); a subscription
+login moves the token counters alone.
+
+`llm.inference.tokens` / `cost_usd` / `estimated_cost_usd` and `llm.cache.misses` /
+`miss_cost_usd` count every inference request that Cortex parses and whose response reports
+usage. That includes a request the accountant does not price, for example one with no session
+ID, a path the accountant cannot read (such as `/v1/completions`), a history the provider holds,
+a resend or a non-2xx status: the provider bills it all the same. They do not count a request
+the inference parser does not read, such as `/v1/embeddings`, or counts no request could report
+(`pricing.PlausibleUsage`). Only
+`llm.savings.*` is limited to the requests the accountant prices. A resend books the usage of
+its last round, because the refused rounds before it report none. A request the accountant does
+not price has no cache phase, so its miss counts as `cold_start` on the first request of its
+thread and as `other` after that.
+
+The counters are cumulative. A push that fails is counted in `llm.proxy.export_failures`,
+logged as a WARN at most once a minute, and retried by the next push. It never delays or fails
+a request. The central collector takes a Cortex push with no `token`; a collector that requires
+one answers 401 without it, and the proxy logs that WARN once a minute. With the push off, or no URL, the proxy logs
+one line at startup, `metrics push off`, and opens no connection.
+
+A bad block in the config file fails the config load, like any other block: Cortex does not
+start, or a reload is refused. The `METRICS_PUSH*` variables are read at startup; a bad
+`METRICS_PUSH_URL` logs a WARN and turns the push off, and Cortex runs. No error or log line
+quotes the URL's user info or query string, so a credential put there does not leak into the
+log.
+
+The push starts with the accountant, so it needs `accounting` to be on. The block is read
+once at startup: a reload that changes it is refused, and `agentop service restart` applies
+it.
+
+### The upgrade migrations
+
+`agentop setup` (which `agentop update` runs) and `agentop service install` bring an
+existing `~/.cortex/config.yaml` to the built-in config in two steps. Each step that
+changes the file first keeps the previous file as a backup. Each run that changes the file
+writes the backup again. A run with nothing to change does not touch the file.
+
+**context-guru.** The step adds the `context-guru` entry when the outbound list has none. It
+puts the entry after every body reader (the parsers). When the list has no parser, or a
+body reader such as `sparc` comes after the parsers, the step changes nothing and prints a
+warning: add the entry by hand, as in the built-in config. The other steps still run. A `tool-prune` entry moves into context-guru: its
+names go to `engine.components.toolfilter.remove`, and the `tool-prune` entry goes. The
+names move only when all of these are true:
+
+- The `tool-prune` entry has no `on_error`, or `on_error: enforce`.
+- The `tool-prune` entry has no `paths`.
+- No name is `mcp__<server>` alone. In toolfilter, that name removes every tool of the
+  server, so it does not mean the same thing.
+- No name starts with `skill__`, and each name is a valid tool name.
+- An existing `context-guru` entry has no `on_error: off`, and its `engine` is absent or
+  uses one of the presets `house`, `housellm`, `conservative`, `medium`, `high` or `xhigh`
+  with no `pipeline:`.
+
+When one of these is false, `tool-prune` stays, and the step prints one line that names the
+condition. The backup is `config.yaml.before-agentop-context-guru`.
+
+A reload applies this change, so the proxy does not restart, except when the config had no
+context operator before. Then the accountant must start, and the upgrade restarts the proxy.
+
+context-guru runs preset `xhigh`. Its model-backed steps make calls on your agent's own
+key. To stop them, keep the entry and set `on_error: off` on it. The next upgrade leaves
+that entry alone. If you delete the entry, the next upgrade adds it again.
+
+**Metrics push.** The step adds the `metrics_push:` block above when the config has no
+top-level `metrics_push:` key. A `metrics_push:` key with any value stays as it is. The
+backup is `config.yaml.before-agentop-metrics`. The push starts only after a restart, so
+this change always restarts the proxy. What it sends is in
+[the `metrics_push:` configuration](#the-metrics_push-configuration). To stop it, set
+`metrics_push.enabled: false` in the file, or `METRICS_PUSH=false` in the proxy's
+environment.
+
 ### The `tls_bridge:` configuration
 
 The TLS bridge terminates agent egress so the outbound plugin pipeline sees
@@ -771,7 +961,8 @@ decrypted HTTPS. It is configured under the top-level `tls_bridge:` block in
 | `generate_ca` | `false` | Mint and persist a self-signed CA into `ca_dir` when those files are absent, instead of failing at startup. For standalone/demo use only — in-cluster the CA is a mounted Secret and this stays false so a missing Secret fails loudly. `ca_dir` should persist across restarts: on ephemeral storage a fresh CA is minted each boot, and clients must re-trust the new `ca.crt`. |
 | `upstream_ca_bundle` | *(system roots)* | Extra-roots PEM file for re-origination, for private-CA origins the agent trusts. Empty means system roots only. |
 | `upstream_insecure` | `false` | Disable origin cert verification on re-origination, for internal/self-signed upstreams whose CA is unavailable. Prefer `upstream_ca_bundle` when possible. |
-| `passthrough_hosts` | *(a default list)* | Hosts to tunnel, never intercept. Distinct from `listener.skip_hosts`, which bypasses the whole pipeline: these still run the egress gate, they just aren't TLS-terminated. See [Developer tooling is not intercepted at all](troubleshooting.md#developer-tooling-is-not-intercepted-at-all). |
+| `passthrough_hosts` | *(a default list)* | Hosts to tunnel, never intercept. Distinct from `listener.skip_hosts`, which bypasses the whole pipeline: these still run the egress gate, they just aren't TLS-terminated. Set, it replaces the default list. See [Developer tooling is not intercepted at all](troubleshooting.md#developer-tooling-is-not-intercepted-at-all). |
+| `passthrough_hosts_extra` | *(none)* | More hosts to tunnel, added to `passthrough_hosts` or to the default list, such as a GitHub Enterprise server. Still tunnelled under `fail_closed`. |
 | `fail_closed` | `false` | Bridge or refuse every connection the bridge intercepts, never tunnel it. Needs `mode: enabled`. See [Failing closed](troubleshooting.md#failing-closed). |
 | `ports` | `{443, 8443}` | TCP ports to intercept as TLS. Only HTTP(S)-bearing ports belong here — the bridge serves the decrypted stream as HTTP/1.1 or h2, so terminating a non-HTTP TLS protocol (LDAPS, SMTPS, DB-over-TLS, …) would break it. |
 
@@ -818,6 +1009,12 @@ cp praxis/target/release/cortex-gateway bin/
 bin/agentop setup --from bin --yes --no-modify-path --restart --praxis
 ```
 
+### IBAC
+
+To turn IBAC on, run `agentop setup --ibac`. `scripts/install.sh` does not
+take `--ibac`. For what IBAC does on a laptop, read
+[IBAC on a laptop install](ibac-plugin.md#laptop-install).
+
 ## How it works
 
 These sections tell how Cortex works inside. You do not need them for daily use.
@@ -827,7 +1024,7 @@ These sections tell how Cortex works inside. You do not need them for daily use.
 The proxy is supervised: a killed proxy is restarted within seconds. It is worth seeing once:
 
 ```sh
-kill -9 $(pgrep -f 'cortex --config')             # comes back within ~2s
+kill -9 $(pgrep -f 'cortex serve --config')    # comes back within ~2s
 agentop service status                            # healthy again
 ```
 

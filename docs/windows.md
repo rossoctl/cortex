@@ -19,21 +19,23 @@ The installer:
 - downloads `cortex` and `agentop` for your PC's architecture from the latest release, with `checksums.txt`;
 - checks each download's SHA-256 against `checksums.txt`, and stops without installing anything if one does not match;
 - removes the "downloaded from the internet" mark, so SmartScreen does not block the unsigned binaries;
-- unpacks both into `$HOME\.local\bin` and adds that folder to your **user** `Path` (not the machine `Path`).
+- unpacks both into `$HOME\.local\bin` and adds that folder to your **user** `Path` (not the machine `Path`);
+- if there is no `~/.cortex/config.yaml`, has `cortex` write one, and prints what its [metrics push](#metrics-push) sends and how to stop it. A config that is there already is kept as it is.
 
-Running it again installs over the same files. To choose a version or a folder, or to leave `Path` alone, set these before the one-liner:
+Running it again installs over the same files. To choose a version or a folder, to leave `Path` alone, or to write the config with the metrics push off, set these before the one-liner:
 
 ```powershell
 $env:CORTEX_VERSION = 'v0.10.1'          # default: the latest release
 $env:CORTEX_INSTALL_DIR = 'C:\tools\cortex'  # default: $HOME\.local\bin
 $env:CORTEX_NO_PATH = '1'                # don't add the folder to Path
+$env:CORTEX_NO_METRICS_PUSH = '1'        # write a new config with the metrics push off
 irm https://www.rossoctl.dev/cortex/install.ps1 | iex
 ```
 
-The same options are parameters too. Without saving a file:
+The same options are parameters too (`-NoMetricsPush` for the last). Without saving a file:
 
 ```powershell
-& ([scriptblock]::Create((irm https://www.rossoctl.dev/cortex/install.ps1))) -Version v0.10.1 -InstallDir C:\tools\cortex -NoPath
+& ([scriptblock]::Create((irm https://www.rossoctl.dev/cortex/install.ps1))) -Version v0.10.1 -InstallDir C:\tools\cortex -NoPath -NoMetricsPush
 ```
 
 PowerShell's default execution policy blocks a saved copy of a script (`running scripts is disabled on this system`), so run a saved copy with `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.10.1`. That applies to this one run only and changes no setting. The script is [`scripts/install.ps1`](../scripts/install.ps1) in this repository; read it first if you like.
@@ -58,7 +60,7 @@ The installer adds the folder to your user `Path` in place: entries such as `%US
    cortex --local
    ```
 
-   It writes `~/.cortex/config.yaml` on the first run and listens on `127.0.0.1:47600`. Leave this terminal open. `Ctrl-C` stops it.
+   If the installer did not write `~/.cortex/config.yaml`, it writes it on the first run and prints what its [metrics push](#metrics-push) sends. It listens on `127.0.0.1:47600`. Leave this terminal open. `Ctrl-C` stops it.
 2. In a second new terminal, open the viewer:
 
    ```powershell
@@ -95,13 +97,26 @@ agentop exec --no-record -- claude
 
 Or set `$env:CORTEX_RECORD = 'off'` before `agentop exec -- claude`: it does the same. Cortex then keeps no content for that session, and `agentop observe` marks it as not recorded. This works for Claude Code only for now.
 
+## Metrics push
+
+The built-in config pushes Cortex's savings counters to a central collector every 60 seconds, as it does on macOS and Linux. It sends the savings, inference, keep-alive and cache counters, with a random machine id. It sends no prompt, path, host, session or key. [What it sends, in full](laptop-service.md#the-metrics_push-configuration).
+
+To turn it off:
+
+1. In `~/.cortex/config.yaml`, under `metrics_push:`, set `enabled: false`.
+2. Restart the proxy: `Ctrl-C` in the terminal running `cortex --local`, and start it again. (`agentop service restart` does not run on Windows.) Until the restart, the running proxy refuses the edited file, the rest of the save with it.
+
+To turn it back on, set `enabled: true` and restart the same way. If `METRICS_PUSH=false` is set in the proxy's environment, remove it: the environment wins over the file.
+
+To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_METRICS_PUSH = '1'` (see [Install](#install)), or write the config yourself before the first run: `cortex --local --write-config --metrics-push=off`. Both apply to a new config only; an existing one keeps its setting.
+
 ## Update
 
-`agentop update` does not run on Windows yet. To update:
+`agentop update` does not run on Windows yet. To update, run the install one-liner again. Then restart `cortex --local` (`Ctrl-C` in its terminal, and start it again in a new terminal) to run the new version.
 
-1. Stop `cortex` and `agentop observe` (`Ctrl-C` in their terminals). Windows cannot replace a program while it runs.
-2. Run the install one-liner again.
-3. Start `cortex --local` again in a new terminal.
+You don't need to stop anything first. Windows cannot write over a program while it runs, but it can rename one: so the installer renames a `cortex.exe` or `agentop.exe` that is in use to `<name>.exe.old-<time>` and puts the new one in its place. What is running, such as an `agentop exec` session or `agentop observe`, keeps running on the old copy until it exits; what starts next gets the new version. The next install deletes the old copies that nothing uses any more.
+
+If the installer says `Could not replace ...: another program holds it open`, another program holds the file open without letting it be renamed (an antivirus scan, for example). Close it, or wait, and run the installer again: nothing was changed.
 
 ## Uninstall
 
@@ -109,7 +124,7 @@ Or set `$env:CORTEX_RECORD = 'off'` before `agentop exec -- claude`: it does the
 
 1. Disconnect each agent you connected: `agentop configure <agent> disable`. Then restart the agent.
 2. Stop the proxy: `Ctrl-C` in its terminal.
-3. Delete `agentop.exe` and `cortex.exe`, and remove their folder from your user `Path` if you added it only for them.
+3. Delete `agentop.exe` and `cortex.exe` (and any `agentop.exe.old-*`, `cortex.exe.old-*`, `agentop.exe.new-*` or `cortex.exe.new-*` an update left beside them), and remove their folder from your user `Path` if you added it only for them.
 4. Optional, and separate: delete `~/.cortex`. That deletes everything Cortex kept, including the session archive, the cost ledger and the TLS bridge's CA.
 
 ## Not on Windows yet
@@ -119,10 +134,13 @@ These are tracked in #1520:
 - A background service: `agentop service` refuses on Windows, so the proxy runs only while its terminal is open.
 - `agentop setup`, `agentop update` and `agentop uninstall` refuse and say so. Use the steps above.
 - Inside a session, tools other than Node (`git`, `curl`, Python) don't trust the TLS bridge yet, so their HTTPS requests through Cortex can fail certificate checks.
+- `agentop.exe` is a shim: the commands are in `cortex.exe`, and `agentop <sub>` runs `cortex.exe agentop <sub>`. On Unix the shim replaces itself with `cortex`; Windows has no such call, so it stays as the parent and Task Manager shows both. `agentop` passes the exit code through either way, and a console `Ctrl-C` reaches the child because Windows sends it to the whole group. Both `.exe` files have to be in the same folder, or `cortex.exe` on your `Path`.
 
 ## Troubleshooting
 
 Run `agentop doctor` first. Each line that starts with `✗` names the command that repairs it.
+
+**The viewer has dark stripes on a light terminal.** agentop cannot ask a Windows terminal for its background colour, so it uses the dark palette. On a light terminal, set `$env:AGENTOP_THEME = 'light'` before `agentop observe`, or put `theme: light` in agentop's settings file. `dark` and `auto` are the other values.
 
 **SmartScreen blocks `cortex.exe` or `agentop.exe`.** The binaries are not signed yet. The installer removes the "downloaded from the internet" mark; after a manual install, run `Unblock-File` on each `.exe` (or on the zips before unzipping).
 

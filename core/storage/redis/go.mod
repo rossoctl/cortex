@@ -3,8 +3,8 @@ module github.com/rossoctl/cortex/core/storage/redis
 go 1.26.10
 
 require (
-	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/redis/go-redis/v9 v9.23.0
+	github.com/alicebob/miniredis/v2 v2.41.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/rossoctl/cortex/core v0.0.0
 )
 

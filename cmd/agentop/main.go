@@ -1,244 +1,120 @@
-// Command agentop inspects and runs Cortex: a terminal UI over AuthBridge's
-// in-memory session store, plus subcommands for running Cortex as a service,
-// pointing Claude Code at it, and costing tool definitions.
+// Command agentop is a shim. It execs `cortex "$@"` and nothing else.
 //
-// `agentop observe` opens the viewer — a Namespaces → Pods picker, then the
-// session-events view for the pod it port-forwards. Pass --endpoint to skip the
-// picker and connect directly.
+// The commands themselves are in [github.com/rossoctl/cortex/cmd/agentop/cli], which
+// the cortex binary links: one binary, one version number, one thing to keep current.
+// This file exists so that every `agentop …` already in a script, a doc, a service
+// unit or someone's shell history keeps working unchanged.
 //
-// Bare `agentop` still opens the viewer for compatibility, but is deprecated: with
-// subcommands reachable only by name, it left users thinking the TUI was all
-// agentop did.
+// It is a shim rather than a second copy of the commands on purpose. A copy would be
+// a second binary again — the thing merging them removed — and a wrapper that
+// re-implemented any part of the CLI would be a second place for the behaviour to
+// drift. So this one resolves a cortex, hands it the argv, and gets out of the way:
+// on Unix with [syscall.Exec], so there is one PID throughout and the terminal, the
+// signals and the shell's job all carry over untouched.
+//
+// WHAT IT CANNOT CHECK: whether the cortex it found understands `agentop` at all. A
+// cortex from before the merge has no such namespace — flag.Parse stops at the word
+// and the proxy starts on its default config, so `agentop doctor` would start a
+// Cortex instead of reporting on one. Detecting that from here would cost a probe
+// process on every invocation, and the pre-merge binary cannot be taught to complain.
+// What holds instead is that nothing installs the two halves apart: install.sh
+// extracts both tarballs into one stage, `agentop setup` copies both to ~/.local/bin,
+// and `agentop update` replaces both. A post-merge cortex handed a stray word warns
+// (cmd/cortex/main.go); a hand-mixed pair is the one case with no signal.
 package main
 
 import (
-	"context"
-	"errors"
-	"flag"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
-	"github.com/rossoctl/cortex/cmd/agentop/cluster"
-	"github.com/rossoctl/cortex/cmd/agentop/edit"
-	"github.com/rossoctl/cortex/cmd/agentop/tui"
-	"github.com/rossoctl/cortex/cmd/agentop/updatestatus"
-	"github.com/rossoctl/cortex/core/observe/claude"
+	"github.com/rossoctl/cortex/cmd/agentop/internal/shimenv"
 )
 
-// version is the agentop build version, overridden at release time via
-// -ldflags "-X main.version=<tag>". Defaults to "dev" for local builds.
-var version = "dev"
-
-// revision is the commit a local build was made from, "+dirty" appended when its tree had
-// uncommitted changes. Set by `make agentop` via -ldflags "-X main.revision=...", from git run
-// in the tree being built; empty for any other build.
+// cortexBinary is the name of the binary this shim hands over to.
 //
-// Not read from runtime/debug's VCS settings: Go recognises only a .git directory, so a build
-// in an in-repo worktree, whose .git is a file, is stamped with the enclosing checkout's
-// HEAD and dirty state.
-var revision string
-
-// displayVersion is version as the TUI's title bar shows it: the release tag, or for a
-// local build the commit it was built from, since "dev" alone cannot tell two of those apart.
-//
-// Not a replacement for version itself, which the service unit records and compares
-// against: a revision there would make every rebuild look like a different install.
-func displayVersion() string {
-	return displayVersionOf(version, revision)
-}
-
-func displayVersionOf(version, revision string) string {
-	if version != "dev" || revision == "" {
-		return version
+// Spelled here and nowhere else in this package. cli/proxy_names.go holds the same
+// name for the commands, and a core/audits rule keeps both to one site each — the
+// shim does not import cli, because reading one constant from it would link every
+// command into the binary this one exists to be smaller than.
+func cortexBinary() string {
+	if runtime.GOOS == "windows" {
+		return "cortex.exe"
 	}
-	return "dev-" + revision
+	return "cortex"
 }
 
-// dispatchableSubcommands are the documented names main routes on, in the order
-// the usage block lists them.
-//
-// One list rather than two: the unknown-subcommand error used to hardcode its own
-// copy, so adding a subcommand meant editing both and forgetting one left a typo
-// getting an incomplete list. A test holds the usage block to this slice.
-//
-// The deprecated "claude-code" alias still dispatches (its case stays in main)
-// but is intentionally omitted here: it is no longer advertised in the usage
-// block or the unknown-subcommand hint. Use "configure claude-code" instead.
-var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "import", "experimental"}
+// The shell's own conventions for a command that could not be run, because callers
+// already branch on them: install.sh reads 126 as "this stage is mounted noexec,
+// restage it and ask again", and anything else non-zero from `agentop setup --help`
+// as "this agentop predates setup". Returning 1 for an exec that failed would send a
+// noexec TMPDIR down the second path and die with the wrong remedy.
+const (
+	exitCannotExecute = 126
+	exitNotFound      = 127
+)
 
-// unknownSubcommandMessage is the error for an unrecognised first argument.
-func unknownSubcommandMessage(name string) string {
-	return fmt.Sprintf("agentop: unknown subcommand %q (known: %s)",
-		name, strings.Join(dispatchableSubcommands, ", "))
-}
-
-// writeRootUsage prints the root usage block to fs's output.
-//
-// Takes the FlagSet so the flag list underneath comes from the same set that
-// parsed the arguments, and so a test can render it into a buffer.
-func writeRootUsage(fs *flag.FlagSet) {
-	fmt.Fprint(fs.Output(), `agentop — inspect and run Cortex
-
-Usage:
-  agentop observe              open the traffic viewer (TUI)
-  agentop setup                install or repair Cortex on this machine (--help)
-  agentop doctor               check this machine's Cortex install (--help)
-  agentop uninstall            remove Cortex from this machine (--help)
-  agentop update               install the newest Cortex release (--help)
-  agentop service <action>     run Cortex as a service: install, uninstall,
-                               status, stop, start, restart
-  agentop configure <agent>    point a coding agent (claude-code, bob, codex,
-                               opencode, pi) at Cortex: enable, disable, status
-  agentop exec -- CMD [ARG...] run CMD with Cortex's proxy and CA in its
-                               environment, for tools with no settings file
-  agentop server [<action>]    the inference server each agent's new sessions
-                               use: add, remove, rename, use, reset, move;
-                               alone, list them
-  agentop script <action>      the script plugins Cortex ships: list, install,
-                               remove
-  agentop tools <action>       tool-definition costs: scan
-  agentop pipeline <action>    the plugin pipeline in effect: get
-  agentop pricing              show the model rates in effect (--host <gateway>)
-  agentop cost                 what your agents have spent (--window today|month|7d|1h)
-  agentop export               the archive as content-free NDJSON (--out, --session,
-                               --since)
-  agentop import               import agent transcripts into Cortex (--help)
-  agentop experimental <action>
-                               unstable helpers: read-claude-sessions
-
-  agentop                      deprecated: same as "agentop observe". Bare agentop
-                               will stop opening the viewer in a future release.
-
-  agentop --version            print the version and exit
-
-Run a subcommand with no action, or with --help, for its own usage.
-
-Viewer flags (agentop observe):
-`)
-	fs.PrintDefaults()
-}
+// installHint is the one-liner that installs both halves, named by every failure here:
+// each of them means this machine has an agentop without the cortex it needs.
+const installHint = "    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh"
 
 func main() {
-	// Subcommand dispatch happens before flag.Parse: a non-flag first
-	// argument selects a subcommand, and anything else falls through to the
-	// terminal UI, preserving the original flags-only invocation.
-	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
-		if refuseUnsupported(runtime.GOOS, os.Args[1], os.Stderr) {
-			os.Exit(1)
-		}
-		switch os.Args[1] {
-		case "tools":
-			os.Exit(runTools(os.Args[2:], os.Stdout, os.Stderr))
-		case "pipeline":
-			os.Exit(runPipeline(os.Args[2:], os.Stdout, os.Stderr))
-		case "experimental":
-			os.Exit(runExperimental(os.Args[2:], os.Stdout, os.Stderr))
-		case "pricing":
-			os.Exit(runPricing(os.Args[2:], os.Stdout, os.Stderr))
-		case "cost":
-			os.Exit(runCost(os.Args[2:], os.Stdout, os.Stderr))
-		case "export":
-			os.Exit(runExport(os.Args[2:], os.Stdout, os.Stderr))
-		case "import":
-			os.Exit(runImport(os.Args[2:], os.Stdout, os.Stderr))
-		case "configure":
-			os.Exit(runConfigure(os.Args[2:], os.Stdout, os.Stderr))
-		case "claude-code":
-			// The old spelling, kept working and kept discoverable. Same spirit as the
-			// bare-`agentop` notice below: on stderr and not fatal, because anyone with
-			// this in a script or in muscle memory must not have it break under them —
-			// v0.8.0's install.sh --claude-code runs it, for one.
-			//
-			// Printed HERE rather than inside runClaudeCode, which is what keeps the
-			// notice in exactly one place: `agentop configure claude-code` reaches
-			// the same function through runConfigure, and a notice inside it would
-			// fire for the new spelling too — telling a user who already typed the right
-			// thing to type something else.
-			fmt.Fprintln(os.Stderr, "agentop: `agentop claude-code` is now "+
-				"`agentop configure claude-code`; the old spelling still works. "+
-				"See `agentop --help`.")
-			os.Exit(runClaudeCode(os.Args[2:], os.Stdout, os.Stderr))
-		case "exec":
-			os.Exit(runExec(os.Args[2:], os.Stdout, os.Stderr))
-		case "server":
-			os.Exit(runServer(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
-		case "script":
-			os.Exit(runScript(os.Args[2:], os.Stdout, os.Stderr))
-		case "service":
-			os.Exit(runService(os.Args[2:], os.Stdout, os.Stderr))
-		case "observe":
-			os.Exit(runObserve(os.Args[2:]))
-		case "setup":
-			os.Exit(runSetup(os.Args[2:], os.Stdout, os.Stderr))
-		case "doctor":
-			os.Exit(runDoctor(os.Args[2:], os.Stdout, os.Stderr))
-		case "uninstall":
-			os.Exit(runUninstall(os.Args[2:], os.Stdout, os.Stderr))
-		case "update":
-			os.Exit(runUpdate(os.Args[2:], os.Stdout, os.Stderr))
-		default:
-			fmt.Fprintln(os.Stderr, unknownSubcommandMessage(os.Args[1]))
-			os.Exit(2)
-		}
-	}
-
-	// --version belongs to the binary, not to any subcommand, so it is answered
-	// here rather than inside runObserve. Handled before the flag set exists
-	// because a bare `agentop --version` must not carry the viewer's flags into its
-	// output, and `agentop observe --version` must be rejected as the unknown flag it
-	// now is.
-	if isVersionFlag(os.Args[1:]) {
-		fmt.Println("agentop", version)
-		return
-	}
-
-	// Bare `agentop` still opens the viewer, but is no longer the documented way in.
-	// Subcommands were reachable only by name, so a user who never typed --help saw
-	// a TUI and reasonably concluded that was all agentop did — the service commands
-	// least discoverable of all, and those are what you need when Cortex is down.
+	// The loop guard, on PRESENCE of the mark rather than its value: a
+	// CORTEX_AGENTOP_SHIM already in the environment with any other value used to win
+	// in every generation, because Go reads the first occurrence of a key and drops
+	// the duplicate the shim appended — so the guard never fired and the exec looped
+	// without bound. shimenv owns both halves of that; see shimenv.ChildEnv.
 	//
-	// Warned on stderr rather than stdout, and not fatal: this path has to keep
-	// working for anyone with it in a script or in muscle memory. Suppressed when
-	// the caller only wants --help or --version, where a deprecation notice would
-	// be noise ahead of the very text that explains the replacement.
-	if !wantsInfoFlagOnly(os.Args[1:]) {
-		fmt.Fprintln(os.Stderr, "agentop: opening the traffic viewer — use `agentop observe` instead; "+
-			"bare `agentop` will stop doing this in a future release. See `agentop --help`.")
+	// cli.Main clears the mark before running anything, so it does not reach an agent
+	// started by `agentop exec`.
+	if shimenv.IsMarked(os.LookupEnv) {
+		fmt.Fprintf(os.Stderr, "agentop: the %s this shim found is the agentop shim itself, "+
+			"so there is nothing to hand over to.\n"+
+			"  (If you set %s yourself, unset it: this shim uses it to stop an exec loop.)\n"+
+			"  Reinstall Cortex, which installs both:\n%s\n",
+			cortexBinary(), shimenv.Mark, installHint)
+		os.Exit(exitCannotExecute)
 	}
-	os.Exit(runObserve(os.Args[1:]))
+	bin, err := resolveCortex(os.Executable, exec.LookPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
+		os.Exit(exitNotFound)
+	}
+	// argv[0] is the resolved path, not "agentop": it is what cortex reports about
+	// itself and what `ps` shows, and a lie there is the kind of thing that costs an
+	// hour when a service will not start. What the user TYPED travels separately, in
+	// shimenv.InvokedAs, so that a remedy agentop prints quotes back a command that
+	// exists rather than this argv.
+	argv := append([]string{bin}, translate(os.Args[1:])...)
+	os.Exit(handOver(bin, argv, shimenv.ChildEnv(os.Environ(), invokedAs())))
 }
 
-// isVersionFlag reports whether args are exactly a request for the version.
+// translate turns an `agentop …` command line into a `cortex …` one.
 //
-// Exactly, not merely containing one: `agentop --endpoint x --version` is a
-// confused invocation, and printing a version while silently discarding the rest
-// would hide that. Anything else falls through to the viewer, whose flag set
-// rejects what it does not know.
-func isVersionFlag(args []string) bool {
-	if len(args) != 1 {
-		return false
+// Commands are top-level in cortex now, so most of this is the identity: `agentop
+// doctor` is `cortex doctor`. The one case that needs work is the old viewer flags.
+// Bare `agentop --endpoint X` opened the viewer with that flag; bare `cortex
+// --endpoint X` would be read as a PROXY command line, because the legacy flags-only
+// form has to keep starting the proxy. So a leading flag gets an explicit `observe`.
+//
+// The information flags are the exception to the exception: `agentop --help` and
+// `agentop --version` want cortex's root help and version, not the viewer's.
+func translate(args []string) []string {
+	if len(args) == 0 || !strings.HasPrefix(args[0], "-") || infoFlagsOnly(args) {
+		return args
 	}
-	switch args[0] {
-	case "-version", "--version":
-		return true
-	}
-	return false
+	return append([]string{"observe"}, args...)
 }
 
-// wantsInfoFlagOnly reports whether args ask only for help or version output.
+// infoFlagsOnly reports whether args ask only for help or version output.
 //
-// Those two make the deprecation notice counterproductive: --help is where the
-// replacement is documented, so printing a warning above it just pushes the
-// answer further up the scrollback.
-func wantsInfoFlagOnly(args []string) bool {
+// A copy of cli's wantsInfoFlagOnly (cmd/agentop/cli/main.go), on purpose: the shim
+// must not import cli, because that links every command into a binary whose whole
+// value is being small. Keep the two lists the same.
+func infoFlagsOnly(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
@@ -252,367 +128,71 @@ func wantsInfoFlagOnly(args []string) bool {
 	return true
 }
 
-// observeHarvester is the harvester runObserve hands the viewer, or nil for none.
+// invokedAs is the path this shim was run as, for shimenv.InvokedAs.
 //
-// One line of decision, in a function, so a test asserts the SAME code production runs rather
-// than a copy of its condition. Inlined in runObserve it was untestable without a terminal, and
-// a test that restated the `if` passed with the real wiring deleted — confirmed by mutation,
-// which is why this exists at all.
-func observeHarvester(f observeFlags, warn io.Writer) tui.HarvestFunc {
-	// Nil under --skip-claude-metadata, which is what turns the harvest off: the viewer then
-	// shows whatever titles the metadata file already held, from the last run — AND the titles
-	// /v1/sessions serves, which this flag does not touch. It declines a filesystem scan, not
-	// naming: a session the proxy has named still shows that name with the harvest off entirely.
-	// The flag help one line below says the same; both are here because "harvest off" reads as
-	// "no titles" and has stopped meaning that.
-	if *f.skipClaudeMetadata {
-		return nil
-	}
-	return claudeHarvester(warn)
-}
-
-// claudeHarvester returns the background harvest `agentop observe` runs, or nil when the user
-// asked for none.
-//
-// Returns a closure rather than harvesting here, because WHEN it runs is the point. It used to
-// run before tui.Run and block on it: a full read of a large ~/.claude is about 0.7s of an
-// empty terminal before the first frame, which is most of what startup felt like. Handed to the
-// TUI instead, it runs on bubbletea's own goroutine while the picker paints, and the titles
-// arrive whenever the scan finishes — usually before anyone has picked a pod.
-//
-// What makes that safe is that the harvest is not on the critical path for anything the first
-// frame shows. The viewer reads ~/.cortex/session-metadata.json while building its model, so it
-// opens with every title the LAST run wrote; this pass only adds names for sessions that are
-// new or renamed since. Nothing regresses if it lands late, and nothing breaks if it never
-// lands.
-//
-// Warnings go to warn, which is stderr before the alt screen goes up — the harvest itself
-// finishes after that, so a failure it discovers cannot be printed. Rather than pretend
-// otherwise, the two failures that are knowable UP FRONT are checked here, before returning:
-// an unresolvable home directory, and a metadata file that is already corrupt. Those are the
-// ones a user can act on, and the corrupt one is the one that repeats every launch.
-//
-// THE COST OF NOT BLOCKING: a tea.Cmd is a goroutine and nothing waits for it, so a viewer
-// quit before the scan finishes abandons it and writes no file — the next launch then scans
-// again. Measured, that window is the ~0.7s of a full first scan and ~2ms once the file exists.
-// Accepted rather than closed: someone who quits inside it never saw a title either way, and
-// the alternatives are worse — blocking startup is the thing being fixed, and waiting on the
-// goroutine at teardown would put that delay on EXIT, where it is more surprising, on a
-// keystroke the user expects to be instant.
-func claudeHarvester(warn io.Writer) tui.HarvestFunc {
-	// Checked here so the repair can actually be printed. Harvest would hit the same error on
-	// the background goroutine, where there is nowhere to say so.
-	if path, err := claude.SessionMetadataPath(); err != nil {
-		fmt.Fprintf(warn, "agentop: not naming sessions from Claude Code: %v\n", err)
-		return nil
-	} else if _, err := claude.ReadMetadata(path); err != nil {
-		// A FILE THAT DOES NOT PARSE IS NO LONGER CHECKED FOR HERE, because Harvest rebuilds it
-		// on the background goroutine and the titles arrive on their own. What is left is the
-		// file Harvest still refuses: one that could not be READ. That one repeats every launch
-		// and needs a human — a permission fixed, a disk looked at — so it is worth the one
-		// thing this position can still do, which is print before the alt screen goes up.
-		//
-		// Read-and-discard rather than a stat: the failure being checked for is the read itself,
-		// and Harvest's own read is the one that decides. Not a wasted read either way — it was
-		// already here, and what changed is only which of its errors is fatal.
-		if errors.Is(err, fs.ErrPermission) {
-			fmt.Fprintf(warn, "agentop: not naming sessions from Claude Code: %v\n"+
-				"  Fix the file's permissions, or move it aside:\n"+
-				"    mv %s %s.bad\n", err, path, path)
-			return nil
-		}
-		// Too large is the same shape of problem: Harvest refuses it, so it repeats every launch
-		// and needs a human. Different remedy — the file is intact and readable, just over the
-		// cap — so it gets its own line rather than the permission advice.
-		if errors.Is(err, claude.ErrMetadataTooLarge) {
-			fmt.Fprintf(warn, "agentop: not naming sessions from Claude Code: %v\n"+
-				"  Move it aside to start a fresh file:\n"+
-				"    mv %s %s.bak\n", err, path, path)
-			return nil
-		}
-		// EVERY OTHER READ ERROR FALLS THROUGH SILENTLY rather than disabling titles or warning
-		// here, because this position cannot tell which of them Harvest will recover from. The
-		// sentinel that says "this one does not parse" is unexported, and exporting it would
-		// widen core's API to let this pre-flight re-derive a decision Harvest makes a few
-		// lines later anyway.
-		//
-		// So the split is by what a human can DO, not by what went wrong: the two cases above
-		// name an action and repeat every launch, which is worth printing before the alt screen
-		// goes up. Not warning about the rest is the deliberate half — the common case among them
-		// is the file that does not parse, which heals itself moments later, so a line here would
-		// tell the operator titles are in trouble and then hand them titles.
-		//
-		// WHAT THAT COSTS, stated plainly because there is no other record of it: the rarer
-		// errors here — EIO, EISDIR, ELOOP — are ones Harvest also refuses, and nothing
-		// downstream reports them. harvestCmd does `meta, _ := h()` (tui/session_metadata.go)
-		// and drops the error on purpose, so those launch with no titles and no explanation,
-		// every time, exactly the shape of bug this fix exists to remove. It is narrower than
-		// what was fixed — a directory or a symlink loop where the metadata file belongs is not
-		// a state a user reaches by accident, whereas a truncated write is — and closing it
-		// properly means either exporting the parse sentinel or giving the TUI somewhere to put
-		// a late error. Both are bigger than this change; #1110 is about the file that does not
-		// parse and the wedged lock.
-	}
-	return func() (map[string]tui.SessionMetadata, error) {
-		// Incremental, unlike `agentop experimental read-claude-sessions`: that command's subject
-		// IS the harvest, so it re-reads everything. This one runs on every launch, and a full
-		// scan measured 0.74s against 0.002s for an incremental pass over the same tree.
-		res, err := claude.Harvest(claude.Options{Merge: true, Incremental: true})
-		if err != nil {
-			return nil, err
-		}
-		// res.Partial IS DISCARDED HERE, and that is a real gap rather than an oversight: a
-		// transcript whose read ended early still yields whatever title was found before the stop,
-		// so the affected session shows a confidently-wrong — possibly stale — name with nothing
-		// marking it. `agentop experimental read-claude-sessions` prints a bounded summary of exactly
-		// this; the background path cannot.
-		//
-		// Why not: by the time this returns, tea.NewProgram owns the screen, and there is no log
-		// sink in agentop to divert to — anything written to the terminal corrupts the frame. Marking
-		// the rows would be the right answer instead of reporting, but Partial carries formatted
-		// "path: err" strings rather than session ids, so the ids are not recoverable here without
-		// widening the type and threading a per-entry flag into SessionMetadata and the TITLE cell.
-		// That is a bigger change than this pass is for; the honest interim is that the explicit
-		// subcommand is where a truncated transcript is visible, and it re-reads everything.
-		//
-		// The MERGED map, not just what this pass parsed: an incremental pass parses only the
-		// transcripts that changed, so its own harvest is nearly empty and would name almost
-		// nothing. Result.Meta is the whole thing Harvest wrote, which is also why this no
-		// longer re-reads the file — that was a third read of one file in a single launch.
-		return res.Meta, nil
-	}
-}
-
-// chooseEndpoint decides which session API agentop connects to, or "" for the
-// Namespaces → Pods picker.
-//
-// Split out of runObserve as the one part of that function testable without a
-// terminal: runObserve goes on to open the TUI, so the decision itself had no test
-// until it was a function of its arguments.
-//
-// Precedence: an explicit --endpoint always wins — it names a specific proxy, and
-// second-guessing that would make the flag advisory. Otherwise a local Cortex is
-// taken only when it is ANSWERING and --kubernetes was not passed.
-//
-// kubernetes defaults false: a live local Cortex is taken, which keeps a bare
-// `agentop observe` on a laptop working with no flag at all. Passing --kubernetes is
-// how someone who runs one locally AND works against a cluster reaches the picker,
-// which the probe would otherwise win every time — and which --endpoint could only
-// substitute for by naming a namespace, a pod and a port-forward by hand.
-//
-// The picker is still reachable without the flag whenever no local Cortex answers,
-// so this default costs a cluster user nothing on a machine that has no local
-// install; it costs them one flag on a machine that does.
-func chooseEndpoint(explicit, local string, localUp, kubernetes bool) string {
-	if explicit != "" {
-		return explicit
-	}
-	if localUp && !kubernetes {
-		return local
-	}
-	return ""
-}
-
-// observeFlags are the viewer's flags, returned as one struct by
-// registerObserveFlags.
-type observeFlags struct {
-	endpoint   *string
-	prefs      *string
-	kubernetes *bool
-	// skipClaudeMetadata turns off the implicit harvest. See registerObserveFlags.
-	skipClaudeMetadata *bool
-}
-
-// registerObserveFlags declares the viewer's flags on fs and returns the pointers.
-//
-// A function rather than inline registration in runObserve so a test can inspect
-// what production actually registers — see TestKubernetesFlag_DefaultsToFalse,
-// which reads --kubernetes's default from whatever this registers.
-//
-// fs is the caller's, so its error handling is too: runObserve uses ExitOnError
-// (a bad flag has nothing useful to fall back to), while a test uses
-// ContinueOnError so a parse failure is a failed assertion rather than a killed
-// test binary.
-func registerObserveFlags(fs *flag.FlagSet) observeFlags {
-	return observeFlags{
-		endpoint: fs.String("endpoint", "",
-			"Cortex session API URL (e.g. http://localhost:9094). When omitted, agentop connects to the Cortex on this machine if one is running, otherwise it opens a Namespaces → Pods picker; --kubernetes forces the picker either way."),
-		// Named --prefs rather than --config: `agentop service` and `agentop claude-code`
-		// already spell the PROXY's config that way, and one flag name meaning two
-		// different files in one binary is worse than a second word.
-		//
-		// No backticks in the usage string: flag.PrintDefaults reads the first
-		// backquoted word as the value's NAME, so "`agentop service`" rendered the flag as
-		// "-prefs agentop service" instead of "-prefs string".
-		prefs: fs.String("prefs", "",
-			"agentop's own settings file — events-table columns, sort and the usage view, saved as you change them (default ~/.cortex/agentop-config.yaml). Not the Cortex proxy config, which is --config on 'agentop service' and 'agentop configure claude-code'."),
-		// --kubernetes exists because "is a local Cortex answering?" is a poor proxy for
-		// "which Cortex did you mean". Someone who runs Cortex on their laptop AND works
-		// against a cluster otherwise has no way to reach the picker: the local probe
-		// wins, every time, and --endpoint demands a namespace, a pod and a port-forward
-		// they were using agentop to avoid setting up by hand. --kubernetes is that way.
-		//
-		// Default FALSE, so the common case is unchanged: a laptop Cortex that is up is
-		// what a bare `agentop observe` connects to, which is the whole quickstart and
-		// wants no flag. Reaching a cluster is the deliberate act, so it is the one that
-		// gets spelled out — and the cluster stays reachable without the flag too, since
-		// a local Cortex that is down still falls through to the picker.
-		kubernetes: fs.Bool("kubernetes", false,
-			"open the Namespaces → Pods picker even when a Cortex is running on this machine. Without it, a running local Cortex is connected to directly and the picker appears only if none is answering. Ignored when --endpoint is given."),
-		// Default FALSE, so a bare `agentop observe` names its sessions with no flag at
-		// all: a viewer showing bare UUIDs is the problem the metadata file exists to
-		// solve, and nobody will run a separate subcommand first to get titles.
-		//
-		// The harvest is also INCREMENTAL — it parses the transcripts that changed since
-		// the last run, measured at 2 of 124 files and 5.1 of 207 MB on a real tree —
-		// but that is no longer why the default is affordable: since the scan moved to a
-		// background tea.Cmd it costs no startup time either way. What is left for this
-		// flag to decline is narrower, and it is the reason to keep it: a machine where
-		// ~/.claude should simply not be touched.
-		skipClaudeMetadata: fs.Bool("skip-claude-metadata", false,
-			"do not harvest session titles from Claude Code's transcripts. By default agentop observe scans CLAUDE_CONFIG_DIR / ~/.claude in the background once the viewer is up and records titles in ~/.cortex/session-metadata.json, so sessions show a name instead of a bare UUID. This skips the scan; titles already recorded by earlier runs are still shown, and a session the harvest has not named falls back to the title the proxy serves, so a bare id usually means neither source named it — except for a session the proxy has stopped listing, whose served title is not retained and so goes away with the listing."),
-	}
-}
-
-// runObserve opens the traffic viewer: a direct connection when --endpoint names
-// one, or when a local Cortex is answering and --kubernetes was not passed;
-// otherwise the Namespaces → Pods picker. See chooseEndpoint for the precedence.
-//
-// This is the behaviour bare `agentop` has always had, extracted so the subcommand
-// and the deprecated bare invocation cannot drift apart.
-func runObserve(args []string) int {
-	// Without this, `agentop --help` printed only -endpoint and -version, so the
-	// subcommands were invisible to anyone who asked the tool what it could do — the
-	// service commands most of all, since those are what you need when Cortex is down.
-	fs := flag.NewFlagSet("agentop", flag.ExitOnError)
-	fs.Usage = func() { writeRootUsage(fs) }
-	f := registerObserveFlags(fs)
-	endpoint, prefs, kubernetes := f.endpoint, f.prefs, f.kubernetes
-	// ExitOnError, so Parse exits 2 itself (0 for -h) rather than returning — there
-	// is no error branch to write here. Chosen over ContinueOnError because a bad
-	// flag has nothing useful to fall back to: the alternative is printing usage and
-	// then opening the viewer anyway.
-	fs.Parse(args) //nolint:errcheck // ExitOnError never returns
-
-	// AGENTOP_PPROF_ADDR, when set, serves Go's pprof endpoints for the
-	// viewer's lifetime. Started and announced here, before tea.NewProgram
-	// takes the alt screen and stderr stops reaching the user.
-	if stop := maybeServePprof(); stop != nil {
-		defer stop()
-	}
-
-	// Best-effort sweep of edit-tempfiles older than 24h. Tempfiles are
-	// intentionally left in place on every exit path (success / abort /
-	// crash) so a user can recover an in-progress edit; the sweep keeps
-	// $TMPDIR bounded for users who edit often.
-	_ = edit.SweepStaleTempfiles()
-
-	// Load the user's settings — and print any complaint about a broken file — here,
-	// well before tea.NewProgram takes the alt screen: after that, anything written to
-	// the terminal corrupts the frame instead of reaching the user.
-	//
-	// A path we cannot resolve (no $HOME) means no load and no save rather than a
-	// failure. The viewer's job does not depend on remembering column choices.
-	prefsPath := *prefs
-	if prefsPath == "" {
-		var perr error
-		if prefsPath, perr = userConfigPath(); perr != nil {
-			fmt.Fprintf(os.Stderr, "agentop: not loading or saving settings: %v\n", perr)
-			prefsPath = ""
-		}
-	}
-	tui.Settings = loadUserConfig(prefsPath, os.Stderr)
-
-	// Locate the Cortex on this machine, if any, and find out whether it is up.
-	//
-	// Probed rather than assumed from the config: a stale ~/.cortex/config.yaml left
-	// by an install that is no longer running must not hijack agentop away from the
-	// picker, and localUp is also what decides whether [l] gets the configured
-	// address or the in-cluster 9094 default.
-	//
-	// Whether a live local Cortex is CHOSEN is chooseEndpoint's call, not this
-	// block's: by default it is, which is why a laptop user does not have to type
-	// `--endpoint http://localhost:47601`. Under --kubernetes it is offered on [l]
-	// instead, which is how someone who also works against a cluster gets past a
-	// probe that would otherwise win every time.
-	//
-	// One that is still starting — bound, not serving yet — is waited for rather than
-	// read as down; see localStartupWait.
-	local := localSessionEndpoint()
-	localUp := waitForLocalSessionAPI(local, os.Stderr)
-	*endpoint = chooseEndpoint(*endpoint, local, localUp, *kubernetes)
-
-	// Friendly check: if picker mode and no kubectl, fail fast with a
-	// clear message instead of a stack trace later.
-	if *endpoint == "" {
-		if _, err := exec.LookPath("kubectl"); err != nil {
-			msg := "agentop: kubectl not found on PATH; install it or pass --endpoint http://..."
-			// Name the more likely cause first when there is a local install that
-			// simply is not running — "install kubectl" is unhelpful advice to
-			// someone who has never wanted a cluster. Not under --kubernetes,
-			// though: there the user asked for the cluster, and kubectl really is
-			// what is missing.
-			if local != "" && !dialable(local) && !*kubernetes {
-				msg = "agentop: nothing is listening on " + local + " (from ~/.cortex/config.yaml).\n" +
-					"  Start it:  agentop service start   (or: agentop service install)\n" +
-					"  Or pass --endpoint http://... , or install kubectl to browse a cluster."
-			}
-			fmt.Fprintln(os.Stderr, msg)
-			return 1
-		}
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sigs
-		cancel()
-	}()
-
-	// LocalEndpoint only when it answered. Passing an unresponsive configured
-	// address would point [l] at it and take away the in-cluster default, so a
-	// working `kubectl port-forward` on 9094 could not be reached with the one key
-	// that exists for exactly that.
-	opts := tui.RunOptions{Endpoint: *endpoint, Version: displayVersion()}
-	opts.Harvest = observeHarvester(f, os.Stderr)
-	opts.UpdateFile, opts.ServiceInstall = updateNoticeInputs()
-	if prefsPath != "" {
-		opts.Save = func(s tui.UserSettings) error { return saveUserConfig(prefsPath, s) }
-	}
-	if localUp {
-		opts.LocalEndpoint = local
-		// Only when it answered, same reasoning as LocalEndpoint above: these
-		// are what let `e` edit the local pipeline, and offering that against a
-		// proxy that is not running would apply an edit nothing reloads.
-		opts.LocalConfigPath, opts.LocalStatsURL = localEditTargets()
-	}
-	if *endpoint == "" {
-		opts.Lister = cluster.NewLister()
-		opts.PortForwarder = cluster.NewPortForwarder()
-	}
-	if err := tui.Run(ctx, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "agentop: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-// updateNoticeInputs gives the update status file and whether the service unit
-// exists, for the update notice on the title bar.
-func updateNoticeInputs() (file string, service bool) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "", false
-	}
-	file = filepath.Join(home, ".cortex", updatestatus.FileName)
-	_, path, err := localCortexConfig()
+// os.Executable rather than os.Args[0], and resolved: a user who typed a bare
+// `agentop` gets a path they can paste, and one who reached a symlink gets the real
+// binary — which is also the one beside the cortex that will serve them. Empty when
+// it cannot be determined, which shimenv.ChildEnv reads as "do not set it" and
+// cli.Main falls back to "agentop" for.
+func invokedAs() string {
+	self, err := os.Executable()
 	if err != nil {
-		path = filepath.Join(home, ".cortex", "config.yaml")
+		return ""
 	}
-	if sp, err := resolveServicePaths(path, "", ""); err == nil {
-		service = serviceInstalled(sp)
+	if resolved, rerr := filepath.EvalSymlinks(self); rerr == nil {
+		return resolved
 	}
-	return file, service
+	return self
+}
+
+// resolveCortex finds the cortex to hand over to: the one beside this binary first,
+// then PATH.
+//
+// Beside first, because that is the copy that belongs to this agentop. The installer
+// downloads both into one staging directory and runs `agentop setup --from <stage>`
+// from inside it, before anything is on PATH at all — so a PATH-first shim would miss
+// the staged cortex entirely on a first install, or, worse, find an older installed
+// one and hand a new install to it. `agentop setup` then copies both to the same
+// ~/.local/bin, so beside-first keeps agreeing with it afterwards.
+//
+// executable and lookPath are parameters so a test can drive both halves without
+// moving binaries around.
+func resolveCortex(executable func() (string, error), lookPath func(string) (string, error)) (string, error) {
+	name := cortexBinary()
+	if self, err := executable(); err == nil {
+		// The resolved path, so an agentop reached through a symlink — a
+		// /usr/local/bin/agentop pointing into ~/.local/bin, say — looks for cortex
+		// where the real binary lives rather than where the link does.
+		if resolved, rerr := filepath.EvalSymlinks(self); rerr == nil {
+			self = resolved
+		}
+		beside := filepath.Join(filepath.Dir(self), name)
+		if executableFile(beside) {
+			return beside, nil
+		}
+	}
+	// PATH second, for anything that moved only agentop: a shell alias, a copy into
+	// a directory of personal scripts, a packaged agentop beside a system cortex.
+	if p, err := lookPath(name); err == nil {
+		return p, nil
+	}
+	return "", fmt.Errorf("no %s found beside this binary or on PATH, and agentop's commands "+
+		"now live in it.\n"+
+		"  Install Cortex, which installs both:\n%s", name, installHint)
+}
+
+// executableFile reports whether p is a regular file with an execute bit.
+//
+// Checked rather than left to exec, because a "no" here means "keep looking on PATH":
+// syscall.Exec on failure has nothing left to fall back to, and a staging directory
+// mounted noexec is a case install.sh already handles by restaging.
+func executableFile(p string) bool {
+	st, err := os.Stat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	// No execute bit on Windows: the extension is the contract, and cortexBinary
+	// already named it.
+	return runtime.GOOS == "windows" || st.Mode().Perm()&0o111 != 0
 }

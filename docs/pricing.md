@@ -716,15 +716,165 @@ comes out a release after the rename ships.
 | `settled` | a figure exists — **including a deliberate zero**, which is the gateway saying the call was free. Without it, "free" and "nobody priced this" were indistinguishable, and a cache hit got re-priced from the rate table |
 | `prompt_usd` | the modelled cost of the prompt alone, tier-weighted. A breakdown, **not** a component of a sum: it is the table's figure even when `cost_usd` is the gateway's |
 | `output_usd` | the modelled cost of the generated tokens alone, at the output rate, resolved at the **request's** prompt size so a long-context premium reaches the completion too. The other half of the same breakdown, so a per-row UI can show what a response row cost rather than what the exchange cost. Priced from the table, **never** `cost_usd` − `prompt_usd`: that difference mixes a possibly-authoritative total with a modelled half, so it reports a gateway-vs-table delta as the completion's cost and can go negative. (`modelled` − `prompt_usd` would be sound; mixing sources is the problem, not subtraction.) `prompt_usd` + `output_usd` equals the modelled total to the micro |
-| `avoided[]` | cost that was **not** incurred, attributed per component, with `tokensAvoided`, `usd`, the `tier` it came out of, and two honesty flags: `estimated` (derived from a byte ratio, not a tokenizer) and `projected` (measured but never applied — that money *was* spent) |
+| `avoided[]` | cost that was **not** incurred, one entry per context operator (`tool-prune`, `context-guru.*`, `keeper`), as the accountant priced it: `tokensAvoided`, `usd` (what it saved, gross), `penaltyUsd` (what it caused, priced: a rewrite inside the cached prefix, a cache break it owns), the `tier` with the largest saving (both dollar figures are the whole bill difference: see [Savings metrics](#savings-metrics) for the prompt sizes), `basis`, `operator`, `opsVersion`, and two honesty flags: `estimated` (an estimated op or rate, and every basis but `usd`) and `projected` (measured but never applied — that money *was* spent). `basis` is `usd` for a request billed per token, `subscriptionEquivalent` for one on a subscription login (its `usd` is what the API would have charged, and `units`/`penaltyUnits` value it in usage-limit units), or `unknown` |
+| `spends[]` | the context operators' own model calls on this request (a context-guru summary call, for instance), one record each with its tokens, `usd` and `basis`. Not part of `cost_usd`: those calls do not pass through the proxy. `projected` marks the call of an operator under `on_error: observe` and `refused` one the accountant did not price: both stay visible here and are in no `pluginSpend*` total |
+| `purpose` | `keep-alive` on the record of a keep-alive ping's spend. Absent on the agent's own requests |
+| `basis`, `units`, `estimated` | on a keep-alive ping's record only. `basis` follows the billing mode of the thread's last request, because a ping uses the same credential: `usd` (an API key), `subscriptionEquivalent` (a subscription login: `cost_usd` is what the API would have charged, and `units` is the ping's tokens, output included, times the `accounting.subscription_weights`) or `unknown`. `estimated` is set on every basis but `usd`. A ping recorded before this field has no `basis` and reads as `usd` |
+| `thread`, `unattributed_break_usd` | the accountant thread the request belongs to, and the net cost of the cache effects no operator owns (shown, never charged to an operator) |
+| `interaction_usd` | the value of the tokens no operator owns on a rescued request (accountant design §6.2). A keep-alive ping kept the cache warm and an operator also changed the body, so some tokens the client body would have written cold were read instead. Neither the keeper nor the operator owns them. Signed: positive saves. Never charged to an operator and not in `avoided[]`, but counted in the net saving, as the metrics count `llm.savings.interaction.usd`. Basis `usd` only: a request on a subscription has none |
+| `savings_withheld` | set when the accountant's figure failed a gate, so `avoided[]` is empty and `unattributed_break_usd` and `interaction_usd` are 0. The value is the gate (see [Withheld savings](#withheld-savings)). `spends[]` stay |
 | `daily_total_usd`, `daily_max_usd` | added by `litellm-budget-track` when it is in the pipeline; the budget's business, not the cost owner's |
+
+### Withheld savings
+
+Cortex books no saving for a request when the accountant's figure fails a gate. The library
+decides the gates (`accountant.Withhold`, accountant design §6.7 and `docs/cortex-wiring.md`
+W6.5), so the ledger and the metrics withhold the same requests. The first gate that fails names
+the reason, in `savings_withheld` and in the `reason` label of
+`llm.savings.withheld`:
+
+| reason | the gate that failed |
+|---|---|
+| `check_sum`, `check_unique_change`, `check_spans`, `check_other` | a fatal accountant check (`CheckFailure.Fatal`). The list of operations or their attribution is wrong. For example, two operators claim the same removal, and the figure would count it twice. A plugin that changes the body and reports no op (today `evolve`, `inference-router`, `script` and `cpex`) makes the `sum` check fail for that section. If no op claims that section, the request is not withheld: the other operators' savings stay. If an op of another operator claims the same section, `check_sum` withholds every saving on the request |
+| `unpriced` | the accountant did not price an operation, or a cache effect has a kind the library does not know. `penalty_unknown` is the exception: the figure is booked and marked `estimated` (see below) |
+| `size_unknown` | historical only, in records written before accountant v0.11.0: an operation saved tokens, but the prompt size before the change was unknown. Accountant v0.11.0 removed the gate that produced this reason, and v0.14.0 removed the size argument that fed it (accountant#143), so it does not occur today |
+| `implausible_size` | the operations saved more client-message tokens than the accountant's own measure of the client messages (`Result.MessageTokens`), plus the tokens they caused (an operation can remove what an earlier one inserted). The accountant measures this itself, at its own request ratio, from the client messages only — tool declarations and the system are not in it, so pruning them cannot trip this gate, and dense removed content (hex, code) is not withheld for its density either (accountant design §6.7, accountant#126) |
+
+**`penalty_unknown` is booked, as an estimate.** The accountant sets it when it priced every
+operation but could not rule out a cache break, for example on a thread's first request, which
+has no history. Cortex keeps such a saving in `avoided[]` and in every total, and marks it
+`estimated` (accountant design §6.4). The context-guru proxy does not: it holds the figure in
+`EstimatedSavedUSD`, outside every total (accountant `docs/cortex-wiring.md` W6.5, gate 7). So on
+such a request the two hosts' totals differ, and only the `estimated` mark tells a reader that
+the Cortex figure is not measured.
+
+A withheld request keeps its `cost_usd` and its `spends[]`, because each spend is priced from
+its own model call. Its `avoided[]` is empty, and its `unattributed_break_usd` and `interaction_usd` are 0.
+
+**How the basis is chosen.** `accountant.BillingFrom` reads the shape of the **client's**
+credential, never its value, before any plugin can rewrite it (`pipeline.Context.BillingSnapshot`):
+
+| client credential | basis |
+|---|---|
+| `x-api-key: …`, or `Authorization: Bearer sk-…` (but not `sk-ant-oat…`) | `usd` |
+| `Authorization: Bearer sk-ant-oat…` (a Claude subscription login), or any JWT-shaped bearer (a ChatGPT login, but also a gateway's or Keycloak's token) | `subscriptionEquivalent` |
+| any other bearer (an opaque key), `x-goog-api-key`, or no credential | `unknown` |
+
+So a request that is billed per token can still read as `subscriptionEquivalent` or `unknown`,
+and its saving is then in no dollar total. Two cases: a client that authenticates to a gateway
+with a JWT or an opaque key, and a request that inference-router sends to a server with that
+server's own key, because the basis follows the client's credential, not the server's.
 
 **Nothing in `avoided` is spend.** No consumer may add it to a cost, a budget or a usage
 total; a test in `core/cost/usage` asserts the aggregator's totals are unchanged by its
-presence. It is a container rather than a few flat fields because more counterfactuals are
+presence.
+
+**How the totals read it** (the ledger, `/v1/usage` and the sessions list alike; see
+`event.Event.Figures`). Only `basis: usd` is money:
+
+| column | what it sums |
+|---|---|
+| `avoidedMicros` | the `usd` of applied savings with basis `usd`. Gross, as before the accountant |
+| `penaltyMicros` | their `penaltyUsd`. Net saved is `avoidedMicros − penaltyMicros − keepAliveMicros + interactionMicros`, and may be negative; nothing floors it. The keeper's `rescue` is in `avoidedMicros`, so the pings that earned it come off the net |
+| `interactionMicros` | the records' `interaction_usd`: money, basis `usd`, **signed**. In no operator's figure and not in `avoidedMicros`, but in the net saving. With it, the net saving equals the net of the `llm.savings.*` metrics for the same requests |
+| `avoidedUnits`, `penaltyUnits` | the `units`/`penaltyUnits` of `subscriptionEquivalent` savings, in milli-units |
+| `avoidedApiEquivalentMicros` | net of its penalty (`usd − penaltyUsd`), for the savings with basis `subscriptionEquivalent`: shown beside `avoidedUnits`/`penaltyUnits` as "API equivalent net", never in a money total. **May be negative** when the penalty exceeds the saving, the same way `avoidedUnits − penaltyUnits` can; nothing floors it |
+| `avoidedUnknownMicros` | net of its penalty (`usd − penaltyUsd`), for savings with basis `unknown`: shown, never added. **May be negative**, for the same reason |
+| `pluginSpendMicros`, `pluginSpendUnits`, `pluginSpendUnknownMicros` | `spends[]` by basis, without the `projected` and `refused` ones. **Not in `costMicros`**, so the existing spend figure keeps its meaning. A model call that finished after its request was accounted is a record of its own, with `purpose: detached-spend` and one entry in `spends[]`: it adds here and to no other column, not `requests`, not the tokens, the coverage counters or the latency mean |
+| `keepAliveMicros`, `keepAliveUnits`, `keepAliveApiEquivalentMicros`, `keepAliveUnknownMicros` | a `purpose: keep-alive` record's cost by its `basis`, like `pluginSpend*`: `keepAliveMicros` is the `usd` pings' `cost_usd` (money); `keepAliveUnits` the `subscriptionEquivalent` pings' `units`, in milli-units, with their `cost_usd` in `keepAliveApiEquivalentMicros` (shown as "API equivalent", never in a money total); `keepAliveUnknownMicros` the `unknown` pings' `cost_usd` (shown, never added). The metrics push books ping dollars on the same rule: only for an API key |
+| `keepAlivePings` | the number of keep-alive pings, of every basis. A ping is in no other column: not `requests`, not `costMicros`, not the tokens, the coverage counters or the latency mean |
+
+**Spend in all**, in money, is `costMicros + pluginSpendMicros + keepAliveMicros`. agentop's cost
+headline, its breakdown rows and the TUI's spend figures show `costMicros + keepAliveMicros`: a
+keep-alive ping is billed on the caller's credential like a request. The plugins' model calls stay on
+their own line. The subscription nets (`avoidedUnits − penaltyUnits − keepAliveUnits`, and the API
+equivalent net of `keepAliveApiEquivalentMicros`) and the unknown-billing net subtract the pings of
+their own basis the same way. The
+subscription and unknown-billing parts of the plugin and keep-alive spend are beside it, never in
+it: `pluginSpendUnits` and `keepAliveUnits` in usage-limit units, `pluginSpendUnknownMicros` and
+`keepAliveUnknownMicros` in dollars that may or may not have been charged.
+
+**`session-budget` counts keep-alive pings; no budget counts plugin model calls.** A keep-alive
+ping and a context operator's model call are sent by the context-guru plugin itself, not through
+the pipeline (see [context-guru-plugin.md](context-guru-plugin.md#where-its-own-model-calls-go)).
+Where accounting is on, `core/accounting.Host.Ping` hands each ping to its listeners:
+`session-budget` adds the ping's tokens by kind and one call to the session's counters, so a ping
+can bring a session to its limit and the session's next request is refused; and the session store
+adds its spend to the session's `keepAlive*` figures. `litellm-budget-track` reads the cost of the
+requests that pass through the pipeline, so it does not see a ping (the gateway, when the ping goes
+through it, counts it itself), and no budget counts a model call's `spends[]` or applies a
+`daily_total_usd` to either.
+
+A ledger row written before these columns existed reads them as 0. A saving recorded before the
+accountant has no `basis`; it was priced in dollars, so every reader takes an empty `basis` as
+`usd` (`event.Saving.EffectiveBasis`), and a replayed ring or re-folded archive counts it as the
+ledger does. It is a container rather than a few flat fields because more counterfactuals are
 coming — compaction, redaction, "what a cheaper model would have cost" — and as siblings of
 `cost_usd` the record would become half-real and half-hypothetical, which is how someone
 eventually sums two fields that must never be summed.
+
+## Savings metrics
+
+The accountant's figures can also leave the machine as OpenTelemetry counters, pushed to a
+central collector by `metrics_push:` (configured in
+[laptop-service.md](laptop-service.md#the-metrics_push-configuration); on in the built-in config, to the central collector).
+
+**One pricing function.** `llm.savings.*.usd` is priced by the function that prices the
+ledger (`core/accounting.USD`), from the same rate table and the same `pricing:` overrides, at
+the same binding:
+
+- A request's own tokens (saved, added, cache effects, interaction) are priced at the request's
+  model and its endpoint (after any redirect), as `avoided[].usd` is. The library
+  (`accountant.Figure`) picks the prompt size:
+  - Saved tokens are priced at the prompt size **without** the operators' changes.
+  - Added tokens are priced at the billed prompt size.
+  - If the two sizes are on different sides of a [long-context line](#long-context-tiers), the
+    tokens that stay (output included) are re-priced too. That amount is the **re-rate**. Each
+    operator with a net saving gets a share of it, in proportion to its net saved tokens.
+  - So a saving is the whole bill difference. Example: a prune takes a prompt from 250k to 150k
+    tokens, at $3/M below 200k and $6/M above. The saving is $1.50 − $0.45 = $1.05, not
+    100k × $3/M = $0.30.
+- An operator's model call (`kind="spend"` on `llm.savings.added.*`) is priced at the call's
+  own model, its own host (the request's endpoint when it names none) and its own prompt total,
+  as `spends[].usd` is (`core/accounting.CallUSD`).
+
+For one request, the pushed saved dollars equal the ledger's savings, and the pushed spend
+dollars equal the ledger's spends, to the micro-dollar. The counters split a saving by tier and
+component, where the ledger keeps one saving per operator; that is a different grouping of the
+same dollars. Three differences remain:
+
+- **A stated cost.** When a call's response stated its cost (`CostUSD`), the ledger records that
+  figure. The counters price the call's tokens instead, because the metrics library does not
+  read `CostUSD`.
+- **A model collision.** The library asks for a rate by model alone, so each model has one
+  binding per request. A spend on the request's own model with another host or prompt size, or
+  two spends on one model with different bindings, are priced at the request's binding.
+- **Attribution of cache effects.** The ledger charges a cache effect to the operator that owns
+  it. The counters break effects down by `effect`, `cause` and `direction` instead, and never
+  add them to saved or added.
+
+Both outputs leave out the same two kinds of spend. A model call made by an operator under
+`on_error: observe` is real spend, but its op is a dry run, and by method a dry run is never
+counted in a total (accountant R12). A call the accountant refused to price (it is listed in
+`llm.savings.unpriced`) has no figure to count. The ledger still records each one in
+`spends[]`, flagged `projected` or `refused`, so you can see it. No spend total and no counter
+includes either.
+
+**A figure that fails a gate is withheld** ([Withheld savings](#withheld-savings)). The counters then book
+only the spends of that request. They add 1 to `llm.savings.withheld{reason}` and count the request as
+`result="withheld"` in `llm.savings.requests`. Cortex gives the library its size of the client's body, so
+the counters use the same size gate as the ledger. Before accountant v0.11.0, when Cortex could not
+know the size, the ledger withheld the request as `size_unknown`; that reason no longer occurs.
+
+`llm.savings.requests` and `llm.savings.estimated` count each result the accountant sink sees.
+That is each priced request, and also each priced keep-alive ping and each detached model call
+(a call that finished after its request, booked as `purpose: detached-spend`). So these two
+counters can be a little higher than the number of agent requests.
+
+**Only `basis: usd` is money here too.** A request on a subscription login, or with no
+credential Cortex can read, moves the token counters and `llm.savings.estimated`, never a
+dollar counter. Its usage-limit value comes from `accounting.subscription_weights`, and stays in
+the ledger's `avoidedUnits`.
 
 ## See also
 

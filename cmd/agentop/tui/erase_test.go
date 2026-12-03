@@ -213,7 +213,7 @@ func TestEraseSessions_CarriesOnPastAFailureAndCountsA404AsGone(t *testing.T) {
 		}
 		return http.StatusOK
 	})
-	msg := eraseSessions(context.Background(), c, []string{"a", "x", "b", "c"})
+	msg := eraseSessions(context.Background(), c.DeleteSession, []string{"a", "x", "b", "c"})
 	if n.Load() != 4 || !slices.Equal(msg.gone, []string{"a", "c"}) || !slices.Equal(msg.memOnly, []string{"b"}) ||
 		msg.asked != 4 || msg.res.Sessions != 2 || msg.res.Bytes != 1000 || msg.err == nil {
 		t.Fatalf("%d requests, eraseSessions = %+v", n.Load(), msg)
@@ -249,7 +249,7 @@ func TestErasedFlash_A500IsErasedFromMemoryButNotFromDisk(t *testing.T) {
 			}
 			return http.StatusOK
 		})
-		msg := eraseSessions(context.Background(), c, tc.ids)
+		msg := eraseSessions(context.Background(), c.DeleteSession, tc.ids)
 		if want := len(tc.ids); len(msg.gone)+len(msg.memOnly) != want || msg.err != nil {
 			t.Errorf("%v: eraseSessions = %+v, want all %d erased and no failure", tc.ids, msg, want)
 		}
@@ -264,7 +264,7 @@ func TestErasedFlash_A500IsErasedFromMemoryButNotFromDisk(t *testing.T) {
 // delete failed. That is an outright failure, not an erase from memory.
 func TestErasedFlash_A500WithNothingInMemoryErasedNothing(t *testing.T) {
 	c, _ := eraseFake(t, func(string) int { return http.StatusInternalServerError })
-	msg := eraseSessions(context.Background(), c, []string{"archived-s"})
+	msg := eraseSessions(context.Background(), c.DeleteSession, []string{"archived-s"})
 	if len(msg.gone) != 0 || len(msg.memOnly) != 0 || msg.err == nil {
 		t.Fatalf("eraseSessions = %+v, want nothing erased and a failure", msg)
 	}
@@ -288,7 +288,7 @@ func TestApplyErased_ForgetsASessionErasedFromMemoryOnly(t *testing.T) {
 		t.Fatalf("precondition: no cached-only row for ghost in %v", m.sessionRowIDs)
 	}
 	c, _ := eraseFake(t, func(string) int { return http.StatusInternalServerError })
-	msg := eraseSessions(context.Background(), c, []string{"ghost"})
+	msg := eraseSessions(context.Background(), c.DeleteSession, []string{"ghost"})
 	msg.name = `session "ghost"`
 	m.Update(msg)
 	m.Update(m.loadSessionsCmd()())
@@ -305,13 +305,13 @@ func TestApplyErased_ForgetsASessionErasedFromMemoryOnly(t *testing.T) {
 func TestEraseSessions_StopsAtARefusalOrAnOldProxy(t *testing.T) {
 	for _, code := range []int{http.StatusForbidden, http.StatusMethodNotAllowed} {
 		c, n := eraseFake(t, func(string) int { return code })
-		msg := eraseSessions(context.Background(), c, []string{"a", "b", "c"})
+		msg := eraseSessions(context.Background(), c.DeleteSession, []string{"a", "b", "c"})
 		if n.Load() != 1 || len(msg.gone) != 0 || msg.err == nil {
 			t.Fatalf("%d: %d requests, %+v; want one request, nothing gone, an error", code, n.Load(), msg)
 		}
 	}
 	c, _ := eraseFake(t, func(string) int { return http.StatusForbidden })
-	msg := eraseSessions(context.Background(), c, []string{"a"})
+	msg := eraseSessions(context.Background(), c.DeleteSession, []string{"a"})
 	msg.name = `session "a"`
 	if got := erasedFlash(msg); !strings.HasPrefix(got, "nothing erased: ") || !strings.Contains(got, "loopback only") {
 		t.Fatalf("flash = %q", got)

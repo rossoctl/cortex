@@ -33,6 +33,13 @@ type ConfigChange struct {
 	// Plugin whose config: holds Before, as Match picks one, and ahead of the
 	// comments directly above it. No such entry: the end of Chain.
 	Before map[string]string
+	// AfterEntries, with CreatePlugin and no Before, puts a created entry after the
+	// first AfterEntries entries of Chain, ahead of the comments directly above the
+	// next entry. Zero, or no next entry: the end of Chain.
+	AfterEntries int
+	// OnError, with CreatePlugin, writes `on_error: <OnError>` in a created entry.
+	// An existing entry keeps its own.
+	OnError string
 	// Match, when set, picks the entry among those named Plugin whose config: holds
 	// every key in it with that string value, such as {"dir": "moca-sandbox"}: the
 	// way to address one of several entries sharing a name, as every script slot
@@ -152,6 +159,8 @@ func SetPluginConfig(src []byte, ch ConfigChange) ([]byte, error) {
 			if before, err = findEntry(lines, plugins, ch.Plugin, ch.Before); err != nil {
 				return nil, err
 			}
+		} else if ch.AfterEntries > 0 && ch.AfterEntries < len(plugins.Content) {
+			before = plugins.Content[ch.AfterEntries]
 		}
 		out, err = insertEntry(lines, plugins, ch, before)
 	default:
@@ -295,10 +304,15 @@ func insertEntry(lines []string, plugins *yaml.Node, ch ConfigChange, before *ya
 		}
 		body = append(body, rest...)
 	}
-	add := append([]string{
-		pad(dash) + "-" + pad(keys-dash-1) + "name: " + name,
-		pad(keys) + "config:",
-	}, body...)
+	add := []string{pad(dash) + "-" + pad(keys-dash-1) + "name: " + name}
+	if ch.OnError != "" {
+		onErr, err := scalarText(ch.OnError)
+		if err != nil {
+			return nil, err
+		}
+		add = append(add, pad(keys)+"on_error: "+onErr)
+	}
+	add = append(append(add, pad(keys)+"config:"), body...)
 	at := blockEnd(lines, ref.Line-1, dash, false) + 1
 	if before != nil {
 		at = before.Line - 1

@@ -152,7 +152,8 @@ type InferenceExtension struct {
 	// none of them unless a plugin opts in to this field. It is for the session store and its
 	// readers. OpenAI Chat Completions clients already carry tool output as role "tool"
 	// messages, so their requests leave this empty; the wire format puts it in Content
-	// where this parser cannot keep it out.
+	// where this parser cannot keep it out. core/intent reads the results of ask-user tools, by
+	// tool name only.
 	ToolResults []InferenceToolResult `json:"toolResults,omitempty"`
 
 	// HistoryToolCalls are the tool calls an earlier assistant turn made, as the client sends
@@ -164,6 +165,7 @@ type InferenceExtension struct {
 	// For the session store and its readers only, under the same rule as ToolResults: no
 	// plugin reads it. Without it the arguments are only on an earlier response, which
 	// view=summary strips, so a request's detail could name a call but not show it.
+	// core/intent reads the calls of ask-user tools, by tool name only.
 	HistoryToolCalls []InferenceToolCall `json:"historyToolCalls,omitempty"`
 
 	// ThinkingType and ThinkingDisplay are the request's thinking.type and thinking.display:
@@ -472,6 +474,18 @@ type InferenceThinking struct {
 	TextBytes      int `json:"textBytes,omitempty"`
 	SignatureBytes int `json:"signatureBytes,omitempty"`
 	RedactedBytes  int `json:"redactedBytes,omitempty"`
+
+	// Opaques are the opaque strings of a RESPONSE's thinking blocks, in block order: each
+	// "thinking" block's signature and each "redacted_thinking" block's data, as JSON decodes
+	// them. The accounting host records them with the response's reasoning tokens, so the
+	// accountant can price a block at its own token count when the client sends it back
+	// (accountant design D16, rossoctl/cortex#2280 item 4).
+	//
+	// json:"-", deliberately: a signature is a few KB, and keeping it would bloat every session
+	// row and the session API with a value no reader wants. It is a transient carrier from the
+	// response parser to the accounting host, held only for the life of the request. Empty on a
+	// request's HistoryThinking, which the library prices from the request bytes directly.
+	Opaques []string `json:"-"`
 }
 
 // Add counts one block of type typ, either kind; a type that is neither counts nothing.
@@ -488,6 +502,16 @@ func (t *InferenceThinking) Add(typ string, text, signature, data int) {
 	}
 }
 
+// AddOpaque records one RESPONSE thinking block's opaque string for pricing when the client
+// returns it: a "thinking" block's signature or a "redacted_thinking" block's data. An empty
+// string is not recorded. Call it only for a response; a request's blocks are priced by the
+// library from the request bytes.
+func (t *InferenceThinking) AddOpaque(opaque string) {
+	if opaque != "" {
+		t.Opaques = append(t.Opaques, opaque)
+	}
+}
+
 // Merge adds the counts of o to t.
 func (t *InferenceThinking) Merge(o InferenceThinking) {
 	t.Blocks += o.Blocks
@@ -495,6 +519,7 @@ func (t *InferenceThinking) Merge(o InferenceThinking) {
 	t.TextBytes += o.TextBytes
 	t.SignatureBytes += o.SignatureBytes
 	t.RedactedBytes += o.RedactedBytes
+	t.Opaques = append(t.Opaques, o.Opaques...)
 }
 
 // OrNil returns t, or nil when it counted no block, so an extension states nothing rather

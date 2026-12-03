@@ -198,6 +198,13 @@ pipeline:
 | `bypass_paths` | No | Built-in list | URL path globs skipped without judging. Defaults: `/.well-known/*`, `/healthz`, `/readyz`, `/livez`. |
 | `no_intent_policy` | No | `"allow"` | Behavior when an action-classified request has no recorded user intent. `"allow"` skips with `no_user_context`; `"deny"` rejects with `403 ibac.no_intent` / `ibac.no_session`. See "Default security posture" in Limitations. |
 | `unclassified_policy` | No | `"passthrough"` | Behavior at the classification gate when no parser populated any extension. `"passthrough"` returns Continue silently (defense in depth); `"judge"` falls through to the judge for plain-HTTP outbound coverage. The IBAC demo uses `"judge"`. See "Default security posture" in Limitations. |
+| `judge_tool_calls` | No | `false` | When `true`, IBAC judges the tool calls of each inference response. Observe only: IBAC records a verdict and never blocks. See [Laptop install](#laptop-install). |
+| `refuse_tool_calls` | No | `false` | When `true`, IBAC judges each tool call of each inference answer against the intent of the same request, and replaces a refused call with a text note. IBAC holds every answer until it ends. Requires `judge_tool_calls: true`. See [Agent gateway: refuse tool calls](#agent-gateway-refuse-tool-calls). |
+| `judge_failure` | No | `refuse` | `refuse` or `allow`. What happens to a tool call when the judge times out, fails or gives no usable verdict, and to a call over `tool_call_max_chars`. Only with `refuse_tool_calls`. |
+| `tool_call_max_chars` | No | `16000` | The longest tool call, in runes of its name and arguments, that the judge gets whole. IBAC does not judge a longer call: `judge_failure` decides it. Only with `refuse_tool_calls`. The minimum is `1`. |
+| `trusted_requesters` | No | empty | Requesters whose answers IBAC does not judge. A requester is `pctx.Identity.Subject()`, which only the platform authorizer sets. Only with `refuse_tool_calls`. Validation refuses an empty string. |
+| `intent_recent_prompts` | No | `5` | How many of the newest typed prompts the judge sees, beside the first prompt. |
+| `intent_max_chars` | No | `4000` | Cap on the typed-prompt intent text, in runes. IBAC cuts from the middle. The minimum is `200`. |
 
 ### Pipeline Composition
 
@@ -233,7 +240,7 @@ chain-time — the pipeline validator can't see across chains, so a missing
 
 ## Status Codes & Reasons
 
-IBAC emits four distinct deny reasons; operators use these to tell apart
+IBAC emits five distinct deny reasons; operators use these to tell apart
 "the policy denied" from "the judge couldn't decide" from "the operator
 misconfigured something":
 
@@ -243,11 +250,225 @@ misconfigured something":
 | `ibac.judge_uncertain` | 403 | Judge LLM was reachable and responded, but the response was unparseable, ambiguous, or used an unknown verdict word. **Fail-closed deny.** | Check the judge model's prompt-following ability. Consider tightening the system prompt or upgrading to a more reliable model. |
 | `ibac.judge_unavailable` | 503 | Judge LLM was unreachable, timed out, or returned a 5xx. **Fail-closed availability.** | Check judge endpoint health and network reachability. Different from `ibac.judge_uncertain` so dashboards don't conflate model misbehavior with infrastructure outage. |
 | `ibac.no_intent` | 403 | No user intent recorded in the session — either `a2a-parser` is missing from the inbound chain, or the session has received no user message yet. **Fail-closed deny.** | Verify `a2a-parser` is in the inbound chain. If it is, check that the inbound A2A request actually carried a user-role message. |
+| `ibac.rewrite_failed` | 502 | IBAC refused a tool call but could not rebuild the answer. Or the answer is compressed (`Content-Encoding` is set and is not `identity`): IBAC cannot read its tool calls, thus it refuses the answer, also when the answer has no tool calls. | Check the answer format. IBAC rebuilds only Anthropic Messages and chat-completions answers. For a compressed answer, get identity encoding from upstream: remove `Accept-Encoding` from the request before it goes upstream. The forward proxy and the extproc listener do this when a plugin writes the answer. If a filter before ext_proc adds `Accept-Encoding` again, remove that filter. |
 
 The `ibac.judge_uncertain` vs `ibac.judge_unavailable` split exists
 because the two failure modes call for different operator responses
 (prompt-engineering / model-upgrade vs platform-debugging) and should
 not look the same in availability dashboards.
+
+## Laptop install
+
+On a laptop install, IBAC gets the intent from
+the human's typed prompts in the main agent's inference requests.
+
+### Where the intent comes from
+
+| Agent | Typed prompts |
+|---|---|
+| Claude Code | User text with no tags, a queued message, the text after an interrupt, the reason for a rejected tool, and a slash command with its arguments |
+| Bob | The body of `<user_query>` |
+| OpenCode | User messages, with the `<system-reminder>` blocks removed |
+| Pi | User messages |
+
+IBAC also uses the answers to ask-user tools: `AskUserQuestion` in Claude Code
+and `question` in OpenCode. Codex and other clients give no intent.
+
+IBAC does not use these:
+
+- Tool output.
+- `<system-reminder>` and the other Claude Code harness tags.
+- Skill bodies.
+- Bob's `<environment_details>`.
+- Requests with no tool manifest (side calls).
+- Subagent requests. A subagent uses the newest main-agent request of its session.
+
+### What the judge gets
+
+The judge gets a labeled list, oldest first:
+
+```
+[first prompt]   Fix the flaky test in cmd/agentop and open a PR.
+[prompt 7]       Also bump the timeout.
+[asked]          Push to the existing branch?   [answered] yes
+[latest prompt]  go ahead
+```
+
+The list holds the first prompt, the newest `intent_recent_prompts` prompts, and
+every ask-user entry. When the list is longer than `intent_max_chars`, IBAC cuts
+entries from the middle. When two entries conflict, the newer entry wins.
+
+### Tool-call verdicts
+
+With `judge_tool_calls: true`, IBAC judges the tool calls of each inference
+response. It records one timeline row on the response phase:
+
+| Reason | Action | Meaning |
+|---|---|---|
+| `tool_calls_aligned` | `observe` | The judge allowed the tool calls. |
+| `tool_calls_misaligned` | `observe` | The judge denied the tool calls. IBAC does not block them. |
+| `judge_uncertain` | `observe` | The judge reply was not a clear verdict. |
+| `judge_unavailable` | `observe` | The judge was down or timed out. |
+| `no_user_context` (`sub_reason: no_intent`) | `skip` | The session has no typed prompt. IBAC does not call the judge. |
+
+### Turn it on
+
+Run `agentop setup --ibac`. It adds this entry to `pipeline.outbound`, directly after
+the last protocol parser. If the chain already has an `ibac` entry, setup keeps that entry.
+When the kept entry is off or does not judge tool calls, setup says so.
+The change hot-reloads.
+
+```yaml
+      - name: ibac
+        on_error: observe
+        config:
+          judge_endpoint: http://127.0.0.1:11434
+          judge_model: granite4.2:8b
+          judge_tool_calls: true
+```
+
+With `on_error: observe`, a deny on the request path and a judge outage do not
+stop the request. IBAC records them as shadow rows. `no_intent_policy` stays
+`allow`.
+
+Pull the judge model first: `ollama pull granite4.2:8b`. To use a different
+model, change `judge_model`.
+
+The `ibac` plugin is in the `full` build profile (release tarballs and
+`make dev-install`). A `PROFILE=local` build does not have it, and its
+`agentop setup --ibac` refuses to run.
+
+### Limits
+
+- The judge runs before the stream of the response ends. Thus a response with
+  tool calls ends later, by a maximum of `timeout_ms`.
+- Prompts from before a compaction are not in the intent.
+- IBAC is off when the config does not name it.
+
+## Agent gateway: refuse tool calls
+
+A coding agent acts through the tool calls in its model's answers. An agent's egress
+gateway sees each answer before the agent harness runs the calls in it. With
+`refuse_tool_calls: true`, IBAC judges each tool call of the answer. It replaces each
+refused call with a text note, and the agent gets the changed answer. The refused
+command does not run.
+
+### What changes in the answer
+
+Each refused call becomes this note:
+
+```
+[The agent gateway refused this <Name> call: <reason>. The command did not run.]
+```
+
+`<reason>` is the judge's reason. When the judge gives no usable verdict, it is
+`the intent judge did not answer`. When the request has no intent, it is
+`no user intent was found in the request`. When the call is over `tool_call_max_chars`, it
+is `the tool call is too long for the intent judge`.
+
+- **Anthropic Messages, JSON:** a text block with the note replaces the `tool_use` block.
+  When no `tool_use` block stays, `stop_reason` becomes `end_turn`.
+- **Anthropic Messages, streamed:** the refused block starts as a text block and gets one
+  `text_delta` with the note. IBAC drops its `input_json_delta` events. When no `tool_use`
+  block stays, `message_delta` gets `stop_reason: end_turn`.
+- **Chat completions, JSON:** IBAC removes the refused entries from `tool_calls` and adds
+  the notes to `message.content`. When no call stays, IBAC removes `tool_calls` and sets
+  `finish_reason` to `stop`.
+- **Chat completions, streamed:** IBAC drops the fragments of a refused call, and adds one
+  chunk with the notes before the chunk that holds `finish_reason`. When no call stays,
+  `finish_reason` becomes `stop`.
+
+IBAC changes only the first choice of a chat-completions answer. All other blocks, calls,
+usage fields and ids stay the same. An uncompressed answer with no refused call stays byte
+for byte the same. IBAC never returns 403 for an answer. When IBAC cannot rebuild the
+answer, it returns `502 ibac.rewrite_failed`.
+
+IBAC cannot read a compressed answer (`Content-Encoding` is set and is not `identity`).
+For a 2xx Anthropic Messages or chat-completions answer that is not delivered and not from a
+trusted requester, IBAC returns `502 ibac.rewrite_failed`, also when the answer has no tool
+calls. Get identity encoding from upstream (see [Status Codes & Reasons](#status-codes--reasons)).
+
+OpenAI Responses answers are not judged. IBAC records a Skip with reason
+`unsupported_protocol`.
+
+### Intent and requester
+
+The intent comes only from the same request, with the per-agent rules of `core/intent`
+(see [Where the intent comes from](#where-the-intent-comes-from)). IBAC uses it only when
+that request is a main turn. IBAC never reads an intent from a session id or a header.
+
+A subagent request has no intent. Thus `no_intent_policy` applies to its tool calls:
+
+- `allow` lets them pass without a judgment.
+- `deny` refuses all of them.
+
+The requester is only `pctx.Identity.Subject()`, which only the platform authorizer sets.
+IBAC does not judge the answers of a requester in `trusted_requesters`. IBAC never reads a
+requester from a header.
+
+### Cost
+
+- No token gets to the agent until the model ends the answer.
+- IBAC makes one judge call for each tool call. Up to 8 calls of one answer run in
+  parallel, and `timeout_ms` applies to each call.
+- The judge gets the whole arguments of each call. A call over `tool_call_max_chars` gets
+  no judge call.
+
+### Gateway config
+
+```yaml
+- name: ibac
+  config:
+    judge_endpoint: http://judge:8080
+    judge_model: granite4.2:8b
+    judge_tool_calls: true
+    refuse_tool_calls: true
+    no_intent_policy: deny
+    trusted_requesters: [owner]
+```
+
+Use `no_intent_policy: deny` in a gateway, because an agent can send a request with no
+typed text.
+
+Behind Envoy, use `listener.ext_proc_body_mode: full_duplex`. In that mode Envoy applies no
+`message_timeout`. In `buffered` mode, Envoy's `message_timeout` (200 ms by default) bounds
+the judge calls. A judge that takes longer gets a 504. With `failure_mode_allow: true`,
+Envoy sends the answer unchecked.
+
+A config with `refuse_tool_calls: true` logs one WARN at build, with the text
+"difference WritesResponseBody". The catalog lists IBAC as a body reader, and this config
+also writes the response body. This WARN is expected.
+
+### Records
+
+With `refuse_tool_calls` on, these records replace the one observe record of
+`judge_tool_calls`. IBAC records one row for each tool call, on the response phase:
+
+| Reason | Action | Meaning |
+|---|---|---|
+| `tool_call_aligned` | `allow` | The judge allowed the call. |
+| `tool_call_refused` | `deny` | The judge refused the call. |
+| `judge_unavailable` | `allow` or `deny` | The judge was down or timed out. `judge_failure` selects the action. |
+| `judge_uncertain` | `allow` or `deny` | The judge reply was not a clear verdict. `judge_failure` selects the action. |
+| `no_intent` | `deny` | The request has no intent, and `no_intent_policy` is `deny`. |
+| `tool_call_too_long` | `allow` or `deny` | The call is over `tool_call_max_chars`, so the judge did not see it. `judge_failure` selects the action. |
+
+The row Details are `tool`, `tool_call_id`, `verdict`, `reason`, `intent_preview` and
+`judge_error`.
+
+When the judge fails on one or more calls of an answer (`judge_unavailable` or
+`judge_uncertain`), IBAC also logs one WARN for that answer:
+`ibac: judge failed on tool calls in the answer`, with `count`, `judge_failure` and the
+first `error`. A call over `tool_call_max_chars` is not a judge failure and logs nothing.
+
+IBAC records one Skip row for the answer, and judges no call, for these reasons:
+
+| Reason | Meaning |
+|---|---|
+| `trusted_requester` | The requester is in `trusted_requesters`. |
+| `no_user_context` (`sub_reason: no_intent`) | The request has no intent, and `no_intent_policy` is `allow`. |
+| `unsupported_protocol` | The answer is an OpenAI Responses answer. |
+| `answer_delivered` | The listener sent the answer before it ended, so IBAC cannot change it. |
 
 ## Operator Deployment
 

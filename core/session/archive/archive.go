@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/rossoctl/cortex/core/model"
@@ -680,7 +679,7 @@ func (a *Archive) write(id string, e *model.SessionEvent, c *model.RequestCaptur
 	}
 	if s.w == nil {
 		a.makeRoomForWriter()
-		w, err := createSegment(s.dir, now)
+		w, err := newSegment(s.dir, now)
 		if err != nil {
 			a.writeFailed(s, err)
 			return
@@ -713,6 +712,10 @@ func (a *Archive) write(id string, e *model.SessionEvent, c *model.RequestCaptur
 		a.writeMeta(s)
 	}
 }
+
+// newSegment opens a session's next segment, making its directory first; a test replaces it to
+// fail there, as a full disk fails the mkdir or the create.
+var newSegment = createSegment
 
 // maxSegmentEvents and maxSegmentBytes cap one segment's size. Events is the
 // binding cap on a chatty session (a 500-event page is the read unit, so
@@ -748,6 +751,8 @@ func (a *Archive) closeWriter(s *sessionState) {
 	if err != nil {
 		a.writeErrors.Add(1)
 		slog.Warn("session archive: closing a segment failed", "session", s.meta.ID, "error", err)
+		// A segment's writes are buffered, so its close is often where a full disk shows first.
+		a.noteFull(err)
 	}
 }
 
@@ -774,7 +779,14 @@ func (a *Archive) writeFailed(s *sessionState, err error) {
 		s.w.close()
 		a.retire(s)
 	}
-	if errors.Is(err, syscall.ENOSPC) && !a.paused.Swap(true) {
+	a.noteFull(err)
+}
+
+// noteFull pauses the archive when err is a full disk (diskFull, per platform), until the next
+// retention pass. Every write path reports here: an event's append, a segment's close, a
+// session.json.
+func (a *Archive) noteFull(err error) {
+	if diskFull(err) && !a.paused.Swap(true) {
 		slog.Warn("session archive: the disk is full; pausing until the next retention pass",
 			"effect", "events are not archived until then; live sessions are unaffected")
 	}
@@ -901,8 +913,7 @@ func (a *Archive) renameEntry(s *sessionState, oldID, newID, newDir string, afte
 	renewed := s.meta.UpdatedAt // a withheld session's last event, which wrote no segment
 	if noRec {
 		ns.meta.Summary.MarkNoRecord()
-		// The marker lives retainDays after the session's last event (keepMarker), not after its
-		// last segment.
+		// UpdatedAt is the session's last event, not its last segment.
 		ns.meta.UpdatedAt = later(ns.meta.UpdatedAt, renewed)
 	}
 	// session.json first: a crash before a segment moves leaves it listed where it is not, which
@@ -1056,7 +1067,7 @@ func (a *Archive) prune(now time.Time) {
 		if s.w != nil || len(s.meta.Segments) > 0 {
 			continue
 		}
-		if keepMarker(s, now, a.retainDays) {
+		if keepMarker(s) {
 			a.markerOnly(s) // its history expired: keep the mark, not the history's fold
 			continue
 		}
@@ -1114,6 +1125,7 @@ func (a *Archive) writeMeta(s *sessionState) {
 	if err := writeMeta(s.dir, &m); err != nil {
 		a.writeErrors.Add(1)
 		slog.Warn("session archive: could not write session.json", "session", s.meta.ID, "error", err)
+		a.noteFull(err)
 		return
 	}
 	s.metaDirty = false

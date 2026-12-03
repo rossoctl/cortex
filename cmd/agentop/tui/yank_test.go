@@ -120,40 +120,37 @@ func TestYankFlashIsStickyUntilKeypress(t *testing.T) {
 	}
 }
 
-// Stickiness is yank-only. flashDuration is shared with ten other producers
-// (hot-reload failures, fetch errors), and this change must not have made those
-// stay up forever.
+// A note other than a yank's lasts flashDuration.
 func TestNonYankFlashStillExpires(t *testing.T) {
 	m := newTestDetailModel(t)
 
-	m.setFlash("hot-reload failed: boom")
+	m.setFlash("hot-reload succeeded")
 	if m.flashSticky {
 		t.Fatal("setFlash produced a sticky flash")
 	}
-	if !strings.Contains(m.footerView(), "hot-reload failed") {
+	if !strings.Contains(m.footerView(), "hot-reload succeeded") {
 		t.Fatal("flash not rendered while live")
 	}
 
 	// Expire it the way the 1Hz tick would observe.
 	m.flashUntil = time.Now().Add(-time.Second)
-	if strings.Contains(m.footerView(), "hot-reload failed") {
+	if strings.Contains(m.footerView(), "hot-reload succeeded") {
 		t.Error("a timed flash outlived flashUntil")
 	}
 }
 
-// A sticky flash must not survive a later timed one — otherwise a yank notice
-// would pin the footer past an error the operator needs to see.
+// The latest notice replaces a sticky one, stickiness and all.
 func TestTimedFlashClearsStickiness(t *testing.T) {
 	yankHome(t)
 	m := newTestDetailModel(t)
-	m.setStickyFlash("yanked → /home/u/.cortex/agentop-events/x.json")
-	m.setFlash("catalog fetch failed: boom")
+	m.setStickyFlash("yanked → /Users/you/.cortex/agentop-events/20260910-223650-80907711.json")
+	m.setFlash("renamed to scratch")
 
 	if m.flashSticky {
 		t.Error("a timed flash inherited the previous flash's stickiness")
 	}
 	m.flashUntil = time.Now().Add(-time.Second)
-	if strings.Contains(m.footerView(), "catalog fetch failed") {
+	if strings.Contains(m.footerView(), "renamed to scratch") {
 		t.Error("the timed flash did not expire")
 	}
 }
@@ -194,7 +191,7 @@ func TestStickyFlash_ClearsAStaleDeadline(t *testing.T) {
 	m := newTestDetailModel(t)
 
 	m.setFlash("hot-reload succeeded") // flashUntil = now + flashDuration
-	m.setStickyFlash("yanked → /x/y/z.json")
+	m.setStickyFlash("yanked → /Users/you/.cortex/agentop-events/20260910-223650-80907711.json")
 	if !m.flashUntil.IsZero() {
 		t.Error("setStickyFlash left a stale flashUntil")
 	}
@@ -300,9 +297,11 @@ func TestYankTightensALooseModeDir(t *testing.T) {
 func TestStickyFlash_FitsANarrowFooter(t *testing.T) {
 	const path = "/Users/someone/.cortex/agentop-events/20260910-223650-80907711.json"
 
-	for _, width := range []int{60, 72, 80, 120} {
+	// At 100 columns the line fits alone but not beside the connection state.
+	for _, width := range []int{60, 72, 80, 100, 120} {
 		m := newTestDetailModel(t)
 		m.width = width
+		m.connState = connStateInfo{phase: connOpen}
 		m.setStickyFlash("yanked → " + path)
 
 		line := m.footerView()
@@ -310,9 +309,10 @@ func TestStickyFlash_FitsANarrowFooter(t *testing.T) {
 			t.Errorf("width %d: footer is %d columns, overflowing by %d: %q",
 				width, got, got-width, line)
 		}
-		// The filename must survive every truncation — it is what the user types.
-		if !strings.Contains(line, "80907711.json") {
-			t.Errorf("width %d: filename truncated away: %q", width, line)
+		// The filename must survive every truncation — it is what the user types —
+		// and the connection state stays beside it.
+		if !strings.Contains(line, "80907711.json") || !strings.Contains(line, "● connected") {
+			t.Errorf("width %d: filename or connection state cut away: %q", width, line)
 		}
 	}
 }
@@ -345,6 +345,7 @@ func TestYankFailure_IsAlsoSticky(t *testing.T) {
 // #7: the wide-rune fixture whose absence let the column/rune confusion ship.
 // fitFlashLine budgets in display columns; slicing by rune index instead made a
 // CJK path asked to fit 40 columns render 55, since each kept rune was 2 wide.
+// An error's middle cut, fitFlashMiddle, is held to the same bound.
 func TestStickyFlash_FitsWithWideRunes(t *testing.T) {
 	paths := map[string]string{
 		"cjk":   "yanked → /Users/u/.cortex/agentop-events/日本語日本語日本語日本語-1234567890.json",
@@ -354,23 +355,25 @@ func TestStickyFlash_FitsWithWideRunes(t *testing.T) {
 	for name, path := range paths {
 		// Includes degenerate widths: the ellipsis alone is already 1 column.
 		for _, width := range []int{1, 2, 10, 40, 60, 72, 200} {
-			m := newTestDetailModel(t)
-			m.width = width
-			m.setStickyFlash(path)
+			for _, show := range []func(*model, string){(*model).setStickyFlash, (*model).fail} {
+				m := newTestDetailModel(t)
+				m.width = width
+				show(m, path)
 
-			line := m.footerView()
-			if got := lipgloss.Width(line); got > width {
-				t.Errorf("%s at width %d: %d columns, overflowing by %d: %q",
-					name, width, got, got-width, line)
+				line := m.footerView()
+				if got := lipgloss.Width(line); got > width {
+					t.Errorf("%s at width %d: %d columns, overflowing by %d: %q",
+						name, width, got, got-width, line)
+				}
 			}
 		}
 	}
 }
 
 // The takeover applies to sticky flashes only. A timed flash keeps the
-// connection state and rate beside it — ten other producers use that path
-// and none of them is a path the user is about to retype. At 80 columns, because a cut
-// drops a timed flash first, and at 72 the bar has no room for this one.
+// connection state and rate beside it: none of its notes is a path the user is
+// about to retype. At 80 columns, because a cut drops a timed flash first, and
+// at 72 the bar has no room for this one.
 func TestTimedFlash_KeepsTheStatusPrefix(t *testing.T) {
 	m := newTestDetailModel(t)
 	m.width = 80

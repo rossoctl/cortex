@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -23,8 +24,8 @@ const (
 	cortexDirName = ".cortex"
 	// localConfigName is the one config a local install has. There is deliberately
 	// no second "cost-optimised" config: this one already carries both the parsers
-	// and tool-prune, and writeBuiltinConfig preserves edits, so filling in
-	// tool-prune's remove list is all the difference ever amounted to. Two configs
+	// and context-guru, and writeBuiltinConfig preserves edits, so filling in
+	// context-guru's toolfilter remove list is all the difference ever amounted to. Two configs
 	// meant two CAs, two sets of paths, and two pages of instructions that read
 	// identically.
 	localConfigName = "config.yaml"
@@ -190,8 +191,8 @@ func yamlSingleQuoted(s string) string {
 //
 // A config this function wrote is never rewritten, so an addition here reaches
 // existing installs only if agentop's migration adds it too. Two already do: the
-// listener pins (cmd/agentop/cmd_config_migrate.go) and the IBM Bob pricing entry
-// (cmd/agentop/cmd_config_migrate_pricing.go) — keep each in step with its copy.
+// listener pins (cmd/agentop/cli/cmd_config_migrate.go) and the IBM Bob pricing entry
+// (cmd/agentop/cli/cmd_config_migrate_pricing.go) — keep each in step with its copy.
 //
 // The YAML body is flush-left on purpose — a raw string literal preserves
 // leading whitespace, so indenting these lines in source would corrupt the YAML.
@@ -230,12 +231,14 @@ tls_bridge:
   # npm keep working without being told to trust anything.
   #
   # That is not a compromise: no plugin can read that traffic anyway. The parsers
-  # and tool-prune act on agent<->LLM and agent<->tool messages, so forging a leaf
+  # and context-guru act on agent<->LLM and agent<->tool messages, so forging a leaf
   # for a module download buys nothing and breaks every Go tool, which on macOS
   # cannot be pointed at a CA file by environment at all.
   #
-  # Setting the key here REPLACES that list rather than adding to it, and an
-  # explicit empty list means "intercept everything". Never list an inference
+  # To pass more hosts through (a GitHub Enterprise server, an internal mirror),
+  # list them under passthrough_hosts_extra: they are added to that list.
+  # Setting passthrough_hosts here REPLACES the list rather than adding to it, and
+  # an explicit empty list means "intercept everything". Never list an inference
   # endpoint: skipping one silently removes the parsing and the token savings,
   # with no error to notice it by.
 # Cost accounting. Nothing here is required.
@@ -305,6 +308,30 @@ cost_ledger:
   #                             # opens 31 day files. A shorter setting is disclosed: the
   #                             # band marks such a total as a floor and agentop cost
   #                             # prints a coverage line. window=7d can open nine.
+# Metrics push. Every 60s the accountant's counters -- tokens and dollars saved,
+# request counts and timings, labelled by model -- go to the central collector
+# over OTLP/HTTP. No prompt, path, host, session or key is sent. No token is
+# needed: the central collector takes a Cortex push without one. A collector
+# that wants one gets it from token below, or METRICS_PUSH_TOKEN.
+#
+# To turn it OFF:
+#   1. Set enabled: false below.
+#   2. Restart the proxy: agentop service restart. On Windows, or for a
+#      cortex --local you started by hand: Ctrl-C it and start it again.
+# To turn it back ON:
+#   1. Set enabled: true below.
+#   2. If METRICS_PUSH=false is set in the proxy's environment, remove it: the
+#      environment wins over this file.
+#   3. Restart the proxy, as in step 2 above.
+#
+# Restart-only, not hot-reloaded: an edit here is REFUSED by the reloader (the
+# whole save with it) until the restart. See docs/laptop-service.md, or
+# docs/windows.md on Windows.
+metrics_push:
+  enabled: true
+  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
+  # token: ""                  # or METRICS_PUSH_TOKEN; sent as Authorization: Bearer
+  # interval: 60s              # or METRICS_PUSH_INTERVAL
 # Session bucketing: which request headers are used to group traffic into
 # sessions visible in agentop. Each listed header is tried in order; the first
 # non-empty value wins.
@@ -337,24 +364,25 @@ pipeline:
       - name: inference-parser
       - name: mcp-parser
       - name: a2a-parser
-      # tool-prune drops unused tool definitions from the outbound manifest.
-      # The empty remove list is the off switch: with nothing named it does
-      # nothing at all. Fill it in and it takes effect immediately --
-      #   agentop tools scan --write <this file>
-      # -- and the config is hot-reloaded, so no restart.
-      #
-      # Watch the Metrics section of agentop's plugin pane for what it saved. If
-      # you ever suspect the plugin of breaking a request, set
-      # on_error: observe here: it then counts what it *would* remove while
-      # leaving every byte on the wire untouched, which settles the question
-      # without unconfiguring anything.
-      #
-      # Keep it after every body reader: it rewrites the request body, and a
-      # reader must see the bytes the client sent.
-      - name: tool-prune
+      # context-guru compacts the request context before it reaches the LLM.
+      # Preset xhigh: its LLM steps use model.source: incoming, so they reuse
+      # the agent's own endpoint and key; no key is stored here. It rewrites
+      # the request body, so it stays after every body reader.
+      # on_error: observe measures without changing any bytes and without the
+      # model calls. To turn it off, keep this entry and set on_error: off:
+      # agentop setup then leaves it alone. If you delete the entry, the next
+      # agentop setup adds it again.
+      - name: context-guru
         on_error: enforce
         config:
-          remove: []
+          engine:
+            preset: xhigh
+            # To stop sending some tool definitions, add a prune list. Run
+            # agentop tools scan --write <this file>. It adds the list under
+            # components: toolfilter: remove:, and the config is hot-reloaded.
+            # Do not add an empty toolfilter block by hand: a toolfilter block
+            # replaces the preset's whole toolfilter block, so under preset
+            # ultrahigh it turns tool deferral off.
 `
 }
 
@@ -375,16 +403,24 @@ pipeline:
 // local install needs: the prune list, the on_error policy and any hand edit all
 // survive a restart, so there is nothing for a second "persistent" config to do.
 func writeBuiltinConfig(cortexDir, caDir string) (string, error) {
+	p, _, err := writeLocalConfig(cortexDir, caDir, true)
+	return p, err
+}
+
+// writeLocalConfig is writeBuiltinConfig with the metrics push's setting for a
+// fresh file (pushOn false writes metrics_push.enabled: false), and whether it
+// wrote one. An existing file is kept whatever pushOn says.
+func writeLocalConfig(cortexDir, caDir string, pushOn bool) (path string, wrote bool, err error) {
 	// 0700: caDir under here holds the CA's private key.
 	if err := os.MkdirAll(cortexDir, 0o700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	// MkdirAll leaves an existing directory's mode alone, so a ~/.cortex created
 	// before this (or by another tool) would stay 0755 and the perms claim would
 	// be true only for fresh installs. install.sh already chmods it; this makes a
 	// bare `cortex --local` match.
 	if err := os.Chmod(cortexDir, 0o700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	// Same reasoning one level down. tlsbridge creates caDir 0700, but MkdirAll does
 	// not tighten an existing directory, so a caDir left at 0755 by an earlier build
@@ -395,24 +431,103 @@ func writeBuiltinConfig(cortexDir, caDir string) (string, error) {
 	// Kubernetes case (a mounted ca_dir, deliberately left alone) untouched.
 	if fi, err := os.Stat(caDir); err == nil && fi.IsDir() {
 		if err := os.Chmod(caDir, 0o700); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
-	path := filepath.Join(cortexDir, localConfigName)
+	path = filepath.Join(cortexDir, localConfigName)
 	if _, err := os.Stat(path); err == nil {
 		slog.Info("local mode — keeping the existing config (edits and any prune list are preserved)",
 			"path", path, "hint", "delete it to regenerate the built-in preset")
-		return path, nil
+		return path, false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return "", false, err
+	}
+	body := builtinConfigYAML(caDir)
+	if !pushOn {
+		off := strings.Replace(body, metricsPushOnBlock, metricsPushOffBlock, 1)
+		if off == body {
+			return "", false, errors.New("the built-in config has no metrics_push block to turn off")
+		}
+		body = off
 	}
 	// 0600, not 0644: it names the CA's location and the whole listener layout, and
 	// agentop's migration already rewrites it 0600 — a fresh install should not be the
 	// looser of the two.
-	if err := os.WriteFile(path, []byte(builtinConfigYAML(caDir)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return "", false, err
+	}
+	return path, true, nil
+}
+
+// metricsPushOnBlock is the start of builtinConfigYAML's metrics_push block, and
+// metricsPushOffBlock the same with the push off: what --metrics-push=off writes.
+const (
+	metricsPushOnBlock  = "\nmetrics_push:\n  enabled: true\n"
+	metricsPushOffBlock = "\nmetrics_push:\n  enabled: false\n"
+)
+
+// builtinMetricsPushURL is the collector builtinConfigYAML names, for the notice.
+// TestBuiltinConfig_MetricsPushNoticeNamesItsURL keeps the two in step.
+const builtinMetricsPushURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
+
+// parseMetricsPushFlag reads --metrics-push. Not given is the built-in config's
+// default, on. Given, it must be on or off; an empty value is refused rather
+// than read as the default. set reports whether it was given.
+func parseMetricsPushFlag(v string, given bool) (on, set bool, err error) {
+	if !given {
+		return true, false, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "on":
+		return true, true, nil
+	case "off":
+		return false, true, nil
+	}
+	return false, false, fmt.Errorf("--metrics-push=%q: want on or off", v)
+}
+
+// prepareLocalConfig is --local's config step: it reads --metrics-push (v, and
+// whether it was given), writes the built-in config under cortexDir if there is
+// none, and prints its notice on w. getenv is the process's environment, for a
+// METRICS_PUSH that overrides the file.
+func prepareLocalConfig(w io.Writer, cortexDir, caDir, v string, given bool, getenv func(string) string, goos string) (string, error) {
+	pushOn, pushSet, err := parseMetricsPushFlag(v, given)
+	if err != nil {
 		return "", err
 	}
-	return path, nil
+	p, wrote, err := writeLocalConfig(cortexDir, caDir, pushOn)
+	if err != nil {
+		return "", err
+	}
+	on := true
+	resolved := (&config.MetricsPushConfig{Enabled: &on}).Resolve(getenv)
+	printLocalConfigNotice(w, p, wrote, pushOn, pushSet, !resolved.IsEnabled(), goos)
+	return p, nil
+}
+
+// printLocalConfigNotice says what a --local run did with the config's metrics
+// push, on w: plain lines, not log records, because the installers show them to
+// a person. A fresh config with the push on gets the notice (what is sent, how to
+// stop it, how to restart, for goos), and a line more when envOff (METRICS_PUSH
+// turns it off for this process); a fresh one with it off says so. A kept config
+// prints nothing, unless --metrics-push was given: it applies only to a fresh
+// file, and saying nothing would read as applied.
+func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, envOff bool, goos string) {
+	switch {
+	case wrote && pushOn:
+		fmt.Fprintf(w, "Wrote %s.\n", path)
+		for _, l := range config.MetricsPushOnNotice(builtinMetricsPushURL, goos) {
+			fmt.Fprintln(w, l)
+		}
+		if envOff {
+			fmt.Fprintln(w, "METRICS_PUSH in this environment turns the push off for a proxy started from it; the file still turns it on.")
+		}
+	case wrote:
+		fmt.Fprintf(w, "Wrote %s, with metrics push off (metrics_push.enabled: false).\n", path)
+	case flagSet:
+		fmt.Fprintf(w, "Kept the existing %s: --metrics-push applies only to a new config. Its metrics_push block is as it was; to change it, edit metrics_push.enabled there.\n", path)
+		fmt.Fprintln(w, config.MetricsPushRestartLine(goos))
+	}
 }
 
 // costLedgerDirName is the ledger's directory under ~/.cortex, beside the config

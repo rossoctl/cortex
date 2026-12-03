@@ -31,11 +31,12 @@ make dev-install           # runs ./bin/agentop setup --from ./bin --yes --no-mo
 Setup installs the binaries into `~/.local/bin` and does not edit your shell profile.
 It tells you when that directory is not on your `PATH`.
 
-Test `cmd/agentop` while you change code. `-short` skips the setup, service, doctor and
-uninstall scenes, so a run takes about 20 s:
+Test the agentop commands while you change code. They live in `cmd/agentop/cli`, which
+`cortex` links — `cmd/agentop` itself is the shim that execs `cortex`. `-short`
+skips the setup, service, doctor and uninstall scenes, so a run takes about 20 s:
 
 ```bash
-scripts/dev/go-test-shards.sh -short cmd/agentop
+scripts/dev/go-test-shards.sh -short cmd/agentop/cli
 ```
 
 Test one module, from the module directory:
@@ -211,8 +212,9 @@ release GitHub marks **Latest**, which is never a prerelease. It reads that from
 60-requests-per-hour-per-IP limit, and from the releases API when the redirect does not
 answer.
 
-Each binary reports its own build: `agentop --version` → `main-a1b2c3d`. Quote that,
-not "main", in a bug report — the channel moves under you.
+The build reports itself as `main-a1b2c3d`, by `cortex --version` and by `agentop
+--version`, which asks the same binary. Quote that, not "main", in a bug report — the
+channel moves under you.
 
 Three things to know:
 
@@ -278,30 +280,35 @@ published.
 
 ## Prebuilt release binaries
 
-Prefer not to compile from source? Every `v*` release attaches prebuilt `agentop` (the
-session-inspector TUI) and `cortex` binaries for linux and macOS (amd64 +
-arm64) on the [Releases page](https://github.com/rossoctl/cortex/releases).
+Prefer not to compile from source? Every `v*` release attaches prebuilt `cortex` and
+`agentop` binaries for linux and macOS (amd64 + arm64) on the
+[Releases page](https://github.com/rossoctl/cortex/releases).
+
+**Take both.** `cortex` is the whole of Cortex — the proxy, and the agentop commands
+as `cortex <command>`. `agentop` is a shim that execs the `cortex` beside it or on
+`PATH`, so an `agentop` on its own exits 127 and answers nothing.
 
 ```sh
 VER=v0.9.0                 # a released tag
 OS=darwin ARCH=arm64       # one of: linux/darwin × amd64/arm64
 base="https://github.com/rossoctl/cortex/releases/download/${VER}"
 
-curl -fsSLO "${base}/agentop_${VER}_${OS}_${ARCH}.tar.gz"
+for b in cortex agentop; do curl -fsSLO "${base}/${b}_${VER}_${OS}_${ARCH}.tar.gz"; done
 curl -fsSLO "${base}/checksums.txt"
 sha256sum -c checksums.txt --ignore-missing    # macOS: shasum -a 256 -c ... --ignore-missing
-tar xzf "agentop_${VER}_${OS}_${ARCH}.tar.gz"
-sudo mv agentop /usr/local/bin/                # onto PATH
-agentop --version
+for b in cortex agentop; do tar xzf "${b}_${VER}_${OS}_${ARCH}.tar.gz"; done
+sudo mv cortex agentop /usr/local/bin/         # onto PATH, into one directory
+agentop --version                              # the same version cortex --version prints
 ```
 
-`cortex` ships the same way (`cortex_${VER}_${OS}_${ARCH}.tar.gz`).
+One directory for both: the shim looks beside itself first, so splitting them is how
+you get an `agentop` driving a `cortex` of another version.
 
 - **Linux** binaries are fully static (`CGO_ENABLED=0`) — no libc dependency, run anywhere.
 - **macOS** binaries are portable but unsigned; after extracting, clear the Gatekeeper
-  quarantine once — `xattr -dr com.apple.quarantine ./agentop` (or `codesign --sign -
-  ./agentop`) — **before** `sudo mv` moves the binary out of the directory, while
-  `./agentop` still names it.
+  quarantine once — `xattr -dr com.apple.quarantine ./cortex ./agentop` (or
+  `codesign --sign - ./cortex ./agentop`) — **before** `sudo mv` moves them out of the
+  directory, while `./cortex` and `./agentop` still name them.
 
 `cortex` defaults to the `full` plugin profile when built with `make cortex`;
 pass `PROFILE=lite` or `local` for smaller sets. See
@@ -317,6 +324,63 @@ Linux gives up after five failures inside five minutes and leaves the unit `fail
 there you get a stopped service rather than a looping one. Either way the proxy logs the
 missing plugin and the set it does have, and `agentop service status` shows the last log
 lines; the default `full` avoids the question.
+
+### A release is tested before it is Latest
+
+`release-binaries.yaml` publishes a new `vX.Y.Z` tag as a **prerelease**, so nothing
+installs it yet: the plain one-liner, `agentop update` and the auto-updater all follow
+GitHub's Latest badge, which a prerelease never has. Then:
+
+1. `release-smoke-linux.yaml` and `release-smoke-macos.yaml` install it the way a user
+   does: upgrade from the previous release, one request through Cortex, uninstall. They
+   run on Linux (amd64, arm64) and macOS (15 and 26 on arm64, 15 on Intel).
+2. When both have passed, `release-promote.yaml` makes it a full release. It also makes
+   it Latest, unless a higher stable release exists: a patch to an older line leaves
+   Latest where it is.
+
+All of this holds only for a tag whose commit has this gate: see the first point under
+"Things to know".
+
+That usually takes a few minutes after the tag build finishes.
+
+If a smoke test fails, the release stays a prerelease and reaches nobody:
+
+- If the failure is the release's, fix it and tag the next patch.
+- If it is not, such as a runner problem, re-run the failed jobs. If the release is still
+  a prerelease after they pass, promote it by hand.
+- To promote by hand: `gh workflow run release-promote.yaml -f tag=vX.Y.Z`. This does not
+  check the smoke tests.
+
+Things to know:
+
+- **A tag is gated only if its commit has the gate.** A tag push runs the
+  `release-binaries.yaml` in the tagged commit. On a commit from before the gate
+  (#2037), that file publishes an ordinary release. It goes to everyone at once,
+  untested on either platform, and takes Latest because it was created last, even from a
+  lower version, so after their wait auto-updaters move installs to it, back a version
+  if need be. The promote workflow then finds a full release and leaves it alone. This
+  covers two cases:
+  - a stable tag on a candidate's commit from before the gate;
+  - a backport from a branch cut before it, such as `release-0.6` or `release-0.7`.
+
+  For a candidate, tag a newer commit instead. For a backport, first cherry-pick the gate
+  onto the branch, so the release is created as a prerelease. On `release-0.6` and
+  `release-0.7` the smoke tests still cannot run: those branches have no smoke scripts,
+  and their binaries predate `agentop setup`. So the Linux run fails, and the release
+  stays a prerelease until you promote it by hand. That is untested, but it keeps Latest
+  on the highest version. If a backport has already taken Latest, mark the right release
+  Latest again, as in [Stopping a bad release](#stopping-a-bad-release).
+- **The auto-updater's wait counts from publication, not promotion.** `update.wait`, 6
+  hours by default, is measured from the upload of the release's `checksums.txt`. A
+  release promoted more than 6 hours after it was published goes to auto-updaters at
+  their next check.
+- **Only a release that the tag build creates is tested first.** A release that already
+  exists keeps its flags. Flagging a live release would give Latest back to the release
+  before it, and the auto-updater follows Latest both ways, so it would take installs
+  back a version. A release created from the Releases page before its tag build runs is
+  therefore Latest before it is tested.
+- **Only `vX.Y.Z` is promoted.** A tag spelled any other way that is not a release
+  candidate (`v0.9.0-pre1`) is published as a prerelease and stays one.
 
 ### Stopping a bad release
 
@@ -359,17 +423,22 @@ curl -fsSL https://www.rossoctl.dev/cortex/install.sh \
   | sh -s -- --ref=v0.9.0-rc.1
 ```
 
-To promote a candidate, tag the same commit `v0.9.0`.
+To release a candidate, tag the same commit `v0.9.0`. That release is tested before it
+is Latest, like any other ([see above](#a-release-is-tested-before-it-is-latest)), but
+only if the candidate was tagged after the gate merged. One tagged before it is
+published untested, as the first point under "Things to know" there says.
 
 Things to know:
 
 - **Spell the suffix `-rc.N`, `-alpha.N` or `-beta.N`.** Those are what
-  `release-binaries.yaml` flags as a prerelease. Any other spelling (`v0.9.0-pre1`)
-  publishes an ordinary release, which takes the Latest badge and goes to everyone.
+  `release-binaries.yaml` flags as a candidate, and the release page then tells testers
+  how to install it. Any other spelling (`v0.9.0-pre1`) is published as a prerelease
+  without that note, and is never promoted.
 - **Do not create the release from the Releases page first.** If you do, the tag build
   flags it by its tag when it uploads the binaries, but until then an unticked "Set as
   a pre-release" box leaves a candidate with no assets as Latest, and the plain
-  one-liner fails for everyone in that window.
+  one-liner fails for everyone in that window. The same is true of a stable release,
+  and that release is also never tested before it is Latest.
 - **Installers from v0.8.1 and earlier still pick candidates.** Their copy of the
   script takes the newest release of any kind, so running one directly —
   `curl …/v0.8.1/scripts/install.sh | sh`, with no `--ref` — installs the candidate.
@@ -468,14 +537,47 @@ Smaller pull requests are typically easier to review and merge. If your pull req
 - If your change deletes a package or its last import of a dependency, also run
   `go mod tidy -diff` in every module — CI gates on it, and `build`/`vet`/`test`
   all pass while it fails.
-- A sequential run of the `cmd/agentop` tests takes about 6 minutes on a Mac.
+- A sequential run of the `cmd/agentop/cli` tests takes about 6 minutes on a Mac.
   `scripts/dev/go-test-shards.sh` runs them as parallel processes (about 2 minutes),
-  and tests only the root package. Before you push, and when you change the code that
+  and tests only that one package. Before you push, and when you change the code that
   the setup, service, doctor and uninstall scenes test, run
-  `scripts/dev/go-test-shards.sh -race cmd/agentop`. Then, from `cmd/agentop`, run
-  `go test -race $(go list ./... | grep -v 'agentop$')`. CI always runs
-  `go test -race ./...`.
+  `scripts/dev/go-test-shards.sh -race cmd/agentop/cli`. Then, from `cmd/agentop`, run
+  `go test -race $(go list ./... | grep -v 'agentop/cli$')`. CI runs `cmd/agentop/cli`
+  and `cmd/agentop/tui` through `scripts/dev/go-test-shards.sh -race`, and the other
+  agentop packages — the shim included — with `go test -race`. `-coverprofile FILE`
+  writes one merged coverage profile.
+- A change under `cmd/agentop/` also changes `cortex`, which links `cmd/agentop/cli`.
+  Build and test `cmd/cortex` too; CI's `changes` job runs that leg for you.
 - Apache 2.0 license header in all Go files
+
+### Tests and time
+A test that waits on the clock passes on a quiet laptop and fails on a loaded CI
+runner. Tests wait on events:
+- **Block on the event that ends the wait**: a channel the fake closes, or a hook
+  the code calls. No `time.Sleep`, no polling loop, no `Eventually`.
+- **A hang is the failure.** No `time.After` guard beside the wait. Locally,
+  `go test -timeout 2m` ends a hung test with every goroutine's stack. The macOS job
+  passes `-timeout 5m` inside its 15-minute limit. Elsewhere CI passes none, so go
+  test's 10m default ends it, or the job's limit if sooner: then the job is
+  cancelled and its log does not name the test.
+- **Assert on what happened, not how long it took.** A `time.Since(start) > d`
+  bound is a flake. To show a call does not wait for X, hold X until the call has
+  returned.
+- **Keep timers out with `time.Hour`, and make them expire with 0 or a deadline
+  already past.** A 1ns context can still be live when it is first checked. A
+  timeout that is the behaviour under test is an expired one, not a 200ms one.
+- **Drive periodic work through a seam**: inject the tick channel or the clock.
+  Existing seams to copy: `archive.WithTicks`, sessionbudget's `refreshOn`, the
+  ledger writer's `syncQueued`, evolve's `joinHook`, and agentop's
+  `readyOnFirstAnswer`.
+- **Mutation-check each fix.** Put the bug back and see the test fail or hang.
+
+The `check-test-timing` pre-commit hook flags these in every `_test.go` file, in
+CI too. It judges a duration where it is written: in a timer call's arguments, or
+where a timeout, wait or deadline is set. A duration passed through any other
+variable is out of its sight. Reporting an elapsed time in a log call is fine. A
+line that needs real time, such as a live integration test, carries
+`// timing: <reason>`.
 
 ### Python Code (keycloak_sync.py, sparc-service)
 - Python 3.12+ syntax (type hints with `str | None`)

@@ -56,8 +56,8 @@ import (
 // shutdown, and Close reports a marker it could not write.
 func (a *Archive) withhold(id string, s *sessionState, now time.Time) {
 	if s != nil && s.meta.Summary.NoRecord() {
-		// Already marked. A marker's age is measured from the session's last event
-		// (keepMarker), so it is renewed, and written with the next metaEvery.
+		// Already marked. UpdatedAt is the session's last event, so it is renewed, and written
+		// with the next metaEvery. The marker itself never expires (keepMarker).
 		s.meta.UpdatedAt, s.metaDirty = now, true
 		return
 	}
@@ -207,8 +207,48 @@ func onlyMark(f *session.SummaryFold, id string) bool {
 }
 
 // keepMarker reports whether prune keeps s, a session with nothing on disk, because it marks a
-// withheld session. A marker lives retainDays after the session's last event, like a segment:
-// after that, the agent's own transcript has usually expired too. Open makes retainDays positive.
-func keepMarker(s *sessionState, now time.Time, retainDays int) bool {
-	return s.meta.Summary.NoRecord() && now.Sub(s.meta.UpdatedAt) < time.Duration(retainDays)*24*time.Hour
+// withheld session. ALWAYS: A MARKER NEVER EXPIRES. The opt-out is sticky per session id until the
+// user turns recording back on (a DELETE or CLEAR, agentop x or X). An agent can continue a session
+// long after retention_days under the same id without the header (claude --continue after
+// agentop exec --no-record), and an expired marker would record it again. A marker is one small
+// session.json with no content, and only a request that names its own session can create one.
+func keepMarker(s *sessionState) bool {
+	return s.meta.Summary.NoRecord()
+}
+
+// Withheld implements session.MarkKeeper: whether sessionID is marked, as the writer last
+// published it. A reader-index lookup and a short a.mu, so the store may call it under its lock.
+// Never for a shared bucket, which is never withheld.
+//
+// NOT WHILE A DELETE OF THE ID, OR A CLEAR, IS STILL QUEUED. The index shows the mark until the
+// writer applies the erase, and the session records again from then on: listing it as not
+// recorded in between would tell the user a recorded session is private. A delete that keeps the
+// session withheld (DeleteAndWithhold) is shown by the store's own mark.
+func (a *Archive) Withheld(sessionID string) bool {
+	if !session.IsConversation(sessionID) {
+		return false
+	}
+	a.mu.Lock()
+	erasing := pendingErase(a.deletes[sessionID]) || pendingErase(a.pending)
+	a.mu.Unlock()
+	if erasing {
+		return false
+	}
+	a.idxMu.RLock()
+	e := a.index[sessionID]
+	a.idxMu.RUnlock()
+	return e != nil && e.summary.NoRecord
+}
+
+// pendingErase reports whether p, a delete or clear, is asked for and not finished.
+func pendingErase(p *pendingClear) bool {
+	if p == nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
 }

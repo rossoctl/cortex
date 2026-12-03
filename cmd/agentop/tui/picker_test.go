@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -330,10 +331,16 @@ func TestRunOptionsWiringEndpointBypass(t *testing.T) {
 	// and should return promptly when the context is cancelled.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	opts := RunOptions{Endpoint: "http://127.0.0.1:1"}
+	// An empty input, not the test's stdin: on Windows bubbletea cannot interrupt a read of a
+	// stdin that is no console, and Run then waited on it until go test timed out (#2158).
+	opts := RunOptions{Endpoint: "http://127.0.0.1:1", input: strings.NewReader("")}
 	// Run will exit because ctx is already cancelled; we just verify
 	// it doesn't dereference nil Lister/PortForwarder.
-	_ = Run(ctx, opts)
+	// context.Canceled, not tea.ErrProgramKilled: bubbletea also wraps that around a panic it
+	// recovers, such as the nil dereference this test is here to catch.
+	if err := Run(ctx, opts); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want it ended by its context", err)
+	}
 }
 
 func TestEscFromSessionsReturnsToPods(t *testing.T) {

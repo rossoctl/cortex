@@ -12,35 +12,51 @@
 // establishes the request is an inference call before it runs.
 //
 // LLM-backed engine components (summarize, extract:code) are optional: configure
-// a `model:` block to enable a static cheap model, and the plugin also
+// a `cheap_model:` block to enable a static cheap model, and the plugin also
 // reconstructs the agent's own "incoming" model from the live request so a
 // component with model.source: incoming can reuse it. With no model available
 // those components degrade to deterministic/no-op.
 package contextguru
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/llmclient"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
-	_ "github.com/rossoctl/context-guru/components/offload"  // register offload components
+	"github.com/rossoctl/context-guru/components/offload"    // also registers the offload components
 	_ "github.com/rossoctl/context-guru/components/reformat" // register reformat components
 	cgconfig "github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/models"
+	"github.com/rossoctl/context-guru/modes"
 	cgstore "github.com/rossoctl/context-guru/store"
+	"github.com/rossoctl/context-guru/thread"
+	"github.com/rossoctl/context-guru/tooldefer"
+	"github.com/rossoctl/context-guru/waitcause"
+	yaml "gopkg.in/yaml.v3"
 )
 
 // sentinelHeader is set on the plugin's own outbound LLM calls (via llmclient) so
@@ -65,7 +81,15 @@ type modelConfig struct {
 	APIKey    string `json:"api_key"`    // optional bearer
 	MaxTokens int    `json:"max_tokens"` // completion cap; 0 → 4096
 	TimeoutMs int    `json:"timeout_ms"` // per-call ceiling; 0 → defaultModelTimeout
+	// MaxConcurrent bounds concurrent calls to this static model, process-wide, across every
+	// request. 0 → defaultModelMaxConcurrent (4) -- the same default as context-guru-proxy's
+	// --cheap-model-concurrent flag, which this mirrors (cortex has no equivalent today
+	// otherwise: an unbounded number of concurrent summarize/extract calls could fire).
+	MaxConcurrent int `json:"max_concurrent"`
 }
+
+// defaultModelMaxConcurrent mirrors context-guru-proxy's --cheap-model-concurrent default.
+const defaultModelMaxConcurrent = 4
 
 // logEmitter is context-guru's telemetry sink: it logs what the engine did on
 // each request so operators can observe the plugin from AuthBridge's own logs
@@ -98,6 +122,14 @@ func (logEmitter) Run(r cgcomponents.RunReport) {
 		"tokensSaved", r.Saved(), "pctSaved", pct(r.TokensBefore, r.TokensAfter), "components", fired)
 }
 
+// KeepAlivePing logs each ping. It carries no header and no body. pingEmitter adds the
+// accountant's record (ping.go); with no accountant host wired this line is the only record.
+func (logEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
+	slog.Info("context-guru keep-alive ping", "session", r.Session, "model", r.Model,
+		"ping", r.Pings, "cacheRead", r.CacheRead, "cacheWrite", r.CacheWrite,
+		"output", r.Output, "costUSD", r.CostUSD, "status", r.Status, "ms", r.DurationMs)
+}
+
 func pct(before, after int) string {
 	if before <= 0 {
 		return "0%"
@@ -110,10 +142,38 @@ func pct(before, after int) string {
 // to config.LoadBytes (preset / pipeline / per-component blocks incl. marker_mode
 // / store).
 type contextGuruConfig struct {
-	Paths  []string        `json:"paths"`
-	Model  *modelConfig    `json:"model"`
-	Engine json.RawMessage `json:"engine"`
+	// CheapModel is the optional static cheap model for LLM-backed components. Named
+	// cheap_model, not model: context-guru-proxy's own name for the same concept is
+	// CHEAP_MODEL*, and the "cheap" is load-bearing -- it is never the agent's own model
+	// (that one is model.source: incoming, reconstructed from the live request, not configured
+	// here at all).
+	CheapModel *modelConfig    `json:"cheap_model"`
+	Engine     json.RawMessage `json:"engine"`
+	// ContextWindow says where model windows come from, for the engine's fraction triggers.
+	ContextWindow windowsConfig `json:"context_window"`
+	// CacheMode overrides whether the engine places prompt-cache breakpoints on the outbound
+	// request at all: "auto" (default), "on" or "off". It is apply.Opts.CacheMode, threaded
+	// through unchanged -- the SAME field and the SAME three values as context-guru-proxy's
+	// CACHE_MODE environment variable, so a value means the same thing in both. "" behaves as
+	// "auto", exactly as an unset CacheMode always has. Validated at Configure.
+	CacheMode string `json:"cache_mode"`
+	// StateDBPath overrides where the session-state database is kept (stateDBFor). "" keeps the
+	// default: ~/.cortex on a local install, otherwise os.UserCacheDir(). Set this when the default
+	// locations are not writable, for example in a sandboxed or embedded host. Unlike the default,
+	// a path set here that cannot be opened is a Configure error, not a silent fallback to memory.
+	StateDBPath string `json:"state_db_path"`
 }
+
+// inferencePaths are the request paths this plugin acts on. Hardcoded, not configurable:
+// nothing in this repo's tests, docs or deploy manifests has ever overridden it, and
+// context-guru-proxy has no equivalent knob either -- it hardcodes its own routes
+// (/openai, /anthropic, /healthz, /stats, /expand) the same way, because the whole point of
+// that binary is to always run the engine on them. See gated.
+var inferencePaths = []string{"/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"}
+
+// validCacheModes are apply.Opts.CacheMode's only legal values ("" counts as "auto" and is not
+// listed here, since Configure treats an absent key as unset, not as the literal string).
+var validCacheModes = map[string]bool{"auto": true, "on": true, "off": true}
 
 // cgModel adapts an llmclient.Client to context-guru's components.Model interface
 // (single prompt in, text out). model/host identify the call for accounting
@@ -128,7 +188,9 @@ type contextGuruConfig struct {
 // goroutine (via pctx.OpReporter(), while the plugin is dispatched) when the model was built, so
 // Report is safe to call later from any goroutine and stamps the op with the plugin's own name
 // and its on_error: observe state without Complete having to know either. A call that returns
-// after the request was accounted has its op dropped by the pipeline and counted in lateDropped.
+// after the request was accounted is booked by the accountant as a detached spend, with
+// Call.Detached set by the pipeline (pipeline.LateOpsAccountant, cortex#2140). A call it cannot
+// book (no accountant, no session) is dropped and counted in lateDropped.
 type cgModel struct {
 	c           *llmclient.Client
 	maxTokens   int
@@ -136,12 +198,24 @@ type cgModel struct {
 	host        string
 	report      pipeline.OpReporter
 	lateDropped *atomic.Int64
+	// sem bounds concurrent calls to this model, process-wide. A channel, not a pointer: every
+	// per-request copy of cgModel (staticModelFor) shares the one built in Configure. nil only on
+	// a zero cgModel{} (tests that build one directly without going through Configure); Complete
+	// treats a nil sem as unbounded.
+	sem chan struct{}
+	// onAcquire, for tests only (nil otherwise): called the instant this call's semaphore slot
+	// is taken, before the network call. A broken cap lets every call acquire with no blocking
+	// at all, in-process -- so a test observing concurrency here, rather than at the HTTP
+	// server on the other end of a real round trip, sees the true count with no network-timing
+	// race to hide a bound that no longer holds.
+	onAcquire func()
 }
 
 // pluginName is the plugin's registered name, and the Operator of its model-call spend ops.
 const pluginName = "context-guru"
 
 // spend reports one model call as a KindSpend op. A zero usage means the cost is unknown.
+// Detached is false here: the pipeline sets it when the op comes after the request was accounted.
 func (m cgModel) spend(usage accountant.CallUsage) {
 	accepted := m.report.Report(accountant.Operation{
 		Kind: accountant.KindSpend,
@@ -153,6 +227,21 @@ func (m cgModel) spend(usage accountant.CallUsage) {
 }
 
 func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
+	if m.sem != nil {
+		select {
+		case m.sem <- struct{}{}:
+			defer func() { <-m.sem }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if m.onAcquire != nil {
+		m.onAcquire()
+	}
+	// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is billed on the
+	// ping row it replaces when it commits, same as meteredDispatcher. See that type's doc
+	// comment for the gap this does not cover (a marked call that does not replace the ping).
+	billedElsewhere := cgcomponents.BilledElsewhere(ctx)
 	resp, err := m.c.CallRaw(ctx, &llmclient.ChatRequest{
 		Temperature: 0,
 		MaxTokens:   m.maxTokens,
@@ -161,7 +250,7 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if err != nil {
 		// The server answered, so the call may be billed: report it with its cost unknown. Any
 		// other error may come before the request was sent, and a call never sent costs nothing.
-		if errors.Is(err, llmclient.ErrResponded) {
+		if errors.Is(err, llmclient.ErrResponded) && !billedElsewhere {
 			m.spend(accountant.CallUsage{})
 		}
 		return "", err
@@ -178,7 +267,9 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 		}
 	}
 	// With no usage block, usage stays zero, which the accountant reads as "sent, cost unknown".
-	m.spend(usage)
+	if !billedElsewhere {
+		m.spend(usage)
+	}
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("contextguru: model returned no choices")
 	}
@@ -201,27 +292,126 @@ func hostOf(baseURL string) string {
 // carries no pctx, since it is shared across requests — OnRequest copies it per
 // request with staticModelFor so Complete can report its spend op to the right one.
 type ContextGuru struct {
-	cfg      contextGuruConfig
-	pipe     *cgcomponents.Pipeline
-	store    cgstore.Store
-	sentinel string // unguessable value carried by our own LLM calls
-	static   *cgModel
-	modelTO  time.Duration
-	modelMax int
+	cfg  contextGuruConfig
+	pipe *cgcomponents.Pipeline
+	// subagentPipe is pipe with cache_aware_summarizer removed (cortex#2289): that component has
+	// no thread gate of its own, and the empty subagent stash used to be the only thing keeping
+	// it off a Task subagent's thread. A request on an isSubagent(pctx) thread runs this pipe
+	// instead, so the sweep still gets its subagent prefix (extract_llm_sweep, unaffected by the
+	// removal) while the summarizer stays main-only. Built once in Configure, alongside pipe.
+	subagentPipe *cgcomponents.Pipeline
+	store        cgstore.Store
+	// stateDB is the session-state database Configure opened (stateDBFor), nil when the state
+	// is in memory only; statePath is its file. The handle is shared and never closed.
+	stateDB   *sql.DB
+	statePath string
+	// stateDisk is the store's disk copy on stateDB, started in Init (attachStateDB) and closed,
+	// which flushes its pending writes, in Shutdown. Nil until Init, and when there is no copy.
+	stateDisk atomic.Pointer[cgstore.Disk]
+	sentinel  string // unguessable value carried by our own LLM calls
+	static    *cgModel
+	modelTO   time.Duration
+	modelMax  int
+	// localInstall is plugins.Deps.LocalInstall (SetLocalInstall), set before Configure. It
+	// decides where the session state is kept (attachStateDB) and whether the model calls bypass
+	// HTTPS_PROXY (localModelTransport).
+	localInstall bool
+	rates        pricing.Resolver
+	// acct is the process's accountant host, nil when accounting is off. Keep-alive pings are
+	// accounted through it (ping.go).
+	acct *accounting.Host
+
+	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
+	// the last forwarded body the summarizer's prefix ask appends to; see incoming_anthropic.go.
+	// Separate from disp, which belongs to the keep-alive. subagentStash is the matching store
+	// for Task subagent threads (cortex#2289), kept apart so subagent churn cannot evict the
+	// main thread's entry out of stash.
+	holds         *credHolds
+	stash         *sentStash
+	subagentStash *sentStash
+
+	// windows resolves a model's context window; see windows.go.
+	windows models.Resolver
+	// threads is the engine's thread resolver (thread.go's resolveThread), one per plugin instance
+	// because it holds each session's threads. Set by Configure.
+	threads *thread.Tracker
+	// cache is the engine's per-thread cache clock (apply.Opts.Tracker): the cached-prefix boundary
+	// and the time of each thread's last request. Without it the engine cannot tell how long a
+	// thread was idle, so it reads every request as warm (IdleMs -1, ColdCache false) and the
+	// sweep never applies a held answer (rossoctl/cortex#2277, rossoctl/context-guru#1611). One per
+	// plugin instance, like threads. Set by Configure, which also gives it a last-seen lookup
+	// (lastThreadSeen, below) backed by p.store.
+	//
+	// Its last-seen lookup only covers a thread under its own session id, never under the
+	// content-derived alias a headerless turn of the same conversation can arrive under (unlike
+	// the engine's own alias-widened idle/cold reading, apply.go's aliasSeenWrite). On a 1-hour
+	// entry whose request body asks for 5 minutes, a request 5 to 60 minutes after a restart can
+	// still read as warm with no cached prefix if the lookup has no record under either id, so the
+	// engine may rewrite a prefix the provider still holds (opt-in 1-hour strategies only;
+	// rossoctl/cortex#2281).
+	cache *modes.Tracker
+	// now is the engine's clock (apply.Opts.Now). Nil means time.Now. A test sets it to move a thread
+	// past its cache lifetime without waiting.
+	now func() time.Time
+
+	// Keep-alive, all nil/zero when keep_alive.enabled is false. The keeper decides when to ping; disp
+	// only sends and holds the credential.
+	keeper *keepalive.Keeper
+	disp   *cortexDispatcher
+	kaPol  keepalive.Policy
+	// waits is the keep-alive's open-task tracker (#2154): one per thread, carried across
+	// requests, so a background task or teammate wait that a later, compacted body no longer
+	// shows still counts. recordFor's own openTasks reads only the current request's body;
+	// waits.OpenCounts (wired as keepalive.Options.OpenTasks) is the thread's running count as of
+	// the request before. Nil when keep_alive.enabled is false, same lifetime as keeper.
+	waits *waitcause.Tracker
+	// stopped is set at the start of Shutdown. After a hot-reload the old pipeline is shut down
+	// once its drain window ends, and a long streaming request still on it reaches OnFinish
+	// later. keepalive.Keeper.Record has no stopped check of its own, so without this flag that
+	// request would hold its credential again on a keeper whose sweep is gone.
+	stopped atomic.Bool
+	// stopMu closes the window between OnFinish's stopped check and its Record call: OnFinish holds
+	// it for reading across both, and Shutdown sets stopped under the write lock. So once Shutdown
+	// has set stopped, no OnFinish that passed the check is still on its way to Record, and the
+	// keeper's Shutdown sweep releases every hold there will be.
+	stopMu sync.RWMutex
 	// lateModelCalls counts model calls whose spend op was dropped because the call returned
 	// after its request was accounted (cgModel). Reported by Metrics.
 	lateModelCalls atomic.Int64
+
+	// deferOn says the engine's pipeline asks for tool deferral (toolfilter `defer: auto`, which
+	// the ultrahigh preset sets). Set by Configure. defer_ is the deferral state, acquired in Init
+	// and released in Shutdown; nil when deferral is off or has no file. See tooldefer.go.
+	deferOn bool
+	defer_  *deferHost
 }
 
 // Metrics implements pipeline.MetricsProvider.
 func (p *ContextGuru) Metrics() []pipeline.Metric {
+	var diskErrors int64
+	if d := p.stateDisk.Load(); d != nil {
+		diskErrors = d.Errors()
+	}
 	return []pipeline.Metric{{
 		Name:  "late_model_calls_dropped",
 		Value: float64(p.lateModelCalls.Load()),
 		Unit:  "count",
-		Note:  "model calls that returned after their request was accounted; their spend reaches no figure",
+		Note:  "model calls that returned after their request was accounted and that no accountant booked; their spend reaches no figure",
+	}, {
+		Name:  "state_db_errors",
+		Value: float64(diskErrors),
+		Unit:  "count",
+		Note:  "session-state database operations that failed since start; the state they carried stayed in memory only",
 	}}
 }
+
+// SetPricingResolver receives Cortex's rate table (plugins.Deps, before Configure). The
+// keep-alive dispatcher prices its pre-flight ceiling from it.
+func (p *ContextGuru) SetPricingResolver(r pricing.Resolver) { p.rates = r }
+
+// SetAccounting receives the process's accountant host (plugins.Deps, before Configure).
+// Keep-alive pings are accounted through it; with none, a ping is only logged.
+func (p *ContextGuru) SetAccounting(h *accounting.Host) { p.acct = h }
 
 // New returns an unconfigured plugin instance.
 func New() *ContextGuru { return &ContextGuru{} }
@@ -241,40 +431,147 @@ func (p *ContextGuru) Capabilities() pipeline.PluginCapabilities {
 	}
 }
 
+// SetLocalInstall receives whether this is a laptop install (plugins.Deps, before Configure). On a
+// local install the plugin keeps its session state at ~/.cortex/context-guru-state.db, and in the
+// user cache directory otherwise (attachStateDB); its model calls and keep-alive pings bypass
+// HTTPS_PROXY (see localModelTransport), which otherwise points at Cortex itself; and
+// context_window.model_info defaults to the LiteLLM map rather than off (buildWindows).
+func (p *ContextGuru) SetLocalInstall(local bool) { p.localInstall = local }
+
 func (p *ContextGuru) Configure(raw json.RawMessage) error {
+	var decoded contextGuruConfig
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &p.cfg); err != nil {
+		if err := json.Unmarshal(raw, &decoded); err != nil {
 			return fmt.Errorf("context-guru config: %w", err)
 		}
+		warnOnRetiredTopLevelKeys(raw)
 	}
-	if len(p.cfg.Paths) == 0 {
-		p.cfg.Paths = []string{"/v1/chat/completions", "/v1/completions", "/v1/messages"}
+	if decoded.CacheMode != "" && !validCacheModes[decoded.CacheMode] {
+		return fmt.Errorf("context-guru config: cache_mode %q is not one of: auto, on, off", decoded.CacheMode)
 	}
+	p.cfg = decoded
+	p.threads = thread.New()
+	p.cache = modes.NewTracker(0)
+	// Seeds the restart grace from p.store (rossoctl/cortex#2277 item 1): without this, a fresh
+	// Tracker after a restart or a config reload knows no thread, so modes.Tracker's #759
+	// start-time rule alone decides every thread's first request -- a thread a keep-alive ping
+	// kept warm seconds ago reads exactly like one that has sat idle since this process started.
+	p.cache.SetLastSeen(p.lastThreadSeen)
 
-	// Engine config: default to the balanced preset when none is supplied.
+	// Engine config: default to the xhigh preset when none is supplied. xhigh includes the
+	// model-calling components (cache_aware_summarizer, extract_llm, extract_llm_sweep). They act
+	// only where a model client resolves (a model: block, or the request's own model), and each
+	// call they make is reported as a KindSpend op (cgModel, meteredDispatcher).
+	//
+	// injectDefaultCacheStrategy then fills `cache: {strategy: auto}` ONLY when the operator's
+	// own engine: YAML has no cache: key at all -- keep-alive stays on by default on every
+	// install, same as before keep_alive: was retired, but through the engine's own strategy
+	// table rather than a second copy of it.
+	//
+	// engine: with no value, or every child commented out, decodes to the JSON literal "null"
+	// (len 4), not an empty json.RawMessage -- treated the same as an absent engine: key here,
+	// so the two cannot silently diverge (review finding: without this, a null engine turned
+	// keep-alive off while an absent one turned it on, the one difference between "I wrote
+	// engine: with nothing under it" and "I never wrote engine: at all" an operator could not
+	// see and would not expect).
 	engine := p.cfg.Engine
-	if len(engine) == 0 {
-		engine = []byte("preset: balanced")
+	if len(bytes.TrimSpace(engine)) == 0 || bytes.Equal(bytes.TrimSpace(engine), []byte("null")) {
+		engine = []byte("preset: xhigh")
 	}
+	engine = injectDefaultCacheStrategy(engine)
 	cfg, err := cgconfig.LoadBytes(engine)
 	if err != nil {
 		return fmt.Errorf("context-guru engine config: %w", err)
+	}
+	// marker_mode: full needs the expand loop: re-sending upstream with the stashed content when
+	// the model calls context_guru_expand. Cortex cannot replace a streamed response with that
+	// second call's answer yet (OnResponse is a pass-through). So the cap is applied HERE, whatever
+	// the preset says, because every offloader defaults to full the moment it is on.
+	if err := cfg.CapMarkerMode("summary"); err != nil {
+		return fmt.Errorf("context-guru config: %w", err)
 	}
 	pipe, err := cfg.Build(logEmitter{}) // log what the engine does per request/component
 	if err != nil {
 		return fmt.Errorf("context-guru build pipeline: %w", err)
 	}
 	p.pipe = pipe
+	p.deferOn, _, _ = tooldefer.PipeOn(pipe)
+	warnDeferConfig(cfg.Preset, p.deferOn)
+	// subagentPipe (cortex#2289): same components, same per-component config, minus
+	// cache_aware_summarizer. cfg.Pipeline is already the preset-expanded name list by this
+	// point (LoadBytes' applyPreset), so WithComponent's removal is exactly what cfg.Build used
+	// above, less one name -- not a second, divergent config.
+	subagentCfg := *cfg
+	subagentCfg.Pipeline = cgconfig.WithComponent(cfg.Pipeline, "cache_aware_summarizer", false)
+	subagentPipe, err := subagentCfg.Build(logEmitter{})
+	if err != nil {
+		return fmt.Errorf("context-guru build subagent pipeline: %w", err)
+	}
+	p.subagentPipe = subagentPipe
+	// The database is opened here, before the store is built, so the state keys live a day in
+	// memory only when a database backs them, as in context-guru's own proxy: a session that
+	// returns later is loaded from the database. An explicit store.state_ttl_seconds wins.
+	// Opening starts nothing; Init attaches the disk copy.
+	p.stateDB, p.statePath = nil, ""
+	if cfg.Store.Enabled == nil || *cfg.Store.Enabled {
+		p.stateDB, p.statePath, err = stateDBFor(p.localInstall, p.cfg.StateDBPath)
+		if err != nil {
+			return fmt.Errorf("context-guru config: %w", err)
+		}
+		if p.stateDB != nil && cfg.Store.StateTTLSeconds == 0 {
+			cfg.Store.StateTTLSeconds = int(stateTTLDefault / time.Second)
+		}
+	}
 	p.store = cfg.NewStore()
+	p.windows = buildWindows(p.cfg.ContextWindow, p.localInstall)
 	// Per-process random value, not a constant: outbound headers are the
 	// agent's own request, and a caller who can set headers must not be able
 	// to switch context-guru off by setting them.
 	p.sentinel = llmclient.NewSentinelValue()
 
+	// A keeper built here stays unstarted until Init runs. The normal lifecycle is Configure, then
+	// Init, on a fresh instance; a Configure after Init does not happen there, and a keeper it
+	// built would not sweep until Init is called again.
+	if p.keeper != nil {
+		// A second Configure on one instance must not orphan the first keeper's holds.
+		p.keeper.Shutdown()
+		p.disp.Close()
+		p.keeper, p.disp, p.kaPol, p.waits = nil, nil, keepalive.Policy{}, nil
+	}
+	// p.kaPol is stored regardless of pol.KeepAlive: cache.strategy's other effects at the
+	// request's own cache breakpoints (HeadTTL1h/HeadTTLMinBytes, OnRequest's apply.Opts) are
+	// independent of whether the keep-alive keeper itself is built, and a strategy such as
+	// 1-hour-head, which asks for the one but not the other, used to leave p.kaPol at its zero
+	// value — resolving a policy nothing read (review finding).
+	pol := cachePolicy(cfg.Cache)
+	p.kaPol = pol
+	if pol.KeepAlive {
+		p.disp = newCortexDispatcher(newPingClient(p.localInstall))
+		p.disp.sentinel = p.sentinel
+		p.disp.rates = func() pricing.Resolver { return p.rates }
+		p.waits = waitcause.New()
+		p.keeper = keepalive.New(keepalive.Options{Dispatcher: p.disp,
+			OpenTasks: func(tenant, session, thread string) (int, int) {
+				return p.waits.OpenCounts(tenant, session, thread)
+			},
+		})
+		args := []any{"idle", p.kaPol.Idle, "maxPings", p.kaPol.MaxPings, "maxUSDPerPing", p.kaPol.MaxUSDPerPing,
+			"minPrefixTokens", p.kaPol.MinPrefixTokens}
+		if p.acct == nil {
+			// A WARN, not a refusal: refusing would turn keep-alive off wherever accounting is off.
+			slog.Warn("context-guru keep-alive enabled: idle sessions are pinged on the caller's own "+
+				"credential, and with no accountant host wired that spend is logged but does not reach "+
+				"Cortex's cost ledger", args...)
+		} else {
+			slog.Info("context-guru keep-alive enabled: idle sessions are pinged on the caller's own "+
+				"credential, and that spend is accounted through the accountant host", args...)
+		}
+	}
+
 	// Model timeouts / caps (shared by static + incoming clients).
 	p.modelTO = defaultModelTimeout
 	p.modelMax = 4096
-	if m := p.cfg.Model; m != nil {
+	if m := p.cfg.CheapModel; m != nil {
 		if m.TimeoutMs > 0 {
 			p.modelTO = time.Duration(m.TimeoutMs) * time.Millisecond
 		}
@@ -290,7 +587,13 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 			// Exactly one set is almost always a typo/empty ${VAR} expansion that
 			// would silently disable the cheap model. Fail loud instead.
 			return fmt.Errorf("context-guru model config: base_url and model must both be set (got base_url=%q model=%q)", m.BaseURL, m.Model)
+		case m.MaxConcurrent < 0:
+			return fmt.Errorf("context-guru model config: max_concurrent must not be negative (got %d)", m.MaxConcurrent)
 		default:
+			maxConcurrent := m.MaxConcurrent
+			if maxConcurrent == 0 {
+				maxConcurrent = defaultModelMaxConcurrent
+			}
 			p.static = &cgModel{
 				c: llmclient.New(llmclient.Options{
 					Endpoint:           m.BaseURL,
@@ -299,16 +602,126 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 					Timeout:            p.modelTO,
 					SentinelHeaderName: sentinelHeader,
 					SentinelValue:      p.sentinel,
+					HTTPClient:         modelHTTPClient(p.modelTO, p.localInstall),
 				}),
 				maxTokens: p.modelMax,
 				model:     m.Model,
 				host:      hostOf(m.BaseURL),
+				sem:       make(chan struct{}, maxConcurrent),
 			}
 		}
 	}
+	// The incoming-model holds for Anthropic requests (incoming_anthropic.go). Built here, once
+	// nothing above can fail, so a failed Configure leaves the old holds in place. A second
+	// Configure on one instance releases the first one's holds.
+	if p.holds != nil {
+		p.holds.releaseAll()
+		p.holds.d.Close()
+	}
+	hd := newCortexDispatcher(newPingClient(p.localInstall))
+	hd.sentinel = p.sentinel
+	hd.rates = func() pricing.Resolver { return p.rates }
+	p.holds, p.stash, p.subagentStash = newCredHolds(hd), newSentStash(), newSubagentSentStash()
 	slog.Info("context-guru configured",
-		"paths", p.cfg.Paths, "modelConfigured", p.static != nil,
-		"engineBytes", len(engine))
+		"paths", inferencePaths, "modelConfigured", p.static != nil,
+		"engineBytes", len(engine), "stateDB", p.statePath)
+	return nil
+}
+
+// warnOnRetiredTopLevelKeys logs one WARN per retired top-level key raw still carries -- naming
+// it and where its settings live now -- the same pattern context-guru's own
+// decodeWithModelHint uses for a retired key (drop it, never refuse the document, always say
+// so). json.Unmarshal into contextGuruConfig silently ignores an unknown field by default, which
+// would otherwise let `keep_alive: {enabled: true}`, `model: {...}` or `paths: [...]` look
+// respected when none of them does anything any more (review finding for the latter two: hardcoded
+// paths and cheap_model's rename from model were both silent).
+func warnOnRetiredTopLevelKeys(raw json.RawMessage) {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(raw, &keys) != nil {
+		return
+	}
+	if _, present := keys["keep_alive"]; present {
+		slog.Warn("context-guru config: keep_alive is retired and is not applied; " +
+			"set engine.cache.strategy (or cache.keepalive_* directly) instead -- see " +
+			"docs/context-guru-plugin.md")
+	}
+	if _, present := keys["model"]; present {
+		slog.Warn("context-guru config: model is retired and is not applied; " +
+			"set cheap_model instead -- see docs/context-guru-plugin.md")
+	}
+	if _, present := keys["paths"]; present {
+		slog.Warn("context-guru config: paths is retired and is not applied; " +
+			"the paths this plugin acts on are hardcoded -- see docs/context-guru-plugin.md")
+	}
+}
+
+// injectDefaultCacheStrategy adds `cache: {strategy: auto}` to engine's own config, but only
+// when the operator wrote no top-level cache: key there at all. This is what keeps keep-alive on
+// by default on every install now that keep_alive: (which used to carry that default) is
+// retired. It never touches engine bytes that already name a cache: key, however they wrote it
+// -- an operator who names a strategy themselves, or hand-tunes cache.keepalive_* directly with
+// no strategy named, is left alone either way; only "no cache: key at all" gets this default.
+//
+// RE-MARSHALS THE WHOLE DOCUMENT rather than appending text, because p.cfg.Engine decodes from
+// JSON (Configure's own json.RawMessage field), and `{"preset":"xhigh"}\ncache:\n  strategy:
+// auto\n` is not one YAML document: a flow mapping that is the whole first line cannot be
+// followed by more top-level block-mapping keys. yaml.Unmarshal into doc below still succeeds on
+// that combined text (it reads the first document and stops), which is exactly why this went
+// unnoticed -- LoadBytes got no error, just a cache.strategy of "" (review finding: keep-alive
+// off for every config that sets engine at all, including the plain preset case).
+func injectDefaultCacheStrategy(engine []byte) []byte {
+	var doc map[string]yaml.Node
+	if err := yaml.Unmarshal(engine, &doc); err != nil {
+		return engine // malformed YAML: let cgconfig.LoadBytes produce the real error
+	}
+	if doc == nil {
+		// An engine: key with every child commented out reaches here as the JSON/YAML text
+		// "null" (an engine: with no value decodes the same way): yaml.Unmarshal leaves doc nil
+		// with no error, and doc["cache"] = cache below would panic -- assignment to entry in
+		// nil map (review finding, reproduced). Treat it as an absent engine: cgconfig.LoadBytes
+		// already gives a config with no error for "null", so this stays a no-op rather than
+		// also setting cache.strategy on an engine that names nothing else.
+		return engine
+	}
+	if _, present := doc["cache"]; present {
+		return engine
+	}
+	var cache yaml.Node
+	if err := cache.Encode(map[string]string{"strategy": cgconfig.DefaultStrategy}); err != nil {
+		return engine // cgconfig.DefaultStrategy is a constant string; this does not fail in practice
+	}
+	doc["cache"] = cache
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return engine // same: a map of yaml.Node values this package built itself
+	}
+	return out
+}
+
+// Init attaches the store's disk copy and starts its flusher. It runs in Init and not in
+// Configure so the flusher is under the pipeline's Start/unwind/Stop contract: a pipeline that a
+// failed build or reload drops is never started, and so holds no flusher. Init also starts the
+// keep-alive sweep, when the resolved cache policy has it on, and the incoming-model
+// credential-hold sweep (held, not a nil/zero holds: Configure always builds one, see
+// newCredHolds there). Each releases a hold idle past its own TTL on a timer, not only when a
+// later request happens to ask for one. It FAILS OPEN and never returns an error.
+func (p *ContextGuru) Init(context.Context) error {
+	if old := p.stateDisk.Swap(attachStateDB(p.store, p.stateDB, p.statePath)); old != nil {
+		_ = old.Close()
+	}
+	// Once per instance, not once per request: threadSeenTable only grows (one row per
+	// session-thread ever seen), and nothing else prunes it (review finding on #2295).
+	pruneThreadSeen(p.stateDB, p.wallNow().UnixMilli())
+	registerLive(p) // an erase now reaches this instance; see liveInstances
+	if p.keeper != nil {
+		p.keeper.Start()
+	}
+	if p.holds != nil {
+		p.holds.startSweep()
+	}
+	if p.defer_ == nil {
+		p.startDefer()
+	}
 	return nil
 }
 
@@ -317,41 +730,181 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// The plugin's own LLM calls carry the sentinel; never recurse into them.
 	// Equality with the per-process secret, not mere presence: a caller
 	// setting the header to any guessed value skips nothing.
-	if pctx.Headers != nil && pctx.Headers.Get(sentinelHeader) == p.sentinel {
+	if p.selfCall(pctx) {
 		pctx.Skip("self_call")
 		return cont
 	}
-	if p.pipe == nil || len(pctx.Body) == 0 || !p.gated(pctx.Path) {
+	// Every x-context-guru-* header is context-guru's, not the upstream's: context-guru's host
+	// contract (agent/agent.go) is that a host removes them before it forwards a request. Deferred,
+	// so this call reads them first (agentall.IsClientCompaction reads x-context-guru-request-kind).
+	defer stripOwnHeaders(pctx)
+	if !p.gated(pctx.Path) {
+		return cont
+	}
+	sid := sessionID(pctx)
+	// Kept for OnFinish, which runs after the defer above has already deleted every
+	// x-context-guru-* header (x-context-guru-session included) from pctx.Headers.
+	// Calling sessionID(pctx) again there would resolve under that stripped header
+	// set and, for a request whose id arrived only in that header (Pi), get a
+	// DIFFERENT id — or "" with no identity — so OnFinish would depart, record and
+	// touch the wrong key, or skip them (review finding).
+	pipeline.SetState(pctx, resolvedSessionStateKey, &resolvedSession{id: sid})
+	// The request's thread, found once, before anything keys by it (resolveThread).
+	p.resolveThread(pctx, sid, pctx.Body)
+	// A real request on a thread ends that thread's idle span: the keeper drops the entry (and the
+	// credential it held) before this request goes upstream, so no ping races it. Only THIS
+	// request's thread (keeperKey): a subagent's request says nothing about whether the main
+	// thread is idle, and the reverse.
+	//
+	// keeperKey reads the thread resolveThread kept on pctx, so OnFinish gets the same key. The
+	// kaArrived marker holds the key THIS call arrived on, so OnFinish departs exactly the
+	// arrivals this call made — never fewer, never (on a thread a concurrent request shares) one
+	// too many.
+	//
+	// UNDER on_error: observe NOTHING IS HELD: a held turn is pinged upstream with the caller's own
+	// credential, and that ping is real, billed spend — the opposite of a shadow run, where
+	// nothing the plugin does takes effect. The marker tells OnFinish, which
+	// runs with no policy of its own, to record nothing for this request.
+	if p.keeper != nil && pctx.Observing() {
+		pipeline.SetState(pctx, kaShadowStateKey, &kaShadow{})
+	} else if p.keeper != nil && !p.stopped.Load() && sid != "" {
+		if key, ok := keeperKey(pctx, sid); ok {
+			p.keeper.Arrive(key)
+			pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
+		}
+	}
+	// x-context-guru-bypass skips the rewrite steps and forwards the request unchanged, the
+	// same check the context-guru proxy and the bifrost adapter use (apply.Bypassed). The
+	// thread resolution and keeper Arrive above still run, like the proxy's lifecycle.Prepare,
+	// so a bypassed request still keeps its thread's keep-alive accounting in balance; only
+	// the deferred stripOwnHeaders and this early return skip the rewrite.
+	if apply.Bypassed(pctx.Headers) {
+		pctx.Skip("bypass")
+		return cont
+	}
+	// cortex#2289: a subagent request runs subagentPipe, which lacks cache_aware_summarizer, so
+	// the summarizer never sees -- let alone splices -- a subagent's transcript. Everything else
+	// in the pipeline, including extract_llm_sweep, is unaffected: same components, same config.
+	pipe := p.pipe
+	if isSubagent(pctx) {
+		pipe = p.subagentPipe
+	}
+	if pipe == nil || len(pctx.Body) == 0 {
 		return cont
 	}
 	// The engine Store is keyed by session for per-caller isolation. With no
 	// session identity every such request would share one empty key and bleed
 	// compaction state across unrelated callers, so skip compaction entirely.
-	sid := sessionID(pctx)
 	if sid == "" {
 		slog.Debug("context-guru skipped request with no session identity", "path", pipeline.SanitizeLogValue(pctx.Path))
 		return cont
 	}
-	provider := providerFor(pctx.Path)
-	models := cgcomponents.ModelSpec{
-		Static:   p.staticModelFor(pctx),
-		Incoming: p.incomingModel(pctx, provider),
-	}
+	provider, api := dialectFor(pctx.Path)
+	models := p.modelsFor(pctx, provider, api)
 	before := len(pctx.Body)
-	res := apply.BodyOpts(ctx, p.pipe, p.store, apply.Opts{
-		Provider: provider,
-		Body:     pctx.Body,
-		Session:  sid,
-		Models:   models,
+	window, exact := p.windowFor(ctx, pctx)
+	var asker cgcomponents.PrefixAsker
+	if cli, ok := models.Incoming.(cheapmodel.Anthropic); ok {
+		cli.MaxTokens = cheapmodel.PrefixAskMaxTokens
+		asker = prefixAsker{stash: p.stash, subagentStash: p.subagentStash, cli: cli}
+		// The body as this plugin received it, kept on THIS request's own pctx, not in a
+		// map keyed by session (review finding): Claude Code sends one-shot calls (title,
+		// permission monitor) under the same session id as the main turn, so two requests
+		// on one session can overlap in flight. A session-keyed map let the later Store
+		// win regardless of which request it belonged to, so OnFinish could pair one
+		// request's received body with a DIFFERENT, concurrent request's forwarded body —
+		// silent context loss once the summarizer spliced the mismatched pair into the
+		// conversation. pctx is single-threaded per request (SetState's doc), so keying on
+		// it instead makes the pairing exact by construction. SetBody replaces pctx.Body
+		// rather than writing into it, so this snapshot is unaffected by what BodyOpts
+		// does below. OnFinish reads it back and stashes it beside the body that went
+		// upstream — in subagentStash for a Task subagent request (cortex#2289), so the
+		// sweep's ping-time question finds a prefix on a subagent thread too.
+		pipeline.SetState(pctx, pendingBodyStateKey, &pendingBody{body: pctx.Body})
+	}
+	// HeadTTL1h/HeadTTLMinBytes are cache.strategy: 1-hour-head's whole effect (cachePolicy):
+	// without them here, that strategy resolved a policy nothing read, and OnRequest asked for
+	// the plain 5-minute tier regardless (review finding).
+	// Taken BEFORE the pipeline: the clear below must spare a keep-alive candidate this request's
+	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
+	startedAt := time.Now()
+	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
+	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
+	// Hand the same window facts to the accountant's RequestEnd hook, which prices this request on
+	// a separate pipeline pass with no access to them (cortex#2280 item 3).
+	accounting.SetRequestWindow(pctx, accounting.RequestWindow{Window: window, Exact: exact, CompactionPoint: compactionPoint})
+	// Computed once, here, while pctx.Observing() still reflects this dispatch's real policy;
+	// stashed for finishEngine, which runs under OnFinish's no-policy-of-its-own context (see
+	// cgMode's doc comment).
+	mode := componentsModeFor(pctx)
+	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
+	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
+		Provider:    provider,
+		Body:        pctx.Body,
+		API:         api,
+		Session:     sid,
+		Models:      models,
+		Window:      window,
+		WindowExact: exact,
+		Mode:        mode,
+		// Without these, a component scales against the window instead of where the client's
+		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
+		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566
+		// part 2 — both now resolved through the library's own entry points).
+		CompactionPoint:       compactionPoint,
+		CompactionPointSource: compactionPointSource,
+		SelfRates:             selfRates,
+		RatesFor:              ratesFor,
+		PrefixAsk:             asker,
+		CacheMode:             p.cfg.CacheMode,
+		HeadTTL1h:             p.kaPol.HeadTTL1h,
+		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
+		OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
+		ThreadOf:              threadOfFor(pctx),
+		Tracker:               p.cache,
+		Now:                   p.engineNow(),
+		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
+		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
+		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because
+		// the callback's own signature carries no provider, and a component must not keep a
+		// conversation copy for an OpenAI thread, which the sweep's question never reaches.
+		CanSweepAtPing: func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
 	})
-	out, changed := reportResult(pctx, res)
+	if res.Trace.Session != "" {
+		th, _ := requestThread(pctx)
+		pipeline.SetState(pctx, cgThreadStateKey, &cgThread{session: res.Trace.Session, id: th.ID})
+		offload.ClearStaleKeepAliveCandidate(thread.Key(res.Trace.Session, th.ID), startedAt)
+	}
+	// Issue #2190 item 4: recordFor reads this back to set keepalive.Record's own liveness-clock
+	// fields, which tool deferral (deferTools, below) would otherwise leave at their zero values.
+	pipeline.SetState(pctx, cgTouchStateKey, &cgTouch{alias: res.Trace.TouchAlias, atMs: res.Trace.TouchAtMs, seq: res.Trace.TouchSeq})
+	// Tool deferral runs LAST, on the final tools array, as in the proxy: the names list must see
+	// the tools as they go upstream.
+	body, pre := p.deferTools(pctx, provider, api, sid, res.Body)
+	if !bytes.Equal(body, res.Body) {
+		res.Body, res.Changed = body, true
+	}
+	out, changed, ops := reportResult(pctx, res, pre)
 	if changed && len(out) > 0 {
+		// SetBody decides whether this write actually applies (true unless a non-observe
+		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
+		// shadow-write case). Ops are stamped and reported AFTER this call, never before: reporting
+		// first would price a shadow write as a real saving, which can fail the library's
+		// client-vs-forwarded sum check and zero the whole request's figure, tool-prune's savings on
+		// it included. ReportOps's own DryRun stamp (on_error:
+		// observe) is a different, narrower case — see pipeline.Context.ReportOps's doc comment —
+		// and stampDryRun's OR leaves it untouched when it already applies.
+		applied := pctx.SetBody(out)
+		if !applied {
+			// The deferral this body carries did not go upstream, so the accountant reads what did.
+			pctx.SetBilledBody(nil)
+		}
+		stampDryRun(ops, !applied)
+		pctx.ReportOps(ops...)
 		// Per-request byte-level view (the engine's token-level view is logged by
 		// logEmitter.Run). The framework also emits a body-mutation session event.
-		// The message follows this plugin's own SetBody result, not BodyMutated: under
-		// on_error: observe the write is a shadow and the client's body goes upstream.
 		msg := "context-guru rewrote request body"
-		if !pctx.SetBody(out) {
+		if !applied {
 			msg = "context-guru would rewrite request body (on_error: observe, not applied)"
 		}
 		slog.Info(msg,
@@ -361,29 +914,66 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	return cont
 }
 
-// reportResult reports one apply.BodyOpts result to the accountant and returns the body
-// to forward and whether it changed. Split out of OnRequest so the accounting side
-// (what gets reported, and when) is testable directly against a hand-built apply.Result,
-// without re-running the engine — a second apply.BodyOpts call against the same
-// session/store would observe state the first call already mutated, not reproduce it.
+// stampDryRun sets DryRun on every op whose DryRun is not already true. Called with dryRun=true
+// when the caller's SetBody did not apply the rewrite these ops describe, so a shadow write is
+// never priced as if it reached the wire.
+func stampDryRun(ops []accountant.Operation, dryRun bool) {
+	if !dryRun {
+		return
+	}
+	for i := range ops {
+		ops[i].DryRun = true
+	}
+}
+
+// reportResult turns one apply.BodyOpts result into the body to forward, whether it changed, and
+// the ops that describe it — WITHOUT reporting them. Split out of OnRequest so the accounting
+// side (what would be reported) is testable directly against a hand-built apply.Result, without
+// re-running the engine — a second apply.BodyOpts call against the same session/store would
+// observe state the first call already mutated, not reproduce it.
 //
 // Thread: names the request's accounting thread from the engine's own thread split
-// (design §5.4/§5.5). res.Trace.Thread.ID is empty with no Opts.ThreadOf wired (unchanged
-// in this task), and SetAccountingThread's empty-id no-op then leaves
-// core/accounting.ThreadOf's default rule ("main" for the primary agent) in place.
+// (design §5.4/§5.5, Opts.ThreadOf in OnRequest). accountingThread keeps
+// core/accounting.ThreadOf's default rule for the primary thread ("main") and for a named agent
+// (its subagent id and parent), and names a prefix-continuity thread with the engine's id.
 //
-// Ops: reported only when the engine produced a rewrite (changed && non-empty out), and
-// regardless of whether the caller's subsequent SetBody actually applies it — ReportOps
-// itself stamps DryRun when the plugin runs under on_error: observe, so the accountant
-// still sees what the engine WOULD have sent (W5.1/W4.6).
-func reportResult(pctx *pipeline.Context, res apply.Result) (out []byte, changed bool) {
-	threadParent, _ := res.Trace.Thread.InheritsFrom()
-	pctx.SetAccountingThread(res.Trace.Thread.ID, threadParent)
-	out, changed = res.Body, res.Changed
-	if changed && len(out) > 0 {
-		pctx.ReportOps(res.Trace.Ops...)
+// Ops: the engine's Trace.Ops plus the envelope ops (envelopeOps), built only when the engine
+// produced a rewrite (changed && non-empty out). The caller must call pctx.SetBody(out) BEFORE
+// reporting these — mirroring tool-prune's applied := pctx.SetBody(out); ReportOps(...!applied)
+// ordering — and stamp DryRun from whether that write actually applied, not from whether the
+// engine merely computed it: reporting here, before SetBody, would price a shadow write (an
+// earlier enforced writer's bytes already in effect) as a real saving.
+// pre is the body tool deferral read, nil when deferral changed nothing (deferTools).
+func reportResult(pctx *pipeline.Context, res apply.Result, pre []byte) (out []byte, changed bool, ops []accountant.Operation) {
+	// A request whose agent Cortex names (pctx.Subagent) keeps core/accounting's rule, whatever
+	// thread the engine gave it. The two validate an agent id differently: model.SubagentHeader
+	// takes any printable value up to 128 bytes, and thread.HeaderAgentID only [A-Za-z0-9_.:@-].
+	// For an id only Cortex takes ("agent 7"), the engine resolves a p: thread, and accounting
+	// would lose the subagent id it used before threads (review finding).
+	if id, parent, ok := accountingThread(res.Trace.Thread); ok && pctx.Subagent() == "" {
+		pctx.SetAccountingThread(id, parent)
 	}
-	return out, changed
+	// A head-TTL relabel (cache.strategy: 1-hour-head, or a 1-hour-always/-on-wait OneHourFirst
+	// relabel) sets Trace.HeadTTL1h. Since context-guru v0.7.8 (#1356) it also sets res.Changed on
+	// every return path, and ORing Trace.HeadTTL1h in still covers an older engine. But a body
+	// already at ttl "1h" sets both with nothing rewritten (apply's own doc: "count it as head all
+	// the same"). The byte comparison keeps that case from calling SetBody on identical bytes.
+	out, changed = res.Body, res.Changed || res.Trace.HeadTTL1h
+	if res.Trace.HeadTTL1h && bytes.Equal(res.Body, pctx.Body) {
+		changed = false
+	}
+	if changed && len(out) > 0 {
+		ops = append(ops, res.Trace.Ops...)
+		// The tools and system changes apply makes report no op of their own; they are found
+		// by diffing this plugin's input against its output (envelope.go). pctx.Body is still
+		// the input here: the caller sets the output after this returns.
+		if pre != nil {
+			ops = append(ops, deferOps(pctx, pctx.Body, pre, out)...)
+		} else {
+			ops = append(ops, envelopeOps(pctx.Body, out)...)
+		}
+	}
+	return out, changed, ops
 }
 
 // OnResponse is a pass-through in v1. The model-driven expand loop (resolve
@@ -393,9 +983,172 @@ func (p *ContextGuru) OnResponse(_ context.Context, _ *pipeline.Context) pipelin
 	return pipeline.Action{Type: pipeline.Continue}
 }
 
+// selfCall reports whether pctx is one of the plugin's own calls (an engine model call or a
+// keep-alive ping), by equality with the per-process sentinel: a caller setting the header to
+// any guessed value skips nothing.
+func (p *ContextGuru) selfCall(pctx *pipeline.Context) bool {
+	return pctx.Headers != nil && p.sentinel != "" && pctx.Headers.Get(sentinelHeader) == p.sentinel
+}
+
+// Shutdown stops both sweeps and releases every held credential before returning: on a
+// hot-reload this instance is the old one, and its holds must not outlive it. The hold sweep is
+// stopped before releaseAll, so the sweep goroutine's own release of an expired hold cannot race
+// this one releasing the same hold a second time.
+func (p *ContextGuru) Shutdown(context.Context) error {
+	p.stopMu.Lock()
+	p.stopped.Store(true)
+	p.stopMu.Unlock()
+	if p.keeper != nil {
+		p.keeper.Shutdown()
+	}
+	if p.disp != nil {
+		p.disp.Close()
+	}
+	if p.holds != nil {
+		p.holds.stopSweep()
+		p.holds.releaseAll()
+		p.holds.d.Close()
+	}
+	if d := p.stateDisk.Swap(nil); d != nil {
+		_ = d.Close()
+	}
+	// The pointer stays: a request still draining on this instance reads it in OnFinish. Flow.Retry
+	// calls Prober.Forget, which persists through the file (Prober.Persist = hist.SaveVerdict) when
+	// this was the last user and release just closed it — that write then only logs (hist's own
+	// DEBUG), and the forgotten verdict does not survive a restart. The effect is small: the break
+	// Retry records is itself in-memory only and does not survive a restart either. Init acquires
+	// once, so this releases once.
+	p.defer_.release()
+	unregisterLive(p) // after the last flush: an erase during it still reached this instance
+	return nil
+}
+
+// kaArrived marks, on pctx, that THIS request's OnRequest opened a keep-alive arrival — set only
+// when the Arrive gate there passed (see OnRequest). Record itself departs on every path, via its
+// own deferred Keeper.Depart; what it does not cover is a path that never reaches Record at all.
+// OnFinish checks this marker in a deferred call and, when set and Record was not reached, calls
+// Depart with the same key Arrive used — otherwise that arrival stays open on its thread's key
+// forever (until Forget or a restart), which the keeper's sweep reads as a request still in
+// flight and never pings again.
+type kaArrived struct{ key keepalive.Key }
+
+// kaArrivedStateKey is this plugin's own key into pctx.Extensions.Custom (see pipeline.SetState) —
+// per-request, so it cannot be confused with another request sharing the same session.
+const kaArrivedStateKey = "context-guru-keepalive-arrived"
+
+// kaShadow marks a request this plugin saw under on_error: observe: the keeper holds nothing
+// for it, so no keep-alive ping is ever sent on the caller's credential in shadow mode.
+type kaShadow struct{}
+
+// kaShadowStateKey is this plugin's key for kaShadow.
+const kaShadowStateKey = "context-guru-keepalive-shadow"
+
+// resolvedSession holds the session id OnRequest resolved (sessionID(pctx), before
+// the deferred stripOwnHeaders runs), for OnFinish to read back instead of resolving
+// again under a header set that strip has already emptied of every
+// x-context-guru-* header, x-context-guru-session included.
+type resolvedSession struct{ id string }
+
+// resolvedSessionStateKey is this plugin's key for resolvedSession.
+const resolvedSessionStateKey = "context-guru-session-id"
+
+// cgMode holds the operating mode OnRequest computed (componentsModeFor), for OnFinish to read
+// back. OnFinish runs with no policy of its own (dispatchFinish does not set pctx's currentPolicy),
+// so pctx.Observing() is always false there: calling componentsModeFor(pctx) again inside
+// finishEngine silently always answered sync, even for a request actually dispatched under
+// on_error: observe (cortex#2280 item 6, must-fix review).
+type cgMode struct{ mode cgcomponents.Mode }
+
+// cgModeStateKey is this plugin's key for cgMode.
+const cgModeStateKey = "context-guru-mode"
+
+// OnFinish hands the finished request to the keeper. Here and not in OnResponse: inference-parser
+// settles token counts after this plugin's response hook, and by OnFinish they are final and
+// pctx.Body still holds the compacted bytes that went upstream. A mapping and one Record call —
+// no I/O — so it stays far inside the finish timeout and cannot change the outcome.
+func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
+	// Not sessionID(pctx): OnRequest's deferred stripOwnHeaders has already deleted
+	// every x-context-guru-* header, x-context-guru-session included, by the time
+	// OnFinish runs, so a fresh call here can resolve a DIFFERENT id (or "" with no
+	// identity) than the one OnRequest arrived, recorded a thread for and touched
+	// (review finding). "" when OnRequest returned before reaching its own
+	// SetState call — self_call, not gated, or no body — which is exactly when the
+	// checks below also return before sid is used.
+	sid := ""
+	if s := pipeline.GetState[resolvedSession](pctx, resolvedSessionStateKey); s != nil {
+		sid = s.id
+	}
+	arrived := pipeline.GetState[kaArrived](pctx, kaArrivedStateKey)
+	// Depart this request's arrival on every path that does not reach Record — the early returns
+	// below, and a panic in stashSent, finishEngine or recordFor, which the pipeline's
+	// dispatchFinish recovers (without this the arrival would stay open until a restart). Not unconditional:
+	// Record departs for itself, and a second Depart would release a CONCURRENT request's count
+	// on the same thread. `recorded` is set immediately before Record.
+	//
+	// That covers a request that finishes after Shutdown (one still draining on the old pipeline
+	// after a hot-reload), which must hold nothing: no sweep would ever ping it, and Shutdown's
+	// sweep over the live entries does not touch the inflight count. It also covers what
+	// recordFor skips — a subagent request that names no agent, and one with no inference parse.
+	recorded := false
+	defer func() {
+		if arrived != nil && !recorded {
+			p.keeper.Depart(arrived.key)
+		}
+	}()
+	p.stopMu.RLock()
+	defer p.stopMu.RUnlock()
+	if p.stopped.Load() {
+		return
+	}
+	if p.selfCall(pctx) || !p.gated(pctx.Path) {
+		return
+	}
+	if sid != "" {
+		p.stashSent(pctx)
+		p.finishEngine(pctx)
+		// Independent of keep-alive: a thread's own real requests must seed the restart grace
+		// too, not just pings (rossoctl/cortex#2277 item 1). th is the same session/id pair
+		// OnRequest's BodyOpts call keyed this request's Tracker entry under.
+		if th := pipeline.GetState[cgThread](pctx, cgThreadStateKey); th != nil {
+			p.markThreadSeen(th.session, th.id, p.wallNow())
+		}
+	}
+	p.finishDefer(pctx)
+	if p.keeper == nil || pipeline.GetState[kaShadow](pctx, kaShadowStateKey) != nil {
+		return
+	}
+	hdr := pctx.Headers
+	scheme, host := pctx.Scheme, pctx.Host
+	disp := p.disp
+	r, ok := recordFor(pctx, sid, p.kaPol, func() dispatch.Ref { return disp.hold(scheme, host, hdr) },
+		p.pingEmitter(pctx, sid))
+	if !ok {
+		return
+	}
+	recorded = true
+	// Store carries the thread's 1-hour state (keepalive.Keeper.OneHourFirstStore,
+	// oneHourFirstFor above) across a restart: Record's write-through keeps it current (context-
+	// guru#1597).
+	r.Store = p.store
+	p.keeper.Record(r)
+	// Updates the open-task tracker with THIS response's own body, strictly after Record: Record's
+	// own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks) for this
+	// response, as the state "as of the request before" (#2154). Observing here first would let
+	// a response see its own open tasks a turn early.
+	if p.waits != nil {
+		obs := p.waits.Observe(r.Key.Tenant, r.Key.Session, r.Key.Thread, r.Provider, pctx.Body, waitcause.ForClient(r.Identity))
+		p.waits.RecordOutcome(r.Key.Tenant, r.Key.Session, r.Key.Thread, obs.MsgCount, r.Status)
+	}
+}
+
+func isSubagent(pctx *pipeline.Context) bool {
+	inf := pctx.Extensions.Inference
+	return inf != nil && inf.AgentRole == pipeline.AgentRoleSubagent
+}
+
 // gated reports whether the request path is an inference path the plugin acts on.
 func (p *ContextGuru) gated(path string) bool {
-	for _, s := range p.cfg.Paths {
+	for _, s := range inferencePaths {
 		if path == s || strings.HasSuffix(path, s) {
 			return true
 		}
@@ -417,23 +1170,98 @@ func (p *ContextGuru) staticModelFor(pctx *pipeline.Context) cgcomponents.Model 
 	return m
 }
 
-// providerFor maps the request path to the bifrost provider dialect the engine
-// parses the body as.
-func providerFor(path string) bschemas.ModelProvider {
-	if strings.HasSuffix(path, "/v1/messages") {
-		return bschemas.Anthropic
+// dialectFor maps the request path to the bifrost provider the engine parses the body as, and
+// the wire envelope within it: OpenAI's Responses API ("responses") is a different body shape
+// (instructions + input) from Chat Completions, which apply.Opts.API selects.
+func dialectFor(path string) (bschemas.ModelProvider, string) {
+	switch {
+	case strings.HasSuffix(path, "/v1/messages"):
+		return bschemas.Anthropic, ""
+	case strings.HasSuffix(path, "/v1/responses"):
+		return bschemas.OpenAI, "responses"
 	}
-	return bschemas.OpenAI
+	return bschemas.OpenAI, ""
+}
+
+// oneHourFirstFor is apply.Opts.OneHourFirst, the 1-hour-always/-on-wait strategies' own effect
+// (p.kaPol.OneHourAlways/OneHourOnWait; 1-hour-head is HeadTTL1h above, a different strategy).
+// nil when there is no keeper: apply.go's own doc says nil never relabels, the same contract
+// context-guru-proxy's keepalive.Handler.oneHourFirstFor relies on.
+//
+// keepalive.Keeper.OneHourFirstStore takes a tenant id this single-process plugin has no
+// equivalent of (one process, one deployment, not the proxy's multi-tenant registry), passed "".
+// route is pctx.Path, the same value recordFor gives keepalive.Record.Route (keepalive.go), so
+// oneHourRoute keys this call's st.off/st.costly lookups the same way the keeper's own
+// bookkeeping does.
+//
+// p.store is the same store OnFinish puts on Record.Store, just before p.keeper.Record(r)
+// (recordFor itself does not set it), so a thread's 1-hour state survives a restart:
+// OneHourFirstStore reads it back the first time this process sees the thread, and Record's own
+// write-through (via Record.Store) keeps it current after that. OneHourFirst (no store) would
+// leave every thread cold again after each restart (context-guru#1597).
+//
+// threadID is the keeper's key for this request (keeperKey: the thread resolveThread found), not
+// the library's threadID argument, so this call's Key{Thread:...} keys the same entry as the
+// keeper's own Arrive/Depart/Record calls for the same request. The two are equal whenever apply
+// resolved the thread, because apply's thread is the same resolveThread result (threadOfFor).
+func (p *ContextGuru) oneHourFirstFor(pctx *pipeline.Context, sid string, provider bschemas.ModelProvider, endpoint string) func(session, threadID, model string, toolsDeclared bool) bool {
+	if p.keeper == nil || (!p.kaPol.OneHourOnWait && !p.kaPol.OneHourAlways) {
+		return nil
+	}
+	mode := keepalive.OneHourMode{Always: p.kaPol.OneHourAlways, RebuildTokens: int64(p.kaPol.OneHourRebuildTokens)}
+	key, _ := keeperKey(pctx, sid)
+	threadID := key.Thread
+	route := pctx.Path
+	return func(session, _ /* the same thread; see threadID above */, model string, toolsDeclared bool) bool {
+		return p.keeper.OneHourFirstStore(p.store, "", session, threadID, provider, endpoint, route, model, toolsDeclared, mode)
+	}
+}
+
+// modelsFor is the engine's model spec for one request: the static model, and the request's own
+// model as the incoming one. On Anthropic that is cheapmodel.Anthropic on the caller's held
+// credential (incoming_anthropic.go); on OpenAI chat completions it is incomingModel. An absent
+// client stays a nil interface, never a typed nil: the engine checks the interface.
+// modelsFor builds the static and incoming models for this request, UNLESS the plugin runs
+// under on_error: observe, when it builds neither.
+//
+// Observing's own doc says a shadow pass changes nothing: "nothing it does this pass takes
+// effect". The keep-alive keeper already holds this line (OnRequest: "UNDER on_error: observe
+// NOTHING IS HELD... that ping is real, billed spend — the opposite of a shadow run"). Before
+// this, the engine's own model-calling components (cache_aware_summarizer, extract_llm,
+// extract_llm_sweep) did not: cgModel.Complete and meteredDispatcher always send the real HTTP
+// call, and dryRun only changes how the resulting op is REPORTED (Projected, left out of every
+// total) — the call itself, and its cost on the caller's own credential, already happened.
+// Returning an empty ModelSpec here makes every model.source: incoming or
+// model: component degrade to deterministic/no-op under observe, the same way the keeper
+// degrades to no ping: observe measures what the DETERMINISTIC reducers would do, at the cost
+// of not previewing what the model-backed ones would add. It also means anthropicIncoming is
+// never called under observe, so no credential hold is taken for a mode that is supposed to
+// hold nothing.
+func (p *ContextGuru) modelsFor(pctx *pipeline.Context, provider bschemas.ModelProvider, api string) cgcomponents.ModelSpec {
+	if pctx.Observing() {
+		return cgcomponents.ModelSpec{}
+	}
+	spec := cgcomponents.ModelSpec{Static: p.staticModelFor(pctx)}
+	if provider == bschemas.Anthropic {
+		if m, ok := p.anthropicIncoming(pctx); ok {
+			spec.Incoming = m
+		}
+	} else if m := p.incomingModel(pctx, provider, api); m != nil {
+		spec.Incoming = m
+	}
+	return spec
 }
 
 // incomingModel reconstructs the agent's own model client from the live request
 // (base URL + token-exchanged Authorization + the request's model), so an engine
-// component with model.source: incoming reuses it. OpenAI-dialect only (llmclient
-// speaks /v1/chat/completions); returns nil for anthropic or when the pieces
-// aren't present, in which case the engine falls back to the static model or
-// degrades to deterministic.
-func (p *ContextGuru) incomingModel(pctx *pipeline.Context, provider bschemas.ModelProvider) cgcomponents.Model {
-	if provider != bschemas.OpenAI || pctx.Host == "" {
+// component with model.source: incoming reuses it. OpenAI chat-completions dialect
+// only (llmclient speaks /v1/chat/completions, not the Responses API's
+// instructions+input shape). It returns nil for anthropic (modelsFor uses
+// anthropicIncoming there), for api == "responses", or when the pieces aren't
+// present. Then the engine falls back to the static model or degrades to
+// deterministic.
+func (p *ContextGuru) incomingModel(pctx *pipeline.Context, provider bschemas.ModelProvider, api string) cgcomponents.Model {
+	if provider != bschemas.OpenAI || api == "responses" || pctx.Host == "" {
 		return nil
 	}
 	model := modelFromBody(pctx.Body)
@@ -456,6 +1284,7 @@ func (p *ContextGuru) incomingModel(pctx *pipeline.Context, provider bschemas.Mo
 			Timeout:            p.modelTO,
 			SentinelHeaderName: sentinelHeader,
 			SentinelValue:      p.sentinel,
+			HTTPClient:         modelHTTPClient(p.modelTO, p.localInstall),
 		}),
 		maxTokens:   p.modelMax,
 		model:       model,
@@ -475,13 +1304,45 @@ func modelFromBody(body []byte) string {
 	return m.Model
 }
 
-// sessionID keys per-session engine state to the conversation: the A2A contextId
-// when present, else the caller subject for multi-tenant isolation. Returns ""
-// when neither is available; OnRequest treats that as "skip compaction" rather
-// than sharing one store key across unrelated callers.
+// sessionID keys per-session engine state to the conversation. It defers to
+// context-guru's one documented order via apply.ExplicitSessionFor, so every
+// host resolves the same id: (1) the x-context-guru-session header, (2) the
+// request body's own ids, (3) the route agent's id — Cortex has no route agent,
+// so it passes nil — and (4) the client's own id from its headers (agent.Identify:
+// Codex session-id, OpenCode x-opencode-session-id).
+//
+// Cortex's own session id (pctx.SessionID: the A2A contextId, or a header named
+// in session.id_headers) is not in that list. It sits below only an explicit
+// x-context-guru-session header, so the one case that worked before — Claude
+// Code, whose id arrives in pctx.SessionID — keeps resolving the same id.
+//
+// It is returned directly, NOT passed to apply.ExplicitSessionFor as the
+// x-context-guru-session header value (apply.ExplicitSessionFor's own doc
+// comment suggests that for a host with no route agent). ExplicitSessionFor's
+// header candidate is filtered by context-guru's own, narrower allow-list
+// (session.safeExplicit: ~170 bytes, no separators) before it is preferred over
+// a client id (Codex session-id, OpenCode x-opencode-session-id); Cortex's own
+// pctx.SessionID is already validated by its own, wider rule
+// (core/session/idheader.go: printable, up to 256 bytes) and would silently
+// lose to a present client id whenever it fails the narrower one — breaking the
+// "pctx.SessionID is above the client id" order this function promises
+// (review finding). Returning it directly keeps that promise regardless of
+// context-guru's charset.
+//
+// When context-guru resolves nothing, it falls back to the caller subject for
+// multi-tenant store-key isolation. Returns "" when neither is available;
+// OnRequest treats that as "skip compaction" rather than sharing one store key
+// across unrelated callers.
 func sessionID(pctx *pipeline.Context) string {
-	if pctx.SessionID != "" {
+	h := pctx.Headers
+	if h == nil {
+		h = http.Header{}
+	}
+	if h.Get(apply.SessionHeader) == "" && pctx.SessionID != "" {
 		return pctx.SessionID
+	}
+	if sid := apply.ExplicitSessionFor(h, nil, agent.Identify(h), pctx.Body); sid != "" {
+		return sid
 	}
 	if pctx.Identity != nil {
 		return pctx.Identity.Subject()
@@ -492,14 +1353,89 @@ func sessionID(pctx *pipeline.Context) string {
 // ConfigSchema surfaces the operator-facing fields in agentop / /v1/plugins.
 func (p *ContextGuru) ConfigSchema() []pipeline.FieldSchema {
 	return []pipeline.FieldSchema{
-		{Name: "paths", Type: "[]string", Description: "Inference request paths to compact (default: chat/completions, completions, messages)."},
-		{Name: "model", Type: "object", Description: "Optional static cheap model for LLM-backed components (summarize, extract:code)."},
-		{Name: "engine", Type: "object", Description: "Native context-guru config: preset / pipeline / per-component (marker_mode) / store."},
+		{Name: "cheap_model", Type: "object", Description: "Optional static cheap model for LLM-backed components (summarize, extract:code); context-guru-proxy's own name for the same concept is CHEAP_MODEL*. Its calls honour HTTPS_PROXY except on a local install, where it points at Cortex itself. max_concurrent bounds concurrent calls to it, process-wide; default 4, the same default as context-guru-proxy's --cheap-model-concurrent flag."},
+		{Name: "engine", Type: "object", Description: "Native context-guru config: preset / pipeline / per-component (marker_mode) / store / cache. " +
+			"cache.strategy picks a named prompt-cache policy -- none, auto, 1-ping, 2-ping, 1-hour-head, 1-hour-on-wait, 1-hour-always, 30-min-ping -- " +
+			"resolved by context-guru itself (config.LookupStrategy), not reimplemented here; see context-guru's docs/how-to/cache-strategies.md. " +
+			"Unset: this plugin fills cache.strategy with \"auto\" itself (only when no cache: key is present at all), so keep-alive stays on by default on every install."},
+		{Name: "context_window", Type: "object", Description: "Where model context windows come from, for fraction-of-window triggers (cache_aware_summarizer's 0.9): model_info (litellm | off; default litellm on a local install, off elsewhere, and litellm wherever model_info_url is set), model_info_url, windows (model id -> tokens, exact)."},
+		{Name: "cache_mode", Type: "string", Description: "Override whether the engine places prompt-cache breakpoints on the outbound request at all: \"auto\" (default), \"on\" or \"off\". The same field and the same three values as context-guru-proxy's CACHE_MODE environment variable."},
 	}
 }
 
 var (
-	_ pipeline.Plugin         = (*ContextGuru)(nil)
-	_ pipeline.Configurable   = (*ContextGuru)(nil)
-	_ pipeline.SchemaProvider = (*ContextGuru)(nil)
+	_ pipeline.Plugin               = (*ContextGuru)(nil)
+	_ pipeline.Configurable         = (*ContextGuru)(nil)
+	_ pipeline.SchemaProvider       = (*ContextGuru)(nil)
+	_ pricing.ResolverConsumer      = (*ContextGuru)(nil)
+	_ plugins.AccountingConsumer    = (*ContextGuru)(nil)
+	_ pipeline.Initializer          = (*ContextGuru)(nil)
+	_ pipeline.Shutdowner           = (*ContextGuru)(nil)
+	_ pipeline.Finisher             = (*ContextGuru)(nil)
+	_ cgcomponents.KeepAliveEmitter = logEmitter{}
+	_ cgcomponents.KeepAliveEmitter = pingEmitter{}
 )
+
+// engineNow is the time BodyOpts reads as now: p.now when a test set it, else zero, which BodyOpts
+// reads as time.Now.
+func (p *ContextGuru) engineNow() time.Time {
+	if p.now == nil {
+		return time.Time{}
+	}
+	return p.now()
+}
+
+// wallNow is p.now when a test set it, else the real clock -- unlike engineNow, never zero, because
+// markThreadSeen needs an actual timestamp to write, not "let the callee default it."
+func (p *ContextGuru) wallNow() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// lastThreadSeen is modes.Tracker's SetLastSeen lookup (wired in Configure). key is exactly
+// thread.Key(session, threadID), built the same way markThreadSeen built it when it wrote the
+// record: the Tracker itself builds this key (apply.go's turnKey/graceAliasKey) from a session id
+// (or, for a headerless turn, the content alias) and the thread id, so no translation happens
+// here. have=false for a key markThreadSeen never wrote, or with no state database to read from,
+// reads as "really new thread," same as having no lookup at all (modes.Tracker's #759 start-time
+// rule then answers instead, inside lastThreadSeen's own fail-open contract).
+//
+// This reads p.stateDB directly, not p.store: context-guru's own store.Disk refuses any key
+// outside its fixed prefix allowlist (store.StatePrefixes), so a key under this plugin's own
+// prefix would stay in memory only and never survive a restart or a config reload -- the one
+// thing this lookup exists for (review finding on #2295). p.stateDB is the same SQLite file
+// context-guru's own session_state table lives in, in a table of this plugin's own that
+// context-guru never reads or writes.
+func (p *ContextGuru) lastThreadSeen(key string) (atMs int64, known, have bool) {
+	if p.stateDB == nil || !ensureThreadSeenTable(p.stateDB) {
+		return 0, false, false
+	}
+	var at int64
+	if err := p.stateDB.QueryRow(`SELECT at_ms FROM `+threadSeenTable+` WHERE thread_key = ?`, key).Scan(&at); err != nil {
+		return 0, false, false
+	}
+	return at, true, true
+}
+
+// markThreadSeen records that session's threadID thread was active at t -- the fact
+// lastThreadSeen reads back after a restart or a config reload. session is the id the Tracker
+// itself keyed the thread under for this request or ping: OnFinish passes the session cgThread
+// recorded (res.Trace.Session, set in OnRequest from the engine's own apply.Trace), and a
+// keep-alive ping passes its own KeepAliveReport.Session, the id its Record was filed under.
+//
+// The write is monotone (MAX, never a plain overwrite): a slower ping landing after a newer real
+// request already wrote a later time must not move the clock backwards. With no state database
+// the record cannot survive a restart anyway, so nothing is written; the Tracker's own in-memory
+// record already covers this process's own lifetime.
+func (p *ContextGuru) markThreadSeen(session, threadID string, t time.Time) {
+	if p.stateDB == nil || session == "" || t.IsZero() || !ensureThreadSeenTable(p.stateDB) {
+		return
+	}
+	if _, err := p.stateDB.Exec(`INSERT INTO `+threadSeenTable+`(thread_key, at_ms) VALUES (?, ?)
+		ON CONFLICT(thread_key) DO UPDATE SET at_ms = MAX(at_ms, excluded.at_ms)`,
+		thread.Key(session, threadID), t.UnixMilli()); err != nil {
+		slog.Warn("context-guru: could not record the thread's restart-grace activity", "error", err)
+	}
+}

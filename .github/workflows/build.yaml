@@ -10,6 +10,8 @@ on:
       - main
   # Build (without pushing) on PRs, so a broken Dockerfile fails before merge
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
     # Docs edits can't break an image build, so docs-only PRs skip it. One edge:
@@ -23,17 +25,29 @@ on:
   # Allow manual trigger
   workflow_dispatch:
 
+# Cancel a PR run that a newer push to the same PR replaced: its head is stale, and it would
+# otherwise hold one of the org's shared runner slots until it finished. Push, tag and dispatch runs
+# group on ref plus commit, so each has a group of its own and nothing on main or a tag is dropped or
+# cancelled (with a shared group GitHub drops a queued run when a newer one queues). Same convention as
+# rossoctl/context-guru#1363.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   build-and-push:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write  # push images to ghcr.io
 
     strategy:
+      # One failed image must not cancel the builds of the other images.
+      fail-fast: false
       matrix:
         image_config:
           # iptables init container — used by envoy-sidecar mode to
@@ -49,6 +63,13 @@ jobs:
           - name: authbridge-envoy
             context: .
             dockerfile: cmd/cortex-envoy/Dockerfile
+
+          # cortex-envoy alone (ext_proc, envoy profile) on distroless
+          # static, for a platform that runs its own Envoy. No Envoy,
+          # no shell.
+          - name: cortex-extproc
+            context: .
+            dockerfile: cmd/cortex-envoy/Dockerfile.extproc
 
           # AuthBridge proxy-sidecar combined image (default mode) —
           # cortex (full plugin set, includes parsers).
@@ -94,7 +115,7 @@ jobs:
       # from its profile at build time. Cheap to install for every matrix row
       # (~1s of cache pull); no-op for rows that don't need it.
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version-file: scripts/profile-tags/go.mod
 
@@ -176,7 +197,7 @@ jobs:
                 echo "EOF"
               } >> "$GITHUB_OUTPUT"
               ;;
-            authbridge-envoy)
+            authbridge-envoy|cortex-extproc)
               {
                 echo "args<<EOF"
                 echo "GO_BUILD_TAGS=$(profile_tags envoy)"
@@ -197,10 +218,15 @@ jobs:
           # Dynamically-resolved args from step 6b: GO_BUILD_TAGS from
           # scripts/profile-tags for every Go image. Images with no Go
           # plugin surface resolve to empty.
+          # VERSION goes to every image; one that declares no ARG VERSION ignores it. The Go
+          # images stamp it into main.version, the metrics push's service.version.
           build-args: |
             ${{ steps.buildargs.outputs.args }}
+            VERSION=${{ steps.tag.outputs.tag }}
           push: ${{ github.event_name != 'pull_request' }}
           # PRs build amd64 only: arm64 runs under QEMU and only adds time.
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # No type=gha layer cache: its blobs filled the repo's 10 GB Actions cache, which
+          # evicted the Go caches and made the macOS and Windows CI jobs build cold (#2181).

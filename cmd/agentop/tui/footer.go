@@ -26,6 +26,36 @@ const barEssentialHints = "[?] keys  [q] quit"
 // barInk is st drawn on the bar: the status runs keep their ink and get the bar's ground.
 func barInk(st lipgloss.Style) lipgloss.Style { return st.Background(colorBarBg) }
 
+// flashTone is what a footer notice reports, and sets its ink.
+type flashTone int
+
+const (
+	// toneNote reports something that happened as asked.
+	toneNote flashTone = iota
+	// toneRefusal reports a key that did nothing, and why.
+	toneRefusal
+	// toneError reports an action that failed.
+	toneError
+)
+
+// ink is the bar style for a notice of this tone.
+func (t flashTone) ink() lipgloss.Style {
+	switch t {
+	case toneRefusal:
+		return barInk(styleWarn)
+	case toneError:
+		return barInk(styleError)
+	default:
+		return barInk(styleTitle)
+	}
+}
+
+// flashTakesBar reports whether the flash takes the bar: a sticky one, and a refusal or an error
+// until flashDuration has passed too, so one that lands mid-keystroke is still read.
+func (m *model) flashTakesBar() bool {
+	return m.flashSticky || (m.flashTone != toneNote && time.Now().Before(m.flashUntil))
+}
+
 // footerView is the one bottom bar: the key hints on the left and the status on the right
 // (see bottomBar). The status is ordered by what a cut drops last: the connection state,
 // then the other notes, then a timed flash.
@@ -38,16 +68,32 @@ func (m *model) footerView() string {
 	// carries, and the filename at its end is the whole point of showing it. The other
 	// notes and hints return on the next keypress, and a sticky flash is by definition
 	// something the user just asked for and is reading right now.
-	if m.flash != "" && m.flashSticky {
+	//
+	// A refusal or an error takes the bar for its whole life, until a key AND flashDuration.
+	// It stands alone when it does not fit beside the connection state, and a cut keeps its
+	// start, which says what failed, and its end, which says why. A sticky note keeps the
+	// connection state and is cut from the left, which keeps a path's filename.
+	//
+	// The search prompt keeps its own hints: there `?` and `q` are typed.
+	if m.flash != "" && m.flashTakesBar() {
 		statusRoom := m.width - lipgloss.Width("… "+barEssentialHints) - 2
-		flash := barInk(styleTitle)
-		status := ""
-		if room := statusRoom - lipgloss.Width(conn) - 3; room >= 2 {
-			status = conn + barInk(styleMuted).Render("   ") + flash.Render(fitFlashLine(m.flash, room))
-		} else if statusRoom >= 1 {
-			status = flash.Render(fitFlashLine(m.flash, statusRoom))
+		flash := m.flashTone.ink()
+		fit, alone := fitFlashLine, false
+		if m.flashTone != toneNote {
+			fit, alone = fitFlashMiddle, true
 		}
-		return bottomBar(barEssentialHints, status, m.width)
+		status := ""
+		room := statusRoom - lipgloss.Width(conn) - 3
+		if room >= 2 && (!alone || lipgloss.Width(m.flash) <= room) {
+			status = conn + barInk(styleMuted).Render("   ") + flash.Render(fit(m.flash, room))
+		} else if statusRoom >= 1 {
+			status = flash.Render(fit(m.flash, statusRoom))
+		}
+		hints := barEssentialHints
+		if m.searching {
+			hints = m.helpView()
+		}
+		return bottomBar(hints, status, m.width)
 	}
 
 	var status strings.Builder
@@ -109,7 +155,7 @@ func (m *model) footerView() string {
 
 	// Timed flash message (e.g. "copied"), last: a cut drops it first.
 	if m.flash != "" && time.Now().Before(m.flashUntil) {
-		status.WriteString(barInk(styleTitle).Render("   " + m.flash))
+		status.WriteString(m.flashTone.ink().Render("   " + m.flash))
 	}
 	return bottomBar(m.helpView(), status.String(), m.width)
 }
@@ -136,16 +182,30 @@ func (m *model) connStatus() string {
 
 // pickerStatus is the status of the Namespaces and Pods bars: the search status, the
 // error and a flash. A picker has no connection to the session API, so no connection state.
+// A refusal or an error takes the search status's place and is cut in the middle, as in
+// footerView. The picker's error stays in front of it when the notice fits whole beside it.
 func (m *model) pickerStatus() string {
+	pickerErr := ""
+	if m.pickerErr != "" {
+		pickerErr = barInk(styleError).Render("error: " + m.pickerErr)
+	}
+	if m.flash != "" && m.flashTone != toneNote && m.flashTakesBar() {
+		statusRoom := m.width - lipgloss.Width("… "+barEssentialHints) - 2
+		room := statusRoom - lipgloss.Width(pickerErr) - 3
+		if pickerErr != "" && lipgloss.Width(m.flash) <= room {
+			return pickerErr + barInk(styleMuted).Render("   ") + m.flashTone.ink().Render(m.flash)
+		}
+		return m.flashTone.ink().Render(fitFlashMiddle(m.flash, statusRoom))
+	}
 	var parts []string
 	if st := m.searchStatus(m.pane); st != "" {
 		parts = append(parts, barInk(styleWarn).Render(st))
 	}
-	if m.pickerErr != "" {
-		parts = append(parts, barInk(styleError).Render("error: "+m.pickerErr))
+	if pickerErr != "" {
+		parts = append(parts, pickerErr)
 	}
 	if m.flash != "" && (m.flashSticky || time.Now().Before(m.flashUntil)) {
-		parts = append(parts, barInk(styleTitle).Render(m.flash))
+		parts = append(parts, m.flashTone.ink().Render(m.flash))
 	}
 	return strings.Join(parts, barInk(styleMuted).Render("   "))
 }
@@ -215,6 +275,31 @@ func fitFlashLine(flash string, width int) string {
 		i--
 	}
 	return ell + string(r[i:])
+}
+
+// fitFlashMiddle bounds a flash to width columns by cutting its middle, so both the start
+// and the end survive.
+func fitFlashMiddle(flash string, width int) string {
+	if width <= 0 || lipgloss.Width(flash) <= width {
+		return flash
+	}
+	const ell = "…"
+	budget := width - lipgloss.Width(ell)
+	if budget <= 0 {
+		return ell
+	}
+	head, used := 0, 0
+	r := []rune(flash)
+	for head < len(r) {
+		w := lipgloss.Width(string(r[head]))
+		if used+w > (budget+1)/2 {
+			break
+		}
+		used += w
+		head++
+	}
+	// The tail's own cut supplies the ellipsis.
+	return string(r[:head]) + fitFlashLine(string(r[head:]), budget-used+1)
 }
 
 // fitHintLine trims a footer hint line to the terminal width, dropping whole

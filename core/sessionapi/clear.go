@@ -1,12 +1,16 @@
 package sessionapi
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/rossoctl/cortex/core/listener/httpx"
+	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/session"
 )
 
 // clearWait bounds how long an erase — DELETE /v1/sessions or DELETE /v1/sessions/{id} — waits
@@ -20,6 +24,37 @@ type clearResponse struct {
 	ArchivedSessions int    `json:"archivedSessions"`
 	Bytes            int64  `json:"bytes"`
 	ArchiveError     string `json:"archiveError,omitempty"`
+	// PluginErrors lists, as "<plugin>: <error>", each plugin that failed to erase its own data
+	// (pipeline.SessionEraser). The rest of the erase stands.
+	PluginErrors []string `json:"pluginErrors,omitempty"`
+	// NoRecord is true when DELETE /v1/sessions/{id}?norecord=1 also stopped the session's
+	// recording: the archive keeps none of its later events.
+	NoRecord bool `json:"noRecord,omitempty"`
+}
+
+// erasePlugins calls erase on every plugin of the live pipelines that keeps session data of its
+// own (pipeline.SessionEraser), after the store and the archive are cleared, and returns the
+// failures. A plugin in both pipelines is called twice: an erase is idempotent. Every plugin is
+// called, whatever an earlier one returned.
+func (s *Server) erasePlugins(r *http.Request, erase func(context.Context, pipeline.SessionEraser) error) []string {
+	ctx, cancel := context.WithTimeout(r.Context(), clearWait)
+	defer cancel()
+	var failed []string
+	for _, h := range []*pipeline.Holder{s.inbound, s.outbound} {
+		if h == nil {
+			continue
+		}
+		for _, p := range h.Plugins() {
+			e, ok := p.(pipeline.SessionEraser)
+			if !ok {
+				continue
+			}
+			if err := erase(ctx, e); err != nil {
+				failed = append(failed, p.Name()+": "+err.Error())
+			}
+		}
+	}
+	return failed
 }
 
 // WithClearAllowed lets DELETE /v1/sessions clear every session and DELETE /v1/sessions/{id}
@@ -31,7 +66,8 @@ func WithClearAllowed(allowed bool) Option {
 }
 
 // handleClear answers DELETE /v1/sessions: every session goes from memory and, where the archive
-// runs, from disk. The cost ledger stays — it holds spend totals and no content.
+// runs, from disk, and each plugin that keeps session data of its own erases all of it
+// (pipeline.SessionEraser). The cost ledger stays — it holds spend totals and no content.
 //
 // THE FIRST REQUEST ON THIS API THAT CHANGES ANYTHING, and the API is unauthenticated, so what it
 // guards against is a browser: a page the user visits that targets the loopback port, directly
@@ -60,9 +96,15 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.timelines.clear()
+	body.PluginErrors = s.erasePlugins(r, func(ctx context.Context, e pipeline.SessionEraser) error {
+		return e.EraseAllSessions(ctx)
+	})
+	if len(body.PluginErrors) > 0 {
+		status = http.StatusInternalServerError
+	}
 	slog.Warn("sessionapi: cleared every session", "sessions", body.Sessions,
 		"archivedSessions", body.ArchivedSessions, "bytes", body.Bytes, "archiveError", body.ArchiveError,
-		"remote", r.RemoteAddr)
+		"pluginErrors", body.PluginErrors, "remote", r.RemoteAddr)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
@@ -82,17 +124,35 @@ func (s *Server) refuse(w http.ResponseWriter, reason, remote string) {
 }
 
 // handleDelete answers DELETE /v1/sessions/{id}: one session goes from memory and, where the
-// archive runs, from disk — a session only the archive holds too. Guarded exactly as handleClear
-// is, for the reasons given there, and the cost ledger stays here as well. 404 when neither half
-// held the id.
+// archive runs, from disk — a session only the archive holds too — and each plugin that keeps
+// session data of its own erases that session's (pipeline.SessionEraser). Guarded exactly as
+// handleClear is, for the reasons given there, and the cost ledger stays here as well. 404 when
+// neither the store nor the archive held the id; the plugins erase it even then.
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if reason := s.clearRefusal(r); reason != "" {
 		s.refuse(w, reason, r.RemoteAddr)
 		return
 	}
 	id := r.PathValue("id")
+	noRecord, ok := noRecordParam(r)
+	if !ok {
+		http.Error(w, `norecord must be "1" or "true", and spelled "norecord"`, http.StatusBadRequest)
+		return
+	}
+	if noRecord && !session.ValidSessionID(id) {
+		// Calls are filed under a cut or refused id, never this one: a mark on it would stop nothing.
+		http.Error(w, "no call can be filed under this session id, so its recording cannot be stopped", http.StatusBadRequest)
+		return
+	}
 	var body clearResponse
-	if s.store.Delete(id) {
+	erase := s.store.Delete
+	if noRecord {
+		// Stop recording the session and erase what it has (#1923, mid-session): the erase and the
+		// opt-out in one step, so no row lands between them (session.Store.DeleteAndWithhold).
+		erase = s.store.DeleteAndWithhold
+		body.NoRecord = session.IsConversation(id)
+	}
+	if erase(id) {
 		body.Sessions = 1
 	}
 	status := http.StatusOK
@@ -105,20 +165,50 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.timelines.forget(id)
-	if status == http.StatusOK && body.Sessions == 0 && body.ArchivedSessions == 0 {
+	// The plugins are asked on every request, before the 404 check: a plugin's own file can hold a
+	// session that neither the store nor the archive holds (after a restart, with the archive off).
+	body.PluginErrors = s.erasePlugins(r, func(ctx context.Context, e pipeline.SessionEraser) error {
+		return e.EraseSession(ctx, id)
+	})
+	if len(body.PluginErrors) > 0 {
+		status = http.StatusInternalServerError
+	}
+	// A session to stop recording is not a 404 when nothing was held yet: the mark is set, and the
+	// session's next requests are withheld.
+	if status == http.StatusOK && body.Sessions == 0 && body.ArchivedSessions == 0 && !body.NoRecord {
 		http.NotFound(w, r)
 		return
 	}
 	// INFO, where a clear of everything is a WARN: erasing one agent's sessions is one request
 	// per session, and a WARN each would bury the log under one action.
-	slog.Info("sessionapi: erased a session", "session", id, "inMemory", body.Sessions == 1,
+	slog.Info("sessionapi: erased a session", "session", id, "noRecord", body.NoRecord, "inMemory", body.Sessions == 1,
 		"archivedSessions", body.ArchivedSessions, "bytes", body.Bytes, "archiveError", body.ArchiveError,
-		"remote", r.RemoteAddr)
+		"pluginErrors", body.PluginErrors, "remote", r.RemoteAddr)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		slog.Debug("sessionapi: delete encode failed", "error", err)
 	}
+}
+
+// noRecordParam reads DELETE /v1/sessions/{id}'s norecord: absent, "1" or "true" (no case). Any
+// other value is not ok, nor the key in another case ("noRecord"): a typo must not erase a session
+// and leave it recording.
+func noRecordParam(r *http.Request) (on, ok bool) {
+	q := r.URL.Query()
+	for k := range q {
+		if k != "norecord" && strings.EqualFold(k, "norecord") {
+			return false, false
+		}
+	}
+	v, set := q["norecord"]
+	if !set {
+		return false, true
+	}
+	if len(v) == 1 && (v[0] == "1" || strings.EqualFold(v[0], "true")) {
+		return true, true
+	}
+	return false, false
 }
 
 // clearRefusalLogEvery bounds how often a refused clear is logged.

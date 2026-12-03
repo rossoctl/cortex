@@ -130,6 +130,32 @@ func (s *Stream) Fold(frame []byte, ext *model.InferenceExtension) {
 // same values again, so it never double-counts.
 func (s *Stream) Finish(ext *model.InferenceExtension) { s.state.finalize(ext) }
 
+// FinishResponse reads the terminal frame of a response into ext. s is the Stream that
+// folded the earlier frames, or nil when there were none. sse is the response's
+// Content-Type check (text/event-stream). path must be query-free. The three shapes:
+//   - s is set: a stream ran. Fold the frame and Finish.
+//   - s is nil, the frame is not empty, sse is true and the frame has no SSE framing: one
+//     unframed event on the last call. It folds like any other chunk.
+//   - else: a whole body (ReadResponse), or nothing when the frame is empty.
+//
+// It returns true when the response was read as a stream.
+func FinishResponse(s *Stream, path string, sse bool, frame []byte, ext *model.InferenceExtension) bool {
+	if s == nil && len(frame) > 0 && sse && !CarriesSSEFraming(frame) {
+		s = NewStream(path)
+	}
+	if s == nil {
+		if len(frame) > 0 {
+			// A whole SSE body can come under Content-Type application/json (Codex), so the
+			// framing also selects the SSE reader.
+			ReadResponse(path, sse || CarriesSSEFraming(frame), frame, ext)
+		}
+		return false
+	}
+	s.Fold(frame, ext)
+	s.Finish(ext)
+	return true
+}
+
 // parseOpenAIRequest builds an InferenceExtension from an OpenAI
 // chat/completions (or completions) request body. Returns nil for an empty or
 // non-JSON body, and for one that is not an inference request. Every populated
@@ -249,6 +275,45 @@ type inferenceStreamState struct {
 	// thinking counts the Anthropic thinking blocks: opened on content_block_start, their
 	// bytes added by thinking_delta and signature_delta.
 	thinking model.InferenceThinking
+
+	// thinkOpaque accumulates each thinking block's opaque string by its content block index: a
+	// "thinking" block's signature across its signature_delta frames, or a "redacted_thinking"
+	// block's data from its content_block_start. thinkOrder keeps the block order. finalize emits
+	// the finished strings to thinking.Opaques, so the accountant can price a block at its own
+	// token count when the client sends it back (accountant design D16). A block whose frames
+	// carried no index is not accumulated, and keeps the library's fixed price.
+	thinkOpaque map[int]*strings.Builder
+	thinkOrder  []int
+}
+
+// openThinkBlock starts accumulating the opaque string of a thinking block at content block index,
+// with the opening fragment opaque (a redacted_thinking block's whole data, or "" for a thinking
+// block whose signature follows as deltas). A nil index is ignored: without it a later
+// signature_delta cannot be matched to its block.
+func (s *inferenceStreamState) openThinkBlock(index *int, opaque string) {
+	if index == nil {
+		return
+	}
+	if s.thinkOpaque == nil {
+		s.thinkOpaque = map[int]*strings.Builder{}
+	}
+	if _, seen := s.thinkOpaque[*index]; !seen {
+		s.thinkOrder = append(s.thinkOrder, *index)
+		s.thinkOpaque[*index] = &strings.Builder{}
+	}
+	s.thinkOpaque[*index].WriteString(opaque)
+}
+
+// addThinkSignature appends a signature_delta fragment to the thinking block at content block
+// index, when one was opened there. A fragment for an unopened or nil index is dropped: it is a
+// text block's delta or a shape we do not model.
+func (s *inferenceStreamState) addThinkSignature(index *int, signature string) {
+	if index == nil {
+		return
+	}
+	if b := s.thinkOpaque[*index]; b != nil {
+		b.WriteString(signature)
+	}
 }
 
 // foldOpenAIToolCallFragment folds one delta.tool_calls fragment into the call it
@@ -284,6 +349,9 @@ func (s *inferenceStreamState) finalize(ext *model.InferenceExtension) {
 		s.usage.Fill(ext)
 	}
 	if t := s.thinking; t.Blocks > 0 {
+		for _, idx := range s.thinkOrder {
+			t.AddOpaque(s.thinkOpaque[idx].String())
+		}
 		ext.ResponseThinking = &t
 	}
 	calls := make([]model.InferenceToolCall, 0, len(s.toolCalls)+len(s.openAIToolCalls)+len(s.responsesToolCalls))
