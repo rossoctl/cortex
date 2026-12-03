@@ -263,6 +263,7 @@ func chatNoteChunk(ref []byte, text string) []byte {
 func refuseChatSSE(body []byte, notes map[int]string) ([]byte, int) {
 	var out bytes.Buffer
 	posOf := map[int64]int{} // delta.tool_calls[].index -> position, in first-seen order
+	newIdx := map[int]int{}  // position of a kept call -> its index once refused calls are gone
 	matched := 0
 	var ref, refEv []byte // the last chunk, for the note chunk's ids
 	sawText, noteDone := false, false
@@ -310,10 +311,15 @@ func refuseChatSSE(body []byte, notes map[int]string) ([]byte, int) {
 					posOf[wi] = p
 					if _, ok := notes[p]; ok {
 						matched++
+					} else {
+						newIdx[p] = p - matched
 					}
 				}
 				if _, ok := notes[p]; ok {
 					drop = append(drop, i)
+				} else if ni := int64(newIdx[p]); ni != wi {
+					// Close the gap: clients fill tool_calls[index] in an array.
+					nd, _ = sjson.SetBytes(nd, fmt.Sprintf("choices.0.delta.tool_calls.%d.index", i), ni)
 				}
 			}
 			if len(drop) > 0 && len(drop) == len(arr) {

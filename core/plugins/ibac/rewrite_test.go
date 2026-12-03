@@ -140,6 +140,37 @@ func TestRefuse_OneOfTwo(t *testing.T) {
 	}
 }
 
+// TestRefuse_FirstOfTwo refuses position 0. In a chat stream the kept call
+// must move to index 0: clients fill tool_calls[index] in an array.
+func TestRefuse_FirstOfTwo(t *testing.T) {
+	note := refuseNote("Read", "off task")
+	for _, f := range rewriteFormats {
+		t.Run(f.name, func(t *testing.T) {
+			out, err := refuseToolCalls(f.protocol, f.sse, readReply(t, f.fixture), map[int]string{0: note})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ext := reparse(f, out)
+			if len(ext.ToolCalls) != 1 || !strings.Contains(ext.ToolCalls[0].Arguments, "b.go") {
+				t.Fatalf("tool calls = %+v, want the b.go Read only", ext.ToolCalls)
+			}
+			if !strings.Contains(answerText(f, out), note) {
+				t.Errorf("answer text %q has no note", answerText(f, out))
+			}
+			if f.protocol != inference.ProtocolChatCompletions || !f.sse {
+				return
+			}
+			for _, d := range sseData(out) {
+				for _, tc := range gjson.Get(d, "choices.0.delta.tool_calls").Array() {
+					if i := tc.Get("index").Int(); i != 0 {
+						t.Errorf("tool call index = %d, want 0: %s", i, d)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestRefuse_TwoOfTwo(t *testing.T) {
 	notes := map[int]string{0: refuseNote("Read", "first"), 1: refuseNote("Read", "second")}
 	for _, f := range rewriteFormats {
