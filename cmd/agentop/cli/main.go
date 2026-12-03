@@ -308,11 +308,14 @@ func Main(prefix, args []string) int {
 		switch args[0] {
 		case "exec", "env", "observe":
 			// These find the proxy through the descriptor; one that exists and cannot be
-			// read must not quietly become the default block.
-			if err := portableDescriptorProblem(); err != nil {
+			// read must not quietly become the default block. Read once, here, and the
+			// answer kept: a second read later could fail or see another start's rewrite.
+			ports, err := portableResolvePorts()
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "cortex --portable %s: %v\n", args[0], err)
 				return 1
 			}
+			portableResolved = &ports
 		}
 		switch args[0] {
 		case "rm":

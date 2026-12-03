@@ -111,7 +111,14 @@ func interceptPortable(args []string) (rest []string, req portable.Request, err 
 // the block: a client that assumed the default would silently read an installed Cortex's
 // stats port, or nothing at all, and `exec` would then hand a child the wrong proxy. The
 // descriptor is written before the proxy boots, so it is there to be read.
+//
+// Once Main has resolved the block for a command (portableResolvePorts), that answer is
+// used and the descriptor is NOT read again: a second read could fail, or see another
+// start's rewrite, after the check that refused an unreadable one.
 func portablePorts() portable.Ports {
+	if portableResolved != nil {
+		return *portableResolved
+	}
 	p, err := portableDir()
 	if err != nil {
 		return portable.DefaultPorts()
@@ -123,25 +130,31 @@ func portablePorts() portable.Ports {
 	return d.PortsOf()
 }
 
-// portableDescriptorProblem is why the client commands may not trust portablePorts, or
-// nil. No descriptor at all is fine -- there is no instance here yet, and the default
-// block is the only answer -- but one that exists and cannot be read is NOT "no
-// instance": the directory may run on a moved block, and the default block could then
-// be another portable Cortex's, whose proxy `exec` would hand the child and whose
-// sessions `observe` would show.
-func portableDescriptorProblem() error {
+// portableResolved is the block portableResolvePorts settled on for this command, or nil
+// before it has run. Set once, by Main, before a client command is dispatched.
+var portableResolved *portable.Ports
+
+// portableResolvePorts reads the descriptor ONCE and answers which block the client
+// commands use, or why they may not. No descriptor at all is fine -- there is no instance
+// here yet, and the default block is the only answer -- but one that exists and cannot
+// be read is NOT "no instance": the directory may run on a moved block, and the default
+// block could then be another portable Cortex's, whose proxy `exec` would hand the child
+// and whose sessions `observe` would show.
+func portableResolvePorts() (portable.Ports, error) {
 	p, err := portableDir()
 	if err != nil {
-		return err
+		return portable.Ports{}, err
+	}
+	d, derr := portable.ReadDescriptor(p.Descriptor)
+	if derr == nil {
+		return d.PortsOf(), nil
 	}
 	if _, serr := os.Lstat(p.Descriptor); errors.Is(serr, os.ErrNotExist) {
-		return nil
+		return portable.DefaultPorts(), nil
 	}
-	if _, derr := portable.ReadDescriptor(p.Descriptor); derr != nil {
-		return fmt.Errorf("%s cannot be read (%v), so which ports this directory's Cortex uses "+
-			"is unknown; start it again with `cortex --portable` to rewrite it", p.Descriptor, derr)
-	}
-	return nil
+	return portable.Ports{}, fmt.Errorf("%s cannot be read (%v), so which ports this "+
+		"directory's Cortex uses is unknown; start it again with `cortex --portable` to rewrite it",
+		p.Descriptor, derr)
 }
 
 // portableStatsURL is the stats endpoint of the portable proxy, which is where the
@@ -262,7 +275,7 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 var portableUpdateUsage = `cortex --portable update - replace this binary with a published release
 
 Usage:
-  cortex --portable update [--check] [--list] [--to VERSION] [--force] [--yes]
+  cortex --portable update [--check] [--list] [--to VERSION] [--force]
 
 Downloads the release tarball, checks its SHA-256 against the release's checksums.txt
 and its build provenance against the release workflow (the same Sigstore check

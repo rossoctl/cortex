@@ -455,3 +455,36 @@ func TestWritePortableDescriptor_AnUnreadablePIDFileIsNotNoPIDFile(t *testing.T)
 		t.Error("the refused start wrote a descriptor")
 	}
 }
+
+// TestSetupPortable_RefusesANonLoopbackForwardHostWithTheSwitchOn exercises the host
+// comparison on its own: bind_loopback_only stays true, so only the full-address check on
+// forward_proxy_addr can refuse. The config as written must be what the descriptor
+// describes, even where the preset would later rewrite the host.
+func TestSetupPortable_RefusesANonLoopbackForwardHostWithTheSwitchOn(t *testing.T) {
+	for _, forward := range []string{"0.0.0.0:49200", "127.0.0.2:49200", ":49200"} {
+		t.Run(forward, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			var out strings.Builder
+			first, err := setupPortable(&out, strings.NewReader(""), true, portable.PortsFrom(49200), true, portable.Request{On: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(first.Paths.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Replace(string(body), "forward_proxy_addr: "+portable.Addr(49200), "forward_proxy_addr: "+forward, 1)
+			if !strings.Contains(edited, "bind_loopback_only: true") || !strings.Contains(edited, "forward_proxy_addr: "+forward) {
+				t.Fatal("the test could not edit the generated config")
+			}
+			if err := os.WriteFile(first.Paths.Config, []byte(edited), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+			if err == nil || !strings.Contains(err.Error(), "listener.forward_proxy_addr") {
+				t.Errorf("forward_proxy_addr %s with bind_loopback_only on: err = %v, want a refusal "+
+					"naming listener.forward_proxy_addr", forward, err)
+			}
+		})
+	}
+}

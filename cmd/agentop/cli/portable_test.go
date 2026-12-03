@@ -398,27 +398,46 @@ func TestPortableUpdate_YesIsNotForce(t *testing.T) {
 	}
 }
 
-// TestPortableDescriptorProblem_AnUnreadableDescriptorIsNotNoInstance. No descriptor is
-// "no instance yet" and the default block is right; one that exists and cannot be read
-// may belong to a directory on a moved block, and the default block could be another
-// portable Cortex's.
-func TestPortableDescriptorProblem_AnUnreadableDescriptorIsNotNoInstance(t *testing.T) {
+// TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance. No descriptor is "no
+// instance yet" and the default block is right; one that exists and cannot be read may
+// belong to a directory on a moved block, and the default block could be another
+// portable Cortex's. Once resolved, the answer is kept: a later rewrite or corruption of
+// the descriptor does not move the block under a running command.
+func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	portableResolved = nil
 	run := t.TempDir()
 	t.Chdir(run)
-	if err := portableDescriptorProblem(); err != nil {
-		t.Errorf("no directory at all: %v, want nil", err)
+	if got, err := portableResolvePorts(); err != nil || got != portable.DefaultPorts() {
+		t.Errorf("no directory at all: %+v, %v; want the default block", got, err)
 	}
 	p := portable.PathsFor(filepath.Join(run, portable.DirName))
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := portableDescriptorProblem(); err != nil {
-		t.Errorf("a directory with no descriptor: %v, want nil", err)
+	d := portable.Descriptor{Dir: p.Dir, PortBase: 49200, Schema: portable.Schema}
+	b, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := portableResolvePorts()
+	if err != nil || got.Base != 49200 {
+		t.Fatalf("a readable descriptor on 49200: %+v, %v", got, err)
+	}
+	portableResolved = &got
+	// The descriptor goes bad AFTER the check: the resolved block stands.
 	if err := os.WriteFile(p.Descriptor, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := portableDescriptorProblem(); err == nil || !strings.Contains(err.Error(), p.Descriptor) {
+	if b := portablePorts().Base; b != 49200 {
+		t.Errorf("portablePorts read the descriptor again after it was resolved: base %d, want 49200", b)
+	}
+	portableResolved = nil
+	if _, err := portableResolvePorts(); err == nil || !strings.Contains(err.Error(), p.Descriptor) {
 		t.Errorf("an unreadable descriptor: err = %v, want one naming %s", err, p.Descriptor)
 	}
 }
