@@ -151,15 +151,26 @@ func (t toolRow) status() string {
 	return "ok"
 }
 
+// duration is the value the DURATION cell shows: the time so far while running, 0 when lost.
+func (t toolRow) duration(now time.Time) time.Duration {
+	switch {
+	case t.End == nil:
+		return now.Sub(t.Start)
+	case t.Lost:
+		return 0
+	}
+	return t.End.Sub(t.Start)
+}
+
 // durationCell is the DURATION cell (rule 8).
 func (t toolRow) durationCell(now time.Time) string {
 	switch {
 	case t.End == nil:
-		return "⋯ " + formatDuration(now.Sub(t.Start))
+		return "⋯ " + formatDuration(t.duration(now))
 	case t.Lost:
 		return ""
 	}
-	s := formatDuration(t.End.Sub(t.Start))
+	s := formatDuration(t.duration(now))
 	if t.Parallel && s != "" {
 		s = "∥" + s
 	}

@@ -442,3 +442,53 @@ func TestQuietRows_SearchMatchWins(t *testing.T) {
 		t.Errorf("quiet row with an off-screen match is %s, want marked", got)
 	}
 }
+
+// sgrBold reports whether the SGR sequence sgr turns on bold: its first parameter is 1.
+func sgrBold(sgr string) bool {
+	return strings.HasPrefix(sgr, "\x1b[1;") || strings.HasPrefix(sgr, "\x1b[1m")
+}
+
+// keyMarkModel is a DURATION▼ table: exchange 1 with tool k, which sets its group's key, and
+// exchange 2 (4.4s) with the 1s tool n, which does not. Exchange 3 (2s) is the last row, so
+// the selected row's bold is not on a tool row.
+func keyMarkModel(t *testing.T, k timeline.Tool) *model {
+	t.Helper()
+	events := slices.Concat(trExchange(1, 10, ""), trExchange(2, 20, ""), trExchange(3, 30, ""))
+	events[3].Duration = 4400 * time.Millisecond
+	m := toolRowsModel(t, events, &timeline.Timeline{Tools: []timeline.Tool{k, trTool(4, "n", "Read", 22, 23, "")}})
+	m.sortCol, m.sortDesc = colDuration, true
+	m.rebuildEventsTable()
+	return m
+}
+
+func TestEventsCellStyles_KeyMark(t *testing.T) {
+	withProfile(t, termenv.TrueColor)
+	m := keyMarkModel(t, trTool(2, "k", "Bash", 12, 50, ""))
+	view := m.eventsTbl.View()
+	if sgr := inkBefore(t, view, "38.00s"); !sgrBold(sgr) || !strings.Contains(sgr, fgSGR(colorAccent)) {
+		t.Errorf("the marked DURATION has SGR %q, want bold and accent ink", sgr)
+	}
+	// The unmarked cell shares one muted run with the cells before it (assertLastInk).
+	assertLastInk(t, view, "1.00s", colorMuted, "muted")
+	i := strings.Index(view, "1.00s")
+	if sgr := view[strings.LastIndex(view[:i], "\x1b["):i]; sgrBold(sgr) {
+		t.Errorf("the unmarked tool's DURATION has SGR %q, want no bold", sgr)
+	}
+}
+
+func TestEventsCellStyles_KeyMarkRunningTool(t *testing.T) {
+	withProfile(t, termenv.TrueColor)
+	m := keyMarkModel(t, trTool(2, "k", "Bash", 62, -1, ""))
+	if sgr := inkBefore(t, m.eventsTbl.View(), "⋯ 38.00s"); !sgrBold(sgr) || !strings.Contains(sgr, fgSGR(colorWarn)) {
+		t.Errorf("the marked running DURATION has SGR %q, want bold and warn ink", sgr)
+	}
+}
+
+// The mark changes no text and no width.
+func TestEventsCellStyles_KeyMarkPlainInvariant(t *testing.T) {
+	m := keyMarkModel(t, trTool(2, "k", "Bash", 12, 50, ""))
+	assertPlainInvariant(t, func() string {
+		m.rebuildEventsTable()
+		return m.eventsTbl.View()
+	})
+}

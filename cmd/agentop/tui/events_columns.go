@@ -505,6 +505,8 @@ const (
 	eventRowHeader
 	// eventRowQuiet is an exchange row no plugin acted on: background traffic.
 	eventRowQuiet
+	// eventRowToolKey is a tool row whose DURATION is its exchange's sort key: bold DURATION.
+	eventRowToolKey
 )
 
 // eventCellStyle is the events table's cell style hook for the columns cols, in the order
@@ -534,10 +536,16 @@ func eventCellStyle(cols []eventColumn, kinds []eventRowKind, rows []table.Row) 
 			return styleNone
 		}
 		// A tool row steps back: all muted, except live state (running, ⋯) and a failed tool.
-		if kind == eventRowTool {
+		if kind == eventRowTool || kind == eventRowToolKey {
 			switch ids[col] {
 			case colDuration:
-				if strings.HasPrefix(v, "⋯") {
+				running := strings.HasPrefix(v, "⋯")
+				switch {
+				case kind == eventRowToolKey && running:
+					return styleWarn.Bold(true)
+				case kind == eventRowToolKey:
+					return styleAccentBold
+				case running:
 					return styleWarn
 				}
 			case colStatus:
