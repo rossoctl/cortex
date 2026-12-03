@@ -215,24 +215,38 @@ func (p *InferenceParser) OnResponseFrame(_ context.Context, pctx *pipeline.Cont
 	}
 
 	// Terminal frame. Three shapes reach here and the state, the Content-Type and the
-	// frame's own framing tell them apart — see inference.CarriesSSEFraming for the last of those.
+	// frame's own framing tell them apart: inference.FinishResponse holds that rule, and IBAC
+	// reads its own fold through it too.
 	state := pipeline.GetState[inference.Stream](pctx, streamStateKey)
-	if state == nil && len(frame) > 0 && settle.IsEventStream(pctx) && !inference.CarriesSSEFraming(frame) {
-		// A streamed response whose whole content fitted in one event, delivered on the
-		// terminal call: unframed payload, SSE Content-Type, no earlier frames. It folds
-		// like any other chunk — allocate the scratch so it does.
-		state = getOrCreateStreamState(pctx)
+
+	// Terminal frame and nothing before it: the listener buffered the response and handed
+	// it over in one piece.
+	if state == nil && len(frame) == 0 {
+		pctx.Skip("no_response_body")
+		// Charged before returning: the gateway reports its figure in a response header,
+		// so a positive cost header needs no body at all. With no body there are no counters,
+		// so settleCost publishes nothing unless a header carries a figure.
+		//
+		// This is the arm a genuinely body-less response takes in production — a 204/304,
+		// or an error status ended on headers. It is reached whatever the request asked for,
+		// which is the point: keyed on the request instead, a header-only reply to a
+		// streaming request lands on the streaming arm and is described as an "empty
+		// stream".
+		p.settleCost(pctx)
+		return pipeline.Action{Type: pipeline.Continue}
 	}
 
-	// Terminal frame of a streamed response. Read the state rather than the frame — the
-	// usage arrived on an earlier chunk and Finish is the only thing that moves it onto
-	// the extension.
-	if state != nil {
-		// A listener is free to carry the last data on the terminal call rather than
-		// sending a separate empty one; fold it before finalizing so that shape is not a
-		// silently dropped chunk.
-		state.Fold(frame, ext)
-		state.Finish(ext)
+	// A buffered body: when sse is true, it is an SSE body delivered whole, with its wire
+	// framing intact — not frame by frame. Both proxy listeners fall back to the buffered
+	// path for a text/event-stream response when a plugin in the chain declares
+	// WritesResponseBody (a body they must rewrite cannot also be forwarded as it arrives),
+	// and then deliver the entire stream as this one frame. Folding it as a single chunk
+	// parses nothing; it has to go through the SSE reader.
+	//
+	// A streamed response: the usage arrived on an earlier chunk and Finish is the only thing
+	// that moves it onto the extension. A listener is free to carry the last data on the
+	// terminal call rather than sending a separate empty one, so the frame folds first.
+	if inference.FinishResponse(state, endpointPath(pctx), settle.IsEventStream(pctx), frame, ext) {
 		// Empty stream with no body and no chunks — record Skip to
 		// pair the response row with the request row.
 		//
@@ -251,46 +265,7 @@ func (p *InferenceParser) OnResponseFrame(_ context.Context, pctx *pipeline.Cont
 			p.settleCost(pctx)
 			return pipeline.Action{Type: pipeline.Continue}
 		}
-		logInferenceFinalized(ext)
-		p.settleCost(pctx)
-		pctx.Observe("matched_" + ext.Model + "_response")
-		return pipeline.Action{Type: pipeline.Continue}
 	}
-
-	// Terminal frame and nothing before it: the listener buffered the response and handed
-	// it over in one piece.
-	if len(frame) == 0 {
-		pctx.Skip("no_response_body")
-		// Charged before returning: the gateway reports its figure in a response header,
-		// so a positive cost header needs no body at all. With no body there are no counters,
-		// so settleCost publishes nothing unless a header carries a figure.
-		//
-		// This is the arm a genuinely body-less response takes in production — a 204/304,
-		// or an error status ended on headers. It is reached whatever the request asked for,
-		// which is the point: keyed on the request instead, a header-only reply to a
-		// streaming request lands on the streaming arm and is described as an "empty
-		// stream".
-		p.settleCost(pctx)
-		return pipeline.Action{Type: pipeline.Continue}
-	}
-	// settle.IsEventStream(pctx) is the Content-Type check (text/event-stream). OR'd with
-	// inference.CarriesSSEFraming(frame): the Responses API's chatgpt.com-hosted gateway (Codex)
-	// sends real SSE wire bytes — event:/data: lines — under Content-Type:
-	// application/json. Trusting the header alone would route that body to the JSON arm
-	// below, where it fails to unmarshal as a single object and parses nothing. This is
-	// the one dialect among the three known to mislabel itself this way; the other two
-	// are only ever reached here with a correct header, so the fallback costs them
-	// nothing — inference.CarriesSSEFraming is cheap (a prefix check) and false for an ordinary
-	// JSON body.
-	//
-	// When sse is true, it is an SSE body delivered whole, with its wire framing intact — not
-	// frame by frame. Both proxy listeners fall back to the buffered path for a text/event-stream
-	// response when a plugin in the chain declares WritesResponseBody (a body they
-	// must rewrite cannot also be forwarded as it arrives), and then deliver the
-	// entire stream as this one frame. Folding it as a single chunk parses nothing; it
-	// has to go through the SSE reader.
-	sse := settle.IsEventStream(pctx) || inference.CarriesSSEFraming(frame)
-	inference.ReadResponse(endpointPath(pctx), sse, frame, ext)
 	logInferenceFinalized(ext)
 	p.settleCost(pctx)
 	pctx.Observe("matched_" + ext.Model + "_response")

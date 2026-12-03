@@ -152,7 +152,8 @@ type InferenceExtension struct {
 	// none of them unless a plugin opts in to this field. It is for the session store and its
 	// readers. OpenAI Chat Completions clients already carry tool output as role "tool"
 	// messages, so their requests leave this empty; the wire format puts it in Content
-	// where this parser cannot keep it out.
+	// where this parser cannot keep it out. core/intent reads the results of ask-user tools, by
+	// tool name only.
 	ToolResults []InferenceToolResult `json:"toolResults,omitempty"`
 
 	// HistoryToolCalls are the tool calls an earlier assistant turn made, as the client sends
@@ -164,6 +165,7 @@ type InferenceExtension struct {
 	// For the session store and its readers only, under the same rule as ToolResults: no
 	// plugin reads it. Without it the arguments are only on an earlier response, which
 	// view=summary strips, so a request's detail could name a call but not show it.
+	// core/intent reads the calls of ask-user tools, by tool name only.
 	HistoryToolCalls []InferenceToolCall `json:"historyToolCalls,omitempty"`
 
 	// ThinkingType and ThinkingDisplay are the request's thinking.type and thinking.display:

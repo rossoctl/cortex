@@ -1,6 +1,12 @@
 package pipeline
 
-import "testing"
+import (
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/rossoctl/cortex/core/intent"
+)
 
 // The 3 rules of LastIntent and LastInference, in order.
 func TestContext_SessionFacts(t *testing.T) {
@@ -96,4 +102,49 @@ func TestContext_SessionFacts(t *testing.T) {
 			t.Errorf("empty view: LastInference = %+v, want FactNone", got)
 		}
 	})
+}
+
+// mainTurn is a main-agent request with one user message.
+func mainTurn(text string) *InferenceExtension {
+	return &InferenceExtension{Tools: []InferenceTool{{Name: "Bash"}},
+		Messages: []InferenceMessage{{Role: "user", Content: text}}}
+}
+
+func TestTypedPrompts_CurrentMainTurn(t *testing.T) {
+	c := &Context{Headers: http.Header{"User-Agent": {"claude-cli/2.1.0"}}}
+	c.Extensions.Inference = mainTurn("hello")
+	want := []intent.Prompt{{Kind: intent.KindTyped, Text: "hello"}}
+	if got := c.TypedPrompts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("TypedPrompts = %+v, want %+v", got, want)
+	}
+}
+
+func TestTypedPrompts_SubagentUsesFact(t *testing.T) {
+	c := &Context{Headers: http.Header{"User-Agent": {"claude-cli/2.1.0"}, "X-Claude-Code-Agent-Id": {"a1"}},
+		Session: &SessionView{ID: "s"}}
+	c.Extensions.Inference = mainTurn("subagent task")
+	parent := SessionEvent{Seq: 1, Direction: Outbound, Phase: SessionRequest,
+		Client: &EventClient{Name: "claude-code"}, Inference: mainTurn("parent task")}
+	c.SetSessionFacts(SessionFacts{LastMainTurn: SessionFact{Event: &parent, State: FactPresent}})
+	want := []intent.Prompt{{Kind: intent.KindTyped, Text: "parent task"}}
+	if got := c.TypedPrompts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("TypedPrompts = %+v, want %+v", got, want)
+	}
+}
+
+func TestTypedPrompts_NoSession(t *testing.T) {
+	if got := (&Context{}).TypedPrompts(); got != nil {
+		t.Fatalf("TypedPrompts = %+v, want nil", got)
+	}
+}
+
+func TestTypedPrompts_FromEventsWithoutFacts(t *testing.T) {
+	ev := SessionEvent{Seq: 1, Direction: Outbound, Phase: SessionRequest,
+		Client: &EventClient{Name: "claude-code"}, Inference: mainTurn("from the view")}
+	side := SessionEvent{Seq: 2, Direction: Outbound, Phase: SessionRequest, Inference: &InferenceExtension{}}
+	c := &Context{Session: &SessionView{ID: "s", Events: []SessionEvent{ev, side}}}
+	want := []intent.Prompt{{Kind: intent.KindTyped, Text: "from the view"}}
+	if got := c.TypedPrompts(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("TypedPrompts = %+v, want %+v", got, want)
+	}
 }

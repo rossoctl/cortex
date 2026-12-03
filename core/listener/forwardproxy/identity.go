@@ -323,7 +323,7 @@ func affinityClient(clientHeaders http.Header) string { return attribution.Agent
 func (s *Server) sessionViewFor(sid string) (*pipeline.SessionView, pipeline.SessionFacts) {
 	none := pipeline.SessionFact{State: pipeline.FactNone}
 	var v *pipeline.SessionView
-	f := pipeline.SessionFacts{LastIntent: none, LastInference: none}
+	f := pipeline.SessionFacts{LastIntent: none, LastInference: none, LastMainTurn: none}
 	if s.Sessions != nil {
 		v, f = s.Sessions.ViewFacts(sid) // with no entry: both facts FactNone, and the archive's table
 	}

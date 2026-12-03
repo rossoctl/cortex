@@ -1,7 +1,11 @@
 // Package ibac implements an Intent-Based Access Control plugin for
 // authbridge. IBAC denies outbound HTTP requests that don't align with
 // the user's most-recent declared intent (extracted from inbound A2A
-// messages and surfaced via pctx.LastIntent).
+// messages and surfaced via pctx.LastIntent). With no A2A intent, the
+// intent is what the human typed in the session's main conversation
+// (pctx.TypedPrompts, rules per agent in core/intent). With
+// judge_tool_calls on, IBAC also judges the tool calls of each
+// inference response, observe only (toolcalls.go).
 //
 // Threat model: prompt-injection attacks where an agent's tool-calling
 // LLM follows malicious instructions embedded in untrusted data —
@@ -67,6 +71,12 @@ type ibacConfig struct {
 	JudgeJSONMode *bool `json:"judge_json_mode" description:"When true, sets response_format: json_object so hosted models suppress the markdown-fence wrapper around structured output." default:"true"`
 
 	JudgeInference bool `json:"judge_inference" description:"When true, also judge outbound LLM-reasoning traffic. High-cost / low-value default off." default:"false"`
+
+	JudgeToolCalls bool `json:"judge_tool_calls" description:"When true, judge the tool_use blocks of each inference response. Observe only: records a verdict, never blocks." default:"false"`
+
+	IntentRecentPrompts int `json:"intent_recent_prompts" description:"How many of the newest typed prompts the judge sees, beside the first one." default:"5"`
+
+	IntentMaxChars int `json:"intent_max_chars" description:"Cap on the typed-prompt intent text, in runes. Cuts from the middle." default:"4000"`
 
 	AgentLLMHost string `json:"agent_llm_host" description:"Convenience: agent's own LLM host. Added to bypass_hosts so reasoning traffic is never judged."`
 
@@ -190,6 +200,12 @@ func (c *ibacConfig) applyDefaults() {
 		t := true
 		c.JudgeJSONMode = &t
 	}
+	if c.IntentRecentPrompts == 0 {
+		c.IntentRecentPrompts = 5
+	}
+	if c.IntentMaxChars == 0 {
+		c.IntentMaxChars = 4000
+	}
 	if len(c.BypassHosts) == 0 {
 		c.BypassHosts = defaultBypassHosts
 	}
@@ -219,6 +235,12 @@ func (c *ibacConfig) validate() error {
 	}
 	if c.JudgeMaxTokens < 64 {
 		return fmt.Errorf("judge_max_tokens must be at least 64, got %d", c.JudgeMaxTokens)
+	}
+	if c.IntentRecentPrompts < 1 {
+		return fmt.Errorf("intent_recent_prompts must be at least 1, got %d", c.IntentRecentPrompts)
+	}
+	if c.IntentMaxChars < 200 {
+		return fmt.Errorf("intent_max_chars must be at least 200, got %d", c.IntentMaxChars)
 	}
 	for _, p := range c.BypassHosts {
 		if _, err := path.Match(p, ""); err != nil {
@@ -448,8 +470,18 @@ func (p *IBAC) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.A
 	//      - deny: treat as misconfiguration, Reject 403. Right for
 	//        deployments where every outbound is user-driven and a
 	//        missing intent should surface as a hard failure.
+	//
+	//    With no A2A intent, the intent is the human's typed prompts in the
+	//    session's main conversation (pctx.TypedPrompts), as a labeled list.
 	intent := pctx.LastIntent()
-	if intent.State == pipeline.FactNoSession {
+	var intentText string
+	if intent.State == pipeline.FactPresent {
+		intentText = extractIntentText(intent.Event)
+	}
+	if intentText == "" {
+		intentText = formatPrompts(pctx.TypedPrompts(), p.cfg.IntentRecentPrompts, p.cfg.IntentMaxChars)
+	}
+	if intent.State == pipeline.FactNoSession && intentText == "" {
 		action := describeAction(pctx, p.cfg.JudgeInference)
 		if p.cfg.NoIntentPolicy == NoIntentPolicyAllow {
 			pctx.Record(pipeline.Invocation{
@@ -474,7 +506,6 @@ func (p *IBAC) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.A
 		})
 		return pipeline.DenyStatus(403, "ibac.no_session", "no active session for outbound request")
 	}
-	intentText := extractIntentText(intent.Event)
 	if intentText == "" {
 		action := describeAction(pctx, p.cfg.JudgeInference)
 		if p.cfg.NoIntentPolicy == NoIntentPolicyAllow {
@@ -720,6 +751,7 @@ func preview(s string, n int) string {
 
 // Compile-time interface checks.
 var (
-	_ pipeline.Plugin       = (*IBAC)(nil)
-	_ pipeline.Configurable = (*IBAC)(nil)
+	_ pipeline.Plugin             = (*IBAC)(nil)
+	_ pipeline.Configurable       = (*IBAC)(nil)
+	_ pipeline.StreamingResponder = (*IBAC)(nil)
 )

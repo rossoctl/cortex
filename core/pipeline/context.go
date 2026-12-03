@@ -14,6 +14,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/capabilities"
+	"github.com/rossoctl/cortex/core/intent"
 	"github.com/rossoctl/cortex/core/model"
 )
 
@@ -665,6 +666,42 @@ func (c *Context) LastInference() SessionFact {
 		}
 	}
 	return factOf(nil)
+}
+
+// TypedPrompts returns what the human typed in the session's main conversation, oldest first
+// (intent.Prompts). The current request when it is a main-agent turn, else the session's
+// LastMainTurn: from the listener's facts when set, else the newest such event in
+// Session.Events. nil when there is none. shortcut: prompts before a compaction are lost;
+// keep a per-session list if measurement shows the first prompt matters after one.
+func (c *Context) TypedPrompts() []intent.Prompt {
+	if inf := c.Extensions.Inference; intent.MainTurn(c.Subagent(), inf) {
+		return intent.Prompts(clientName(c.ClientInfo()), inf)
+	}
+	if c.Session == nil {
+		return nil
+	}
+	var e *SessionEvent
+	if c.factsSet {
+		e = c.facts.LastMainTurn.Event
+	} else {
+		for i := len(c.Session.Events) - 1; i >= 0 && e == nil; i-- {
+			if intent.IsMainTurnEvent(&c.Session.Events[i]) {
+				e = &c.Session.Events[i]
+			}
+		}
+	}
+	if e == nil {
+		return nil
+	}
+	return intent.Prompts(clientName(e.Client), e.Inference)
+}
+
+// clientName is the client's Name, or "" for nil.
+func clientName(c *EventClient) string {
+	if c == nil {
+		return ""
+	}
+	return c.Name
 }
 
 // InferenceHosts is the InferenceHosts table of the request's session, and SessionFacts.HostsKnown:

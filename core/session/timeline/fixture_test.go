@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/model"
 )
 
 // The fixture is a real Claude Code session recorded through the proxy: a main agent that
@@ -17,7 +17,7 @@ import (
 // Message text is cut to what the timeline reads (markers, the progress-label prompt, a
 // per-message hash), and hosts, commands and paths are replaced, so it stays small and
 // carries nothing from the machine it came from.
-func loadFixture(t testing.TB) []pipeline.SessionEvent {
+func loadFixture(t testing.TB) []model.SessionEvent {
 	t.Helper()
 	f, err := os.Open("testdata/claude-code-background-agents.json.gz")
 	if err != nil {
@@ -28,14 +28,14 @@ func loadFixture(t testing.TB) []pipeline.SessionEvent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var v pipeline.SessionView
+	var v model.SessionView
 	if err := json.NewDecoder(zr).Decode(&v); err != nil {
 		t.Fatal(err)
 	}
 	// The trim dropped the request's stream flag. Every Claude Code call streams, and the
 	// timeline reads the flag to tell a cut stream from a complete reply with no finish.
 	for i := range v.Events {
-		if e := &v.Events[i]; e.Phase == pipeline.SessionRequest && e.Inference != nil {
+		if e := &v.Events[i]; e.Phase == model.SessionRequest && e.Inference != nil {
 			e.Inference.Stream = true
 		}
 	}
@@ -143,27 +143,27 @@ func TestBuildScalesLinearly(t *testing.T) {
 // syntheticSession is shaped like the heaviest real sessions: a main agent and parallel
 // subagents whose conversations grow every turn and re-send their history, multi-KB messages,
 // tool calls closed by results, and tunnel traffic between turns.
-func syntheticSession(n int) []pipeline.SessionEvent {
+func syntheticSession(n int) []model.SessionEvent {
 	var r rec
-	hist := map[string][]pipeline.InferenceMessage{}
+	hist := map[string][]model.InferenceMessage{}
 	agents := []string{"", "s1", "s2", "s3", "s4", "s5"}
 	pending := map[string]string{}
 	body := string(make([]byte, 4096))
 	for i := 0; len(r.events) < n; i++ {
 		a := agents[i%len(agents)]
 		hist[a] = append(hist[a], user(fmt.Sprintf("turn %d %s", i, body)))
-		var results []pipeline.InferenceToolResult
+		var results []model.InferenceToolResult
 		if id, ok := pending[a]; ok {
 			results = append(results, result(id, "done"))
 		}
 		id := fmt.Sprintf("tool-%d", i)
 		pending[a] = id
 		r.turn(a, float64(i), 2, slices.Clone(hist[a]), results, "tool_use",
-			pipeline.InferenceToolCall{ID: id, Name: "Bash", Arguments: `{"command":"go test ./..."}`})
+			model.InferenceToolCall{ID: id, Name: "Bash", Arguments: `{"command":"go test ./..."}`})
 		if i%4 == 0 {
 			rid := r.id()
-			r.add(pipeline.SessionEvent{At: at(float64(i)), Phase: pipeline.SessionRequest, RequestID: rid, Host: "api.github.com:443", Tunnel: true, TunnelReason: "passthrough-host"})
-			r.add(pipeline.SessionEvent{At: at(float64(i) + 0.3), Phase: pipeline.SessionResponse, RequestID: rid, Host: "api.github.com:443", Tunnel: true})
+			r.add(model.SessionEvent{At: at(float64(i)), Phase: model.SessionRequest, RequestID: rid, Host: "api.github.com:443", Tunnel: true, TunnelReason: "passthrough-host"})
+			r.add(model.SessionEvent{At: at(float64(i) + 0.3), Phase: model.SessionResponse, RequestID: rid, Host: "api.github.com:443", Tunnel: true})
 		}
 	}
 	return r.events

@@ -82,15 +82,15 @@ func queuedMessage(msgs []model.InferenceMessage) bool {
 }
 
 // queuedIntro starts the wrapper Claude Code puts around a message the person typed while tools
-// ran; queuedText is what they typed, or "" when the message holds no such wrapper.
+// ran; QueuedText is what they typed, or "" when the message holds no such wrapper.
 const queuedIntro = "The user sent a new message while you were working:"
 
-func queuedText(s string) string {
+func QueuedText(s string) string {
 	_, after, ok := strings.Cut(s, queuedIntro)
 	if !ok {
 		return ""
 	}
-	return humanText(after)
+	return HumanText(after)
 }
 
 // suggestionPrompt marks Claude Code's suggestion-mode call: the whole context and tool list,
@@ -131,17 +131,11 @@ var injectedLines = []string{"[Request interrupted by user", "[Image: original "
 // from its code point, so this file holds no literal one.
 var crossSessionNote = "This came from another Claude session " + string(rune(0x2014)) + " not typed by your user"
 
-// humanText returns what is left of a user message's text once the injected blocks and lines
+// HumanText returns what is left of a user message's text once the injected blocks and lines
 // are taken out, trimmed: "" when the person typed none of it. Each tag is one pass that copies
 // what it keeps, so a message of many reminders costs its length, not its length squared.
-func humanText(s string) string {
-	for _, tag := range injectedTags {
-		// An open or a close: a message can hold only the close of a block cut off before it.
-		if !strings.Contains(s, "<"+tag) && !strings.Contains(s, "</"+tag+">") {
-			continue
-		}
-		s = stripTag(s, "<"+tag, "</"+tag+">")
-	}
+func HumanText(s string) string {
+	s = WithoutInjected(s)
 	// After the tags: a summary Claude Code prefixes with a reminder is still a summary, and so
 	// is the request that asks for one.
 	if t := strings.TrimSpace(s); strings.HasPrefix(t, compactionSummary) || strings.HasPrefix(t, compactionRequest) {
@@ -164,6 +158,28 @@ func humanText(s string) string {
 		return ""
 	}
 	return t
+}
+
+// WithoutInjected returns s with each injected tag's blocks removed.
+func WithoutInjected(s string) string {
+	for _, tag := range injectedTags {
+		// An open or a close: a message can hold only the close of a block cut off before it.
+		if strings.Contains(s, "<"+tag) || strings.Contains(s, "</"+tag+">") {
+			s = stripTag(s, "<"+tag, "</"+tag+">")
+		}
+	}
+	return s
+}
+
+// InsideInjected reports whether the end of s is inside an injected block: an injected tag
+// opens in s more times than it closes.
+func InsideInjected(s string) bool {
+	for _, tag := range injectedTags {
+		if strings.Count(s, "<"+tag) > strings.Count(s, "</"+tag+">") {
+			return true
+		}
+	}
+	return false
 }
 
 // stripTag removes each open...close block from s, pairing them by depth: real messages nest
@@ -284,9 +300,9 @@ func startsPrompt(msgs []model.InferenceMessage, prefix int, results []model.Inf
 		return false
 	}
 	if !queuedMessage(msgs) {
-		return humanText(msgs[i].Content) != ""
+		return HumanText(msgs[i].Content) != ""
 	}
-	if queuedText(msgs[i].Content) != "" || afterInterrupt(msgs[i].Content) != "" {
+	if QueuedText(msgs[i].Content) != "" || AfterInterrupt(msgs[i].Content) != "" {
 		return true
 	}
 	return rejectedWithReason(msgs[i-1].ToolUseIDs, results)
@@ -297,13 +313,13 @@ func startsPrompt(msgs []model.InferenceMessage, prefix int, results []model.Inf
 // rejection is no such prompt: the person stopped the tools, and their time is theirs.
 func queuedPrompt(msgs []model.InferenceMessage) bool {
 	i := newestUser(msgs)
-	return queuedMessage(msgs) && queuedText(msgs[i].Content) != ""
+	return queuedMessage(msgs) && QueuedText(msgs[i].Content) != ""
 }
 
-// afterInterrupt is what the person typed after an interrupt: the human text after the last
+// AfterInterrupt is what the person typed after an interrupt: the human text after the last
 // interrupt line, or "". Only after it: what comes before is the cancelled tools' (a "Tool
 // loaded.", a skill's body).
-func afterInterrupt(s string) string {
+func AfterInterrupt(s string) string {
 	// The last interrupt LINE: the marker at the start of a line, not quoted inside a tool's
 	// text ("Troubleshooting [Request interrupted by user for tool use]" in a skill's body).
 	k := -1
@@ -323,7 +339,7 @@ func afterInterrupt(s string) string {
 	}
 	rest := s[k:]
 	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-		return humanText(rest[nl+1:])
+		return HumanText(rest[nl+1:])
 	}
 	return ""
 }
@@ -342,22 +358,31 @@ const (
 // rejectedWithReason reports whether a result for one of the calls ids names (", "-joined) is a
 // rejection that carries the person's words.
 func rejectedWithReason(ids string, results []model.InferenceToolResult) bool {
+	return RejectedReason(ids, results) != ""
+}
+
+// RejectedReason returns the person's words in a rejection of one of the calls ids names
+// (", "-joined): the human text after "the user said:". It returns "" when no such result has
+// words.
+func RejectedReason(ids string, results []model.InferenceToolResult) string {
 	if ids == "" {
-		return false
+		return ""
 	}
 	for _, r := range results {
 		if !r.IsError || !strings.HasPrefix(strings.TrimSpace(r.Content), rejectedIntro) || !slices.Contains(strings.Split(ids, ", "), r.ToolUseID) {
 			continue
 		}
-		if _, reason, ok := strings.Cut(r.Content, rejectedReason); ok && humanText(reason) != "" {
-			return true
+		if _, reason, ok := strings.Cut(r.Content, rejectedReason); ok {
+			if t := HumanText(reason); t != "" {
+				return t
+			}
 		}
 	}
-	return false
+	return ""
 }
 
-// isSuggestionCall reports whether the newest user message asks for a suggestion.
-func isSuggestionCall(msgs []model.InferenceMessage) bool {
+// IsSuggestionCall reports whether the newest user message asks for a suggestion.
+func IsSuggestionCall(msgs []model.InferenceMessage) bool {
 	i := newestUser(msgs)
 	return i >= 0 && strings.Contains(msgs[i].Content, suggestionPrompt)
 }
