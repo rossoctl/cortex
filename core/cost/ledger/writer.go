@@ -628,7 +628,9 @@ func (w *Writer) row(e *model.SessionEvent) (minute time.Time, r Row, ok bool) {
 		}
 		r.AddFigures(figures)
 		if ev.Priced() {
-			r.CostMicros = ev.Micros()
+			// Money only: a subscription or unknown-billing request's cost went to its
+			// Figures above, and stays out of the tier mix below, as the ring does.
+			r.CostMicros = ev.MoneyMicros()
 			r.PricedRequests = 1
 			// PRICED IMPLIES PRICEABLE, and it has to be said here because the test above
 			// does not cover every case. A response carrying the gateway's own cost header
@@ -670,7 +672,7 @@ func (w *Writer) row(e *model.SessionEvent) (minute time.Time, r Row, ok bool) {
 			// AFTER the token literal that assigns r.Counts wholesale, like r.AvoidedMicros
 			// above and for the same reason: before it, every inference row's split would be
 			// silently overwritten, which is all of the rows that can carry one.
-			if tc := ev.Tiers; tc != nil {
+			if tc := ev.Tiers; tc != nil && ev.IsMoney() {
 				r.InputCostMicros = pricing.MicrosOrZero(tc.Input)
 				r.CacheWriteCostMicros = pricing.MicrosOrZero(tc.CacheWrite)
 				r.CacheReadCostMicros = pricing.MicrosOrZero(tc.CacheRead)

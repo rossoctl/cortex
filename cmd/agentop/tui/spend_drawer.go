@@ -1049,8 +1049,14 @@ func drawerFigures(r drawerRow) []stripFigure {
 			gapOf(r.counts), r.counts.PriceableRequests, r.counts.IncompleteRequests, nil,
 			r.counts.Saturated)
 		amount = plainFigure(money.Relabel(full.compact, unit, 0))
-		if n := moneyCaveatNote(gapOf(r.counts), r.counts.PriceableRequests,
-			r.counts.IncompleteRequests, nil, r.counts.Saturated); n != "" {
+		n := moneyCaveatNote(gapOf(r.counts), r.counts.PriceableRequests,
+			r.counts.IncompleteRequests, nil, r.counts.Saturated)
+		// What the row's subscription and unknown-billing requests cost, in the note slot: beside
+		// the money, never in it.
+		if aside := money.CostAside(r.counts, unit); aside != "" {
+			n = strings.TrimSpace("+ " + aside + "  " + n)
+		}
+		if n != "" {
 			note = plainFigure(n)
 		}
 	case r.counts.PriceableRequests > 0:

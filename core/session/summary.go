@@ -126,6 +126,11 @@ type SessionSummary struct {
 	// value of the tokens no operator owns on its rescued requests. Money, basis "usd", signed.
 	// In no operator's figure and not in AvoidedMicros; the session's net saving adds it.
 	InteractionMicros int64 `json:"interactionMicros,omitempty"`
+	// CostAPIEquivalentMicros and CostUnknownMicros are the usage.Counts fields of the same names:
+	// what this session's requests on a subscription login cost at API rates, and what its
+	// requests of unknown billing cost. Neither is money, and neither is in CostMicros.
+	CostAPIEquivalentMicros int64 `json:"costApiEquivalentMicros,omitempty"`
+	CostUnknownMicros       int64 `json:"costUnknownMicros,omitempty"`
 	// Currencies names the units CostMicros and AvoidedMicros are in, sorted, dollars spelled
 	// "USD" — and is ABSENT when every priced event was in dollars, which is every deployment
 	// with no pricing unit configured, so those serve the bytes they always have.
@@ -431,7 +436,8 @@ func moneyOf(e *model.SessionEvent) eventMoney {
 	}
 	var m eventMoney
 	if ev.Priced() {
-		m.cost = ev.Micros()
+		// Money only; a subscription or unknown-billing request's cost is in m.avoided.
+		m.cost = ev.MoneyMicros()
 		m.priced = true
 	}
 	m.unit = ev.Currency

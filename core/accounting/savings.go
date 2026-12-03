@@ -543,6 +543,22 @@ func (h *Host) Savings(pctx *pipeline.Context) ([]event.Saving, Extras, bool) {
 	return ss, ex, true
 }
 
+// RequestBasis is the event.Event.Basis of a request's own cost: the billing mode Savings and the
+// metrics sink use, so the ledger books its cost as money only where the sink counts dollars.
+func (h *Host) RequestBasis(pctx *pipeline.Context) string {
+	if h == nil || pctx == nil {
+		return ""
+	}
+	mode := accountant.BillingUnknown
+	if b := pipeline.GetState[accountant.Billing](pctx, billingKey); b != nil {
+		mode = b.Mode
+	}
+	if override, ok := pctx.BillingOverride(); ok {
+		mode = override
+	}
+	return BasisOf(mode)
+}
+
 // tokenFlow is what one operator saved and caused on a request, in tokens by tier.
 type tokenFlow struct{ saved, caused accountant.TierTokens }
 

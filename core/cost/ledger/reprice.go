@@ -41,6 +41,11 @@ func repriceTiers(rows []Row, res pricing.Resolver) {
 			// with three zeros in it, and that is a real mix rather than an absent one.
 			continue
 		}
+		if r.CostAPIEquivalentMicros != 0 || r.CostUnknownMicros != 0 {
+			// Some of the row's tokens are not money, and a row is not keyed by basis: a mix
+			// drawn from them would apportion CostMicros over tokens it did not pay for.
+			continue
+		}
 		if r.Model == "" {
 			// Nothing to resolve against. A row with no model is a response the parser could
 			// not read, and its spend still counts toward every total — it just contributes no

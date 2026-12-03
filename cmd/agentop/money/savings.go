@@ -58,6 +58,19 @@ func SpendMicros(c usage.Counts) int64 {
 	return n
 }
 
+// CostAside labels the requests' cost that is not money, for beside the spend: "$32.16 API equiv"
+// on a subscription login, then "$4.10 unknown billing". "" when there is neither.
+func CostAside(c usage.Counts, unit string) string {
+	var parts []string
+	if c.CostAPIEquivalentMicros != 0 {
+		parts = append(parts, Signed(c.CostAPIEquivalentMicros, unit)+" API equiv")
+	}
+	if c.CostUnknownMicros != 0 {
+		parts = append(parts, Signed(c.CostUnknownMicros, unit)+" unknown billing")
+	}
+	return strings.Join(parts, " + ")
+}
+
 // Signed is In for micros that may be negative: "-$0.12", "-2.50 credits".
 func Signed(micros int64, unit string) string {
 	if micros < 0 {

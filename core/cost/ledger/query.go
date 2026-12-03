@@ -666,5 +666,5 @@ func hasAccountantFigure(r Row) bool {
 		r.AvoidedAPIEquivalentMicros != 0 || r.AvoidedUnknownMicros != 0 ||
 		r.PluginSpendMicros != 0 || r.PluginSpendUnits != 0 || r.PluginSpendUnknownMicros != 0 ||
 		r.KeepAliveMicros != 0 || r.KeepAliveAPIEquivalentMicros != 0 || r.KeepAliveUnknownMicros != 0 ||
-		r.InteractionMicros != 0
+		r.InteractionMicros != 0 || r.CostAPIEquivalentMicros != 0 || r.CostUnknownMicros != 0
 }

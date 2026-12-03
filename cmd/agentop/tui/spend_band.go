@@ -141,6 +141,21 @@ var bandDropOrder = [numSpendSpans]spendSpan{span7d, spanHour, spanToday, spanMo
 // for the width arithmetic and the assertions, muted-label for the screen. See renderSpendBand and
 // renderSpendBandStyled, which differ in nothing else.
 func spendBandCells(s spendSummary, width int) []bandCell {
+	// The API-equivalent asides are the first thing to go: a span that would be dropped for them
+	// is kept, with every aside left off.
+	with := spendBandCellsOf(s, width)
+	bare := s
+	for span := range bare.Spans {
+		bare.Spans[span].Aside = ""
+	}
+	if without := spendBandCellsOf(bare, width); len(without) > len(with) {
+		return without
+	}
+	return with
+}
+
+// spendBandCellsOf is spendBandCells as the spans' readings have it, asides and all.
+func spendBandCellsOf(s spendSummary, width int) []bandCell {
 	// Cells in VISUAL order, every span present. A span with nothing to say still gets a cell:
 	// "THIS MONTH —" says "not known here", where a missing cell says nothing at all.
 	var cells [numSpendSpans]bandCell
@@ -477,8 +492,12 @@ func bandValue(r spanReading) string {
 	if !ok {
 		return money.Mixed
 	}
-	return markMoney(amount, r.Unpriced, r.Priceable, r.Incomplete, r.Degraded, r.Clamped,
+	v := markMoney(amount, r.Unpriced, r.Priceable, r.Incomplete, r.Degraded, r.Clamped,
 		r.DaysOutsideRetention > 0)
+	if r.Aside != "" {
+		v += " + " + r.Aside
+	}
+	return v
 }
 
 func bandAmount(r spanReading) (string, bool) {

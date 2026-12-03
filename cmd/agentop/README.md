@@ -427,6 +427,15 @@ agentop is for, and the others are surfaces you visit and leave.
   when the pane has free width (`15.90 Bobcoins`). A deployment with no `unit:`
   configured sees exactly the dollar figures it always did.
 
+  **A subscription login's cost is not money.** A Claude Pro or Max request has no
+  per-token bill, so its cost at API rates is shown beside the money, labelled,
+  and never added: `$1.20 + $32.16 API equiv` on the band, in `agentop cost` and
+  at the end of a `$` drawer row, and `$32.16 API equiv` in the COST cell of a
+  session or agent with no money, shortened to fit a narrow column. A band too
+  narrow for it leaves it off rather than drop a span. Cost of unknown billing
+  reads `unknown billing` the same way. See
+  [Cost records](../../docs/pricing.md#cost-records).
+
   `$` expands the band into two columns — where the money went, by rate tier,
   and who spent it, by model, endpoint or agent:
 

@@ -30,6 +30,8 @@ func (c *countingAccountant) Savings(*pipeline.Context) ([]event.Saving, account
 	return c.saving, c.extras, true
 }
 
+func (c *countingAccountant) RequestBasis(*pipeline.Context) string { return "" }
+
 // settleCost runs on every finalization path, and a listener can repeat a terminal frame, so it
 // can run more than once for one request. The accountant is asked once, at the first pass with
 // usage.
@@ -281,5 +283,60 @@ func TestSettleCost_PublishesTheCompactionRecord(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ev.Compaction, comp) {
 		t.Errorf("record Compaction = %+v, want %+v", ev.Compaction, comp)
+	}
+}
+
+// A request's cost record carries the basis of the billing mode its savings are priced on, so
+// its cost is money only on an API key. Without the accountant nothing classified the request,
+// and the record keeps no basis: its cost stays money, as before the split.
+func TestSettleCost_RecordsTheBillingBasis(t *testing.T) {
+	rates := bodylessRates(t)
+	for _, tc := range []struct {
+		name     string
+		auth     http.Header
+		withAcc  bool
+		override accountant.BillingMode // what a plugin's own credential implies (inference-router)
+		want     string
+	}{
+		{"api key", http.Header{"X-Api-Key": {"sk-ant-api03-test"}}, true, "", event.BasisUSD},
+		{"subscription login", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, true, "", event.BasisSubscriptionEquivalent},
+		{"no credential", http.Header{}, true, "", event.BasisUnknown},
+		{"routed to a server's key", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, true, accountant.BillingAPI, event.BasisUSD},
+		{"no accountant", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, false, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts []pipeline.Option
+			h := accounting.New(accounting.Options{Resolver: rates})
+			t.Cleanup(func() { _ = h.Close() })
+			if tc.withAcc {
+				opts = append(opts, pipeline.WithAccountant(h))
+			}
+			pipe, err := pipeline.New(nil, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pctx := &pipeline.Context{Host: "api.anthropic.com", Method: "POST", Path: "/v1/messages", SessionID: "s1",
+				Body:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`),
+				Headers: tc.auth, ResponseHeaders: http.Header{}}
+			pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5"}
+			pipe.Run(context.Background(), pctx)
+			pctx.SetBillingOverride(tc.override)
+			pctx.StatusCode = 200
+			pctx.Extensions.Inference.InputTokens, pctx.Extensions.Inference.OutputTokens = 1000, 100
+
+			p := NewInferenceParser()
+			p.rates = rates
+			if tc.withAcc {
+				p.SetAccounting(h)
+			}
+			p.settleCost(pctx)
+			ev, ok := publishedCost(t, pctx)
+			if !ok || !ev.Priced() {
+				t.Fatalf("no priced record: %+v", ev)
+			}
+			if ev.Basis != tc.want {
+				t.Errorf("basis = %q, want %q", ev.Basis, tc.want)
+			}
+		})
 	}
 }

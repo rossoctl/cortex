@@ -480,3 +480,11 @@ func (a *atRates) Resolve(endpoint, model string, promptTotal int) (pricing.Rate
 	return r.At(promptTotal), p
 }
 func (a *atRates) CurrencyFor(e, m string) string { return a.f.CurrencyFor(e, m) }
+
+// A request the host never classified (RequestStart did not run) is unknown billing, as Savings
+// and the metrics sink read it, so its cost is not booked as money that the sink did not count.
+func TestRequestBasis_AnUnclassifiedRequestIsUnknown(t *testing.T) {
+	if got := (&Host{}).RequestBasis(&pipeline.Context{}); got != BasisUnknown {
+		t.Errorf("basis = %q, want %q", got, BasisUnknown)
+	}
+}

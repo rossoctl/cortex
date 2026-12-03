@@ -12,11 +12,11 @@ type figureSum struct {
 }
 
 // fields lists f's fields, so Add and Sub cannot miss one.
-func fields(f *event.Figures) [14]*int64 {
-	return [14]*int64{&f.AvoidedMicros, &f.PenaltyMicros, &f.AvoidedUnits, &f.PenaltyUnits, &f.AvoidedAPIEquivalentMicros,
+func fields(f *event.Figures) [16]*int64 {
+	return [16]*int64{&f.AvoidedMicros, &f.PenaltyMicros, &f.AvoidedUnits, &f.PenaltyUnits, &f.AvoidedAPIEquivalentMicros,
 		&f.AvoidedUnknownMicros, &f.PluginSpendMicros, &f.PluginSpendUnits, &f.PluginSpendUnknownMicros,
 		&f.KeepAliveMicros, &f.KeepAliveUnits, &f.KeepAliveAPIEquivalentMicros, &f.KeepAliveUnknownMicros,
-		&f.InteractionMicros}
+		&f.InteractionMicros, &f.CostAPIEquivalentMicros, &f.CostUnknownMicros}
 }
 
 // Add accumulates o into s.
@@ -60,4 +60,6 @@ func (s figureSum) setOn(sum *SessionSummary) {
 	sum.KeepAliveAPIEquivalentMicros = f.KeepAliveAPIEquivalentMicros
 	sum.KeepAliveUnknownMicros = f.KeepAliveUnknownMicros
 	sum.InteractionMicros = f.InteractionMicros
+	sum.CostAPIEquivalentMicros = f.CostAPIEquivalentMicros
+	sum.CostUnknownMicros = f.CostUnknownMicros
 }

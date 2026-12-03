@@ -1183,9 +1183,14 @@ func TestFoldInto_CarriesEveryCountsField(t *testing.T) {
 	// only those (TestAggregator_AKeepAlivePingIsNotARequest,
 	// TestAggregator_ASubscriptionPingBooksUnitsNotMoney), so no one event sets them beside
 	// Requests.
+	//
+	// CostAPIEquivalentMicros and CostUnknownMicros are exempt because this record's cost is
+	// money (no basis), which puts it in CostMicros instead: one record's cost is in exactly
+	// one of the three (ledger.TestRow_RequestCostFollowsItsBasis).
 	assertedAbsent := map[string]bool{"Saturated": true, "RefusedTokenRequests": true,
 		"KeepAliveMicros": true, "KeepAlivePings": true, "KeepAliveUnits": true,
-		"KeepAliveAPIEquivalentMicros": true, "KeepAliveUnknownMicros": true}
+		"KeepAliveAPIEquivalentMicros": true, "KeepAliveUnknownMicros": true,
+		"CostAPIEquivalentMicros": true, "CostUnknownMicros": true}
 	v := reflect.ValueOf(totals)
 	for i := 0; i < v.NumField(); i++ {
 		name := v.Type().Field(i).Name

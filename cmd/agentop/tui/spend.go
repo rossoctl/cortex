@@ -1138,6 +1138,9 @@ type spanReading struct {
 	Units  []string
 	ByUnit map[string]int64
 	USD    float64
+	// Aside is what the span's subscription and unknown-billing requests cost, labelled
+	// (money.CostAside): shown after the figure, never in USD.
+	Aside string
 	// Priced says a figure exists to show. False means "nothing to say", which the band
 	// renders as an em dash — never $0.00, which would assert the traffic was free.
 	//
@@ -1273,6 +1276,9 @@ func (m *model) spanReadings() [numSpendSpans]spanReading {
 			if money.SpendPriced(snap) && !negativeCost(money.SpendMicros(snap.Totals)) {
 				r.USD = float64(money.SpendMicros(snap.Totals)) / 1e6
 				r.Priced = true
+				if unit, ok := money.WindowUnit(snap.Currencies); ok {
+					r.Aside = money.CostAside(snap.Totals, unit)
+				}
 			}
 			r.Units, r.ByUnit = snap.Currencies, c.byUnit
 		}

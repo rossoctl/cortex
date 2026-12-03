@@ -719,7 +719,8 @@ comes out a release after the rename ships.
 | `avoided[]` | cost that was **not** incurred, one entry per context operator (`tool-prune`, `context-guru.*`, `keeper`), as the accountant priced it: `tokensAvoided`, `usd` (what it saved, gross), `penaltyUsd` (what it caused, priced: a rewrite inside the cached prefix, a cache break it owns), the `tier` with the largest saving (both dollar figures are the whole bill difference: see [Savings metrics](#savings-metrics) for the prompt sizes), `basis`, `operator`, `opsVersion`, and two honesty flags: `estimated` (an estimated op or rate, and every basis but `usd`) and `projected` (measured but never applied — that money *was* spent). `basis` is `usd` for a request billed per token, `subscriptionEquivalent` for one on a subscription login (its `usd` is what the API would have charged, and `units`/`penaltyUnits` value it in usage-limit units), or `unknown` |
 | `spends[]` | the context operators' own model calls on this request (a context-guru summary call, for instance), one record each with its tokens, `usd` and `basis`. Not part of `cost_usd`: those calls do not pass through the proxy. `projected` marks the call of an operator under `on_error: observe` and `refused` one the accountant did not price: both stay visible here and are in no `pluginSpend*` total |
 | `purpose` | `keep-alive` on the record of a keep-alive ping's spend. Absent on the agent's own requests |
-| `basis`, `units`, `estimated` | on a keep-alive ping's record only. `basis` follows the billing mode of the thread's last request, because a ping uses the same credential: `usd` (an API key), `subscriptionEquivalent` (a subscription login: `cost_usd` is what the API would have charged, and `units` is the ping's tokens, output included, times the `accounting.subscription_weights`) or `unknown`. `estimated` is set on every basis but `usd`. A ping recorded before this field has no `basis` and reads as `usd` |
+| `basis` | what `cost_usd` may be summed with: `usd` (an API key: money), `subscriptionEquivalent` (a subscription login: `cost_usd` is what the API would have charged) or `unknown`. A request's follows its billing mode, the one its savings are priced on; a keep-alive ping's follows the billing mode of the thread's last request, because a ping uses the same credential. A record with no `basis` reads as `usd`: one written before this field, one priced with accounting off, or one from `agentop import` or Praxis mode's `POST /v1/ingest`, which see no credential |
+| `units`, `estimated` | on a keep-alive ping's record only. `units` is a `subscriptionEquivalent` ping's tokens, output included, times the `accounting.subscription_weights`, and `estimated` is set on every basis but `usd` |
 | `thread`, `unattributed_break_usd` | the accountant thread the request belongs to, and the net cost of the cache effects no operator owns (shown, never charged to an operator) |
 | `interaction_usd` | the value of the tokens no operator owns on a rescued request (accountant design §6.2). A keep-alive ping kept the cache warm and an operator also changed the body, so some tokens the client body would have written cold were read instead. Neither the keeper nor the operator owns them. Signed: positive saves. Never charged to an operator and not in `avoided[]`, but counted in the net saving, as the metrics count `llm.savings.interaction.usd`. Basis `usd` only: a request on a subscription has none |
 | `savings_withheld` | set when the accountant's figure failed a gate, so `avoided[]` is empty and `unattributed_break_usd` and `interaction_usd` are 0. The value is the gate (see [Withheld savings](#withheld-savings)). `spends[]` stay |
@@ -760,10 +761,12 @@ credential, never its value, before any plugin can rewrite it (`pipeline.Context
 | `Authorization: Bearer sk-ant-oat…` (a Claude subscription login), or any JWT-shaped bearer (a ChatGPT login, but also a gateway's or Keycloak's token) | `subscriptionEquivalent` |
 | any other bearer (an opaque key), `x-goog-api-key`, or no credential | `unknown` |
 
-So a request that is billed per token can still read as `subscriptionEquivalent` or `unknown`,
-and its saving is then in no dollar total. Two cases: a client that authenticates to a gateway
-with a JWT or an opaque key, and a request that inference-router sends to a server with that
-server's own key, because the basis follows the client's credential, not the server's.
+So a request that is billed per token can still read as `subscriptionEquivalent` or `unknown`, and
+its cost and saving are then in no dollar total. That covers a client that authenticates to a
+gateway with a JWT or an opaque key (#2074), and direct calls to Gemini (`x-goog-api-key`), Bedrock
+(a SigV4 `Authorization`), Azure OpenAI (`api-key`) and Vertex (an opaque `ya29.` bearer), which
+all read as `unknown`. A request that inference-router sends to a server with that server's own key
+takes the basis of that key instead.
 
 **Nothing in `avoided` is spend.** No consumer may add it to a cost, a budget or a usage
 total; a test in `core/cost/usage` asserts the aggregator's totals are unchanged by its
@@ -774,6 +777,9 @@ presence.
 
 | column | what it sums |
 |---|---|
+| `costMicros` | the `cost_usd` of priced requests with basis `usd`, or with no basis. The per-tier mix (`inputCostMicros` … `outputCostMicros`) is theirs too, so it apportions this figure |
+| `costApiEquivalentMicros` | the `cost_usd` of priced requests with basis `subscriptionEquivalent`: what the API would have charged. Shown beside the money as "API equiv", never in a money total. The request still counts in `pricedRequests` |
+| `costUnknownMicros` | the `cost_usd` of priced requests with basis `unknown`: shown as "unknown billing", never added |
 | `avoidedMicros` | the `usd` of applied savings with basis `usd`. Gross, as before the accountant |
 | `penaltyMicros` | their `penaltyUsd`. Net saved is `avoidedMicros − penaltyMicros − keepAliveMicros + interactionMicros`, and may be negative; nothing floors it. The keeper's `rescue` is in `avoidedMicros`, so the pings that earned it come off the net |
 | `interactionMicros` | the records' `interaction_usd`: money, basis `usd`, **signed**. In no operator's figure and not in `avoidedMicros`, but in the net saving. With it, the net saving equals the net of the `llm.savings.*` metrics for the same requests |
@@ -786,13 +792,15 @@ presence.
 
 **Spend in all**, in money, is `costMicros + pluginSpendMicros + keepAliveMicros`. agentop's cost
 headline, its breakdown rows and the TUI's spend figures show `costMicros + keepAliveMicros`: a
-keep-alive ping is billed on the caller's credential like a request. The plugins' model calls stay on
-their own line. The subscription nets (`avoidedUnits − penaltyUnits − keepAliveUnits`, and the API
+keep-alive ping is billed on the caller's credential like a request. Each shows
+`costApiEquivalentMicros` and `costUnknownMicros` beside it, labelled: `$1.20 + $32.16 API equiv`.
+The metrics push counts request dollars on the same rule. The plugins' model calls stay on their
+own line. The subscription nets (`avoidedUnits − penaltyUnits − keepAliveUnits`, and the API
 equivalent net of `keepAliveApiEquivalentMicros`) and the unknown-billing net subtract the pings of
-their own basis the same way. The
-subscription and unknown-billing parts of the plugin and keep-alive spend are beside it, never in
-it: `pluginSpendUnits` and `keepAliveUnits` in usage-limit units, `pluginSpendUnknownMicros` and
-`keepAliveUnknownMicros` in dollars that may or may not have been charged.
+their own basis the same way. The subscription and unknown-billing parts of the plugin and
+keep-alive spend are beside it, never in it: `pluginSpendUnits` and `keepAliveUnits` in usage-limit
+units, `pluginSpendUnknownMicros` and `keepAliveUnknownMicros` in dollars that may or may not have
+been charged.
 
 **`session-budget` counts keep-alive pings; no budget counts plugin model calls.** A keep-alive
 ping and a context operator's model call are sent by the context-guru plugin itself, not through
