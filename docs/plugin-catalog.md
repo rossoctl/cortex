@@ -44,10 +44,13 @@ pipeline:
         config:
           engine:
             preset: xhigh
-            components:
-              toolfilter:
-                remove: []
 ```
+
+The default config has no `toolfilter` block. To stop sending some tool
+definitions, run `agentop tools scan --write ~/.cortex/config.yaml`. It adds the
+list under `components: toolfilter: remove:`. A `toolfilter` block replaces the
+preset's own block, so under preset `ultrahigh` the block needs `defer: auto`
+too. `--write` adds it for you. Do not add an empty `toolfilter` block by hand.
 
 ## Plugins
 
