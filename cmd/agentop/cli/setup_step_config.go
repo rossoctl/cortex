@@ -225,8 +225,10 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	if ibacOn {
 		detail += " · IBAC on (observe)"
 	} else if env.opts.ibac {
-		if c, err := config.Load(cfg); err == nil && keptIBACNote(c) != "" {
-			detail += " · " + keptIBACNote(c)
+		if c, err := config.Load(cfg); err == nil {
+			if note := keptIBACNote(c); note != "" {
+				detail += " · " + note
+			}
 		}
 	}
 	if pinsErr != nil {

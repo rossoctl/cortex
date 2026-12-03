@@ -129,6 +129,21 @@ func TestEnableIBACText_PlacesByPosition(t *testing.T) {
 	}
 }
 
+// config.Load expands ${VAR}, and the raw text that enableIBACText reads is not expanded.
+func TestEnableIBACText_ReadsAChainWithAVarValue(t *testing.T) {
+	t.Setenv("IBAC_TEST_POL", "observe")
+	guru := strings.Replace(ibacGuru, "on_error: enforce", "on_error: ${IBAC_TEST_POL}", 1)
+	out, changed, err := enableIBACText(ibacChainHead + guru)
+	if err != nil || !changed || out != ibacChainHead+ibacEntry+guru {
+		t.Errorf("changed=%v err=%v out =\n%s", changed, err, out)
+	}
+	kept := ibacChainHead + "      - name: ibac\n        on_error: ${IBAC_TEST_POL}\n" + guru
+	loadText(t, kept)
+	if out, changed, err := enableIBACText(kept); err != nil || changed || out != kept {
+		t.Errorf("kept entry: changed=%v err=%v out =\n%s", changed, err, out)
+	}
+}
+
 func TestEnableIBACText_RefusesAChainWithNoParser(t *testing.T) {
 	if _, _, err := enableIBACText(praxisBase + "pipeline:\n  outbound:\n    plugins:\n      - name: tool-prune\n"); err == nil {
 		t.Error("no error for a chain with no parser")

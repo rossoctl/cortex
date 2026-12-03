@@ -22,11 +22,11 @@ const (
 	ibacJudgeModel    = "granite4.2:8b"
 )
 
-// ibacConsent names IBAC in the consent row: it sends typed prompts to the judge.
-const ibacConsent = "IBAC (it sends typed prompts to " + ibacJudgeEndpoint + ")"
+// ibacConsent names IBAC in the consent row: it sends typed prompts and tool calls to the judge.
+const ibacConsent = "IBAC (it sends typed prompts and tool calls to " + ibacJudgeEndpoint + ")"
 
 // ibacPullLine goes under the row when setup turns IBAC on.
-const ibacPullLine = "IBAC judges typed prompts and tool calls with " + ibacJudgeModel + " at " + ibacJudgeEndpoint +
+const ibacPullLine = "IBAC judges requests and tool calls against the typed prompts with " + ibacJudgeModel + " at " + ibacJudgeEndpoint +
 	". Pull the model first: ollama pull " + ibacJudgeModel
 
 // ibacLinked reports whether this cortex has the ibac plugin. Setup runs inside the cortex that
@@ -41,7 +41,7 @@ func enableIBACText(src string) (out string, changed bool, err error) {
 	var doc struct {
 		Pipeline struct {
 			Outbound struct {
-				Plugins []config.PluginEntry `yaml:"plugins"`
+				Plugins []yaml.Node `yaml:"plugins"`
 			} `yaml:"outbound"`
 		} `yaml:"pipeline"`
 	}
@@ -49,11 +49,20 @@ func enableIBACText(src string) (out string, changed bool, err error) {
 	// A src that does not decode is left to SetPluginConfig, which says why.
 	if yaml.Unmarshal([]byte(src), &doc) == nil {
 		// A body reader: it goes directly after the last parser, ahead of every body writer.
+		// Names only: the raw text is not expanded, so a ${VAR} value elsewhere must not stop this.
 		for i, p := range doc.Pipeline.Outbound.Plugins {
-			if p.Name == "ibac" {
+			name := p.Value // a bare name, `- ibac`
+			if p.Kind == yaml.MappingNode {
+				for j := 0; j+1 < len(p.Content); j += 2 {
+					if p.Content[j].Value == "name" {
+						name = p.Content[j+1].Value
+					}
+				}
+			}
+			if name == "ibac" {
 				return src, false, nil
 			}
-			if slices.Contains(contextGuruParsers, p.Name) {
+			if slices.Contains(contextGuruParsers, name) {
 				after = i + 1
 			}
 		}

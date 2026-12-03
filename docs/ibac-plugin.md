@@ -330,8 +330,8 @@ Pull the judge model first: `ollama pull granite4.2:8b`. To use a different
 model, change `judge_model`.
 
 The `ibac` plugin is in the `full` build profile (release tarballs and
-`make dev-install`). A `PROFILE=local` build does not have it, and `setup --ibac`
-refuses to run on such a build.
+`make dev-install`). A `PROFILE=local` build does not have it, and its
+`agentop setup --ibac` refuses to run.
 
 ### Limits
 
