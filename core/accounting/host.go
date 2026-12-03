@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/thinkcount"
 	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/config"
@@ -184,8 +185,10 @@ type Host struct {
 	// (or redacted_thinking data's) accountant.OpaqueKey. Compute records a response's blocks
 	// (recordThinking); end's wire.ParseCounted reads them when the client sends the blocks back,
 	// so the accountant prices each at its own count instead of the fixed price (design D16, #2280
-	// item 4). Bounded and process-wide; see thinkingCounts.
-	thinking *thinkingCounts
+	// item 4). Bounded and process-wide; moved to accountant/host/thinkcount (accountant#150): this
+	// was a verbatim duplicate (core/accounting may not import context-guru's own copy,
+	// boundary_test.go), now the shared package.
+	thinking *thinkcount.Table
 	// observing counts the sink observations still running (observe); Close waits for them.
 	observing sync.WaitGroup
 
@@ -335,7 +338,7 @@ func New(o Options) *Host {
 		stop:         make(chan struct{}),
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
-		thinking:     newThinkingCounts(0),
+		thinking:     thinkcount.NewTable(0),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
@@ -791,7 +794,9 @@ func (h *Host) recordThinking(pctx *pipeline.Context) {
 		return
 	}
 	pipeline.SetState(pctx, thinkingRecordedKey, &thinkingRecorded{})
-	h.thinking.record(inf.ResponseThinking.Opaques, inf.ReasoningTokens)
+	h.thinking.Record(thinkcount.Response{
+		Opaques: inf.ResponseThinking.Opaques, Tokens: inf.ReasoningTokens, HasTokens: true,
+	})
 }
 
 // compute is Compute without the Tier 1 booking of a request it gives no Result.
