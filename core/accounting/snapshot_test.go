@@ -154,7 +154,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	now := pingT0.Add(time.Minute)
 	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	h.siblings.enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, false)
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.sharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := again.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("a restart lost b's sibling entry")
 	}
 }
@@ -179,7 +179,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 		t.Fatal(err)
 	}
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps, false)
+	h.siblings.Enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps)
 
 	prev := snapshotMaxBytes
 	// A file cap whose state budget, by itself, is a couple of threads short of the full state:
@@ -193,7 +193,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: h.now})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.sharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := again.siblings.SharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
 		t.Error("the sibling was starved by an over-cap tracker state")
 	}
 }
@@ -210,9 +210,9 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	fwd, bps := parsed(t, subagentBody("task"))
 	for i := range 20 {
-		h.siblings.enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, false)
+		h.siblings.Enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps)
 	}
-	full, err := json.Marshal(h.siblings.export(now))
+	full, err := json.Marshal(h.siblings.Export(now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,12 +241,106 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
-	if n := again.siblings.len(); n == 0 || n >= 20 {
+	if n := again.siblings.Len(); n == 0 || n >= 20 {
 		t.Errorf("restored siblings = %d, want some but fewer than 20 (trimmed)", n)
 	}
 	// The host's own memory still holds every entry: only the file was trimmed.
-	if n := h.siblings.len(); n != 20 {
+	if n := h.siblings.Len(); n != 20 {
 		t.Errorf("host's own memory holds %d siblings, want all 20", n)
+	}
+}
+
+// TestSnapshot_FileUsesHostSnapshotFormat pins the on-disk shape to accountant/host/snapshot's
+// Payload (savedAt, state, extra.siblings), not core/accounting's own former snapshotFile shape
+// (savedAt, state, top-level siblings). The repo owner approved this format change
+// (accountant#150 phase 6 item 4): see TestSnapshot_UpgradeFromOldFormatKeepsStateLosesSiblings
+// for what a process with an old-format file on disk gets on the one restart that crosses it.
+func TestSnapshot_FileUsesHostSnapshotFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	now := pingT0.Add(time.Minute)
+	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
+	fwd, bps := parsed(t, subagentBody("task"))
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps)
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f map[string]any
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f["siblings"]; ok {
+		t.Errorf("file has a top-level %q key, want siblings nested under extra: %s", "siblings", data)
+	}
+	extra, ok := f["extra"].(map[string]any)
+	if !ok {
+		t.Fatalf("file has no extra object: %s", data)
+	}
+	if _, ok := extra["siblings"]; !ok {
+		t.Errorf("extra has no %q key: %s", "siblings", data)
+	}
+}
+
+// TestSnapshot_UpgradeFromOldFormatKeepsStateLosesSiblings: the repo owner approved a format
+// change (accountant#150 phase 6 item 4) to adopt accountant/host/snapshot.Payload. savedAt and
+// state keep the same JSON keys as core/accounting's former snapshotFile, so a process upgraded
+// in place still restores its priced-request Tracker state from an old-format file (no cold
+// start on the whole state, unlike the plan's original worst case). Only the old file's
+// top-level "siblings" key is lost: encoding/json ignores an object field Payload does not
+// declare, and the new code only reads siblings from Extra["siblings"]. The next save after the
+// restart writes the new shape, so this is a one-time loss on the upgrade restart, not an
+// ongoing one.
+func TestSnapshot_UpgradeFromOldFormatKeepsStateLosesSiblings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accountant-state.json")
+	now := pingT0.Add(time.Minute)
+	h := hostWithState(t, path, func() time.Time { return now })
+	wantState, err := h.trackers.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd, bps := parsed(t, subagentBody("task"))
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps)
+	if err := h.save(); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Rewrite the file in the OLD shape: same savedAt/state keys, siblings at the top level
+	// instead of nested under extra.
+	old := struct {
+		SavedAt  time.Time                         `json:"savedAt"`
+		State    []byte                            `json:"state"`
+		Siblings map[string]map[string]siblingWire `json:"siblings,omitempty"`
+	}{SavedAt: now.UTC(), State: wantState, Siblings: map[string]map[string]siblingWire{"s1": {"b": {}}}}
+	data, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := captureWarn(t)
+	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
+	t.Cleanup(func() { _ = again.Close() })
+	if logs.Len() != 0 {
+		t.Errorf("an old-format file (readable keys) logged a WARN, want silent restore:\n%s", logs)
+	}
+	gotState, err := again.trackers.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotState, wantState) {
+		t.Errorf("tracker state was NOT carried over from the old-format file:\n got %s\nwant %s", gotState, wantState)
+	}
+	if n := again.siblings.Len(); n != 0 {
+		t.Errorf("siblings = %d, want 0: the old file's top-level siblings key is not read by the new format", n)
 	}
 }
 

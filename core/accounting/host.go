@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/cortex/core/accounting/facts"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/config"
@@ -230,8 +231,10 @@ type Host struct {
 	listenerSeq uint64
 
 	// siblings holds each (session, thread)'s last forwarded body, for EntryFacts.SharedWarm
-	// (sibling.go, accountant R54). It has its own lock and is bounded like threadBilling.
-	siblings siblingStore
+	// (sibling.go, accountant R54). It has its own lock and bound (accountant/host/record,
+	// accountant#184 -- this host's own siblingStore moved there for parity with context-guru's
+	// accrec, so both hosts share one Forget/LowerOneHour/Export/Import implementation).
+	siblings record.SiblingStore
 
 	// Test hooks. beforeEnd runs first on the record's goroutine, computeHook just before the
 	// library's Compute, onEnd with the ops the record was given, metaHook with the
@@ -439,7 +442,7 @@ type pending struct {
 	fwdBody    accountant.Body
 	fwdBPs     []accountant.Breakpoint
 	facts      accountant.EntryFacts
-	siblingRef siblingRef
+	siblingRef record.SiblingRef
 
 	computeMu sync.Mutex
 	computed  bool
@@ -719,11 +722,19 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 		f.Provider.ReadSetsTTL = rst(provider, endpoint, route, meta.Model, p.pinged)
 	}
 	// The prefix another thread of the session kept warm: the ping did not keep it alive, so
-	// the rescue leaves it out (accountant R54, #2138). Every request is recorded; the bodies
-	// are compared only when this one carries ping facts, the only time the library reads it.
-	// p.siblingRef lets compute correct or release this request's own entry once its usage is
-	// known (overruleSibling, billedOneHour; context-guru#1603).
-	f.SharedWarm, p.siblingRef = h.siblings.enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
+	// the rescue leaves it out (accountant R54, #2138). Every request is recorded; f.SharedWarm
+	// is read from the result only when this one carries ping facts, the only time the library
+	// reads it (accountant/host/record.SiblingStore.Enter, unlike this host's own former enter,
+	// has no want gate and always compares bodies -- a request with no ping now pays that
+	// comparison too, same as every other request, which only costs CPU, not correctness: the
+	// position it returns is simply never looked at). p.siblingRef lets compute correct or
+	// release this request's own entry once its usage is known (overruleSibling, billedOneHour;
+	// context-guru#1603).
+	pos, ref := h.siblings.Enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs)
+	p.siblingRef = ref
+	if p.pinged {
+		f.SharedWarm = pos
+	}
 	if h.factsHook != nil {
 		h.factsHook(f)
 	}
@@ -880,7 +891,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		// The sibling store holds this request's own 1-hour breakpoints too: they live 5 minutes,
 		// like the request's own entry, so a sibling reading them after this point gets the same
 		// tier the gateway actually billed (context-guru#1603).
-		h.siblings.lowerOneHour(p.siblingRef)
+		h.siblings.LowerOneHour(p.siblingRef)
 	}
 	p.result, p.ok = h.computeSafe(p.req, usage)
 	h.dirty.Store(true)
@@ -1013,7 +1024,7 @@ func (h *Host) release(p *pending, why string) {
 		// rather than wait: release must not add a wait of its own (its own doc comment above).
 		select {
 		case <-p.done:
-			h.siblings.forget(p.siblingRef)
+			h.siblings.Forget(p.siblingRef)
 			h.dirty.Store(true) // the next periodic save persists the correction (review finding)
 		default:
 		}
