@@ -144,13 +144,16 @@ completions. See [`session-api.md`](session-api.md).
 
 Use `ghcr.io/rossoctl/cortex/cortex-extproc`. It holds only `cortex-envoy`, built with
 the `envoy` profile tags, which include `ibac`. It has no Envoy and no shell. Give it
-the args `--config <path>`. It serves gRPC `ext_proc` on `:9090`.
+the args `--config <path>`. It serves gRPC `ext_proc` on `:9090` (the config below
+binds it to `127.0.0.1`).
 
 ### Config
 
 ```yaml
 mode: envoy-sidecar
 listener:
+  ext_proc_addr: 127.0.0.1:9090
+  session_api_addr: 127.0.0.1:9094
   ext_proc_outbound_only: true
   ext_proc_body_mode: full_duplex
   ext_proc_identity_header: "<the requester header that DAM's ext_authz sets>"
@@ -158,6 +161,8 @@ session:
   id_headers: [x-cortex-session, x-platform-session]
   archive:
     dir: "<an absolute path on a volume>"
+stats:
+  address: 127.0.0.1:9093
 pipeline:
   outbound:
     plugins:
@@ -175,6 +180,13 @@ pipeline:
 ```
 
 - `mode: envoy-sidecar`: Cortex runs as Envoy's `ext_proc` server.
+- `listener.ext_proc_addr`, `listener.session_api_addr` and `stats.address`: bind
+  them to `127.0.0.1`. Without these lines, Cortex binds `ext_proc` on `*:9090`, the
+  session API on `*:9094` and the stats server on `*:9093`, on every pod interface. The
+  session API has no authentication. It holds the raw prompts of every agent behind the
+  gateway. On `*:9090`, a pod that reaches the gateway pod can send `ext_proc` traffic
+  with its own identity header and session stamps. Envoy reaches Cortex on `127.0.0.1`
+  (see [The Envoy filter and cluster](#the-envoy-filter-and-cluster)).
 - `listener.ext_proc_outbound_only: true`: the listener runs the outbound pipeline for
   every request and ignores `x-authbridge-direction`. Cortex refuses it when
   `pipeline.inbound` has plugins.
@@ -200,7 +212,7 @@ pipeline:
   `session.archive.enabled` is not false. The archive holds raw prompts and
   completions. Put it on a volume and protect it.
 
-Cortex reads the `listener` and `session` fields above only when it starts.
+Cortex reads the `listener`, `session` and `stats` fields above only when it starts.
 
 ### IBAC
 
