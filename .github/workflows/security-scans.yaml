@@ -13,6 +13,8 @@ name: Security Scans
 
 on:
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     # Markdown cannot trip Trivy or Hadolint; docs-only PRs skip them.
     # Footgun: a filtered-out run reports "Expected" forever if this workflow is
@@ -37,6 +39,7 @@ jobs:
   # ============================================================================
 
   dependency-review:
+    if: github.event.pull_request.draft != true
     name: Dependency Review
     runs-on: ubuntu-latest
     # TODO: Remove continue-on-error after enabling Dependency Graph in
@@ -60,6 +63,7 @@ jobs:
           allow-ghsas: GHSA-f4j7-r4q5-qw2c
 
   shellcheck:
+    if: github.event.pull_request.draft != true
     name: Shell Script Lint
     runs-on: ubuntu-latest
     permissions:
@@ -98,6 +102,7 @@ jobs:
   # ============================================================================
 
   yamllint:
+    if: github.event.pull_request.draft != true
     name: YAML Lint
     runs-on: ubuntu-latest
     permissions:
@@ -146,6 +151,7 @@ jobs:
   # ============================================================================
 
   bandit:
+    if: github.event.pull_request.draft != true
     name: Python Security (Bandit)
     runs-on: ubuntu-latest
     permissions:
@@ -200,6 +206,7 @@ jobs:
   # ============================================================================
 
   hadolint:
+    if: github.event.pull_request.draft != true
     name: Dockerfile Lint (Hadolint)
     runs-on: ubuntu-latest
     permissions:
@@ -232,6 +239,7 @@ jobs:
           ignore: DL3002,DL3007,DL3008,DL3013,DL3015,DL3018,DL3059,DL3062
 
   trivy-fs:
+    if: github.event.pull_request.draft != true
     name: Trivy Filesystem Scan
     runs-on: ubuntu-latest
     permissions:
@@ -260,6 +268,7 @@ jobs:
           format: 'table'
 
   action-pinning:
+    if: github.event.pull_request.draft != true
     name: Verify Action Pinning
     runs-on: ubuntu-latest
     permissions:

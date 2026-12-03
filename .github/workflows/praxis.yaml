@@ -11,6 +11,8 @@ name: Praxis
 
 on:
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
       - "release-*"
@@ -92,6 +94,7 @@ permissions:
 
 jobs:
   rust:
+    if: github.event.pull_request.draft != true
     name: Rust (praxis)
     runs-on: ubuntu-latest
     timeout-minutes: 45

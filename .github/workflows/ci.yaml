@@ -7,6 +7,8 @@ name: CI
 
 on:
   pull_request:
+    # ready_for_review starts the first run of a PR that left draft. Jobs skip while it is a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
       - "release-*"
@@ -31,6 +33,7 @@ permissions:
 
 jobs:
   pre-commit:
+    if: github.event.pull_request.draft != true
     name: Pre-commit Checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -56,6 +59,7 @@ jobs:
   # success, so it does not block a merge. A failure here fails the run. Pre-commit, plugin
   # profiles, Python tests and the tidy check read files from the whole repo, so they always run.
   changes:
+    if: github.event.pull_request.draft != true
     name: Changed paths
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -447,6 +451,7 @@ jobs:
   # disappears from every image. TestEveryPluginIsAccountedFor is the only thing
   # between that and a shipped artifact.
   go-ci-profile-tags:
+    if: github.event.pull_request.draft != true
     name: Go CI (plugin profiles)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -729,6 +734,7 @@ jobs:
         run: sudo -E deploy/proxy-init/test-enforce-redirect.sh
 
   python-test:
+    if: github.event.pull_request.draft != true
     name: Python Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -939,6 +945,7 @@ jobs:
   # replace directives resolve as they do in build.yaml and
   # release-binaries.yaml.
   go-tidy-check:
+    if: github.event.pull_request.draft != true
     name: Verify module graph is tidy
     runs-on: ubuntu-latest
     timeout-minutes: 5
