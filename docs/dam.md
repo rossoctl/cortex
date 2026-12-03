@@ -9,8 +9,8 @@ way.
 | Where Cortex runs | Sees | Blocks |
 |---|---|---|
 | In the agent's VM: the forward proxy, as an openrc user service | The process, the session, the subagent, the model calls, the tools and the bodies | Nothing. The agent is root in its VM, so it can stop or change Cortex |
-| In the gateway pod: `cortex-extproc` as Envoy's `ext_proc`, after `ext_authz` and before the credential injectors | Each model call after TLS, each tool call in the answer, and the hosts that DAM decrypts | Yes. The gateway pod is out of the agent's reach |
-| Both | The VM Cortex stamps `X-Cortex-Session`, `X-Cortex-Proc` and `X-Cortex-Agent`. The gateway Cortex files each request under that session and makes the decisions | As in the gateway. The VM's tag is for records only |
+| In the gateway pod: `cortex-extproc` as Envoy's `ext_proc`, after `ext_authz` and before the credential injectors | Each model call after TLS, each tool call in the answer, and the hosts that DAM decrypts | Yes. The gateway pod is out of the agent's reach. With `failure_mode_allow: true`, traffic passes unchecked when Cortex is down (see [The Envoy filter and cluster](#the-envoy-filter-and-cluster)) |
+| Both | The VM Cortex stamps `X-Cortex-Session`, `X-Cortex-Proc` and `X-Cortex-Agent`. The gateway Cortex files each request under that session and makes the decisions | As in the gateway. The VM's tag selects the session, and IBAC judges against that session's intent. The tag never selects the requester (see [Trust rules](#trust-rules)) |
 
 The gateway has a cost. With `ext_proc_body_mode: full_duplex`, Cortex collects a
 whole SSE answer before it sends it on
@@ -48,10 +48,15 @@ calls. We measured only Claude Code.
 
    ```sh
    #!/sbin/openrc-run
+   supervisor=supervise-daemon
    command=/home/agent/bin/cortex
    command_args="--local"
    supervise_daemon_args="--env HOME=/home/agent"
    ```
+
+   openrc reads `supervise_daemon_args` only with `supervisor=supervise-daemon`.
+   Without that line, `rc-service start` blocks on the foreground `cortex`, and
+   `HOME` is not set.
 
 4. Link it into the default runlevel:
    `ln -s ../../init.d/cortex ~/.config/rc/runlevels/default/cortex`.
@@ -65,6 +70,7 @@ listener:
   stamp_attribution: true                  # only for the third way: both
 tls_bridge:
   passthrough_hosts: []
+  upstream_ca_bundle: /run/platform/ca-certificates.crt
 metrics_push:
   enabled: false
 ```
@@ -84,6 +90,10 @@ metrics_push:
   the package registries are on the built-in passthrough list. To see and tag them,
   bridge every host. The empty list intercepts every host except
   `passthrough_hosts_extra`.
+- `tls_bridge.upstream_ca_bundle`: extra roots that Cortex trusts, together with the
+  system roots, when it opens TLS again to the upstream. The gateway decrypts traffic
+  with DAM's CA. The service gets no `SSL_CERT_FILE`, so without this field Cortex
+  trusts only the system roots. If DAM's CA is not in them, each bridged call fails.
 - `metrics_push.enabled: false`: the built-in local config pushes metrics to
   `cortex-central`. In a DAM VM, that push goes out through the gateway, and DAM's gate
   asks a human to approve it.
@@ -241,8 +251,10 @@ Cortex refuses `trusted_requesters` and `judge_failure` without `refuse_tool_cal
 
 When IBAC cannot rebuild an answer, the client gets `502 ibac.rewrite_failed`. IBAC
 also gives this error for a compressed answer, an answer with a `Content-Encoding`. So
-the answer must reach `ext_proc` uncompressed. We did not measure how DAM's Envoy makes
-sure of that.
+the answer must reach `ext_proc` uncompressed. When IBAC runs, Cortex removes
+`Accept-Encoding` from the request, so the upstream sends the answer uncompressed. The
+502 occurs only when the upstream ignores that, or when an Envoy filter after `ext_proc`
+compresses the answer.
 
 ### The Envoy filter and cluster
 
@@ -256,7 +268,7 @@ injectors. Add the cluster beside it.
     grpc_service:
       envoy_grpc: { cluster_name: cortex_extproc }
       timeout: 30s
-    failure_mode_allow: true         # true: traffic passes when Cortex is down; false: it stops
+    failure_mode_allow: false        # false: traffic stops when Cortex is down; true: it passes unchecked
     message_timeout: 30s
     allow_content_length_header: true
     processing_mode:
@@ -283,9 +295,10 @@ injectors. Add the cluster beside it.
 ```
 
 - `grpc_service`: Envoy calls the `cortex_extproc` cluster, with a 30 s timeout.
-- `failure_mode_allow: true`: when Cortex is down, traffic passes without checks. With
-  `false`, traffic stops when Cortex is down. Choose `false` only if you accept that
-  cost.
+- `failure_mode_allow: false`: when Cortex is down, traffic stops. The agent's calls
+  fail while Cortex restarts. With `true`, traffic passes without checks when Cortex
+  is down, so IBAC blocks nothing during a crash or a restart. Choose `true` only if
+  you accept that gap.
 - `message_timeout: 30s`: how long Envoy waits for Cortex's reply to one message.
 - `allow_content_length_header: true`: without it, Envoy removes `Content-Length`
   before the body comes back from Cortex.
