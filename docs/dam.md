@@ -58,9 +58,11 @@ calls. We measured only Claude Code.
    Without that line, `rc-service start` blocks on the foreground `cortex`, and
    `HOME` is not set.
 
-4. Link it into the default runlevel:
+4. Make it executable: `chmod 755 ~/.config/rc/init.d/cortex`. A new file gets mode
+   0644, and `rc-service` cannot run it.
+5. Link it into the default runlevel:
    `ln -s ../../init.d/cortex ~/.config/rc/runlevels/default/cortex`.
-5. Start it: `rc-service --user cortex start`.
+6. Start it: `rc-service --user cortex start`.
 
 ### Config
 
