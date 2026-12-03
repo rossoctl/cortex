@@ -802,3 +802,60 @@ func TestPortableAsk_OneReaderAnswersEveryQuestion(t *testing.T) {
 		t.Errorf("an answer without a trailing newline: ok=%v asked=%v", ok, asked)
 	}
 }
+
+// TestMain_PortableServeVerifiesTheUpdateInMemory is clawgenti's probe made permanent: Main
+// with the command lines that reach serve -- `cortex --portable`, `cortex --portable --yes`
+// and `cortex serve --portable` -- leaves this package's portableReq at its zero value,
+// because interceptPortable acts only when a command follows --portable. serve is stood
+// in for the way cmd/cortex's serve calls PortableUpdateCheck, answering yes, and the
+// provenance check must still run with the TUF cache in memory.
+func TestMain_PortableServeVerifiesTheUpdateInMemory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the swap is a rename of the running executable, which Windows refuses")
+	}
+	t.Setenv(portable.EnvVar, "")
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	for _, argv := range [][]string{{"--portable"}, {"--portable", "--yes"}, {"serve", "--portable"}} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
+			f.install(t)
+			portableFixedNow(t, now)
+			setPortableVersionForTest(t, "v1.1.0")
+			var inMemory []bool
+			provenanceCheckFn = func(ctx context.Context, _ string, _ []byte, _ string) error {
+				inMemory = append(inMemory, provenanceInMemory(ctx))
+				return fmt.Errorf("stop before the swap")
+			}
+			prevReq := portableReq
+			t.Cleanup(func() { portableReq = prevReq })
+			portableReq = portable.Request{}
+
+			run := t.TempDir()
+			p := portable.PathsFor(filepath.Join(run, portable.DirName))
+			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			prevServe := serve
+			t.Cleanup(func() { serve = prevServe })
+			var out strings.Builder
+			served := false
+			SetServe(func([]string) int {
+				served = true
+				PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+				return 0
+			})
+
+			Main(nil, argv)
+			if !served {
+				t.Fatalf("Main(%q) did not reach serve", argv)
+			}
+			if portableReq.On {
+				t.Logf("note: Main(%q) set portableReq; the check must not depend on it either way", argv)
+			}
+			if len(inMemory) != 1 || !inMemory[0] {
+				t.Errorf("Main(%q): the provenance check ran with in-memory = %v, want [true]: an "+
+					"accepted offer would cache the Sigstore root under ~/.sigstore\n%s", argv, inMemory, out.String())
+			}
+		})
+	}
+}
