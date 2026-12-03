@@ -549,8 +549,8 @@ func (p *boundPricer) Price(model string, _ time.Time, t acmetrics.Tier) (float6
 // operations, caused tokens at the billed size, and re-rates the tokens that stay when the two
 // sizes are on different sides of a price line (rossoctl/cortex#2135). The ledger prices with
 // the same sizes (sizedRates).
-func (p *boundPricer) PriceAt(model string, _ time.Time, t acmetrics.Tier, promptTokens int64) (float64, bool) {
-	return p.rate(model, p.bindingOf(model).endpoint, int(promptTokens), t)
+func (p *boundPricer) PriceAt(model string, _ time.Time, t acmetrics.Tier, req accountant.RequestContext) (float64, bool) {
+	return p.rate(model, p.bindingOf(model).endpoint, int(req.PromptTokens), t)
 }
 
 func (p *boundPricer) bindingOf(model string) binding {

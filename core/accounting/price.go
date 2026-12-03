@@ -113,6 +113,6 @@ type sizedRates struct {
 	endpoint string
 }
 
-func (s sizedRates) PriceAt(model string, _ time.Time, t accountant.Tier, promptTokens int64) (float64, bool) {
-	return tierRate(s.r, s.endpoint, model, int(promptTokens), t)
+func (s sizedRates) PriceAt(model string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
+	return tierRate(s.r, s.endpoint, model, int(req.PromptTokens), t)
 }
