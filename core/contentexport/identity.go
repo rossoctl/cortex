@@ -119,7 +119,10 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 	for _, u := range users {
 		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
 			id.users = append(id.users, u)
-			if len(u) > 6 {
+			// Windows' 8.3 short name ("NICOLA~1") keeps ASCII only, so the pattern is built only
+			// when the first 6 bytes are ASCII: a cut inside a multi-byte letter ("Nicolás") is
+			// invalid UTF-8, which MustCompile would panic on. The user's other rules stay.
+			if len(u) > 6 && isASCII(u[:6]) {
 				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(u[:6])+`~[0-9]`))
 			}
 		}
@@ -420,8 +423,20 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 	return s
 }
 
-func (id *identity) userName(u string) string { return "user-" + id.ps.of(strings.ToLower(u))[:8] }
-func (id *identity) hostName(h string) string { return "host-" + id.ps.of(strings.ToLower(h))[:8] }
+// isASCII reports that s holds only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// userName and hostName take a fixed prefix of a fixed-width digest: of keeps a hex id's length, so
+// a short hex-looking name ("ed", "cafe") would give fewer than 8 digits.
+func (id *identity) userName(u string) string { return "user-" + id.ps.digest(strings.ToLower(u))[:8] }
+func (id *identity) hostName(h string) string { return "host-" + id.ps.digest(strings.ToLower(h))[:8] }
 
 // replaceMatches replaces each match of re through f. A match that starts on a JSON or shell
 // escape's letter ("\n" before "alice@…") keeps that letter: it is the escape's, not the match's.
