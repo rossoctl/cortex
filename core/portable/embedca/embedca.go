@@ -31,6 +31,19 @@
 //     IsCA, key usage and the key match but NOT the validity dates, so an expired CA
 //     would otherwise load without complaint and mint leaves every client rejects.
 //
+// # What the bounds do NOT cover: connections that skip the proxy
+//
+// Bound 2 limits WHO trusts the CA, not WHICH connections of theirs. A process given it
+// (NODE_EXTRA_CA_CERTS, or a bundle in SSL_CERT_FILE and the like) trusts it for every
+// TLS connection it makes, and some skip the proxy: Node's built-in fetch (undici)
+// ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY is set, and a host in NO_PROXY goes
+// direct. For such a connection, anyone on the network path (public Wi-Fi, say) can mint
+// a certificate the process accepts, because the key is public. Measured by huang195 on
+// #2377 with Node 24. A per-directory generated CA does not have this exposure, because
+// its key stays in a 0700 directory. Portable mode accepts it on purpose, for an agent
+// run through `cortex --portable exec`, and the README says so; do not hand this CA to
+// a process that talks to the network directly about anything that matters.
+//
 // # Why the files are base64, and marked
 //
 // A PEM private key in a source tree means one thing to every reader and every scanner

@@ -41,7 +41,7 @@ cat > "$out_dir/ca.crt.b64" <<HDR
 # Subject: CN=${subject#/CN=}
 #
 # Decode with:  grep -v '^#' ca.crt.b64 | base64 -d
-# Regenerate with scripts/gen-ca.sh (read it first: rotating this CA re-points every
+# Regenerate with scripts/dev/gen-portable-ca.sh (read it first: rotating this CA re-points every
 # client configured against the old one).
 HDR
 openssl base64 -in "$tmp/ca.crt" >> "$out_dir/ca.crt.b64"

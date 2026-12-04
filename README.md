@@ -63,10 +63,14 @@ have to be on `PATH`: the commands below call it by its path, so put that path i
 
 ```sh
 mkdir -p ~/cortex && cd ~/cortex       # anywhere you keep tools
-CORTEX_REL=https://github.com/rossoctl/cortex/releases/download/v0.11.0-rc.1/cortex_v0.11.0-rc.1_darwin_arm64.tar.gz
-curl -fsSL "$CORTEX_REL" | tar -xzf - cortex
+tag=v0.11.0-rc.1                       # the release you want
+os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSL "https://github.com/rossoctl/cortex/releases/download/$tag/cortex_${tag}_${os}_${arch}.tar.gz" | tar -xzf - cortex
 CORTEX=~/cortex/cortex
 ```
+
+`os` and `arch` pick this machine's archive: `darwin_arm64` on an Apple silicon Mac,
+`linux_amd64` on x86-64 Linux, and so on.
 
 On Windows, download the `.zip` from the release page, open it with Explorer (or
 `Expand-Archive`), and take `cortex.exe` out of it. In PowerShell, set
@@ -95,8 +99,9 @@ starts. (With `cortex` on your `PATH`, plain `cortex --portable` does the same.)
 
 `cortex --portable` writes **only** `./.cortex-portable/` in the directory you run it
 from: the config, the session history and the cost ledger, and the certificate of the CA
-it signs with. That CA is built into the binary, the same in every copy, and its key is
-never written anywhere. It listens on loopback only, on ports 47800-47804, in the
+it signs with. That CA is built into the binary, the same in every copy. **Its key is
+public**: it is in every copy of the binary (and in this repository, marked as public test
+material), so treat the CA as a test CA. The running binary never writes the key to disk. It listens on loopback only, on ports 47800-47804, in the
 foreground. `Ctrl-C` stops it. Then:
 
 ```sh
@@ -116,12 +121,24 @@ cd ~/sandbox/agent-1                    # nothing of Cortex's in here
 ```
 
 The agent needs to trust the Cortex's CA. When it cannot read the CA file in the
-Cortex's directory, `exec` hands it the CA built into the binary, as a temporary copy
-deleted when the agent exits. `"$CORTEX" --portable env` gives a shell the same CA,
-as a copy in `$TMPDIR` that it can keep. Nothing is written in the agent's directory. If that
-Cortex signs with another CA (a directory made by an older release), `exec` asks before
-it fetches that CA from it; `--fetch-ca` answers yes for a script. Outside portable mode,
-`exec` offers to save an installed Cortex's CA as `./cortex-ca.crt` for later runs.
+Cortex's directory, `exec` hands it a copy, deleted when the agent exits: the CA built
+into the binary when that Cortex uses it, and otherwise that Cortex's own, read from it.
+`"$CORTEX" --portable env` gives a shell the same CA, as a copy it can keep. The copies go
+in a private directory of yours under `$TMPDIR`, or, where `$TMPDIR` cannot be written
+(a sandbox limited to one directory), as `.cortex-ca-*` dotfiles in the working directory.
+Only a Cortex of your own user is used: on a machine with other users, one of theirs
+answering on these ports is refused.
+
+**What trusting the built-in CA costs.** Its key is public, so a process that trusts it
+can be fooled by anyone on its network path for any connection that does not go through
+the proxy. Node's built-in `fetch`, for one, ignores `HTTPS_PROXY` unless
+`NODE_USE_ENV_PROXY=1` is set. Portable mode is for trying Cortex with an agent; do not
+use it for a process whose direct connections carry anything that matters.
+
+If `~/.claude/settings.json` sets the CA paths (as `cortex configure claude-code enable`
+does), Claude Code applies them over its environment. `exec -- claude` passes its own with
+`--settings`, which wins, and says so. If the bridge still cannot read an agent's traffic,
+`exec` says so when the agent exits.
 
 **A copy named `cortex-portable` is always portable.** Run `cp cortex cortex-portable`.
 Then `cortex-portable` starts, `cortex-portable exec -- claude` sends an agent through it,

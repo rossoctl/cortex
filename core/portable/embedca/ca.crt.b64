@@ -4,7 +4,7 @@
 # Subject: CN=cortex-portable PUBLIC TEST CA - DO NOT TRUST
 #
 # Decode with:  grep -v '^#' ca.crt.b64 | base64 -d
-# Regenerate with scripts/gen-ca.sh (read it first: rotating this CA re-points every
+# Regenerate with scripts/dev/gen-portable-ca.sh (read it first: rotating this CA re-points every
 # client configured against the old one).
 LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJ0VENDQVZxZ0F3SUJBZ0lV
 SWJOS0hESjF2cklRRVk3cU5hdmJSSGl6c1Fzd0NnWUlLb1pJemowRUF3SXcKT0RF
