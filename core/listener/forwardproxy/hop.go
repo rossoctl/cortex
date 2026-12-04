@@ -154,7 +154,7 @@ func (s *Server) hopDo(w http.ResponseWriter, r *http.Request, pctx *pipeline.Co
 	r.Header.Set(headerToken, h.token)
 	r.Header.Set(headerRequestID, pctx.RequestID())
 	r.Header.Set(attribution.HeaderAttribution, wire.Encode())
-	// Dial a copy: r.URL keeps the destination, which the refusals below name.
+	// Dial a copy: r.URL keeps the destination, which a refusal names.
 	hr, u := *r, *r.URL
 	u.Scheme, u.Host = "http", h.gateway
 	hr.URL = &u
