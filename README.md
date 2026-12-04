@@ -144,10 +144,25 @@ an existing directory, delete just that file and start with the new base. The co
 made again, and the session history, cost ledger and CA beside it are kept.
 
 **Updates are offered, never installed unattended.** No package manager stands behind a
-portable binary, so it looks for a newer release about once a day and **offers** it.
-`"$CORTEX" --portable update --check` answers for a script, and `--force` installs now. It
-will not replace an installed cortex (the one on your `PATH`, or `~/.local/bin/cortex`):
-`cortex update` updates an install.
+portable binary, so about once a day a run looks for a newer release and **offers** it. A
+release is offered only once it is 6 hours old, so one that might still be withdrawn
+does not reach you. To update by hand:
+
+```sh
+"$CORTEX" --portable update --check     # exit 0: current; 10: a newer release is out
+"$CORTEX" --portable update             # install the newest release, after asking
+"$CORTEX" --portable update --list      # the published releases, newest first
+"$CORTEX" --portable update --to v0.11.0-rc.1   # one exact release, older or a candidate
+"$CORTEX" --portable update --force     # no question and no 6-hour wait (CI, a retry)
+```
+
+It checks the download's SHA-256 against the release's `checksums.txt` and its build
+provenance against the release workflow, then replaces the binary at `$CORTEX`, keeping
+the previous one as `$CORTEX-old`. It writes nothing outside the portable directory
+except that binary. A `"$CORTEX" --portable` already running keeps the old version until
+you restart it. It will not replace an installed cortex (the one on your `PATH`, or
+`~/.local/bin/cortex`): `cortex update` updates an install. On Windows, run it as
+`& $CORTEX --portable update`.
 
 | | Portable | Installed |
 |---|---|---|
