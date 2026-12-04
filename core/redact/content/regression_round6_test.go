@@ -94,6 +94,32 @@ func TestRound6_CookieLabelBesideAToken(t *testing.T) {
 	}
 }
 
+// From the #2369 reviews: a value is read under each secret-naming label in turn, so the order of
+// the labels, or a cookie or token label beside another, never loses a rule that redacts it.
+//   - A single cookie: its value is one bare value, not pairs, and its sibling names it.
+//   - A password label beside a Cookie label.
+//   - A seed phrase beside a "token" label, which ranks above it: the seed-phrase check still runs.
+func TestRound6_EverySiblingLabelIsTried(t *testing.T) {
+	tok := mixed(40)
+	pw := hntPassword() + "9"
+	phrase := "abandon ability able about above absent absorb abstract absurd abuse access accident"
+	for _, c := range []struct{ a, b, value, secret string }{
+		{`"name":"auth_token"`, `"type":"cookie"`, tok, tok},
+		{`"name":"session_token"`, `"type":"Set-Cookie"`, tok, tok},
+		{`"name":"password"`, `"type":"Cookie"`, pw, pw},
+		{`"type":"seed_phrase"`, `"name":"token"`, phrase, "absurd abuse"},
+	} {
+		for _, in := range []string{
+			`{` + c.a + `,` + c.b + `,"value":"` + c.value + `"}`,
+			`{` + c.b + `,` + c.a + `,"value":"` + c.value + `"}`,
+		} {
+			if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), c.secret) {
+				t.Errorf("%s: leaked: %s", in, out)
+			}
+		}
+	}
+}
+
 // What the round-6 fixes must keep.
 func TestRound6_Kept(t *testing.T) {
 	checkCases(t, nil, []string{
