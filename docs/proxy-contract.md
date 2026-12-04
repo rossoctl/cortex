@@ -168,7 +168,7 @@ config in `stats.*`, so the reloader also refuses every later reload of the file
 | `cortex --local --supervise` | cortex setup without a service (`cmd/agentop/cli/setup_unsupervised.go`) | Runs `~/.cortex/config.yaml` under the supervisor. It writes the built-in config there first only when the file is absent. `cortex` writes the pid to `~/.cortex/proxy.pid` and the output to `~/.cortex/proxy.log` |
 | `cortex serve --supervise --config <path>` | the launchd plist (`cmd/agentop/cli/cmd_service_platform.go`) | The parent starts a child with the same arguments, without `--supervise`, and restarts it when it exits (`runSupervisor` in `cmd/cortex/supervise.go`) |
 | `cortex serve --config <path>` | the systemd unit, when `praxis.enabled` is unset (`cmd/agentop/cli/cmd_service_platform.go`) | Runs the proxy with no supervisor. systemd restarts it (`Restart=on-failure`) |
-| `cortex serve --supervise --config <path>` | the systemd unit, when `praxis.enabled` is set (`cmd/agentop/cli/cmd_service_platform.go`) | As the launchd row: the parent supervises a child that runs without `--supervise`, so the gateway it starts is stopped with the proxy |
+| `cortex serve --supervise --config <path>` | the systemd unit, when `praxis.enabled` is set (`cmd/agentop/cli/cmd_service_platform.go`) | As the launchd row: the parent supervises a child that runs without `--supervise`. Only the supervisor starts `cortex-gateway` and writes `gateway.token` (`cmd/cortex/supervise.go`), so without it praxis mode has no gateway |
 
 **The flags-only form is the same thing, and is permanent.** A first argument that
 starts with `-` runs the proxy, with no warning: `cortex --config X` is
