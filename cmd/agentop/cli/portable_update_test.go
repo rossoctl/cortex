@@ -1123,14 +1123,60 @@ func TestPortableInvokedPath_FindsTheLinkThroughPATH(t *testing.T) {
 	if err := os.WriteFile(decoy, []byte("not yours"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := portableInvokedPath(portable.ExecutableName)
+	got, found := portableInvokedPath(portable.ExecutableName)
 	gotReal, _ := filepath.EvalSymlinks(filepath.Dir(got))
 	wantReal, _ := filepath.EvalSymlinks(bin)
-	if filepath.Base(got) != portable.ExecutableName || gotReal != wantReal {
-		t.Errorf("portableInvokedPath(%q) = %q, want the link in %s (not ./%s, and not the target)",
-			portable.ExecutableName, got, bin, portable.ExecutableName)
+	if !found || filepath.Base(got) != portable.ExecutableName || gotReal != wantReal {
+		t.Errorf("portableInvokedPath(%q) = (%q, %v), want the link in %s (not ./%s, and not the target)",
+			portable.ExecutableName, got, found, bin, portable.ExecutableName)
 	}
-	if rel := portableInvokedPath("./" + portable.ExecutableName); !filepath.IsAbs(rel) {
+	if rel, _ := portableInvokedPath("./" + portable.ExecutableName); !filepath.IsAbs(rel) {
 		t.Errorf("a relative argv0 stayed relative: %q", rel)
+	}
+}
+
+// TestPortableInvokedPath_ARelativePATHEntry. PATH=bin finds bin/cortex-portable with
+// exec.ErrDot, and that is still the file that ran: the path is made absolute, not
+// dropped for ./cortex-portable, where a different file of that name would be the one
+// the advice's `rm` deletes. A name the lookup does not find has no known path, and the
+// refusal then prints no command that deletes anything.
+func TestPortableInvokedPath_ARelativePATHEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX links and PATH lookup")
+	}
+	work := t.TempDir()
+	t.Chdir(work)
+	bin := filepath.Join(work, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(bin, portable.ExecutableName)
+	if err := os.WriteFile(link, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // an executable stand-in
+		t.Fatal(err)
+	}
+	decoy := filepath.Join(work, portable.ExecutableName)
+	if err := os.WriteFile(decoy, []byte("not yours"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "bin")
+	got, found := portableInvokedPath(portable.ExecutableName)
+	gotReal, _ := filepath.EvalSymlinks(got)
+	wantReal, _ := filepath.EvalSymlinks(link)
+	if !found || !filepath.IsAbs(got) || gotReal != wantReal {
+		t.Errorf("portableInvokedPath(%q) with PATH=bin = (%q, %v), want %s", portable.ExecutableName, got, found, link)
+	}
+
+	// Not on PATH at all: no path is known, and the refusal deletes nothing.
+	t.Setenv("PATH", t.TempDir())
+	if _, found := portableInvokedPath(portable.ExecutableName); found {
+		t.Errorf("portableInvokedPath(%q) claimed a path for a name PATH does not hold", portable.ExecutableName)
+	}
+	prevArgs, prevSelf := os.Args, portableSelfPathFn
+	t.Cleanup(func() { os.Args, portableSelfPathFn = prevArgs, prevSelf })
+	os.Args = []string{portable.ExecutableName}
+	portableSelfPathFn = func() string { return "/work/bin/cortex" }
+	why := portableUpdateRefusal()
+	if why == "" || strings.Contains(why, "rm ") {
+		t.Errorf("the refusal for a link with no known path = %q, want one with no `rm`", why)
 	}
 }

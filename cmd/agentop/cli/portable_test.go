@@ -495,24 +495,43 @@ func TestPortableExplicitEndpoint(t *testing.T) {
 	}
 }
 
-// TestPortableObserveKubernetes: `observe --kubernetes` watches a cluster and needs no
-// instance here, so Main lets it through the no-instance refusal. The last occurrence
-// decides, `=false` is off, and a --kubernetes after `--` is not observe's flag.
-func TestPortableObserveKubernetes(t *testing.T) {
+// TestPortableNeedsNoInstance: observe's args are read as its flag parser reads them.
+// Parsing stops at the first positional argument, so an --endpoint or --kubernetes after
+// one is not a flag, and the no-instance refusal applies. The last occurrence decides,
+// `=false` is off, and help prints anywhere.
+func TestPortableNeedsNoInstance(t *testing.T) {
 	for args, want := range map[string]bool{
+		"--endpoint=http://127.0.0.1:12345":             true,
+		"--endpoint http://127.0.0.1:12345":             true,
+		"unexpected --endpoint=http://127.0.0.1:12345":  false,
+		"--endpoint=http://127.0.0.1:12345 unexpected":  true,
+		"--endpoint=http://127.0.0.1:12345 --endpoint=": false,
+		"--endpoint=":                     false,
 		"--kubernetes":                    true,
 		"-kubernetes":                     true,
 		"--kubernetes=true":               true,
 		"--kubernetes=false":              false,
 		"--kubernetes --kubernetes=false": false,
 		"--kubernetes=false --kubernetes": true,
-		"--kubernetes=maybe":              false,
+		"unexpected --kubernetes":         false,
 		"-- --kubernetes":                 false,
-		"--endpoint=":                     false,
+		"--prefs x":                       false,
 		"":                                false,
+		"-h":                              true,
+		"--help":                          true,
 	} {
-		if got := portableObserveKubernetes(strings.Fields(args)); got != want {
-			t.Errorf("portableObserveKubernetes(%q) = %v, want %v", args, got, want)
+		if got := portableNeedsNoInstance("observe", strings.Fields(args)); got != want {
+			t.Errorf("portableNeedsNoInstance(observe, %q) = %v, want %v", args, got, want)
+		}
+	}
+	// exec and env keep the token scan: exec refuses a positional argument before --.
+	for args, want := range map[string]bool{
+		"--cortex-stats-url http://127.0.0.1:47902/ -- claude": true,
+		"-- claude --cortex-stats-url x":                       false,
+		"--kubernetes -- claude":                               false,
+	} {
+		if got := portableNeedsNoInstance("exec", strings.Fields(args)); got != want {
+			t.Errorf("portableNeedsNoInstance(exec, %q) = %v, want %v", args, got, want)
 		}
 	}
 }

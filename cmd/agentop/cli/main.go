@@ -316,8 +316,7 @@ func Main(prefix, args []string) int {
 			// answer kept: a second read later could fail or see another start's rewrite.
 			ports, err := portableResolvePorts()
 			switch {
-			case errors.Is(err, errNoPortableInstance) &&
-				(portableExplicitEndpoint(args[1:]) || args[0] == "observe" && portableObserveKubernetes(args[1:])):
+			case errors.Is(err, errNoPortableInstance) && portableNeedsNoInstance(args[0], args[1:]):
 				// The command named its endpoint, asked for its help, or is an observe of a
 				// cluster, which needs no local instance; nothing to discover.
 			case err != nil:

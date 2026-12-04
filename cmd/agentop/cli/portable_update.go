@@ -249,7 +249,16 @@ func portableUpdateRefusal() string {
 	if portable.IsPortableExecutable(self) {
 		return ""
 	}
-	link := portableInvokedPath(os.Args[0])
+	link, found := portableInvokedPath(os.Args[0])
+	if !found {
+		// No path for the link that is known to be the one that ran, so no `rm`: a guess
+		// could name a different file of that name, and the advice would delete it.
+		return fmt.Sprintf("%s is a link to %s, and an update replaces the link's target: it would "+
+			"leave %s-old, which is not a portable binary, and if %s is an installed cortex it would "+
+			"replace that one. Use a copy instead of a link: remove the %s link you ran, copy %s "+
+			"in its place, and update the copy",
+			os.Args[0], self, self, self, filepath.Base(os.Args[0]), self)
+	}
 	return fmt.Sprintf("%s is a link to %s, and an update replaces the link's target: it would "+
 		"leave %s-old, which is not a portable binary, and if %s is an installed cortex it would "+
 		"replace that one. Use a copy instead of a link (%s), and update the copy",
@@ -295,20 +304,28 @@ func portableInstalledBinary(self string) string {
 }
 
 // portableInvokedPath is the absolute path of the file argv0 names -- the LINK itself,
-// not what it resolves to. A bare name found through PATH (`cortex-portable`) is looked
-// up there: the advice built from it runs `rm`, and a relative name would act on a file
-// of that name in the current directory instead.
-func portableInvokedPath(argv0 string) string {
+// not what it resolves to -- and whether it is known. A bare name (`cortex-portable`) is
+// looked up in PATH: the advice built from it runs `rm`, and a relative name would act on
+// a file of that name in the current directory instead.
+//
+// A RELATIVE PATH entry (PATH=bin) is still the file that ran: LookPath returns it with
+// exec.ErrDot, which is a refusal to RUN a binary found through the current directory,
+// not a doubt about where it is. It is made absolute like any other. When the lookup
+// finds nothing, the path is not known, and the caller prints no command that deletes.
+func portableInvokedPath(argv0 string) (string, bool) {
 	p := argv0
 	if !strings.ContainsRune(argv0, filepath.Separator) && !strings.ContainsRune(argv0, '/') {
-		if found, err := exec.LookPath(argv0); err == nil {
-			p = found
+		found, err := exec.LookPath(argv0)
+		if found == "" || (err != nil && !errors.Is(err, exec.ErrDot)) {
+			return argv0, false
 		}
+		p = found
 	}
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p, false
 	}
-	return p
+	return abs, true
 }
 
 // portableLinkToCopy is the command that turns the link at link into a copy of target.

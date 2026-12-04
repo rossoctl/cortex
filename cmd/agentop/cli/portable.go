@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -135,9 +134,10 @@ func portablePorts() portable.Ports {
 // Cortex has run: a refusal, unless the command named its endpoint explicitly.
 var errNoPortableInstance = errors.New("no portable Cortex has run in this directory")
 
-// portableExplicitEndpoint reports whether args need no discovered endpoint: they name
-// the proxy's endpoint themselves (exec's --cortex-stats-url, observe's --endpoint), or
-// they ask for the command's help, which must print in a directory with no instance too.
+// portableExplicitEndpoint reports whether exec's args need no discovered endpoint: they
+// name the proxy's endpoint themselves (--cortex-stats-url), or they ask for the
+// command's help, which must print in a directory with no instance too. observe's args
+// are parsed instead (portableNeedsNoInstance).
 //
 // An endpoint flag counts only with a NON-EMPTY value: `--endpoint=` is parsed as absent,
 // and the command would then go looking on the default block after all.
@@ -175,31 +175,30 @@ func portableExplicitEndpoint(args []string) bool {
 	return false
 }
 
-// portableObserveKubernetes reports whether observe's args turn on --kubernetes, which
-// watches a cluster and needs no local instance. The LAST occurrence decides, as the flag
-// parser's does, and `--kubernetes=false` is off. portableObserveLocal still keeps the
-// default block from being probed: with no instance here it answers "".
-func portableObserveKubernetes(args []string) bool {
-	on := false
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if !strings.HasPrefix(a, "-") {
-			continue
-		}
-		parts := strings.SplitN(a, "=", 2)
-		if strings.TrimLeft(parts[0], "-") != "kubernetes" {
-			continue
-		}
-		if len(parts) == 1 {
-			on = true
-			continue
-		}
-		v, err := strconv.ParseBool(parts[1])
-		on = err == nil && v
+// portableNeedsNoInstance reports whether cmd's args let it run with no portable instance
+// in this directory.
+//
+// observe's are PARSED, with observe's own flags (registerObserveFlags), so the answer is
+// the parser's: flag.Parse stops at the first positional argument, and an --endpoint or
+// --kubernetes after one is not a flag at all. A token scan counted it, and `observe x
+// --endpoint=URL` reached the cluster picker with no instance. A parse error is let
+// through: observe parses the same flags and exits 2 on the same error before it looks
+// for anything.
+//
+// exec and env keep portableExplicitEndpoint: exec cuts at -- and refuses any positional
+// argument before it, so a flag after a positional never runs there.
+func portableNeedsNoInstance(cmd string, args []string) bool {
+	if cmd != "observe" {
+		return portableExplicitEndpoint(args)
 	}
-	return on
+	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	f := registerObserveFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return true // --help, or an error observe itself reports
+	}
+	return strings.TrimSpace(*f.endpoint) != "" || *f.kubernetes
 }
 
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
