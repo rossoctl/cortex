@@ -58,6 +58,31 @@ func TestIdentity_HomePathsInEverySpelling(t *testing.T) {
 	}
 }
 
+// From the bot review: a user or host name that is all hex ("ed", "abc", "1234", "cafe") gave a
+// pseudonym of its own short length, and its 8-digit prefix panicked; a user name whose 6th byte
+// falls inside a letter ("Nicolás") made the 8.3 short-name pattern invalid UTF-8, and its
+// MustCompile panicked. Both before any line was written.
+func TestIdentity_ShortHexAndAccentedNamesDoNotPanic(t *testing.T) {
+	for _, in := range []string{`{"p":"/home/ed/src"}`, `{"p":"/home/abc/x"}`, `{"p":"C:\\Users\\dad\\x"}`, `{"p":"/home/1234/x"}`} {
+		counts := map[string]int{}
+		out := testIdentity().apply([]byte(in), counts)
+		if !json.Valid(out) || counts["user"] == 0 || !bytes.Contains(out, []byte("user-")) {
+			t.Errorf("%s -> %s (%v)", in, out, counts)
+		}
+	}
+	idn := identityFor(t, IdentityConfig{Users: []string{"Nicolás", "Kristóf"}, Hosts: []string{"cafe", "abc123"}})
+	in := `{"p":"/home/Nicolás/x","q":"C:\\Users\\Kristóf\\y","h":"built on cafe and abc123"}`
+	out := string(idn.apply([]byte(in), map[string]int{}))
+	for _, name := range []string{"Nicolás", "Kristóf", "cafe", "abc123"} {
+		if strings.Contains(out, name) {
+			t.Errorf("%s -> %s: %q survived", in, out, name)
+		}
+	}
+	if strings.Count(out, "host-") != 2 {
+		t.Errorf("%s -> %s: want two host- pseudonyms", in, out)
+	}
+}
+
 func TestIdentity_UserAndHostAsWordsAndEmails(t *testing.T) {
 	idn := testIdentity()
 	in := `{"t":"owner AzureAD+ALICEJOHNSON on DESKTOP-K4F2TKRP\nalicejohnson's repo, mail alice.j@corp.example.net or me@us.ibm.com; Co-Authored-By: Claude <noreply@anthropic.com>; see git@github.ibm.com:org/repo and https://w3.ibm.com/x"}`
