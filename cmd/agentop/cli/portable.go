@@ -405,6 +405,10 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	if *list {
 		return portableListReleases(ctx, stdout, stderr)
 	}
+	if why := portableUpdateRefusal(); why != "" && !*check {
+		_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update: ")+why)
+		return 1
+	}
 	if *check {
 		tag, why := portableOfferableRelease(ctx, version)
 		if why == portableNoReleaseList {

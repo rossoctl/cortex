@@ -588,3 +588,29 @@ func TestPortableFlag_HelpIsThePortableUsage(t *testing.T) {
 		t.Errorf("plain cortex --help is no longer the root usage:\n%s", out)
 	}
 }
+
+// TestPortableNamed_ALinkRefusesToUpdateItself, through the real binary under the
+// symlinked name: os.Executable resolves the link to the built "cortex", so an update
+// would replace that and keep a non-portable cortex-old. It must refuse before anything
+// is downloaded, and say to use a copy.
+func TestPortableNamed_ALinkRefusesToUpdateItself(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("portableNamedBinary is a hard link on Windows, which resolves to itself")
+	}
+	named := portableNamedBinary(t)
+	cmd := exec.Command(named, "update", "--to", "v9.9.9", "--force")
+	cmd.Dir = t.TempDir()
+	home := t.TempDir()
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home,
+		"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+	out, _ := cmd.CombinedOutput()
+	if cmd.ProcessState.ExitCode() != 1 {
+		t.Errorf("update through a link exited %d, want 1:\n%s", cmd.ProcessState.ExitCode(), out)
+	}
+	if !strings.Contains(string(out), "Use a copy instead of a link") {
+		t.Errorf("the refusal does not say to use a copy:\n%s", out)
+	}
+	if strings.Contains(string(out), "Downloading") {
+		t.Errorf("the update started downloading before refusing:\n%s", out)
+	}
+}

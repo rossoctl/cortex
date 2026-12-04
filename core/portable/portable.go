@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -249,11 +250,45 @@ const FlagCommand = "cortex --" + FlagName
 // from a download directory has no cortex-portable on PATH, so advice spelled with the
 // bare name would fail as copied. The shell hands argv[0] over exactly as typed, which is
 // also why a binary found through PATH gets the bare name and nothing longer.
+//
+// Shell-quoted when it needs to be: the spelling goes into copy-paste advice such as
+// eval "$(cortex --portable env)", and a typed path with a space in it
+// (/Users/Jane Doe/Downloads/cortex-portable) would break when pasted.
 func Command(argv0 string) string {
 	if IsPortableExecutable(argv0) {
-		return argv0
+		return shellQuote(argv0)
 	}
 	return FlagCommand
+}
+
+// ShellWord is s quoted as one shell word for copy-paste advice (see shellQuote).
+func ShellWord(s string) string { return shellQuote(s) }
+
+// shellQuote is s as a POSIX shell word: unchanged when every byte is one the shell takes
+// literally, and otherwise single-quoted, each embedded single quote closed, escaped and
+// reopened. On Windows a path is full of backslashes and neither cmd nor PowerShell reads
+// single quotes the same way, so there it is double-quoted only when it holds a space.
+func shellQuote(s string) string { return shellQuoteFor(runtime.GOOS, s) }
+
+func shellQuoteFor(goos, s string) string {
+	if goos == "windows" {
+		if strings.ContainsAny(s, " \t") {
+			return `"` + s + `"`
+		}
+		return s
+	}
+	safe := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("_-./~@%+=:,", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Spell is s with every FlagCommand in it spelled the way Command(argv0) spells it.

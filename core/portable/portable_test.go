@@ -839,3 +839,26 @@ func TestSpellFormat_KeepsAPercentInThePathLiteral(t *testing.T) {
 		t.Errorf("SpellFormat under an ordinary name changed the format: %q", f)
 	}
 }
+
+// TestCommand_QuotesAPathThatWouldNotSurviveAPaste. The spelling goes into copy-paste
+// advice (eval "$(cortex --portable env)"), so a typed path with a space or another shell
+// metacharacter is quoted; a plain one is left alone.
+func TestCommand_QuotesAPathThatWouldNotSurviveAPaste(t *testing.T) {
+	for _, c := range []struct{ goos, in, want string }{
+		{"darwin", "/Users/Jane Doe/Downloads/cortex-portable", `'/Users/Jane Doe/Downloads/cortex-portable'`},
+		{"linux", "/tmp/it's/cortex-portable", `'/tmp/it'\''s/cortex-portable'`},
+		{"linux", "./cortex-portable", "./cortex-portable"},
+		{"linux", "~/bin/cortex-portable", "~/bin/cortex-portable"},
+		{"windows", `C:\Users\Jane Doe\cortex-portable.exe`, `"C:\Users\Jane Doe\cortex-portable.exe"`},
+		{"windows", `C:\bin\cortex-portable.exe`, `C:\bin\cortex-portable.exe`},
+	} {
+		if got := shellQuoteFor(c.goos, c.in); got != c.want {
+			t.Errorf("shellQuoteFor(%s, %q) = %s, want %s", c.goos, c.in, got, c.want)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if got := Command("/Users/Jane Doe/Downloads/cortex-portable"); got != `'/Users/Jane Doe/Downloads/cortex-portable'` {
+			t.Errorf("Command did not quote a path with a space: %s", got)
+		}
+	}
+}

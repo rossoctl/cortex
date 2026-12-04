@@ -106,6 +106,11 @@ func PortableUpdateCheck(stdout io.Writer, stdin io.Reader, p portable.Paths, un
 	if !portableStampIsDue(p.Stamp) {
 		return 0, false
 	}
+	if why := portableUpdateRefusal(); why != "" {
+		// No offer at all: accepting it would do the harm the refusal describes.
+		_, _ = fmt.Fprintf(stdout, "Update check skipped: %s\n", why)
+		return 0, false
+	}
 	// (1) BEFORE the request.
 	portableWriteStamp(p.Stamp)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -200,6 +205,38 @@ func portableOfferableRelease(ctx context.Context, self string) (tag, why string
 			"it is withdrawn", latest, age.Round(time.Minute), portableReleaseWait)
 	}
 	return latest, ""
+}
+
+// portableUpdateRefusal is why this binary must not update itself, or "".
+//
+// A binary RUN AS cortex-portable but resolving to something else is a LINK. The update
+// replaces what the link resolves to and keeps it as <target>-old, and neither carries the
+// portable name: the "-old" rollback the update names would be an ordinary cortex, whose
+// exec, viewer and update all act on an install. And a link to an INSTALLED cortex
+// (ln -s "$(command -v cortex)" ~/bin/cortex-portable) would replace the installed binary
+// under its running service. A copy has neither problem, so that is what this asks for.
+func portableUpdateRefusal() string {
+	if !portable.IsPortableExecutable(os.Args[0]) {
+		return ""
+	}
+	self := portableSelfPath()
+	if portable.IsPortableExecutable(self) {
+		return ""
+	}
+	return fmt.Sprintf("%s is a link to %s, and an update replaces the link's target: it would "+
+		"leave %s-old, which is not a portable binary, and if %s is an installed cortex it would "+
+		"replace that one. Use a copy instead of a link (%s), and update the copy",
+		os.Args[0], self, self, self, portableLinkToCopy(os.Args[0], self))
+}
+
+// portableLinkToCopy is the command that turns the link at link into a copy of target.
+//
+// The link is REMOVED FIRST. cp writes through a symlink to its target, so `cp target
+// link` onto an existing link copies the file onto itself ("are identical (not copied)")
+// and leaves the link in place.
+func portableLinkToCopy(link, target string) string {
+	return "rm " + portable.ShellWord(link) + " && cp " + portable.ShellWord(target) + " " +
+		portable.ShellWord(link)
 }
 
 // portableSelfPath is this executable, resolved. The binary is usually NOT on PATH in

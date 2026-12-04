@@ -873,3 +873,109 @@ func TestMain_PortableServeVerifiesTheUpdateInMemory(t *testing.T) {
 		})
 	}
 }
+
+// TestPortableUpdate_RefusesThroughALinkToANonPortableBinary. Run as cortex-portable but
+// resolving to cortex, the binary is a link: the update would replace the link's TARGET and
+// keep it as cortex-old, which is not portable, and a link to an installed cortex would
+// replace the installed binary. Both the deliberate update and the startup offer refuse;
+// a copy named cortex-portable updates as before.
+func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
+	f.install(t)
+	portableFixedNow(t, now)
+	setPortableVersionForTest(t, "v1.1.0")
+	prevArgs, prevSelf := os.Args, portableSelfPathFn
+	t.Cleanup(func() { os.Args, portableSelfPathFn = prevArgs, prevSelf })
+
+	for _, c := range []struct {
+		name, self string
+		refused    bool
+	}{
+		{"a link to a cortex beside it", "/work/bin/cortex", true},
+		{"a link to an installed cortex", "/usr/local/bin/cortex", true},
+		{"a copy named cortex-portable", "/home/u/bin/cortex-portable", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := t.TempDir()
+			t.Chdir(run)
+			os.Args = []string{"/home/u/bin/cortex-portable"}
+			self := c.self
+			portableSelfPathFn = func() string { return self }
+			f.provenanceChecked = nil
+
+			got := portableUpdateRefusal()
+			if (got != "") != c.refused {
+				t.Fatalf("portableUpdateRefusal() = %q, want refused=%v", got, c.refused)
+			}
+			if !c.refused {
+				return
+			}
+			if !strings.Contains(got, "Use a copy instead of a link") {
+				t.Errorf("the refusal does not say to use a copy: %s", got)
+			}
+			var out, errOut strings.Builder
+			if code := runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut); code != 1 {
+				t.Errorf("update through %s: exit %d, want 1\n%s", c.name, code, errOut.String())
+			}
+			p := portable.PathsFor(filepath.Join(run, portable.DirName))
+			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+			if !strings.Contains(out.String(), "Update check skipped") {
+				t.Errorf("the startup offer ran through %s:\n%s", c.name, out.String())
+			}
+			if len(f.provenanceChecked) != 0 {
+				t.Errorf("an install was attempted through %s: %v", c.name, f.provenanceChecked)
+			}
+		})
+	}
+}
+
+// TestPortableLinkToCopy_TheAdviceWorks RUNS the advice the link refusal prints, in a
+// temporary directory against a real symlinked cortex-portable, rather than checking its
+// text. `cp target link` onto an existing link writes through it to the target ("are
+// identical (not copied)") and leaves the link; the advice has to remove the link first.
+// Paths with a space, so the quoting is exercised too.
+func TestPortableLinkToCopy_TheAdviceWorks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the advice is POSIX shell")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skipf("no sh: %v", err)
+	}
+	dir := filepath.Join(t.TempDir(), "with space")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "cortex")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\necho cortex\n"), 0o755); err != nil { //nolint:gosec // an executable stand-in
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "cortex-portable")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	advice := portableLinkToCopy(link, target)
+	if out, err := exec.Command(sh, "-c", advice).CombinedOutput(); err != nil {
+		t.Fatalf("the advice %q failed: %v\n%s", advice, err, out)
+	}
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.Mode().IsRegular() {
+		t.Errorf("after the advice %s is %s, want a regular file (a copy)", link, fi.Mode())
+	}
+	got, _ := os.ReadFile(link)
+	want, _ := os.ReadFile(target)
+	if string(got) != string(want) {
+		t.Errorf("the copy holds %q, want the target's %q", got, want)
+	}
+	if tfi, err := os.Lstat(target); err != nil || !tfi.Mode().IsRegular() {
+		t.Errorf("the target changed: %v %v", tfi, err)
+	}
+}
