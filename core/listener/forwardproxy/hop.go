@@ -154,10 +154,13 @@ func (s *Server) hopDo(w http.ResponseWriter, r *http.Request, pctx *pipeline.Co
 	r.Header.Set(headerToken, h.token)
 	r.Header.Set(headerRequestID, pctx.RequestID())
 	r.Header.Set(attribution.HeaderAttribution, wire.Encode())
-	r.URL.Scheme, r.URL.Host = "http", h.gateway
+	// Dial a copy: r.URL keeps the destination, which the refusals below name.
+	hr, u := *r, *r.URL
+	u.Scheme, u.Host = "http", h.gateway
+	hr.URL = &u
 	// Hold a bridged tunnel until ingestion gives this request's row (Task 6).
 	h.join(pctx.RequestID(), tl)
-	resp, err = h.client.Do(r)
+	resp, err = h.client.Do(&hr)
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "dial" {
 		s.gatewayUnavailable(w, r, pctx, tl, sid, model.TransportError(err).Message)
