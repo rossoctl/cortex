@@ -955,6 +955,12 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 			if !strings.Contains(out.String(), "Update check skipped") {
 				t.Errorf("the startup offer ran through %s:\n%s", c.name, out.String())
 			}
+			// Said once per check window, not on every start: the refusal is stamped.
+			out.Reset()
+			PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+			if out.Len() != 0 {
+				t.Errorf("the next start through %s repeated the refusal:\n%s", c.name, out.String())
+			}
 			if len(f.provenanceChecked) != 0 {
 				t.Errorf("an install was attempted through %s: %v", c.name, f.provenanceChecked)
 			}
@@ -1039,10 +1045,18 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			out.Reset()
-			PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
-			if !strings.Contains(out.String(), "Update check skipped") {
-				t.Errorf("the startup offer ran for %s:\n%s", c.name, out.String())
+			// The startup offer says NOTHING for an installed cortex: `cortex update` covers
+			// that binary, and a paragraph about it on every start is noise. No stamp
+			// either -- nothing was checked.
+			for i := 0; i < 2; i++ {
+				out.Reset()
+				PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+				if out.Len() != 0 {
+					t.Errorf("start %d of %s printed:\n%s", i+1, c.name, out.String())
+				}
+			}
+			if _, err := os.Lstat(p.Stamp); err == nil {
+				t.Errorf("the skipped offer for %s wrote %s", c.name, p.Stamp)
 			}
 			if len(f.provenanceChecked) != 0 {
 				t.Errorf("an install was attempted over %s: %v", c.name, f.provenanceChecked)

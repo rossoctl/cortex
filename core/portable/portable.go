@@ -267,12 +267,15 @@ func ShellWord(s string) string { return shellQuote(s) }
 // shellQuote is s as a POSIX shell word: unchanged when every byte is one the shell takes
 // literally, and otherwise single-quoted, each embedded single quote closed, escaped and
 // reopened. On Windows a path is full of backslashes and neither cmd nor PowerShell reads
-// single quotes the same way, so there it is double-quoted only when it holds a space.
+// single quotes the same way, so there it is double-quoted, and only when it holds
+// whitespace or a character cmd.exe splits on. A % is NOT covered: cmd.exe expands %VAR%
+// inside double quotes too, so no quoting keeps such a path intact there.
 func shellQuote(s string) string { return shellQuoteFor(runtime.GOOS, s) }
 
 func shellQuoteFor(goos, s string) string {
 	if goos == "windows" {
 		// cmd.exe splits on these as well as on whitespace: & | < > ^ ( ) and , ; =.
+		// Not %: it is expanded inside double quotes as well, so quoting cannot help.
 		if strings.ContainsAny(s, " \t&|<>^(),;=") {
 			return `"` + s + `"`
 		}
