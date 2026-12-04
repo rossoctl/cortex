@@ -68,6 +68,20 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 			}
 		}
 	}
+	// From the bot's third review: the escape that takes the first letter followed by a zero-width
+	// rune or by another escape, not by visible text. The squeeze looks past those for the text,
+	// and the rules keep "ESC x" as ESC and its letter, so "ESC g" + "ESC[1m" + "hp_" reads "ghp_".
+	for _, in := range []string{
+		"fix \x1b[0m\x1bp​assword: Sunflower",
+		"fix \x1b[0m\x1bg​hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bg‍hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bg\x1b[1mhp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bg\x1b[0mhp_" + strings.Repeat("G", 36),
+	} {
+		if got := sanitizeTitle(in); strings.Contains(got, "Sunflower") || strings.Contains(got, "GGGGGGGG") {
+			t.Errorf("%q\n -> %q, still holds the secret", in, got)
+		}
+	}
 	// A run of sequences is still cut to its first one when no text follows the rest directly.
 	if got := sanitizeTitle("fix \x1b[0m\x1b[1m\x1b[2m\x1b[3m done"); strings.Count(got, "[") != 1 {
 		t.Errorf("run of sequences kept: %q", got)

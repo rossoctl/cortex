@@ -145,7 +145,10 @@ func skipInvisible(s string) (string, []int) {
 	var at []int
 	skipped := false
 	for i := 0; i < len(s); {
-		if n := ansiLen(s[i:]); n > 0 {
+		// A two-byte "ESC x" is kept, ESC and its letter: the letter may be a secret's first one
+		// ("ESC g" + "hp_..."), and ESC itself is a boundary before it. The shown views still read
+		// it as an escape.
+		if n := ansiLen(s[i:]); n > 0 && !(n == 2 && s[i] == 0x1b) {
 			skipped = true
 			i += n
 			continue
