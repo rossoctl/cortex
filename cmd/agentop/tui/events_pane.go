@@ -200,275 +200,14 @@ func (m *model) rebuildEventsTable() {
 	pinWaits := m.selectedEventKey.isTool && findByKey(m.visibleRows, m.selectedEventKey) < 0
 	wasAtEnd := prevRow >= len(m.eventsTbl.Rows())-1 && !pinWaits
 
-	// One display row per network message. CONNECT tunnel-opens are folded
-	// into the decrypted inner request that immediately follows them (TLS
-	// bridge), so a bridged call reads as a single request row — the same
-	// shape as a plaintext call.
-	eventRows := buildEventRows(events)
-
-	// Pair request rows with their response rows. ids drives the # column: one
-	// integer repeated across a request/response exchange, which is how an
-	// exchange is read off the timeline.
-	ids, partner := computeEventPairs(eventRows)
-	// One row per exchange (#1681). ids stays the pass above's: it is keyed by event pointer,
-	// so a merged row keeps the number its request had, and # reads as it always did.
-	eventRows, partner = mergeExchanges(eventRows, partner)
-
-	// One cellContext per row of the SESSION, including rows a collapsed block keeps off
-	// the screen. The fitsContent columns are measured over all of them (see
-	// measureColumns), and the row loop below shows the cells measured there, so a column
-	// cannot be sized from one reading of a row and filled from another.
-	ref := m.lostRef(events)
-	ctxs := make([]cellContext, len(eventRows))
-	for i, er := range eventRows {
-		// One invocations and one rowAction per row: rowQuiet below reads invs,
-		// and the ACTION and PLUGIN cells read this one rowAction result rather than
-		// each recomputing the pair and discarding half of it. Both consider the
-		// folded tunnel's invocations too.
-		invs := er.invocations()
-		action, plugin := rowAction(er, invs)
-		ctxs[i] = cellContext{
-			m: m, row: er, ids: ids,
-			invs: invs, action: action, plugin: plugin, lost: rowLost(er, partner, i, ref),
-		}
-	}
-
-	// One selection per rebuild, sized to the session and fitted to the terminal.
-	// Both the header and every row cell come from `cols`, so they cannot disagree.
-	var measured map[eventColumnID][]string
-	m.eventColWidths, measured = measureColumns(selectedColumns(m.eventColumns), ctxs)
-	cols, dropped := layoutColumns(m.eventColumns, m.eventColWidths, m.innerWidth())
-	m.eventColsDropped = dropped
-
-	// Rows are built first and handed to the table together with their columns at
-	// the end of this function — see the note there on why the order matters.
-	rows := make([]table.Row, 0, len(eventRows))
-	m.visibleRows = m.visibleRows[:0]
-
-	// The older-events row goes first, with no event under it, like a subagent header.
-	// lead is how many rows precede the events: the sort below must not move this one.
-	lead := 0
-	older := m.olderNotice()
-	if older != "" {
-		rows = append(rows, table.Row{older})
-		m.visibleRows = append(m.visibleRows, eventRow{})
-		lead = 1
-	}
-
-	// Subagent blocks (#1047), only while CHRONOLOGICAL: under a sort the row
-	// order is a ranking, and pulling a subagent's rows under a header would
-	// contradict the very thing the operator sorted to see. Collected over the
-	// same population the row loop renders, so a header's rollup counts the rows
-	// expanding it would show.
-	//
-	// headerRows is rebuilt with them; subagentOpen (the operator's collapses)
-	// is cleared when the session under the table changed, since a subagent id
-	// belongs to the session that spawned it.
-	m.headerRows = nil
+	// subagentOpen (the operator's collapses) is cleared when the session under the table
+	// changed, since a subagent id belongs to the session that spawned it.
 	if m.eventsBuiltFor != m.selectedSess {
 		m.subagentOpen = nil
 	}
-	if m.sortCol == "" {
-		m.subagentBlocks = m.collectSubagentBlocks(ctxs)
-	} else {
-		m.subagentBlocks = nil
-	}
-	// Member rows number their exchanges WITHIN their block, from 1 (#1047): the
-	// block is read as the subagent's own transcript, so its first exchange is 1
-	// — the session-wide number the main rows keep would start a block at 94 and
-	// say nothing about how much the subagent itself did. The session-wide ids
-	// still decide what an exchange IS (a request and its response share one
-	// number there, and therefore here); only the counting restarts per block.
-	// Assigned into ctxs here, after the blocks exist and before any cell
-	// renders — the # column is not a measured one, so measureColumns above never
-	// read it.
-	var blockIDs map[*pipeline.SessionEvent]int
-	for _, b := range m.subagentBlocks {
-		if blockIDs == nil {
-			blockIDs = make(map[*pipeline.SessionEvent]int)
-		}
-		local := make(map[int]int, len(b.rows))
-		for _, j := range b.rows {
-			e := ctxs[j].row.event
-			n, ok := local[ids[e]]
-			if !ok {
-				n = len(local) + 1
-				local[ids[e]] = n
-			}
-			blockIDs[e] = n
-		}
-		b.msgs = len(local)
-	}
-	for i := range ctxs {
-		ctxs[i].blockIDs = blockIDs
-	}
-	// keys is the sort value for each row that survived the filters, parallel to
-	// rows and m.visibleRows. Collected inside the loop because the sortKey funcs
-	// take the same cellContext the cells do, and that context only exists here.
-	// nil when no sort is active, so the default path allocates nothing.
-	var keys []rowKey
-	var sortCol *eventColumn
-	if m.sortCol != "" {
-		for i := range eventColumns {
-			if eventColumns[i].id == m.sortCol && eventColumns[i].sortKey != nil {
-				sortCol = &eventColumns[i]
-				keys = make([]rowKey, 0, len(eventRows))
-				break
-			}
-		}
-	}
-	// Tool rows (#1776) join an exchange by its response's seq, only for the session the
-	// timeline is for: a linked bucket's events carry seqs of another session.
-	var tools map[uint64][]toolRow
-	if m.timeline.session == m.selectedSess {
-		tools = m.timeline.tools
-	}
-	toolsOf := func(er eventRow) []toolRow {
-		resp := exchangeResp(er)
-		if len(tools) == 0 || resp == nil || resp.Seq == 0 || eventSession(m.selectedSess, resp) != m.selectedSess {
-			return nil
-		}
-		return tools[resp.Seq]
-	}
-	now := m.clock()
+	built := m.buildEventsRows(events, eventsLayout{})
+	cols, rows, full, lead := built.cols, built.rows, built.full, built.lead
 	q := m.searchQuery(paneEvents)
-	var full []table.SearchRow
-	var droppedCols []eventColumn
-	if q != "" {
-		droppedCols = droppedColumns(selectedColumns(m.eventColumns), cols)
-		for range lead {
-			full = append(full, table.SearchRow{NoMatch: true})
-		}
-	}
-	// renderEventRow appends one event's cells to every parallel structure the
-	// pane keeps — the table's rows, visibleRows, and the search rows — so the
-	// two places a row can render from (its own loop turn, or its block's
-	// expansion below) cannot drift apart. The exchange's tool rows follow it, and it
-	// returns them.
-	renderEventRow := func(j int) []toolRow {
-		cc := ctxs[j]
-		row := make(table.Row, 0, len(cols))
-		for _, c := range cols {
-			// A measured column's cell was evaluated for this row by measureColumns,
-			// so it is aligned and shown rather than evaluated a second time.
-			if vs, ok := measured[c.id]; ok {
-				row = append(row, c.align(vs[j]))
-				continue
-			}
-			// render, not cell: it sets cc.width from the column AND applies the
-			// column's declared alignment, which is the same field tableColumns pads
-			// the heading with. A cell that aligned itself could not tell the header,
-			// and for the numeric columns it never did.
-			row = append(row, c.render(cc))
-		}
-		rows = append(rows, row)
-		cc.row.quiet = rowQuiet(ctxs, partner, j)
-		m.visibleRows = append(m.visibleRows, cc.row)
-		if q != "" {
-			full = append(full, eventSearchRow(cols, droppedCols, cc))
-		}
-		ts := toolsOf(cc.row)
-		for i := range ts {
-			tr := eventRow{tool: &ts[i], last: i == len(ts)-1}
-			cells, sr := toolCells(cols, cc, tr, now)
-			rows = append(rows, cells)
-			m.visibleRows = append(m.visibleRows, tr)
-			if q != "" {
-				full = append(full, sr)
-			}
-		}
-		return ts
-	}
-	for j, cc := range ctxs {
-		// Subagent blocks: a row naming an agent joins that agent's block, whose
-		// header sits at the block's first surviving row. Collapsed (the default,
-		// and always while no search is live) the row is not rendered at all — the
-		// header's rollup is what a collapsed block says. Expanded, the block's
-		// rows render TOGETHER, directly under the header, pulled out of the
-		// chronological interleaving with the main conversation — at their own
-		// timestamps they scatter across the pane (a subagent's exchange spans
-		// several main-conversation turns), and the rows under the header are the
-		// main conversation's, which reads as the expansion doing nothing. The
-		// timestamp and # columns still carry where each row sat. m.visibleRows
-		// keeps an empty eventRow for the header so it stays parallel to the
-		// rendered rows; headerRows is what says a rendered row is a header.
-		if b := m.subagentBlocks[cc.row.event.Subagent]; b != nil {
-			if !b.anchored {
-				b.anchored = true
-				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), m.blockOpen(b.id, b.subtask, q != ""))
-				rows = append(rows, table.Row{text})
-				m.visibleRows = append(m.visibleRows, eventRow{})
-				if m.headerRows == nil {
-					m.headerRows = make(map[int]*subagentBlock)
-				}
-				m.headerRows[len(rows)-1] = b
-				if q != "" {
-					full = append(full, table.SearchRow{Cells: []string{text}})
-				}
-				if m.blockOpen(b.id, b.subtask, q != "") {
-					// b.rows holds exactly the member rows, in arrival order — the
-					// same population the loop below renders — so nothing is
-					// double-counted or skipped.
-					for _, mj := range b.rows {
-						renderEventRow(mj)
-					}
-				}
-			}
-			// The member's cells went out with its block's header — or nowhere,
-			// while the block is collapsed. Either way not here.
-			continue
-		}
-
-		ts := renderEventRow(j)
-		// Keyed from the SAME cellContext that just rendered the row, so the value
-		// sorted on and the value displayed cannot come apart. cc.width stays zero
-		// here — render takes its own copy — and no sortKey reads it.
-		//
-		// Each row is one exchange (#1681), so exchange is the row's own arrival
-		// index. j indexes ctxs, which is every row of the session. The sort never
-		// reads it as a position in `keys` — only compares two of them — so a gap
-		// in the numbering is harmless.
-		//
-		// The exchange's tool rows take its key and its exchange (#1805). All three
-		// tiers of sortEventRows then tie, and the row position keeps the tools
-		// directly under the exchange, in timeline order. With keys of their own, the
-		// tools left their exchange, and on a column with no tool value they all
-		// collected at one end of the table.
-		//
-		// On DURATION the group's key is the largest DURATION of its rows, and the tool
-		// that sets it gets the mark (#2202). Strict less: a tie keeps the exchange, or
-		// the first tool. On every other column the key is the exchange's own value.
-		//
-		// Member rows take the block branch above and never reach this — safe
-		// because blocks exist only while no sort is active (see the collection
-		// above), so a row the sort needs cannot be skipped by a block.
-		if sortCol != nil {
-			k := rowKey{val: sortCol.sortKey(cc), exchange: j}
-			// An imported exchange's tool DURATION cells show importedNA, so they add nothing.
-			if sortCol.id == colDuration && !cc.row.event.Imported() {
-				mark := -1
-				for i := range ts {
-					if v := numKey(ts[i].duration(now)); k.val.less(v) {
-						k.val, mark = v, i
-					}
-				}
-				if mark >= 0 {
-					m.visibleRows[len(m.visibleRows)-len(ts)+mark].keyMark = true
-				}
-			}
-			for range len(ts) + 1 {
-				keys = append(keys, k)
-			}
-		}
-	}
-	// Sort the OUTPUT, never the input. buildEventRows' tunnel fold, the backward
-	// walk in computeEventPairs and mergeExchanges all require arrival order, and
-	// every one of them has already run by the time we get here — so reordering the
-	// finished rows leaves the exchange numbering and the merged figures exactly as
-	// they were.
-	if sortCol != nil {
-		sortEventRows(rows[lead:], m.visibleRows[lead:], full[min(lead, len(full)):], keys, m.sortDesc)
-	}
 	// Columns are re-set only when they actually differ, and in an order that keeps
 	// every intermediate state renderable.
 	//
@@ -602,6 +341,319 @@ func (m *model) rebuildEventsTable() {
 		}
 	}
 	setCursorVisible(&m.eventsTbl, target)
+}
+
+// eventsLayout is how buildEventsRows lays out a session's rows. The zero value is the pane's:
+// the selected columns fitted to the terminal, each cell cut to its column.
+type eventsLayout struct {
+	// whole is `agentop report events`: the columns in cols, in that order, with no fitting to a
+	// terminal, each cell its whole value and unaligned, and every subagent block open, since a
+	// report has no key to open one.
+	whole bool
+	cols  []eventColumn
+}
+
+// eventsBuild is the events table one build produced. lead is how many rows precede the events
+// (the older-events row), full each row's text for the pane's search, nil while none is set.
+type eventsBuild struct {
+	cols []eventColumn
+	rows []table.Row
+	full []table.SearchRow
+	lead int
+}
+
+// buildEventsRows builds the rows of a session's events table, one per exchange, with its
+// subagent blocks and tool rows, in the sort the model holds. The pane installs the result.
+// `agentop report events` prints it. It sets visibleRows, headerRows and subagentBlocks beside
+// the rows, and, for the pane, the measured widths and the dropped count.
+func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) eventsBuild {
+	// One display row per network message. CONNECT tunnel-opens are folded
+	// into the decrypted inner request that immediately follows them (TLS
+	// bridge), so a bridged call reads as a single request row — the same
+	// shape as a plaintext call.
+	eventRows := buildEventRows(events)
+
+	// Pair request rows with their response rows. ids drives the # column: one
+	// integer repeated across a request/response exchange, which is how an
+	// exchange is read off the timeline.
+	ids, partner := computeEventPairs(eventRows)
+	// One row per exchange (#1681). ids stays the pass above's: it is keyed by event pointer,
+	// so a merged row keeps the number its request had, and # reads as it always did.
+	eventRows, partner = mergeExchanges(eventRows, partner)
+
+	// One cellContext per row of the SESSION, including rows a collapsed block keeps off
+	// the screen. The fitsContent columns are measured over all of them (see
+	// measureColumns), and the row loop below shows the cells measured there, so a column
+	// cannot be sized from one reading of a row and filled from another.
+	ref := m.lostRef(events)
+	ctxs := make([]cellContext, len(eventRows))
+	for i, er := range eventRows {
+		// One invocations and one rowAction per row: rowQuiet below reads invs,
+		// and the ACTION and PLUGIN cells read this one rowAction result rather than
+		// each recomputing the pair and discarding half of it. Both consider the
+		// folded tunnel's invocations too.
+		invs := er.invocations()
+		action, plugin := rowAction(er, invs)
+		ctxs[i] = cellContext{
+			m: m, row: er, ids: ids,
+			invs: invs, action: action, plugin: plugin, lost: rowLost(er, partner, i, ref),
+		}
+	}
+
+	// One selection per rebuild, sized to the session and fitted to the terminal.
+	// Both the header and every row cell come from `cols`, so they cannot disagree.
+	// A report's columns are its own, and are not fitted.
+	cols := l.cols
+	if !l.whole {
+		cols = selectedColumns(m.eventColumns)
+	}
+	widths, measured := measureColumns(cols, ctxs)
+	if !l.whole {
+		var dropped int
+		m.eventColWidths = widths
+		cols, dropped = layoutColumns(m.eventColumns, m.eventColWidths, m.innerWidth())
+		m.eventColsDropped = dropped
+	}
+
+	// Rows are built first and handed to the table together with their columns at
+	// the end of rebuildEventsTable — see the note there on why the order matters.
+	rows := make([]table.Row, 0, len(eventRows))
+	m.visibleRows = m.visibleRows[:0]
+
+	// The older-events row goes first, with no event under it, like a subagent header.
+	// lead is how many rows precede the events: the sort below must not move this one.
+	lead := 0
+	older := m.olderNotice()
+	if older != "" {
+		rows = append(rows, table.Row{older})
+		m.visibleRows = append(m.visibleRows, eventRow{})
+		lead = 1
+	}
+
+	// Subagent blocks (#1047), only while CHRONOLOGICAL: under a sort the row
+	// order is a ranking, and pulling a subagent's rows under a header would
+	// contradict the very thing the operator sorted to see. Collected over the
+	// same population the row loop renders, so a header's rollup counts the rows
+	// expanding it would show.
+	//
+	// headerRows is rebuilt with them. rebuildEventsTable clears subagentOpen first when the
+	// session under the table changed.
+	m.headerRows = nil
+	if m.sortCol == "" {
+		m.subagentBlocks = m.collectSubagentBlocks(ctxs)
+	} else {
+		m.subagentBlocks = nil
+	}
+	// Member rows number their exchanges WITHIN their block, from 1 (#1047): the
+	// block is read as the subagent's own transcript, so its first exchange is 1
+	// — the session-wide number the main rows keep would start a block at 94 and
+	// say nothing about how much the subagent itself did. The session-wide ids
+	// still decide what an exchange IS (a request and its response share one
+	// number there, and therefore here); only the counting restarts per block.
+	// Assigned into ctxs here, after the blocks exist and before any cell
+	// renders — the # column is not a measured one, so measureColumns above never
+	// read it.
+	var blockIDs map[*pipeline.SessionEvent]int
+	for _, b := range m.subagentBlocks {
+		if blockIDs == nil {
+			blockIDs = make(map[*pipeline.SessionEvent]int)
+		}
+		local := make(map[int]int, len(b.rows))
+		for _, j := range b.rows {
+			e := ctxs[j].row.event
+			n, ok := local[ids[e]]
+			if !ok {
+				n = len(local) + 1
+				local[ids[e]] = n
+			}
+			blockIDs[e] = n
+		}
+		b.msgs = len(local)
+	}
+	for i := range ctxs {
+		ctxs[i].blockIDs = blockIDs
+	}
+	// keys is the sort value for each row that survived the filters, parallel to
+	// rows and m.visibleRows. Collected inside the loop because the sortKey funcs
+	// take the same cellContext the cells do, and that context only exists here.
+	// nil when no sort is active, so the default path allocates nothing.
+	var keys []rowKey
+	var sortCol *eventColumn
+	if m.sortCol != "" {
+		for i := range eventColumns {
+			if eventColumns[i].id == m.sortCol && eventColumns[i].sortKey != nil {
+				sortCol = &eventColumns[i]
+				keys = make([]rowKey, 0, len(eventRows))
+				break
+			}
+		}
+	}
+	// Tool rows (#1776) join an exchange by its response's seq, only for the session the
+	// timeline is for: a linked bucket's events carry seqs of another session.
+	var tools map[uint64][]toolRow
+	if m.timeline.session == m.selectedSess {
+		tools = m.timeline.tools
+	}
+	toolsOf := func(er eventRow) []toolRow {
+		resp := exchangeResp(er)
+		if len(tools) == 0 || resp == nil || resp.Seq == 0 || eventSession(m.selectedSess, resp) != m.selectedSess {
+			return nil
+		}
+		return tools[resp.Seq]
+	}
+	now := m.clock()
+	q := ""
+	if !l.whole {
+		q = m.searchQuery(paneEvents)
+	}
+	var full []table.SearchRow
+	var droppedCols []eventColumn
+	if q != "" {
+		droppedCols = droppedColumns(selectedColumns(m.eventColumns), cols)
+		for range lead {
+			full = append(full, table.SearchRow{NoMatch: true})
+		}
+	}
+	// renderEventRow appends one event's cells to every parallel structure the
+	// pane keeps — the table's rows, visibleRows, and the search rows — so the
+	// two places a row can render from (its own loop turn, or its block's
+	// expansion below) cannot drift apart. The exchange's tool rows follow it, and it
+	// returns them.
+	renderEventRow := func(j int) []toolRow {
+		cc := ctxs[j]
+		row := make(table.Row, 0, len(cols))
+		for _, c := range cols {
+			// A measured column's cell was evaluated for this row by measureColumns,
+			// so it is aligned and shown rather than evaluated a second time.
+			if vs, ok := measured[c.id]; ok {
+				if l.whole {
+					row = append(row, vs[j])
+				} else {
+					row = append(row, c.align(vs[j]))
+				}
+				continue
+			}
+			// A report's cell is whole and left to the report to align.
+			if l.whole {
+				row = append(row, c.whole(cc))
+				continue
+			}
+			// render, not cell: it sets cc.width from the column AND applies the
+			// column's declared alignment, which is the same field tableColumns pads
+			// the heading with. A cell that aligned itself could not tell the header,
+			// and for the numeric columns it never did.
+			row = append(row, c.render(cc))
+		}
+		rows = append(rows, row)
+		cc.row.quiet = rowQuiet(ctxs, partner, j)
+		m.visibleRows = append(m.visibleRows, cc.row)
+		if q != "" {
+			full = append(full, eventSearchRow(cols, droppedCols, cc))
+		}
+		ts := toolsOf(cc.row)
+		for i := range ts {
+			tr := eventRow{tool: &ts[i], last: i == len(ts)-1}
+			cells, sr := toolCellsAligned(cols, cc, tr, now, !l.whole)
+			rows = append(rows, cells)
+			m.visibleRows = append(m.visibleRows, tr)
+			if q != "" {
+				full = append(full, sr)
+			}
+		}
+		return ts
+	}
+	for j, cc := range ctxs {
+		// Subagent blocks: a row naming an agent joins that agent's block, whose
+		// header sits at the block's first surviving row. Collapsed (the default,
+		// and always while no search is live) the row is not rendered at all — the
+		// header's rollup is what a collapsed block says. Expanded, the block's
+		// rows render TOGETHER, directly under the header, pulled out of the
+		// chronological interleaving with the main conversation — at their own
+		// timestamps they scatter across the pane (a subagent's exchange spans
+		// several main-conversation turns), and the rows under the header are the
+		// main conversation's, which reads as the expansion doing nothing. The
+		// timestamp and # columns still carry where each row sat. m.visibleRows
+		// keeps an empty eventRow for the header so it stays parallel to the
+		// rendered rows; headerRows is what says a rendered row is a header.
+		if b := m.subagentBlocks[cc.row.event.Subagent]; b != nil {
+			if !b.anchored {
+				b.anchored = true
+				open := l.whole || m.blockOpen(b.id, b.subtask, q != "")
+				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open)
+				rows = append(rows, table.Row{text})
+				m.visibleRows = append(m.visibleRows, eventRow{})
+				if m.headerRows == nil {
+					m.headerRows = make(map[int]*subagentBlock)
+				}
+				m.headerRows[len(rows)-1] = b
+				if q != "" {
+					full = append(full, table.SearchRow{Cells: []string{text}})
+				}
+				if open {
+					// b.rows holds exactly the member rows, in arrival order — the
+					// same population the loop below renders — so nothing is
+					// double-counted or skipped.
+					for _, mj := range b.rows {
+						renderEventRow(mj)
+					}
+				}
+			}
+			// The member's cells went out with its block's header — or nowhere,
+			// while the block is collapsed. Either way not here.
+			continue
+		}
+
+		ts := renderEventRow(j)
+		// Keyed from the SAME cellContext that just rendered the row, so the value
+		// sorted on and the value displayed cannot come apart. cc.width stays zero
+		// here — render takes its own copy — and no sortKey reads it.
+		//
+		// Each row is one exchange (#1681), so exchange is the row's own arrival
+		// index. j indexes ctxs, which is every row of the session. The sort never
+		// reads it as a position in `keys` — only compares two of them — so a gap
+		// in the numbering is harmless.
+		//
+		// The exchange's tool rows take its key and its exchange (#1805). All three
+		// tiers of sortEventRows then tie, and the row position keeps the tools
+		// directly under the exchange, in timeline order. With keys of their own, the
+		// tools left their exchange, and on a column with no tool value they all
+		// collected at one end of the table.
+		//
+		// On DURATION the group's key is the largest DURATION of its rows, and the tool
+		// that sets it gets the mark (#2202). Strict less: a tie keeps the exchange, or
+		// the first tool. On every other column the key is the exchange's own value.
+		//
+		// Member rows take the block branch above and never reach this — safe
+		// because blocks exist only while no sort is active (see the collection
+		// above), so a row the sort needs cannot be skipped by a block.
+		if sortCol != nil {
+			k := rowKey{val: sortCol.sortKey(cc), exchange: j}
+			// An imported exchange's tool DURATION cells show importedNA, so they add nothing.
+			if sortCol.id == colDuration && !cc.row.event.Imported() {
+				mark := -1
+				for i := range ts {
+					if v := numKey(ts[i].duration(now)); k.val.less(v) {
+						k.val, mark = v, i
+					}
+				}
+				if mark >= 0 {
+					m.visibleRows[len(m.visibleRows)-len(ts)+mark].keyMark = true
+				}
+			}
+			for range len(ts) + 1 {
+				keys = append(keys, k)
+			}
+		}
+	}
+	// Sort the OUTPUT, never the input. buildEventRows' tunnel fold, the backward
+	// walk in computeEventPairs and mergeExchanges all require arrival order, and
+	// every one of them has already run by the time we get here — so reordering the
+	// finished rows leaves the exchange numbering and the merged figures exactly as
+	// they were.
+	if sortCol != nil {
+		sortEventRows(rows[lead:], m.visibleRows[lead:], full[min(lead, len(full)):], keys, m.sortDesc)
+	}
+	return eventsBuild{cols: cols, rows: rows, full: full, lead: lead}
 }
 
 // toolsLoaded reports that the events pane's session has its timeline, or that its fetch

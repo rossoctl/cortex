@@ -1575,19 +1575,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A failed or empty harvest is silent and identical: the viewer is open, so there is
 		// nowhere to report without corrupting the frame, and the cost is a column that stays as
 		// it was. main warns about what it can before the alt screen goes up.
-		if len(msg.meta) > 0 {
-			if m.sessionsData == nil {
-				m.sessionsData = map[string]SessionMetadata{}
-			}
-			for id, meta := range msg.meta {
-				// The nickname is the person's, set here (rename.go) and never by a harvest: one that
-				// started before a rename or a clear carries the old one, so a known session keeps
-				// the viewer's own.
-				if known, ok := m.sessionsData[id]; ok {
-					meta.Nickname = known.Nickname
-				}
-				m.sessionsData[id] = meta
-			}
+		if m.mergeHarvest(msg.meta) {
 			// Repaint what names sessions. The sessions table is the only place a title is
 			// rendered into a cell; every other user of sessionLabel builds its text on each
 			// View, so those pick the new names up on the next frame with nothing to do here.
@@ -2690,9 +2678,7 @@ func (m *model) paneContent() (title, body string) {
 		// for a reader who wants it spelled out.
 		title = fmt.Sprintf("%s · %s", m.appName(), m.endpoint)
 		body = m.sessionsTbl.View()
-		if (m.sessionsScope() != "" || m.sessionsProjectScope() != "") && len(m.sessionRowIDs) == 0 {
-			rest := strings.TrimPrefix(m.scopeSuffix(m.sessionsScope(), m.sessionsProjectScope()), " · ")
-			rest = strings.TrimPrefix(rest, "agent=")
+		if sentence := m.sessionsEmptySentence(len(m.sessionRowIDs)); sentence != "" {
 			// The key line names the key the footer offers to leave this list: helpView's order.
 			before, key, after := "Press ", "A", " to pick another agent."
 			switch {
@@ -2701,7 +2687,7 @@ func (m *model) paneContent() (title, body string) {
 			case m.parentCtx != nil:
 				key, after = "esc", " to go back to the pods."
 			}
-			body = m.paneEmptyState("No session belongs to "+rest+".", before, key, after)
+			body = m.paneEmptyState(sentence, before, key, after)
 		}
 	case paneEvents:
 		// Fitted to the terminal rather than to a fixed 36: a bare UUID is 36 characters, so
@@ -2910,21 +2896,7 @@ func (m *model) appName() string {
 // sessionTitleCell: the distinguishing end of both a path and a UUID-suffixed label is the
 // right one.
 func (m *model) sessionHeader(id, suffix string) string {
-	label := m.sessionLabel(id)
-	head := m.appName() + " · "
-	tail := ""
-	if suffix != "" {
-		tail = " · " + suffix
-	}
-	// The parent is the topmost session above this one, not always the one that started it:
-	// for A → B → C, C shows A. The id comes from a client header, so it is sanitised first.
-	if p := m.parentSessionOf(id); p != "" {
-		tail += " · under " + sessionIDCell(sanitizeLabel(p), noLimit)
-	}
-	if m.sessionNoRecord(id) {
-		tail += " · not recorded"
-	}
-	tail += m.scopeSuffix(m.agentScope, m.projectScope)
+	head, label, tail := m.sessionHeaderParts(id, suffix)
 	// A floor of 12, so a very narrow terminal shows a stub of the label rather than dropping
 	// it: the header is the only thing on screen naming which session these events belong to.
 	//
@@ -2940,6 +2912,58 @@ func (m *model) sessionHeader(id, suffix string) string {
 	}
 	label = truncLeft(label, room)
 	return head + label + tail
+}
+
+// sessionHeaderParts is sessionHeader unclipped, in its three parts: "agentop · ", the label,
+// and the tail after it. `agentop report events` prints them whole.
+func (m *model) sessionHeaderParts(id, suffix string) (head, label, tail string) {
+	label = m.sessionLabel(id)
+	head = m.appName() + " · "
+	if suffix != "" {
+		tail = " · " + suffix
+	}
+	// The parent is the topmost session above this one, not always the one that started it:
+	// for A → B → C, C shows A. The id comes from a client header, so it is sanitised first.
+	if p := m.parentSessionOf(id); p != "" {
+		tail += " · under " + sessionIDCell(sanitizeLabel(p), noLimit)
+	}
+	if m.sessionNoRecord(id) {
+		tail += " · not recorded"
+	}
+	tail += m.scopeSuffix(m.agentScope, m.projectScope)
+	return head, label, tail
+}
+
+// sessionsEmptySentence is what the sessions pane says in place of a table when a scope lists
+// none of the sessions, or "" when it lists some (rows) or no scope narrows the list.
+func (m *model) sessionsEmptySentence(rows int) string {
+	if (m.sessionsScope() == "" && m.sessionsProjectScope() == "") || rows > 0 {
+		return ""
+	}
+	rest := strings.TrimPrefix(m.scopeSuffix(m.sessionsScope(), m.sessionsProjectScope()), " · ")
+	rest = strings.TrimPrefix(rest, "agent=")
+	return "No session belongs to " + rest + "."
+}
+
+// mergeHarvest merges a title harvest into the session metadata, and reports whether it carried
+// anything.
+func (m *model) mergeHarvest(meta map[string]SessionMetadata) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	if m.sessionsData == nil {
+		m.sessionsData = map[string]SessionMetadata{}
+	}
+	for id, md := range meta {
+		// The nickname is the person's, set here (rename.go) and never by a harvest: one that
+		// started before a rename or a clear carries the old one, so a known session keeps
+		// the viewer's own.
+		if known, ok := m.sessionsData[id]; ok {
+			md.Nickname = known.Nickname
+		}
+		m.sessionsData[id] = md
+	}
+	return true
 }
 
 // The "[Sessions] Pipeline" tab strip used to be rendered here, by viewTabs.
