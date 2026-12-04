@@ -29,6 +29,11 @@ import (
 	"strings"
 )
 
+// Allower answers "may the proxy reach dest (host:port) for scheme?". *Matcher is one.
+type Allower interface {
+	Allows(dest, scheme string) bool
+}
+
 // Matcher answers "is this destination on the allow list?". A nil Matcher
 // allows everything — the feature off, today's behavior — so callers gate
 // on the nil check rather than on a configured-but-empty distinction.

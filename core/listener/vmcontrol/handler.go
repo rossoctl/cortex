@@ -142,6 +142,9 @@ func stripGuestHeaders(r *http.Request) {
 	}
 }
 
+// Response is the binding's hook on each upstream answer. It changes nothing yet.
+func (b *vmBinding) Response(*http.Request, *http.Response) *pipeline.Action { return nil }
+
 // ServeHTTP is the per-VM wrapper around the forward proxy's handler: it
 // attaches the binding to the request context, where the forward proxy finds it
 // and calls Admit, and emits exactly one terminal audit line per request.
