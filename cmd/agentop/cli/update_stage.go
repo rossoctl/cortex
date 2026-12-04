@@ -104,8 +104,14 @@ func downloadTarball(ctx context.Context, tag, name, stage string) ([]byte, int6
 
 // stageRelease downloads names for tag into a new stage (D4, D5). size is the
 // total tarball bytes. On error it removes the stage and returns stage "".
-func stageRelease(ctx context.Context, tag string, names []string, check func(name string, digest []byte) error) (stage string, size int64, err error) {
-	stage, err = os.MkdirTemp("", "cortex-stage.")
+//
+// parent is where the stage directory is created; "" means os.TempDir(), which is what
+// every caller but portable mode passes. Portable mode passes its own approved directory,
+// because a download into the system temp area would be a write outside the one directory
+// it promised to write -- the promise is the feature, and os.MkdirTemp("") would quietly
+// break it.
+func stageRelease(ctx context.Context, tag string, names []string, parent string, check func(name string, digest []byte) error) (stage string, size int64, err error) {
+	stage, err = os.MkdirTemp(parent, "cortex-stage.")
 	if err != nil {
 		return "", 0, err
 	}

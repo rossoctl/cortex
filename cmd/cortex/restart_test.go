@@ -25,6 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // runMainEnv makes a re-executed copy of this test binary run something other than the
@@ -73,6 +74,10 @@ func TestMain(m *testing.M) {
 		<-sig
 		os.Exit(0)
 	}
+	// No exported CORTEX_PORTABLE for the tests or the copies of this binary they start:
+	// it turns portable mode on, so a developer's own `export CORTEX_PORTABLE=true`
+	// would fail every test of an ordinary start. A test that wants it sets it itself.
+	_ = os.Unsetenv(portable.EnvVar)
 	os.Exit(m.Run())
 }
 

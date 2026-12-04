@@ -13,6 +13,7 @@ import (
 
 	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
 	"github.com/rossoctl/cortex/cmd/agentop/tui"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // usageText renders the root usage block the way --help does, so the assertions
@@ -574,6 +575,10 @@ func TestMain(m *testing.M) {
 	// the real profile, even one that sets no home of its own (see testhome). The children
 	// above inherit it.
 	cleanup := testhome.Isolate()
+	// And no exported CORTEX_PORTABLE: it turns portable mode on for every command, so a
+	// developer's own `export CORTEX_PORTABLE=true` would fail tests that are about an
+	// install. A test that wants it sets it itself. The children above inherit this too.
+	_ = os.Unsetenv(portable.EnvVar)
 	code := m.Run()
 	cleanup()
 	removeStubCache()

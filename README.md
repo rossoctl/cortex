@@ -40,6 +40,78 @@ names the fix. A service install [updates itself](./docs/laptop-service.md#autom
 to update now, run `agentop update`. Can't reach
 rossoctl.dev? The same script is [in this repo](https://raw.githubusercontent.com/rossoctl/cortex/main/scripts/install.sh).
 
+To try Cortex without installing anything, see [Try it without installing](#try-it-without-installing).
+
+## Try it without installing
+
+**Portable mode: one binary, one directory.** Nothing goes in `$HOME`. No service runs,
+and no settings file changes. It asks before it writes, and one command removes all of it.
+
+You need no installer. Download `cortex_<tag>_<os>_<arch>.tar.gz` (for example
+`cortex_v0.10.4_darwin_arm64.tar.gz`) from the
+[latest release](https://github.com/rossoctl/cortex/releases/latest), and extract the one
+`cortex` binary in it. It does not have to be on `PATH`. The commands below call it by its
+path, so put that path in `CORTEX`:
+
+```sh
+CORTEX=~/Downloads/cortex               # where you extracted it
+cd ~/my-project                         # the directory you work in
+"$CORTEX" --portable                    # shows what it will create, then asks
+```
+
+Then, in another terminal, send one agent through it:
+
+```sh
+CORTEX=~/Downloads/cortex
+cd ~/my-project
+"$CORTEX" --portable exec -- claude     # or any command: curl, node, python, bob
+```
+
+Next time, run `"$CORTEX" --portable` in the same directory. It reuses what it made and
+starts. (With `cortex` on your `PATH`, plain `cortex --portable` does the same.)
+
+`cortex --portable` writes **only** `./.cortex-portable/` in the directory you run it
+from: the config, a CA made there, the session history and the cost ledger. It listens on
+loopback only, on ports 47800-47804, in the foreground. `Ctrl-C` stops it. Then:
+
+```sh
+"$CORTEX" --portable rm                 # deletes that directory, and nothing else
+```
+
+**A copy named `cortex-portable` is always portable.** Run `cp cortex cortex-portable`.
+Then `cortex-portable` starts, `cortex-portable exec -- claude` sends an agent through it,
+and `cortex-portable rm` removes it, with no flag. That name refuses `--portable=false`;
+run `cortex` to reach an install. A symlink with that name also turns portable mode on,
+but it cannot update itself: an update would replace the link's target, which may be an
+installed cortex. To turn a link into a copy, remove the link first
+(`rm cortex-portable && cp cortex cortex-portable`), because `cp` onto an existing link
+writes through it to the target.
+
+**`export CORTEX_PORTABLE=true`** asks for portable mode as the flag does, for a shell
+where every `cortex` should be the portable one. An explicit `--portable=false` on the
+command line wins over it, so one command can still reach an install.
+
+**Ports in use?** Pass `--portable-port-base 47900` on the FIRST run in a directory to
+move all five ports at once. That is also how a second project directory gets its own
+portable Cortex. The ports are written into `.cortex-portable/config.yaml`, so a later run
+keeps them, and refuses a different `--portable-port-base` instead of ignoring it. To move
+an existing directory, delete just that file and start with the new base. The config is
+made again, and the session history, cost ledger and CA beside it are kept.
+
+**Updates are offered, never installed unattended.** No package manager stands behind a
+portable binary, so it looks for a newer release about once a day and **offers** it.
+`"$CORTEX" --portable update --check` answers for a script, and `--force` installs now. It
+will not replace an installed cortex (the one on your `PATH`, or `~/.local/bin/cortex`):
+`cortex update` updates an install.
+
+| | Portable | Installed |
+|---|---|---|
+| Writes | one directory you approve | `~/.cortex`, your shell profile, each agent's settings file |
+| Runs | in the foreground, until `Ctrl-C` | as a service, across logouts |
+| Agents | one at a time, through `exec` | every agent, every session |
+| Updates | offered, never unattended | automatic |
+| Removing it | `cortex --portable rm` | `agentop uninstall` |
+
 ## What you can do with it
 
 **See where your tokens go.** Every session's tokens, cost and context fill, live.

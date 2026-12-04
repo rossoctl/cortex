@@ -213,6 +213,10 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	// colPicker is the Events pane's and can be left set after a message drops to Sessions, so it
 	// does not gate this (as with `/`).
 	if msg.String() == "r" && m.pane == paneSessions && m.editState.phase == editPhaseDone {
+		if m.noRename != "" {
+			m.refuse(m.noRename)
+			return nil
+		}
 		if id := m.selectedSessionID(); id != "" {
 			m.openRename(id)
 		}
@@ -802,6 +806,10 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// The section's own note says why the half is missing, and what to do.
 			lost := rowLost(m.detailRow, nil, 0, m.lostRef(m.events[m.selectedSess]))
 			m.refuse("nothing to yank: " + missingNote(m.detailRow, sectionOf(m.detailCursorPath), lost))
+			return nil
+		}
+		if m.noYank != "" {
+			m.refuse(m.noYank)
 			return nil
 		}
 		path, err := yankEventToFile(half)

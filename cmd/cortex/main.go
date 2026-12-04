@@ -16,6 +16,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,7 @@ import (
 	"github.com/rossoctl/cortex/core/peerproc"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
+	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/project"
 	"github.com/rossoctl/cortex/core/reloader"
 	"github.com/rossoctl/cortex/core/session"
@@ -423,6 +425,22 @@ func serve(args []string) int {
 		"CA directory for --local (auto-generated); defaults to ~/"+cortexDirName+"/"+caDirName)
 	metricsPush := fs.String("metrics-push", "",
 		"with -local, for a config it writes new: on (the built-in default) or off. An existing config is kept as it is")
+	// Portable mode. Registered HERE, on serve's flag set, which is what makes a bare
+	// `cortex --portable` work with no new dispatch: cli.Main already routes a first
+	// argument starting with "-" to the proxy (the legacy flags-only start, supported
+	// permanently and silently), so `cortex --portable` IS `cortex serve --portable`.
+	// cli intercepts the same spellings when a command follows them.
+	portableFlag := fs.Bool(portable.FlagName, false,
+		"run from one directory in the working directory ("+portable.DirName+") and write nothing "+
+			"anywhere else: no $HOME, no service, no agent settings file, loopback only, foreground. "+
+			"Prints every path it will create and asks first. Or set "+portable.EnvVar+"=true")
+	portableYes := fs.Bool("yes", false,
+		"with -portable: approve the directory listing without being asked. The listing still prints, "+
+			"and an update is still never installed unattended")
+	portablePortBase := fs.Int("portable-port-base", portable.DefaultPortBase,
+		"with -portable: the first of the five consecutive loopback ports to use. Move the block to "+
+			"run a second portable Cortex in another directory, or beside something that already "+
+			"holds the default block")
 	fs.Parse(args) //nolint:errcheck // ExitOnError never returns
 	// Positional words reach here only by mistake, and one of those mistakes is
 	// specific enough to name: a post-merge `agentop` shim handing `agentop <sub>`
@@ -444,7 +462,17 @@ func serve(args []string) int {
 	// Whether --metrics-push was given at all, so an empty --metrics-push= is refused
 	// rather than read as the default.
 	metricsPushGiven := false
-	fs.Visit(func(f *flag.Flag) { metricsPushGiven = metricsPushGiven || f.Name == "metrics-push" })
+	// Whether --portable appeared ON THE COMMAND LINE, which is not the same as its
+	// value being false. flag.Visit reports only flags actually given, so
+	// `--portable=false` is distinguishable from the flag being absent -- and that is
+	// what makes "the flag decides, in both directions" implementable at all. Same
+	// mechanism, and the same reason, as metricsPushGiven on the line above.
+	portableGiven, portablePortBaseGiven := false, false
+	fs.Visit(func(f *flag.Flag) {
+		metricsPushGiven = metricsPushGiven || f.Name == "metrics-push"
+		portableGiven = portableGiven || f.Name == portable.FlagName
+		portablePortBaseGiven = portablePortBaseGiven || f.Name == "portable-port-base"
+	})
 	if *supervise {
 		// Before anything binds: this process starts a child that does the real work.
 		if err := runSupervisor("supervise"); err != nil {
@@ -464,6 +492,35 @@ func serve(args []string) int {
 	if *demoDeprecated && !*local {
 		slog.Warn("--demo has been renamed to --local; it still works but will be removed",
 			"use", "--local")
+	}
+	// Portable mode is RESOLVED before --local's block, which writes the installed config
+	// under $HOME (and, with --write-config, returns success having done so): refusing
+	// `--portable --local` after that block would refuse it having already broken the
+	// promise. An explicit --portable=false still wins over CORTEX_PORTABLE here, so an
+	// install stays reachable from a shell that exports it.
+	portableReq, perr := portable.ResolveFromEnv(portableGiven, *portableFlag)
+	if perr != nil {
+		log.Fatalf("%v", perr)
+	}
+	if portableReq.Override != "" {
+		// An exported CORTEX_PORTABLE is invisible, so a run that ignores it says so.
+		slog.Warn("portable mode: " + portableReq.Override)
+	}
+	// Refused on EVERY path that is not portable, and before --local's block: its
+	// --write-config returns success early, and --local has no --yes of its own. Given,
+	// not compared with the default: an explicit `--portable-port-base 47800` is as much
+	// a flag that does nothing here as any other value.
+	if !portableReq.On {
+		if *portableYes {
+			log.Fatal("--yes only applies with --portable")
+		}
+		if portablePortBaseGiven {
+			log.Fatal("--portable-port-base only applies with --portable")
+		}
+	}
+	if portableReq.On && (*local || *demoDeprecated) {
+		log.Fatal("--portable and --local are mutually exclusive: --local installs its config " +
+			"and CA under $HOME, which is the one thing portable mode exists not to do")
 	}
 	if *local || *demoDeprecated {
 		if *configPath != "" {
@@ -534,6 +591,50 @@ func serve(args []string) int {
 		log.Fatal("--write-config only applies with --local")
 	} else if metricsPushGiven {
 		log.Fatal("--metrics-push only applies with --local")
+	}
+
+	// --- portable mode ------------------------------------------------------
+	// After --local's block, so the two can be told apart and refused together, and
+	// BEFORE the builtin-config fallback below: portable mode supplies a --config, so
+	// everything after this point is the ordinary file-based load-and-watch path. That
+	// is deliberate -- the fewer paths portable mode has of its own, the less there is
+	// that only it can break.
+	if portableReq.On {
+		switch {
+		case *configPath != "":
+			log.Fatal("--portable and --config are mutually exclusive: portable mode generates its " +
+				"own config inside the directory it asks you to approve, so that every path in it " +
+				"is one it can promise to delete")
+		case *writeConfigOnly:
+			log.Fatal("--write-config only applies with --local")
+		}
+		if why := portable.ValidPortBase(*portablePortBase); why != "" {
+			log.Fatalf("--portable-port-base %d: %s", *portablePortBase, why)
+		}
+		// ONE reader for every question this run asks, so piped answers are read one line
+		// per question rather than the first question's buffer swallowing the rest.
+		portableStdin := bufio.NewReader(os.Stdin)
+		res, serr := setupPortable(os.Stdout, portableStdin, *portableYes,
+			portable.PortsFrom(*portablePortBase), portablePortBaseGiven, portableReq)
+		if serr != nil {
+			log.Fatalf("%v", serr)
+		}
+		if !res.Approved {
+			return 0 // asked, and answered no. The user decided; that is success.
+		}
+		// Between setup and serve, BEFORE ANY PORT IS BOUND. That ordering is what lets
+		// an accepted update be a plain syscall.Exec with nothing to unwind: one PID
+		// throughout, so the terminal, the signals and the shell's job all carry over.
+		// Replacing the binary under an already-serving instance holds five pinned
+		// ports and is a different problem.
+		if code, done := portableUpdateCheck(os.Stdout, portableStdin, res.Paths, *portableYes); done {
+			return code
+		}
+		portableMode = true
+		*configPath = res.ConfigPath
+		portablePaths = res.Paths
+		slog.Info("portable mode — one directory, nothing outside it",
+			"dir", res.Paths.Dir, "config", res.ConfigPath, "requested_by", portableReq.Why)
 	}
 
 	// builtin is the config of a start from the environment alone (builtinConfig), with no
@@ -698,7 +799,7 @@ func serve(args []string) int {
 				var sink *accounting.Sink
 				sink, pushMP, stopMetricsPush = startMetricsPush(c, pricingRegistry)
 				acctHost = newAccountingHost(c, pricingRegistry, sink)
-			} else if c.MetricsPush.Resolve(os.Getenv).On() {
+			} else if c.MetricsPush.Resolve(metricsPushEnv).On() {
 				slog.Info("metrics push off — accounting is off, so there are no savings counters to push")
 			}
 		}
@@ -753,9 +854,13 @@ func serve(args []string) int {
 	// a port another proxy holds then stops this one before it has touched their files. See
 	// listeners.go. log.Fatalf rather than fatalf is right here and only here — nothing is open
 	// yet for fatalf to flush.
-	plan, perr := config.ListenerPlan(cfg, localInstall)
-	if perr != nil {
-		log.Fatalf("%v", perr)
+	// noRedirectInFront(), not localInstall: a portable run has no iptables in front of
+	// it either, and leaving this false BINDS transparent_proxy_addr. With portable mode
+	// off the expression IS localInstall -- see portable.go, and
+	// TestPortableOff_ListenerPlanIsUnchanged, which asserts that equality.
+	plan, plerr := config.ListenerPlan(cfg, noRedirectInFront())
+	if plerr != nil {
+		log.Fatalf("%v", plerr)
 	}
 	listeners, lerr := reserveListeners(plan)
 	if lerr != nil {
@@ -1392,7 +1497,10 @@ func serve(args []string) int {
 		// tunnelled identically. Closed explicitly on shutdown (not an *http.Server).
 		// Skipped for a local install, --local or not: no iptables there, so nothing
 		// is ever REDIRECTed to it.
-		if !localInstall && cfg.Listener.TransparentProxyAddr != "" {
+		// The same condition as the plan above, through the same function: reserveListeners
+		// binds exactly what ListenerPlan named, and `take` makes a disagreement between
+		// the two fatal at boot. Two spellings of one rule is how they come to disagree.
+		if !noRedirectInFront() && cfg.Listener.TransparentProxyAddr != "" {
 			transparentLn = startTransparentProxy(fpSrv, listeners.takeTCP("transparent-proxy"))
 		}
 	}
@@ -1473,6 +1581,12 @@ func serve(args []string) int {
 
 	sig := <-sigCh
 	stopping := time.Now()
+	// The pid file goes first, before the drain: a file naming a dead process -- or
+	// worse, a pid the OS has since reused -- misleads more than no file does, and the
+	// shutdown below can take up to fifteen seconds. A no-op when not portable.
+	if portableMode {
+		removePortablePIDFile(portablePaths)
+	}
 	// A pod drains: endpoint removal propagates after SIGTERM, so callers are still routed
 	// here while it runs. A local install does not, because what it is stopping for is a
 	// restart and its clients retry. Draining there made every restart wait out the longest

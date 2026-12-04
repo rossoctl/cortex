@@ -174,7 +174,7 @@ func TestStageRelease(t *testing.T) {
 	names, files := stageFixture(t)
 	releaseServer(t, "v1.2.3", withSums(files))
 	var called []string
-	stage, size, err := stageRelease(context.Background(), "v1.2.3", names, func(name string, digest []byte) error {
+	stage, size, err := stageRelease(context.Background(), "v1.2.3", names, "", func(name string, digest []byte) error {
 		sum := sha256.Sum256(files[name])
 		if !bytes.Equal(digest, sum[:]) {
 			t.Errorf("digest for %s = %x, want %x", name, digest, sum)
@@ -214,7 +214,7 @@ func TestStageReleaseChecksumMismatch(t *testing.T) {
 		[]byte(hex.EncodeToString(func() []byte { s := sha256.Sum256(files[names[1]]); return s[:] }())),
 		[]byte(strings.Repeat("0", 64)), 1)
 	releaseServer(t, "v1.2.3", files)
-	stage, _, err := stageRelease(context.Background(), "v1.2.3", names, func(string, []byte) error {
+	stage, _, err := stageRelease(context.Background(), "v1.2.3", names, "", func(string, []byte) error {
 		t.Error("check called after a checksum mismatch")
 		return nil
 	})
@@ -229,7 +229,7 @@ func TestStageReleaseCheckFails(t *testing.T) {
 	names, files := stageFixture(t)
 	releaseServer(t, "v1.2.3", withSums(files))
 	bad := errors.New("bad provenance")
-	stage, _, err := stageRelease(context.Background(), "v1.2.3", names, func(name string, _ []byte) error {
+	stage, _, err := stageRelease(context.Background(), "v1.2.3", names, "", func(name string, _ []byte) error {
 		if name == names[1] {
 			return bad
 		}
@@ -247,7 +247,7 @@ func TestStageReleaseMissingFile(t *testing.T) {
 	withSums(files)
 	delete(files, names[1])
 	releaseServer(t, "v1.2.3", files)
-	_, _, err := stageRelease(context.Background(), "v1.2.3", names, func(string, []byte) error { return nil })
+	_, _, err := stageRelease(context.Background(), "v1.2.3", names, "", func(string, []byte) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "download failed: "+names[1]) {
 		t.Errorf("got %v", err)
 	}
@@ -260,7 +260,7 @@ func TestStageReleaseCancelled(t *testing.T) {
 	releaseServer(t, "v1.2.3", withSums(files))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stage, _, err := stageRelease(ctx, "v1.2.3", names, func(string, []byte) error { return nil })
+	stage, _, err := stageRelease(ctx, "v1.2.3", names, "", func(string, []byte) error { return nil })
 	if err == nil || stage != "" {
 		t.Errorf("got %q, %v", stage, err)
 	}
@@ -272,7 +272,7 @@ func TestStageReleaseMissingBinary(t *testing.T) {
 	names, files := stageFixture(t)
 	files[names[0]] = tarGz(t, tarEntry{name: "other", typ: tar.TypeReg, body: "x"})
 	releaseServer(t, "v1.2.3", withSums(files))
-	_, _, err := stageRelease(context.Background(), "v1.2.3", names, func(string, []byte) error { return nil })
+	_, _, err := stageRelease(context.Background(), "v1.2.3", names, "", func(string, []byte) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "archive did not contain expected binary: agentop") {
 		t.Errorf("got %v", err)
 	}
@@ -317,7 +317,7 @@ func TestStageReleaseRefusesALargeChecksums(t *testing.T) {
 	t.Cleanup(func() { maxChecksumsBytes = old })
 	maxChecksumsBytes = int64(len(files["checksums.txt"])) - 1
 	releaseServer(t, "v1.2.3", files)
-	stage, _, err := stageRelease(context.Background(), "v1.2.3", names, func(string, []byte) error { return nil })
+	stage, _, err := stageRelease(context.Background(), "v1.2.3", names, "", func(string, []byte) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "checksums.txt is larger than") || stage != "" {
 		t.Errorf("got %q, %v", stage, err)
 	}

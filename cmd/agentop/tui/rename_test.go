@@ -289,3 +289,27 @@ func TestSetNicknameKeepsTheHarvestedTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestRename_NoRenameRefusesAndSavesNothing. A nickname is saved to
+// ~/.cortex/session-metadata.json by the TUI itself (saveNickname), not through Save or
+// Harvest, so portable mode turns `r` off by name (RunOptions.NoRename).
+func TestRename_NoRenameRefusesAndSavesNothing(t *testing.T) {
+	m := newSessionsModelForTest(t, "s1")
+	var saved []string
+	orig := saveNickname
+	t.Cleanup(func() { saveNickname = orig })
+	saveNickname = func(id, name string) error { saved = append(saved, id+"="+name); return nil }
+	m.noRename = "rename is off here"
+
+	m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if m.renameID != "" {
+		t.Fatalf("r opened the rename prompt although NoRename was set (renameID %q)", m.renameID)
+	}
+	if m.flash != "rename is off here" {
+		t.Errorf("flash = %q, want the NoRename reason", m.flash)
+	}
+	pressEnter(t, m)
+	if len(saved) != 0 {
+		t.Errorf("a nickname was saved although NoRename was set: %v", saved)
+	}
+}

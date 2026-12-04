@@ -233,7 +233,7 @@ func installRelease(env *setupEnv, ref string, flags []string, stdout, stderr io
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		start := time.Now()
 		names := releaseTarballs(ref, runtime.GOOS, runtime.GOARCH, slices.Contains(flags, "--praxis"))
-		stage, size, err := stageRelease(ctx, ref, names, func(n string, d []byte) error { return provenanceCheckFn(ctx, n, d, ref) })
+		stage, size, err := stageRelease(ctx, ref, names, "", func(n string, d []byte) error { return provenanceCheckFn(ctx, n, d, ref) })
 		stop()
 		if err != nil {
 			return err

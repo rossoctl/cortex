@@ -276,12 +276,98 @@ func Main(prefix, args []string) int {
 		return Main(prefix, args[1:])
 	}
 
+	// NOTE ON ORDER: the transitional block above comes FIRST because it recurses into
+	// Main, and that recursion is what reaches the portable interception below. The two
+	// spellings crossed -- `cortex --portable agentop <sub>` -- is not supported, and
+	// needs no support: the namespaced word exists only on dev-channel machines
+	// installed between #2311 and #2342, and --portable is newer than both.
+
+	// --- portable mode ------------------------------------------------------
+	// A leading --portable is taken off the command line here so that it can PREFIX a
+	// command (`cortex --portable exec -- CMD`), which serve's flag set could not do:
+	// it would parse the flag and then warn "ignoring arguments that are not flags" at
+	// the command. `cortex --portable` with no command is NOT intercepted -- it reaches
+	// serve through the flags-only path below, which registers the flag itself.
+	//
+	// With no --portable and no CORTEX_PORTABLE this returns its input and the zero
+	// Request, so every line it adds is inert in an ordinary run.
+	// TestPortableOff_InterceptIsIdentity is what holds that.
+	{
+		rest, req, err := interceptPortable(args)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", proxyBinary, err)
+			return 2
+		}
+		args, portableReq = rest, req
+	}
+	if portableHelpRequested(args, portableReq.On) {
+		fmt.Fprint(os.Stdout, portableSpell(portableUsage))
+		return 0
+	}
+	if portableReq.On && len(args) > 0 {
+		// The commands that exist only in portable mode, and the ones whose meaning
+		// changes. Everything else falls through to the ordinary dispatch, where an
+		// installed-Cortex command in portable mode is refused by name rather than
+		// quietly acting on the install.
+		switch args[0] {
+		case "exec", "env", "observe":
+			// These find the proxy through the descriptor; one that exists and cannot be
+			// read must not quietly become the default block. Read once, here, and the
+			// answer kept: a second read later could fail or see another start's rewrite.
+			ports, err := portableResolvePorts()
+			switch {
+			case errors.Is(err, errNoPortableInstance) && portableNeedsNoInstance(args[0], args[1:]):
+				// The command named its endpoint, asked for its help, or is an observe of a
+				// cluster, which needs no local instance; nothing to discover.
+			case err != nil:
+				fmt.Fprintf(os.Stderr, portableSpellf("cortex --portable %s: %v\n"), args[0], err)
+				return 1
+			default:
+				portableResolved = &ports
+			}
+		}
+		switch args[0] {
+		case "rm":
+			return runPortableRM(args[1:], os.Stdout, os.Stderr)
+		case "update":
+			return runPortableUpdate(args[1:], os.Stdout, os.Stderr)
+		case "env":
+			// `exec --print` under the name the thing it prints has. Portable mode only:
+			// an installed Cortex spells it `cortex exec --print`, and adding a second
+			// spelling THERE would be a change to what works today for no reason. Here
+			// it is the command somebody reaching for the variables will type, because
+			// portable mode has no settings file to write them into.
+			return runExec(append([]string{"--print"}, args[1:]...), os.Stdout, os.Stderr)
+		default:
+			if portableRefusesCommand(args[0]) {
+				fmt.Fprintln(os.Stderr, portableUnsupported(args[0]))
+				return 2
+			}
+		}
+	}
+
 	// --- no arguments -------------------------------------------------------
 	if len(args) == 0 {
 		// moca first: it starts its egress proxy with the socket in the
 		// environment and nothing on the command line, so this is a proxy start
 		// rather than a request for the viewer. See MocaControlSockEnv.
 		if strings.TrimSpace(os.Getenv(MocaControlSockEnv)) != "" {
+			return runServe(nil)
+		}
+		// Portable mode asked for with nothing on the command line is a PROXY START,
+		// the same as `cortex --portable`, which is what makes CORTEX_PORTABLE an
+		// equivalent way to request it rather than nearly one. The viewer is still
+		// reachable as `cortex --portable observe`.
+		//
+		// This is the one place the environment variable changes WHICH command runs,
+		// and it earns it: in portable mode there is no service, so a bare `cortex` in
+		// a fresh directory would open a viewer with nothing to show and no way to
+		// start the thing that would fill it.
+		if portableReq.On {
+			// No arguments: serve resolves CORTEX_PORTABLE from the environment itself,
+			// so the run reports the environment variable as what asked for it rather
+			// than a flag nobody typed. Handing it "--portable" here made the log line
+			// say "--portable on the command line", which is a diagnostic that lies.
 			return runServe(nil)
 		}
 		// A container, a CI step or a pipeline has no terminal, and a TUI there
@@ -763,7 +849,14 @@ func runObserve(args []string) int {
 	// One that is still starting — bound, not serving yet — is waited for rather than
 	// read as down; see localStartupWait.
 	local := localSessionEndpoint()
-	localUp := waitForLocalSessionAPI(local, os.Stderr)
+	if portableReq.On {
+		// The PORTABLE instance's session API, not an install's. Without this
+		// `cortex --portable observe` would show the install's traffic while the user
+		// is looking at a directory they just created -- confidently wrong, and with
+		// nothing on screen to say which Cortex it is reading.
+		local = portableObserveLocal()
+	}
+	localUp := local != "" && waitForLocalSessionAPI(local, os.Stderr)
 	*endpoint = chooseEndpoint(*endpoint, local, localUp, *kubernetes)
 
 	// Friendly check: if picker mode and no kubectl, fail fast with a
@@ -799,7 +892,24 @@ func runObserve(args []string) int {
 	// address would point [l] at it and take away the in-cluster default, so a
 	// working `kubectl port-forward` on 9094 could not be reached with the one key
 	// that exists for exactly that.
-	opts := tui.RunOptions{Endpoint: *endpoint, Version: displayVersion()}
+	opts := observeRunOptions(f, *endpoint, local, localUp, prefsPath, *prefs != "")
+	if *endpoint == "" {
+		opts.Lister = cluster.NewLister()
+		opts.PortForwarder = cluster.NewPortForwarder()
+	}
+	if err := tui.Run(ctx, opts); err != nil {
+		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// observeRunOptions is the viewer's options from what runObserve resolved, portable
+// mode's restrictions applied. Separate from runObserve so a test can hold the options
+// the TUI is actually given -- not only portableObserveOptions -- to the portable
+// promise, without starting the TUI.
+func observeRunOptions(f observeFlags, endpoint, local string, localUp bool, prefsPath string, prefsGiven bool) tui.RunOptions {
+	opts := tui.RunOptions{Endpoint: endpoint, Version: displayVersion()}
 	opts.Harvest = observeHarvester(f, os.Stderr)
 	opts.UpdateFile, opts.ServiceInstall = updateNoticeInputs()
 	if prefsPath != "" {
@@ -812,15 +922,37 @@ func runObserve(args []string) int {
 		// proxy that is not running would apply an edit nothing reloads.
 		opts.LocalConfigPath, opts.LocalStatsURL = localEditTargets()
 	}
-	if *endpoint == "" {
-		opts.Lister = cluster.NewLister()
-		opts.PortForwarder = cluster.NewPortForwarder()
+	portableObserveOptions(&opts, prefsGiven)
+	return opts
+}
+
+// portableObserveOptions takes out of the viewer everything that would act OUTSIDE the
+// portable directory, and leaves every option alone with portable mode off.
+//
+//   - Save writes the viewer's settings to the user config under $HOME, unless --prefs
+//     named a file: a path somebody typed is one they chose.
+//   - Harvest merges Claude Code's session titles into ~/.cortex/session-metadata.json.
+//     The titles the proxy serves still show; the filesystem scan, and its write, do not
+//     happen.
+//   - LocalConfigPath and LocalStatsURL are an INSTALL's config and stats server
+//     (localEditTargets reads ~/.cortex/config.yaml), so `e` would edit and reload the
+//     install's pipeline while the screen showed the portable instance's sessions.
+//     Cleared, the viewer does not offer the edit at all.
+//   - `y` writes the focused event to ~/.cortex/agentop-events. That writer is inside
+//     the TUI rather than passed in, so NoYank turns it off by name.
+//   - `r` saves a session nickname to ~/.cortex/session-metadata.json, also from inside
+//     the TUI (saveNickname), so NoRename turns it off by name.
+func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
+	if !portableReq.On {
+		return
 	}
-	if err := tui.Run(ctx, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "cortex: %v\n", err)
-		return 1
+	if !prefsGiven {
+		opts.Save = nil
 	}
-	return 0
+	opts.Harvest = nil
+	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
+	opts.NoYank = portableNoYank
+	opts.NoRename = portableNoRename
 }
 
 // updateNoticeInputs gives the update status file and whether the service unit
