@@ -35,6 +35,11 @@ YAML follows when there is an operator to configure it):**
 | `MOCA_TENANCY` | `unset`/`single` = this slice; `multi` = **boot failure** naming the variable (single-tenant only, MI1 S2). Checked only when the socket is set. |
 | `MOCA_EGRESS_MAX_CONNS_PER_VM` | Concurrent connections per VM (default 32). Positive integer; anything else is a boot failure naming the variable. |
 | `MOCA_EGRESS_MAX_REQUESTS_PER_SESSION` | Requests per session, summed across its VMs (default 10000). Same parsing. |
+| `MOCA_EGRESS_ALLOW` | Comma-separated `host:port` egress allow list. Required when the socket is set. `listener.egress_allow_hosts` wins when both are set. |
+
+Every refusal on a connection the driver hands over is in moca's format:
+`vmBinding.Refusal` turns the forward proxy's refusal into status,
+`X-Moca-Egress-Error: <code>`, `text/plain` body `<code>: <host>`.
 
 **The control protocol** (`vmcontrol`): 4-byte big-endian length + protobuf,
 ≤64 KiB frames; `ControlRequest{Register{vm_id, sid, grant} | Unregister{vm_id}}`

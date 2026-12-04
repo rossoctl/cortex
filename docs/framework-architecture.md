@@ -850,7 +850,13 @@ request, `host` is the host of the tunnel.
 `pctx.Caller` is nil for a request with no binding. Each WebSocket turn keeps
 the `Caller` and the `Identity` of its handshake.
 
-Two methods join the interface later: `Refusal` (#2086) and `Record` (#2089).
+`Refusal(a Action, host string) Action` returns the answer for a refusal that
+the core or a plugin makes for a request on the connection. `a` is the refusal
+in Cortex's shape: its `Violation` keeps the code, the reason and any headers.
+`host` is the destination host. A source that keeps Cortex's shape returns `a`.
+The moca driver returns moca's format.
+
+`Record` (#2089) joins the interface later.
 
 The pipeline **does own**:
 - The `Plugin` interface contract.

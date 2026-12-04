@@ -67,7 +67,9 @@ ConfigMap contracts in
 The [hostegress build](#hostegress-build) also starts with no `--config` when
 `MOCA_EGRESS_CONTROL_SOCK` is set, and needs no `PATH` or `HOME`. It then
 requires `MOCA_EGRESS_CONTROL_UIDS` and, as moca's own egress proxy does,
-`MOCA_EGRESS_ALLOW`, whose entries here are `host:port`. It runs a built-in
+`MOCA_EGRESS_ALLOW`, whose entries here are `host:port`. `MOCA_EGRESS_ALLOW` is
+required whenever `MOCA_EGRESS_CONTROL_SOCK` is set, with or without
+`--config`. When both are set, `listener.egress_allow_hosts` wins. It runs a built-in
 config ([`cortex/hostegress.yaml`](cortex/hostegress.yaml)): the forward proxy
 with the egress guard on, no session store, no hot-reload, and every listener
 on a loopback port the kernel picks. Any local process can reach that forward
@@ -176,7 +178,7 @@ nothing publishes it yet.
 The channel runs on Unix only: a non-Unix `hostegress` build exits at startup
 when `MOCA_EGRESS_CONTROL_SOCK` is set. Every other `cortex` build ignores
 the VM control channel's variables (`MOCA_EGRESS_CONTROL_*`, `MOCA_TENANCY`,
-`MOCA_EGRESS_MAX_*`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
+`MOCA_EGRESS_MAX_*`, `MOCA_EGRESS_ALLOW`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
 set.
 
 ## cpex builds
