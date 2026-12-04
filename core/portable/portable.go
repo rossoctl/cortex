@@ -272,7 +272,8 @@ func shellQuote(s string) string { return shellQuoteFor(runtime.GOOS, s) }
 
 func shellQuoteFor(goos, s string) string {
 	if goos == "windows" {
-		if strings.ContainsAny(s, " \t") {
+		// cmd.exe splits on these as well as on whitespace: & | < > ^ ( ) and , ; =.
+		if strings.ContainsAny(s, " \t&|<>^(),;=") {
 			return `"` + s + `"`
 		}
 		return s

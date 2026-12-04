@@ -141,9 +141,12 @@ var errNoPortableInstance = errors.New("no portable Cortex has run in this direc
 // An endpoint flag counts only with a NON-EMPTY value: `--endpoint=` is parsed as absent,
 // and the command would then go looking on the default block after all.
 func portableExplicitEndpoint(args []string) bool {
+	// The LAST occurrence of each endpoint flag decides, as the flag parser's does:
+	// `--endpoint=http://x --endpoint=` parses as empty.
+	last := map[string]string{}
 	for i, a := range args {
 		if a == "--" {
-			return false
+			break
 		}
 		if !strings.HasPrefix(a, "-") {
 			continue
@@ -160,9 +163,12 @@ func portableExplicitEndpoint(args []string) bool {
 			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				v = args[i+1]
 			}
-			if strings.TrimSpace(v) != "" {
-				return true
-			}
+			last[n] = v
+		}
+	}
+	for _, v := range last {
+		if strings.TrimSpace(v) != "" {
+			return true
 		}
 	}
 	return false
@@ -530,6 +536,13 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 // version can read: anything else is a directory Cortex cannot prove it made, and an
 // update must not write into it.
 func portableUpdateDir(p portable.Paths) (created bool, err error) {
+	// Lstat, as setup does: a .cortex-portable that is a link would put the stage --
+	// the tarball and the extracted binary -- wherever the link points.
+	if fi, lerr := os.Lstat(p.Dir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("%s is a symbolic link, so the update would stage the "+
+			"download wherever it points rather than in this directory. Remove the link, or run "+
+			"from another directory", p.Dir)
+	}
 	if _, serr := os.Stat(p.Dir); errors.Is(serr, os.ErrNotExist) {
 		if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 			return false, err

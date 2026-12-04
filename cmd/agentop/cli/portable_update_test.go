@@ -979,3 +979,39 @@ func TestPortableLinkToCopy_TheAdviceWorks(t *testing.T) {
 		t.Errorf("the target changed: %v %v", tfi, err)
 	}
 }
+
+// TestPortableInvokedPath_FindsTheLinkThroughPATH. Run by bare name through PATH, argv0
+// is just "cortex-portable"; the advice built from it runs `rm`, so a relative name would
+// act on a file of that name in the current directory. The path is looked up and made
+// absolute -- and it is the LINK's path, not its target's.
+func TestPortableInvokedPath_FindsTheLinkThroughPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX links and PATH lookup")
+	}
+	bin := t.TempDir()
+	target := filepath.Join(bin, "cortex")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // an executable stand-in
+		t.Fatal(err)
+	}
+	link := filepath.Join(bin, portable.ExecutableName)
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	t.Setenv("PATH", bin)
+	work := t.TempDir()
+	t.Chdir(work)
+	decoy := filepath.Join(work, portable.ExecutableName) // a file of the same name HERE
+	if err := os.WriteFile(decoy, []byte("not yours"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := portableInvokedPath(portable.ExecutableName)
+	gotReal, _ := filepath.EvalSymlinks(filepath.Dir(got))
+	wantReal, _ := filepath.EvalSymlinks(bin)
+	if filepath.Base(got) != portable.ExecutableName || gotReal != wantReal {
+		t.Errorf("portableInvokedPath(%q) = %q, want the link in %s (not ./%s, and not the target)",
+			portable.ExecutableName, got, bin, portable.ExecutableName)
+	}
+	if rel := portableInvokedPath("./" + portable.ExecutableName); !filepath.IsAbs(rel) {
+		t.Errorf("a relative argv0 stayed relative: %q", rel)
+	}
+}

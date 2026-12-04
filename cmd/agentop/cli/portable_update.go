@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -223,10 +224,28 @@ func portableUpdateRefusal() string {
 	if portable.IsPortableExecutable(self) {
 		return ""
 	}
+	link := portableInvokedPath(os.Args[0])
 	return fmt.Sprintf("%s is a link to %s, and an update replaces the link's target: it would "+
 		"leave %s-old, which is not a portable binary, and if %s is an installed cortex it would "+
 		"replace that one. Use a copy instead of a link (%s), and update the copy",
-		os.Args[0], self, self, self, portableLinkToCopy(os.Args[0], self))
+		link, self, self, self, portableLinkToCopy(link, self))
+}
+
+// portableInvokedPath is the absolute path of the file argv0 names -- the LINK itself,
+// not what it resolves to. A bare name found through PATH (`cortex-portable`) is looked
+// up there: the advice built from it runs `rm`, and a relative name would act on a file
+// of that name in the current directory instead.
+func portableInvokedPath(argv0 string) string {
+	p := argv0
+	if !strings.ContainsRune(argv0, filepath.Separator) && !strings.ContainsRune(argv0, '/') {
+		if found, err := exec.LookPath(argv0); err == nil {
+			p = found
+		}
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return p
 }
 
 // portableLinkToCopy is the command that turns the link at link into a copy of target.

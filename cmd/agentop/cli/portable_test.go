@@ -480,6 +480,8 @@ func TestPortableExplicitEndpoint(t *testing.T) {
 		"-endpoint http://127.0.0.1:47901/":                    true,
 		"-- claude --endpoint x":                               false,
 		"--print":                                              false,
+		"--endpoint=http://127.0.0.1:12345 --endpoint=":        false,
+		"--endpoint= --endpoint=http://127.0.0.1:12345":        true,
 		"--endpoint=":                                          false,
 		"--endpoint= ":                                         false,
 		"--cortex-stats-url --print":                           false,
@@ -570,5 +572,28 @@ func TestPortableObserveLocal_NoInstanceProbesNothing(t *testing.T) {
 	portableResolved = &ports
 	if got, want := portableObserveLocal(), "http://"+portable.Addr(49201)+"/"; got != want {
 		t.Errorf("with an instance on 49200 observe probes %q, want %q", got, want)
+	}
+}
+
+// TestPortableUpdate_RefusesASymlinkedRoot: the update stages its download inside the
+// portable directory, so a .cortex-portable that links elsewhere -- even to a directory
+// with a readable descriptor -- would put the tarball and the binary there.
+func TestPortableUpdate_RefusesASymlinkedRoot(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	elsewhere := t.TempDir()
+	b, err := portable.Descriptor{Dir: elsewhere, Schema: portable.Schema}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, portable.DescriptorFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(run, portable.DirName)); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	created, err := portableUpdateDir(portable.PathsFor(filepath.Join(run, portable.DirName)))
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a symlinked root: created=%v err=%v, want a refusal naming the link", created, err)
 	}
 }

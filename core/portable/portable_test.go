@@ -851,6 +851,8 @@ func TestCommand_QuotesAPathThatWouldNotSurviveAPaste(t *testing.T) {
 		{"linux", "~/bin/cortex-portable", "~/bin/cortex-portable"},
 		{"windows", `C:\Users\Jane Doe\cortex-portable.exe`, `"C:\Users\Jane Doe\cortex-portable.exe"`},
 		{"windows", `C:\bin\cortex-portable.exe`, `C:\bin\cortex-portable.exe`},
+		{"windows", `C:\a&b\cortex-portable.exe`, `"C:\a&b\cortex-portable.exe"`},
+		{"windows", `C:\x(1)\cortex-portable.exe`, `"C:\x(1)\cortex-portable.exe"`},
 	} {
 		if got := shellQuoteFor(c.goos, c.in); got != c.want {
 			t.Errorf("shellQuoteFor(%s, %q) = %s, want %s", c.goos, c.in, got, c.want)

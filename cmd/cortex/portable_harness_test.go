@@ -543,16 +543,19 @@ func TestPortableNamed_RefusesPortableFalse(t *testing.T) {
 // through the real binary, because the spelling is chosen from os.Args[0] in the child.
 func TestPortableNamed_HelpSpellsTheCommandAsTyped(t *testing.T) {
 	named := portableNamedBinary(t)
+	// The spelling the binary prints: the typed path, shell-quoted when a temporary
+	// directory with a space would otherwise break it. exec.Command still gets the raw path.
+	spelled := portable.Command(named)
 	for _, tc := range []struct {
 		name string
 		args []string
 		want []string
 	}{
-		{"--help", []string{"--help"}, []string{named + " exec -- claude", named + " rm"}},
-		{"rm --help", []string{"rm", "--help"}, []string{named + " rm [--yes]"}},
-		{"update --help", []string{"update", "--help"}, []string{named + " update [--check]"}},
-		{"exec --help", []string{"exec", "--help"}, []string{named + " exec -- claude"}},
-		{"a refused command", []string{"doctor"}, []string{"`" + named + " doctor` does not exist", "`cortex doctor`"}},
+		{"--help", []string{"--help"}, []string{spelled + " exec -- claude", spelled + " rm"}},
+		{"rm --help", []string{"rm", "--help"}, []string{spelled + " rm [--yes]"}},
+		{"update --help", []string{"update", "--help"}, []string{spelled + " update [--check]"}},
+		{"exec --help", []string{"exec", "--help"}, []string{spelled + " exec -- claude"}},
+		{"a refused command", []string{"doctor"}, []string{"`" + spelled + " doctor` does not exist", "`cortex doctor`"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(named, tc.args...)
