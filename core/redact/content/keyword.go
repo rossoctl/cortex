@@ -25,7 +25,9 @@ import (
 
 // keywordTriggers are the words a secret name holds, lowercase. A name is found from one of its
 // words, then classified whole.
-var keywordTriggers = []string{"pass", "pwd", "secret", "token", "credential", "auth", "cookie", "key"}
+var keywordTriggers = []string{"pass", "pwd", "secret", "token", "credential", "auth", "cookie", "key",
+	// The names namedSecret checks, which hold none of the words above.
+	"sessionid", "sessid", "connect.sid", "mnemonic", "seed", "recovery"}
 
 // valueChars is a bare value's character: no whitespace, quote, backtick, backslash, or the
 // punctuation that ends a value in JSON, code, a shell or a query string.
@@ -38,9 +40,13 @@ const valueChars = "[^\\s'\"`,;&(){}\\[\\]<>\\\\]"
 // quoted value runs to its closing quote, spaces and punctuation included; it cannot hold a
 // backslash or a line break, so it cannot run out of its JSON string. JSON's "\n", "\r" and "\t"
 // escapes may stand at either end inside the quotes (a value copied with its newline, in a raw
-// body): they are outside the value, and kept.
-var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["'])?[ \t]*(?::=|=>|[:=])[ \t]*` +
-	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` + valueChars + `+))`)
+// body): they are outside the value, and kept. Group 6 is a value in braces, kept whole: ODBC's
+// "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one. A quoted
+// name may close a subscript ("]") before the assignment: os.environ["API_TOKEN"] = "x",
+// $config['db_password'] = 'x'.
+var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["']\]?)?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
+	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` +
+	valueChars + `+)|(\{[^{}"'\\\r\n]+\}))`)
 
 // jsonBreaks is any run of JSON's line-break and tab escapes.
 const jsonBreaks = `(?:\\[nrt])*`
@@ -77,7 +83,9 @@ var (
 		"passwords", "passwds", "passphrases", "passcodes")
 	secretWords = set("secret", "secrets", "token", "credential", "credentials", "auth", "authorization", "cookie",
 		"bearer", "apikey", "accesskey", "privatekey", "secretkey", "signingkey", "masterkey", "encryptionkey",
-		"apikeys", "accesskeys", "privatekeys", "secretkeys", "signingkeys")
+		"apikeys", "accesskeys", "privatekeys", "secretkeys", "signingkeys",
+		// The names of a symmetric key: their hex is a key, not a hash.
+		"hmackey", "aeskey", "deskey", "cipherkey", "cryptokey", "symmetrickey", "jwtkey")
 	// secretSuffixes classify a one-word name such as "authtoken" or "dbpassword".
 	secretSuffixes   = []string{"token", "secret", "apikey"}
 	passwordSuffixes = []string{"password", "passwd"}
@@ -123,8 +131,26 @@ func nameTier(name string) tier {
 	if t == tierPassword && len(parts) > 1 && modifierWords[parts[len(parts)-1]] {
 		return tierSecret
 	}
+	// A digest's or a version's name (token_hash, TOKEN_SHA256, secret_version, auth_commit)
+	// holds hex that is no key: it is checked as a key's name, which keeps hex and still takes a
+	// long generated token.
+	if t == tierSecret && len(parts) > 1 && digestWords[parts[len(parts)-1]] {
+		return tierKey
+	}
 	return t
 }
+
+// wordSecretOwners are the words before "secret" in the names of an application's own signing or
+// encryption secret (JWT_SECRET, SESSION_SECRET, NEXTAUTH_SECRET), under which a value of words
+// is a chosen secret (wordMadeSecret).
+var wordSecretOwners = set("jwt", "session", "client", "cookie", "signing", "webhook", "app", "application",
+	"shared", "consumer", "oauth", "auth", "nextauth", "hmac", "encryption", "api", "token", "csrf", "flask",
+	"django", "rails", "express", "master", "refresh", "access", "cron", "admin", "payload")
+
+// digestWords, as a secret name's last word, name a digest, an id or a version of the secret,
+// not the secret itself.
+var digestWords = set("hash", "hashes", "hashed", "sha", "sha1", "sha256", "sha384", "sha512", "md5", "checksum",
+	"digest", "fingerprint", "commit", "etag", "rev", "revision", "version")
 
 // wordTier is the highest tier any word of the name, or two adjacent words, gives. A secret
 // word's trailing digits do not count: password2, token1, api_key2 (a letter-to-digit change does
@@ -276,7 +302,30 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			// further. Only a quoted value, so a failed trigger costs this once.
 			m = matchAt(keywordPattern, text, s, 4096+256)
 		}
+		if m != nil && m[10] >= 0 && blockIndicator(text[s+m[10]:s+m[11]]) {
+			m = nil // "password: |": the value is on the next line
+		}
 		if m == nil {
+			// An assignment with nothing after it on its line: the value is on the next.
+			if vs, ve, ok := nextLineValue(text, s, end); ok {
+				if t := nameTier(text[s:end]); t != tierNone && secretShaped(t, text[vs:ve], valueBare) {
+					out = append(out, Edit{Start: vs, End: ve, Cat: t.cat()})
+					covered = ve
+				}
+				continue
+			}
+			// An environment assignment whose value starts with what a bare value may not
+			// ("DB_PASSWORD=[aB3x", "TOKEN=(x9k"): its value is the rest of the line.
+			if s < end && envAssignment(text, s, end, end+1) {
+				if vs := end + 1; vs < len(text) {
+					if ve := envValueEnd(text, vs, vs); ve > vs {
+						if t := nameTier(text[s:end]); t != tierNone && secretShaped(t, text[vs:ve], valueBare) {
+							out = append(out, Edit{Start: vs, End: ve, Cat: t.cat()})
+							covered = ve
+						}
+					}
+				}
+			}
 			continue
 		}
 		g := 2
@@ -289,6 +338,28 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			mode = valueBare
 		}
 		name := text[s+m[2] : s+m[3]]
+		matchEnd := s + m[1]
+		if mode == valueBare && ve-vs > 1 && strings.IndexByte("-=?+", text[vs]) >= 0 && text[vs-1] == ':' && strings.HasSuffix(text[:s], "${") {
+			// A shell default, "${DB_PASSWORD:-x}": the value is x, after its operator. A real
+			// password there is redacted; "changeme" is a placeholder.
+			vs++
+		}
+		if mode == valueBare && text[vs] == '$' {
+			ve = dollarValueEnd(text, ve)
+			matchEnd = max(matchEnd, ve)
+		}
+		cutVe := ve // where the value pattern stopped, before an env line's stretch
+		if mode == valueBare && envAssignment(text, s, s+m[3], vs) {
+			ve = envValueEnd(text, vs, ve)
+			matchEnd = max(matchEnd, ve)
+		}
+		if mode == valueBare && mnemonicName(name) {
+			// A bare seed phrase ("mnemonic: abandon ability ...") is the rest of its line.
+			if le := lineValueEnd(text, vs); mnemonicWords(text[vs:le]) {
+				ve = le
+				matchEnd = max(matchEnd, ve)
+			}
+		}
 		if isCookieName(name) {
 			// A Cookie header holds several name=value pairs; each value is checked, and the
 			// triggers inside the list are not tried again.
@@ -297,10 +368,33 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 			covered = ce
 			continue
 		}
-		t := nameTier(name)
-		ok := t != tierNone && secretShaped(t, text[vs:ve], mode) &&
-			!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
-		covered = rejectedCover(ok, s+m[1], vs, ve)
+		check := func(ve int) (tier, bool) {
+			t := nameTier(name)
+			shaped := t != tierNone && secretShaped(t, text[vs:ve], mode)
+			if !shaped {
+				if nt, ok := namedSecret(name, text[vs:ve]); ok {
+					t, shaped = nt, true
+				}
+			}
+			return t, shaped &&
+				!(mode == valueBare && (callAfter(text, ve, vs) || t == tierPassword && proseAfter(text, vs, ve)))
+		}
+		t, ok := check(ve)
+		if !ok && ve > cutVe && cutVe > vs {
+			// The line's stretch was rejected: the value as the pattern cut it is checked on its
+			// own, so a stretch never keeps what the cut redacts. A shell's next command
+			// ("export DB_PASSWORD=Hnt7rQx2Lp9;echo>example.log") is not part of the value.
+			if ct, cok := check(cutVe); cok {
+				t, ok, ve = ct, true, cutVe
+				matchEnd = max(s+m[1], cutVe) // the triggers after it on the line are still tried
+			}
+		}
+		if !ok {
+			// A rejected value covers only what the pattern matched, not its stretch to the end
+			// of an env line: the triggers further along the line are still tried.
+			matchEnd = s + m[1]
+		}
+		covered = rejectedCover(ok, matchEnd, vs, ve)
 		if !ok && ve-vs >= longRejected {
 			// A long rejected URL can still hold an assignment in its query string
 			// ("auth_url=https://host/...?password=..."): the triggers from its "?" on are tried,
@@ -330,6 +424,173 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		}
 	}
 	return out
+}
+
+// envAssignment reports whether the name at text[s:nameEnd] is an environment assignment: at the
+// start of a line, unindented, perhaps after "export " or "set ", with "=" right after the name
+// and the value right after it (vs). A .env, a shell or a Dockerfile line: there a bare value runs
+// to the end of the line (envValueEnd), punctuation and all.
+func envAssignment(text string, s, nameEnd, vs int) bool {
+	if nameEnd >= len(text) || text[nameEnd] != '=' || vs != nameEnd+1 {
+		return false
+	}
+	ls := s
+	for _, kw := range []string{"export ", "set "} {
+		if strings.HasSuffix(text[:ls], kw) {
+			ls -= len(kw)
+			break
+		}
+	}
+	return ls == 0 || text[ls-1] == '\n' || text[ls-1] == '\r'
+}
+
+// dollarValueEnd is where a bare value that starts with "$" ends when the value pattern stopped
+// it at "{" or "(": past each balanced group with no blank in it, and the value characters after
+// it ("$Admin-{Secret9}", "$abc-def(Gh1)", "${A}x"). isReference then reads the whole: a
+// reference's "${X}" or "$(cmd)" stays, a password that only looks like one goes. Bounded, so a
+// value with endless groups is cut.
+func dollarValueEnd(text string, ve int) int {
+	for n := 0; n < 8 && ve < len(text) && (text[ve] == '{' || text[ve] == '('); n++ {
+		closer := byte('}')
+		if text[ve] == '(' {
+			closer = ')'
+		}
+		j := ve + 1
+		for j < len(text) && j-ve < 256 && text[j] != closer && text[j] != text[ve] && !isBlankOrBreak(text[j]) &&
+			text[j] != '"' && text[j] != '\'' && text[j] != '\\' {
+			j++
+		}
+		if j >= len(text) || text[j] != closer {
+			return ve
+		}
+		ve = j + 1
+		for ve < len(text) && valueByte(text[ve]) {
+			ve++
+		}
+	}
+	return ve
+}
+
+func isBlankOrBreak(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+// valueByte reports whether c may continue a bare value (valueChars).
+func valueByte(c byte) bool {
+	return !isBlankOrBreak(c) && strings.IndexByte("'\"`,;&(){}[]<>\\\f\v", c) < 0
+}
+
+// blockIndicator reports whether a bare value is a YAML block scalar's indicator ("|", "|-",
+// "|+2"): the value itself is on the lines below. (">" cannot start a bare value.)
+func blockIndicator(v string) bool {
+	return len(v) >= 1 && len(v) <= 3 && v[0] == '|' && strings.Trim(v[1:], "+-0123456789") == ""
+}
+
+// nextLineValue finds the value of an assignment that ends its line, after the name ending at
+// nameEnd: "password:" then an indented value (YAML), "password: |" or ">-" (a block scalar's
+// first line), "export TOKEN=\" (a shell continuation), or `token = """` (TOML). The value is the
+// next line, which must be indented deeper than the name's line for YAML, and must be one word:
+// a list item, a nested key ("name: x") or prose is no secret's value.
+func nextLineValue(text string, s, nameEnd int) (int, int, bool) {
+	i := nameEnd
+	if i < len(text) && text[i] == '\\' {
+		i++
+	}
+	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
+		i++
+	}
+	i = skipBlanks(text, i)
+	switch {
+	case strings.HasPrefix(text[i:], ":="), strings.HasPrefix(text[i:], "=>"):
+		i += 2
+	case strings.HasPrefix(text[i:], fullwidthColon):
+		i += len(fullwidthColon)
+	case i < len(text) && (text[i] == ':' || text[i] == '='):
+		i++
+	default:
+		return 0, 0, false
+	}
+	i = skipBlanks(text, i)
+	indented := true // the value must be indented deeper than the name's line
+	switch {
+	case strings.HasPrefix(text[i:], `"""`), strings.HasPrefix(text[i:], "'''"):
+		i, indented = i+3, false
+	case i < len(text) && text[i] == '\\':
+		i, indented = i+1, false
+	case i < len(text) && (text[i] == '|' || text[i] == '>'):
+		i++
+		for i < len(text) && strings.IndexByte("+-0123456789", text[i]) >= 0 {
+			i++
+		}
+	}
+	i = skipBlanks(text, i)
+	if i < len(text) && text[i] == '\r' {
+		i++
+	}
+	if i >= len(text) || text[i] != '\n' {
+		return 0, 0, false
+	}
+	vs := skipBlanks(text, i+1)
+	if indented && vs-(i+1) <= lineIndent(text, s) {
+		return 0, 0, false
+	}
+	ve := vs
+	for ve < len(text) && ve-vs < envLineMax && text[ve] != '\n' && text[ve] != '\r' {
+		ve++
+	}
+	v := strings.TrimRight(text[vs:ve], " \t")
+	// A line of code ("hashlib.sha256(raw).hexdigest()") is not a value either, nor an object's
+	// value a formatter wrapped onto its own line ("password:\n    process.env.DB_PASSWORD,").
+	if v == "" || strings.ContainsAny(v, " \t\"'`()") || strings.HasSuffix(v, ":") || v[0] == '#' ||
+		strings.HasSuffix(v, ",") || strings.HasSuffix(v, ";") {
+		return 0, 0, false
+	}
+	return vs, vs + len(v), true
+}
+
+func skipBlanks(text string, i int) int {
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// lineIndent is the number of blanks that start the line holding s.
+func lineIndent(text string, s int) int {
+	ls := s
+	for ls > 0 && text[ls-1] != '\n' {
+		ls--
+	}
+	return skipBlanks(text, ls) - ls
+}
+
+// envLineMax bounds how far envValueEnd looks for the end of a line.
+const envLineMax = 1024
+
+// envValueEnd is where an environment assignment's bare value ends: at the end of its line,
+// before an inline comment (" #") and trailing blanks, where the value pattern stopped at
+// punctuation ("aB3$xY&9kLmQz", "aB(3x", "aB3;x"). The cut stays where it was when what follows is
+// a call that closes at the end of the line ("hash_password(raw)": callAfter, and a ")" last), or
+// the rest of the line holds a blank or a quote: then the value is not one word, and the rule
+// does not guess.
+func envValueEnd(text string, vs, ve int) int {
+	if ve >= len(text) || text[ve] == '\n' || text[ve] == '\r' {
+		return ve
+	}
+	eol := strings.IndexAny(text[ve:min(len(text), ve+envLineMax)], "\r\n")
+	if eol < 0 {
+		if len(text)-ve > envLineMax {
+			return ve
+		}
+		eol = len(text) - ve
+	}
+	rest := text[vs : ve+eol]
+	if c := strings.Index(rest, " #"); c >= 0 {
+		rest = rest[:c]
+	}
+	rest = strings.TrimRight(rest, " \t")
+	if strings.ContainsAny(rest, " \t\"'`") || callAfter(text, ve, vs) && strings.HasSuffix(strings.TrimRight(rest, ",;"), ")") {
+		return ve
+	}
+	return vs + len(rest)
 }
 
 // quotedValueAt reports whether the assignment after a name ending at i opens a quoted value.
@@ -463,32 +724,43 @@ func acronymWord(p string) bool {
 }
 
 // assignmentAt reports whether an assignment follows a name ending at i: an optional closing
-// quote (straight or escaped), spaces or tabs, then ":" or "=".
+// quote (straight or escaped) and perhaps a subscript's "]", spaces or tabs, then ":" or "=".
 func assignmentAt(text string, i int) bool {
 	if i < len(text) && text[i] == '\\' {
 		i++
 	}
 	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
 		i++
+		if i < len(text) && text[i] == ']' {
+			i++
+		}
 	}
 	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
 		i++
 	}
-	return i < len(text) && (text[i] == ':' || text[i] == '=')
+	return i < len(text) && (text[i] == ':' || text[i] == '=') || strings.HasPrefix(text[i:], fullwidthColon)
 }
+
+// fullwidthColon is U+FF1A, the colon of Chinese and Japanese text ("密码：x", "password：x").
+const fullwidthColon = "："
 
 // keyedValue checks a whole text value under a JSON key. An Authorization-style value
 // ("Bearer x", "Basic x") is checked without its scheme, which stays. A password is checked
 // whole, whatever it starts with: "token My passphrase!" is a password, not a scheme.
 func keyedValue(text, key string) (Edit, bool) {
 	t := nameTier(key)
-	if t == tierNone {
-		return Edit{}, false
-	}
 	// Line breaks around the value are trimmed like spaces, and kept in the output: a value
 	// copied with its newline ("hunter2\n") is the same secret.
 	start := len(text) - len(strings.TrimLeft(text, " \t\r\n"))
 	v := strings.TrimRight(text[start:], " \t\r\n")
+	if t == tierNone || !secretShaped(t, v, valueKeyed) {
+		if nt, ok := namedSecret(key, v); ok {
+			return Edit{Start: start, End: start + len(v), Cat: nt.cat()}, true
+		}
+	}
+	if t == tierNone {
+		return Edit{}, false
+	}
 	for _, scheme := range []string{"bearer ", "basic ", "token ", "digest ", "negotiate ", "ntlm "} {
 		if t != tierPassword && len(v) > len(scheme) && strings.EqualFold(v[:len(scheme)], scheme) {
 			// An explicit credential scheme: the token after it is the secret, whatever its
@@ -531,10 +803,135 @@ func secretShaped(t tier, v string, mode valueMode) bool {
 			return strings.Trim(v, " \tabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != ""
 		}
 	}
+	if r, ok := strings.CutPrefix(v, "base64:"); ok {
+		// Laravel's APP_KEY=base64:...: the key is the base64 after the prefix.
+		return len(r) >= 32 && strings.Trim(r, base64Alphabet) == ""
+	}
+	if t == tierSecret && hexKey(v) {
+		return true // HMAC_SECRET=<64 hex>, PRIVATE_KEY=0x...: a key in hex, not a hash's name
+	}
 	if t == tierKey && (len(v) < 20 || strings.ContainsAny(v, ":.") || isHex(v)) {
 		return false
 	}
 	return tokenShaped(v)
+}
+
+const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_"
+
+// hexKey reports whether v is hex of 32 or more digits, perhaps after "0x": a key, under a
+// secret's name, whatever its entropy measures.
+func hexKey(v string) bool {
+	if h, ok := strings.CutPrefix(v, "0x"); ok {
+		v = h
+	}
+	return len(v) >= 32 && isHex(v)
+}
+
+// namedSecret checks the names that hold a secret without a secret word in them, each with its
+// own value check, so the name alone never redacts:
+//   - a session cookie's name, spelled exactly (sessionid, PHPSESSID, JSESSIONID): a
+//     token-shaped value. Not "session_id" or "sessionId", a trace's own session ids;
+//   - a mnemonic or seed phrase (mnemonic, seed_phrase, recovery_phrase): 12, 15, 18, 21 or 24
+//     lowercase words;
+//   - a one-time-password seed (totp_seed, otp_seed, mfa_seed): base32 of 16 or more;
+//   - a name whose last word is "secret": a value made of words (wordMadeSecret).
+//
+// Not pin or otp: a hardware pin's number ("pin": 1023) and a one-time code look the same, and
+// a used one-time code is no secret.
+//
+// It returns the tier to report the value under.
+func namedSecret(name, v string) (tier, bool) {
+	if len(v) > 4096 || notASecret(v) {
+		return tierNone, false
+	}
+	parts := splitName(name)
+	joined := strings.Join(parts, "")
+	switch {
+	case sessionCookieNames[name]:
+		return tierSecret, tokenShaped(v) && !uuidPattern.MatchString(v)
+	case strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase"):
+		return tierSecret, mnemonicWords(v)
+	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
+		return tierSecret, len(v) >= 16 && strings.Trim(strings.TrimRight(v, "="), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
+	}
+	return tierSecret, wordMadeSecret(name, v)
+}
+
+var sessionCookieNames = set("sessionid", "PHPSESSID", "JSESSIONID", "sessid", "connect.sid")
+
+// namedKey reports whether name is one namedSecret checks a value under, whatever the value.
+func namedKey(name string) bool {
+	joined := strings.Join(splitName(name), "")
+	return sessionCookieNames[name] || strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") ||
+		strings.Contains(joined, "recoveryphrase") ||
+		strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa"))
+}
+
+// mnemonicName reports whether name is a seed phrase's (mnemonic, seed_phrase, recovery_phrase).
+func mnemonicName(name string) bool {
+	joined := strings.Join(splitName(name), "")
+	return strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase")
+}
+
+// lineValueEnd is the end of a bare value's line from vs, its trailing blanks dropped, within
+// 256 bytes (a 24-word phrase is at most 215).
+func lineValueEnd(text string, vs int) int {
+	e := vs
+	for e < len(text) && e-vs < 256 && text[e] != '\n' && text[e] != '\r' {
+		e++
+	}
+	for e > vs && (text[e-1] == ' ' || text[e-1] == '\t') {
+		e--
+	}
+	return e
+}
+
+// mnemonicWords reports whether v is a BIP-39 shaped phrase: 12, 15, 18, 21 or 24 words of
+// lowercase letters, separated by single blanks.
+func mnemonicWords(v string) bool {
+	words := strings.Fields(v)
+	switch len(words) {
+	case 12, 15, 18, 21, 24:
+	default:
+		return false
+	}
+	for _, w := range words {
+		if len(w) < 3 || len(w) > 8 || strings.Trim(w, "abcdefghijklmnopqrstuvwxyz") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// wordMadeSecret reports whether v, under a name whose last word is "secret" (JWT_SECRET,
+// SESSION_SECRET), is a secret made of words: 20 or more characters, three or more words joined
+// by "-" or ".", letters and digits only otherwise ("correct-horse-battery-staple"). Not "_",
+// which joins a function's name ("get_secret_value_from_vault"). A generated token is found
+// without this; a chosen phrase has too little entropy for it.
+//
+// Only after a word that names what signs or encrypts with it (wordSecretOwners): a bare
+// "secret", "existingSecret", "tlsSecret" or "vault_secret" names a Kubernetes or a vault
+// object ("my-release-postgresql", "ingress-nginx-tls-prod"), which reads the same.
+func wordMadeSecret(name, v string) bool {
+	parts := splitName(name)
+	if len(parts) < 2 || parts[len(parts)-1] != "secret" || !wordSecretOwners[parts[len(parts)-2]] || len(v) < 20 {
+		return false
+	}
+	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '.' })
+	if len(words) < 3 {
+		return false
+	}
+	for _, w := range words {
+		if strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != "" {
+			return false
+		}
+		// A value that names a secret ("my-oauth-app-client-secret") is a name, not the secret.
+		switch strings.ToLower(w) {
+		case "secret", "secrets", "key", "token", "password", "credential", "credentials":
+			return false
+		}
+	}
+	return !notASecret(v) && !isReference(v)
 }
 
 var (

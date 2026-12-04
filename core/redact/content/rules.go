@@ -1,6 +1,8 @@
 package content
 
 import (
+	"bytes"
+	"encoding/base64"
 	"regexp"
 	"strings"
 )
@@ -33,6 +35,8 @@ type anchored struct {
 	// before requires a boundary (a byte that cannot continue a token, or the start of the
 	// text) just before the match; after requires one just after the replaced span.
 	before, after bool
+	// pre, if set, must accept what comes before the match's start.
+	pre func(text string, s int) bool
 	// check, if set, must accept the replaced value.
 	check func(v string) bool
 	// anyGroup replaces the first submatch that took part, for a pattern whose value is one
@@ -145,9 +149,37 @@ var bearer = &anchored{
 	check: looksLikeToken,
 }
 
+// basicCredential is HTTP Basic credentials anywhere, with no Authorization name before them: a
+// header list's value or a HAR entry's ({"name":"Authorization","value":"Basic dXNlcjpwYXNz"}).
+// The token must decode to printable "user:password", so prose such as "basic usage" is kept.
+var basicCredential = &anchored{
+	cat: catCredential, triggers: []string{"basic"}, group: 1, span: 1024, before: true, after: true,
+	re:    regexp.MustCompile(`(?i)^basic[ \t]+([A-Za-z0-9+/]{8,}={0,2})`),
+	check: basicUserPass,
+}
+
+// basicUserPass reports whether v is base64 of "user:password": printable, with a colon that has
+// something after it.
+func basicUserPass(v string) bool {
+	b, err := base64.StdEncoding.DecodeString(v)
+	if err != nil {
+		return false
+	}
+	i := bytes.IndexByte(b, ':')
+	if i < 0 || i == len(b)-1 {
+		return false
+	}
+	for _, c := range b {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // anchoredRules are the pattern rules found by trigger, beside the key blocks, URL passwords, the
 // keyword rule and the encoded rule, which have their own finders.
-var anchoredRules = append(append(append([]*anchored{}, apiKeys...), jwt, authorization, digestResponse, bearer, sigV4, djangoSecretKey), cliRules...)
+var anchoredRules = append(append(append([]*anchored{}, apiKeys...), jwt, authorization, digestResponse, bearer, basicCredential, sigV4, djangoSecretKey), cliRules...)
 
 // longRejected is the length from which a rejected candidate's triggers are skipped. A shorter
 // one is not: a trigger inside it can start a secret of its own
@@ -173,7 +205,7 @@ func (a *anchored) find(text string, at []int, out []Edit) []Edit {
 		// The boundary is checked before the pattern runs: a trigger inside a longer token
 		// (every "eyJ" of "eyJeyJeyJ...") is then rejected at once, not after a scan of the
 		// whole token, which would make the rule quadratic.
-		if a.before && !boundaryBefore(text, s) {
+		if a.before && !boundaryBefore(text, s) || a.pre != nil && !a.pre(text, s) {
 			continue
 		}
 		m := matchAt(a.re, text, s, a.span)
