@@ -27,11 +27,11 @@ tags, `cpex` is `cortex` built with cgo and the `cpex` tag (see
 
 | Directory | Mode | Listeners | Plugins | Image (CI) |
 |---|---|---|---|---|
-| [`cortex/`](cortex/) | `proxy-sidecar` (default) | HTTP forward + reverse proxies | full, incl. parsers (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge` |
+| [`cortex/`](cortex/) | `proxy-sidecar` (default) | HTTP forward + reverse proxies | full, incl. parsers (see [`../scripts/profile-tags`](../scripts/profile-tags)) | not published since the operator was archived; `cmd/cortex/Dockerfile` builds it locally as `authbridge` |
 | [`cortex-envoy/`](cortex-envoy/) | `envoy-sidecar` | gRPC ext_proc on `:9090` (hooked into Envoy) | full | `ghcr.io/rossoctl/cortex/authbridge-envoy` |
 | `cortex-extproc` _(image of `cortex-envoy`; `cmd/cortex-envoy/Dockerfile.extproc`)_ | `envoy-sidecar` | gRPC ext_proc on `:9090` (a platform runs its own Envoy) | the `envoy` profile | `ghcr.io/rossoctl/cortex/cortex-extproc`. cortex-envoy alone, distroless static, no Envoy and no shell. The name follows the product, because no other repository selects it by name yet. `authbridge-envoy` does not change |
-| `authbridge-lite` _(build variant of `cortex`)_ | `proxy-sidecar` | HTTP forward + reverse proxies | lite — `cortex` built with the `lite` profile, a sidecar minimum (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge-lite` |
-| `authbridge-cpex` _(build variant of `cortex`; [`cortex-cpex/`](cortex-cpex/) holds its Dockerfile and FFI pins)_ | `proxy-sidecar` | HTTP forward + reverse proxies | the `cpex` profile: sidecar plugins + `cpex` (needs cgo; links `libcpex_ffi.a` from the CPEX release pinned in `CPEX_FFI_VERSION`) | `ghcr.io/rossoctl/cortex/authbridge-cpex` |
+| `authbridge-lite` _(build variant of `cortex`)_ | `proxy-sidecar` | HTTP forward + reverse proxies | lite — `cortex` built with the `lite` profile, a sidecar minimum (see [`../scripts/profile-tags`](../scripts/profile-tags)) | not published; build `cmd/cortex/Dockerfile` with the `lite` profile |
+| `authbridge-cpex` _(build variant of `cortex`; [`cortex-cpex/`](cortex-cpex/) holds its Dockerfile and FFI pins)_ | `proxy-sidecar` | HTTP forward + reverse proxies | the `cpex` profile: sidecar plugins + `cpex` (needs cgo; links `libcpex_ffi.a` from the CPEX release pinned in `CPEX_FFI_VERSION`) | not published; build `cmd/cortex-cpex/Dockerfile` locally |
 | [`agentop/`](agentop/) — the shim; [`agentop/cli/`](agentop/cli/) is the commands, linked into `cortex` | n/a | n/a | n/a | not published as an image; released as a binary by `release-binaries.yaml` |
 
 Each sidecar binary directory contains `main.go`, `go.mod`/`go.sum`,
