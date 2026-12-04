@@ -151,7 +151,7 @@ does not reach you. To update by hand:
 ```sh
 "$CORTEX" --portable update --check     # exit 0: current; 10: a newer release is out
 "$CORTEX" --portable update             # install the newest release, after asking
-"$CORTEX" --portable update --list      # the published releases, newest first
+"$CORTEX" --portable update --list      # published releases, newest first (no candidates)
 "$CORTEX" --portable update --to v0.11.0-rc.1   # one exact release, older or a candidate
 "$CORTEX" --portable update --force     # no question and no 6-hour wait (CI, a retry)
 ```
