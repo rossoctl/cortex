@@ -2,7 +2,6 @@ package vmcontrol
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -94,66 +93,27 @@ func (b *vmBinding) chargeRequest(w http.ResponseWriter, r *http.Request, host s
 	return false
 }
 
-// requestHost is the host r is addressed to, without its port.
-func requestHost(r *http.Request) string {
-	if h := r.URL.Hostname(); h != "" {
-		return h
-	}
-	if h, _, err := net.SplitHostPort(r.Host); err == nil {
-		return h
-	}
-	return r.Host
-}
+var _ pipeline.Binding = (*vmBinding)(nil)
 
-// bindingCtxKey is a NAMED type, like the forward proxy's connProcKey and the
-// transparent listener's origDstKey. An untyped `var bindingCtxKey struct{}`
-// would be a zero-size value whose type is plain struct{}, so every package
-// doing the same thing shares one context key: a foreign reader would see this
-// VM's binding, and a foreign writer would overwrite it with a value this
-// package would then type-assert. Naming the type makes the key unique to
-// vmcontrol (and satisfies SA1029) (#1569 review).
-type bindingCtxKey struct{}
-
-// SessionIDFromRequest returns the session id the VM listener resolved for r
-// — from which handed-over socket its connection arrived — or "" when r did
-// not come through one. It is the forward proxy's TrustedSessionID hook: the
-// answer is the listener's own, so nothing the client sent participates.
-func SessionIDFromRequest(r *http.Request) string {
-	if b, ok := r.Context().Value(bindingCtxKey{}).(*vmBinding); ok {
-		return b.sid
-	}
-	return ""
-}
-
-// AdoptBridgedRequest is the forward proxy's AdoptBridgedRequest hook: it
-// carries a VM's binding from the CONNECT onto each request that tunnel
-// decrypts, strips the guest's identity headers from them, and charges each
-// to the session's request cap. Over the cap it answers w and reports false.
+// Admit is the VM's pipeline.Binding: the forward proxy calls it once per plain
+// request, CONNECT and decrypted request. It strips the guest's identity headers
+// and charges r, addressed to host, to the session's request cap. Over the cap it
+// answers w and reports false; the request_cap line is then its one audit line.
 //
-// It is needed because a bridged request never passes through vmBinding.
-// ServeHTTP: tlsbridge.ServeConn parses the decrypted bytes into fresh
-// requests inside its own http.Server, so the context the wrapper stamped on
-// the CONNECT is not theirs and the headers it stripped were a different
-// header set. Without this, SessionIDFromRequest answers "" on a decrypted
-// request, hydrateSession falls through to header resolution, and a guest
-// sending X-Claude-Code-Session-Id files its traffic in any session it likes
-// — the trusted-session seam inverted, and the guest headers reach the origin
-// too. Pinned by TestBridgedRequestKeepsTheVMBinding (#1569 review).
-//
-// Returns r unchanged when the CONNECT carried no binding, so a bridged
-// tunnel on a non-VM listener is untouched.
-func AdoptBridgedRequest(w http.ResponseWriter, connect, r *http.Request) (*http.Request, bool) {
-	b, ok := connect.Context().Value(bindingCtxKey{}).(*vmBinding)
-	if !ok {
-		return r, true
-	}
+// A decrypted request never passes through ServeHTTP: tlsbridge.ServeConn parses
+// the decrypted bytes into fresh requests, so the headers ServeHTTP stripped were a
+// different header set. Admit is what keeps a guest's X-Claude-Code-Session-Id
+// from filing them in any session it likes. Pinned by
+// TestBridgedRequestKeepsTheVMBinding (#1569 review).
+func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (pipeline.Caller, bool) {
 	stripGuestHeaders(r)
-	// Named by the tunnel's host: r's own Host is the guest's and not yet
-	// checked against it.
-	if !b.chargeRequest(w, r, requestHost(connect)) {
-		return nil, false
+	if !b.chargeRequest(w, r, host) {
+		if sw, ok := w.(*statusWriter); ok {
+			sw.refused = true
+		}
+		return pipeline.Caller{}, false
 	}
-	return r.WithContext(context.WithValue(r.Context(), bindingCtxKey{}, b)), true
+	return pipeline.Caller{SessionID: b.sid}, true
 }
 
 // guestStrippedHeaders are the client-asserted identity headers a VM guest
@@ -183,12 +143,9 @@ func stripGuestHeaders(r *http.Request) {
 }
 
 // ServeHTTP is the per-VM wrapper around the forward proxy's handler: it
-// strips guest-asserted identity headers, charges the session's request cap,
-// carries the binding in the request context (the trusted-session seam), and
-// emits exactly one terminal audit line per request.
+// attaches the binding to the request context, where the forward proxy finds it
+// and calls Admit, and emits exactly one terminal audit line per request.
 func (b *vmBinding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	stripGuestHeaders(r)
-
 	// Join the live set under mu, or refuse: an Add racing Unregister's Wait
 	// could be missed and hang nothing but its own accounting. Past this gate,
 	// Unregister's closeAll is what wakes the inner handler (its connections
@@ -213,13 +170,12 @@ func (b *vmBinding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 	defer b.live.Done()
 
-	if !b.chargeRequest(w, r, requestHost(r)) {
-		return
-	}
-	r = r.WithContext(context.WithValue(r.Context(), bindingCtxKey{}, b))
+	r = r.WithContext(pipeline.WithBinding(r.Context(), b))
 	sw := newStatusWriter(w)
 	b.inner.ServeHTTP(sw, r)
-	b.emit(r, sw.status)
+	if !sw.refused { // Admit's request_cap line is this request's line
+		b.emit(r, sw.status)
+	}
 }
 
 // emit writes the request's one terminal audit line. A CONNECT that was
@@ -261,7 +217,8 @@ func (b *vmBinding) close() {
 // through it — and Flush, so streaming responses keep streaming.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status  int
+	refused bool // Admit refused the request and emitted its line
 }
 
 func newStatusWriter(w http.ResponseWriter) *statusWriter {

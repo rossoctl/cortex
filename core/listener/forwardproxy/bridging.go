@@ -334,15 +334,11 @@ func (s *Server) bridgedHandler(authority string, tl *tunnelLog) http.Handler {
 		if tl.conn != nil {
 			r = r.WithContext(context.WithValue(r.Context(), connProcKey{}, tl.conn))
 		}
-		// Before anything reads identity off r. A decrypted request is a NEW
-		// request — the accepting listener's wrapper never saw it, so whatever
-		// it stamped on or stripped from the CONNECT has to be redone here, or
-		// the guest's own headers decide the session (#1569 review).
-		if s.AdoptBridgedRequest != nil && tl.connect != nil {
-			var ok bool
-			if r, ok = s.AdoptBridgedRequest(w, tl.connect, r); !ok {
-				return
-			}
+		// A decrypted request is a NEW request: the accepting listener's wrapper
+		// never saw it, so it carries the CONNECT's binding, and serveOutbound
+		// admits it on its own, or the guest's own headers decide the session.
+		if tl.binding != nil {
+			r = r.WithContext(pipeline.WithBinding(r.Context(), tl.binding))
 		}
 		r.URL.Scheme = "https"
 		r.URL.Host = authority // host:port — preserves non-443 origins

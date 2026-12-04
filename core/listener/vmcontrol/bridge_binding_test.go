@@ -84,10 +84,7 @@ func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.St
 		Sessions:         store,
 		Client:           http.DefaultClient,
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader, session.SessionIDHeader},
-		TrustedSessionID: SessionIDFromRequest,
-		// The wiring under test, matching cmd/cortex/vmcontrol_unix.go.
-		AdoptBridgedRequest: AdoptBridgedRequest,
-		TLSBridge:           engine,
+		TLSBridge:        engine,
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, Limits{}), sink, store, probe, authority, roots, &originSaw

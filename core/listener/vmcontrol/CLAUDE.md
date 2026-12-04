@@ -51,25 +51,29 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
 **Semantics worth knowing:**
 
 - One `forwardproxy.Server` — one pipeline, one session store — serves every
-  VM listener. Identity flows through `Server.TrustedSessionID`: a hook the
-  vmcontrol handler installs that answers "which session is this request on"
-  from the request context (which socket accepted the connection). A non-empty
-  answer **wins over every header- and process-derived id** and is recorded as
-  `SessionSourceConnection` — a VM's traffic cannot be filed under a session
-  its guest merely names. The wrapper also strips `X-Moca-*`,
-  `Proxy-Authorization` and the session-id headers (`guestStrippedHeaders`) from
-  guest requests. Other guest headers, `Authorization` and `User-Agent` among
-  them, are not stripped.
+  VM listener. Identity flows through one `pipeline.Binding` (see
+  [framework-architecture §8b](../../../docs/framework-architecture.md#8b-connection-identity-binding-and-caller)).
+  The driver's `vmBinding` implements it. `vmBinding.ServeHTTP` attaches it
+  to each request with `pipeline.WithBinding`. The forward proxy calls
+  `Admit` once for each plain request, CONNECT and decrypted request. `Admit`
+  strips `X-Moca-*`, `Proxy-Authorization` and the session-id headers
+  (`guestStrippedHeaders`) from the guest request, charges the request cap,
+  and returns `Caller{SessionID: sid}`. Other guest headers, `Authorization`
+  and `User-Agent` among them, are not stripped. The `Caller`'s session
+  **wins over every header- and process-derived id** and is recorded as
+  `SessionSourceConnection`. Thus a guest cannot file its VM's traffic under a
+  session that it only names. The driver sets no `Caller.Subject`, so
+  `pctx.Identity` stays nil on moca connections.
   **The rule covers refusals, not only requests that reach the pipeline**: a
   request turned away *before* hydration — an off-list egress destination on
   either the plain or CONNECT path, a body too large to buffer, a bridged
-  request whose `Host` is not its tunnel's — records a row too. The
-  connection's answer is resolved once per request (`trustedSessionOf`) and
-  threaded into every pre-pipeline recording site, with attribution pinned
+  request whose `Host` is not its tunnel's — records a row too. The proxy
+  admits each request once, stores the `Caller` in the request context, and
+  reads its session (`callerSessionID`) at every pre-pipeline recording site, with attribution pinned
   empty there as hydration does it, so no VM's row is filed by
   header/process/`ActiveSession()` or stamped with the host process that owns
   the control socket.
-  **It also survives `session.enabled: false`**: the trusted id needs no store
+  **It also survives `session.enabled: false`**: the `Caller`'s session needs no store
   (`sessionViewFor` falls back to an ID-only view), so turning the store off
   stops recording without un-identifying the VMs.
 - A Register carrying a non-empty **grant** is refused with `bad_request`
@@ -77,11 +81,15 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
 - **Unregister closes the listener and every live connection — hijacked
   CONNECT tunnels included**, which `http.Server.Close()` alone would leave
   open (hence `trackedListener`/`trackedConn`), and returns only after each
-  in-flight request's wrapper has emitted its terminal audit line. Bindings are
-  owned by the control connection that registered them: a vmpool crash or
-  restart unbinds its VMs automatically (`dropConn`), and a redialled
-  vmpool's Register supersedes the stale binding instead of failing as a
-  duplicate.
+  in-flight request's wrapper has emitted its terminal audit line.
+- **Bindings are keyed by (control connection, `vm_id`)** (`ConnKey`). Two
+  control connections can hold the same `vm_id`, and neither cuts the other
+  off. `Unregister{vm_id}` and the close of a connection (`dropConn`) remove
+  only the bindings of that connection. Thus a vmpool crash or restart
+  unbinds its own VMs, and a redialled vmpool's new Register adds a binding
+  next to the stale one until the old connection closes. The same `vm_id`
+  twice on one connection is `duplicate_vm`. A Register with an empty `sid`
+  is `bad_request`.
 - **Audit seed** (#1477 scope; #1482 completes it): one terminal JSON line per
   request on stdout, in moca's `Event` shape (`vm_id`, `sid`, `host`,
   `method`, `path`, `status`, `decision` of `tunnel`/`forward`/`aborted`/
@@ -120,10 +128,13 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
   - **Per-session requests** are one shared counter per sid, separate from
     the session-budget plugin, which counts inference calls. Every plain
     request, CONNECT and bridged (decrypted) request counts, the last through
-    `AdoptBridgedRequest`, which can refuse. Past the cap: `429 request_cap:
+    `Admit`, which can refuse. Past the cap: `429 request_cap:
     <host>` (a bridged refusal names the tunnel's host), `Connection: close`,
     nothing upstream. The refusal records no session-store row; its audit
-    event is the record. The count lives while the session has a VM and for
+    event is the record. A refused over-cap request writes one `request_cap`
+    line, and no second terminal line (`statusWriter.refused`). The count is
+    per session, not per control connection: two connections that register
+    VMs of one session share one count. The count lives while the session has a VM and for
     an hour after its last one unregisters (moca's `sessionIdle`), so a
     vmpool redial continues it. Register sweeps expired counts at most once a
     minute; tests drive `Registry.now`.

@@ -85,6 +85,13 @@ func (tc *testClient) unregister(vm string) *ControlReply {
 	return tc.call(&ControlRequest{Unregister: &Unregister{VmID: vm}}, -1)
 }
 
+// ownedVM is one (control connection, vm_id) binding key, as the server hands
+// it to the Handler.
+type ownedVM struct {
+	owner ConnKey
+	vm    string
+}
+
 // recordingHandler is a Handler that records calls, for the semantics that are
 // the server's to enforce. It is called from the server's goroutines, so
 // everything it touches is locked, and it owns its listeners the way the real
@@ -92,32 +99,34 @@ func (tc *testClient) unregister(vm string) *ControlReply {
 // accepting once its binding is gone.
 type recordingHandler struct {
 	mu           sync.Mutex
-	registered   []string
-	unregistered []string
-	lns          map[string]net.Listener
+	registered   []ownedVM
+	unregistered []ownedVM
+	lns          map[ownedVM]net.Listener
 	// unregisteredCh is signalled after each Unregister.
 	unregisteredCh chan struct{}
 }
 
 func newRecordingHandler() *recordingHandler {
-	return &recordingHandler{lns: map[string]net.Listener{}, unregisteredCh: make(chan struct{}, 1)}
+	return &recordingHandler{lns: map[ownedVM]net.Listener{}, unregisteredCh: make(chan struct{}, 1)}
 }
 
-func (h *recordingHandler) Register(vmID, _ string, _ []byte, ln net.Listener) error {
+func (h *recordingHandler) Register(owner ConnKey, vmID, _ string, _ []byte, ln net.Listener) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.registered = append(h.registered, vmID)
-	h.lns[vmID] = ln
+	k := ownedVM{owner, vmID}
+	h.registered = append(h.registered, k)
+	h.lns[k] = ln
 	return nil
 }
 
-func (h *recordingHandler) Unregister(vmID string) error {
+func (h *recordingHandler) Unregister(owner ConnKey, vmID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.unregistered = append(h.unregistered, vmID)
-	if ln := h.lns[vmID]; ln != nil {
+	k := ownedVM{owner, vmID}
+	h.unregistered = append(h.unregistered, k)
+	if ln := h.lns[k]; ln != nil {
 		_ = ln.Close()
-		delete(h.lns, vmID)
+		delete(h.lns, k)
 	}
 	select {
 	case h.unregisteredCh <- struct{}{}:
@@ -126,10 +135,31 @@ func (h *recordingHandler) Unregister(vmID string) error {
 	return nil
 }
 
-func (h *recordingHandler) calls() (registered, unregistered []string) {
+func (h *recordingHandler) calls() (registered, unregistered []ownedVM) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.registered), slices.Clone(h.unregistered)
+}
+
+// held is the set of bindings the handler holds now.
+func (h *recordingHandler) held() []ownedVM {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []ownedVM
+	for k := range h.lns {
+		out = append(out, k)
+	}
+	return out
+}
+
+// accepts reports whether the vm socket at path takes a new connection.
+func accepts(path string) bool {
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // requireUnixBind skips the test when this environment refuses to bind Unix
@@ -193,11 +223,11 @@ func TestServerRegisterUnregister(t *testing.T) {
 		t.Fatalf("unregister: %s: %s", rep.Code, rep.Message)
 	}
 	registered, unregistered := h.calls()
-	if len(registered) != 1 || registered[0] != "vm-a" {
+	if len(registered) != 1 || registered[0].vm != "vm-a" {
 		t.Errorf("registered %v, want [vm-a]", registered)
 	}
-	if len(unregistered) != 1 || unregistered[0] != "vm-a" {
-		t.Errorf("unregistered %v, want [vm-a]", unregistered)
+	if len(unregistered) != 1 || unregistered[0] != registered[0] {
+		t.Errorf("unregistered %v, want %v", unregistered, registered)
 	}
 }
 
@@ -228,22 +258,6 @@ func TestServerRegisterWithoutFD(t *testing.T) {
 	}
 }
 
-func TestServerDuplicateVMOnSameConnection(t *testing.T) {
-	h := newRecordingHandler()
-	_, path := newTestServer(t, h)
-	tc := dialControl(t, path)
-
-	ln, _ := vmSocket(t, "vm-a.sock")
-	if rep := tc.handover("vm-a", "sid-a", ln); !rep.Ok {
-		t.Fatalf("first register: %s", rep.Message)
-	}
-	ln2, _ := vmSocket(t, "vm-a-2.sock")
-	rep := tc.handover("vm-a", "sid-a", ln2)
-	if rep.Ok || rep.Code != CodeDuplicateVM {
-		t.Fatalf("got %+v, want duplicate_vm", rep)
-	}
-}
-
 // Bindings are owned by the connection that registered them: when vmpool's
 // connection dies, its VMs are unregistered even though nobody sent an
 // Unregister — a crashed vmpool cannot leave the proxy serving VMs nobody
@@ -261,7 +275,7 @@ func TestServerDropConnUnbinds(t *testing.T) {
 	_ = tc.conn.Close() // vmpool goes away
 	<-h.unregisteredCh
 	_, unregistered := h.calls()
-	if len(unregistered) != 1 || unregistered[0] != "vm-a" {
+	if len(unregistered) != 1 || unregistered[0].vm != "vm-a" {
 		t.Fatalf("unregistered %v, want [vm-a]", unregistered)
 	}
 	// The socket the VM dialed refuses new connections once the binding is gone.
@@ -271,9 +285,10 @@ func TestServerDropConnUnbinds(t *testing.T) {
 	}
 }
 
-// A redialled vmpool re-registering a VM it still owns supersedes the stale
-// binding from the old connection instead of being refused as a duplicate.
-func TestServerRedialSupersedes(t *testing.T) {
+// A redialled vmpool registers its VMs again on a new connection before the
+// proxy sees the old one die. The new binding sits next to the stale one; the
+// stale one goes only when its own connection closes.
+func TestServerRedialKeepsBothBindings(t *testing.T) {
 	h := newRecordingHandler()
 	_, path := newTestServer(t, h)
 	tc1 := dialControl(t, path)
@@ -288,19 +303,130 @@ func TestServerRedialSupersedes(t *testing.T) {
 	if rep := tc2.handover("vm-a", "sid-a", ln2); !rep.Ok {
 		t.Fatalf("redial register: %s: %s", rep.Code, rep.Message)
 	}
+	if !accepts(sock1) || !accepts(sock2) {
+		t.Errorf("after the redial register: sock1 accepts %v, sock2 accepts %v, want both", accepts(sock1), accepts(sock2))
+	}
+	if _, unregistered := h.calls(); len(unregistered) != 0 {
+		t.Errorf("unregistered %v, want none", unregistered)
+	}
 
-	// The old listener is unbound (its socket refuses); the new one serves.
-	if c, err := net.Dial("unix", sock1); err == nil {
-		_ = c.Close()
-		t.Error("stale vm socket still accepts after supersede")
+	_ = tc1.conn.Close()
+	<-h.unregisteredCh
+	if accepts(sock1) {
+		t.Error("stale vm socket still accepts after its connection closed")
 	}
-	if c, err := net.Dial("unix", sock2); err != nil {
-		t.Errorf("new vm socket refuses: %v", err)
-	} else {
-		_ = c.Close()
+	if !accepts(sock2) {
+		t.Error("new vm socket refuses after the old connection closed")
 	}
-	if _, unregistered := h.calls(); len(unregistered) != 1 || unregistered[0] != "vm-a" {
-		t.Errorf("unregistered %v, want exactly the superseded [vm-a]", unregistered)
+}
+
+// Two control connections bind the same vm_id. An Unregister on one, in
+// either order, and the close of one, leave the other's binding alone.
+func TestServerSameVMOnTwoConnections(t *testing.T) {
+	for _, first := range []int{0, 1} {
+		t.Run(fmt.Sprintf("unregister on tc%d", first+1), func(t *testing.T) {
+			h := newRecordingHandler()
+			_, path := newTestServer(t, h)
+			tcs := []*testClient{dialControl(t, path), dialControl(t, path)}
+			var socks []string
+			for i, tc := range tcs {
+				ln, sock := vmSocket(t, fmt.Sprintf("vm-3-%d.sock", i))
+				if rep := tc.handover("vm-3", fmt.Sprintf("s%d", i+1), ln); !rep.Ok {
+					t.Fatalf("tc%d register: %s: %s", i+1, rep.Code, rep.Message)
+				}
+				socks = append(socks, sock)
+			}
+			other := 1 - first
+			if rep := tcs[first].unregister("vm-3"); !rep.Ok {
+				t.Fatalf("unregister: %s: %s", rep.Code, rep.Message)
+			}
+			if accepts(socks[first]) {
+				t.Errorf("tc%d's socket still accepts after its Unregister", first+1)
+			}
+			if !accepts(socks[other]) {
+				t.Errorf("tc%d's socket refuses after tc%d's Unregister", other+1, first+1)
+			}
+
+			// tc<first> binds vm-3 again, then closes: only its own binding goes.
+			select {
+			case <-h.unregisteredCh: // the Unregister above
+			default:
+			}
+			ln, sock := vmSocket(t, "vm-3-again.sock")
+			if rep := tcs[first].handover("vm-3", "s3", ln); !rep.Ok {
+				t.Fatalf("register again: %s: %s", rep.Code, rep.Message)
+			}
+			_ = tcs[first].conn.Close()
+			<-h.unregisteredCh
+			if accepts(sock) {
+				t.Errorf("tc%d's socket still accepts after its connection closed", first+1)
+			}
+			if !accepts(socks[other]) {
+				t.Errorf("tc%d's socket refuses after tc%d closed", other+1, first+1)
+			}
+		})
+	}
+}
+
+func TestServerDuplicateOnSameConnection(t *testing.T) {
+	h := newRecordingHandler()
+	_, path := newTestServer(t, h)
+	tc := dialControl(t, path)
+
+	ln, _ := vmSocket(t, "vm-3.sock")
+	if rep := tc.handover("vm-3", "s1", ln); !rep.Ok {
+		t.Fatalf("first register: %s", rep.Message)
+	}
+	ln2, _ := vmSocket(t, "vm-3-again.sock")
+	if rep := tc.handover("vm-3", "s2", ln2); rep.Ok || rep.Code != CodeDuplicateVM {
+		t.Fatalf("got %+v, want duplicate_vm", rep)
+	}
+}
+
+// After moca's test of the same name (remote-worker/internal/egress/control
+// rebind_test.go): the old connection's close, racing the new connection's
+// Register of the same vm_id, must not take the new binding with it.
+func TestReRegisterRacingADroppedConnectionEndsBound(t *testing.T) {
+	h := newRecordingHandler()
+	_, path := newTestServer(t, h)
+	tc1 := dialControl(t, path)
+	ln1, _ := vmSocket(t, "vm-3-old.sock")
+	if rep := tc1.handover("vm-3", "s1", ln1); !rep.Ok {
+		t.Fatalf("tc1 register: %s", rep.Message)
+	}
+	tc2 := dialControl(t, path)
+	ln2, sock2 := vmSocket(t, "vm-3-new.sock")
+	if rep := tc2.handover("vm-3", "s1", ln2); !rep.Ok {
+		t.Fatalf("tc2 register: %s: %s", rep.Code, rep.Message)
+	}
+
+	_ = tc1.conn.Close()
+	<-h.unregisteredCh
+	if !accepts(sock2) {
+		t.Error("tc2's socket refuses after tc1 closed")
+	}
+	registered, _ := h.calls()
+	want := registered[len(registered)-1] // tc2's Register
+	if held := h.held(); len(held) != 1 || held[0] != want {
+		t.Errorf("handler holds %v, want exactly tc2's %v", held, want)
+	}
+}
+
+func TestServerRegisterEmptySid(t *testing.T) {
+	h := newRecordingHandler()
+	_, path := newTestServer(t, h)
+	tc := dialControl(t, path)
+
+	ln, sock := vmSocket(t, "vm-a.sock")
+	rep := tc.handover("vm-a", "", ln)
+	if rep.Ok || rep.Code != CodeBadRequest || rep.Message != "empty sid" {
+		t.Fatalf("got %+v, want bad_request \"empty sid\"", rep)
+	}
+	if registered, _ := h.calls(); len(registered) != 0 {
+		t.Errorf("handler ran for an empty sid: %v", registered)
+	}
+	if accepts(sock) {
+		t.Error("the refused register's socket still accepts")
 	}
 }
 
