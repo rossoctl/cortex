@@ -68,35 +68,6 @@ jobs:
             context: .
             dockerfile: cmd/cortex-envoy/Dockerfile.extproc
 
-          # AuthBridge proxy-sidecar combined image (default mode) —
-          # cortex (full plugin set, includes parsers).
-          # No Envoy, no gRPC. SVIDs are fetched in-process over the
-          # SPIRE Workload API; no spiffe-helper.
-          - name: authbridge
-            context: .
-            dockerfile: cmd/cortex/Dockerfile
-
-          # AuthBridge proxy-sidecar LITE image — the SAME cortex
-          # binary + Dockerfile, built with a trimmed plugin set (roughly
-          # halving the binary). A build variant, not a separate binary.
-          # GO_BUILD_TAGS is derived at step time from
-          # scripts/profile-tags rather than declared here, so
-          # adding a plugin doesn't require editing this file.
-          - name: authbridge-lite
-            context: .
-            dockerfile: cmd/cortex/Dockerfile
-
-          # AuthBridge proxy-sidecar CPEX image — cortex built
-          # with -tags cpex (links libcpex_ffi.a from a pinned CPEX
-          # release) so the `cpex` plugin routes hooks through the CPEX
-          # framework (APL DSL + named CPEX policy plugins). The FFI pin
-          # files in cmd/cortex-cpex/ (CPEX_FFI_VERSION, CPEX_FFI_ABI,
-          # CPEX_FFI_SHA256) are its only source: the Dockerfile reads them
-          # and takes no FFI build-arg.
-          - name: authbridge-cpex
-            context: .
-            dockerfile: cmd/cortex-cpex/Dockerfile
-
     steps:
       # 1. Checkout code
       - name: Checkout repository
@@ -154,8 +125,6 @@ jobs:
             type=raw,value=latest,enable=${{ (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
 
       # 6b. Resolve per-image build-args.
-      #   authbridge-cpex takes no CPEX FFI build-arg: its Dockerfile reads
-      #     the pin files in cmd/cortex-cpex/, the only source of the version.
       #   Every Go image passes GO_BUILD_TAGS naming a profile from
       #     scripts/profile-tags. Plugins are all opt-in, so an
       #     image built without tags registers NO plugins and rejects every
@@ -167,27 +136,6 @@ jobs:
         run: |
           profile_tags() { go -C scripts/profile-tags run . "$1"; }
           case "${{ matrix.image_config.name }}" in
-            authbridge-cpex)
-              {
-                echo "args<<EOF"
-                echo "GO_BUILD_TAGS=$(profile_tags cpex)"
-                echo "EOF"
-              } >> "$GITHUB_OUTPUT"
-              ;;
-            authbridge)
-              {
-                echo "args<<EOF"
-                echo "GO_BUILD_TAGS=$(profile_tags full)"
-                echo "EOF"
-              } >> "$GITHUB_OUTPUT"
-              ;;
-            authbridge-lite)
-              {
-                echo "args<<EOF"
-                echo "GO_BUILD_TAGS=$(profile_tags lite)"
-                echo "EOF"
-              } >> "$GITHUB_OUTPUT"
-              ;;
             authbridge-envoy|cortex-extproc)
               {
                 echo "args<<EOF"

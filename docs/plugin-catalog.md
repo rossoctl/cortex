@@ -114,7 +114,7 @@ See [`context-guru-plugin.md`](context-guru-plugin.md).
 
 ## `cpex`
 
-Needs the `authbridge-cpex` image. The laptop cpex build is removed: for laptop
+Needs the `authbridge-cpex` image, which you build from `cmd/cortex-cpex/Dockerfile` (CI does not publish it). The laptop cpex build is removed: for laptop
 policy, see [`praxis-policy.md`](praxis-policy.md). See [`cpex-plugin.md`](cpex-plugin.md).
 
 ## `ibac`
