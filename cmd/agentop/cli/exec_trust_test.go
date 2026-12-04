@@ -361,25 +361,65 @@ func TestExecTrust_ReadableFilesAreUntouched(t *testing.T) {
 	}
 }
 
-// --print cannot hand a shell a path that disappears, so it reports an unreadable one
-// with the command that saves the CA, and says it is unreadable, not missing.
-func TestExecPrintTrust_SaysUnreadableNotMissing(t *testing.T) {
-	cfgPath, caPath := sandboxedCA(t, genTestCA(t, "a CA"))
-	stats, _ := trustStats(t, cfgPath, nil, true)
-	inject, _, err := execEnv(stats)
+// env (exec --print) takes the CA from the same sources as exec, consistently: in a
+// sandbox it prints a path to the built-in CA that the shell can read and keep. The copy
+// outlives the command, is not in the working directory, and a second env gets the same
+// path rather than another file.
+func TestRunExec_SandboxedPortablePrintGivesTheShellAReadableCA(t *testing.T) {
+	builtIn, err := embedca.CertPEM()
 	if err != nil {
 		t.Fatal(err)
 	}
-	notes := strings.Join(execPrintTrust(inject, stats), "\n")
-	if strings.Contains(notes, "does not exist yet") {
-		t.Errorf("an unreadable file was reported as missing, which sends the user to start a Cortex that runs:\n%s", notes)
+	cfgPath, caPath := sandboxedCA(t, builtIn)
+	stats, fetched := trustStats(t, cfgPath, builtIn, true)
+	work, tmp := trustScene(t)
+	withPortable(t, true)
+
+	printed := func() map[string]string {
+		var stdout, stderr bytes.Buffer
+		if code := runExec([]string{"--cortex-stats-url", stats, "--print"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		if strings.Contains(stderr.String(), "does not exist yet") {
+			t.Errorf("an unreadable file was reported as missing:\n%s", stderr.String())
+		}
+		got := map[string]string{}
+		for _, line := range strings.Split(stdout.String(), "\n") {
+			k, v, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+			if ok {
+				got[k] = strings.Trim(v, "'")
+			}
+		}
+		return got
 	}
-	if !strings.Contains(notes, caPath) || !strings.Contains(notes, observe.TLSBridgeCAPath) {
-		t.Errorf("the note does not name the file and the way to save the CA:\n%s", notes)
+	first := printed()
+	ca := first[envCACerts]
+	if ca == caPath || ca == "" {
+		t.Fatalf("%s = %q: still the path the shell cannot read", envCACerts, ca)
+	}
+	if b, err := os.ReadFile(ca); err != nil || !bytes.Equal(b, builtIn) {
+		t.Errorf("%s does not hold the built-in CA after env exited: %v", ca, err)
 	}
 	for _, k := range bundleKeys {
-		if _, ok := inject[k]; ok {
-			t.Errorf("%s is still set to a bundle the shell cannot read", k)
+		if v, ok := first[k]; ok {
+			if b, err := os.ReadFile(v); err != nil || !bytes.HasPrefix(b, builtIn) {
+				t.Errorf("%s = %q is not a readable bundle starting with the built-in CA: %v", k, v, err)
+			}
 		}
+	}
+	if filepath.Dir(ca) != mustEval(t, tmp) && filepath.Dir(ca) != tmp {
+		t.Errorf("the copy %s is not in $TMPDIR (%s)", ca, tmp)
+	}
+	if e := entries(t, work); len(e) != 0 {
+		t.Errorf("env wrote into the working directory: %v", e)
+	}
+	if second := printed(); second[envCACerts] != ca {
+		t.Errorf("a second env printed %s, want the same %s", second[envCACerts], ca)
+	}
+	if n := len(entries(t, tmp)); n > 2 {
+		t.Errorf("$TMPDIR holds %d files after two runs, want the one CA and one bundle: %v", n, entries(t, tmp))
+	}
+	if *fetched != 0 {
+		t.Error("fetched the CA although the built-in one is in force")
 	}
 }

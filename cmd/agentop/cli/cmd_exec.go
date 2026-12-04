@@ -93,11 +93,14 @@ Flags:
   --print        print the variables that would be set and exit, without running
                  anything. Shell-quoted, so: eval "$(cortex exec --print)"
                  Mutually exclusive with a command: --print emits settings for a
-                 shell to keep (paths under the CA directory, which outlive this
-                 process), whereas a command gets them for its own lifetime only.
+                 shell to keep, whereas a command gets them for its own lifetime only.
+                 A CA file that cannot be read from here is replaced as for a
+                 command, from the same sources, but by a copy in $TMPDIR that is
+                 kept (and reused by the next --print), not deleted.
   --fetch-ca     when a CA file the running Cortex names cannot be read from here (an
-                 agent in a sandbox), fetch its CA certificate without asking. Without
-                 it exec asks first. In portable mode the CA built into cortex is used
+                 agent in a sandbox), fetch its CA certificate without asking, for a
+                 command and for --print alike. Without it exec asks first. In
+                 portable mode the CA built into cortex is used
                  when that Cortex uses it, and nothing is fetched. Outside portable
                  mode the fetched CA is saved as ./cortex-ca.crt and used by later runs.
   --no-record    ask Cortex not to record the child's session. Claude Code only, for
@@ -255,25 +258,20 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	}
 	// Every CA path the child gets must be one it can open: see execTrust. --print's
 	// paths are for a shell to keep, so there a problem is reported, not worked around.
-	var trustFiles *execTrustFiles
-	if *printOnly {
-		for _, n := range execPrintTrust(inject, *statsURL) {
-			fmt.Fprintf(stderr, "cortex: note: %s\n", n)
-		}
-	} else {
-		files, notes, terr := execTrust(inject, execTrustOptions{
-			statsURL: *statsURL, portable: portableReq.On && !portableBorrowedInstalled, fetch: *fetchCA, ask: execAsk(stderr),
-		})
-		if terr != nil {
-			fmt.Fprintf(stderr, "cortex: %v\n", terr)
-			return 1
-		}
-		trustFiles = files
-		for _, n := range notes {
-			fmt.Fprintf(stderr, "cortex: note: %s\n", n)
-		}
+	// One way for both: --print (and env) get the same CA a child would, from the same
+	// sources in the same order, only in copies a shell can keep (execTrustFiles.keep).
+	trustFiles, notes, terr := execTrust(inject, execTrustOptions{
+		statsURL: *statsURL, portable: portableReq.On && !portableBorrowedInstalled, fetch: *fetchCA,
+		ask: execAsk(stderr), keep: *printOnly,
+	})
+	if terr != nil {
+		fmt.Fprintf(stderr, "cortex: %v\n", terr)
+		return 1
 	}
-	if trustFiles != nil {
+	for _, n := range notes {
+		fmt.Fprintf(stderr, "cortex: note: %s\n", n)
+	}
+	if !*printOnly {
 		defer trustFiles.cleanup()
 	}
 	if noRecordWanted(*noRecord, os.Getenv) {

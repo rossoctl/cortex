@@ -229,7 +229,10 @@ var portableResolved *portable.Ports
 // be read is NOT "no instance": the directory may run on a moved block, and the default
 // block could then be another portable Cortex's, whose proxy `exec` would hand the child
 // and whose sessions `observe` would show.
-func portableResolvePorts() (portable.Ports, error) {
+//
+// discover is whether a directory with no descriptor may use a Cortex running elsewhere
+// (portableDiscover); false for a command that named its endpoint.
+func portableResolvePorts(discover bool) (portable.Ports, error) {
 	p, err := portableDir()
 	if err != nil {
 		return portable.Ports{}, err
@@ -244,6 +247,9 @@ func portableResolvePorts() (portable.Ports, error) {
 		// agent in another directory, or in a sandbox, uses a running Cortex. Its history
 		// is recorded where THAT Cortex keeps its files, not here, so Main says which
 		// Cortex it is every time (portableBorrowed).
+		if !discover {
+			return portable.Ports{}, fmt.Errorf("%w: %s has no %s", errNoPortableInstance, p.Dir, portable.DescriptorFile)
+		}
 		if ports, note, ok := portableDiscover(); ok {
 			portableBorrowed = note
 			return ports, nil
@@ -863,7 +869,8 @@ Serving flags (cortex --portable serve --help lists the rest):
 In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env
 and observe use the portable Cortex running on 47800-47804, or else an installed one,
 and say which. When the agent cannot read that Cortex's CA file, exec hands it the CA
-built into cortex for its lifetime; it asks before fetching any other CA (--fetch-ca).
+built into cortex for its lifetime, and env prints a copy of it in $TMPDIR that the
+shell can keep. Both ask before fetching any other CA (--fetch-ca).
 
 Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
 uninstall, configure, ...) are refused here; run them with cortex.

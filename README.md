@@ -117,7 +117,8 @@ cd ~/sandbox/agent-1                    # nothing of Cortex's in here
 
 The agent needs to trust the Cortex's CA. When it cannot read the CA file in the
 Cortex's directory, `exec` hands it the CA built into the binary, as a temporary copy
-deleted when the agent exits. Nothing is written in the agent's directory. If that
+deleted when the agent exits. `"$CORTEX" --portable env` gives a shell the same CA,
+as a copy in `$TMPDIR` that it can keep. Nothing is written in the agent's directory. If that
 Cortex signs with another CA (a directory made by an older release), `exec` asks before
 it fetches that CA from it; `--fetch-ca` answers yes for a script. Outside portable mode,
 `exec` offers to save an installed Cortex's CA as `./cortex-ca.crt` for later runs.

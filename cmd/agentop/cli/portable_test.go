@@ -430,14 +430,14 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 	run := t.TempDir()
 	t.Chdir(run)
 	// No instance here, and none running anywhere to discover (#2377): refused.
-	if _, err := portableResolvePorts(); !errors.Is(err, errNoPortableInstance) {
+	if _, err := portableResolvePorts(true); !errors.Is(err, errNoPortableInstance) {
 		t.Errorf("no directory at all: err = %v, want errNoPortableInstance", err)
 	}
 	p := portable.PathsFor(filepath.Join(run, portable.DirName))
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := portableResolvePorts(); !errors.Is(err, errNoPortableInstance) {
+	if _, err := portableResolvePorts(true); !errors.Is(err, errNoPortableInstance) {
 		t.Errorf("a directory with no descriptor: err = %v, want errNoPortableInstance", err)
 	}
 	d := portable.Descriptor{Dir: p.Dir, PortBase: 49200, Schema: portable.Schema}
@@ -448,7 +448,7 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := portableResolvePorts()
+	got, err := portableResolvePorts(true)
 	if err != nil || got.Base != 49200 {
 		t.Fatalf("a readable descriptor on 49200: %+v, %v", got, err)
 	}
@@ -461,7 +461,7 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 		t.Errorf("portablePorts read the descriptor again after it was resolved: base %d, want 49200", b)
 	}
 	portableResolved = nil
-	_, err = portableResolvePorts()
+	_, err = portableResolvePorts(true)
 	if err == nil || !strings.Contains(err.Error(), p.Descriptor) {
 		t.Errorf("an unreadable descriptor: err = %v, want one naming %s", err, p.Descriptor)
 	}
@@ -754,7 +754,7 @@ func TestPortableResolvePorts_DiscoversARunningCortex(t *testing.T) {
 		portableResolved = nil
 		cortexAnswersOn(t, "/work/a/.cortex-portable/ca", def.Stats, 47602)
 		t.Chdir(t.TempDir())
-		got, err := portableResolvePorts()
+		got, err := portableResolvePorts(true)
 		if err != nil || got != def {
 			t.Fatalf("portableResolvePorts = %+v, %v; want the default block", got, err)
 		}
@@ -775,7 +775,7 @@ func TestPortableResolvePorts_DiscoversARunningCortex(t *testing.T) {
 		portableResolved = nil
 		cortexAnswersOn(t, "/home/u/.cortex/ca", 47602)
 		t.Chdir(t.TempDir())
-		got, err := portableResolvePorts()
+		got, err := portableResolvePorts(true)
 		if err != nil || got.Stats != 47602 || got.SessionAPI != 47601 || got.Forward != 47600 {
 			t.Fatalf("portableResolvePorts = %+v, %v; want the installed ports", got, err)
 		}
@@ -804,8 +804,30 @@ func TestPortableResolvePorts_DiscoversARunningCortex(t *testing.T) {
 		if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := portableResolvePorts(); err != nil || got.Base != 49200 {
+		if got, err := portableResolvePorts(true); err != nil || got.Base != 49200 {
 			t.Fatalf("portableResolvePorts = %+v, %v; want this directory's block", got, err)
 		}
 	})
+}
+
+// A command that names its endpoint is not sent looking for a Cortex elsewhere: one found
+// on another port would be mistaken for the one it named (an installed Cortex taken for
+// the portable one at --cortex-stats-url, which then had its CA treated as an install's).
+func TestPortableResolvePorts_AnExplicitEndpointDiscoversNothing(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	portableResolved = nil
+	noCortexAnswers(t)
+	portableProbe = func(string) (*config.Config, bool) {
+		t.Error("probed for a Cortex although the command named its endpoint")
+		return nil, false
+	}
+	t.Chdir(t.TempDir())
+	if _, err := portableResolvePorts(false); !errors.Is(err, errNoPortableInstance) {
+		t.Errorf("err = %v, want errNoPortableInstance for Main to let the named endpoint through", err)
+	}
+	if portableBorrowed != "" || portableBorrowedInstalled {
+		t.Errorf("recorded a borrowed Cortex (%q, installed=%v) for a command that named its own",
+			portableBorrowed, portableBorrowedInstalled)
+	}
 }

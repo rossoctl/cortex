@@ -314,7 +314,10 @@ func Main(prefix, args []string) int {
 			// These find the proxy through the descriptor; one that exists and cannot be
 			// read must not quietly become the default block. Read once, here, and the
 			// answer kept: a second read later could fail or see another start's rewrite.
-			ports, err := portableResolvePorts()
+			// A command that names its endpoint (--cortex-stats-url, --endpoint) or asks
+			// for help is not sent looking for a Cortex elsewhere: what it found would
+			// only be mistaken for the one the command named.
+			ports, err := portableResolvePorts(!portableNeedsNoInstance(args[0], args[1:]))
 			switch {
 			case errors.Is(err, errNoPortableInstance) && portableNeedsNoInstance(args[0], args[1:]):
 				// The command named its endpoint, asked for its help, or is an observe of a

@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -42,8 +45,10 @@ import (
 // roots (tlsbridge.TrustBundle). Paths that can be read are left exactly as they are:
 // the normal case writes nothing.
 //
-// Only for a command. --print emits paths for a shell to keep, so there a path that
-// cannot be read is reported with the way round it (execPrintTrust).
+// --print and `cortex --portable env` take the same sources in the same order, so a
+// shell and a child are never told different things: only the copies differ. Their
+// paths are for a shell to keep, so the copies are not deleted, and are named after
+// their content, so a second env reuses them (execTrustFiles.keep).
 
 // savedCAName is the copy of the proxy's CA that exec saves, when asked, outside
 // portable mode. In the working directory: the one place a sandboxed agent can read.
@@ -57,6 +62,8 @@ type execTrustOptions struct {
 	fetch bool
 	// ask puts a yes/no question; asked is false when there was nobody to ask.
 	ask func(prompt string) (ok, asked bool)
+	// keep is --print and env: the paths outlive this process (execTrustFiles.keep).
+	keep bool
 }
 
 // unreadable is why path cannot be opened for reading from this process, or nil.
@@ -74,6 +81,24 @@ func unreadable(path string) error {
 // execTrustFiles are the temporary copies a child was given, removed by cleanup.
 type execTrustFiles struct {
 	paths []string
+	// keep is --print and env: the paths are for a shell to keep, so the copies are
+	// not removed, and are named after their content so that the next env reuses them.
+	keep bool
+}
+
+// who is who the copies are for, and until, how long they last, for the notes.
+func (f *execTrustFiles) who() string {
+	if f.keep {
+		return "the shell"
+	}
+	return "the child"
+}
+
+func (f *execTrustFiles) until() string {
+	if f.keep {
+		return "kept in $TMPDIR for the shell (run env again if the system removes it)"
+	}
+	return "deleted when it exits"
 }
 
 func (f *execTrustFiles) cleanup() {
@@ -91,6 +116,9 @@ func (f *execTrustFiles) cleanup() {
 var execTrustTempDirs = func() []string { return []string{os.TempDir(), "."} }
 
 func (f *execTrustFiles) write(pattern string, data []byte) (string, error) {
+	if f.keep {
+		return f.writeKept(pattern, data)
+	}
 	var errs []error
 	for _, dir := range execTrustTempDirs() {
 		t, err := os.CreateTemp(dir, pattern)
@@ -113,6 +141,31 @@ func (f *execTrustFiles) write(pattern string, data []byte) (string, error) {
 		return name, nil
 	}
 	return "", fmt.Errorf("no directory to write a temporary copy into: %w", errors.Join(errs...))
+}
+
+// writeKept is write for a copy a shell keeps: named after the SHA-256 of its content,
+// so a second env gets the same path rather than another file, and written atomically so
+// a shell never reads half of one. Public trust material, so 0644 like ca.crt.
+func (f *execTrustFiles) writeKept(pattern string, data []byte) (string, error) {
+	sum := sha256.Sum256(data)
+	name := strings.Replace(pattern, "*", hex.EncodeToString(sum[:8]), 1)
+	var errs []error
+	for _, dir := range execTrustTempDirs() {
+		p, err := filepath.Abs(filepath.Join(dir, name))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if old, rerr := os.ReadFile(p); rerr == nil && bytes.Equal(old, data) { //nolint:gosec // our own copy
+			return p, nil
+		}
+		if werr := writeFileAtomic(p, data, 0o644); werr != nil {
+			errs = append(errs, werr)
+			continue
+		}
+		return p, nil
+	}
+	return "", fmt.Errorf("no directory to write a copy into: %w", errors.Join(errs...))
 }
 
 // statsGet reads one small document from the running proxy's stats server.
@@ -191,7 +244,7 @@ var errCANotFetched = errors.New("not fetched")
 // told about it, one line each. A CA that cannot be found by any of the three ways is an
 // error: the child would trust nothing the bridge signs.
 func execTrust(inject map[string]string, o execTrustOptions) (*execTrustFiles, []string, error) {
-	files := &execTrustFiles{}
+	files := &execTrustFiles{keep: o.keep}
 	caPath := inject[envCACerts]
 	bundlePath := inject[envSSLCert]
 	caErr := unreadable(caPath)
@@ -246,8 +299,8 @@ func execTrust(inject map[string]string, o execTrustOptions) (*execTrustFiles, [
 				delete(inject, k)
 			}
 			notes = append(notes, fmt.Sprintf("%s cannot be read from here, and no bundle could be "+
-				"built (%v); the child keeps its own trusted roots, so only hosts the bridge "+
-				"terminates fail verification for curl, git and Python.", bundlePath, berr))
+				"built (%v); %s keeps its own trusted roots, so only hosts the bridge "+
+				"terminates fail verification for curl, git and Python.", bundlePath, berr, files.who()))
 		} else {
 			for _, k := range bundleKeys {
 				if _, ok := inject[k]; ok {
@@ -255,21 +308,18 @@ func execTrust(inject map[string]string, o execTrustOptions) (*execTrustFiles, [
 				}
 			}
 			if caErr == nil {
-				notes = append(notes, fmt.Sprintf("%s cannot be read from here (%s); the child gets one "+
-					"built from the same CA and this machine's roots, deleted when it exits.",
-					bundlePath, plainErr(bundleErr)))
+				notes = append(notes, fmt.Sprintf("%s cannot be read from here (%s); %s gets one "+
+					"built from the same CA and this machine's roots, %s.",
+					bundlePath, plainErr(bundleErr), files.who(), files.until()))
 			}
 		}
 	}
 	return files, notes, nil
 }
 
-// execBuiltInCAInForce reports whether o is portable and the proxy says it signs with the
-// CA built into this binary.
+// execBuiltInCAInForce reports whether the proxy says it signs with the CA built into
+// this binary.
 func execBuiltInCAInForce(o execTrustOptions) bool {
-	if !o.portable {
-		return false
-	}
 	builtIn, err := embedca.CertPEM()
 	fp := bridgeCAFingerprint(o.statsURL)
 	return err == nil && fp != "" && observe.CAFingerprint(builtIn) == fp
@@ -281,16 +331,19 @@ func execFindCA(caPath string, caErr error, o execTrustOptions, files *execTrust
 	why := fmt.Sprintf("%s cannot be read from here (%s)", caPath, plainErr(caErr))
 	serverFP := bridgeCAFingerprint(o.statsURL)
 
-	if o.portable {
-		builtIn, berr := embedca.CertPEM()
-		if berr == nil && serverFP != "" && observe.CAFingerprint(builtIn) == serverFP {
-			tmp, werr := files.write("cortex-ca-*.crt", builtIn)
-			if werr != nil {
-				return nil, "", "", fmt.Errorf("%s, and %v", why, werr)
-			}
-			return builtIn, tmp, why + "; the child trusts the CA built into cortex, which that " +
-				"Cortex uses, deleted when it exits.", nil
+	// The CA built into this binary, whenever the proxy says it signs with it: in portable
+	// mode, and also outside it, for a command that names a portable Cortex's stats URL.
+	// A fingerprint match cannot be wrong, so it needs no question.
+	if builtIn, berr := embedca.CertPEM(); berr == nil && serverFP != "" && observe.CAFingerprint(builtIn) == serverFP {
+		tmp, werr := files.write("cortex-ca-*.crt", builtIn)
+		if werr != nil {
+			return nil, "", "", fmt.Errorf("%s, and %v", why, werr)
 		}
+		return builtIn, tmp, why + "; " + files.who() + " trusts the CA built into cortex, which that " +
+			"Cortex uses, in " + tmp + ", " + files.until() + ".", nil
+	}
+
+	if o.portable {
 		reason := "does not use the CA built into this cortex"
 		if serverFP == "" {
 			reason = "does not say which CA it uses (it may predate that)"
@@ -308,16 +361,17 @@ func execFindCA(caPath string, caErr error, o execTrustOptions, files *execTrust
 		if werr != nil {
 			return nil, "", "", fmt.Errorf("%s, and %v", why, werr)
 		}
-		return b, tmp, why + "; the child trusts the CA fetched from that Cortex, deleted when it exits.", nil
+		return b, tmp, why + "; " + files.who() + " trusts the CA fetched from that Cortex, in " + tmp +
+			", " + files.until() + ".", nil
 	}
 
 	saved, _ := filepath.Abs(savedCAName)
 	if b, rerr := os.ReadFile(saved); rerr == nil && isCertificatePEM(b) { //nolint:gosec // our own file in cwd
 		if serverFP != "" && observe.CAFingerprint(b) == serverFP {
-			return b, saved, why + "; the child trusts " + saved + ", saved here earlier.", nil
+			return b, saved, why + "; " + files.who() + " trusts " + saved + ", saved here earlier.", nil
 		}
 		if serverFP == "" {
-			return b, saved, why + "; the child trusts " + saved + ", saved here earlier (that " +
+			return b, saved, why + "; " + files.who() + " trusts " + saved + ", saved here earlier (that " +
 				"Cortex does not say which CA it uses, so it could not be checked).", nil
 		}
 		why += "; and " + saved + " is not that Cortex's CA any more"
@@ -364,43 +418,4 @@ func plainErr(err error) string {
 		return pe.Err.Error()
 	}
 	return err.Error()
-}
-
-// execPrintTrust is execTrust for --print, whose paths are for a shell to keep: nothing
-// temporary can stand in for them, so a path that cannot be read is reported, with the
-// way round it. Nothing is fetched or saved.
-//
-// The bundle keys are unset when the bundle cannot be read. Those four REPLACE the trust
-// store rather than extend it, so pointing them at a file that is not there, or not
-// readable, does not fall back to the platform roots: git, curl and Python refuse
-// outright ("error setting certificate verify locations") and EVERY https request fails,
-// bridged or not. Unset costs only the bridged hosts. NODE_EXTRA_CA_CERTS stays: it is
-// additive, so Node warns and keeps its own roots.
-func execPrintTrust(inject map[string]string, statsURL string) []string {
-	var notes []string
-	fix := func(path string, err error) string {
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Sprintf("%s does not exist yet: Cortex writes it on first start.", path)
-		}
-		return fmt.Sprintf("%s cannot be read from here (%s). %s gives a child a CA it can read "+
-			"for its lifetime; to keep one for a shell, save it where you can read it:\n"+
-			"    curl -fsS %s -o %s",
-			path, plainErr(err), execSpell("`cortex exec -- COMMAND`"),
-			strings.TrimSuffix(statsURL, "/")+observe.TLSBridgeCAPath, savedCAName)
-	}
-	if p := inject[envCACerts]; p != "" {
-		if err := unreadable(p); err != nil {
-			notes = append(notes, fix(p, err))
-		}
-	}
-	if p := inject[envSSLCert]; p != "" {
-		if err := unreadable(p); err != nil {
-			for _, k := range bundleKeys {
-				delete(inject, k)
-			}
-			notes = append(notes, fix(p, err)+"\n  Until then the child keeps its own trusted roots, "+
-				"and only hosts the bridge terminates fail verification.")
-		}
-	}
-	return notes
 }

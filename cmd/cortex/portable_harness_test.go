@@ -746,6 +746,32 @@ func TestPortable_AnotherDirectoryThatCannotReadTheCAStillTrustsIt(t *testing.T)
 	if e := dirEntries(t, tmp); len(e) != 0 {
 		t.Errorf("exec left temporary copies in $TMPDIR after the child exited: %v", e)
 	}
+
+	// env, from the same B, is consistent with exec: it prints a CA path the shell can
+	// read and keep -- the built-in CA, in $TMPDIR -- not A's unreadable one, and B
+	// stays empty.
+	envOut, envErr, code := portablesClient(t, bin, b, home, tmp, "--portable", "env", "--cortex-stats-url", stats)
+	if code != 0 {
+		t.Fatalf("env from B: exit %d\n%s", code, envErr)
+	}
+	var printedCA string
+	for _, line := range strings.Split(envOut, "\n") {
+		if v, ok := strings.CutPrefix(line, "export NODE_EXTRA_CA_CERTS="); ok {
+			printedCA = strings.Trim(v, "'")
+		}
+	}
+	if got, err := os.ReadFile(printedCA); err != nil || !bytes.Equal(got, builtIn) {
+		t.Errorf("env printed NODE_EXTRA_CA_CERTS=%q, which is not a readable copy of the built-in CA (%v)\n%s",
+			printedCA, err, envErr)
+	}
+	if !strings.HasPrefix(printedCA, tmp) {
+		if real, _ := filepath.EvalSymlinks(tmp); !strings.HasPrefix(printedCA, real) {
+			t.Errorf("env's copy %s is not in $TMPDIR %s", printedCA, tmp)
+		}
+	}
+	if e := dirEntries(t, b); len(e) != 0 {
+		t.Errorf("env wrote into B, which must stay empty: %v", e)
+	}
 }
 
 // TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock: from a directory with no
