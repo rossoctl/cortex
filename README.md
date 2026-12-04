@@ -52,7 +52,7 @@ agentop cost --window month --by agent
 
 **Spend less.** Cortex makes each request's context smaller and keeps the prompt
 cache warm. `agentop observe` shows what it saved.
-[How it works and how to turn it off](./docs/plugin-catalog.md#context-guru).
+[How it works and how to turn it off](./docs/plugin-catalog.md#plugins-on-a-laptop).
 
 **Bring in your history.** Used your agent before Cortex? `agentop import` adds its
 past sessions and their cost from the transcripts on disk. Run `agentop import --dry-run`
@@ -118,7 +118,7 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
 - **Bad certificates aren't intercepted.** When a server's certificate fails, Cortex
   leaves that connection encrypted end to end.
 - **Changes requests by default** to make the context smaller
-  ([context-guru](./docs/plugin-catalog.md#context-guru)). Set its `on_error: observe`
+  ([context-guru](./docs/plugin-catalog.md#plugins-on-a-laptop)). Set its `on_error: observe`
   to only measure.
 - **History on disk** in [`~/.cortex/sessions`](./docs/laptop-service.md#session-history-is-kept-in-cortexsessions)
   and `~/.cortex/cost`. `agentop uninstall` removes Cortex;
@@ -133,7 +133,7 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
   and `cortex --local` say so when they write that config.
   [Details](./docs/laptop-service.md#the-metrics_push-configuration).
   - To turn it off: in `~/.cortex/config.yaml`, set `metrics_push.enabled: false`, then
-    run `agentop service restart`.
+    on macOS and Linux, run `agentop service restart`.
   - To turn it back on: set `metrics_push.enabled: true`, and restart the same way.
   - On Windows, see [Metrics push](./docs/windows.md#metrics-push).
 - **Cortex's own calls:** LiteLLM's public [price list](./docs/pricing.md), hourly
