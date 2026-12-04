@@ -118,6 +118,7 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 	if got := sanitizeTitle("fix \x1b[0m\x1b[1m\x1b[2m\x1b[3m done"); strings.Count(got, "[") != 1 {
 		t.Errorf("run of sequences kept: %q", got)
 	}
+	testSixthReviewRows(t)
 	// Escapes around plain words are shown as before, and nothing is redacted.
 	for in, want := range map[string]string{
 		"fix \x1b[1mbold\x1b[0m text":       "fix [1mbold [0m text",
@@ -125,6 +126,34 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 	} {
 		if got := sanitizeTitle(in); got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+// testSixthReviewRows are the sixth review's inputs, all redacted on main.
+//   - A run's first sequence a CSI whose final byte is the word's first letter, then an SGR or an
+//     OSC 8: main's fold dropped the second sequence and showed the letter glued to the word.
+//   - A C1 CSI with parameters ("U+009B 1 p"): main read every byte after U+009B as text.
+func testSixthReviewRows(t *testing.T) {
+	t.Helper()
+	c1 := string(rune(0x9b))
+	zw6 := strings.Repeat(string(rune(0x200b)), 6)
+	truecolor := "\x1b[38;2;255;100;0m"
+	for _, in := range []string{
+		"fix \x1b[1p\x1b[31massword: Sunflower99x",
+		"fix \x1b[1p\x1b[0massword: Sunflower99x",
+		"fix \x1b[1p" + truecolor + "assword: Sunflower99x",
+		"fix \x1b[1p\x1b]8;;https://example.com/x\x07assword: Sunflower99x",
+		"fix \x1b[1p\x1b[31mASSWORD=Sunflower99x",
+		"fix " + c1 + "1p" + truecolor + "assword: Sunflower99x",
+		"fix " + c1 + "0;1p" + truecolor + "assword: Sunflower99x",
+		"fix " + c1 + "1 p" + truecolor + "assword: Sunflower99x",
+		"fix " + c1 + "1 g" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m" + c1 + "1p" + truecolor + "assword: Sunflower99x",
+		"fix \x1b[0m" + c1 + "1p" + zw6 + "assword: Sunflower99x",
+	} {
+		if got := sanitizeTitle(in); strings.Contains(got, "Sunflower") || strings.Contains(got, "GGGGGGGG") {
+			t.Errorf("%q\n -> %q, still holds the secret", in, got)
 		}
 	}
 }

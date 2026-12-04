@@ -138,20 +138,6 @@ func blankEscapes(s string, b []byte, from, to int) {
 	}
 }
 
-// KeepsLetter reports that the escape of length n that s starts with ends in a byte that was read
-// as text before it counted as a sequence: a two-byte "ESC x", a charset selection "ESC ( x" (any
-// intermediate 0x20-0x2f: "ESC SP x", "ESC # x"), or a C1 CSI "U+009B x". That last byte may be a
-// secret's first letter.
-func KeepsLetter(s string, n int) bool {
-	if len(s) < 2 || n < 2 {
-		return false
-	}
-	if s[0] == 0x1b {
-		return n == 2 || (n == 3 && s[1] >= 0x20 && s[1] <= 0x2f)
-	}
-	return s[0] == 0xc2 && s[1] == 0x9b && n == 3
-}
-
 // skipInvisible returns s without its ANSI escape sequences, format characters and combining
 // marks, and, for each byte of the result, its offset in s; a nil map when there were none.
 func skipInvisible(s string) (string, []int) {
@@ -159,11 +145,7 @@ func skipInvisible(s string) (string, []int) {
 	var at []int
 	skipped := false
 	for i := 0; i < len(s); {
-		// An escape whose last byte was read as text before this reader took it as a sequence
-		// (KeepsLetter) is kept, escape and letter: the letter may be a secret's first one
-		// ("ESC g" + "hp_..."), and the escape itself is a boundary before it. The shown views
-		// still read it as an escape.
-		if n := ansiLen(s[i:]); n > 0 && !KeepsLetter(s[i:], n) {
+		if n := ansiLen(s[i:]); n > 0 {
 			skipped = true
 			i += n
 			continue
@@ -189,16 +171,41 @@ func skipInvisible(s string) (string, []int) {
 	return string(out), at
 }
 
-// ansiLen is the length of the ANSI escape sequence s starts with, or 0 (escapeAt).
+// ansiLen is the length of the ANSI escape sequence s starts with, or 0: a CSI ("ESC [", then
+// parameters, then a final byte in @-~) or an OSC ("ESC ]" to BEL or "ESC \").
 func ansiLen(s string) int {
 	return ANSILen(s)
 }
 
 // ANSILen is the length of the ANSI escape sequence s starts with, as StringSkipping reads one,
 // or 0: a cleaner that keeps escapes for it to skip must keep each one whole.
+//
+// It reads only the two kinds above, as before: a wider reader here made the probe and the title
+// squeeze hide what was text before (an "ESC x" letter, a charset selection's, a C1 CSI's), and a
+// secret's first letter went with it. The wider reader (escapeAt) is used only by the shown views,
+// which add what they find and never hide anything.
 func ANSILen(s string) int {
-	n, _, _ := escapeAt(s)
-	return n
+	if len(s) < 2 || s[0] != 0x1b {
+		return 0
+	}
+	switch s[1] {
+	case '[':
+		for i := 2; i < len(s) && i < 64; i++ {
+			if s[i] >= 0x40 && s[i] <= 0x7e {
+				return i + 1
+			}
+		}
+	case ']':
+		for i := 2; i < len(s) && i < 512; i++ {
+			if s[i] == 0x07 {
+				return i + 1
+			}
+			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+		}
+	}
+	return 0
 }
 
 // escapeAt is the length of the escape sequence s starts with, or 0, and for a string sequence
