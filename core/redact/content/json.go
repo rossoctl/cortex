@@ -171,13 +171,19 @@ func isPairLabel(s string) bool {
 	return len(s) <= 64 && len(strings.Fields(s)) <= 4
 }
 
-// pairKey is the label that names a secret whose rule takes the most, or "", whatever the
-// labels' order: a cookie's name (its value is a list of pairs), then a password's (the widest
+// pairKeys are the labels that name a secret, the one whose rule takes the most first, whatever
+// the labels' order: a cookie's name (its value is a list of pairs), then a password's (the widest
 // rule), then another secret word's (token, key), then one only namedSecret checks (a seed
-// phrase, a TOTP seed). So {"type":"seed_phrase","name":"password","value":...} and
-// {"key":"token","type":"password","value":...} keep the password rule. Of equal ones, the first.
-func (j *jsonScan) pairKey(labels []string) string {
-	best, rank := "", -1
+// phrase, a TOTP seed). Of equal ones, the first. A value is read under each in turn until one
+// finds a secret in it: a single cookie's value is one bare value, not pairs, and its sibling
+// names it ({"name":"auth_token","type":"cookie","value":...}), and a seed phrase under a "token"
+// sibling still gets the seed-phrase check. So the result does not depend on the labels' order.
+func (j *jsonScan) pairKeys(labels []string) []string {
+	type ranked struct {
+		label string
+		rank  int
+	}
+	var out []ranked
 	for _, l := range labels {
 		if !j.key(l).named {
 			continue
@@ -191,11 +197,14 @@ func (j *jsonScan) pairKey(labels []string) string {
 		case t != tierNone:
 			r = 1
 		}
-		if r > rank {
-			best, rank = l, r
-		}
+		out = append(out, ranked{l, r})
 	}
-	return best
+	sort.SliceStable(out, func(a, b int) bool { return out[a].rank > out[b].rank })
+	keys := make([]string, len(out))
+	for i, r := range out {
+		keys[i] = r.label
+	}
+	return keys
 }
 
 // literal is a string value in a document: doc[start:end], quotes included, and its key.
@@ -252,12 +261,20 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 			if !top.obj {
 				repl = j.array(doc, top, depth, repl)
 			}
-			if k := j.pairKey(top.labels); len(top.values) > 0 {
+			if len(top.values) > 0 {
+				keys := j.pairKeys(top.labels)
 				for _, l := range top.values {
-					if k != "" {
-						l.key = k // the name its sibling gives it
+					if len(keys) == 0 {
+						repl = j.value(doc, l, depth, repl)
+						continue
 					}
-					repl = j.value(doc, l, depth, repl)
+					for _, k := range keys {
+						l.key = k // the name its sibling gives it
+						n := len(repl)
+						if repl = j.value(doc, l, depth, repl); len(repl) > n {
+							break
+						}
+					}
 				}
 			}
 			expectKey = false
