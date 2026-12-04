@@ -419,3 +419,31 @@ func TestTrustBundle_RefusesSomethingThatIsNotACertificate(t *testing.T) {
 		t.Error("TrustBundle accepted an HTML page as the bridge CA")
 	}
 }
+
+// CodeRabbit on #2378: after `eval "$(cortex --portable env)"` SSL_CERT_FILE names a bundle
+// this package built. Taken as the platform roots, the next bundle held the previous one,
+// bridge CA and all, and every run added another layer and another file. Its roots are
+// the part after the marker.
+func TestTrustBundle_ABundleInSSLCertFileGivesItsRootsNotItself(t *testing.T) {
+	ca, roots := realPEM(t), realPEM(t)
+	withSystemRoots(t, roots)
+	first, err := TrustBundle(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "cortex-bundle.crt")
+	if err := os.WriteFile(p, first, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", p)
+	second, err := TrustBundle(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countCerts(t, second); n != 2 {
+		t.Errorf("the second bundle holds %d certificates, want 2 (the CA and the one root): it nested the first", n)
+	}
+	if !bytes.Equal(second, first) {
+		t.Errorf("the second bundle differs from the first:\n%s\n---\n%s", second, first)
+	}
+}

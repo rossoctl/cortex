@@ -175,6 +175,26 @@ func TrustBundle(caPEM []byte) ([]byte, error) {
 	return assembleTrustBundle(caPEM, rootsPath, rootsPEM), nil
 }
 
+// bundleRootsMarker starts the line that separates a bundle's bridge CA from the platform
+// roots after it, and names where they came from.
+const bundleRootsMarker = "# --- platform roots from "
+
+// bundleRoots is the platform roots in data when data is a bundle assembleTrustBundle
+// laid out, and the source the marker names; ok is false otherwise, or when what follows
+// the marker holds no certificate.
+func bundleRoots(data []byte) (src string, roots []byte, ok bool) {
+	i := bytes.Index(data, []byte(bundleRootsMarker))
+	if i < 0 {
+		return "", nil, false
+	}
+	line, rest, found := bytes.Cut(data[i:], []byte("\n"))
+	if !found || !parseable(rest) {
+		return "", nil, false
+	}
+	src = strings.TrimSuffix(strings.TrimPrefix(string(line), bundleRootsMarker), " ---")
+	return src, rest, true
+}
+
 // assembleTrustBundle is the bundle's one layout, so a file EnsureTrustBundle writes and
 // one TrustBundle builds cannot differ.
 //
@@ -184,7 +204,7 @@ func TrustBundle(caPEM []byte) ([]byte, error) {
 func assembleTrustBundle(caPEM []byte, rootsPath string, rootsPEM []byte) []byte {
 	var buf bytes.Buffer
 	buf.Write(ensureTrailingNewline(caPEM))
-	buf.WriteString("# --- platform roots from " + rootsPath + " ---\n")
+	buf.WriteString(bundleRootsMarker + rootsPath + " ---\n")
 	buf.Write(ensureTrailingNewline(rootsPEM))
 	return buf.Bytes()
 }
@@ -231,6 +251,13 @@ func findSystemRoots() (string, []byte, error) {
 func findSystemRootsFrom(exclude string) (string, []byte, error) {
 	if f := os.Getenv("SSL_CERT_FILE"); f != "" && !sameFile(f, exclude) {
 		if data, err := os.ReadFile(f); err == nil && parseable(data) { //nolint:gosec // operator-supplied
+			// A bundle this package assembled, which a shell that ran
+			// `eval "$(cortex --portable env)"` names here: its roots are the part after the
+			// marker. Taken whole, each new bundle would hold the previous one, bridge CA
+			// and all, and grow by one more every time.
+			if src, roots, ok := bundleRoots(data); ok {
+				return src, roots, nil
+			}
 			return f, data, nil
 		}
 	}
