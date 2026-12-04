@@ -5,10 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"runtime"
-	"strconv"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/rossoctl/cortex/core/portable"
@@ -95,60 +91,13 @@ func removePortablePIDFile(p portable.Paths) {
 	}
 }
 
-// portableRecordedPID is the pid the pid file names, 0 when there is no pid file, and an
-// error when there is one that cannot be read. A file that reads but holds no pid is a
-// record of nothing, and counts as none.
-func portableRecordedPID(p portable.Paths) (int, error) {
-	b, err := os.ReadFile(p.PID)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
-		return 0, nil
-	}
-	return pid, nil
-}
+// portableRecordedPID is the pid the pid file names; see portable.RecordedPID.
+func portableRecordedPID(p portable.Paths) (int, error) { return portable.RecordedPID(p.PID) }
 
-// portablePIDAlive reports whether pid may be a running process. A pid that cannot be
-// probed counts as ALIVE: inside a macOS seatbelt sandbox signalling a process outside it
-// is "operation not permitted" while that process plainly holds the ports, and a false
-// "dead" here is the overwrite this check exists to stop. The refusal names the file to
-// delete for the case where that guess is wrong.
+// portablePIDAlive reports whether pid may be a running process; see portable.PIDAlive.
+// A pid that cannot be probed counts as ALIVE.
 func portablePIDAlive(pid int) bool { return portablePIDAliveFn(pid) }
 
 // portablePIDAliveFn is portablePIDAlive's implementation, a var so a test can answer
 // for a pid it does not own.
-var portablePIDAliveFn = func(pid int) bool {
-	proc, err := os.FindProcess(pid)
-	if err == nil && runtime.GOOS != "windows" {
-		// Unix FindProcess always succeeds; signal 0 is the probe.
-		err = proc.Signal(syscall.Signal(0))
-	}
-	return portablePIDProbeAlive(runtime.GOOS, err)
-}
-
-// portablePIDProbeAlive reads a probe's result: ALIVE unless the error says the process
-// is known to be absent. On Windows FindProcess itself is the probe, and it fails for a
-// process this user may not open (ERROR_ACCESS_DENIED) as well as for one that does not
-// exist (ERROR_INVALID_PARAMETER); only the second is absence.
-func portablePIDProbeAlive(goos string, err error) bool {
-	switch {
-	case err == nil:
-		return true
-	case errors.Is(err, os.ErrProcessDone):
-		return false
-	case goos != "windows" && errors.Is(err, syscall.ESRCH):
-		return false
-	case goos == "windows" && errors.Is(err, windowsErrorInvalidParameter):
-		return false
-	}
-	return true
-}
-
-// windowsErrorInvalidParameter is ERROR_INVALID_PARAMETER, what Windows' OpenProcess
-// returns for a pid that names no process. A literal, so this file needs no build tag.
-const windowsErrorInvalidParameter = syscall.Errno(87)
+var portablePIDAliveFn = portable.PIDAlive

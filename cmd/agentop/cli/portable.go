@@ -297,7 +297,9 @@ outside it was ever written. Your home directory, your shell profile and every a
 settings file are untouched because portable mode never wrote to them.
 
 It refuses a directory it cannot prove it created: the descriptor (` + portable.DescriptorFile + `)
-is that proof, and without one this deletes nothing.
+is that proof, and without one this deletes nothing. It also refuses while the
+` + "`cortex --portable`" + ` serving the directory is running (` + portable.PIDFile + ` names it): that
+server would write session history straight back. Stop it first.
 
   --yes, -y   do not ask
 
@@ -355,6 +357,10 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 			"yourself if it is yours.\n", p.Dir, portable.DescriptorFile)
 		return 1
 	}
+	if why := portableRMServing(p); why != "" {
+		_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable rm: ")+why)
+		return 1
+	}
 	if !yes {
 		_, _ = fmt.Fprintf(stdout, "This deletes %s and everything in it, including the session\n"+
 			"history (raw prompts and completions) and the cost ledger.\n", p.Dir)
@@ -373,6 +379,12 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 			"waited (it is not the directory whose descriptor was read). Nothing was deleted.\n"), p.Dir)
 		return 1
 	}
+	// Again after the question: a server started while it waited would write the
+	// directory straight back.
+	if why := portableRMServing(p); why != "" {
+		_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable rm: ")+why)
+		return 1
+	}
 	if err := os.RemoveAll(p.Dir); err != nil {
 		_, _ = fmt.Fprintf(stderr, portableSpellf("cortex --portable rm: %v\n"), err)
 		return 1
@@ -380,6 +392,37 @@ func runPortableRM(args []string, stdout, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stdout, "Deleted %s. Nothing of this Cortex is left on the machine.\n", p.Dir)
 	return 0
 }
+
+// portableRMServing is why rm must not delete p's directory now, or "": a server that is
+// still running writes it straight back. Session history goes into a directory each new
+// session creates, so the first request after the delete would bring back a directory
+// with raw prompts in it and no descriptor -- one that rm and the start both refuse,
+// after rm had said nothing was left.
+//
+// The pid file is the record, as the start's own check uses. A pid that cannot be
+// probed counts as alive (portable.PIDAlive), and after an unclean exit the pid may have
+// been reused: the refusal names the file to delete for that case rather than a process
+// to kill.
+func portableRMServing(p portable.Paths) string {
+	pid, err := portable.RecordedPID(p.PID)
+	if err != nil {
+		return fmt.Sprintf("%s cannot be read (%v), so whether a Cortex is serving this "+
+			"directory is unknown. Nothing was deleted. If none is running, delete %s and run "+
+			"this again", p.PID, err, p.PID)
+	}
+	if pid <= 0 || pid == os.Getpid() || !portableRMPIDAlive(pid) {
+		return ""
+	}
+	return fmt.Sprintf(portableSpellf("%s records pid %d, and a process with that pid is "+
+		"running (or cannot be checked from here). If it is the `cortex --portable` serving "+
+		"this directory, stop it first (Ctrl-C in its terminal): it would write session "+
+		"history straight back. Nothing was deleted. If no Cortex is running here, the pid "+
+		"has been reused; delete %s and run this again"), p.PID, pid, p.PID)
+}
+
+// portableRMPIDAlive is portableRMServing's liveness probe, a var so a test can answer
+// for a pid it does not own.
+var portableRMPIDAlive = portable.PIDAlive
 
 var portableUpdateUsage = `cortex --portable update - replace this binary with a published release
 

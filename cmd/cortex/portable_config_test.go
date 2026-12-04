@@ -1,13 +1,11 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/config"
@@ -310,33 +308,6 @@ func TestWritePortableDescriptor_RefusesWhileAnotherProcessServes(t *testing.T) 
 	}
 	if got, _ := portableRecordedPID(p); got != os.Getpid() {
 		t.Errorf("pid file says %d after the start, want %d", got, os.Getpid())
-	}
-}
-
-// TestPortablePIDProbeAlive_OnlyKnownAbsenceIsDead. A probe that fails for any other
-// reason -- Windows' ERROR_ACCESS_DENIED for a process this user may not open, EPERM in
-// a sandbox -- counts as alive, because a false "dead" is the overwrite of a running
-// server's records that the guard exists to stop.
-func TestPortablePIDProbeAlive_OnlyKnownAbsenceIsDead(t *testing.T) {
-	accessDenied := &os.SyscallError{Syscall: "OpenProcess", Err: syscall.Errno(5)}
-	invalidParam := &os.SyscallError{Syscall: "OpenProcess", Err: windowsErrorInvalidParameter}
-	for _, c := range []struct {
-		goos string
-		err  error
-		want bool
-	}{
-		{"linux", nil, true},
-		{"linux", os.ErrProcessDone, false},
-		{"linux", syscall.ESRCH, false},
-		{"darwin", syscall.EPERM, true},
-		{"windows", nil, true},
-		{"windows", invalidParam, false},
-		{"windows", accessDenied, true},
-		{"windows", errors.New("anything else"), true},
-	} {
-		if got := portablePIDProbeAlive(c.goos, c.err); got != c.want {
-			t.Errorf("portablePIDProbeAlive(%s, %v) = %v, want %v", c.goos, c.err, got, c.want)
-		}
 	}
 }
 

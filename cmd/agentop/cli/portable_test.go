@@ -580,6 +580,82 @@ func TestPortableRM_DeletesOnlyTheDirectoryItApproved(t *testing.T) {
 	}
 }
 
+// TestPortableRM_RefusesWhileTheServerRuns. A running server writes session history back
+// into the directory on its next request, leaving one with no descriptor that rm and the
+// start both refuse. So rm refuses while cortex.pid names a live process -- checked before
+// the question and again after it, since a server can start while the question waits --
+// and deletes once that process is gone.
+func TestPortableRM_RefusesWhileTheServerRuns(t *testing.T) {
+	run := t.TempDir()
+	t.Chdir(run)
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := portable.Descriptor{Dir: p.Dir, Schema: portable.Schema}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := os.Getpid() + 1
+	writePID := func() {
+		if err := os.WriteFile(p.PID, []byte(fmt.Sprintf("%d\n", server)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevAlive, prevAsk := portableRMPIDAlive, portableRMAsk
+	t.Cleanup(func() { portableRMPIDAlive, portableRMAsk = prevAlive, prevAsk })
+	alive := true
+	portableRMPIDAlive = func(pid int) bool { return pid == server && alive }
+
+	writePID()
+	// Refused BEFORE the question: nobody is asked to approve a delete that cannot happen.
+	portableRMAsk = func(io.Writer, io.Reader, string) (bool, bool) {
+		t.Error("rm asked to delete the directory of a running server")
+		return true, true
+	}
+	var out, errOut strings.Builder
+	if code := runPortableRM(nil, &out, &errOut); code != 1 {
+		t.Errorf("rm while pid %d serves: exit %d, want 1\n%s%s", server, code, out.String(), errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "stop it first") || !strings.Contains(errOut.String(), p.PID) {
+		t.Errorf("the refusal does not say to stop the server and name %s:\n%s", p.PID, errOut.String())
+	}
+	if _, err := os.Stat(p.Descriptor); err != nil {
+		t.Fatalf("rm deleted the directory of a running server: %v", err)
+	}
+
+	// A server that starts while the question waits.
+	if err := os.Remove(p.PID); err != nil {
+		t.Fatal(err)
+	}
+	portableRMAsk = func(io.Writer, io.Reader, string) (bool, bool) {
+		writePID()
+		return true, true
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := runPortableRM(nil, &out, &errOut); code != 1 {
+		t.Errorf("rm with a server started during the question: exit %d, want 1\n%s%s", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(p.Descriptor); err != nil {
+		t.Fatalf("rm deleted the directory of a server that started during the question: %v", err)
+	}
+
+	// Once that process has exited, the pid file is a stale record and rm deletes.
+	alive = false
+	out.Reset()
+	errOut.Reset()
+	if code := runPortableRM([]string{"--yes"}, &out, &errOut); code != 0 {
+		t.Errorf("rm after the server exited: exit %d, want 0\n%s%s", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(p.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("rm after the server exited left %s: %v", p.Dir, err)
+	}
+}
+
 // TestPortableObserveLocal_NoInstanceProbesNothing. When Main let `observe` through with
 // no instance here (an explicit --endpoint), the viewer must not probe the default block on
 // its own: another directory's portable Cortex may be serving there.
