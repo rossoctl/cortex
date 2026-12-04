@@ -305,10 +305,11 @@ func isCertificatePEM(b []byte) bool {
 //
 // Loopback is shared by every user of the machine, so a port alone proves nothing:
 // another user could bind 47802 first and answer with the built-in fingerprint, whose
-// key is public. peerproc names a listener only when the caller may inspect its process,
-// which another user's is not, so "found" is this user's (or root's) and "not found" is
-// refused. Where lookups are not implemented (ErrUnsupported: Windows), the check cannot
-// be made and is skipped. A var so a test can stand in for it.
+// key is public. peerproc names the listening process and procOwnedByMe compares its uid
+// with this one's. Both are needed: on macOS any process can read any other's process
+// info, so peerproc names another user's listener as readily as one's own. A listener
+// that cannot be named is refused. Where lookups are not implemented (ErrUnsupported:
+// Windows), the check cannot be made and is skipped. A var so a test can stand in for it.
 var execProxyOwned = func(statsURL string) error {
 	u, err := url.Parse(statsURL)
 	if err != nil || u.Host == "" {
@@ -334,8 +335,13 @@ var execProxyOwned = func(statsURL string) error {
 		return err
 	}
 	ap := netip.AddrPortFrom(ip, uint16(port)) //nolint:gosec // a parsed TCP port
-	if _, err := r.ListenerOwner(ap); err != nil {
-		return fmt.Errorf("the process listening on %s is not one of this user's", ap)
+	proc, err := r.ListenerOwner(ap)
+	if err != nil {
+		return fmt.Errorf("the process listening on %s cannot be named from here, so it is not known "+
+			"to be one of this user's", ap)
+	}
+	if !procOwnedByMe(proc.PID) {
+		return fmt.Errorf("the process listening on %s (pid %d) is not one of this user's", ap, proc.PID)
 	}
 	return nil
 }

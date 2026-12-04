@@ -558,3 +558,18 @@ func TestExecUnreadNote_SaysWhenTheBridgePassedTheChildThrough(t *testing.T) {
 		t.Errorf("a refusal from before the child started was reported: %q", n)
 	}
 }
+
+// procOwnedByMe compares uids, because on macOS peerproc names another user's listener as
+// readily as this user's own: this process is ours, and pid 1 (launchd or init, root's)
+// is not, unless the test runs as root.
+func TestProcOwnedByMe(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("no uid lookup on this platform")
+	}
+	if !procOwnedByMe(int32(os.Getpid())) { //nolint:gosec // a pid
+		t.Error("this process is not taken for this user's")
+	}
+	if os.Geteuid() != 0 && procOwnedByMe(1) {
+		t.Error("pid 1, root's, was taken for this user's: another user's Cortex would pass the check")
+	}
+}
