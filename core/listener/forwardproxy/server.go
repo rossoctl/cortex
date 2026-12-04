@@ -912,7 +912,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// the upgrade cannot rescue the upgrade; the client retries the handshake
 	// itself, with whatever credential it has now. Left as a request-keyed rule
 	// rather than made cleverer (#1549 review).
-	if err == nil && !skipped && !forwardUpgrade {
+	// Not after a hop: resendIfAsked sends on the direct client, which skips the gateway.
+	if err == nil && !skipped && !forwardUpgrade && !hopped {
 		resp, err = s.resendIfAsked(r, pctx, client, resp, tl, ownEncoding, capture, tr)
 	}
 	if err != nil {
