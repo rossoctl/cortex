@@ -41,12 +41,19 @@ func newPseudonyms() *pseudonyms {
 	return &pseudonyms{key: k}
 }
 
+// digest returns the full 64-hex-digit HMAC of s under the run's key: a fixed width, for the
+// pseudonyms that take a fixed prefix of it (identity.go's user- and host- names). of keeps an
+// id's shape instead, so it can be shorter than any prefix.
+func (p *pseudonyms) digest(s string) string {
+	m := hmac.New(sha256.New, p.key)
+	m.Write([]byte(s))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
 // of returns id's pseudonym: hex of the same length as id where id is hex (a device id), else
 // 32 hex digits. A UUID gets a UUID's shape, so a consumer that parses one still can.
 func (p *pseudonyms) of(id string) string {
-	m := hmac.New(sha256.New, p.key)
-	m.Write([]byte(id))
-	h := hex.EncodeToString(m.Sum(nil)) // 64 hex digits
+	h := p.digest(id) // 64 hex digits
 	switch {
 	case uuidShape.MatchString(id):
 		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
