@@ -19,6 +19,8 @@ name: Release binaries
 # `build-gateway` is optional: a failed gateway leg does not block the release, and
 # on main-latest the prune then removes the old gateway asset for that platform.
 # That is correct: checksums.txt would not list it, so nothing could verify it.
+#
+# The `hostegress` variant is Linux only, for moca's KVM hosts.
 
 on:
   push:
@@ -149,8 +151,10 @@ jobs:
           # scripts/profile-tags; never enumerate tag combos here.
           profile_tags() { go -C scripts/profile-tags run . "$1"; }
           full_tags=$(profile_tags full)
+          hostegress_tags=$(profile_tags hostegress)
           declare -a proxy_variants=(
             ":${full_tags}"
+            "hostegress:${hostegress_tags}"
           )
 
           # pack <os> <archive-without-extension> <binary>: a .tar.gz, or on Windows a
@@ -198,10 +202,20 @@ jobs:
             pack "${os}" "dist/agentop_${TAG}_${os}_${arch}" "${bin}"
 
             for entry in "${proxy_variants[@]}"; do
+              # The moca driver is Unix only, and moca's KVM hosts are Linux.
+              if [ "${entry%%:*}" = hostegress ] && [ "${os}" != linux ]; then continue; fi
               build_proxy "${entry%%:*}" "${entry#*:}" "${os}" "${arch}"
             done
           done
           ls -l dist
+
+      - name: Check that the hostegress build carries the moca driver
+        # Only linux/amd64, natively: the runner is amd64.
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/hostegress"
+          tar -xzf "dist/cortex-hostegress_${TAG}_linux_amd64.tar.gz" -C "${RUNNER_TEMP}/hostegress"
+          sh scripts/check-hostegress-driver.sh "${RUNNER_TEMP}/hostegress/cortex"
 
       - name: Upload the tarballs for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -339,6 +353,10 @@ jobs:
               [ -s "${f}" ] || missing="${missing} ${f}"
             done
           done
+          for target in linux/amd64 linux/arm64; do
+            f="dist/cortex-hostegress_${TAG}_${target%/*}_${target#*/}.tar.gz"
+            [ -s "${f}" ] || missing="${missing} ${f}"
+          done
           if [ -n "${missing}" ]; then
             echo "::error::Missing release tarballs:${missing}"
             exit 1
@@ -440,6 +458,8 @@ jobs:
             add '`cortex-gateway_*` is the praxis-mode gateway (static on linux).'
             add 'Install it with `install.sh --praxis`.'
           fi
+          add '`cortex-hostegress_*` (linux amd64/arm64) is the egress proxy for moca KVM hosts,'
+          add 'in place of `moca-egress`. It is not a laptop build.'
           add 'Every archive (`.tar.gz` and `.zip`) carries build provenance:'
           add '`gh attestation verify <archive> --repo rossoctl/cortex`.'
           add ''
