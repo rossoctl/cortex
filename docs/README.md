@@ -29,6 +29,7 @@ holds the repo-level pieces; this file is the index.
 | Set a daily spend cap for your agents | [`litellm-budget-track`](litellm-budget-track-plugin.md) |
 | Use fewer tokens: remove the tools that your agent never calls | [`laptop-token-savings.md`](laptop-token-savings.md) |
 | Allow or block agent requests with a policy | [`opa`](opa-plugin.md), [a script plugin](script-plugin.md), or [`sparc`](sparc-plugin.md) to check tool calls |
+| Have more programs trust Cortex's CA, so that Cortex reads them | [`ca-trust.md`](ca-trust.md) |
 | Run, stop or remove the service | [`laptop-service.md`](laptop-service.md) |
 | Update Cortex, or turn automatic updates off | [Automatic updates](laptop-service.md#automatic-updates). To update now, run `agentop update` |
 | Pause Cortex, or stop one agent from using it | [Three ways to turn it off](laptop-service.md#three-ways-to-turn-it-off) |

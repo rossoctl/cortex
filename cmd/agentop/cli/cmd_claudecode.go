@@ -379,7 +379,8 @@ func darwinGoNote(caPath string) string {
 		"  than breaking them. To have Cortex read them:\n" +
 		"    security add-trusted-cert -k ~/Library/Keychains/login.keychain-db -p ssl \\\n" +
 		"      " + caPath + "\n" +
-		"  (undo: security delete-certificate -c authbridge-tls-bridge-ca \\\n" +
+		// -t: without it, delete-certificate leaves the user trust settings the add wrote.
+		"  (undo: security delete-certificate -t -c authbridge-tls-bridge-ca \\\n" +
 		"     ~/Library/Keychains/login.keychain-db)\n\n"
 }
 

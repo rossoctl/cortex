@@ -54,9 +54,9 @@ const TrustBundleName = "bundle.crt"
 // is where the claim about matching the tools' own trust set actually holds.
 //
 // macOS has no such file for its keychain, but Apple ships LibreSSL's copy at
-// /etc/ssl/cert.pem, which is the same list — and the tools that need this
-// bundle (git, curl, Python) are the ones that read files rather than the
-// keychain anyway.
+// /etc/ssl/cert.pem, which is the same list. Apple's curl and git, and pip, also
+// read the keychain by default, and a CA variable that names this bundle replaces
+// that: a root trusted only in the keychain is then not trusted (docs/ca-trust.md).
 var systemRootFiles = []string{
 	"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Gentoo, Alpine
 	"/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL 6

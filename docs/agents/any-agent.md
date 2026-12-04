@@ -68,6 +68,9 @@ The child inherits your whole environment plus these variables:
 | `NODE_EXTRA_CA_CERTS` | `ca.crt`, *added* to the runtime's own roots |
 | `CURL_CA_BUNDLE` `REQUESTS_CA_BUNDLE` `SSL_CERT_FILE` `GIT_SSL_CAINFO` | `bundle.crt` — the bridge CA plus the platform roots |
 
+On macOS, Go programs and Chromium apps ignore these variables and read only the
+keychain. [Trusting Cortex's CA](../ca-trust.md) tells which programs each way reaches.
+
 Four proxy spellings because there is no agreed one: Go and most Unix
 tools read the lowercase pair, Node the uppercase, libcurl either. A tool
 that reads only the spelling we left out would silently bypass the proxy —

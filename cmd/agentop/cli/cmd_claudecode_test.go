@@ -821,6 +821,8 @@ func TestDarwinGoNoteNamesTheKeychainRemedy(t *testing.T) {
 	for _, want := range []string{
 		"security add-trusted-cert", "login.keychain-db",
 		ca, "unread", "unless\n  macOS trusts Cortex's CA",
+		// The undo must delete the trust settings too, not only the certificate.
+		"delete-certificate -t ",
 	} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note is missing %q:\n%s", want, note)
