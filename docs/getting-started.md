@@ -51,7 +51,7 @@ Then follow [Cortex on Windows](windows.md): the first run (`cortex serve --loca
 
 ## Without a service
 
-A service suits daily use: it starts at login and restarts the proxy after a crash.
+A service suits daily use: it starts the proxy at login, and it installs new releases on its own.
 For a first look, or on a machine where you do not want a service, run Cortex one of
 these two ways.
 
@@ -75,6 +75,9 @@ Nothing runs on its own this way. `Ctrl-C` stops Cortex.
    If `~/.cortex/config.yaml` does not exist, it writes it, with the metrics push on, and
    prints what the push sends and how to turn it off. It listens on `127.0.0.1:47600`.
    Leave this terminal open.
+
+   To write the config with the push off, run `cortex serve --local --metrics-push=off`
+   the first time. The flag applies only to a new config.
 3. In a second terminal, [connect your agent](#connect-your-agent) and start it.
    To send one session only, without changing any settings, run `cortex exec -- <command>`.
 4. In a third terminal, run `cortex observe`.
@@ -83,6 +86,8 @@ Nothing runs on its own this way. `Ctrl-C` stops Cortex.
 to Cortex, so while Cortex is not running, the agent's requests fail. Start
 `cortex serve --local` again, or disconnect the agent with
 `cortex configure <agent> disable`.
+
+Nothing installs new releases this way. Run `cortex update` to update.
 
 To undo it, press `Ctrl-C`, disconnect each agent, and run `cortex uninstall`
 (see [Undo it](#undo-it)).
@@ -102,6 +107,7 @@ The process id is in `~/.cortex/proxy.pid`, and the output goes to `~/.cortex/pr
 - The `--supervise` parent restarts the proxy after a crash.
 - Nothing starts it again after a reboot or at login. To start it, run
   `cortex setup --no-service`.
+- Nothing installs new releases. Run `cortex update` to update.
 - To stop it, run `kill $(cat ~/.cortex/proxy.pid)`. `install.sh --stop` and
   `cortex uninstall` also stop it.
 - `cortex doctor` knows that Cortex runs without a service while `~/.cortex/proxy.pid`
@@ -114,7 +120,8 @@ The same rule applies here: while the proxy is stopped, a connected agent's requ
 ### Move to a service later
 
 Run the install command again, without `--no-service`.
-Setup stops the background proxy and installs the service in its place.
+Setup stops the background proxy in `~/.cortex/proxy.pid` and installs the service in its place.
+It does not stop a `cortex serve --local` in a terminal: press `Ctrl-C` there first.
 If a later step fails, setup removes the service and starts the background proxy again.
 
 ## Connect your agent
