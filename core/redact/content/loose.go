@@ -138,6 +138,20 @@ func blankEscapes(s string, b []byte, from, to int) {
 	}
 }
 
+// KeepsLetter reports that the escape of length n that s starts with ends in a byte that was read
+// as text before it counted as a sequence: a two-byte "ESC x", a charset selection "ESC ( x" (any
+// intermediate 0x20-0x2f: "ESC SP x", "ESC # x"), or a C1 CSI "U+009B x". That last byte may be a
+// secret's first letter.
+func KeepsLetter(s string, n int) bool {
+	if len(s) < 2 || n < 2 {
+		return false
+	}
+	if s[0] == 0x1b {
+		return n == 2 || (n == 3 && s[1] >= 0x20 && s[1] <= 0x2f)
+	}
+	return s[0] == 0xc2 && s[1] == 0x9b && n == 3
+}
+
 // skipInvisible returns s without its ANSI escape sequences, format characters and combining
 // marks, and, for each byte of the result, its offset in s; a nil map when there were none.
 func skipInvisible(s string) (string, []int) {
@@ -145,10 +159,11 @@ func skipInvisible(s string) (string, []int) {
 	var at []int
 	skipped := false
 	for i := 0; i < len(s); {
-		// A two-byte "ESC x" is kept, ESC and its letter: the letter may be a secret's first one
-		// ("ESC g" + "hp_..."), and ESC itself is a boundary before it. The shown views still read
-		// it as an escape.
-		if n := ansiLen(s[i:]); n > 0 && !(n == 2 && s[i] == 0x1b) {
+		// An escape whose last byte was read as text before this reader took it as a sequence
+		// (KeepsLetter) is kept, escape and letter: the letter may be a secret's first one
+		// ("ESC g" + "hp_..."), and the escape itself is a boundary before it. The shown views
+		// still read it as an escape.
+		if n := ansiLen(s[i:]); n > 0 && !KeepsLetter(s[i:], n) {
 			skipped = true
 			i += n
 			continue

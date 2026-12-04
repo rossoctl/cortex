@@ -92,6 +92,28 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 			t.Errorf("%q\n -> %q, still holds the secret", in, got)
 		}
 	}
+	// From the fifth review: the other escapes whose last byte was text before they were read as
+	// sequences, a charset selection "ESC ( x" (or "ESC SP x", "ESC # x") and a C1 CSI "U+009B x",
+	// with a sequence or zero-width runes before the rest of the key. Kept by the squeeze and by
+	// the rules' probe alike; the last two rows have no earlier sequence, so only the probe drops them.
+	c1 := string(rune(0x9b))
+	for _, in := range []string{
+		"fix \x1b[0m\x1b(g" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1b(g" + zw6 + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1b(g\x1b]8;;https://example.com/x\x07hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1b(p" + truecolor + "assword: Sunflower99x",
+		"fix \x1b[0m\x1b g" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1b#g" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m" + c1 + "g" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m" + c1 + "g" + zw6 + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m" + c1 + "p" + truecolor + "assword: Sunflower99x",
+		"fix \x1b(g" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix " + c1 + "g" + truecolor + "hp_" + strings.Repeat("G", 36),
+	} {
+		if got := sanitizeTitle(in); strings.Contains(got, "Sunflower") || strings.Contains(got, "GGGGGGGG") {
+			t.Errorf("%q\n -> %q, still holds the secret", in, got)
+		}
+	}
 	// A run of sequences is still cut to its first one when no text follows the rest directly.
 	if got := sanitizeTitle("fix \x1b[0m\x1b[1m\x1b[2m\x1b[3m done"); strings.Count(got, "[") != 1 {
 		t.Errorf("run of sequences kept: %q", got)
