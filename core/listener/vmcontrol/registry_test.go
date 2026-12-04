@@ -883,7 +883,7 @@ func TestVMBinding_AbortedWindowAnswers503(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	b := newVMBinding(fp, sink, "vm-d", "sid-d", ln, 1, &sessionRequests{max: 1})
+	b := newVMBinding(fp, sink, "vm-d", "sid-d", ln, 1, DefaultIdleTimeout, &sessionRequests{max: 1})
 
 	// Enter the window: aborted set, connections not yet closed.
 	b.close()
@@ -926,7 +926,7 @@ func TestVMBinding_RefusedOverCapWritesOneLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	b := newVMBinding(fp, sink, "vm-e", "sid-e", ln, 1, &sessionRequests{max: 0})
+	b := newVMBinding(fp, sink, "vm-e", "sid-e", ln, 1, DefaultIdleTimeout, &sessionRequests{max: 0})
 
 	rec := httptest.NewRecorder()
 	b.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://capped.example/x", nil))

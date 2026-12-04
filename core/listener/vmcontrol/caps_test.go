@@ -110,7 +110,7 @@ func TestConnCapIsPerVM(t *testing.T) {
 func TestConnCapSlotFreesOnClose(t *testing.T) {
 	inner := newPipeListener()
 	var refused int
-	l := newTrackedListener(inner, 1, func(c net.Conn, _ capRefusal) { refused++; _ = c.Close() })
+	l := newTrackedListener(inner, 1, 0, func(c net.Conn, _ capRefusal) { refused++; _ = c.Close() })
 
 	inner.dial()
 	held, _ := l.Accept()
@@ -134,7 +134,7 @@ func TestConnCapSlotFreesOnClose(t *testing.T) {
 // flight, and a slot frees when its answer ends. Refusals closed unanswered
 // count into the next event.
 func TestConnCapBoundsAnswers(t *testing.T) {
-	l := newTrackedListener(newPipeListener(), 1, nil)
+	l := newTrackedListener(newPipeListener(), 1, 0, nil)
 	var answered []net.Conn
 	for i := 0; i < maxCapAnswersPerVM+2; i++ {
 		client, server := net.Pipe()
@@ -161,7 +161,7 @@ func TestConnCapBoundsAnswers(t *testing.T) {
 func TestConnCapCoalescesEvents(t *testing.T) {
 	inner := newPipeListener()
 	var last capRefusal
-	l := newTrackedListener(inner, 1, func(c net.Conn, d capRefusal) { last = d; _ = c.Close() })
+	l := newTrackedListener(inner, 1, 0, func(c net.Conn, d capRefusal) { last = d; _ = c.Close() })
 	refuse := func() capRefusal {
 		client, server := net.Pipe()
 		_ = client.Close()
@@ -199,7 +199,7 @@ func TestConnCapCoalescesEvents(t *testing.T) {
 
 // answerCap writes the 429, closes the conn, runs report and frees its slot.
 func TestConnCapAnswerReportsAndCloses(t *testing.T) {
-	l := newTrackedListener(newPipeListener(), 0, nil)
+	l := newTrackedListener(newPipeListener(), 0, 0, nil)
 	client, pipe := net.Pipe()
 	server := &closeRecorder{Conn: pipe}
 	read := make(chan *http.Response, 1)
@@ -228,7 +228,7 @@ func TestConnCapAnswerReportsAndCloses(t *testing.T) {
 func TestConnCapBlockedSink(t *testing.T) {
 	inner := newPipeListener()
 	sink := &gatedSink{gate: make(chan struct{}), events: make(chan Event, 1)}
-	b := newVMBinding(&forwardproxy.Server{}, sink, "vm-a", "sid-a", inner, 0, &sessionRequests{max: 1})
+	b := newVMBinding(&forwardproxy.Server{}, sink, "vm-a", "sid-a", inner, 0, DefaultIdleTimeout, &sessionRequests{max: 1})
 	inner.accepts = make(chan net.Conn, maxCapAnswersPerVM+2)
 	var clients []net.Conn
 	for i := 0; i < maxCapAnswersPerVM+1; i++ {
@@ -261,7 +261,7 @@ func TestConnCapBlockedSink(t *testing.T) {
 // closeAll ends the conn_cap answers in flight, even to a guest that never
 // reads.
 func TestConnCapAnswersEndWithTheListener(t *testing.T) {
-	l := newTrackedListener(newPipeListener(), 0, nil)
+	l := newTrackedListener(newPipeListener(), 0, 0, nil)
 	client, pipe := net.Pipe()
 	defer client.Close()
 	server := noDeadlineConn{pipe} // so only closeAll can end the answer
