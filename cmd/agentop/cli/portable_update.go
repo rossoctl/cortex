@@ -239,9 +239,9 @@ func portableUpdateRefusal() string {
 	if install := portableInstalledBinary(self); install != "" {
 		return fmt.Sprintf("%s is the installed cortex (%s), the binary an install's service "+
 			"runs: an update here would replace it outside the portable directory, leave %s-old "+
-			"beside it, and leave a running service on the old binary. Run `cortex update` to "+
+			"beside it, and leave a running service on the old binary. Run `%s` to "+
 			"update the install, or use a separate copy for portable mode (%s) and update that",
-			self, install, self, "cp "+portable.ShellWord(self)+" cortex-portable")
+			self, install, self, portableInstallUpdateCommand(), "cp "+portable.ShellWord(self)+" cortex-portable")
 	}
 	if !portable.IsPortableExecutable(os.Args[0]) {
 		return ""
@@ -256,9 +256,23 @@ func portableUpdateRefusal() string {
 		link, self, self, self, portableLinkToCopy(link, self))
 }
 
-// portableInstalledBinary names where self is installed -- "the cortex on your PATH" or
-// ~/.local/bin/cortex -- or "" when self is neither. Compared with os.SameFile, so a link
-// on PATH to self, or a different spelling of the same path, is still the same file.
+// portableInstallUpdateCommand is the command that updates the install. With the
+// environment turning portable mode on (CORTEX_PORTABLE=true), a bare `cortex update`
+// would be a portable update again and reach this same refusal; --portable=false wins
+// over the variable.
+func portableInstallUpdateCommand() string {
+	v, set := os.LookupEnv(portable.EnvVar)
+	if r, err := portable.Resolve(false, false, v, set); err != nil || r.On {
+		return "cortex --" + portable.FlagName + "=false update"
+	}
+	return "cortex update"
+}
+
+// portableInstalledBinary says why self is the installed cortex -- "the cortex on your
+// PATH", or "where install.sh puts it" for ~/.local/bin/cortex -- or "" when it is
+// neither. A description rather than the path: the refusal already prints self, and the
+// path would repeat it. Compared with os.SameFile, so a link on PATH to self, or a
+// different spelling of the same path, is still the same file.
 func portableInstalledBinary(self string) string {
 	fi, err := os.Stat(self)
 	if err != nil {
@@ -273,7 +287,7 @@ func portableInstalledBinary(self string) string {
 		for _, name := range []string{proxyBinary, proxyBinary + ".exe"} {
 			at := filepath.Join(home, ".local", "bin", name)
 			if ofi, serr := os.Stat(at); serr == nil && os.SameFile(fi, ofi) {
-				return at
+				return "where install.sh puts it"
 			}
 		}
 	}

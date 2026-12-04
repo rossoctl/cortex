@@ -100,7 +100,7 @@ made again, and the session history, cost ledger and CA beside it are kept.
 
 **Updates are offered, never installed unattended.** No package manager stands behind a
 portable binary, so it looks for a newer release about once a day and **offers** it.
-`cortex --portable update --check` answers for a script, and `--force` installs now. It
+`"$CORTEX" --portable update --check` answers for a script, and `--force` installs now. It
 will not replace an installed cortex (the one on your `PATH`, or `~/.local/bin/cortex`):
 `cortex update` updates an install.
 

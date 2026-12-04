@@ -890,6 +890,13 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 	setPortableVersionForTest(t, "v1.1.0")
 	prevArgs, prevSelf := os.Args, portableSelfPathFn
 	t.Cleanup(func() { os.Args, portableSelfPathFn = prevArgs, prevSelf })
+	// Isolated from a real install: with a cortex on this machine's PATH or in its
+	// ~/.local/bin, the installed-binary refusal would answer first, and that case has its
+	// own test (TestPortableUpdate_RefusesAnInstalledCortex).
+	t.Setenv("PATH", t.TempDir())
+	isolatedHome := t.TempDir()
+	t.Setenv("HOME", isolatedHome)
+	t.Setenv("USERPROFILE", isolatedHome)
 
 	for _, c := range []struct {
 		name, self string
@@ -1010,9 +1017,19 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 			if !c.refused {
 				return
 			}
-			if !strings.Contains(got, "cortex update") {
+			if !strings.Contains(got, "`cortex update`") {
 				t.Errorf("the refusal does not point at `cortex update`: %s", got)
 			}
+			if strings.Contains(got, "("+self+")") {
+				t.Errorf("the refusal prints %s twice: %s", self, got)
+			}
+			// With the environment turning portable mode on, a bare `cortex update` would
+			// be a portable update and reach this refusal again.
+			t.Setenv(portable.EnvVar, "true")
+			if again := portableUpdateRefusal(); !strings.Contains(again, "`cortex --portable=false update`") {
+				t.Errorf("with %s=true the refusal does not advise --portable=false: %s", portable.EnvVar, again)
+			}
+			t.Setenv(portable.EnvVar, "")
 			var out, errOut strings.Builder
 			if code := runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut); code != 1 {
 				t.Errorf("update of %s: exit %d, want 1\n%s%s", c.name, code, out.String(), errOut.String())

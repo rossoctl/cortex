@@ -2,6 +2,7 @@ package portable
 
 import (
 	"errors"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -23,11 +24,23 @@ func RecordedPID(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
+	pid, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || pid <= 0 || pid > maxPID(runtime.GOOS) || pid > math.MaxInt {
+		// Out of the platform's pid range is a record of nothing too. Probed, it would be
+		// truncated to some OTHER pid -- Windows' FindProcess takes a uint32 -- and a live
+		// process there would block rm and the start in the name of a pid that is not it.
 		return 0, nil
 	}
-	return pid, nil
+	return int(pid), nil
+}
+
+// maxPID is the largest pid goos can have: a DWORD on Windows, a signed 32-bit pid_t on
+// Unix.
+func maxPID(goos string) int64 {
+	if goos == "windows" {
+		return math.MaxUint32
+	}
+	return math.MaxInt32
 }
 
 // PIDAlive reports whether pid may be a running process. A pid that cannot be probed

@@ -600,15 +600,15 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
-	// The stamp is written here too, so a successful deliberate update does not leave the
-	// next start asking about a release it has just installed -- but only into a
-	// directory that outlives this command.
 	if *to != "" || *force {
 		// Asked nothing, so said here: the usage promises the binary it replaces is named
 		// before it is replaced.
 		_, _ = fmt.Fprintf(stdout, "Installing %s replaces %s, keeping the old one beside it.\n",
 			tag, portableSelfPath())
 	}
+	// The stamp is written here too, so a successful deliberate update does not leave the
+	// next start asking about a release it has just installed -- but only into a
+	// directory that outlives this command.
 	if !created {
 		portableWriteStamp(p.Stamp)
 	}

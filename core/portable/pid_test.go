@@ -51,6 +51,18 @@ func TestRecordedPID(t *testing.T) {
 			t.Errorf("pid file %q: (%d, %v), want (%d, nil)", body, pid, err, want)
 		}
 	}
+	// Out of the platform's range: probed, it would be truncated to another pid.
+	for body, want := range map[string]int{"4294967296\n": 0, "99999999999999999999\n": 0} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pid, err := RecordedPID(path); pid != want || err != nil {
+			t.Errorf("pid file %q: (%d, %v), want (%d, nil)", body, pid, err, want)
+		}
+	}
+	if maxPID("linux") != 1<<31-1 || maxPID("windows") != 1<<32-1 {
+		t.Errorf("maxPID: linux %d, windows %d", maxPID("linux"), maxPID("windows"))
+	}
 	if pid, err := RecordedPID(dir); err == nil {
 		t.Errorf("a pid file that cannot be read (a directory): (%d, nil), want an error", pid)
 	}
