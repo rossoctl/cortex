@@ -871,17 +871,37 @@ func namedSecret(name, v string) (tier, bool) {
 	if len(v) > 4096 || notASecret(v) {
 		return tierNone, false
 	}
-	parts := splitName(name)
-	joined := strings.Join(parts, "")
-	switch {
-	case sessionCookieNames[name]:
+	switch namedSecretKind(name) {
+	case namedSession:
 		return tierSecret, tokenShaped(v) && !uuidPattern.MatchString(v)
-	case strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase"):
+	case namedMnemonic:
 		return tierSecret, mnemonicWords(v)
-	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
+	case namedOTPSeed:
 		return tierSecret, len(v) >= 16 && strings.Trim(strings.TrimRight(v, "="), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
 	}
 	return tierSecret, wordMadeSecret(name, v)
+}
+
+// The checks namedSecret applies, by the name's kind.
+const (
+	namedWords    = iota // a name whose last word is "secret": wordMadeSecret
+	namedSession         // a session cookie's name
+	namedMnemonic        // a seed or recovery phrase
+	namedOTPSeed         // a one-time-password seed
+)
+
+// namedSecretKind is which of namedSecret's checks name gets.
+func namedSecretKind(name string) int {
+	joined := strings.Join(splitName(name), "")
+	switch {
+	case sessionCookieNames[name]:
+		return namedSession
+	case strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase"):
+		return namedMnemonic
+	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
+		return namedOTPSeed
+	}
+	return namedWords
 }
 
 var sessionCookieNames = set("sessionid", "PHPSESSID", "JSESSIONID", "sessid", "connect.sid")

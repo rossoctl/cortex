@@ -178,25 +178,39 @@ func isPairLabel(s string) bool {
 // finds a secret in it: a single cookie's value is one bare value, not pairs, and its sibling
 // names it ({"name":"auth_token","type":"cookie","value":...}), and a seed phrase under a "token"
 // sibling still gets the seed-phrase check. So the result does not depend on the labels' order.
+//
+// Only the first label of each kind of rule is kept: a cookie's, a password's, another secret
+// word's, a key's, and one for each of namedSecret's checks. Two labels of one kind read a value
+// the same way, and duplicate keys are valid JSON, so without this an object of n labels and n
+// values would cost n×n (from the bot review). A value is read at most 8 times.
 func (j *jsonScan) pairKeys(labels []string) []string {
 	type ranked struct {
 		label string
 		rank  int
 	}
 	var out []ranked
+	seen := map[int]bool{}
 	for _, l := range labels {
 		if !j.key(l).named {
 			continue
 		}
-		r := 0
+		r, kind := 0, 0
 		switch t := nameTier(l); {
 		case isCookieName(l):
-			r = 3
+			r, kind = 3, 7
 		case t == tierPassword:
-			r = 2
-		case t != tierNone:
-			r = 1
+			r, kind = 2, 6
+		case t == tierSecret:
+			r, kind = 1, 5
+		case t == tierKey:
+			r, kind = 1, 4
+		default:
+			kind = namedSecretKind(l) // 0 to 3
 		}
+		if seen[kind] {
+			continue
+		}
+		seen[kind] = true
 		out = append(out, ranked{l, r})
 	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].rank > out[b].rank })
