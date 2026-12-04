@@ -1698,9 +1698,9 @@ cortex cost --json
 
 [Pricing](../../docs/pricing.md) tells how Cortex calculates a cost.
 
-### The viewer's panes as plain text (`agentop report`)
+### The viewer's panes as plain text (`cortex report`)
 
-`agentop report sessions` prints the sessions pane. `agentop report events --session ID`
+`cortex report sessions` prints the sessions pane. `cortex report events --session ID`
 prints the events pane of one session. The output is plain text that you can save, diff
 or paste into an issue. A report needs no terminal and has no colour.
 
@@ -1719,7 +1719,7 @@ the session and gives its lifetime cost, the COST cell of the session on the ses
 pane. The line ends with the time at which the report read its data. A relative time
 such as `2h ago` in UPDATED is relative to when the report ran.
 
-`agentop report sessions` prints every session that the proxy holds, the archive
+`cortex report sessions` prints every session that the proxy holds, the archive
 included. Its flags:
 
 - `--agent <name>`: only the sessions of that agent, for example `claude-code`. `Other`
@@ -1735,12 +1735,12 @@ included. Its flags:
   a pattern. `--columns list` names every column.
 - `--sort <column>[:asc|:desc]`: order the rows by that column, ascending by default. A
   figure sorts as a number, and UPDATED sorts by time. Ties keep the order of the viewer.
-- `--endpoint <URL>`: ask this proxy, as for `agentop cost`.
+- `--endpoint <URL>`: ask this proxy, as for `cortex cost`.
 - `--skip-claude-metadata`: do not read the transcripts of Claude Code for titles, as for
-  `agentop observe`. Without it, the report waits for that read, which is about 0.7s on a
+  `cortex observe`. Without it, the report waits for that read, which is about 0.7s on a
   large `~/.claude`.
 
-`agentop report events` prints every event that the proxy holds for the session, not
+`cortex report events` prints every event that the proxy holds for the session, not
 only the newest 2,000 that the viewer loads first. One row is one exchange. The tool rows
 of an exchange follow it. The rows of a subagent print together under its header row, as
 an open block does in the viewer.
@@ -1787,10 +1787,10 @@ like a screenshot of the viewer:
 The rows of an events report show no prompt, no completion and no tool command.
 
 ```sh
-agentop report sessions > sessions.txt
-agentop report sessions --columns session,title,updated,cost --sort cost:desc
-agentop report events --session dfbc34d1 --sort cost:desc
-agentop report events --session dfbc34d1 --columns '#,time,method,tokens,cost' --no-tools
+cortex report sessions > sessions.txt
+cortex report sessions --columns session,title,updated,cost --sort cost:desc
+cortex report events --session dfbc34d1 --sort cost:desc
+cortex report events --session dfbc34d1 --columns '#,time,method,tokens,cost' --no-tools
 ```
 
 ### The pipeline that runs (`cortex pipeline get`)
