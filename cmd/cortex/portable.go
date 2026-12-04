@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/portable"
+	"github.com/rossoctl/cortex/core/portable/embedca"
+	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 
 // portableMode is set when this process was started in portable mode (--portable, or
@@ -354,4 +359,58 @@ func portablePluginRegistered(name string) bool {
 		}
 	}
 	return false
+}
+
+// bridgeCASource is the TLS bridge's signing CA: the one built into the binary in
+// portable mode, and tlsbridge.EnsureFileSource's otherwise, unchanged.
+func bridgeCASource(caDir string, generate bool) (tlsbridge.CASource, bool, error) {
+	if !portableMode {
+		return tlsbridge.EnsureFileSource(caDir, generate)
+	}
+	src, err := portableCASource(caDir, time.Now())
+	return src, false, err
+}
+
+// portableCASource is the CA built into the binary (core/portable/embedca), and writes
+// its CERTIFICATE as ca.crt in caDir. #2377.
+//
+// One fixed CA, identical in every copy of the binary, is what lets an agent in another
+// directory, or in a sandbox that cannot read this directory, trust this Cortex with no
+// file of its own: the client has the same certificate built in, and `cortex --portable
+// exec` hands its child a temporary copy of it. A CA generated per directory, as before,
+// can only be trusted by reading that directory.
+//
+// The key is public by construction (embedca's package doc gives the four bounds) and
+// never written: the signing key is in this process's memory only. ca.crt is written for
+// the clients that CAN read this directory, and because tlsbridge.EnsureTrustBundle
+// builds bundle.crt from it. A tls.key an earlier release generated here is left alone
+// and no longer used; `cortex --portable rm` removes it with the rest.
+func portableCASource(caDir string, now time.Time) (tlsbridge.CASource, error) {
+	if err := embedca.CheckValid(now); err != nil {
+		return nil, err
+	}
+	src, err := embedca.Source()
+	if err != nil {
+		return nil, err
+	}
+	certPath := filepath.Join(caDir, "ca.crt")
+	if old, rerr := os.ReadFile(certPath); rerr == nil && bytes.Equal(old, src.CACertPEM()) { //nolint:gosec // our own ca_dir
+		return src, nil
+	} else if rerr == nil {
+		// An earlier release generated a CA for this directory. An agent started
+		// against that one still trusts it, and only it.
+		slog.Warn("portable mode: this directory's CA is now the one built into cortex; "+
+			"restart any agent started against the CA it had before", "ca_dir", caDir)
+	}
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := writeFileAtomic(certPath, src.CACertPEM()); err != nil {
+		return nil, err
+	}
+	// 0644: a public certificate, which is what clients are handed to trust.
+	if err := os.Chmod(certPath, 0o644); err != nil { //nolint:gosec // public certificate
+		return nil, err
+	}
+	return src, nil
 }

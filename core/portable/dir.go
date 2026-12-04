@@ -65,7 +65,7 @@ func Listing(withContextGuru bool) []Entry {
 		{ConfigFile, "0600", "the config this run uses -- edit it and the proxy reloads"},
 		{SessionsDirRel + "/", "0700", "session history: raw prompts and completions"},
 		{CostDirRel + "/", "0700", "cost ledger: per-minute token and dollar totals, no message text"},
-		{CADirRel + "/", "0700", "a TLS-bridge CA generated here, and its private key"},
+		{CADirRel + "/", "0700", "the TLS bridge's CA certificate (the CA built into cortex, no key) and its trust bundle"},
 		{DescriptorFile, "0600", "what this directory is: its path, pid, version and addresses"},
 		{PIDFile, "0600", "the serving process's pid, so another shell can stop it"},
 		{UpdateStampFile, "0600", "when this build last looked for a newer release"},
