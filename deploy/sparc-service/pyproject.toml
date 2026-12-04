@@ -19,6 +19,10 @@ dependencies = [
     # pip keeps httpx 0.29 and goes back to ibm-watsonx-ai 1.2.8, whose pandas<2.2 is
     # built for numpy 1.x and fails to import. Remove it when ibm-watsonx-ai allows 0.29.
     "httpx<0.29",
+    # FastAPI's built-in telemetry (fastapi/telemetry/_asgi.py, 0.165.1) calls
+    # opentelemetry's _logs.get_logger with the pre-1.46 signature, and every request
+    # fails with a TypeError on 1.46.0. Remove it when FastAPI supports 1.46.
+    "opentelemetry-api<1.46",
 ]
 
 [project.optional-dependencies]
