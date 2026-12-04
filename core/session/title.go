@@ -948,16 +948,10 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		// the key. A run keeps its first control rune and its first sequence, so a run of
 		// sequences cannot fill the window either.
 		if k := content.ANSILen(s[i:]); k > 0 {
-			// Except the sequence that ends the run, right before visible text: ESC + the "h" of
-			// "hooks.slack.com", or the "g" of "ghp_", or a CSI whose final byte is that letter,
-			// reads as a sequence. Dropped as the run's second one, it would take the word's first
-			// letter with it, and no rule anchored on that word (a key prefix, a host, a command,
-			// "password:") would see it. One is kept at most per run: the text after it ends the run.
-			// An escape whose last byte was text before it was read as a sequence ("ESC x",
-			// "ESC ( x", a C1 CSI "U+009B x": content.KeepsLetter) is never dropped, whatever
-			// follows it, and any look-ahead bound can be beaten (a truecolor SGR, an OSC 8 link,
-			// zero-width runes). So a run of "ESC 7" or "ESC ( B" is not cut to one.
-			if !(lastCtl && lastSeq) || content.KeepsLetter(s[i:], k) || visibleAt(s[i+k:]) || content.KeyPrefixAt(s[i+k-1:]) {
+			// Except a CSI whose final byte starts a key: "ESC[1g" + "hp_...". Dropped as the run's
+			// second one, it would take the key's first letter with it, and the rules would never
+			// see the prefix.
+			if !(lastCtl && lastSeq) || content.KeyPrefixAt(s[i+k-1:]) {
 				flush()
 				if b.Len()+k > n {
 					return b.String(), true
@@ -993,25 +987,6 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		flush()
 	}
 	return b.String(), false
-}
-
-// visibleAt reports that the next rune the fold shows in s, past control runes (a zero-width
-// space or joiner) and ANSI sequences, is visible text, not whitespace or NUL. It looks at most
-// 16 bytes ahead, so a long run of controls cannot make it scan the title.
-func visibleAt(s string) bool {
-	for i := 0; i < len(s) && i <= 16; {
-		if k := content.ANSILen(s[i:]); k > 0 {
-			i += k
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if model.IsControlRune(r) && r != 0 {
-			i += size
-			continue
-		}
-		return r != utf8.RuneError && r != 0 && !unicode.IsSpace(r)
-	}
-	return false
 }
 
 // dropSeveredMarker removes a redaction marker a clip cut short at t's end: "…[REDACTED:api_k",
