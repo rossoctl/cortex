@@ -154,10 +154,13 @@ func (s *Server) hopDo(w http.ResponseWriter, r *http.Request, pctx *pipeline.Co
 	r.Header.Set(headerToken, h.token)
 	r.Header.Set(headerRequestID, pctx.RequestID())
 	r.Header.Set(attribution.HeaderAttribution, wire.Encode())
-	r.URL.Scheme, r.URL.Host = "http", h.gateway
+	// Dial a copy: r.URL keeps the destination, which a refusal names.
+	hr, u := *r, *r.URL
+	u.Scheme, u.Host = "http", h.gateway
+	hr.URL = &u
 	// Hold a bridged tunnel until ingestion gives this request's row (Task 6).
 	h.join(pctx.RequestID(), tl)
-	resp, err = h.client.Do(r)
+	resp, err = h.client.Do(&hr)
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "dial" {
 		s.gatewayUnavailable(w, r, pctx, tl, sid, model.TransportError(err).Message)
@@ -176,7 +179,7 @@ func (s *Server) gatewayUnavailable(w http.ResponseWriter, r *http.Request, pctx
 	if s.Sessions != nil {
 		s.recordCapturedRequest(tl, pctx, sid, nil)
 	}
-	http.Error(w, `{"error":"gateway unavailable"}`, http.StatusServiceUnavailable)
+	refuse(w, r, pipeline.DenyStatus(http.StatusServiceUnavailable, pipeline.ErrorKindGatewayUnavailable, "gateway unavailable"), nil)
 	s.recordOutboundResponseEvent(pctx, http.StatusServiceUnavailable, &pipeline.EventError{
 		Kind:    pipeline.ErrorKindGatewayUnavailable,
 		Message: "cortex-gateway is unavailable: " + cause,

@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/rossoctl/cortex/core/attribution"
-	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/listener/internal/bodyread"
 	"github.com/rossoctl/cortex/core/listener/internal/sessionevent"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -76,8 +75,8 @@ func (s *Server) appendCaptured(tl *tunnelLog, sid string, ev pipeline.SessionEv
 // records it, before any of the upstream's response is written. The request
 // row is already on the timeline; without this row the deny that replaced
 // the response left no trace of its own.
-func (s *Server) rejectResponse(w http.ResponseWriter, pctx *pipeline.Context, action pipeline.Action) {
-	httpx.WriteRejection(w, action)
+func (s *Server) rejectResponse(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, action pipeline.Action) {
+	refuse(w, r, action, nil)
 	if s.Sessions == nil || pctx.Extensions.Invocations == nil {
 		return
 	}
@@ -184,5 +183,5 @@ func egressAllowRefusal(pctx *pipeline.Context, host string) pipeline.Action {
 		Reason:  "destination_denied",
 		Details: map[string]string{"host": host},
 	})
-	return pipeline.MocaRefusal(http.StatusForbidden, "destination_denied", host)
+	return pipeline.DenyStatus(http.StatusForbidden, "destination_denied", "destination not on the egress allow list")
 }

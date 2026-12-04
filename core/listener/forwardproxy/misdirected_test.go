@@ -176,6 +176,9 @@ func TestBridged_MismatchedHostIsRefused(t *testing.T) {
 			if strings.Contains(body, host) {
 				t.Errorf("421 body %q echoes the client's Host", body)
 			}
+			if !strings.Contains(body, `"error":"misdirected_request"`) || resp.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("421 = %q %q, want the JSON misdirected_request refusal", resp.Header.Get("Content-Type"), body)
+			}
 			if n := sc.served.Load(); n != 0 {
 				t.Errorf("origin served %d request(s); a misdirected request must not be forwarded", n)
 			}
