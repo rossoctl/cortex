@@ -903,7 +903,7 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 		refused    bool
 	}{
 		{"a link to a cortex beside it", "/work/bin/cortex", true},
-		{"a link to an installed cortex", "/usr/local/bin/cortex", true},
+		{"a link to a cortex elsewhere", "/usr/local/bin/cortex", true},
 		{"a copy named cortex-portable", "/home/u/bin/cortex-portable", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1002,10 +1002,15 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 	for _, c := range []struct {
 		name, self, path string
 		refused          bool
+		viaLink          bool // run as a cortex-portable symlink to self
 	}{
-		{"the install.sh binary", filepath.Join(home, ".local", "bin", exe), nowhere, true},
-		{"the cortex on PATH", filepath.Join(onPath, exe), onPath, true},
-		{"a downloaded cortex", filepath.Join(root, "dl", exe), nowhere, false},
+		{"the install.sh binary", filepath.Join(home, ".local", "bin", exe), nowhere, true, false},
+		{"the cortex on PATH", filepath.Join(onPath, exe), onPath, true, false},
+		{"a downloaded cortex", filepath.Join(root, "dl", exe), nowhere, false, false},
+		// ln -s "$(command -v cortex)" ~/bin/cortex-portable: the link resolves to the
+		// installed binary, so this is the installed case - silent at startup, refused by
+		// update - not the link case, whose advice would rm a link to the install.
+		{"a cortex-portable link to the cortex on PATH", filepath.Join(onPath, exe), onPath, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			writePortableScript(t, c.self, "installed")
@@ -1013,6 +1018,16 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 			run := t.TempDir()
 			t.Chdir(run)
 			os.Args = []string{proxyBinary}
+			if c.viaLink {
+				if runtime.GOOS == "windows" {
+					t.Skip("symlinks need privileges on Windows")
+				}
+				link := filepath.Join(t.TempDir(), "cortex-portable")
+				if err := os.Symlink(c.self, link); err != nil {
+					t.Fatal(err)
+				}
+				os.Args = []string{link}
+			}
 			self := c.self
 			portableSelfPathFn = func() string { return self }
 			f.provenanceChecked = nil

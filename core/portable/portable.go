@@ -268,8 +268,10 @@ func ShellWord(s string) string { return shellQuote(s) }
 // literally, and otherwise single-quoted, each embedded single quote closed, escaped and
 // reopened. On Windows a path is full of backslashes and neither cmd nor PowerShell reads
 // single quotes the same way, so there it is double-quoted, and only when it holds
-// whitespace or a character cmd.exe splits on. A % is NOT covered: cmd.exe expands %VAR%
-// inside double quotes too, so no quoting keeps such a path intact there.
+// whitespace or a character cmd.exe splits on. NOT covered: a % (cmd.exe expands %VAR%
+// inside double quotes too), and a $ or a backtick (PowerShell, where rm and cp are
+// aliases and where this advice most likely lands, expands $name and treats ` as an
+// escape inside double quotes). No quoting keeps such a path intact in both shells.
 func shellQuote(s string) string { return shellQuoteFor(runtime.GOOS, s) }
 
 func shellQuoteFor(goos, s string) string {
