@@ -613,9 +613,9 @@ func TestFetchReportEvents_SaysWhatItLeftOut(t *testing.T) {
 		warn string
 	}{
 		{"no oldestSeq", pipeline.SessionView{Events: page, TotalEvents: 5000},
-			"agentop report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
+			"cortex report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
 		{"no Seq", pipeline.SessionView{Events: noSeq, TotalEvents: 5000, OldestSeq: 1},
-			"agentop report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
+			"cortex report: the proxy gave no page older than the 4 events read; 4996 of the session's 5000 events are left out\n"},
 		{"the whole session", pipeline.SessionView{Events: page}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -13,15 +13,15 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/tui"
 )
 
-const reportUsage = `agentop report — the viewer's panes as plain text
+const reportUsage = `cortex report — the viewer's panes as plain text
 
 Usage:
-  agentop report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
-                          [--endpoint URL] [--skip-claude-metadata]
-  agentop report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]
-                        [--no-tools] [--skip-summary] [--endpoint URL] [--skip-claude-metadata]
+  cortex report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
+                         [--endpoint URL] [--skip-claude-metadata]
+  cortex report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]
+                       [--no-tools] [--skip-summary] [--endpoint URL] [--skip-claude-metadata]
 
-"sessions" prints the sessions pane of ` + "`agentop observe`" + `: every session the proxy
+"sessions" prints the sessions pane of ` + "`cortex observe`" + `: every session the proxy
 holds, its archive's included, with the pane's columns. "events" prints one session's
 events pane: every event the proxy holds for it, one row per exchange, with its tool
 rows and its subagents' rows.
@@ -62,7 +62,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	default:
-		fmt.Fprintf(stderr, "agentop report: unknown action %q\n\n", action)
+		fmt.Fprintf(stderr, "cortex report: unknown action %q\n\n", action)
 	}
 	fmt.Fprint(stderr, reportUsage)
 	return 2
@@ -103,11 +103,11 @@ func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, 
 	if target == "" {
 		if why := localConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "%s: no --endpoint given, and %s\n", name, why)
-			fmt.Fprintln(stderr, "  fix the file; `agentop service status` says whether Cortex is still serving")
+			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return tui.ReportOptions{}, 1
 		}
 		fmt.Fprintf(stderr, "%s: no --endpoint given and no local Cortex is configured\n", name)
-		fmt.Fprintln(stderr, "  is Cortex installed and running? `agentop service status`")
+		fmt.Fprintln(stderr, "  is Cortex installed and running? `cortex service status`")
 		return tui.ReportOptions{}, 1
 	}
 	o := tui.ReportOptions{Client: apiclient.New(target)}
@@ -118,7 +118,7 @@ func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, 
 }
 
 func reportSessions(args []string, stdout, stderr io.Writer) int {
-	const name = "agentop report sessions"
+	const name = "cortex report sessions"
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	common := addReportFlags(fs)
@@ -132,12 +132,12 @@ func reportSessions(args []string, stdout, stderr io.Writer) int {
 	sortBy := fs.String("sort", "",
 		"order rows by this `column`, ascending, or COLUMN:desc (default: the viewer's order)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop report sessions — the sessions pane as plain text
+		fmt.Fprint(stderr, `cortex report sessions — the sessions pane as plain text
 
 Usage:
-  agentop report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
-                          [--endpoint URL] [--skip-claude-metadata]
-  agentop report sessions --columns list
+  cortex report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
+                         [--endpoint URL] [--skip-claude-metadata]
+  cortex report sessions --columns list
 
 The report is the table alone. Its columns are the viewer's: SESSION, TITLE, AGENT,
 SERVER, UPDATED, EVENTS, TOKENS, COST, SAVED~, UNITS, CTX(1M). AGENT, SERVER and UNITS
@@ -187,7 +187,7 @@ func splitColumns(s string) []string {
 }
 
 func reportEvents(args []string, stdout, stderr io.Writer) int {
-	const name = "agentop report events"
+	const name = "cortex report events"
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	common := addReportFlags(fs)
@@ -203,12 +203,12 @@ func reportEvents(args []string, stdout, stderr io.Writer) int {
 	skipSummary := fs.Bool("skip-summary", false,
 		"print the table alone, without the first line that names the session, its cost and the read time")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `agentop report events — a session's events pane as plain text
+		fmt.Fprint(stderr, `cortex report events — a session's events pane as plain text
 
 Usage:
-  agentop report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]
-                        [--no-tools] [--skip-summary] [--endpoint URL] [--skip-claude-metadata]
-  agentop report events --columns list
+  cortex report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]
+                       [--no-tools] [--skip-summary] [--endpoint URL] [--skip-claude-metadata]
+  cortex report events --columns list
 
 One row per exchange, a request with its response, as the viewer shows them, and under
 it the exchange's tool calls. The calls of the pending buckets linked into the session
@@ -244,7 +244,7 @@ Flags:
 		return 0
 	}
 	if *sessionID == "" {
-		fmt.Fprintf(stderr, "%s: --session is required; `agentop report sessions` lists them\n", name)
+		fmt.Fprintf(stderr, "%s: --session is required; `cortex report sessions` lists them\n", name)
 		return 2
 	}
 	report := tui.EventsReport{Session: *sessionID, Columns: splitColumns(*columns), Sort: *sortBy,

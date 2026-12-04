@@ -323,7 +323,7 @@ func WriteEventsReport(ctx context.Context, w io.Writer, r EventsReport) error {
 		tl, err := m.client.GetTimeline(ctx, id)
 		if err != nil {
 			if r.Warn != nil {
-				fmt.Fprintf(r.Warn, "agentop report: printing no tool rows, the timeline did not load: %v\n", err)
+				fmt.Fprintf(r.Warn, "cortex report: printing no tool rows, the timeline did not load: %v\n", err)
 			}
 		} else {
 			m.timeline = timelineState{session: id, tl: tl, tools: indexTools(tl)}
@@ -416,10 +416,10 @@ func fetchReportEvents(ctx context.Context, c *apiclient.Client, id string, buck
 	if warn != nil {
 		switch {
 		case restarted:
-			fmt.Fprintf(warn, "agentop report: the session restarted while the report read it; "+
+			fmt.Fprintf(warn, "cortex report: the session restarted while the report read it; "+
 				"printing the %d events read before the restart\n", held)
 		case total > held:
-			fmt.Fprintf(warn, "agentop report: the proxy gave no page older than the %d events read; "+
+			fmt.Fprintf(warn, "cortex report: the proxy gave no page older than the %d events read; "+
 				"%d of the session's %d events are left out\n", held, total-held, total)
 		}
 	}
