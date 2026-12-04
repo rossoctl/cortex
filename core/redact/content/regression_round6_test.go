@@ -2,6 +2,7 @@ package content
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,39 @@ func TestRound6_EverySiblingLabelIsTried(t *testing.T) {
 			if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), c.secret) {
 				t.Errorf("%s: leaked: %s", in, out)
 			}
+		}
+	}
+}
+
+// From the bot review of the fallback above: reading a value under every secret-naming label made
+// one object cost labels × values. Duplicate keys are valid JSON, so the labels are not bounded.
+// Only the first label of each kind of rule is tried, so the cost stays linear.
+func TestRound6_ManySiblingLabelsAreLinear(t *testing.T) {
+	object := func(n int, distinct bool) []byte {
+		var b strings.Builder
+		b.WriteString("{")
+		for i := 0; i < n; i++ {
+			if distinct {
+				fmt.Fprintf(&b, `"name":"token%d",`, i)
+			} else {
+				b.WriteString(`"name":"token",`)
+			}
+		}
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(`"value":"hello world"`)
+		}
+		b.WriteString("}")
+		return []byte(b.String())
+	}
+	for _, distinct := range []bool{true, false} {
+		small, large := object(125, distinct), object(1000, distinct)
+		ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) })
+		// timing: a generous bound on a cost that grew with the square of the labels before
+		if ratio > 24 {
+			t.Errorf("distinct=%v: %v at 125 labels but %v at 1000, x%.1f for 8 times the input: not linear", distinct, ds, dl, ratio)
 		}
 	}
 }
