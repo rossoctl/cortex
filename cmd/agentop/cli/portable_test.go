@@ -480,6 +480,10 @@ func TestPortableExplicitEndpoint(t *testing.T) {
 		"-endpoint http://127.0.0.1:47901/":                    true,
 		"-- claude --endpoint x":                               false,
 		"--print":                                              false,
+		"--endpoint=":                                          false,
+		"--endpoint= ":                                         false,
+		"--cortex-stats-url --print":                           false,
+		"--endpoint":                                           false,
 		"--help":                                               true,
 		"-h":                                                   true,
 	} {
@@ -549,5 +553,22 @@ func TestPortableRM_DeletesOnlyTheDirectoryItApproved(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Dir, "somebody-elses")); err != nil {
 		t.Errorf("rm deleted the directory that took the approved one's path: %v", err)
+	}
+}
+
+// TestPortableObserveLocal_NoInstanceProbesNothing. When Main let `observe` through with
+// no instance here (an explicit --endpoint), the viewer must not probe the default block on
+// its own: another directory's portable Cortex may be serving there.
+func TestPortableObserveLocal_NoInstanceProbesNothing(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	portableResolved = nil
+	if got := portableObserveLocal(); got != "" {
+		t.Errorf("with no resolved instance observe would probe %q", got)
+	}
+	ports := portable.PortsFrom(49200)
+	portableResolved = &ports
+	if got, want := portableObserveLocal(), "http://"+portable.Addr(49201)+"/"; got != want {
+		t.Errorf("with an instance on 49200 observe probes %q, want %q", got, want)
 	}
 }

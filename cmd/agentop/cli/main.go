@@ -853,9 +853,9 @@ func runObserve(args []string) int {
 		// `cortex --portable observe` would show the install's traffic while the user
 		// is looking at a directory they just created -- confidently wrong, and with
 		// nothing on screen to say which Cortex it is reading.
-		local = portableSessionAPIURL()
+		local = portableObserveLocal()
 	}
-	localUp := waitForLocalSessionAPI(local, os.Stderr)
+	localUp := local != "" && waitForLocalSessionAPI(local, os.Stderr)
 	*endpoint = chooseEndpoint(*endpoint, local, localUp, *kubernetes)
 
 	// Friendly check: if picker mode and no kubectl, fail fast with a

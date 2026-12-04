@@ -137,14 +137,32 @@ var errNoPortableInstance = errors.New("no portable Cortex has run in this direc
 // portableExplicitEndpoint reports whether args need no discovered endpoint: they name
 // the proxy's endpoint themselves (exec's --cortex-stats-url, observe's --endpoint), or
 // they ask for the command's help, which must print in a directory with no instance too.
+//
+// An endpoint flag counts only with a NON-EMPTY value: `--endpoint=` is parsed as absent,
+// and the command would then go looking on the default block after all.
 func portableExplicitEndpoint(args []string) bool {
-	for _, a := range args {
+	for i, a := range args {
 		if a == "--" {
 			return false
 		}
-		n := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
-		if strings.HasPrefix(a, "-") && (n == "cortex-stats-url" || n == "endpoint" || n == "h" || n == "help") {
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		parts := strings.SplitN(a, "=", 2)
+		n := strings.TrimLeft(parts[0], "-")
+		switch n {
+		case "h", "help":
 			return true
+		case "cortex-stats-url", "endpoint":
+			v := ""
+			if len(parts) == 2 {
+				v = parts[1]
+			} else if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				v = args[i+1]
+			}
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
 		}
 	}
 	return false
@@ -153,6 +171,17 @@ func portableExplicitEndpoint(args []string) bool {
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
 // is exactly the window the identity check before RemoveAll covers.
 var portableRMAsk = portableAsk
+
+// portableObserveLocal is the session API `cortex --portable observe` probes on its own:
+// this directory's instance when Main resolved one, and NOTHING when it let the command
+// through without one (an explicit --endpoint, or --help). Probing the default block then
+// could show another directory's portable Cortex.
+func portableObserveLocal() string {
+	if portableResolved == nil {
+		return ""
+	}
+	return portableSessionAPIURL()
+}
 
 // portableResolved is the block portableResolvePorts settled on for this command, or nil
 // before it has run. Set once, by Main, before a client command is dispatched.
