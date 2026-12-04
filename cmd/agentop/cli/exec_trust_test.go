@@ -479,6 +479,13 @@ func TestExecProxyOwned(t *testing.T) {
 	if err := execProxyOwned("http://192.0.2.1:47802/"); err == nil {
 		t.Error("a non-loopback stats URL was accepted")
 	}
+	// A port that does not fit in 16 bits is refused, not wrapped onto another port
+	// (65536+47802 would otherwise name 47802). CodeQL on #2378.
+	for _, u := range []string{"http://127.0.0.1:113338/", "http://127.0.0.1:0/", "http://127.0.0.1/"} {
+		if err := execProxyOwned(u); err == nil {
+			t.Errorf("%s was accepted", u)
+		}
+	}
 	if _, err := peerproc.New(); err != nil {
 		t.Skipf("listener lookups do not work here: %v", err)
 	}

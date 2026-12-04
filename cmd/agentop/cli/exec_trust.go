@@ -323,9 +323,11 @@ var execProxyOwned = func(statsURL string) error {
 	if err != nil || !ip.IsLoopback() {
 		return fmt.Errorf("%s is not a loopback address of this machine", u.Host)
 	}
-	port, err := strconv.Atoi(u.Port())
-	if err != nil {
-		return fmt.Errorf("%s names no port", u.Host)
+	// ParseUint with bitSize 16: a port out of range is an error here, not a value that
+	// wraps when it is narrowed to uint16.
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return fmt.Errorf("%s names no valid port", u.Host)
 	}
 	r, err := peerproc.New()
 	if errors.Is(err, peerproc.ErrUnsupported) {
@@ -334,7 +336,7 @@ var execProxyOwned = func(statsURL string) error {
 	if err != nil {
 		return err
 	}
-	ap := netip.AddrPortFrom(ip, uint16(port)) //nolint:gosec // a parsed TCP port
+	ap := netip.AddrPortFrom(ip, uint16(port))
 	proc, err := r.ListenerOwner(ap)
 	if err != nil {
 		return fmt.Errorf("the process listening on %s cannot be named from here, so it is not known "+
