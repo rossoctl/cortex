@@ -90,6 +90,15 @@ move: find each place by name. #2087 (`Binding`) is merged in the base.
 
    Reason for the new codes: the issue says these sites "keep their status and get a code
    that names their failure". The praxis `egress.go` sites never carry a binding.
+
+   The issue gives `bad_request` (400) to `tunnel.go:362`. On the base, that line (now
+   the hijack check in `handleConnect`) is a 500, not a body read. The plan keeps the 500
+   and gives it `connect_unsupported`, because the issue's rule for these sites is "keep
+   their status".
+
+   The redirect re-check refuses the redirect target. `requestHost(r)` returns that host
+   there, because the check runs after the redirect rewrote `r.URL.Host`. So `refuse`
+   needs no host parameter.
 6. **The 426 body stays byte for byte for clients without a binding.** Build its action
    as `pipeline.Action{Type: pipeline.Reject, Violation: &pipeline.Violation{Status: 426,
    Code: pipeline.ErrorKindUpgradeDeclined, Reason: "WebSocket transport is not available
@@ -190,7 +199,10 @@ Tests:
     plain request, on a CONNECT and on a bridged request, a plugin reject on an MCP request
     (the marker, not the JSON-RPC frame), and a response-phase reject. Each checks the
     marker status, the code and host in the header, and that no `X-Cortex-Egress-Error`
-    is set. Use the existing helpers (`bindAll`, `rawConnect`, `withProbe`, the
+    is set. The sites that a test cannot reach without a fault injection (hijack 500,
+    `binding_error`, `bufferResponseBody`, the WebSocket and upgrade sites, `hop.go`) get
+    no bound test: the "one writer" gate step and the `refuse` unit test cover them. The
+    praxis `egress.go` sites never carry a binding, so they get no bound test. Use the existing helpers (`bindAll`, `rawConnect`, `withProbe`, the
     `egressallow_gate_test.go` and `failclosed_test.go` setups).
   - With a `testBinding` that returns its input: a plugin `DenyStatus` with
     `WWW-Authenticate` and `Retry-After` headers reaches the client with both headers.
@@ -218,8 +230,9 @@ Files: `cmd/cortex/main.go`, `cmd/cortex/vmcontrol.go`, `cmd/cortex/vmcontrol_of
 `cmd/cortex/egressallow_test.go`, and the tests below. Decision 8.
 
 Tests:
-- `vmcontrol_test.go` (`TestResolveControlConfig`): every case that sets the socket and
-  wants success also sets `envEgressAllow`; a new case with the socket and the uids and no
+- `vmcontrol_test.go` (`TestResolveControlConfig`, the uid-list test near it, and the
+  `base` map of `TestResolveControlConfigLimits`): every case that sets the socket and
+  wants success also sets `envEgressAllow` (`"api.github.com:443"`); a new case with the socket and the uids and no
   allow list wants an error naming `MOCA_EGRESS_ALLOW`; a success case checks
   `cc.EgressAllow`.
 - New `TestEgressAllowEntries` in `vmcontrol_test.go` (moca build): the field wins when
@@ -266,7 +279,8 @@ Say what changes, in the words below. Do not name a line number.
   describe `Refusal(a Action, host string) Action` (decision 1's doc comment, in prose),
   and say `Record` (#2089) joins later.
 - `docs/proxy-contract.md` lists none of these error bodies (checked on the base). No
-  change there.
+  change there. The root `CLAUDE.md` lines that the issue names no longer state moca's
+  format or setting (checked on the base). No change there.
 
 Estimate: 80 lines.
 
@@ -282,7 +296,10 @@ does (moca at `scripts/moca-conformance/MOCA_COMMIT`), and run
 container (podman, a `golang` image at the Go version of `cmd/cortex/go.mod`). Remove
 each listed case that now passes. Do not add a case. The `destination_private` cases
 (`private_address_403`, `metadata_address_403_even_if_permitted`) stay until #2370. Run
-`sh scripts/moca-conformance/check.sh` on the output; it must exit 0. If the suite cannot
+`sh scripts/moca-conformance/check.sh` on the output; it must exit 0. For each line that
+stays and is tagged `# #2086`, change the tag to `# #2370` (moca's resolver, timeouts and
+header rules are #2370), except `off_allowlist_named_403`, which becomes `# #2089` (its
+audit event). Change the section comment "(#2086)" to "(#2370)". If the suite cannot
 run here, change nothing and say so in the task report: the PR's `moca-conformance` job
 then names the stale lines, and the fix round removes them.
 
@@ -314,6 +331,9 @@ test -z "$(gofmt -l core cmd/cortex)" \
 ```
 
 The two `grep` steps are the issue's "Done when" check and the "one writer" check.
+The format and vet steps (`gofmt -l core cmd/cortex`, `go vet` in `core`, and both
+`go vet` runs in `cmd/cortex`) pass on the unchanged base, run from the worktree root as
+written (checked 2026-12-04).
 `server_test.go` in `vmcontrol` skips on macOS (seatbelt refuses `AF_UNIX` binds); CI runs
 it on Linux.
 
