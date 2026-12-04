@@ -88,6 +88,36 @@ func TestSSE_CutMidLineJoinsItsBlock(t *testing.T) {
 	}
 }
 
+// From the bot's second review: a chat chunk with logprobs, in the API's field order, cut at every
+// byte of its last line. A cut inside a number ("logprob":- or -0.) must still close the line, so
+// the delta and its logprob token join their blocks and the password is replaced whole.
+func TestSSE_CutMidLineChatLogprobs(t *testing.T) {
+	chunk := func(tok string) string {
+		return `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt","choices":[{"index":0,"delta":{"content":` +
+			encodeJSONString(tok) + `},"logprobs":{"content":[{"token":` + encodeJSONString(tok) +
+			`,"logprob":-0.0012,"bytes":[],"top_logprobs":[]}],"refusal":null},"finish_reason":null}]}`
+	}
+	first := chunk("run: export DB_PASSWORD=Hnt7") + "\n\n"
+	last := chunk("rQx2Lp9vKw3Zq now")
+	full := first + last
+	for c := len(first) + len("data: {"); c < len(full); c++ {
+		out, st := redactSSE(full[:c])
+		if strings.Contains(out, "Hnt7") || strings.Contains(out, "rQx2") {
+			t.Fatalf("cut at %d (%q): %q (%+v)", c-len(first), full[c-12:c], out, st)
+		}
+		if st.Unassembled != 0 {
+			t.Fatalf("cut at %d (%q): the line was not read as an event (%+v)", c-len(first), full[c-12:c], st)
+		}
+	}
+	// The bot's two cuts, in the logprob's number.
+	for _, at := range []string{`"logprob":-`, `"logprob":-0.`} {
+		i := strings.LastIndex(full, at) + len(at)
+		if out, st := redactSSE(full[:i]); strings.Contains(out, "rQx2") || !st.CutOff {
+			t.Errorf("cut after %s: %q (%+v)", at, out, st)
+		}
+	}
+}
+
 // The same for a tool call's arguments: the visible part of a key's tail, past the cut, is never
 // kept.
 func TestSSE_CutMidLineToolArguments(t *testing.T) {

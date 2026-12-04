@@ -633,8 +633,6 @@ func classify(payload string) event {
 	return ev
 }
 
-// pathKey is a path's key in literalPaths: "/" before each element, each object key quoted, each
-// array position bare, so a key that holds a "." or a digit cannot pass for another path.
 // logprobList is a "logprobs" array of n entries, at path at.
 type logprobList struct {
 	at []any
@@ -679,6 +677,8 @@ func logprobLists(doc string) []logprobList {
 	return out
 }
 
+// pathKey is a path's key in literalPaths: "/" before each element, each object key quoted, each
+// array position bare, so a key that holds a "." or a digit cannot pass for another path.
 func pathKey(elems ...any) string {
 	var b strings.Builder
 	for _, e := range elems {
@@ -966,11 +966,12 @@ func closeJSON(s string) (string, int) {
 		}
 	}
 	closers := cl.String()
-	// The cut may fall after a key, inside true/false/null or a number's exponent, or after a
+	// The cut may fall after a key, inside true/false/null or a number (a logprob's "-0."), or after a
 	// ":" or ",". A few closings are tried, in order, and the first that makes valid JSON is
 	// taken. Each is one check over the text.
 	t := strings.TrimRight(out, " \t\r\n")
 	half := strings.TrimRight(t, "abcdefghijklmnopqrstuvwxyz") // a half-typed true/false/null
+	num := strings.TrimRight(t, "0123456789+-.eE")             // a number cut before it could end: "-", "-0.", "1e-"
 	for _, try := range []func() string{                       // built one at a time: most streams need only the first
 		func() string { return t + closers },
 		func() string { return t + ":null" + closers }, // a key waiting for its value
@@ -978,6 +979,7 @@ func closeJSON(s string) (string, int) {
 		func() string { return t + "null" + closers }, // after ":"
 		func() string { return half + "null" + closers },
 		func() string { return strings.TrimSuffix(half, ",") + closers },
+		func() string { return num + "null" + closers },
 	} {
 		if doc := try(); json.Valid([]byte(doc)) {
 			return doc, min(cut, len(doc))
