@@ -23,9 +23,6 @@ including the PR title format and the Go checks that CI gates on, are in the roo
 
 Also: `release-smoke-linux.yaml` and `release-smoke-macos.yaml` (install a just-published release as a user does, on each platform; both counted by `scripts/collect-install-stats.sh`), `release-promote.yaml` (see [Release binaries](#release-binaries)), `dependabot-tidy.yml`, `install-stats.yaml`, `project.yml`, `self-assign.yml`, `stale.yaml`.
 
-`ci.yaml`'s Python job pip-installs `python-keycloak==5.3.1`, two majors behind the
-`>=7.1.1,<8` that `requirements.txt` declares. CI does not test the declared version.
-
 **Give each setup-go cache key one job per OS.** The key is the hash of
 `cache-dependency-path`, and setup-go saves only when the key misses. The first job
 that ends saves the key, and every later job restores that cache and does not save.

@@ -150,15 +150,6 @@ updates:
       - dependency-name: "metrics"
         versions: [">=0.25.0"]
 
-  # Python - root (tests)
-  - package-ecosystem: pip
-    directory: /
-    schedule:
-      interval: weekly
-    groups:
-      pip:
-        patterns: ["*"]
-
   # Docker - proxy-init (iptables init container, envoy-sidecar mode)
   - package-ecosystem: docker
     directory: /deploy/proxy-init

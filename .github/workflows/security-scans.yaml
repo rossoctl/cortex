@@ -170,8 +170,8 @@ jobs:
         run: |
           echo "=== Bandit Python Security Scan ==="
           # Scan all Python in the repo. This was `authbridge tests` until that
-          # tree became the repo root; the union is now `.`, which is also the only
-          # spelling that still reaches scripts/keycloak_sync.py.
+          # tree became the repo root; the union is now `.`, which also reaches
+          # scripts/ and deploy/.
           PYTHON_DIRS="."
           echo "Scanning: $PYTHON_DIRS"
           echo ""
