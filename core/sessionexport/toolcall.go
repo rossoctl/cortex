@@ -286,7 +286,15 @@ func toolCallRecord(c toolpair.Call, sessionID string, opts toolCallOpts) ToolCa
 	}
 	// T14: sizes, always written when measured. ResultBytes is 0 for a call with no result, which
 	// is "not measured" rather than an empty result — so it is written only when a result came.
-	if c.ResultSeq != 0 || c.EndReason.HasEnd() {
+	//
+	// ASKED VIA ResultSeq ALONE, NOT VIA HasEnd. A result arriving is what makes this field
+	// measured, and `stranded` (T31) is the reason those two part company: such a call has an
+	// end — the failed dial — whether or not a result ever came. Gating on HasEnd would ship
+	// `resultBytes: 0` for a stranded call that never got one, which is exactly the "not
+	// measured" that T14 reserves absence for. The two reasons that DO carry a result set
+	// ResultSeq in the same branch that names them (toolpair's closeCalls), so no record loses
+	// the field by this.
+	if c.ResultSeq != 0 {
 		rb := c.ResultBytes
 		r.ResultBytes = &rb
 	}
@@ -301,10 +309,12 @@ func toolCallRecord(c toolpair.Call, sessionID string, opts toolCallOpts) ToolCa
 		r.ParallelN = c.SiblingN
 		r.DurationShared = r.DurationMs != nil
 	}
-	// T32a: the background fact rides on its own field whatever the reason.
-	if c.EndReason == toolpair.ReasonBackground {
-		r.Backgrounded = true
-	}
+	// T32a: the background fact rides on its own field whatever the reason — so it is READ from
+	// the pairing's own field, not re-derived from EndReason. Deriving it from the reason was a
+	// bug waiting on `stranded` (#2046): that reason wins over `background`, and the comparison
+	// would then have silently set this false for exactly the calls T32a exists to keep
+	// countable.
+	r.Backgrounded = c.Backgrounded
 	// T36/T24/T25: model time and the gap belong to the asking response.
 	if g, ok := opts.gapOf[c.CallSeq]; ok {
 		r.GapMs, r.GapKind = g.ms, g.kind

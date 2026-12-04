@@ -343,6 +343,22 @@ func TestToolCall_DurationPresentExactlyWhenHasEnd(t *testing.T) {
 			t.Errorf("endReason %q has no end, yet durationMs = %d", r.EndReason, *r.DurationMs)
 		}
 	}
+
+	// A stranded call is the case T16 calls its own exception: no result need have arrived, yet
+	// it HAS an end — the failed dial its agent tried to report back through — so it carries a
+	// duration. Projected directly, since no pairing input produces the reason until the
+	// stranding pass moves into toolpair (#2046).
+	strandedEnd := tcBase.Add(90 * time.Second)
+	sr := toolCallRecord(toolpair.Call{
+		Agent: toolpair.MainAgent, ToolUseID: "t1", Name: "Bash", Start: tcBase,
+		End: &strandedEnd, EndReason: toolpair.ReasonStranded, CallSeq: 2, SiblingN: 1,
+	}, "sess-1", toolCallOpts{key: testKey(t)})
+	if sr.DurationMs == nil {
+		t.Fatal("durationMs absent on a stranded call, which HasEnd")
+	}
+	if *sr.DurationMs != 90000 {
+		t.Errorf("durationMs = %d, want 90000", *sr.DurationMs)
+	}
 }
 
 // TestToolCall_OpenSpanNotExported is T17. A span still open when the walk reads it has no
@@ -795,5 +811,131 @@ func TestToolCall_DescendingEventsPairNothing(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("descending order produced %d records: the fixture no longer demonstrates "+
 			"the hazard, so Walk's reversal is untested", len(got))
+	}
+}
+
+// --- T32a: the background fact survives whatever the reason says ---
+
+// TestToolCall_BackgroundedIsWrittenForABackgroundedCall pins the ordinary case, where the
+// reason and the field agree. It exists so the override case below cannot be "fixed" by making
+// backgrounded conditional again: both must hold at once.
+func TestToolCall_BackgroundedIsWrittenForABackgroundedCall(t *testing.T) {
+	recs := projectOne(t, toolSession(
+		[]model.InferenceToolCall{{ID: "t1", Name: "Bash"}},
+		[]model.InferenceToolResult{{ToolUseID: "t1", Content: "Command running in background with ID: job7"}},
+	))
+	if len(recs) != 1 {
+		t.Fatalf("got %d records, want 1", len(recs))
+	}
+	if recs[0].EndReason != toolpair.ReasonBackground {
+		t.Errorf("endReason = %q, want %q", recs[0].EndReason, toolpair.ReasonBackground)
+	}
+	if !recs[0].Backgrounded {
+		t.Error("backgrounded = false on a call whose result only acknowledged a job (T32a)")
+	}
+}
+
+// TestToolCall_BackgroundedSurvivesAnOverridingReason is T32a's load-bearing case, and the
+// regression guard on a bug that was latent until `stranded` landed (#2046).
+//
+// `backgrounded` USED TO BE DERIVED FROM EndReason == ReasonBackground. That reads correctly for
+// as long as nothing overrides the reason — but §4.4a makes `stranded` win over `background`,
+// because the failed dial is what explains the duration. The comparison then silently answered
+// false, and the only marker of a backgrounded call disappeared for exactly the calls whose
+// timing is least trustworthy, which is the measurement T32a exists to keep possible.
+//
+// Asserted on the PROJECTION rather than through a fixture, deliberately: no pairing input can
+// produce this combination until the stranding pass moves into toolpair, so a fixture-level test
+// would have to wait for that PR — and this is the assertion that would have caught the bug.
+func TestToolCall_BackgroundedSurvivesAnOverridingReason(t *testing.T) {
+	end := tcBase.Add(2 * time.Second)
+	c := toolpair.Call{
+		Agent:        toolpair.MainAgent,
+		ToolUseID:    "t1",
+		Name:         "Bash",
+		Start:        tcBase,
+		End:          &end,
+		EndReason:    toolpair.ReasonStranded,
+		Backgrounded: true,
+		ResultSeq:    3,
+		CallSeq:      2,
+		SiblingN:     1,
+	}
+	r := toolCallRecord(c, "sess-1", toolCallOpts{key: testKey(t)})
+	if !r.Backgrounded {
+		t.Error("backgrounded = false on a stranded call that was backgrounded: T32a requires the fact to ride on its own field, not on endReason")
+	}
+	if r.EndReason != toolpair.ReasonStranded {
+		t.Errorf("endReason = %q, want %q: stranded wins over background (§4.4a)", r.EndReason, toolpair.ReasonStranded)
+	}
+	// The whole point of the reason winning: the duration is the dial's, and the result is still
+	// known to have arrived.
+	if r.DurationMs == nil {
+		t.Fatal("durationMs absent on a stranded call: it HAS an end (T16/T31)")
+	}
+	if *r.DurationMs != 2000 {
+		t.Errorf("durationMs = %d, want 2000", *r.DurationMs)
+	}
+	if r.ResultSeq != 3 {
+		t.Errorf("resultSeq = %d, want 3: it stays present when a result arrived late (§4.4a)", r.ResultSeq)
+	}
+}
+
+// TestToolCall_ResultBytesAbsentOnAResultlessStrandedCall is the T14 half of extending HasEnd.
+//
+// `resultBytes` used to be written when `ResultSeq != 0 || EndReason.HasEnd()`. Adding
+// `stranded` to HasEnd made the second half wrong: such a call has an end — the failed dial —
+// whether or not a result ever came, so a call with NO result would have shipped
+// `resultBytes: 0`, and T14 reserves absence for "not measured". The gate asks ResultSeq alone
+// now. The two reasons that do carry a result set ResultSeq in the same branch that names them,
+// so this takes the field from no record that should have it — the companion assertion below.
+//
+// Asserted on the projection for the same reason as the T32a test above: no pairing input can
+// produce a stranded call until the pass moves into toolpair.
+//
+// Mutation check: put `|| c.EndReason.HasEnd()` back and the first case fails.
+func TestToolCall_ResultBytesAbsentOnAResultlessStrandedCall(t *testing.T) {
+	end := tcBase.Add(9 * time.Minute)
+	resultless := toolpair.Call{
+		Agent:     toolpair.MainAgent,
+		ToolUseID: "t1",
+		Name:      "Bash",
+		Start:     tcBase,
+		End:       &end,
+		EndReason: toolpair.ReasonStranded,
+		CallSeq:   2,
+		SiblingN:  1,
+		// ResultSeq 0 and ResultBytes 0: the agent finished the tool and never reported back.
+	}
+	r := toolCallRecord(resultless, "sess-1", toolCallOpts{key: testKey(t)})
+	if r.ResultBytes != nil {
+		t.Errorf("resultBytes = %d, want absent: no result arrived, and T14 reserves absence for \"not measured\"", *r.ResultBytes)
+	}
+	// The duration is still there — that is the whole point of the reason (T16/T31).
+	if r.DurationMs == nil || *r.DurationMs != 540000 {
+		t.Errorf("durationMs = %v, want a present 540000: a stranded call ends at the dial", r.DurationMs)
+	}
+
+	// A stranded call whose result arrived late keeps the field, because a result WAS measured.
+	late := resultless
+	late.ResultSeq, late.ResultBytes = 7, 120
+	r = toolCallRecord(late, "sess-1", toolCallOpts{key: testKey(t)})
+	if r.ResultBytes == nil || *r.ResultBytes != 120 {
+		t.Errorf("resultBytes = %v, want a present 120: the result arrived, late but measured", r.ResultBytes)
+	}
+}
+
+// TestStrandedHasAnEnd is T16's cross-PR note. `stranded` must be in HasEnd BEFORE the export
+// writes such a call: a consumer maps it to an end reason that REQUIRES a duration, and the
+// zero-omission rule would otherwise drop a genuine 0 ms one.
+func TestStrandedHasAnEnd(t *testing.T) {
+	if !toolpair.ReasonStranded.HasEnd() {
+		t.Error("ReasonStranded.HasEnd() = false, want true: a stranded call ended at the failed dial (T16, §4.4a)")
+	}
+	// The no-result reasons must not have drifted along with it.
+	for _, r := range []toolpair.EndReason{toolpair.ReasonEndedRun, toolpair.ReasonStopped, toolpair.ReasonAbandoned} {
+		if r.HasEnd() {
+			t.Errorf("%q.HasEnd() = true, want false", r)
+		}
 	}
 }
