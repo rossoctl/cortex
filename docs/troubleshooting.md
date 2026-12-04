@@ -345,7 +345,7 @@ when it trusts the CA through `NODE_EXTRA_CA_CERTS`.
 
 To have Cortex read the network service too, trust the CA in the keychain, as for
 [Go tools](#go-tools-on-macos-are-passed-through-unread), then run
-`agentop service restart`. [Trusting Cortex's CA](ca-trust.md) has the details.
+`cortex service restart`. [Trusting Cortex's CA](ca-trust.md) has the details.
 
 ## Errors
 

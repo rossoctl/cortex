@@ -110,7 +110,7 @@ will not replace an installed cortex (the one on your `PATH`, or `~/.local/bin/c
 | Runs | in the foreground, until `Ctrl-C` | as a service, across logouts |
 | Agents | one at a time, through `exec` | every agent, every session |
 | Updates | offered, never unattended | automatic |
-| Removing it | `cortex --portable rm` | `agentop uninstall` |
+| Removing it | `cortex --portable rm` | `cortex uninstall` |
 
 ## What you can do with it
 

@@ -4,7 +4,7 @@ The TLS bridge shows each program a certificate that Cortex's CA signs. The CA i
 `~/.cortex/ca/ca.crt`. A program that trusts the CA connects, and Cortex reads its
 traffic. A program that does not trust the CA refuses the certificate. Cortex then
 passes that program's traffic through unread: the program works, but no plugin sees
-its content. [Why traffic disappears from agentop](troubleshooting.md#why-traffic-disappears-from-agentop)
+its content. [Why traffic disappears from the viewer](troubleshooting.md#why-traffic-disappears-from-the-viewer)
 lists the reasons that Cortex records.
 
 This page tells which programs trust the CA, and how to make more of them trust it.
@@ -13,7 +13,7 @@ This page tells which programs trust the CA, and how to make more of them trust 
 
 | Way | What sets it | Which processes it reaches |
 |---|---|---|
-| **CA variables** | `agentop configure <agent>` writes them into the agent's settings. `agentop exec` sets them for one command. | Only the processes that get the variables: the agent and the commands that it starts. A tool that you start in your own terminal does not get them. |
+| **CA variables** | `cortex configure <agent>` writes them into the agent's settings. `cortex exec` sets them for one command. | Only the processes that get the variables: the agent and the commands that it starts. A tool that you start in your own terminal does not get them. |
 | **The macOS keychain** | You, with one `security` command. Cortex never changes the keychain. | Every process of your user that reads the keychain, in every terminal and app. |
 
 The CA variables are defined in
@@ -82,7 +82,7 @@ After the trust:
 
 - **Go programs:** Cortex sees the trust within a minute, without a restart.
 - **Chromium apps:** a Chromium app that Cortex already passes through stays passed
-  through until Cortex restarts. Run `agentop service restart`. That restart cuts the
+  through until Cortex restarts. Run `cortex service restart`. That restart cuts the
   connections of every agent that uses Cortex.
 
 ### Remove the trust
@@ -114,12 +114,12 @@ Each program that trusted the old CA must then trust the new one:
   certificate that this CA signs, for any host. The CA has no name constraints.
 - **The private key is the risk.** A process that can read `~/.cortex/ca/tls.key` can
   then intercept all those programs. The file is readable only by your user.
-- **It is optional.** Cortex does not need it, and no `agentop` command runs it.
+- **It is optional.** Cortex does not need it, and no `cortex` command runs it.
 
 ## Known gaps
 
 - **A tool that you start in your own terminal** gets no CA variable. To give it the
-  variables, run it with `agentop exec -- <command>`. For Go programs and Chromium apps,
+  variables, run it with `cortex exec -- <command>`. For Go programs and Chromium apps,
   use the keychain.
 - **The CA variables can remove company roots.** On macOS, curl and git trust roots
   that are only in the keychain, such as a company's internal root. The variables
