@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -52,7 +53,7 @@ var execProxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_p
 const execUsage = `cortex exec — run a command with Cortex's proxy and CA in its environment
 
 Usage:
-  cortex exec [--cortex-stats-url URL] [--no-record] -- COMMAND [ARG...]
+  cortex exec [--cortex-stats-url URL] [--no-record] [--fetch-ca] -- COMMAND [ARG...]
   cortex exec [--cortex-stats-url URL] [--no-record] --print
 
 Everything after -- is passed to COMMAND exactly as given; cortex does not
@@ -94,6 +95,11 @@ Flags:
                  Mutually exclusive with a command: --print emits settings for a
                  shell to keep (paths under the CA directory, which outlive this
                  process), whereas a command gets them for its own lifetime only.
+  --fetch-ca     when a CA file the running Cortex names cannot be read from here (an
+                 agent in a sandbox), fetch its CA certificate without asking. Without
+                 it exec asks first. In portable mode the CA built into cortex is used
+                 when that Cortex uses it, and nothing is fetched. Outside portable
+                 mode the fetched CA is saved as ./cortex-ca.crt and used by later runs.
   --no-record    ask Cortex not to record the child's session. Claude Code only, for
                  now: refused for any other command, which would be recorded. Adds
                  "X-Cortex-Record: off" to the child's ANTHROPIC_CUSTOM_HEADERS,
@@ -166,6 +172,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, execUsageText()) }
 	printOnly := fs.Bool("print", false, "print the variables instead of running a command")
 	noRecord := fs.Bool("no-record", false, "ask Cortex not to record the child's session (Claude Code)")
+	fetchCA := fs.Bool("fetch-ca", false, "fetch the running Cortex's CA without asking, when it cannot be read from here")
 	// In portable mode the default is the PORTABLE proxy's stats port, not an install's.
 	// That is the whole of what `--portable exec` is: this command already reads the
 	// RUNNING proxy's /config for the proxy URL and the CA paths ("so they always match
@@ -246,6 +253,29 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 			"  Until then the child keeps its own trusted roots and only hosts the bridge\n"+
 			"  terminates will fail verification (cortex service start).\n", missingBundle)
 	}
+	// Every CA path the child gets must be one it can open: see execTrust. --print's
+	// paths are for a shell to keep, so there a problem is reported, not worked around.
+	var trustFiles *execTrustFiles
+	if *printOnly {
+		for _, n := range execPrintTrust(inject, *statsURL) {
+			fmt.Fprintf(stderr, "cortex: note: %s\n", n)
+		}
+	} else {
+		files, notes, terr := execTrust(inject, execTrustOptions{
+			statsURL: *statsURL, portable: portableReq.On && !portableBorrowedInstalled, fetch: *fetchCA, ask: execAsk(stderr),
+		})
+		if terr != nil {
+			fmt.Fprintf(stderr, "cortex: %v\n", terr)
+			return 1
+		}
+		trustFiles = files
+		for _, n := range notes {
+			fmt.Fprintf(stderr, "cortex: note: %s\n", n)
+		}
+	}
+	if trustFiles != nil {
+		defer trustFiles.cleanup()
+	}
 	if noRecordWanted(*noRecord, os.Getenv) {
 		home, dir := launchDirs()
 		var child string
@@ -269,6 +299,21 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	warnOpenCodeService(cmdArgs, inject, stderr)
 	return runChild(cmdArgs, inject, stdout, stderr)
 }
+
+// execAsk puts exec's yes/no questions on stderr, the stream that is not the child's
+// output, and only when stdin is a terminal: from a script, stdin is the child's input
+// and must not lose a line to a question nobody sees.
+func execAsk(stderr io.Writer) func(string) (bool, bool) {
+	return func(prompt string) (bool, bool) {
+		if !execStdinIsTerminal() {
+			return false, false
+		}
+		return portableAsk(stderr, os.Stdin, prompt)
+	}
+}
+
+// execStdinIsTerminal is a var so a test can stand in for a terminal.
+var execStdinIsTerminal = func() bool { return stdinIsTerminal(os.Stdin) }
 
 // runChild runs argv with inject layered over the current environment and
 // returns its exit status.
@@ -392,6 +437,10 @@ func runChild(argv []string, inject map[string]string, stdout, stderr io.Writer)
 }
 
 // execEnv builds the variables to inject for one child.
+//
+// The CA paths in it are the running proxy's. One that does not exist is handled here,
+// below; one that exists and cannot be read from here (a sandbox) is runExec's, which
+// makes it readable for a child (execTrust) or reports it (execPrintTrust). #2377.
 func execEnv(statsURL string) (env map[string]string, missingBundle string, err error) {
 	// The RUNNING proxy's config, not ~/.cortex/config.yaml. exec's whole job is to
 	// point a child at a proxy that has to be up for it to work, so the values must
@@ -456,10 +505,11 @@ func execEnv(statsURL string) (env map[string]string, missingBundle string, err 
 	// Node warn and keep its own roots — the same state `claude-code enable` has
 	// always written.
 	//
-	// Here rather than in runExec, so the invariant travels with the derivation: any
-	// caller of execEnv gets an environment that is safe to hand a child.
+	// ONLY a file that does not exist. One that exists and cannot be read from here
+	// was reported as "does not exist yet" before #2377, which sent a sandboxed user to
+	// `cortex service start` for a proxy that was running; that case is execTrust's.
 	if b := out[envSSLCert]; b != "" {
-		if _, serr := os.Stat(b); serr != nil {
+		if _, serr := os.Stat(b); errors.Is(serr, fs.ErrNotExist) {
 			for _, k := range bundleKeys {
 				delete(out, k)
 			}

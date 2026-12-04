@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/cortex/core/portable"
+	"github.com/rossoctl/cortex/core/portable/embedca"
 )
 
 // The writes-only-here harness, and the helpers the portable tests share.
@@ -615,5 +617,175 @@ func TestPortableNamed_ALinkRefusesToUpdateItself(t *testing.T) {
 	}
 	if strings.Contains(string(out), "Downloading") {
 		t.Errorf("the update started downloading before refusing:\n%s", out)
+	}
+}
+
+// startPortableForTest starts `cortex --portable --yes` in dir, on base (0 is the default
+// block), with a decoy $HOME, and returns once it is serving. Stopped at cleanup.
+func startPortableForTest(t *testing.T, bin, dir, home string, base int) *lockedBuffer {
+	t.Helper()
+	args := []string{"--portable", "--yes"}
+	if base != 0 {
+		args = append(args, "--portable-port-base", strconv.Itoa(base))
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home,
+		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+	log := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+	})
+	// Waits on the proxy's own ready line, as TestPortableRun_WritesOnlyInsideItsOwnDirectory
+	// does; a hang here is the failure.
+	for {
+		out, grew := log.snapshot()
+		if strings.Contains(out, "health server listening") {
+			return log
+		}
+		select {
+		case <-grew:
+		case <-exited:
+			t.Fatalf("the proxy exited before it was ready (%v):\n%s", cmd.ProcessState, log.String())
+		}
+	}
+}
+
+// portablesClient runs bin in dir as an agent elsewhere would: a decoy $HOME with nothing
+// in it and $TMPDIR pointed at tmp, so what it leaves behind can be measured.
+func portablesClient(t *testing.T, bin, dir, home, tmp string, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "TMPDIR="+tmp,
+		"MOCA_EGRESS_CONTROL_SOCK=", portable.EnvVar+"=")
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	_ = cmd.Run()
+	return o.String(), e.String(), cmd.ProcessState.ExitCode()
+}
+
+func dirEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// TestPortable_AnotherDirectoryThatCannotReadTheCAStillTrustsIt is #2377 end to end, with
+// the built binary and two directories. A portable Cortex runs in A. A's CA directory is
+// made unreadable, which is what a sandbox confined to B does to it. From B, empty, `exec`
+// still hands its child a CA it can read -- the one built into cortex, which A signs with
+// -- and leaves B, and $TMPDIR, as empty as they were.
+func TestPortable_AnotherDirectoryThatCannotReadTheCAStillTrustsIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh, and chmod 000 does not make a directory unreadable on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a chmod 000 directory")
+	}
+	bin := buildCortexForTest(t)
+	base := freePortBase(t)
+	run := t.TempDir()
+	a, b, tmp, home := filepath.Join(run, "a"), filepath.Join(run, "b"), filepath.Join(run, "tmp"), filepath.Join(run, "home")
+	for _, d := range []string{a, b, tmp, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := startPortableForTest(t, bin, a, home, base)
+	caDir := filepath.Join(a, portable.DirName, portable.CADirRel)
+	onDisk, err := os.ReadFile(filepath.Join(caDir, "ca.crt"))
+	if err != nil {
+		t.Fatalf("A's ca.crt: %v\n%s", err, log.String())
+	}
+	builtIn, err := embedca.CertPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(onDisk, builtIn) {
+		t.Fatalf("A's ca.crt is not the CA built into cortex:\n%s", onDisk)
+	}
+	if err := os.Chmod(caDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(caDir, 0o755) })
+
+	stats := "http://" + portable.Addr(portable.PortsFrom(base).Stats) + "/"
+	out, errOut, code := portablesClient(t, bin, b, home, tmp, "--portable", "exec", "--cortex-stats-url", stats,
+		"--", "/bin/sh", "-c", `cat "$NODE_EXTRA_CA_CERTS"; echo ===; printf %s "$HTTPS_PROXY"`)
+	if code != 0 {
+		t.Fatalf("exec from B: exit %d\n%s", code, errOut)
+	}
+	ca, proxy, _ := strings.Cut(out, "===\n")
+	if ca != string(builtIn) {
+		t.Errorf("the child in B was not handed the built-in CA:\n%s\nstderr:\n%s", ca, errOut)
+	}
+	if want := portable.Addr(portable.PortsFrom(base).Forward); !strings.Contains(proxy, want) {
+		t.Errorf("HTTPS_PROXY = %q, want A's proxy %s", proxy, want)
+	}
+	if e := dirEntries(t, b); len(e) != 0 {
+		t.Errorf("exec wrote into B, which must stay empty: %v", e)
+	}
+	if e := dirEntries(t, tmp); len(e) != 0 {
+		t.Errorf("exec left temporary copies in $TMPDIR after the child exited: %v", e)
+	}
+}
+
+// TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock: from a directory with no
+// .cortex-portable, `exec` with no flag uses the portable Cortex on the default block and
+// says so. Needs that block: skipped, not failed, where something already holds it.
+func TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh")
+	}
+	def := portable.DefaultPorts()
+	for i := 0; i < portable.PortBlockSize; i++ {
+		ln, err := net.Listen("tcp", portable.Addr(def.Base+i))
+		if err != nil {
+			t.Skipf("the default portable block is in use here (%v)", err)
+		}
+		_ = ln.Close()
+	}
+	bin := buildCortexForTest(t)
+	run := t.TempDir()
+	a, b, tmp, home := filepath.Join(run, "a"), filepath.Join(run, "b"), filepath.Join(run, "tmp"), filepath.Join(run, "home")
+	for _, d := range []string{a, b, tmp, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startPortableForTest(t, bin, a, home, 0)
+
+	out, errOut, code := portablesClient(t, bin, b, home, tmp, "--portable", "exec",
+		"--", "/bin/sh", "-c", `printf %s "$HTTPS_PROXY"`)
+	if code != 0 {
+		t.Fatalf("exec from B: exit %d\n%s", code, errOut)
+	}
+	if want := portable.Addr(def.Forward); !strings.Contains(out, want) {
+		t.Errorf("HTTPS_PROXY = %q, want the default block's proxy %s", out, want)
+	}
+	if !strings.Contains(errOut, "using the one on "+portable.Addr(def.Stats)) ||
+		!strings.Contains(errOut, filepath.Join(a, portable.DirName)) {
+		t.Errorf("exec did not say which Cortex it used and where its files are:\n%s", errOut)
+	}
+	if e := dirEntries(t, b); len(e) != 0 {
+		t.Errorf("exec wrote into B: %v", e)
 	}
 }
