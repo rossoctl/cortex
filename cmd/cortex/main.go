@@ -310,34 +310,6 @@ func ledgerDefaultOnValue(cfg *config.Config, configPath string) bool {
 	return on
 }
 
-// envEgressAllow is the MOCA egress contract's delivery channel: the
-// conformance harness arms the target's allow list by setting it, with no
-// config file involved. The name is that contract's, used verbatim.
-const envEgressAllow = "MOCA_EGRESS_ALLOW"
-
-// resolveEgressAllow picks the egress allow list's source: the config
-// field when it names entries, else MOCA_EGRESS_ALLOW (comma-separated
-// host:port) when that is set, else nothing — the feature off. Config
-// wins over the env var so an operator who sets both gets one answer,
-// and getenv is a parameter so tests drive it without touching the
-// process environment.
-func resolveEgressAllow(configured []string, getenv func(string) string) []string {
-	if len(configured) > 0 {
-		return configured
-	}
-	raw := strings.TrimSpace(getenv(envEgressAllow))
-	if raw == "" {
-		return nil
-	}
-	var entries []string
-	for _, e := range strings.Split(raw, ",") {
-		if e = strings.TrimSpace(e); e != "" {
-			entries = append(entries, e)
-		}
-	}
-	return entries
-}
-
 // closeLedgerOnFatal hands the ledger's open minute back before a fatal exit. Set once, when the
 // ledger opens; nil whenever there is no ledger to flush.
 //
@@ -1373,10 +1345,10 @@ func serve(args []string) int {
 		// Egress allow list (#1483): deny-by-default destinations for the
 		// forward proxy — off-list CONNECT targets and absolute-form hosts
 		// are refused with 403 destination_denied before any resolve or
-		// dial. Config first; MOCA_EGRESS_ALLOW is the fallback channel
-		// because it is the one the MOCA conformance harness drives the
-		// target with. Both empty keeps egress exactly as it was.
-		if entries := resolveEgressAllow(cfg.Listener.EgressAllowHosts, os.Getenv); len(entries) > 0 {
+		// dial. General code reads no environment for it: the moca driver
+		// supplies its list through ctrlCfg, and the config field wins.
+		// Both empty keeps egress exactly as it was.
+		if entries := egressAllowEntries(cfg.Listener.EgressAllowHosts, ctrlCfg); len(entries) > 0 {
 			allow, aerr := egressallow.New(entries)
 			if aerr != nil {
 				fatalf("listener.egress_allow_hosts: %v", aerr)

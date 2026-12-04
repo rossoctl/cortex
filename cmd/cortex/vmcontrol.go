@@ -24,6 +24,10 @@ const (
 	// copies of the literal can drift apart with nothing to catch it.
 	envControlSock = cli.MocaControlSockEnv
 	envControlUIDs = "MOCA_EGRESS_CONTROL_UIDS"
+	// envEgressAllow is the MOCA egress contract's delivery channel: the
+	// conformance harness arms the target's allow list by setting it, with no
+	// config file involved. The name is that contract's, used verbatim.
+	envEgressAllow = "MOCA_EGRESS_ALLOW"
 	// The cap variables keep moca-egress's names, so one deployment
 	// configures either proxy.
 	envMaxConnsPerVM         = "MOCA_EGRESS_MAX_CONNS_PER_VM"
@@ -35,6 +39,16 @@ type controlConfig struct {
 	Socket      string
 	AllowedUIDs []int
 	Limits      vmcontrol.Limits // a zero field takes vmcontrol's default
+	EgressAllow []string         // MOCA_EGRESS_ALLOW, split; never empty when Socket is set
+}
+
+// egressAllowEntries is the forward proxy's egress allow list: the config
+// field when it names entries, else MOCA_EGRESS_ALLOW from cc.
+func egressAllowEntries(configured []string, cc controlConfig) []string {
+	if len(configured) > 0 {
+		return configured
+	}
+	return cc.EgressAllow
 }
 
 // vmControlServer is the subset of the control server main needs — closing on
@@ -83,6 +97,10 @@ func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 		}
 		cc.AllowedUIDs = append(cc.AllowedUIDs, uid)
 	}
+	// moca requires the allow list with the control socket; so does this driver.
+	if cc.EgressAllow = resolveEgressAllow(nil, getenv); len(cc.EgressAllow) == 0 {
+		return cc, fmt.Errorf("%s is required when %s is set", envEgressAllow, envControlSock)
+	}
 	var err error
 	if cc.Limits.MaxConnsPerVM, err = positiveInt(getenv, envMaxConnsPerVM); err != nil {
 		return cc, err
@@ -91,6 +109,29 @@ func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 		return cc, err
 	}
 	return cc, nil
+}
+
+// resolveEgressAllow picks the egress allow list's source: the config
+// field when it names entries, else MOCA_EGRESS_ALLOW (comma-separated
+// host:port) when that is set, else nothing — the feature off. Config
+// wins over the env var so an operator who sets both gets one answer,
+// and getenv is a parameter so tests drive it without touching the
+// process environment.
+func resolveEgressAllow(configured []string, getenv func(string) string) []string {
+	if len(configured) > 0 {
+		return configured
+	}
+	raw := strings.TrimSpace(getenv(envEgressAllow))
+	if raw == "" {
+		return nil
+	}
+	var entries []string
+	for _, e := range strings.Split(raw, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			entries = append(entries, e)
+		}
+	}
+	return entries
 }
 
 // positiveInt reads name as a positive integer; unset is 0.

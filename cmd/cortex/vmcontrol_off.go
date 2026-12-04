@@ -10,8 +10,8 @@ import (
 )
 
 // A build without the moca driver has no VM control channel and ignores its
-// settings, MOCA_EGRESS_CONTROL_* among them. These stand in for what main.go
-// calls.
+// settings, MOCA_EGRESS_CONTROL_* and MOCA_EGRESS_ALLOW among them. These
+// stand in for what main.go calls.
 
 // controlConfig is always zero here, so the channel is always off.
 type controlConfig struct{ Socket string }
@@ -26,6 +26,9 @@ func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 	}
 	return controlConfig{}, nil
 }
+
+// egressAllowEntries is the config field: this build ignores MOCA_EGRESS_ALLOW.
+func egressAllowEntries(configured []string, _ controlConfig) []string { return configured }
 
 // startVMControl is unreachable: main.go calls it only for a non-empty Socket.
 func startVMControl(controlConfig, *forwardproxy.Server) vmControlServer { return nil }
