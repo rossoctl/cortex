@@ -5,7 +5,9 @@
 > place of* the `authbridge` image when CPEX policy enforcement is needed, not
 > as an additional sidecar.
 
-**Where it runs:** Kubernetes, in the `authbridge-cpex` image. A laptop has no
+**Where it runs:** Kubernetes, in the `authbridge-cpex` image. CI does not publish
+that image: build it from `cmd/cortex-cpex/Dockerfile`, as
+[`core/plugins/cpex/README.md`](../core/plugins/cpex/README.md#building-and-testing) shows. A laptop has no
 cpex build. See [On a laptop](#on-a-laptop).
 
 The `cpex` plugin embeds the [CPEX](https://github.com/contextforge-org/cpex)
@@ -80,8 +82,8 @@ The laptop cpex build is removed. `install.sh --cpex` exits with an error, and
 `docs/praxis-policy.md`. For laptop policy, use praxis mode with
 [`praxis.policy`](praxis-policy.md). A former cpex user reads
 [Move from the CPEX plugin](praxis-policy.md#move-from-the-cpex-plugin).
-The `authbridge-cpex` image does not change, so Kubernetes use of this plugin
-does not change. [The cpex build](laptop-service.md#the-cpex-build) tells how
+The `authbridge-cpex` image still runs this plugin on Kubernetes. You build it
+yourself. [The cpex build](laptop-service.md#the-cpex-build) tells how
 an existing laptop install moves to the default `cortex`.
 
 ## Architecture

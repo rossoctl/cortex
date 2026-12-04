@@ -1152,8 +1152,9 @@ default `cortex` tarball, and that older update moves the install too. It does n
 check the config first: when the config names `cpex`, setup rolls back and the
 update fails. Remove the entry, then update again.
 
-Kubernetes use does not change: the `authbridge-cpex` image, the `cpex` and `fullcpex`
-build profiles, `core/plugins/cpex/` and the `go-ci-cpex` CI job stay. See
+For Kubernetes, the `cpex` and `fullcpex` build profiles, `core/plugins/cpex/` and
+the `go-ci-cpex` CI job stay. CI no longer publishes the `authbridge-cpex` image, so
+you build it from `cmd/cortex-cpex/Dockerfile`. See
 [cpex-plugin.md](cpex-plugin.md).
 
 Every release tarball carries build provenance as well as its `checksums.txt` entry:
