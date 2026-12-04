@@ -242,6 +242,25 @@ func (c *Client) Export(ctx context.Context, sessions []string, since string, wi
 	return c.getBody(ctx, path)
 }
 
+// ContentExport streams GET /v1/content-export: the named sessions' model calls with their
+// content, redacted unless raw (#1925). The proxy answers only a caller on its own machine.
+func (c *Client) ContentExport(ctx context.Context, sessions []string, since string, raw bool) (io.ReadCloser, error) {
+	q := url.Values{}
+	for _, id := range sessions {
+		if id != "" {
+			q.Add("session", id)
+		}
+	}
+	if since != "" {
+		q.Set("since", since)
+	}
+	q.Set("format", "wire")
+	if raw {
+		q.Set("redact", "none")
+	}
+	return c.getBody(ctx, "/v1/content-export?"+q.Encode())
+}
+
 // SummaryView is the projection every timeline fetch asks for. Must match
 // sessionapi's recognised `view` value.
 const SummaryView = "summary"
