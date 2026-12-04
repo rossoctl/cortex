@@ -772,6 +772,28 @@ func TestPortable_AnotherDirectoryThatCannotReadTheCAStillTrustsIt(t *testing.T)
 	if e := dirEntries(t, b); len(e) != 0 {
 		t.Errorf("env wrote into B, which must stay empty: %v", e)
 	}
+
+	// What env is FOR: eval "$(cortex --portable env)" in a shell. Its stdout must be
+	// nothing but shell -- the notes and the sonic warning go to stderr -- and after the
+	// eval every CA variable names a file that shell can read.
+	evalScript := `eval "$("$0" --portable env --cortex-stats-url "$1")" || exit 3
+for v in HTTPS_PROXY NODE_EXTRA_CA_CERTS; do eval "x=\${$v}"; [ -n "$x" ] || { echo "$v unset"; exit 4; }; done
+for f in "$NODE_EXTRA_CA_CERTS" ${SSL_CERT_FILE:+"$SSL_CERT_FILE"} ${CURL_CA_BUNDLE:+"$CURL_CA_BUNDLE"}; do
+	[ -r "$f" ] || { echo "cannot read $f"; exit 5; }
+done
+printf 'proxy=%s\n' "$HTTPS_PROXY"`
+	evalOut, evalErr, code := portablesClient(t, "/bin/sh", b, home, tmp, "-c", evalScript, bin, stats)
+	if code != 0 {
+		t.Errorf("eval \"$(cortex --portable env)\" failed in a shell: exit %d\n%s%s", code, evalOut, evalErr)
+	}
+	if want := portable.Addr(portable.PortsFrom(base).Forward); !strings.Contains(evalOut, want) {
+		t.Errorf("after the eval, HTTPS_PROXY is not A's proxy %s:\n%s", want, evalOut)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(envOut), "\n") {
+		if !strings.HasPrefix(line, "export ") {
+			t.Errorf("env's stdout has a line that is not an export, which eval would run: %q", line)
+		}
+	}
 }
 
 // TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock: from a directory with no
