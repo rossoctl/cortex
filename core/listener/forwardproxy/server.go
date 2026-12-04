@@ -201,32 +201,6 @@ type Server struct {
 	// attribution is on, once per client connection. nil records no project (#1815).
 	ProjectOf func(pid int32) string
 
-	// TrustedSessionID, when set, is the listener's own answer to "which
-	// session is this request on" — resolved from how the connection arrived
-	// (which per-VM socket accepted it, vmcontrol), not from anything the
-	// client sent. A non-empty answer wins over every header- and
-	// process-derived id, and the client's own session headers never override
-	// it. #1476 will generalise this into full connection-derived identity;
-	// this is deliberately the narrow seam it needs.
-	TrustedSessionID func(r *http.Request) string
-
-	// AdoptBridgedRequest, when set, re-applies a connection-derived identity
-	// to each request a TLS-bridged tunnel decrypts, given the CONNECT that
-	// opened it. It exists because a bridged request is NOT the CONNECT: the
-	// bytes are re-parsed into fresh *http.Requests inside tlsbridge.ServeConn's
-	// own http.Server, so neither the CONNECT's context nor any header the
-	// accepting listener stripped survives into them. A listener that derives
-	// identity from the connection (vmcontrol: which per-VM socket accepted it)
-	// must therefore be given a second chance to stamp it, or TrustedSessionID
-	// answers "" on the decrypted request and resolution falls through to the
-	// guest's own session headers — which is the whole seam inverted.
-	//
-	// connect is the CONNECT request as the listener's wrapper saw it, so a
-	// hook can read the identity it stamped there; r is the decrypted request
-	// to decorate. With ok true, adopted is non-nil and replaces r. ok false
-	// refuses r: the hook has answered it on w, and nothing else runs for it.
-	AdoptBridgedRequest func(w http.ResponseWriter, connect, r *http.Request) (adopted *http.Request, ok bool)
-
 	// bufferedFallbackOnce keeps the SSE-buffered-path notice to one line per
 	// process; the condition is a supported chain shape, not an error.
 	bufferedFallbackOnce sync.Once
@@ -501,6 +475,12 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 // bridging: they are origin-form (the caller sets r.URL.Scheme/Host) and must
 // re-originate via the dedicated upstream client, never the mesh-mTLS s.Client.
 func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunnelLog) {
+	// The connection's binding first, before anything reads r: a refused request
+	// is not counted, and its guest headers never reach the strip below.
+	r, ok := s.admit(w, r, requestHost(r))
+	if !ok {
+		return
+	}
 	isBridge := tl != nil
 	if isBridge {
 		s.bridgedRequests.Add(1)
@@ -522,6 +502,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		Shared:    s.Shared,
 		StartedAt: time.Now(),
 	}
+	setCaller(pctx, r)
 	// Pin the calling agent HERE, at construction, from the headers as the CLIENT sent
 	// them. Same rule as the session identity below and for the same reason, one step
 	// earlier: pctx.Headers is a clone that plugins write to, and ClientInfo's memo fills
@@ -543,7 +524,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// site is what makes "identity from the connection wins over every header- and
 	// process-derived id" true for refusals too, not just for requests that make
 	// it to the pipeline (#1569 review).
-	trusted := s.trustedSessionOf(r)
+	trusted := callerSessionID(r)
 
 	// A bridged request is dialed to the tunnel's authority, so policy must judge that
 	// host. The client chose both the CONNECT target and the Host header, and a Host

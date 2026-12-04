@@ -129,7 +129,6 @@ func newVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.Store, *s
 		Client:           http.DefaultClient,
 		// Forged-header coverage needs the headers to matter when not trusted.
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader, session.SessionIDHeader},
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, Limits{}), sink, store, probe
@@ -569,7 +568,6 @@ func newVMEgressStackWithAllow(t *testing.T, entries ...string) (*Registry, *cap
 		Sessions:         store,
 		Client:           http.DefaultClient,
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader, session.SessionIDHeader},
-		TrustedSessionID: SessionIDFromRequest,
 		EgressAllow:      allow,
 	}
 	sink := &captureSink{}
@@ -599,7 +597,7 @@ func awaitRows(store *session.Store, sid string, n int) {
 
 // TestRegistry_EgressDeniedRowLandsInTheVMSession: a VM request refused by the
 // egress allow list is refused BEFORE hydration, so nothing on that path used to
-// consult TrustedSessionID — the denied row went to ActiveSession() (possibly
+// consult the connection's identity — the denied row went to ActiveSession() (possibly
 // another VM's) or to `default`.
 //
 // That is the headline guarantee inverted on exactly the event you most want
@@ -739,7 +737,6 @@ func TestRegistry_TrustedSessionSurvivesSessionsDisabled(t *testing.T) {
 		OutboundPipeline: pipeline.NewHolder(p),
 		Sessions:         nil, // session.enabled: false
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	reg := NewRegistry(fp, &captureSink{}, Limits{})
 	addr := registerTCPVM(t, reg, "vm-c", "sid-c")
@@ -779,7 +776,6 @@ func TestVMBinding_AbortedWindowAnswers503(t *testing.T) {
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	sink := &captureSink{}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -808,5 +804,41 @@ func TestVMBinding_AbortedWindowAnswers503(t *testing.T) {
 	}
 	if evs[0].Decision != DecisionAborted {
 		t.Errorf("decision = %q, want %q", evs[0].Decision, DecisionAborted)
+	}
+}
+
+// TestVMBinding_RefusedOverCapWritesOneLine: the forward proxy runs Admit inside
+// ServeHTTP's inner handler, so a request refused over the cap has its
+// request_cap line from Admit and must not get a second terminal line from
+// ServeHTTP.
+func TestVMBinding_RefusedOverCapWritesOneLine(t *testing.T) {
+	p, err := pipeline.New([]pipeline.Plugin{&sessionProbe{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := &forwardproxy.Server{
+		OutboundPipeline: pipeline.NewHolder(p),
+		Client:           http.DefaultClient,
+	}
+	sink := &captureSink{}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	b := newVMBinding(fp, sink, "vm-e", "sid-e", ln, 1, &sessionRequests{max: 0})
+
+	rec := httptest.NewRecorder()
+	b.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://capped.example/x", nil))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("status = %d, want 429", rec.Code)
+	}
+	evs := sink.forVM("vm-e")
+	if len(evs) != 1 {
+		t.Fatalf("audit lines = %+v, want exactly 1 — one terminal line per request", evs)
+	}
+	if evs[0].Decision != DecisionRequestCap {
+		t.Errorf("decision = %q, want %q", evs[0].Decision, DecisionRequestCap)
 	}
 }

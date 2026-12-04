@@ -1453,13 +1453,11 @@ func serve(args []string) int {
 		// same forward proxy — one pipeline, one session store, identity from
 		// the connection — so it starts only where the forward role does.
 		//
-		// BEFORE the listeners below start serving. startVMControl assigns
-		// fpSrv.TrustedSessionID and fpSrv.AdoptBridgedRequest, which nothing
-		// locks; ServeHTTPServer hands its already-bound listener to a serving
-		// goroutine at once, so registering first would leave a window where a
-		// request reads those fields while this writes them — a data race, and
-		// one whose losing side resolves a VM's session from the guest's own
-		// headers. Both hooks are set before any request can reach them.
+		// BEFORE the listeners below start serving. startVMControl sets
+		// fpSrv.BridgedIdleTimeout, which nothing locks; ServeHTTPServer hands its
+		// already-bound listener to a serving goroutine at once, so registering
+		// first would leave a window where a request reads that field while this
+		// writes it — a data race. The field is set before any request can reach it.
 		if ctrlCfg.Socket != "" {
 			vmCtrl = startVMControl(ctrlCfg, fpSrv)
 		}

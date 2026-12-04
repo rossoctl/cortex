@@ -89,8 +89,7 @@ func TestProject_TrustedPathCarriesEmpty(t *testing.T) {
 	fp := &fakeProjects{}
 	proxyURL, backendURL, _ := newProcessProxy(t, store, procs, func(s *Server) {
 		s.ProjectOf = fp.of
-		s.TrustedSessionID = func(*http.Request) string { return "vm-1" }
-	})
+	}, bindAll(&testBinding{c: pipeline.Caller{SessionID: "vm-1"}}))
 	sendAs(t, procs.clientFor(proxyURL, 100), backendURL+"/v1/messages", procClaudeUA, "", "")
 	if got := requestProjects(store, "vm-1"); !slices.Equal(got, []string{""}) {
 		t.Errorf("request projects = %q, want one empty", got)
@@ -132,11 +131,12 @@ func TestProject_RefusalRow(t *testing.T) {
 			store := session.New(0, 0, 0)
 			defer store.Close()
 			fp := &fakeProjects{}
-			sc := newBridgeScene(t, store, procs, func(s *Server) {
+			var hooks []func(*http.Server)
+			if tc.trusted != "" {
+				hooks = append(hooks, bindAll(&testBinding{c: pipeline.Caller{SessionID: tc.trusted}}))
+			}
+			sc := newBridgeSceneWith(t, store, procs, hooks, func(s *Server) {
 				s.ProjectOf = fp.of
-				if tc.trusted != "" {
-					s.TrustedSessionID = func(*http.Request) string { return tc.trusted }
-				}
 			})
 			raw, _, cresp := connectAs(t, procs, sc.proxyURL, sc.target, 100)
 			if cresp.StatusCode != http.StatusOK {
@@ -211,13 +211,14 @@ func TestProject_EgressAllowDenialRow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var hooks []func(*http.Server)
+			if tc.trusted != "" {
+				hooks = append(hooks, bindAll(&testBinding{c: pipeline.Caller{SessionID: tc.trusted}}))
+			}
 			proxyURL, backendURL, hits := newProcessProxy(t, store, procs, func(s *Server) {
 				s.ProjectOf = (&fakeProjects{}).of
 				s.EgressAllow = allow
-				if tc.trusted != "" {
-					s.TrustedSessionID = func(*http.Request) string { return tc.trusted }
-				}
-			})
+			}, hooks...)
 			sendAs(t, procs.clientFor(proxyURL, 100), backendURL+"/v1/messages", procClaudeUA, "", "")
 			raw, _, cresp := connectAs(t, procs, proxyURL, "denied.example:443", 100)
 			_ = raw.Close()
