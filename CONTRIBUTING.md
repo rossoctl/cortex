@@ -579,10 +579,10 @@ variable is out of its sight. Reporting an elapsed time in a log call is fine. A
 line that needs real time, such as a live integration test, carries
 `// timing: <reason>`.
 
-### Python Code (keycloak_sync.py, sparc-service)
+### Python Code (keycloak_sync.py)
 - Python 3.12+ syntax (type hints with `str | None`)
 - Dependencies of the root scripts go in `requirements.txt` as bounded
-  ranges. `sparc-service` declares its own in `deploy/sparc-service/pyproject.toml`
+  ranges.
 
 ## Licensing
 
