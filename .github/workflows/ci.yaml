@@ -745,7 +745,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pytest==8.* python-keycloak==5.3.1 pyjwt==2.10.1 pyyaml==6.*
+          pip install pytest==8.* pyyaml==6.*
           # tests/test_lineage_propagate_hook.py exercises the lineage kit's MCP
           # context bridge against the SDK's real client transport. Keep mcp on
           # the 1.x line: the bridge exists for 1.x and the module skips on 2.x,
