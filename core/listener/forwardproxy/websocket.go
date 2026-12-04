@@ -151,7 +151,7 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 		cancel()
 		status, fail := pipeline.ExchangeFailure(r.Context(), err)
 		slog.Warn("forward-proxy: WebSocket handshake with the origin failed", "host", pipeline.SanitizeLogValue(r.Host), "kind", fail.Kind, "error", fail.Message)
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, upstreamUnreachable(), nil)
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, status, fail)
 		return
 	}
@@ -179,7 +179,7 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 	upConn, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "websocket_no_connection", "the origin's 101 carried no writable connection"), nil)
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, http.StatusBadGateway, &pipeline.EventError{Kind: "upstream_error", Message: "the origin's 101 carried no writable connection"})
 		return
 	}
@@ -187,7 +187,7 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 		// It accepted an extension nobody offered. Frames would arrive compressed and
 		// unreadable, so end the socket now rather than relay what cannot be parsed.
 		_ = upConn.Close()
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "websocket_extension_unexpected", "the origin negotiated a WebSocket extension that was not offered"), nil)
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, http.StatusBadGateway, &pipeline.EventError{Kind: "upstream_error", Message: "the origin negotiated a WebSocket extension that was not offered"})
 		return
 	}

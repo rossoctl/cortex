@@ -108,10 +108,10 @@ type Server struct {
 
 	// EgressAllow, when non-nil, is the deny-by-default destination allow
 	// list (#1483, MOCA MI1 §8.5): an outbound destination not on the list
-	// is refused with 403 destination_denied naming the host, before the
-	// pipeline and before DNS resolution or any dial — the moca egress
-	// conformance contract's refusal shape (header X-Moca-Egress-Error,
-	// text/plain body "destination_denied: <host>\n"). Applied to CONNECT
+	// is refused with 403 destination_denied, before the pipeline and before
+	// DNS resolution or any dial. The refusal is Cortex's JSON shape with the
+	// header X-Cortex-Egress-Error: destination_denied, and on a connection
+	// with a binding it is the binding's shape (see refuse). Applied to CONNECT
 	// targets, absolute-form http:// hosts, and the target a plugin's
 	// redirect moved a request to. Checked BEFORE SkipHosts: when the list
 	// is on it is the outer boundary, and a skip_hosts entry for an off-list
@@ -548,8 +548,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// bypass), before the pipeline, and before the transport resolves or dials
 	// anything. A bridged request is not re-judged here: its destination was
 	// gated at its CONNECT, and the misdirected check above pins its Host to
-	// that same authority. Plain WriteRejection for the same reason as there:
-	// the named 403 is the contract, not something to re-frame for MCP.
+	// that same authority. No MCP rewrite, for the same reason as there: the
+	// 403 is the answer, not something to re-frame as a JSON-RPC frame.
 	if !isBridge && s.EgressAllow != nil && r.URL.Host != "" && !s.EgressAllow.Allows(r.URL.Host, r.URL.Scheme) {
 		host := hostOnly(r.URL.Host)
 		action := egressAllowRefusal(pctx, host)
@@ -562,7 +562,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			"host", pipeline.SanitizeLogValue(host),
 			"method", pipeline.SanitizeLogValue(r.Method),
 			"path", pipeline.SanitizeLogValue(r.URL.Path))
-		httpx.WriteRejection(w, action)
+		refuse(w, r, action, nil)
 		return
 	}
 
@@ -625,8 +625,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			bodyread.LogError("forward-proxy", r, len(body), maxRequestBodySize, err)
-			status, msg := bodyread.Rejection(err)
-			http.Error(w, msg, status)
+			refuse(w, r, requestBodyRefusal(err), nil)
 			s.recordUnbufferedRequest(tl, pctx, r, chain, err)
 			return
 		}
@@ -707,7 +706,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			// surfaces this as one failed tool call rather than a
 			// transport break. Falls through to plain HTTP-level
 			// rejection for non-MCP traffic.
-			httpx.WriteRejectionForRequest(w, action, pctx)
+			refuse(w, r, action, pctx)
 			return
 		}
 
@@ -716,7 +715,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		var refusal *pipeline.Action
 		if tr, refusal = startTranslation(pctx); refusal != nil {
 			s.recordOutboundRejectIn(tl, pctx, *refusal, s.recordingSessionID(sessionID, r.Header, chain))
-			httpx.WriteRejectionForRequest(w, *refusal, pctx)
+			refuse(w, r, *refusal, pctx)
 			return
 		}
 		if tr != nil && capture != nil {
@@ -867,7 +866,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		slog.Info("forward-proxy: destination refused by egress allow list (redirect re-check)",
 			"host", pipeline.SanitizeLogValue(host),
 			"requested", pipeline.SanitizeLogValue(pctx.Host))
-		httpx.WriteRejection(w, action)
+		refuse(w, r, action, nil)
 		return
 	}
 
@@ -928,10 +927,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 				// forged into either would forge a log entry (#1539's CodeQL finding).
 				"host", pipeline.SanitizeLogValue(r.Host),
 				"method", pipeline.SanitizeControlRunes(r.Method), "addr", ref.Addr.String())
-			// The listener's standard rejection shape, code verbatim from the MOCA
-			// egress contract so the shared conformance suite matches.
-			httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-				fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
+			refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+				fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 			// A delivered answer, not a failed exchange — the 426 rule: the Finisher
 			// reads non-zero StatusCode as an allow, and the guard did what it was
 			// configured to. usage keys off EventError.Kind, which stays set below.
@@ -954,7 +951,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			// fail.Message, not err: err's text quotes the request URL, query and all.
 			slog.Warn("forward-proxy: upstream request failed", "host", pipeline.SanitizeLogValue(r.Host), "method", r.Method, "kind", fail.Kind, "error", fail.Message)
 		}
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, upstreamUnreachable(), nil)
 		// Without this the request event is the only trace, and a row with no
 		// status reads as a request still in flight (#1045). Same reason the
 		// CONNECT dial-failure path below records.
@@ -1136,7 +1133,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 
 		respAction := s.OutboundPipeline.RunResponse(phaseCtx, pctx)
 		if respAction.Type == pipeline.Reject {
-			s.rejectResponse(w, pctx, respAction)
+			s.rejectResponse(w, r, pctx, respAction)
 			return
 		}
 
@@ -1151,7 +1148,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			defer cancelFinal()
 			respFrameAction := s.OutboundPipeline.RunResponseFrame(finalCtx, pctx, pctx.ResponseBody, true)
 			if respFrameAction.Type == pipeline.Reject {
-				s.rejectResponse(w, pctx, respFrameAction)
+				s.rejectResponse(w, r, pctx, respFrameAction)
 				return
 			}
 		}
@@ -1465,10 +1462,10 @@ func (s *Server) bufferResponseBody(w http.ResponseWriter, r *http.Request, resp
 		if r.Context().Err() == nil {
 			slog.Warn("forward-proxy: response body read error", "host", pipeline.SanitizeLogValue(r.Host), "kind", fail.Kind, "error", fail.Message)
 		}
-		http.Error(w, `{"error":"response body read error"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "upstream_body_unreadable", "response body read error"), nil)
 	} else {
 		slog.Warn("forward-proxy: response body too large", "host", pipeline.SanitizeLogValue(r.Host), "limit", maxBodySize)
-		http.Error(w, `{"error":"response body too large"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "upstream_body_too_large", "response body too large"), nil)
 		status, fail = http.StatusBadGateway, &pipeline.EventError{
 			Kind:    "proxy_error",
 			Message: fmt.Sprintf("response body over the %d-byte buffer limit", maxBodySize),

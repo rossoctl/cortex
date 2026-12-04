@@ -176,7 +176,7 @@ func (s *Server) gatewayUnavailable(w http.ResponseWriter, r *http.Request, pctx
 	if s.Sessions != nil {
 		s.recordCapturedRequest(tl, pctx, sid, nil)
 	}
-	http.Error(w, `{"error":"gateway unavailable"}`, http.StatusServiceUnavailable)
+	refuse(w, r, pipeline.DenyStatus(http.StatusServiceUnavailable, pipeline.ErrorKindGatewayUnavailable, "gateway unavailable"), nil)
 	s.recordOutboundResponseEvent(pctx, http.StatusServiceUnavailable, &pipeline.EventError{
 		Kind:    pipeline.ErrorKindGatewayUnavailable,
 		Message: "cortex-gateway is unavailable: " + cause,

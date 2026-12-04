@@ -83,7 +83,7 @@ func (sc *failClosedScene) assertRefusal(t *testing.T, reason pipeline.TunnelRea
 }
 
 // An origin whose certificate does not verify is refused on the CONNECT itself,
-// in the MOCA refusal shape, and serves nothing.
+// in Cortex's JSON shape with X-Cortex-Egress-Error, and serves nothing.
 func TestFailClosed_UnverifiedOriginIs502(t *testing.T) {
 	sc := newFailClosedScene(t, false, nil)
 
@@ -91,15 +91,9 @@ func TestFailClosed_UnverifiedOriginIs502(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("CONNECT status = %d, want 502", resp.StatusCode)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	assertCortexRefusal(t, resp, http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified)
 	waitDone(t, sc.done)
 
-	if got := resp.Header.Get("X-Moca-Egress-Error"); got != pipeline.ErrorKindUpstreamUnverified {
-		t.Errorf("X-Moca-Egress-Error = %q, want %q", got, pipeline.ErrorKindUpstreamUnverified)
-	}
-	if want := "upstream_unverified: 127.0.0.1\n"; string(body) != want {
-		t.Errorf("body = %q, want %q", body, want)
-	}
 	if n := sc.hits.Load(); n != 0 {
 		t.Errorf("origin served %d requests, want 0", n)
 	}

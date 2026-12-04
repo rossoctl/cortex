@@ -265,10 +265,10 @@ func TestBinding_EmptySessionIsBindingError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	assertCortexRefusal(t, resp, http.StatusInternalServerError, "binding_error")
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusInternalServerError || strings.TrimSpace(string(body)) != "binding_error" || hits.Load() != 0 {
-		t.Errorf("plain: %d %q, backend hits %d; want 500 binding_error and none", resp.StatusCode, body, hits.Load())
+	if hits.Load() != 0 {
+		t.Errorf("plain: backend hits %d; want none", hits.Load())
 	}
 
 	_, cresp := rawConnect(t, procs, proxyURL, strings.TrimPrefix(backendURL, "http://"), 100)
