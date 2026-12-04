@@ -1,6 +1,7 @@
 {
   "listener": {
-    "forward_proxy_addr": "127.0.0.1:47600"
+    "forward_proxy_addr": "127.0.0.1:47600",
+    "session_api_addr": "127.0.0.1:47601"
   },
   "tls_bridge": {
     "mode": "enabled",

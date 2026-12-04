@@ -720,10 +720,11 @@ func TestPortableUpdate_RefusesASymlinkedRoot(t *testing.T) {
 // discover the one that happens to run on the developer's own machine.
 func noCortexAnswers(t *testing.T) {
 	t.Helper()
-	prev, prevB, prevI := portableProbe, portableBorrowed, portableBorrowedInstalled
-	t.Cleanup(func() { portableProbe, portableBorrowed, portableBorrowedInstalled = prev, prevB, prevI })
+	prev, prevB, prevO := portableProbe, portableBorrowed, portableOwned
+	t.Cleanup(func() { portableProbe, portableBorrowed, portableOwned = prev, prevB, prevO })
+	portableOwned = func(string) error { return nil }
 	portableProbe = func(string) (*config.Config, bool) { return nil, false }
-	portableBorrowed, portableBorrowedInstalled = "", false
+	portableBorrowed = ""
 }
 
 // cortexAnswersOn stands in for a machine where a Cortex answers /config at the given
@@ -762,7 +763,7 @@ func TestPortableResolvePorts_DiscoversARunningCortex(t *testing.T) {
 			!strings.Contains(portableBorrowed, "/work/a/.cortex-portable") {
 			t.Errorf("the note does not say which Cortex and where its files are: %q", portableBorrowed)
 		}
-		if portableBorrowedInstalled {
+		if strings.Contains(portableBorrowed, "installed") {
 			t.Error("a portable Cortex was taken for an installed one")
 		}
 		// observe reads the same answer: the discovered Cortex's session API.
@@ -779,7 +780,7 @@ func TestPortableResolvePorts_DiscoversARunningCortex(t *testing.T) {
 		if err != nil || got.Stats != 47602 || got.SessionAPI != 47601 || got.Forward != 47600 {
 			t.Fatalf("portableResolvePorts = %+v, %v; want the installed ports", got, err)
 		}
-		if !portableBorrowedInstalled || !strings.Contains(portableBorrowed, "installed Cortex") {
+		if !strings.Contains(portableBorrowed, "installed Cortex") || !strings.Contains(portableBorrowed, "/home/u/.cortex") {
 			t.Errorf("not reported as the installed Cortex: %q", portableBorrowed)
 		}
 		portableResolved = &got
@@ -826,8 +827,51 @@ func TestPortableResolvePorts_AnExplicitEndpointDiscoversNothing(t *testing.T) {
 	if _, err := portableResolvePorts(false); !errors.Is(err, errNoPortableInstance) {
 		t.Errorf("err = %v, want errNoPortableInstance for Main to let the named endpoint through", err)
 	}
-	if portableBorrowed != "" || portableBorrowedInstalled {
-		t.Errorf("recorded a borrowed Cortex (%q, installed=%v) for a command that named its own",
-			portableBorrowed, portableBorrowedInstalled)
+	if portableBorrowed != "" {
+		t.Errorf("recorded a borrowed Cortex (%q) for a command that named its own", portableBorrowed)
+	}
+}
+
+// clawgenti on #2378: loopback is shared by every user of the machine, so a Cortex that
+// answers on the default block but is not this user's is not borrowed: whoever binds
+// 47802 first would otherwise get the agent, credentials included. The refusal says why.
+func TestPortableResolvePorts_ACortexOfAnotherUserIsNotBorrowed(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	portableResolved = nil
+	t.Setenv("HOME", t.TempDir())
+	cortexAnswersOn(t, "/work/a/.cortex-portable/ca", portable.DefaultPorts().Stats)
+	portableOwned = func(string) error { return errors.New("the process listening is not one of this user's") }
+	t.Chdir(t.TempDir())
+	_, err := portableResolvePorts(true)
+	if !errors.Is(err, errNoPortableInstance) || !strings.Contains(err.Error(), "not one of this user's") {
+		t.Errorf("err = %v, want the other user's Cortex refused, saying why", err)
+	}
+	if portableBorrowed != "" {
+		t.Errorf("borrowed it anyway: %q", portableBorrowed)
+	}
+}
+
+// CodeRabbit on #2378: an installed Cortex found by discovery is used on the ports its
+// running /config reports, not on defaults when ~/.cortex/config.yaml does not say.
+func TestPortableResolvePorts_AnInstalledCortexUsesItsRunningPorts(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	portableResolved = nil
+	t.Setenv("HOME", t.TempDir())
+	noCortexAnswers(t)
+	portableProbe = func(u string) (*config.Config, bool) {
+		if u != "http://"+portable.Addr(47602)+"/" {
+			return nil, false
+		}
+		return &config.Config{
+			Listener:  config.ListenerConfig{ForwardProxyAddr: "127.0.0.1:49000", SessionAPIAddr: "127.0.0.1:49001"},
+			TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", CADir: "/home/u/.cortex/ca"},
+		}, true
+	}
+	t.Chdir(t.TempDir())
+	got, err := portableResolvePorts(true)
+	if err != nil || got.SessionAPI != 49001 || got.Forward != 49000 || got.Stats != 47602 {
+		t.Errorf("portableResolvePorts = %+v, %v; want the running Cortex's own ports", got, err)
 	}
 }

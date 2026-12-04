@@ -247,6 +247,7 @@ var errNoRunningCortex = errors.New("no Cortex is running on this machine")
 type runningConfigFields struct {
 	Listener struct {
 		ForwardProxyAddr string `json:"forward_proxy_addr"`
+		SessionAPIAddr   string `json:"session_api_addr"`
 	} `json:"listener"`
 	// A pointer, so that a /config without tls_bridge gives a nil TLSBridge.
 	TLSBridge *struct {
@@ -319,7 +320,10 @@ func runningConfigWithin(base string, timeout time.Duration) (*config.Config, er
 	if uerr := json.Unmarshal(body, &got); uerr != nil {
 		return nil, fmt.Errorf("%s did not return a Cortex config: %w", cfgURL, uerr)
 	}
-	cfg := config.Config{Listener: config.ListenerConfig{ForwardProxyAddr: got.Listener.ForwardProxyAddr}}
+	cfg := config.Config{Listener: config.ListenerConfig{
+		ForwardProxyAddr: got.Listener.ForwardProxyAddr,
+		SessionAPIAddr:   got.Listener.SessionAPIAddr,
+	}}
 	if got.TLSBridge != nil {
 		cfg.TLSBridge = &config.TLSBridgeConfig{Mode: got.TLSBridge.Mode, CADir: got.TLSBridge.CADir}
 	}

@@ -250,9 +250,15 @@ func portableResolvePorts(discover bool) (portable.Ports, error) {
 		if !discover {
 			return portable.Ports{}, fmt.Errorf("%w: %s has no %s", errNoPortableInstance, p.Dir, portable.DescriptorFile)
 		}
-		if ports, note, ok := portableDiscover(); ok {
+		ports, note, ok, refused := portableDiscover()
+		if ok {
 			portableBorrowed = note
 			return ports, nil
+		}
+		if refused != "" {
+			return portable.Ports{}, fmt.Errorf(portableSpellf("%w: %s has no %s, and %s. Only a "+
+				"Cortex of this user's is used. Start one, here or in any directory, with "+
+				"`cortex --portable`"), errNoPortableInstance, p.Dir, portable.DescriptorFile, refused)
 		}
 		return portable.Ports{}, fmt.Errorf(portableSpellf("%w: %s has no %s, and no Cortex answers on "+
 			"the portable ports (%s) or an installed Cortex's. Start one, here or in any directory, "+
@@ -270,13 +276,8 @@ func portableResolvePorts(discover bool) (portable.Ports, error) {
 }
 
 // portableBorrowed is what Main tells the user when portableResolvePorts found a Cortex
-// running elsewhere because none was started here, or "". portableBorrowedInstalled is
-// whether that Cortex is an installed one: exec then treats its CA as an install's
-// (offers to save it here) rather than a portable one's (the CA built into cortex).
-var (
-	portableBorrowed          string
-	portableBorrowedInstalled bool
-)
+// running elsewhere because none was started here, or "".
+var portableBorrowed string
 
 // portableProbe reports whether a Cortex answers /config at statsURL, and that config.
 // A var so a test can stand in for one.
@@ -285,26 +286,70 @@ var portableProbe = func(statsURL string) (*config.Config, bool) {
 	return cfg, err == nil
 }
 
+// portableOwned is why a Cortex found at statsURL must not be borrowed, or nil: it must be
+// this user's (execProxyOwned). A var so a test can stand in for it.
+var portableOwned = func(statsURL string) error { return execProxyOwned(statsURL) }
+
 // portableDiscover is the Cortex a directory with no portable Cortex of its own uses: a
-// portable one on the default block, else an installed one (its ports from
-// ~/.cortex/config.yaml, or the defaults). ok is false when neither answers.
-func portableDiscover() (ports portable.Ports, note string, ok bool) {
+// portable one on the default block, else an installed one. ok is false when neither
+// answers; refused then says why one that answered was not used.
+//
+// Only a Cortex of this user's is used. Loopback is shared by every user of the machine,
+// and whoever binds 47802 first would otherwise get this user's agent, credentials in
+// its headers included.
+func portableDiscover() (ports portable.Ports, note string, ok bool, refused string) {
 	def := portable.DefaultPorts()
-	if cfg, up := portableProbe("http://" + portable.Addr(def.Stats) + "/"); up {
-		where := ""
-		if cfg.TLSBridge != nil && cfg.TLSBridge.CADir != "" {
-			where = ", whose files are in " + filepath.Dir(filepath.Clean(cfg.TLSBridge.CADir))
+	defURL := "http://" + portable.Addr(def.Stats) + "/"
+	if cfg, up := portableProbe(defURL); up {
+		if err := portableOwned(defURL); err != nil {
+			refused = fmt.Sprintf("a Cortex answers on %s, but it is not used: %v", portable.Addr(def.Stats), err)
+		} else {
+			return def, fmt.Sprintf("no portable Cortex was started in this directory; using the one on %s%s",
+				portable.Addr(def.Stats), filesWhere(cfg)), true, ""
 		}
-		return def, fmt.Sprintf("no portable Cortex was started in this directory; using the one on %s%s",
-			portable.Addr(def.Stats), where), true
 	}
 	inst := installedPorts()
-	if _, up := portableProbe("http://" + portable.Addr(inst.Stats) + "/"); up {
-		portableBorrowedInstalled = true
-		return inst, fmt.Sprintf("no portable Cortex runs here or on %s; using the installed Cortex on %s",
-			portable.Addr(def.Stats), portable.Addr(inst.Stats)), true
+	instURL := "http://" + portable.Addr(inst.Stats) + "/"
+	if cfg, up := portableProbe(instURL); up {
+		if err := portableOwned(instURL); err != nil {
+			if refused == "" {
+				refused = fmt.Sprintf("a Cortex answers on %s, but it is not used: %v", portable.Addr(inst.Stats), err)
+			}
+			return portable.Ports{}, "", false, refused
+		}
+		// The running Cortex's own addresses win over the file's and the defaults: a
+		// config that did not load, or names other ports than the proxy serves on.
+		if cfg != nil {
+			inst.SessionAPI = portOf(cfg.Listener.SessionAPIAddr, inst.SessionAPI)
+			inst.Forward = portOf(cfg.Listener.ForwardProxyAddr, inst.Forward)
+		}
+		return inst, fmt.Sprintf("no portable Cortex runs here or on %s; using the installed Cortex on %s%s",
+			portable.Addr(def.Stats), portable.Addr(inst.Stats), filesWhere(cfg)), true, ""
 	}
-	return portable.Ports{}, "", false
+	return portable.Ports{}, "", false, refused
+}
+
+// filesWhere is ", whose files are in DIR" for a running Cortex's config: the directory
+// its tls_bridge.ca_dir is in, which is where its session history and cost ledger are
+// (./.cortex-portable for a portable one, ~/.cortex for an install). "" when unknown.
+func filesWhere(cfg *config.Config) string {
+	if cfg == nil || cfg.TLSBridge == nil || cfg.TLSBridge.CADir == "" {
+		return ""
+	}
+	return ", whose files, the session history included, are in " + filepath.Dir(filepath.Clean(cfg.TLSBridge.CADir))
+}
+
+// portOf is addr's port, or def when addr is empty or names none.
+func portOf(addr string, def int) int {
+	_, s, err := net.SplitHostPort(addr)
+	if err != nil {
+		return def
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 || n > 65535 {
+		return def
+	}
+	return n
 }
 
 // installedPorts are an installed Cortex's stats, session API and proxy ports: from
@@ -316,20 +361,9 @@ func installedPorts() portable.Ports {
 	if err != nil {
 		return p
 	}
-	port := func(addr string, def int) int {
-		_, s, err := net.SplitHostPort(addr)
-		if err != nil {
-			return def
-		}
-		n, err := strconv.Atoi(s)
-		if err != nil || n <= 0 {
-			return def
-		}
-		return n
-	}
-	p.Forward = port(cfg.Listener.ForwardProxyAddr, p.Forward)
-	p.SessionAPI = port(cfg.Listener.SessionAPIAddr, p.SessionAPI)
-	p.Stats = port(cfg.Stats.StatsAddress, p.Stats)
+	p.Forward = portOf(cfg.Listener.ForwardProxyAddr, p.Forward)
+	p.SessionAPI = portOf(cfg.Listener.SessionAPIAddr, p.SessionAPI)
+	p.Stats = portOf(cfg.Stats.StatsAddress, p.Stats)
 	return p
 }
 
@@ -874,9 +908,9 @@ Serving flags (cortex --portable serve --help lists the rest):
 
 In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env
 and observe use the portable Cortex running on 47800-47804, or else an installed one,
-and say which. When the agent cannot read that Cortex's CA file, exec hands it the CA
-built into cortex for its lifetime, and env prints a copy of it in $TMPDIR that the
-shell can keep. Both ask before fetching any other CA (--fetch-ca).
+and say which; only a Cortex of this user's is used. When the agent cannot read that
+Cortex's CA file, exec hands it a copy for its lifetime (the CA built into cortex, or
+else that Cortex's own), and env prints one the shell can keep.
 
 Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
 uninstall, configure, ...) are refused here; run them with cortex.

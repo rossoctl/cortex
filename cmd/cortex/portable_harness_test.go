@@ -675,6 +675,14 @@ func portablesClient(t *testing.T, bin, dir, home, tmp string, args ...string) (
 	return o.String(), e.String(), cmd.ProcessState.ExitCode()
 }
 
+func dirEntriesIfAny(t *testing.T, dir string) []string {
+	t.Helper()
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	return dirEntries(t, dir)
+}
+
 func dirEntries(t *testing.T, dir string) []string {
 	t.Helper()
 	es, err := os.ReadDir(dir)
@@ -743,8 +751,14 @@ func TestPortable_AnotherDirectoryThatCannotReadTheCAStillTrustsIt(t *testing.T)
 	if e := dirEntries(t, b); len(e) != 0 {
 		t.Errorf("exec wrote into B, which must stay empty: %v", e)
 	}
-	if e := dirEntries(t, tmp); len(e) != 0 {
-		t.Errorf("exec left temporary copies in $TMPDIR after the child exited: %v", e)
+	// The copies go in a private per-user directory under $TMPDIR (#2378's review), and
+	// those of a command are gone once the child exits.
+	private := filepath.Join(tmp, "cortex-"+strconv.Itoa(os.Getuid()))
+	if e := dirEntries(t, tmp); len(e) > 1 || (len(e) == 1 && e[0] != filepath.Base(private)) {
+		t.Errorf("exec left something in $TMPDIR other than its private directory: %v", e)
+	}
+	if e := dirEntriesIfAny(t, private); len(e) != 0 {
+		t.Errorf("exec left copies behind after the child exited: %v", e)
 	}
 
 	// env, from the same B, is consistent with exec: it prints a CA path the shell can
@@ -764,9 +778,9 @@ func TestPortable_AnotherDirectoryThatCannotReadTheCAStillTrustsIt(t *testing.T)
 		t.Errorf("env printed NODE_EXTRA_CA_CERTS=%q, which is not a readable copy of the built-in CA (%v)\n%s",
 			printedCA, err, envErr)
 	}
-	if !strings.HasPrefix(printedCA, tmp) {
-		if real, _ := filepath.EvalSymlinks(tmp); !strings.HasPrefix(printedCA, real) {
-			t.Errorf("env's copy %s is not in $TMPDIR %s", printedCA, tmp)
+	if d := filepath.Dir(printedCA); d != private {
+		if real, _ := filepath.EvalSymlinks(private); d != real {
+			t.Errorf("env's copy %s is not in the private directory %s", printedCA, private)
 		}
 	}
 	if e := dirEntries(t, b); len(e) != 0 {

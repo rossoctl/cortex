@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/rossoctl/cortex/core/portable"
 )
@@ -53,7 +54,7 @@ var execProxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_p
 const execUsage = `cortex exec — run a command with Cortex's proxy and CA in its environment
 
 Usage:
-  cortex exec [--cortex-stats-url URL] [--no-record] [--fetch-ca] -- COMMAND [ARG...]
+  cortex exec [--cortex-stats-url URL] [--no-record] -- COMMAND [ARG...]
   cortex exec [--cortex-stats-url URL] [--no-record] --print
 
 Everything after -- is passed to COMMAND exactly as given; cortex does not
@@ -95,14 +96,8 @@ Flags:
                  Mutually exclusive with a command: --print emits settings for a
                  shell to keep, whereas a command gets them for its own lifetime only.
                  A CA file that cannot be read from here is replaced as for a
-                 command, from the same sources, but by a copy in $TMPDIR that is
-                 kept (and reused by the next --print), not deleted.
-  --fetch-ca     when a CA file the running Cortex names cannot be read from here (an
-                 agent in a sandbox), fetch its CA certificate without asking, for a
-                 command and for --print alike. Without it exec asks first. In
-                 portable mode the CA built into cortex is used
-                 when that Cortex uses it, and nothing is fetched. Outside portable
-                 mode the fetched CA is saved as ./cortex-ca.crt and used by later runs.
+                 command, from the same sources, by a copy that is kept (and reused
+                 by the next --print), not deleted.
   --no-record    ask Cortex not to record the child's session. Claude Code only, for
                  now: refused for any other command, which would be recorded. Adds
                  "X-Cortex-Record: off" to the child's ANTHROPIC_CUSTOM_HEADERS,
@@ -175,7 +170,6 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() { fmt.Fprint(stderr, execUsageText()) }
 	printOnly := fs.Bool("print", false, "print the variables instead of running a command")
 	noRecord := fs.Bool("no-record", false, "ask Cortex not to record the child's session (Claude Code)")
-	fetchCA := fs.Bool("fetch-ca", false, "fetch the running Cortex's CA without asking, when it cannot be read from here")
 	// In portable mode the default is the PORTABLE proxy's stats port, not an install's.
 	// That is the whole of what `--portable exec` is: this command already reads the
 	// RUNNING proxy's /config for the proxy URL and the CA paths ("so they always match
@@ -261,8 +255,7 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// One way for both: --print (and env) get the same CA a child would, from the same
 	// sources in the same order, only in copies a shell can keep (execTrustFiles.keep).
 	trustFiles, notes, terr := execTrust(inject, execTrustOptions{
-		statsURL: *statsURL, portable: portableReq.On && !portableBorrowedInstalled, fetch: *fetchCA,
-		ask: execAsk(stderr), keep: *printOnly,
+		statsURL: *statsURL, keep: *printOnly,
 	})
 	if terr != nil {
 		fmt.Fprintf(stderr, "cortex: %v\n", terr)
@@ -287,6 +280,12 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *printOnly {
+		home, dir := launchDirs()
+		if file, keys, _ := caSettingsOverride(inject, home, os.Getenv("CLAUDE_CONFIG_DIR"), dir); file != "" {
+			fmt.Fprintf(stderr, "cortex: note: %s sets %s in its \"env\" block, which Claude Code applies over\n"+
+				"  these; start Claude Code with %s instead, which passes them with --settings.\n",
+				file, strings.Join(keys, ", "), execSpell("`cortex exec -- claude`"))
+		}
 		printExecEnv(inject, stdout)
 		return 0
 	}
@@ -295,23 +294,18 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// a service already running keeps its own environment. Only a message: the child
 	// runs either way.
 	warnOpenCodeService(cmdArgs, inject, stderr)
-	return runChild(cmdArgs, inject, stdout, stderr)
-}
-
-// execAsk puts exec's yes/no questions on stderr, the stream that is not the child's
-// output, and only when stdin is a terminal: from a script, stdin is the child's input
-// and must not lose a line to a question nobody sees.
-func execAsk(stderr io.Writer) func(string) (bool, bool) {
-	return func(prompt string) (bool, bool) {
-		if !execStdinIsTerminal() {
-			return false, false
-		}
-		return portableAsk(stderr, os.Stdin, prompt)
+	// A settings file Claude Code applies over the environment must not replace the CA
+	// this child was given (#2377).
+	cmdArgs = execClaudeSettings(cmdArgs, inject, os.Getenv, stderr)
+	started := time.Now()
+	code := runChild(cmdArgs, inject, stdout, stderr)
+	// The bridge stops reading a program whose first handshake failed, and nothing else
+	// says so: say it here, once the child is done with the terminal (#2377).
+	if note := execUnreadNote(*statsURL, cmdArgs, started); note != "" {
+		fmt.Fprintf(stderr, "cortex: note: %s\n", note)
 	}
+	return code
 }
-
-// execStdinIsTerminal is a var so a test can stand in for a terminal.
-var execStdinIsTerminal = func() bool { return stdinIsTerminal(os.Stdin) }
 
 // runChild runs argv with inject layered over the current environment and
 // returns its exit status.
@@ -438,7 +432,7 @@ func runChild(argv []string, inject map[string]string, stdout, stderr io.Writer)
 //
 // The CA paths in it are the running proxy's. One that does not exist is handled here,
 // below; one that exists and cannot be read from here (a sandbox) is runExec's, which
-// makes it readable for a child (execTrust) or reports it (execPrintTrust). #2377.
+// makes it readable for a child or a shell (execTrust). #2377.
 func execEnv(statsURL string) (env map[string]string, missingBundle string, err error) {
 	// The RUNNING proxy's config, not ~/.cortex/config.yaml. exec's whole job is to
 	// point a child at a proxy that has to be up for it to work, so the values must
