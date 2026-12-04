@@ -7,13 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/rossoctl/cortex/cmd/agentop/updatestatus"
+	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -236,11 +239,19 @@ func portableResolvePorts() (portable.Ports, error) {
 		return d.PortsOf(), nil
 	}
 	if _, serr := os.Lstat(p.Descriptor); errors.Is(serr, os.ErrNotExist) {
-		// NOT the default block. Another directory's portable Cortex may be serving on it,
-		// and `exec` here would then route this directory's agent through that one --
-		// its history recorded in a directory the user is not standing in.
-		return portable.Ports{}, fmt.Errorf(portableSpellf("%w: %s has no %s. Start one here with "+
-			"`cortex --portable` first"), errNoPortableInstance, p.Dir, portable.DescriptorFile)
+		// No portable Cortex was started here: use one that runs elsewhere, a portable
+		// one on the default block first, then an installed one (#2377). This is how an
+		// agent in another directory, or in a sandbox, uses a running Cortex. Its history
+		// is recorded where THAT Cortex keeps its files, not here, so Main says which
+		// Cortex it is every time (portableBorrowed).
+		if ports, note, ok := portableDiscover(); ok {
+			portableBorrowed = note
+			return ports, nil
+		}
+		return portable.Ports{}, fmt.Errorf(portableSpellf("%w: %s has no %s, and no Cortex answers on "+
+			"the portable ports (%s) or an installed Cortex's. Start one, here or in any directory, "+
+			"with `cortex --portable`"), errNoPortableInstance, p.Dir, portable.DescriptorFile,
+			portable.Addr(portable.DefaultPorts().Stats))
 	}
 	// The fix named is the one that works: `cortex --portable` will not adopt a directory
 	// whose descriptor it cannot read, and `rm` will not delete one, so "start it again"
@@ -250,6 +261,70 @@ func portableResolvePorts() (portable.Ports, error) {
 		"will use a directory whose descriptor they cannot read: move or remove %s yourself "+
 		"(its session history and cost ledger are inside it), then run `cortex --portable` again"),
 		p.Descriptor, derr, p.Dir)
+}
+
+// portableBorrowed is what Main tells the user when portableResolvePorts found a Cortex
+// running elsewhere because none was started here, or "". portableBorrowedInstalled is
+// whether that Cortex is an installed one: exec then treats its CA as an install's
+// (offers to save it here) rather than a portable one's (the CA built into cortex).
+var (
+	portableBorrowed          string
+	portableBorrowedInstalled bool
+)
+
+// portableProbe reports whether a Cortex answers /config at statsURL, and that config.
+// A var so a test can stand in for one.
+var portableProbe = func(statsURL string) (*config.Config, bool) {
+	cfg, err := runningConfigWithin(statsURL, localProbeTimeout)
+	return cfg, err == nil
+}
+
+// portableDiscover is the Cortex a directory with no portable Cortex of its own uses: a
+// portable one on the default block, else an installed one (its ports from
+// ~/.cortex/config.yaml, or the defaults). ok is false when neither answers.
+func portableDiscover() (ports portable.Ports, note string, ok bool) {
+	def := portable.DefaultPorts()
+	if cfg, up := portableProbe("http://" + portable.Addr(def.Stats) + "/"); up {
+		where := ""
+		if cfg.TLSBridge != nil && cfg.TLSBridge.CADir != "" {
+			where = ", whose files are in " + filepath.Dir(filepath.Clean(cfg.TLSBridge.CADir))
+		}
+		return def, fmt.Sprintf("no portable Cortex was started in this directory; using the one on %s%s",
+			portable.Addr(def.Stats), where), true
+	}
+	inst := installedPorts()
+	if _, up := portableProbe("http://" + portable.Addr(inst.Stats) + "/"); up {
+		portableBorrowedInstalled = true
+		return inst, fmt.Sprintf("no portable Cortex runs here or on %s; using the installed Cortex on %s",
+			portable.Addr(def.Stats), portable.Addr(inst.Stats)), true
+	}
+	return portable.Ports{}, "", false
+}
+
+// installedPorts are an installed Cortex's stats, session API and proxy ports: from
+// ~/.cortex/config.yaml when it loads and names them, else the install defaults
+// (47600-47602).
+func installedPorts() portable.Ports {
+	p := portable.Ports{Forward: 47600, SessionAPI: 47601, Stats: 47602}
+	cfg, _, err := localCortexConfig()
+	if err != nil {
+		return p
+	}
+	port := func(addr string, def int) int {
+		_, s, err := net.SplitHostPort(addr)
+		if err != nil {
+			return def
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n <= 0 {
+			return def
+		}
+		return n
+	}
+	p.Forward = port(cfg.Listener.ForwardProxyAddr, p.Forward)
+	p.SessionAPI = port(cfg.Listener.SessionAPIAddr, p.SessionAPI)
+	p.Stats = port(cfg.Stats.StatsAddress, p.Stats)
+	return p
 }
 
 // portableStatsURL is the stats endpoint of the portable proxy, which is where the
@@ -290,7 +365,7 @@ const portableRMUsage = `cortex --portable rm - delete this directory's portable
 Usage:
   cortex --portable rm [--yes]
 
-Deletes ./` + portable.DirName + ` and nothing else: the config, the generated CA, the
+Deletes ./` + portable.DirName + ` and nothing else: the config, the CA certificate, the
 session history, the cost ledger and the descriptor all live in there, and nothing
 outside it was ever written. Your home directory, your shell profile and every agent's
 settings file are untouched because portable mode never wrote to them.
@@ -784,6 +859,11 @@ Usage:
 Serving flags (cortex --portable serve --help lists the rest):
   --yes                    create the directory without asking
   --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
+
+In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env
+and observe use the portable Cortex running on 47800-47804, or else an installed one,
+and say which. When the agent cannot read that Cortex's CA file, exec hands it the CA
+built into cortex for its lifetime; it asks before fetching any other CA (--fetch-ca).
 
 Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
 uninstall, configure, ...) are refused here; run them with cortex.

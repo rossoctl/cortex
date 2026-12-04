@@ -285,6 +285,12 @@ type runningConfigFields struct {
 // checking that ca_dir is where agentop expects Cortex's own to be would be the
 // cheapest first step.
 func runningConfig(base string) (*config.Config, error) {
+	return runningConfigWithin(base, runningConfigTimeout)
+}
+
+// runningConfigWithin is runningConfig with its own bound, for a probe that must not
+// hang a command's start.
+func runningConfigWithin(base string, timeout time.Duration) (*config.Config, error) {
 	u, perr := url.Parse(base)
 	if perr != nil || u.Host == "" {
 		return nil, fmt.Errorf("%q is not a URL like %s", base, defaultCortexStatsURL)
@@ -293,7 +299,7 @@ func runningConfig(base string) (*config.Config, error) {
 	// slash — and the documented default has one — yields exactly one "/config".
 	cfgURL := u.JoinPath("config").String()
 
-	c := &http.Client{Timeout: runningConfigTimeout}
+	c := &http.Client{Timeout: timeout}
 	resp, err := c.Get(cfgURL) //nolint:noctx // bounded by Timeout
 	if err != nil {
 		return nil, fmt.Errorf("%w (nothing answered at %s)", errNoRunningCortex, cfgURL)

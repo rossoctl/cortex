@@ -324,6 +324,9 @@ func Main(prefix, args []string) int {
 				return 1
 			default:
 				portableResolved = &ports
+				if portableBorrowed != "" {
+					fmt.Fprintf(os.Stderr, portableSpellf("cortex --portable %s: %s\n"), args[0], portableBorrowed)
+				}
 			}
 		}
 		switch args[0] {

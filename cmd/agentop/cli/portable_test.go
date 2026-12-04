@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/cortex/cmd/agentop/tui"
+	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -425,10 +426,10 @@ func TestPortableResolvePorts_AnUnreadableDescriptorIsNotNoInstance(t *testing.T
 	prev := portableResolved
 	t.Cleanup(func() { portableResolved = prev })
 	portableResolved = nil
+	noCortexAnswers(t)
 	run := t.TempDir()
 	t.Chdir(run)
-	// No instance here: NOT the default block, which another directory's portable Cortex
-	// may be serving on.
+	// No instance here, and none running anywhere to discover (#2377): refused.
 	if _, err := portableResolvePorts(); !errors.Is(err, errNoPortableInstance) {
 		t.Errorf("no directory at all: err = %v, want errNoPortableInstance", err)
 	}
@@ -713,4 +714,98 @@ func TestPortableUpdate_RefusesASymlinkedRoot(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Errorf("a symlinked root: created=%v err=%v, want a refusal naming the link", created, err)
 	}
+}
+
+// noCortexAnswers stands in for a machine where no Cortex runs, for a test that must not
+// discover the one that happens to run on the developer's own machine.
+func noCortexAnswers(t *testing.T) {
+	t.Helper()
+	prev, prevB, prevI := portableProbe, portableBorrowed, portableBorrowedInstalled
+	t.Cleanup(func() { portableProbe, portableBorrowed, portableBorrowedInstalled = prev, prevB, prevI })
+	portableProbe = func(string) (*config.Config, bool) { return nil, false }
+	portableBorrowed, portableBorrowedInstalled = "", false
+}
+
+// cortexAnswersOn stands in for a machine where a Cortex answers /config at the given
+// stats ports only, with caDir as its tls_bridge.ca_dir.
+func cortexAnswersOn(t *testing.T, caDir string, stats ...int) {
+	t.Helper()
+	noCortexAnswers(t)
+	portableProbe = func(u string) (*config.Config, bool) {
+		for _, p := range stats {
+			if u == "http://"+portable.Addr(p)+"/" {
+				return &config.Config{TLSBridge: &config.TLSBridgeConfig{Mode: "enabled", CADir: caDir}}, true
+			}
+		}
+		return nil, false
+	}
+}
+
+// TestPortableResolvePorts_DiscoversARunningCortex is #2377: a directory where no portable
+// Cortex was started uses one running elsewhere, a portable one on the default block
+// first, then an installed one, and says which. A descriptor here still wins.
+func TestPortableResolvePorts_DiscoversARunningCortex(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	t.Setenv("HOME", t.TempDir()) // no ~/.cortex/config.yaml: the install defaults
+	def := portable.DefaultPorts()
+
+	t.Run("a portable Cortex on the default block", func(t *testing.T) {
+		portableResolved = nil
+		cortexAnswersOn(t, "/work/a/.cortex-portable/ca", def.Stats, 47602)
+		t.Chdir(t.TempDir())
+		got, err := portableResolvePorts()
+		if err != nil || got != def {
+			t.Fatalf("portableResolvePorts = %+v, %v; want the default block", got, err)
+		}
+		if !strings.Contains(portableBorrowed, portable.Addr(def.Stats)) ||
+			!strings.Contains(portableBorrowed, "/work/a/.cortex-portable") {
+			t.Errorf("the note does not say which Cortex and where its files are: %q", portableBorrowed)
+		}
+		if portableBorrowedInstalled {
+			t.Error("a portable Cortex was taken for an installed one")
+		}
+		// observe reads the same answer: the discovered Cortex's session API.
+		portableResolved = &got
+		if want := "http://" + portable.Addr(def.SessionAPI) + "/"; portableObserveLocal() != want {
+			t.Errorf("observe would read %q, want %q", portableObserveLocal(), want)
+		}
+	})
+	t.Run("only an installed Cortex", func(t *testing.T) {
+		portableResolved = nil
+		cortexAnswersOn(t, "/home/u/.cortex/ca", 47602)
+		t.Chdir(t.TempDir())
+		got, err := portableResolvePorts()
+		if err != nil || got.Stats != 47602 || got.SessionAPI != 47601 || got.Forward != 47600 {
+			t.Fatalf("portableResolvePorts = %+v, %v; want the installed ports", got, err)
+		}
+		if !portableBorrowedInstalled || !strings.Contains(portableBorrowed, "installed Cortex") {
+			t.Errorf("not reported as the installed Cortex: %q", portableBorrowed)
+		}
+		portableResolved = &got
+		if want := "http://" + portable.Addr(47601) + "/"; portableObserveLocal() != want {
+			t.Errorf("observe would read %q, want the installed session API %q", portableObserveLocal(), want)
+		}
+	})
+	t.Run("a descriptor here wins, and nothing is probed", func(t *testing.T) {
+		portableResolved = nil
+		noCortexAnswers(t)
+		portableProbe = func(string) (*config.Config, bool) {
+			t.Error("probed for a Cortex elsewhere although this directory has its own")
+			return nil, false
+		}
+		run := t.TempDir()
+		t.Chdir(run)
+		p := portable.PathsFor(filepath.Join(run, portable.DirName))
+		if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := portable.Descriptor{Dir: p.Dir, PortBase: 49200, Schema: portable.Schema}.Marshal()
+		if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := portableResolvePorts(); err != nil || got.Base != 49200 {
+			t.Fatalf("portableResolvePorts = %+v, %v; want this directory's block", got, err)
+		}
+	})
 }
