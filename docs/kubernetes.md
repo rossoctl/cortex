@@ -144,7 +144,7 @@ deployment, and the operator does not inject it.
 | The pod has no sidecar | The feature gate `globalEnabled` is off | Set `globalEnabled: true` in `rossoctl-feature-gates`, then restart the rollout |
 | The pod has no sidecar | The pod was created before you added the labels | `kubectl rollout restart deploy/<name> -n <ns>` |
 | The sidecar refuses a config reload | You changed a field that needs a restart, for example `mode` or a `listener` field | `/reload/status` names the error and `reloads_failed` increments. The old pipeline continues to serve. Restart the pod |
-| Lineage data is missing | See the lineage kit | [lineage troubleshooting](../deploy/lineage-attach/README.md#troubleshooting) |
+| Lineage data is missing | See the lineage kit | [lineage troubleshooting](https://github.com/rossoctl/cortex-demos/blob/main/lineage/attach-kit/README.md#troubleshooting) |
 | SPIRE, Keycloak or the operator has a problem | A platform fault | [platform troubleshooting](https://www.rossoctl.dev/docs/operate/troubleshooting/) |
 
 ## A note on trust boundaries
