@@ -64,10 +64,11 @@ const (
 )
 
 // Registry is the control channel's Handler: it binds each handed-over
-// listener to the forward proxy, one binding per VM, and tears bindings down
-// on Unregister. One forwardproxy.Server — one pipeline, one session store —
-// serves every VM; which listener accepted the connection is the identity
-// (#1477), carried into the pipeline through the request context.
+// listener to the forward proxy, one binding per (control connection, vm_id),
+// and tears bindings down on Unregister. One forwardproxy.Server — one
+// pipeline, one session store — serves every VM; which listener accepted the
+// connection is the identity (#1477), carried into the pipeline through the
+// request context.
 type Registry struct {
 	fp     *forwardproxy.Server
 	sink   AuditSink
@@ -76,7 +77,7 @@ type Registry struct {
 	now func() time.Time
 
 	mu        sync.Mutex
-	vms       map[string]*vmBinding
+	vms       map[vmKey]*vmBinding
 	sessions  map[string]*sessionRequests
 	lastSweep time.Time
 }
@@ -93,52 +94,58 @@ func NewRegistry(fp *forwardproxy.Server, sink AuditSink, limits Limits) *Regist
 	}
 	return &Registry{
 		fp: fp, sink: sink, limits: limits, now: time.Now,
-		vms: map[string]*vmBinding{}, sessions: map[string]*sessionRequests{},
+		vms: map[vmKey]*vmBinding{}, sessions: map[string]*sessionRequests{},
 	}
+}
+
+// vmKey is one binding's key: the control connection that registered it, and
+// its vm_id.
+type vmKey struct {
+	owner ConnKey
+	vm    string
 }
 
 // Limits returns the limits in force, defaults applied.
 func (r *Registry) Limits() Limits { return r.limits }
 
-// Register binds vmID's listener. The Registry owns ln from here on.
+// Register binds owner's vmID listener. The Registry owns ln from here on.
+// A key that is already bound is refused with duplicate_vm and keeps its
+// binding.
 //
 // A non-empty grant is refused: this slice has no grants (tenancy is decided
 // once at boot, by MOCA_TENANCY in cmd/cortex), and refusing here rather than
 // ignoring the grant keeps a vmpool that thinks it sent one from running a VM
 // with weaker isolation than it configured.
-func (r *Registry) Register(vmID, sessionID string, grant []byte, ln net.Listener) error {
+func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte, ln net.Listener) error {
 	if len(grant) != 0 {
 		return &RefusalError{Code: CodeBadRequest, Message: "grants are not supported in this slice (MI1 S2)"}
 	}
+	k := vmKey{owner, vmID}
 	r.mu.Lock()
+	if r.vms[k] != nil {
+		r.mu.Unlock()
+		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
+	}
 	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.acquire(sessionID))
-	old := r.vms[vmID]
-	r.vms[vmID] = b
-	if old != nil {
-		r.release(old.sid)
-	}
+	r.vms[k] = b
 	r.mu.Unlock()
-	// The control server already refuses a duplicate on the same connection
-	// and supersedes across connections; this covers a Register that reaches
-	// the Registry by any other path.
-	if old != nil {
-		old.close()
-	}
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close
 	return nil
 }
 
-// Unregister drops vmID's binding. An unknown vmID is not an error.
+// Unregister drops owner's vmID binding, and no other owner's. An unknown key
+// is not an error.
 //
 // By the time it returns, the listener refuses new dials, every live
 // connection — hijacked tunnels and conn_cap answers included, which
 // http.Server.Close would leave open — has been closed, and each in-flight
 // request's wrapper has emitted its aborted audit line. A conn_cap event for
 // a refusal already answered may still follow.
-func (r *Registry) Unregister(vmID string) error {
+func (r *Registry) Unregister(owner ConnKey, vmID string) error {
+	k := vmKey{owner, vmID}
 	r.mu.Lock()
-	b := r.vms[vmID]
-	delete(r.vms, vmID)
+	b := r.vms[k]
+	delete(r.vms, k)
 	if b != nil {
 		r.release(b.sid)
 	}
@@ -153,7 +160,7 @@ func (r *Registry) Unregister(vmID string) error {
 func (r *Registry) Close() {
 	r.mu.Lock()
 	vms := r.vms
-	r.vms = map[string]*vmBinding{}
+	r.vms = map[vmKey]*vmBinding{}
 	r.sessions = map[string]*sessionRequests{}
 	r.mu.Unlock()
 	for _, b := range vms {
@@ -193,6 +200,8 @@ func (r *Registry) release(sid string) {
 }
 
 // sessionRequests is one session's request count, shared by its VMs' bindings.
+// Keyed by session, not by connection: two workers that register VMs of one
+// session share one count, because a session is one user's budget.
 type sessionRequests struct {
 	max  int64
 	used atomic.Int64
