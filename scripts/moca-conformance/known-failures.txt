@@ -3,20 +3,20 @@
 # the job on a failing case missing from this list and on a listed case that
 # passes, so a fix removes its lines in the same change.
 
-# The harness resolver, refusal shape and timeouts (#2086).
-connect_tunnel_idle_deadline # #2086
-connect_tunnel_opaque # #2086
-dns_rebinding_resolved_once # #2086
-forged_session_header_ignored # #2086
-forward_response_header_timeout # #2086
-identity_from_connection # #2086
-metadata_address_403_even_if_permitted # #2086
-off_allowlist_named_403 # #2086, then its audit event in #2089
-per_session_request_cap_429 # #2086
-per_vm_conn_cap_429 # #2086
-plain_http_strips_proxy_and_moca_headers # #2086
-private_address_403 # #2086
-unregister_aborts_inflight # #2086
+# The harness resolver, refusal shape and timeouts (#2370).
+connect_tunnel_idle_deadline # #2370
+connect_tunnel_opaque # #2370
+dns_rebinding_resolved_once # #2370
+forged_session_header_ignored # #2370
+forward_response_header_timeout # #2370
+identity_from_connection # #2370
+metadata_address_403_even_if_permitted # #2370
+off_allowlist_named_403 # #2089
+per_session_request_cap_429 # #2370
+per_vm_conn_cap_429 # #2370
+plain_http_strips_proxy_and_moca_headers # #2370
+private_address_403 # #2370
+unregister_aborts_inflight # #2370
 
 # Credential injection (#2088).
 credential_injected_placeholder_overwritten # #2088
