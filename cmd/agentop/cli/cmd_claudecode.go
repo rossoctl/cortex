@@ -58,7 +58,7 @@ const (
 	// through OpenSSL/LibreSSL, which honours these variables on macOS too.
 	envSSLCert    = "SSL_CERT_FILE"      // Go: gh, agentop, any Go CLI — Linux only, see above
 	envGitCA      = "GIT_SSL_CAINFO"     // git (incl. the fetches `go mod` makes)
-	envRequestsCA = "REQUESTS_CA_BUNDLE" // Python requests: keycloak_sync, setup scripts
+	envRequestsCA = "REQUESTS_CA_BUNDLE" // Python requests
 	envCurlCA     = "CURL_CA_BUNDLE"     // curl
 	envNoTelem    = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 	settingsRel   = ".claude/settings.json"

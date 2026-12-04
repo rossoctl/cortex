@@ -100,7 +100,7 @@ Comment `/claim` on an issue to have it automatically assigned to you. Issues la
   shim for them, so without them `make` fails before it reads the Makefile. In a sandbox
   that blocks `/var/select/`, the same `xcode-select: error` shows even when the tools are
   installed. There, run the Makefile's `go build` commands directly.
-- **Python 3.12+** (for `keycloak_sync.py` and the demo setup scripts)
+- **Python 3.12+** (for the Python tests and scripts)
 - **Docker or Podman** (for building container images)
 - **pre-commit** (for local hooks)
 
@@ -117,22 +117,15 @@ pre-commit install --hook-type pre-commit --hook-type commit-msg
 
 ## Testing against a local cluster
 
-What works today: install the platform, build your `:local` images and load them
-into Kind, run `verify-spire-keycloak.sh`, and deploy a demo. What does not work:
-the platform does not run your `:local` images. Step 1 installs released image tags,
-and an image in the node store does not change what a running Deployment uses. The
-overlay that changed the images was removed from `rossoctl`. Look in that repo's
-current guide for the supported procedure before you rely on step 2.
-
-For changes that need a real Kubernetes environment (SPIRE identity, the
-operator's sidecar injection, token exchange against Keycloak), the loop is a
-Kind cluster plus the Rossoctl installer. You need both the
-[`rossoctl`](https://github.com/rossoctl/rossoctl) and `cortex` repos cloned.
-
-Only the build and verify steps below live in this repo. Creating the cluster and
-installing the platform belong to `rossoctl` and are documented there. Link to
-its guide rather than reproducing its command lines here — a copied install
+For changes that need a real Kubernetes environment (SPIRE identity, token
+exchange against Keycloak), the loop is a Kind cluster with the Rossoctl
+platform. Creating the cluster and installing the platform belong to
+[`rossoctl`](https://github.com/rossoctl/rossoctl) and are documented there. Link
+to its guide rather than reproducing its command lines here — a copied install
 command is what went stale last time.
+
+The platform runs released image tags. An image that you build and load into
+Kind does not change what a running Deployment uses.
 
 **1. Install the platform.** Follow rossoctl's
 [install guide](https://github.com/rossoctl/rossoctl/blob/main/docs/operate/install-kubernetes.md).
@@ -142,43 +135,19 @@ auth rather than client secrets, that repo's
 `deployments/envs/dev_values_federated-jwt.yaml` sets
 `authBridge.clientAuthType: federated-jwt`.
 
-**2. Build and load your local images.** `scripts/dev/local-build-and-test.sh` is
-the supported path — it builds from both repos and loads everything into Kind. It
-requires the cluster to exist already, which is why it comes second:
-
-```bash
-cd cortex
-export KIND_EXPERIMENTAL_PROVIDER=podman   # Podman only
-CLUSTER_NAME=rossoctl ROSSOCTL_DIR=../rossoctl ./scripts/dev/local-build-and-test.sh
-```
-
-Pass `CLUSTER_NAME` explicitly: this script defaults to `rossoctl-dev` while
-rossoctl's installer defaults to `rossoctl`, and a mismatch loads your images
-into a cluster nothing is running in.
-
-It builds `spiffe-idp-setup` (from the rossoctl repo — easy to miss) plus
-`authbridge`, `authbridge-envoy`, `authbridge-lite` and `proxy-init` from this
-one, all tagged `:local`. Confirm with
-`docker exec rossoctl-control-plane crictl images | grep local` (`podman exec`
-under Podman). On Podman the script also loads via tar archives, because
-`kind load docker-image` does not work with Podman's image store.
-
-To build only the `proxy-init` image, from the repository root:
+**2. Build an image, if you need one.** To build only the `proxy-init` image,
+from the repository root:
 
 ```bash
 make build-proxy-init
 ```
 
 This builds `proxy-init:latest`, not `:local`, and does not load it into Kind. To load
-it, run `make -C deploy/proxy-init load-image`.
+it, run `make -C deploy/proxy-init load-image`. [`cmd/README.md`](cmd/README.md)
+lists the other Dockerfiles.
 
-**3. Verify the platform came up.**
-
-```bash
-cd cortex
-./scripts/dev/verify-spire-keycloak.sh
-```
-
+**3. Verify the platform came up.** Run cortex-demos'
+[`scripts/verify-spire-keycloak.sh`](https://github.com/rossoctl/cortex-demos/blob/main/scripts/verify-spire-keycloak.sh) (needs `kubectl` and `jq`).
 It checks the SPIRE server, the OIDC discovery provider, the JWKS `use` field,
 Keycloak, the Keycloak admin secret, and the SPIFFE IdP setup job. Run it before
 debugging anything workload-level — most "token exchange is broken" reports turn
@@ -579,10 +548,9 @@ variable is out of its sight. Reporting an elapsed time in a log call is fine. A
 line that needs real time, such as a live integration test, carries
 `// timing: <reason>`.
 
-### Python Code (keycloak_sync.py)
+### Python Code
 - Python 3.12+ syntax (type hints with `str | None`)
-- Dependencies of the root scripts go in `requirements.txt` as bounded
-  ranges.
+- The root `tests/` job pins its packages in `.github/workflows/ci.yaml`.
 
 ## Licensing
 
