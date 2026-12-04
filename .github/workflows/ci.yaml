@@ -70,7 +70,6 @@ jobs:
       laptop: ${{ steps.paths.outputs.laptop }}
       cpex: ${{ steps.paths.outputs.cpex }}
       readme: ${{ steps.paths.outputs.readme }}
-      sparc: ${{ steps.paths.outputs.sparc }}
       proxyinit: ${{ steps.paths.outputs.proxyinit }}
       installsh: ${{ steps.paths.outputs.installsh }}
       installps1: ${{ steps.paths.outputs.installps1 }}
@@ -118,7 +117,6 @@ jobs:
           want laptop "^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/|${agentop_files}"
           want cpex '^(core|cmd/cortex|cmd/cortex-cpex|cmd/agentop|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$|^docs/cpex-plugin\.md$'
           want readme '^(core|cmd/agentop|scripts/readme-demo|docs/assets)/'
-          want sparc '^deploy/sparc-service/'
           want proxyinit '^deploy/proxy-init/'
           want installsh '^scripts/install(_test)?\.sh$|^\.github/workflows/release-binaries\.yaml$|^Makefile$'
           want installps1 '^scripts/install(_test)?\.ps1$'
@@ -756,31 +754,6 @@ jobs:
 
       - name: Run tests
         run: pytest tests/ -v -x --ignore=tests/e2e
-
-  # The SPARC reflection service ships as its own image; its suite lives
-  # beside it rather than under tests/. The live-model tests skip without
-  # credentials.
-  python-test-sparc:
-    name: Python Tests (sparc-service)
-    needs: changes
-    if: needs.changes.outputs.sparc == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: deploy/sparc-service
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install -e '.[dev]'
-
-      - name: Run tests
-        run: pytest -v
 
   # install.sh is a curl|sh entry point, so a regression there is a
   # stranger's first experience of Cortex. shellcheck in

@@ -24,7 +24,7 @@ fmt: ## Run formatters across all sub-projects
 	@# Scope matches the ruff hooks in .pre-commit-config.yaml. Both skip the root
 	@# tests/ tree, which `authbridge/` never covered and which does not format clean.
 	@# Must be `--exclude ./tests`, root-anchored like the hook's `^tests/`: plain
-	@# `--exclude tests` also drops deploy/sparc-service/tests, and `--exclude /tests`
+	@# `--exclude tests` also drops every nested tests/ dir, and `--exclude /tests`
 	@# stops excluding root tests/ entirely.
 	ruff format . --exclude ./tests
 
