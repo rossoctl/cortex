@@ -128,7 +128,10 @@ settings only when it starts. Without a service, that command restarts nothing.
 Restart Cortex this way instead:
 
 - In a terminal: press `Ctrl-C` where `cortex serve --local` runs, and run it again.
-- In the background: run `kill $(cat ~/.cortex/proxy.pid)`, then `cortex setup --no-service`.
+- In the background: run `cortex setup --no-service --restart`. It stops the background
+  proxy, waits for it to exit, and starts it again. Do not run `kill` and then
+  `cortex setup --no-service` back to back: setup can find the old proxy still running,
+  start nothing, and leave no Cortex once it exits.
 
 The same goes for `cortex service stop` and `cortex service start`: stop or start Cortex
 in the way that matches how you run it.
