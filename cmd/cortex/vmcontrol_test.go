@@ -4,22 +4,40 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/listener/vmcontrol"
 )
 
-func TestResolveControlConfig(t *testing.T) {
-	env := func(kv ...string) func(string) string {
-		m := map[string]string{}
-		for i := 0; i+1 < len(kv); i += 2 {
-			m[kv[i]] = kv[i+1]
-		}
-		return func(k string) string { return m[k] }
+func envMap(kv ...string) func(string) string {
+	m := map[string]string{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
 	}
+	return func(k string) string { return m[k] }
+}
 
+// controlEnv is a valid moca environment plus overrides, so each test below
+// varies one setting at a time.
+func controlEnv(kv ...string) func(string) string {
+	m := map[string]string{
+		envControlSock: "/run/c.sock",
+		envControlUIDs: "0",
+		envEgressAllow: "api.github.com:443",
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return func(k string) string { return m[k] }
+}
+
+func TestResolveControlConfig(t *testing.T) {
 	cases := []struct {
 		name    string
 		getenv  func(string) string
@@ -28,51 +46,46 @@ func TestResolveControlConfig(t *testing.T) {
 	}{
 		{
 			name:   "unset socket: off, tenancy not even read",
-			getenv: env(envTenancy, "multi"),
+			getenv: envMap(envTenancy, "multi"),
 		},
 		{
 			name:   "single tenancy",
-			getenv: env(envControlSock, "/run/c.sock", envControlUIDs, "501", envTenancy, "single", envEgressAllow, "api.github.com:443"),
-			wantOn: true,
-		},
-		{
-			name:   "tenancy unset",
-			getenv: env(envControlSock, "/run/c.sock", envControlUIDs, "0", envEgressAllow, "api.github.com:443"),
+			getenv: controlEnv(envTenancy, "single"),
 			wantOn: true,
 		},
 		{
 			name:    "multi tenancy is a boot failure naming the variable",
-			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0", envTenancy, "multi"),
+			getenv:  controlEnv(envTenancy, "multi"),
 			wantErr: envTenancy,
 		},
 		{
 			name:    "unknown tenancy value names the variable",
-			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0", envTenancy, "dual"),
+			getenv:  controlEnv(envTenancy, "dual"),
 			wantErr: envTenancy,
 		},
 		{
 			name:    "socket without uids is a misconfiguration",
-			getenv:  env(envControlSock, "/run/c.sock"),
+			getenv:  envMap(envControlSock, "/run/c.sock"),
 			wantErr: envControlUIDs,
 		},
 		{
 			name:    "socket and uids without an allow list is a misconfiguration",
-			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0"),
+			getenv:  envMap(envControlSock, "/run/c.sock", envControlUIDs, "0"),
 			wantErr: envEgressAllow,
 		},
 		{
 			name:    "a blank allow list is a misconfiguration",
-			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0", envEgressAllow, " , "),
+			getenv:  controlEnv(envEgressAllow, " , "),
 			wantErr: envEgressAllow,
 		},
 		{
 			name:    "a non-integer uid names the variable",
-			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0,root"),
+			getenv:  controlEnv(envControlUIDs, "0,root"),
 			wantErr: envControlUIDs,
 		},
 		{
 			name:    "a negative uid is refused",
-			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "-1"),
+			getenv:  controlEnv(envControlUIDs, "-1"),
 			wantErr: envControlUIDs,
 		},
 	}
@@ -97,9 +110,9 @@ func TestResolveControlConfig(t *testing.T) {
 		})
 	}
 
-	// The uid list parses comma-separated with whitespace, and the allow list
-	// lands in the config.
-	cc, err := resolveControlConfig(env(envControlSock, "/run/c.sock", envControlUIDs, "0, 501 ,2",
+	// The uid list parses comma-separated with whitespace, and the allow
+	// list lands in the config with moca's grammar.
+	cc, err := resolveControlConfig(controlEnv(envControlUIDs, "0, 501 ,2",
 		envEgressAllow, " api.github.com:443 , b.test:80"))
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +120,8 @@ func TestResolveControlConfig(t *testing.T) {
 	if len(cc.AllowedUIDs) != 3 || cc.AllowedUIDs[0] != 0 || cc.AllowedUIDs[1] != 501 || cc.AllowedUIDs[2] != 2 {
 		t.Errorf("uids = %v, want [0 501 2]", cc.AllowedUIDs)
 	}
-	if len(cc.EgressAllow) != 2 || cc.EgressAllow[0] != "api.github.com:443" || cc.EgressAllow[1] != "b.test:80" {
-		t.Errorf("egress allow = %v, want [api.github.com:443 b.test:80]", cc.EgressAllow)
+	if !cc.Allow.Allows("api.github.com:443", "tcp") || !cc.Allow.Allows("b.test:80", "http") {
+		t.Errorf("allow list does not answer both entries: %+v", cc.Allow)
 	}
 }
 
@@ -120,10 +133,8 @@ func TestResolveControlConfigWarnsOnIgnoredAllow(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(restore) })
 
-	cc, err := resolveControlConfig(func(k string) string {
-		return map[string]string{envEgressAllow: "a.test:443"}[k]
-	})
-	if err != nil || cc.Socket != "" || cc.EgressAllow != nil {
+	cc, err := resolveControlConfig(envMap(envEgressAllow, "a.test:443"))
+	if err != nil || cc.Socket != "" || cc.Allow != nil {
 		t.Fatalf("no socket: got %+v, %v; want the channel off and no list", cc, err)
 	}
 	if !strings.Contains(buf.String(), envEgressAllow+" is set") {
@@ -131,10 +142,8 @@ func TestResolveControlConfigWarnsOnIgnoredAllow(t *testing.T) {
 	}
 
 	buf.Reset()
-	cc, err = resolveControlConfig(func(k string) string {
-		return map[string]string{envControlSock: "/run/c.sock", envControlUIDs: "0", envEgressAllow: "a.test:443"}[k]
-	})
-	if err != nil || len(cc.EgressAllow) != 1 {
+	cc, err = resolveControlConfig(controlEnv(envEgressAllow, "a.test:443"))
+	if err != nil || cc.Allow == nil {
 		t.Fatalf("socket set: got %+v, %v; want the list read", cc, err)
 	}
 	if strings.Contains(buf.String(), envEgressAllow) {
@@ -142,45 +151,260 @@ func TestResolveControlConfigWarnsOnIgnoredAllow(t *testing.T) {
 	}
 }
 
-// The config field wins when both are set; the env list fills an empty field.
-func TestEgressAllowEntries(t *testing.T) {
-	cc := controlConfig{EgressAllow: []string{"env.test:443"}}
-	if got := egressAllowEntries([]string{"cfg.test:443"}, cc); len(got) != 1 || got[0] != "cfg.test:443" {
-		t.Errorf("both set: got %v, want the config field", got)
-	}
-	if got := egressAllowEntries(nil, cc); len(got) != 1 || got[0] != "env.test:443" {
-		t.Errorf("empty field: got %v, want the env list", got)
-	}
-	if got := egressAllowEntries(nil, controlConfig{}); got != nil {
-		t.Errorf("neither set: got %v, want nil", got)
-	}
-}
-
 func TestResolveControlConfigLimits(t *testing.T) {
-	base := map[string]string{envControlSock: "/run/c.sock", envControlUIDs: "0", envEgressAllow: "api.github.com:443"}
-	resolve := func(kv ...string) (controlConfig, error) {
-		m := map[string]string{}
-		for k, v := range base {
-			m[k] = v
-		}
-		for i := 0; i+1 < len(kv); i += 2 {
-			m[kv[i]] = kv[i+1]
-		}
-		return resolveControlConfig(func(k string) string { return m[k] })
-	}
-
-	cc, err := resolve(envMaxConnsPerVM, "2", envMaxRequestsPerSession, " 3 ")
+	cc, err := resolveControlConfig(controlEnv(envMaxConnsPerVM, "2", envMaxRequestsPerSession, " 3 "))
 	if err != nil || cc.Limits.MaxConnsPerVM != 2 || cc.Limits.MaxRequestsPerSession != 3 {
 		t.Fatalf("limits = %+v, %v; want 2 and 3", cc.Limits, err)
 	}
-	if cc, err := resolve(); err != nil || cc.Limits != (vmcontrol.Limits{}) {
-		t.Errorf("unset limits = %+v, %v; want zero, for vmcontrol's defaults", cc.Limits, err)
+	if cc, err := resolveControlConfig(controlEnv()); err != nil || cc.Limits.MaxConnsPerVM != 0 || cc.Limits.MaxRequestsPerSession != 0 {
+		t.Errorf("unset caps = %+v, %v; want zero, for vmcontrol's defaults", cc.Limits, err)
 	}
 	for _, name := range []string{envMaxConnsPerVM, envMaxRequestsPerSession} {
 		for _, bad := range []string{"0", "-1", "ten"} {
-			if _, err := resolve(name, bad); err == nil || !strings.Contains(err.Error(), name) {
+			if _, err := resolveControlConfig(controlEnv(name, bad)); err == nil || !strings.Contains(err.Error(), name) {
 				t.Errorf("%s=%q: error %v, want one naming the variable", name, bad, err)
 			}
 		}
+	}
+}
+
+// The timeout, resolver and permit settings take moca's defaults when unset,
+// and the response-header timeout follows the idle timeout.
+func TestResolveControlConfigDefaults(t *testing.T) {
+	cc, err := resolveControlConfig(controlEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cc.Limits.IdleTimeout != 300*time.Second {
+		t.Errorf("idle timeout = %v, want 300s", cc.Limits.IdleTimeout)
+	}
+	if cc.ResponseHeaderTimeout != 300*time.Second {
+		t.Errorf("response header timeout = %v, want the idle value", cc.ResponseHeaderTimeout)
+	}
+	if cc.Resolver != "" {
+		t.Errorf("resolver = %q, want the default resolver", cc.Resolver)
+	}
+	if cc.PermitCIDRs != nil {
+		t.Errorf("permit cidrs = %v, want none", cc.PermitCIDRs)
+	}
+
+	cc, err = resolveControlConfig(controlEnv(envIdleTimeout, "7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cc.Limits.IdleTimeout != 7*time.Second || cc.ResponseHeaderTimeout != 7*time.Second {
+		t.Errorf("idle=7: timeouts = %v and %v, want 7s and 7s", cc.Limits.IdleTimeout, cc.ResponseHeaderTimeout)
+	}
+
+	cc, err = resolveControlConfig(controlEnv(envIdleTimeout, "7", envRespHeaderTimeout, "9"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cc.Limits.IdleTimeout != 7*time.Second || cc.ResponseHeaderTimeout != 9*time.Second {
+		t.Errorf("idle=7, resp=9: timeouts = %v and %v, want 7s and 9s", cc.Limits.IdleTimeout, cc.ResponseHeaderTimeout)
+	}
+}
+
+// Each bad value is refused at start-up with the setting's name, and the
+// permit-CIDR error prints no value.
+func TestResolveControlConfigBadValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		getenv func(string) string
+	}{
+		{"idle 0", controlEnv(envIdleTimeout, "0")},
+		{"idle -1", controlEnv(envIdleTimeout, "-1")},
+		{"idle 1.5", controlEnv(envIdleTimeout, "1.5")},
+		{"idle abc", controlEnv(envIdleTimeout, "abc")},
+		{"resp 0", controlEnv(envRespHeaderTimeout, "0")},
+		{"resp -1", controlEnv(envRespHeaderTimeout, "-1")},
+		{"resp 1.5", controlEnv(envRespHeaderTimeout, "1.5")},
+		{"resp abc", controlEnv(envRespHeaderTimeout, "abc")},
+		{"resolver without port", controlEnv(envResolver, "10.0.0.1")},
+		{"resolver empty port", controlEnv(envResolver, ":")},
+		{"permit cidrs with a bad item", controlEnv(envPermitCIDRs, "10.0.0.0/8,bogus")},
+	}
+	names := []string{envIdleTimeout, envRespHeaderTimeout, envResolver, envPermitCIDRs}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resolveControlConfig(tc.getenv)
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			named := false
+			for _, name := range names {
+				if strings.Contains(err.Error(), name) {
+					named = true
+				}
+			}
+			if !named {
+				t.Errorf("error %q names no setting variable", err)
+			}
+		})
+	}
+	// The permit-CIDR error prints no value.
+	_, err := resolveControlConfig(controlEnv(envPermitCIDRs, "10.0.0.0/8,bogus"))
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !strings.Contains(err.Error(), envPermitCIDRs) {
+		t.Errorf("permit cidrs: error %q does not name the variable", err)
+	}
+	if strings.Contains(err.Error(), "10.0.0.0/8") || strings.Contains(err.Error(), "bogus") {
+		t.Errorf("permit cidrs: error %q prints a value", err)
+	}
+}
+
+// A credential setting without MOCA_EGRESS_CREDENTIALS_URL is a start-up
+// error naming both; with the URL set, all eight stay unread until #2088.
+func TestCredentialSettingsNeedURL(t *testing.T) {
+	names := []string{
+		"MOCA_EGRESS_CREDENTIALS_TOKEN_FILE",
+		"MOCA_EGRESS_CREDENTIALS_CA",
+		"MOCA_EGRESS_CREDENTIALS_TIMEOUT",
+		"MOCA_EGRESS_NONE_TTL_S",
+		"MOCA_EGRESS_CA_CERT_FILE",
+		"MOCA_EGRESS_CA_KEY_FILE",
+		"MOCA_EGRESS_UPSTREAM_CA",
+	}
+	for _, name := range names {
+		_, err := resolveControlConfig(controlEnv(name, "x"))
+		if err == nil || !strings.Contains(err.Error(), name+" is set but "+envCredentialsURL+" is not") {
+			t.Errorf("%s: error %v, want %q", name, err, name+" is set but "+envCredentialsURL+" is not")
+		}
+	}
+	if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test")); err != nil {
+		t.Errorf("url alone: %v, want no error", err)
+	}
+	for _, name := range names {
+		if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", name, "x")); err != nil {
+			t.Errorf("%s with the url: %v, want no error", name, err)
+		}
+	}
+}
+
+// A lone "*" is moca's allow-all; "*" beside another entry is refused.
+func TestAllowStarAndMix(t *testing.T) {
+	cc, err := resolveControlConfig(controlEnv(envEgressAllow, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cc.AllowAll || cc.Allow != nil {
+		t.Errorf("star: allowAll=%v, allow=%v; want true and nil", cc.AllowAll, cc.Allow)
+	}
+	if _, err := resolveControlConfig(controlEnv(envEgressAllow, "*,example.com")); err == nil || !strings.Contains(err.Error(), envEgressAllow) {
+		t.Errorf("mixed star: error %v, want one naming %s", err, envEgressAllow)
+	}
+}
+
+// allowAllPermits covers all of IPv4 except the three always-refused
+// addresses, and IPv6 entirely.
+func TestAllowAllPermits(t *testing.T) {
+	excluded := []netip.Addr{
+		netip.MustParseAddr("255.255.255.255"),
+		netip.MustParseAddr("168.63.129.16"),
+		netip.MustParseAddr("100.100.100.200"),
+	}
+	var permits []netip.Prefix
+	for _, s := range allowAllPermits() {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			t.Fatalf("allowAllPermits gave %q: %v", s, err)
+		}
+		permits = append(permits, p)
+	}
+	if len(permits) == 0 {
+		t.Fatal("no permits")
+	}
+	for _, p := range permits {
+		for _, x := range excluded {
+			if p.Contains(x) {
+				t.Errorf("permit %s holds %s", p, x)
+			}
+		}
+	}
+	for _, ok := range []string{"1.1.1.1", "10.0.0.1", "127.0.0.1"} {
+		a := netip.MustParseAddr(ok)
+		covered := false
+		for _, p := range permits {
+			if p.Contains(a) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("%s is not covered by any permit", ok)
+		}
+	}
+}
+
+// With allow-all, the guard permits ordinary and private addresses and still
+// refuses the never-permitted tier: link-local, cloud metadata, broadcast.
+func TestGuardSettingsAllowAll(t *testing.T) {
+	permit, opts := guardSettings(controlConfig{Socket: "/run/c.sock", AllowAll: true})
+	g, err := egressguard.New(permit, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, pass := range []string{"10.0.0.1:443", "127.0.0.1:443", "1.1.1.1:443"} {
+		if _, err := g.CheckAddr(ctx, "tcp", pass); err != nil {
+			t.Errorf("CheckAddr(%s) = %v, want permitted", pass, err)
+		}
+	}
+	for _, refuse := range []string{"169.254.169.254:80", "100.100.100.200:80", "168.63.129.16:80", "255.255.255.255:80"} {
+		if _, err := g.CheckAddr(ctx, "tcp", refuse); err == nil {
+			t.Errorf("CheckAddr(%s) permitted, want refused", refuse)
+		}
+	}
+}
+
+// The egress allow list's sources: the config field wins, the parsed
+// MOCA_EGRESS_ALLOW fills an empty field, allow-all means no matcher, and
+// the config field keeps its strict grammar ("*" refused).
+func TestEgressAllowerSources(t *testing.T) {
+	allow, n, err := egressAllower([]string{"cfg.test:443"}, controlConfig{})
+	if err != nil || !allow.Allows("cfg.test:443", "tcp") || n != 1 {
+		t.Errorf("config wins: %v, %d, %v", allow, n, err)
+	}
+	list, _, perr := vmcontrol.ParseAllow("env.test:443")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	allow, _, err = egressAllower(nil, controlConfig{Allow: list})
+	if err != nil || !allow.Allows("env.test:443", "tcp") {
+		t.Errorf("env list: %v, %v", allow, err)
+	}
+	if allow, _, _ := egressAllower(nil, controlConfig{AllowAll: true}); allow != nil {
+		t.Errorf("allow-all: %v, want no matcher", allow)
+	}
+	if allow, _, _ := egressAllower(nil, controlConfig{}); allow != nil {
+		t.Errorf("nothing set: %v, want nil", allow)
+	}
+	if _, _, err := egressAllower([]string{"*"}, controlConfig{}); err == nil {
+		t.Error(`egress_allow_hosts ["*"]: want the strict grammar to refuse it`)
+	}
+}
+
+// The driver needs the egress guard when it has guard settings; main holds
+// no moca string, so the check lives here.
+func TestCheckGuard(t *testing.T) {
+	cc := controlConfig{Socket: "/run/c.sock"}
+	if err := checkGuard(cc, false); err == nil || !strings.Contains(err.Error(), envControlSock) {
+		t.Errorf("guard off: error %v, want one naming %s", err, envControlSock)
+	}
+	if err := checkGuard(cc, true); err != nil {
+		t.Errorf("guard on: %v, want no error", err)
+	}
+	if err := checkGuard(controlConfig{}, false); err != nil {
+		t.Errorf("no socket: %v, want no error", err)
+	}
+}
+
+// guardSettings with no socket gives main nothing: the guard stays as the
+// config alone built it.
+func TestGuardSettingsOff(t *testing.T) {
+	if permit, opts := guardSettings(controlConfig{}); permit != nil || opts != nil {
+		t.Errorf("no socket: %v, %v; want nil, nil", permit, opts)
 	}
 }

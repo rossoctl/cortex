@@ -261,10 +261,16 @@ func (g *Guard) check(host string, ip netip.Addr) *Refusal {
 // the address is in one. Link-local unicast carries the cloud metadata
 // service (169.254.169.254 on every major cloud, fd00:ec2::254 on AWS's
 // IPv6 path); unspecified reaches loopback on mainstream stacks; multicast
-// is not a unicast destination.
+// is not a unicast destination. Broadcast and the two cloud addresses below
+// are moca's always-refused set (its allow-all rule refuses them too), so
+// the moca driver's allow-all needs no guard code of its own.
 func (g *Guard) neverPermitted(host string, ip netip.Addr) *Refusal {
 	switch {
 	case ip == awsMetadataV6:
+		return &Refusal{Host: host, Addr: ip}
+	case ip == broadcast:
+		return &Refusal{Host: host, Addr: ip}
+	case ip == azureWireServer:
 		return &Refusal{Host: host, Addr: ip}
 	case ip.IsLinkLocalUnicast():
 		return &Refusal{Host: host, Addr: ip}
@@ -275,6 +281,13 @@ func (g *Guard) neverPermitted(host string, ip netip.Addr) *Refusal {
 	}
 	return nil
 }
+
+// broadcast is IPv4 limited broadcast: never a dialable destination.
+var broadcast = netip.MustParseAddr("255.255.255.255")
+
+// azureWireServer is 168.63.129.16, Azure's wire-server channel. moca refuses
+// it always, so the shared guard does too.
+var azureWireServer = netip.MustParseAddr("168.63.129.16")
 
 // refusable reports whether ip is in the refused-but-permit-able space:
 // loopback, RFC 1918 / unique-local, RFC 6598 CGNAT, or one of this host's
