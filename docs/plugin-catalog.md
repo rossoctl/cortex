@@ -108,7 +108,8 @@ reviews them. Fails open. See [`evolve-plugin.md`](evolve-plugin.md).
 
 ## `context-guru`
 
-Compacts outbound LLM requests. No shipped build carries it.
+Compacts outbound LLM requests. The `local`, `full` and `fullcpex` builds carry it, and a
+local install runs it by default (see [Plugins on a laptop](#plugins-on-a-laptop)).
 See [`context-guru-plugin.md`](context-guru-plugin.md).
 
 ## `cpex`

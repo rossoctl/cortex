@@ -1,10 +1,10 @@
 # Cortex
 
-**`top` for your coding agent.** Watch every model call, tool call and dollar your
-agent spends, live.
+**See and cut what your coding agent spends.** Every model call, tool call and dollar,
+live, with a smaller context and a warm cache by default.
 
-Claude Code · OpenCode · Codex · IBM Bob · Pi · any agent that can use an HTTPS proxy.
-One binary on macOS or Linux. No Kubernetes, no account.
+Claude Code · OpenCode · Codex · IBM Bob · Pi · any other agent.
+One binary on macOS, Linux or Windows (preview). No Kubernetes, no account.
 
 <img src="./docs/assets/cortex-demo.svg" width="100%"
      alt="A terminal installs Cortex with one command, and a second command points Claude Code at it. Three Claude Code sessions run in separate directories. In agentop, the Timeline pane shows one session as it works: the main agent starts five subagents, their bars grow as they read files and run tools, they hand back one by one, and each row shows its tokens per second. Another session's events then list each tool call as its own row, and opening the Bash call shows its command and its test output.">
@@ -19,6 +19,9 @@ One binary on macOS or Linux. No Kubernetes, no account.
 curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh
 ```
 
+On Windows (preview): `irm https://www.rossoctl.dev/cortex/install.ps1 | iex`, then
+follow [Cortex on Windows](./docs/windows.md).
+
 Then, in a new terminal:
 
 ```sh
@@ -27,6 +30,8 @@ claude                                  # start (or restart) your agent as you a
 agentop observe                         # in another terminal: watch it live
 ```
 
+`agentop` is Cortex's command.
+
 **Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, and how to undo it.
 Then read **[Using agentop](./docs/using-agentop.md)**: each task, with a screen and its keys.
 
@@ -34,10 +39,6 @@ Setup asks once before changing anything. If something looks wrong, `agentop doc
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
 to update now, run `agentop update`. Can't reach
 rossoctl.dev? The same script is [in this repo](https://raw.githubusercontent.com/rossoctl/cortex/main/scripts/install.sh).
-
-Used your agent before Cortex? `agentop import` adds its past sessions and their
-cost from the transcripts on disk. Run `agentop import --dry-run` first to count
-them. See [Importing agent history](./cmd/agentop/README.md#importing-agent-history-agentop-import).
 
 ## What you can do with it
 
@@ -48,6 +49,14 @@ Open one to read the whole conversation, and the tool list it re-sends every tur
 agentop observe
 agentop cost --window month --by agent
 ```
+
+**Spend less.** Cortex makes each request's context smaller and keeps the prompt
+cache warm. `agentop observe` shows what it saved.
+[How it works and how to turn it off](./docs/plugin-catalog.md#plugins-on-a-laptop).
+
+**Bring in your history.** Used your agent before Cortex? `agentop import` adds its
+past sessions and their cost from the transcripts on disk. Run `agentop import --dry-run`
+first to count them. See [Importing agent history](./cmd/agentop/README.md#importing-agent-history-agentop-import).
 
 **See where a session's time went.** Press `T` on a session in `agentop observe`.
 The timeline shows the main agent and each subagent on one time axis: model time,
@@ -83,7 +92,7 @@ their details, spend by model and by agent, search, and the plugins that run.
        alt="Your coding agent sends its traffic through Cortex, a local process. Cortex's TLS bridge decrypts it with your own CA, the plugin pipeline parses the model, tool and agent calls, and the request goes on, re-encrypted, to the model or tool server it was meant for. The session store records each session, its tokens and its cost to ~/.cortex, and agentop observe reads it over the session API.">
 </picture>
 
-Your agent uses Cortex as its HTTPS proxy. Cortex decrypts the traffic with a CA made
+Cortex runs on your machine, between your agent and the servers it calls. Cortex decrypts the traffic with a CA made
 on your machine, runs it through a pipeline of plugins, and sends it on re-encrypted.
 [Running Cortex](./docs/laptop-service.md) covers each piece.
 
@@ -98,17 +107,19 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
 | **Pi** | `agentop configure pi enable` | [Guide](./docs/agents/pi.md) |
 | **Any other agent** | `agentop exec -- <command>` | [Guide](./docs/agents/any-agent.md) |
 
-`status` and `disable` check and undo each one.
+`agentop configure <agent> status` checks one agent, and `disable` undoes it.
 
-## Your data stays on your machine
+## Your data
 
-- **Loopback only.** Cortex contacts the servers your agent asks for, or the one you
-  route it to. What else it sends, and to where, is in
+- **Local only.** Cortex listens on `127.0.0.1`. It contacts the servers your agent asks
+  for, or the one you route it to. What else it sends, and to where, is in
   [What leaves your machine](#what-leaves-your-machine).
 - **Your own CA,** created locally in `~/.cortex/ca`. Never added to a keychain by Cortex.
 - **Bad certificates aren't intercepted.** When a server's certificate fails, Cortex
   leaves that connection encrypted end to end.
-- **Read-only** until you turn on pruning, server routing or an enforcing script.
+- **Changes requests by default** to make the context smaller
+  ([context-guru](./docs/plugin-catalog.md#plugins-on-a-laptop)). Set its `on_error: observe`
+  to only measure.
 - **History on disk** in [`~/.cortex/sessions`](./docs/laptop-service.md#session-history-is-kept-in-cortexsessions)
   and `~/.cortex/cost`. `agentop uninstall` removes Cortex;
   `--purge` also deletes `~/.cortex`.
@@ -122,13 +133,12 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
   and `cortex --local` say so when they write that config.
   [Details](./docs/laptop-service.md#the-metrics_push-configuration).
   - To turn it off: in `~/.cortex/config.yaml`, set `metrics_push.enabled: false`, then
-    restart the proxy. On macOS and Linux: `agentop service restart`. On Windows: `Ctrl-C` in
-    the terminal running `cortex --local`, and start it again.
+    on macOS and Linux, run `agentop service restart`.
   - To turn it back on: set `metrics_push.enabled: true`, and restart the same way.
-  - On Windows, the installer's `-NoMetricsPush` writes a new config with it off
-    ([Windows guide](./docs/windows.md#metrics-push)).
+  - On Windows, see [Metrics push](./docs/windows.md#metrics-push).
 - **Cortex's own calls:** LiteLLM's public [price list](./docs/pricing.md), hourly
-  (`pricing.bundled: false` turns it off), and the model list of any server you add.
+  (`pricing.bundled: false` turns it off), the model list of any server you add, and
+  the context-guru model calls and the cache keep-alive pings, on your agent's own key.
 
 ## Beyond the laptop
 
@@ -146,7 +156,6 @@ The same binary also runs on a remote machine — a VM, a home server, a pod —
 
 [agentop reference](./cmd/agentop/README.md) ·
 [plugin catalog](./docs/plugin-catalog.md) · [script plugins](./docs/script-plugin.md) ·
-[policy in praxis mode](./docs/praxis-policy.md) ·
 [install stats](https://rossoctl.github.io/cortex/install-stats/) (from GitHub's download counts, no telemetry)
 
 Something broke? Tell us with the **Laptop feedback** form under
