@@ -37,4 +37,7 @@ func TestResolveControlConfigIgnoresMocaEnv(t *testing.T) {
 	if !strings.Contains(buf.String(), "hostegress") {
 		t.Fatalf("no warning naming the hostegress profile; log: %q", buf.String())
 	}
+	if !strings.Contains(buf.String(), "MOCA_EGRESS_ALLOW is set") {
+		t.Fatalf("no warning that MOCA_EGRESS_ALLOW is ignored; log: %q", buf.String())
+	}
 }

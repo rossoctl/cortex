@@ -79,6 +79,15 @@ func assertMarker(t *testing.T, resp *http.Response, code, host string) {
 	}
 }
 
+// wantEgressHeader is the contract for X-Cortex-Egress-Error, written out here
+// and not read from egressCodes, so that a code removed from that map fails.
+var wantEgressHeader = map[string]bool{
+	"destination_denied":   true,
+	"destination_private":  true,
+	"upstream_unverified":  true,
+	"upstream_unreachable": true,
+}
+
 // assertCortexRefusal checks Cortex's own refusal shape: status, a JSON body whose error
 // is code, X-Cortex-Egress-Error exactly once for an egress code, and no X-Moca- header.
 func assertCortexRefusal(t *testing.T, resp *http.Response, status int, code string) {
@@ -95,7 +104,7 @@ func assertCortexRefusal(t *testing.T, resp *http.Response, status int, code str
 		t.Errorf("body = %q, want {\"error\":%q,\"message\":...}", body, code)
 	}
 	var want []string
-	if egressCodes[code] {
+	if wantEgressHeader[code] {
 		want = []string{code}
 	}
 	if got := resp.Header.Values(headerEgressError); strings.Join(got, ",") != strings.Join(want, ",") {

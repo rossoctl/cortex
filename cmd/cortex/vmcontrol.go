@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -72,6 +73,11 @@ func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 	var cc controlConfig
 	cc.Socket = strings.TrimSpace(getenv(envControlSock))
 	if cc.Socket == "" {
+		// Earlier releases read MOCA_EGRESS_ALLOW without the socket. Say so, or
+		// the deny-by-default list turns off in silence.
+		if strings.TrimSpace(getenv(envEgressAllow)) != "" {
+			slog.Warn("vm control: " + envEgressAllow + " is set but " + envControlSock + " is not; ignoring it (set listener.egress_allow_hosts)")
+		}
 		return cc, nil // feature off
 	}
 	// Tenancy is decided once, here, not per request: a Register carrying a
