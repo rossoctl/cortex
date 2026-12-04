@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/rossoctl/cortex/core/portable"
 )
@@ -92,8 +94,10 @@ Flags:
   --print        print the variables that would be set and exit, without running
                  anything. Shell-quoted, so: eval "$(cortex exec --print)"
                  Mutually exclusive with a command: --print emits settings for a
-                 shell to keep (paths under the CA directory, which outlive this
-                 process), whereas a command gets them for its own lifetime only.
+                 shell to keep, whereas a command gets them for its own lifetime only.
+                 A CA file that cannot be read from here is replaced as for a
+                 command, from the same sources, by a copy that is kept (and reused
+                 by the next --print), not deleted.
   --no-record    ask Cortex not to record the child's session. Claude Code only, for
                  now: refused for any other command, which would be recorded. Adds
                  "X-Cortex-Record: off" to the child's ANTHROPIC_CUSTOM_HEADERS,
@@ -246,6 +250,23 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 			"  Until then the child keeps its own trusted roots and only hosts the bridge\n"+
 			"  terminates will fail verification (cortex service start).\n", missingBundle)
 	}
+	// Every CA path the child gets must be one it can open: see execTrust. --print's
+	// paths are for a shell to keep, so there a problem is reported, not worked around.
+	// One way for both: --print (and env) get the same CA a child would, from the same
+	// sources in the same order, only in copies a shell can keep (execTrustFiles.keep).
+	trustFiles, notes, terr := execTrust(inject, execTrustOptions{
+		statsURL: *statsURL, keep: *printOnly,
+	})
+	if terr != nil {
+		fmt.Fprintf(stderr, "cortex: %v\n", terr)
+		return 1
+	}
+	for _, n := range notes {
+		fmt.Fprintf(stderr, "cortex: note: %s\n", n)
+	}
+	if !*printOnly {
+		defer trustFiles.cleanup()
+	}
 	if noRecordWanted(*noRecord, os.Getenv) {
 		home, dir := launchDirs()
 		var child string
@@ -259,6 +280,12 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *printOnly {
+		home, dir := launchDirs()
+		if file, keys, _ := caSettingsOverride(inject, home, os.Getenv("CLAUDE_CONFIG_DIR"), dir); file != "" {
+			fmt.Fprintf(stderr, "cortex: note: %s sets %s in its \"env\" block, which Claude Code applies over\n"+
+				"  these; start Claude Code with %s instead, which passes them with --settings.\n",
+				file, strings.Join(keys, ", "), execSpell("`cortex exec -- claude`"))
+		}
 		printExecEnv(inject, stdout)
 		return 0
 	}
@@ -267,7 +294,17 @@ func runExec(args []string, stdout, stderr io.Writer) int {
 	// a service already running keeps its own environment. Only a message: the child
 	// runs either way.
 	warnOpenCodeService(cmdArgs, inject, stderr)
-	return runChild(cmdArgs, inject, stdout, stderr)
+	// A settings file Claude Code applies over the environment must not replace the CA
+	// this child was given (#2377).
+	cmdArgs = execClaudeSettings(cmdArgs, inject, os.Getenv, stderr)
+	started := time.Now()
+	code := runChild(cmdArgs, inject, stdout, stderr)
+	// The bridge stops reading a program whose first handshake failed, and nothing else
+	// says so: say it here, once the child is done with the terminal (#2377).
+	if note := execUnreadNote(*statsURL, cmdArgs, started); note != "" {
+		fmt.Fprintf(stderr, "cortex: note: %s\n", note)
+	}
+	return code
 }
 
 // runChild runs argv with inject layered over the current environment and
@@ -392,6 +429,10 @@ func runChild(argv []string, inject map[string]string, stdout, stderr io.Writer)
 }
 
 // execEnv builds the variables to inject for one child.
+//
+// The CA paths in it are the running proxy's. One that does not exist is handled here,
+// below; one that exists and cannot be read from here (a sandbox) is runExec's, which
+// makes it readable for a child or a shell (execTrust). #2377.
 func execEnv(statsURL string) (env map[string]string, missingBundle string, err error) {
 	// The RUNNING proxy's config, not ~/.cortex/config.yaml. exec's whole job is to
 	// point a child at a proxy that has to be up for it to work, so the values must
@@ -456,10 +497,11 @@ func execEnv(statsURL string) (env map[string]string, missingBundle string, err 
 	// Node warn and keep its own roots — the same state `claude-code enable` has
 	// always written.
 	//
-	// Here rather than in runExec, so the invariant travels with the derivation: any
-	// caller of execEnv gets an environment that is safe to hand a child.
+	// ONLY a file that does not exist. One that exists and cannot be read from here
+	// was reported as "does not exist yet" before #2377, which sent a sandboxed user to
+	// `cortex service start` for a proxy that was running; that case is execTrust's.
 	if b := out[envSSLCert]; b != "" {
-		if _, serr := os.Stat(b); serr != nil {
+		if _, serr := os.Stat(b); errors.Is(serr, fs.ErrNotExist) {
 			for _, k := range bundleKeys {
 				delete(out, k)
 			}

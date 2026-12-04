@@ -1,14 +1,22 @@
 package observe
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rossoctl/cortex/core/auth"
 	"github.com/rossoctl/cortex/core/config"
@@ -331,4 +339,68 @@ func TestStatServerLoopbackOnlyGuardsEveryRoute(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("GET /config with a pod Host and no WithLoopbackOnly = %d, want 200", w.Code)
 	}
+}
+
+// The bridge CA's certificate is served for a client that can reach the proxy but cannot
+// read ca_dir (a sandboxed agent). The certificate, and nothing else: not the key.
+func TestStatServer_TLSBridgeCA(t *testing.T) {
+	pem := []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+	h := serveMuxOpts(newTestConfig(), auth.NewStats(), WithTLSBridgeCA(pem))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, TLSBridgeCAPath, nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(pem) {
+		t.Errorf("GET %s = %d %q, want 200 and the PEM", TLSBridgeCAPath, w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/x-pem-file" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, TLSBridgeCAPath, nil))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST %s = %d, want 405", TLSBridgeCAPath, w.Code)
+	}
+
+	// Without the option the path falls to the index page, as every unknown path does.
+	// That is why the client parses what it gets rather than trusting a 200.
+	w = httptest.NewRecorder()
+	serveMux(newTestConfig(), auth.NewStats()).ServeHTTP(w, httptest.NewRequest(http.MethodGet, TLSBridgeCAPath, nil))
+	if strings.Contains(w.Body.String(), "BEGIN CERTIFICATE") {
+		t.Error("a server built without the option served a certificate")
+	}
+}
+
+// The fingerprint lets a client with a CA of its own learn whether that CA is the one in
+// force without fetching this one.
+func TestStatServer_TLSBridgeCAFingerprint(t *testing.T) {
+	_, _, certPEM := newSelfSignedForTest(t)
+	h := serveMuxOpts(newTestConfig(), auth.NewStats(), WithTLSBridgeCA(certPEM))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, TLSBridgeCAFingerprintPath, nil))
+	want := CAFingerprint(certPEM)
+	if len(want) != 64 {
+		t.Fatalf("CAFingerprint = %q, want 64 hex characters", want)
+	}
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("GET %s = %d %q, want %s", TLSBridgeCAFingerprintPath, w.Code, w.Body.String(), want)
+	}
+	if CAFingerprint([]byte("not a certificate")) != "" {
+		t.Error("CAFingerprint of something that is not a certificate is not empty")
+	}
+}
+
+func newSelfSignedForTest(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := x509.ParseCertificate(der)
+	return cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
