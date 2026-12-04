@@ -190,15 +190,17 @@ The CA that `--purge` removes was only ever trusted through the CA variables in
 the public roots, so removing `~/.cortex` takes it with them; it holds no private
 key and grants nothing on its own.
 
-**On macOS, if you followed [Go tools on macOS](troubleshooting.md#go-tools-on-macos-are-passed-through-unread)** and ran
+**On macOS, if you followed [Trusting Cortex's CA](ca-trust.md#trust-the-ca-in-the-keychain-optional)** and ran
 `security add-trusted-cert` yourself, that trust setting is the one thing outside
 `~/.cortex` and outside `~/.claude/settings.json`, so it outlives both. Deleting the
 CA file does not withdraw it — the keychain holds its own copy. Remove it too:
 
 ```sh
-security delete-certificate -c authbridge-tls-bridge-ca \
+security delete-certificate -t -c authbridge-tls-bridge-ca \
   ~/Library/Keychains/login.keychain-db
 ```
+
+`-t` also deletes your trust settings for the CA. Without it, they stay.
 
 Check whether it is there at all with:
 

@@ -295,9 +295,13 @@ security add-trusted-cert -k ~/Library/Keychains/login.keychain-db \
 Cortex notices within a minute, without a restart. Undo with:
 
 ```sh
-security delete-certificate -c authbridge-tls-bridge-ca \
+security delete-certificate -t -c authbridge-tls-bridge-ca \
   ~/Library/Keychains/login.keychain-db
 ```
+
+`-t` also deletes your trust settings for the CA. Without it, they stay.
+[Trusting Cortex's CA](ca-trust.md) tells which other programs the keychain reaches, and
+what to know before you trust the CA there.
 
 Trusting the CA does not have every Go program read. One that relays another system's
 traffic — `gvproxy`, which carries the podman VM's, whose clients trust their own CAs — or
@@ -305,14 +309,42 @@ that trusts a CA list of its own without Cortex's CA in it (`helm --ca-file` nam
 CA, say) is shown Cortex's certificate once macOS trusts it, and refuses it. That
 connection fails, and Cortex passes the program through as `program-refused` for a window.
 
-`git`, `curl` and Python are **not** affected on macOS — they read their bundles
-through OpenSSL/LibreSSL, which honours the variables on every platform. On Linux
+`git`, `curl` and Python are **not** affected on macOS: they read the CA variables on
+every platform. (Apple's curl and git, and pip, also read the keychain.) On Linux
 `SSL_CERT_FILE` works normally, so a Go program there is read like any other.
 `agentop configure claude-code enable` prints a short form of this note on macOS
 when it changes your settings (not on a re-run that finds them already enabled).
 Setup does not print it. `agentop doctor` lists every program Cortex is passing through
 unread, and why, from the proxy's `/tls-bridge/unread` report; on macOS it adds the
 command above when Go programs are among them.
+
+### Chromium apps on macOS are passed through unread
+
+Chrome, and the network service of Electron apps such as IBM Bob, Cursor and Slack, trust
+only the macOS keychain. No CA variable reaches them. Such an app refuses Cortex's
+certificate, and `proxy.log` shows it:
+
+```sh
+grep 'client-rejected-ca' ~/.cortex/proxy.log
+# ... msg="tls-bridge passthrough" host=api.us-east.bob.ibm.com reason=client-rejected-ca
+#     error="remote error: tls: unknown certificate"
+#     program="/Applications/IBM Bob.app/Contents/Frameworks/IBM Bob Helper.app/Contents/MacOS/IBM Bob Helper" ...
+```
+
+Cortex v0.10.4 and earlier recorded this alert as `handshake-failed` (#2362), so the app
+failed again on each call.
+
+After 3 rejections in a row, Cortex stops showing its certificate to that program and
+passes it through until Cortex restarts. The row then says `program-refused`. The app works,
+but unread.
+
+This affects only the app's network service. An Electron app's extensions run in Node
+(for IBM Bob, `IBM Bob Helper (Plugin).app`), which is a different program. Cortex reads it
+when it trusts the CA through `NODE_EXTRA_CA_CERTS`.
+
+To have Cortex read the network service too, trust the CA in the keychain, as for
+[Go tools](#go-tools-on-macos-are-passed-through-unread), then run
+`agentop service restart`. [Trusting Cortex's CA](ca-trust.md) has the details.
 
 ## Errors
 
