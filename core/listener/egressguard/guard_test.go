@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func mustAddr(t *testing.T, s string) netip.Addr {
@@ -443,5 +447,110 @@ func TestDialContext_DialsCheckedAddress(t *testing.T) {
 	defer conn.Close()
 	if got := conn.RemoteAddr().String(); got != fmt.Sprintf("127.0.0.1:%d", port) {
 		t.Errorf("dialed %s, want the first checked address 127.0.0.1:%d", got, port)
+	}
+}
+
+// fakeDNS starts a UDP DNS responder that answers every A query for up.test.
+// with 127.0.0.1, every other question with no records, and counts the
+// queries it gets. It returns a resolver that asks only this responder.
+func fakeDNS(t *testing.T) (*net.Resolver, *atomic.Int32) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("loopback UDP listen unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var queries atomic.Int32
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, rerr := pc.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			hdr, perr := p.Start(buf[:n])
+			if perr != nil {
+				continue
+			}
+			q, qerr := p.Question()
+			if qerr != nil {
+				continue
+			}
+			queries.Add(1)
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: hdr.ID, Response: true, Authoritative: true})
+			_ = b.StartQuestions()
+			_ = b.Question(q)
+			_ = b.StartAnswers()
+			if q.Type == dnsmessage.TypeA && q.Name.String() == "up.test." {
+				_ = b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60},
+					dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}})
+			}
+			msg, berr := b.Finish()
+			if berr != nil {
+				continue
+			}
+			_, _ = pc.WriteTo(msg, from)
+		}
+	}()
+	addr := pc.LocalAddr().String()
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", addr)
+	}}, &queries
+}
+
+func TestWithResolverIsUsed(t *testing.T) {
+	r, queries := fakeDNS(t)
+	g, err := New([]string{"127.0.0.1/32"}, WithResolver(r))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	got, err := g.CheckAddr(context.Background(), "tcp", "up.test:443")
+	if err != nil {
+		t.Fatalf("CheckAddr: %v", err)
+	}
+	if got != "127.0.0.1:443" {
+		t.Errorf("CheckAddr = %q, want 127.0.0.1:443", got)
+	}
+	if queries.Load() < 1 {
+		t.Errorf("the given resolver got no query")
+	}
+}
+
+func TestNoResolverOptionUsesDefault(t *testing.T) {
+	for _, opts := range [][]Option{nil, {WithResolver(nil)}} {
+		g, err := New(nil, opts...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		_, err = g.CheckAddr(context.Background(), "tcp", "localhost:80")
+		if _, ok := err.(*Refusal); !ok {
+			t.Errorf("CheckAddr(localhost) err = %v, want a loopback Refusal from the default resolver", err)
+		}
+	}
+}
+
+func TestWithDialTimeout(t *testing.T) {
+	for _, want := range []time.Duration{0, 7 * time.Second} {
+		var opts []Option
+		if want != 0 {
+			opts = append(opts, WithDialTimeout(want))
+		}
+		g, err := New([]string{"192.0.2.0/24"}, opts...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		var used time.Duration
+		orig := dialContext
+		dialContext = func(d *net.Dialer, _ context.Context, _, _ string) (net.Conn, error) {
+			used = d.Timeout
+			return nil, net.ErrClosed
+		}
+		_, _ = g.DialContext(context.Background(), "tcp", "192.0.2.1:80")
+		dialContext = orig
+		if used != want {
+			t.Errorf("dialer Timeout = %v, want %v", used, want)
+		}
 	}
 }

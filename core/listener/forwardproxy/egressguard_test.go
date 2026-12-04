@@ -2,6 +2,10 @@ package forwardproxy
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +20,8 @@ import (
 	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
+	"github.com/rossoctl/cortex/core/tlsbridge"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // guardProxy builds a forward proxy with the egress guard armed over the given
@@ -300,4 +306,171 @@ func TestTransparent_EgressGuardRefusalReportsAnAllowToFinishers(t *testing.T) {
 
 func mustParseProxy(proxy *httptest.Server) func(*http.Request) (*url.URL, error) {
 	return func(*http.Request) (*url.URL, error) { return mustParseURL(proxy.URL), nil }
+}
+
+// guardFakeDNS is a copy of egressguard's test helper fakeDNS: test files
+// cannot import another package's test helpers. It starts a UDP DNS responder that answers every A query for up.test.
+// with 127.0.0.1, every other question with no records, and counts the
+// queries it gets. It returns a resolver that asks only this responder.
+func guardFakeDNS(t *testing.T) (*net.Resolver, *atomic.Int32) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("loopback UDP listen unavailable: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var queries atomic.Int32
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, rerr := pc.ReadFrom(buf)
+			if rerr != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			hdr, perr := p.Start(buf[:n])
+			if perr != nil {
+				continue
+			}
+			q, qerr := p.Question()
+			if qerr != nil {
+				continue
+			}
+			queries.Add(1)
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: hdr.ID, Response: true, Authoritative: true})
+			_ = b.StartQuestions()
+			_ = b.Question(q)
+			_ = b.StartAnswers()
+			if q.Type == dnsmessage.TypeA && q.Name.String() == "up.test." {
+				_ = b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60},
+					dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}})
+			}
+			msg, berr := b.Finish()
+			if berr != nil {
+				continue
+			}
+			_, _ = pc.WriteTo(msg, from)
+		}
+	}()
+	addr := pc.LocalAddr().String()
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", addr)
+	}}, &queries
+}
+
+// TestGuardResolverCoversConnectPlainAndBridge: the guard's resolver serves
+// every dial path of the proxy. A plain request, a CONNECT tunnel and a bridged
+// request to up.test each reach the upstream through the fake resolver's
+// answer, and each asks the resolver again.
+func TestGuardResolverCoversConnectPlainAndBridge(t *testing.T) {
+	r, queries := guardFakeDNS(t)
+	g, err := egressguard.New([]string{"127.0.0.1/32"}, egressguard.WithResolver(r))
+	if err != nil {
+		t.Fatalf("egressguard.New: %v", err)
+	}
+	var hits atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("up"))
+	})
+	plain := httptest.NewServer(h)
+	defer plain.Close()
+	origin := httptest.NewTLSServer(h)
+	defer origin.Close()
+	plainPort := portOf(strings.TrimPrefix(plain.URL, "http://"))
+	originPort := portOf(strings.TrimPrefix(origin.URL, "https://"))
+
+	up, err := tlsbridge.NewUpstreamClient(nil, true, tlsbridge.WithDialContext(g.DialContext))
+	if err != nil {
+		t.Fatalf("NewUpstreamClient: %v", err)
+	}
+	src, err := tlsbridge.NewEphemeralSource()
+	if err != nil {
+		t.Fatalf("NewEphemeralSource: %v", err)
+	}
+	srv, err := NewServer(outboundPipelineFromAuth(t, auth.New(auth.Config{})), nil, nil, WithEgressGuard(g))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.TLSBridge = &tlsbridge.Engine{
+		Decision: mustBridgeDecision(t, originPort),
+		Term:     tlsbridge.NewTerminator(tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})),
+		Skip:     tlsbridge.NewSkipSet(),
+		Upstream: up,
+		CAPEM:    src.CACertPEM(),
+	}
+	proxy := httptest.NewServer(srv.Handler())
+	defer proxy.Close()
+
+	step := func(name string, do func()) {
+		t.Helper()
+		q, n := queries.Load(), hits.Load()
+		do()
+		if hits.Load() <= n {
+			t.Errorf("%s: the upstream was not reached", name)
+		}
+		if queries.Load() <= q {
+			t.Errorf("%s: the guard's resolver got no query", name)
+		}
+	}
+
+	step("plain", func() {
+		client := &http.Client{Transport: &http.Transport{Proxy: mustParseProxy(proxy)}}
+		resp, gerr := client.Get(fmt.Sprintf("http://up.test:%d/", plainPort))
+		if gerr != nil {
+			t.Fatalf("plain GET: %v", gerr)
+		}
+		_ = resp.Body.Close()
+	})
+
+	step("connect", func() {
+		line, br, conn := connectRaw(t, proxy, fmt.Sprintf("up.test:%d", plainPort))
+		defer conn.Close()
+		if !strings.Contains(line, "200") {
+			t.Fatalf("CONNECT = %q, want 200", line)
+		}
+		req, _ := http.NewRequest(http.MethodGet, "http://up.test/", nil)
+		if werr := req.Write(conn); werr != nil {
+			t.Fatalf("write through tunnel: %v", werr)
+		}
+		resp, rerr := http.ReadResponse(br, req)
+		if rerr != nil {
+			t.Fatalf("read through tunnel: %v", rerr)
+		}
+		_ = resp.Body.Close()
+	})
+
+	var bconn *tls.Conn
+	var bbr *bufio.Reader
+	step("bridge connect", func() {
+		line, br, conn := connectRaw(t, proxy, fmt.Sprintf("up.test:%d", originPort))
+		t.Cleanup(func() { _ = conn.Close() })
+		if !strings.Contains(line, "200") {
+			t.Fatalf("bridge CONNECT = %q, want 200", line)
+		}
+		pool := x509.NewCertPool()
+		pool.AppendCertsFromPEM(src.CACertPEM())
+		bconn = tls.Client(&bufferedConn{Conn: conn, r: br}, &tls.Config{ServerName: "up.test", RootCAs: pool, NextProtos: []string{"http/1.1"}})
+		if herr := bconn.HandshakeContext(context.Background()); herr != nil {
+			t.Fatalf("bridge handshake: %v", herr)
+		}
+		bbr = bufio.NewReader(bconn)
+		// verifyUpstream's probe pooled an upstream conn; drop it so the
+		// request below has to dial — and resolve — on its own.
+		up.Transport.(interface{ CloseIdleConnections() }).CloseIdleConnections()
+	})
+	step("bridged request", func() {
+		req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://up.test:%d/", originPort), nil)
+		werr := make(chan error, 1)
+		go func() { werr <- req.Write(bconn) }()
+		resp, rerr := http.ReadResponse(bbr, req)
+		if rerr != nil {
+			t.Fatalf("read bridged response: %v", rerr)
+		}
+		_ = resp.Body.Close()
+		if e := <-werr; e != nil {
+			t.Fatalf("write bridged request: %v", e)
+		}
+	})
 }
