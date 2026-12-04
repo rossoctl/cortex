@@ -27,7 +27,6 @@ func newCappedStack(t *testing.T, limits Limits) (*Registry, *captureSink) {
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, limits), sink
@@ -361,17 +360,17 @@ func TestRequestCapLivesWithTheSession(t *testing.T) {
 		t.Fatalf("first request: %d", got)
 	}
 	vmB := registerTCPVM(t, reg, "vm-b", "sid-s")
-	_ = reg.Unregister("vm-a")
+	_ = reg.Unregister(1, "vm-a")
 	if got := get(vmB); got != http.StatusTooManyRequests {
 		t.Errorf("vm-b after vm-a left: %d, want 429", got)
 	}
-	_ = reg.Unregister("vm-b")
+	_ = reg.Unregister(1, "vm-b")
 
 	now = now.Add(sessionIdle)
 	if got := get(registerTCPVM(t, reg, "vm-c", "sid-s")); got != http.StatusTooManyRequests {
 		t.Errorf("re-registered within sessionIdle: %d, want 429", got)
 	}
-	_ = reg.Unregister("vm-c")
+	_ = reg.Unregister(1, "vm-c")
 
 	now = now.Add(sessionIdle + time.Second)
 	if got := get(registerTCPVM(t, reg, "vm-d", "sid-s")); got != http.StatusOK {

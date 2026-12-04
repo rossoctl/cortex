@@ -216,6 +216,7 @@ type Context struct {
 
 	Agent    *AgentIdentity
 	Identity Identity // nil before an auth plugin runs
+	Caller   *Caller  // nil for a request with no connection binding
 
 	// Session is the session this request belongs to, and the identity a plugin
 	// should key any per-session state on (Redis counters, engine state,

@@ -828,6 +828,8 @@ func (ws *wsSocket) newTurnContext(body []byte) *pipeline.Context {
 		StartedAt:     time.Now(),
 		Session:       view,
 		SessionID:     sid,
+		Caller:        hs.Caller,
+		Identity:      hs.Identity,
 		SessionSource: hs.SessionSource,
 		SessionHeader: hs.SessionHeader,
 		ChainSession:  hs.ChainSession,

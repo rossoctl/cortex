@@ -58,31 +58,24 @@ func TestSessionSourceThroughTheHandler(t *testing.T) {
 	}
 }
 
-// TrustedSessionID, when it answers, ends the search: the session is resolved
+// The Caller's session, when there is one, ends the search: the session is resolved
 // from how the connection arrived, and a header naming another session — or
 // the process chain, or affinity — must not override it. vmcontrol's registry
 // tests drive the same seam end to end; this pins the resolution itself.
-func TestTrustedSessionIDOverridesEveryOtherSource(t *testing.T) {
+func TestCallerSessionOverridesEveryOtherSource(t *testing.T) {
 	store := session.New(5*time.Minute, 100, 0)
 	defer store.Close()
 	s := &Server{
 		Sessions:         store,
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader},
-		TrustedSessionID: func(r *http.Request) string {
-			if r.Header.Get("X-Which-VM") == "vm-a" {
-				return "trusted-sid"
-			}
-			return ""
-		},
 	}
 	agent := attribution.Proc{PID: 100, Start: 1}
 	store.Append("trusted-sid", pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest})
 
 	h := http.Header{}
 	h.Set(session.ClaudeCodeSessionHeader, "header-sid")
-	h.Set("X-Which-VM", "vm-a")
 	pctx := &pipeline.Context{}
-	if sid := s.hydrateSession(pctx, s.trustedSessionOf(&http.Request{Header: h}), h, []attribution.Proc{agent}, nil); sid != "trusted-sid" {
+	if sid := s.hydrateSession(pctx, "trusted-sid", h, []attribution.Proc{agent}, nil); sid != "trusted-sid" {
 		t.Fatalf("session %q, want the trusted trusted-sid", sid)
 	}
 	if pctx.Session == nil || pctx.Session.ID != "trusted-sid" {
@@ -95,11 +88,9 @@ func TestTrustedSessionIDOverridesEveryOtherSource(t *testing.T) {
 		t.Errorf("source %q/%q, want connection with no header named", pctx.SessionSource, pctx.SessionHeader)
 	}
 
-	// A request the hook does not claim falls through to the old resolution
-	// unchanged.
-	h.Del("X-Which-VM")
+	// A request with no Caller falls through to the old resolution unchanged.
 	pctx = &pipeline.Context{}
-	if sid := s.hydrateSession(pctx, s.trustedSessionOf(&http.Request{Header: h}), h, nil, nil); sid != "header-sid" {
+	if sid := s.hydrateSession(pctx, "", h, nil, nil); sid != "header-sid" {
 		t.Fatalf("unclaimed request: session %q, want header-sid", sid)
 	}
 	if pctx.SessionSource != pipeline.SessionSourceHeader {
@@ -157,7 +148,7 @@ func TestChainSessionOverridesAChildsOwnSession(t *testing.T) {
 	}
 	pctx := &pipeline.Context{}
 	hAgent := named("claude-1")
-	s.hydrateSession(pctx, s.trustedSessionOf(&http.Request{Header: hAgent}), hAgent, []attribution.Proc{agent, shell}, nil)
+	s.hydrateSession(pctx, "", hAgent, []attribution.Proc{agent, shell}, nil)
 	store.Append("claude-1", pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest})
 	if pctx.ChainSession != "" {
 		t.Errorf("agent: ChainSession %q, want none", pctx.ChainSession)
@@ -165,7 +156,7 @@ func TestChainSessionOverridesAChildsOwnSession(t *testing.T) {
 
 	pctx = &pipeline.Context{}
 	hChild := named("fresh")
-	sid := s.hydrateSession(pctx, s.trustedSessionOf(&http.Request{Header: hChild}), hChild, []attribution.Proc{child, shell, agent}, nil)
+	sid := s.hydrateSession(pctx, "", hChild, []attribution.Proc{child, shell, agent}, nil)
 	store.Append("fresh", pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest})
 	if sid != "fresh" || pctx.SessionSource != pipeline.SessionSourceHeader {
 		t.Fatalf("child: recorded under %q via %q, want fresh via header", sid, pctx.SessionSource)

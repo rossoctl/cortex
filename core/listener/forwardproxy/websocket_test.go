@@ -179,6 +179,12 @@ type wsHarness struct {
 
 func newWSHarness(t *testing.T, mode string, plugins ...pipeline.Plugin) *wsHarness {
 	t.Helper()
+	return newWSHarnessWith(t, mode, nil, plugins...)
+}
+
+// newWSHarnessWith is newWSHarness with hooks on the proxy's http.Server.
+func newWSHarnessWith(t *testing.T, mode string, hooks []func(*http.Server), plugins ...pipeline.Plugin) *wsHarness {
+	t.Helper()
 	origin, originCAPEM := newWSOrigin(t)
 	h := &wsHarness{store: session.New(5*time.Minute, 1000, 0), origin: origin}
 	t.Cleanup(h.store.Close)
@@ -229,7 +235,11 @@ func newWSHarness(t *testing.T, mode string, plugins ...pipeline.Plugin) *wsHarn
 		return inner(network, originAddr, 5*time.Second)
 	}
 	t.Cleanup(func() { dialTCP = inner })
-	h.proxy = httptest.NewServer(srv.Handler())
+	h.proxy = httptest.NewUnstartedServer(srv.Handler())
+	for _, hook := range hooks {
+		hook(h.proxy.Config)
+	}
+	h.proxy.Start()
 	t.Cleanup(h.proxy.Close)
 	return h
 }
