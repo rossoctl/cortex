@@ -153,7 +153,7 @@ func displayVersionOf(version, revision string) string {
 // The deprecated "claude-code" alias still dispatches (its case stays in main)
 // but is intentionally omitted here: it is no longer advertised in the usage
 // block or the unknown-subcommand hint. Use "configure claude-code" instead.
-var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "export", "import", "norecord", "experimental"}
+var dispatchableSubcommands = []string{"observe", "setup", "doctor", "uninstall", "update", "service", "configure", "exec", "server", "script", "tools", "pipeline", "pricing", "cost", "report", "export", "import", "norecord", "experimental"}
 
 // unknownCommandMessage is the error for an unrecognised first argument.
 //
@@ -197,6 +197,7 @@ Usage:
   cortex pipeline <action>   the plugin pipeline in effect: get
   cortex pricing             show the model rates in effect (--host <gateway>)
   cortex cost                what your agents have spent (--window today|month|7d|1h)
+  cortex report <action>     the viewer's panes as plain text: sessions, events
   cortex export              the archive as content-free NDJSON (--out, --session,
                              --since)
   cortex import              import agent transcripts into Cortex (--help)
@@ -428,6 +429,8 @@ func Main(prefix, args []string) int {
 		return runPricing(args[1:], os.Stdout, os.Stderr)
 	case "cost":
 		return runCost(args[1:], os.Stdout, os.Stderr)
+	case "report":
+		return runReport(args[1:], os.Stdout, os.Stderr)
 	case "export":
 		return runExport(args[1:], os.Stdout, os.Stderr)
 	case "import":

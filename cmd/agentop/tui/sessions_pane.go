@@ -245,6 +245,82 @@ func (m *model) rebuildSessionsTable() {
 	if c := m.sessionsTbl.Cursor(); c >= 0 && c < len(m.sessionRowIDs) {
 		prev = m.sessionRowIDs[c]
 	}
+	built := m.buildSessionsRows(sessionsLayout{bodyW: m.innerWidth()})
+	want, rows, ids, full := built.cols, built.rows, built.ids, built.full
+	q := m.searchQuery(paneSessions)
+	// ONLY WHEN THE HEADER ACTUALLY CHANGES. SetRows(nil)
+	// resets the viewport's offset, and this function runs on every poll — clearing
+	// unconditionally scrolled the picker back under the operator twice a second, which
+	// TestSessionsTable_PollRebuildKeepsScrollPosition exists to catch.
+	//
+	// When it does change, the rows go first: SetColumns renders whatever rows are loaded, so
+	// there must be none it could misread.
+	//
+	// Only a change of headings needs that. Loaded rows read the same under new widths and new
+	// heading padding (alignSessionsHeaders), so those keep the scroll position.
+	if old := m.sessionsTbl.Columns(); !sameColumns(old, want) {
+		if !slices.EqualFunc(old, want, func(a, b table.Column) bool { return headerTitle(a) == headerTitle(b) }) {
+			m.sessionsTbl.SetRows(nil)
+		}
+		m.sessionsTbl.SetColumns(want)
+	}
+	m.sessionsTbl.SetCellStyle(sessionsCellStyle(want, ids))
+	m.sessionsTbl.SetRows(rows)
+	m.sessionsTbl.SetSearch(q, full)
+	// Published with the rows they describe, never separately.
+	m.sessionRowIDs = ids
+
+	// Restore cursor position if possible. Through setCursorVisible: a restored row
+	// past the first screenful would otherwise land one line below the rendered
+	// window, leaving the pane with no highlight — see setCursorVisible.
+	if prev != "" {
+		for i, id := range ids {
+			if id == prev {
+				setCursorVisible(&m.sessionsTbl, i)
+				return
+			}
+		}
+	}
+	setCursorVisible(&m.sessionsTbl, 0)
+}
+
+// sessionsBuild is the sessions table one build produced: the header and the rows, made together.
+// ids is the session of each row, and full each row's text for the pane's search, nil while none
+// is set. keys is each row's figures, for a report's sort; only a whole build has them.
+type sessionsBuild struct {
+	cols []table.Column
+	rows []table.Row
+	ids  []string
+	full []table.SearchRow
+	keys []sessionKeys
+}
+
+// sessionsLayout is what buildSessionsRows builds for.
+type sessionsLayout struct {
+	// bodyW is the pane body's width. 0 asks for no fitting: every column the list asks for is
+	// seated, and none is dropped.
+	bodyW int
+	// whole is the report's form. Each cell the pane cuts to its column holds its full value
+	// instead, the value the pane's search reads, and the drawn cells are not padded. bodyW is 0.
+	whole bool
+	// every seats AGENT, SERVER and UNITS whatever the list holds, so a report can print or sort
+	// on a column the pane would not show.
+	every bool
+}
+
+// sessionKeys is a sessions row's figures as numbers, for `agentop report sessions --sort`: what
+// its UPDATED, EVENTS, TOKENS, COST, SAVED, UNITS and CTX(1M) cells show. A cell that shows "—"
+// or "cached" has 0, or the zero time.
+type sessionKeys struct {
+	updated                time.Time
+	events, tokens, prompt int
+	cost, saved, units     int64
+}
+
+// buildSessionsRows builds the sessions table l asks for: the header fitted to l.bodyW, and a row
+// for each listed session. The pane installs the result. `agentop report sessions` prints it.
+func (m *model) buildSessionsRows(l sessionsLayout) sessionsBuild {
+	bodyW, whole := l.bodyW, l.whole
 	now := m.clock()
 	// ONE FUNCTION SETS THE HEADER AND THE ROWS, and it is this one. They have to change
 	// together — the money columns come and go with the terminal width — and anything that
@@ -264,7 +340,6 @@ func (m *model) rebuildSessionsTable() {
 	// The gates measure SESSION at sessionIDWidth. A pending bucket's agent name widens it, so
 	// they are asked about the width left once that extra is taken out.
 	scope, project := m.sessionsScope(), m.sessionsProjectScope()
-	bodyW := m.innerWidth()
 	idW, gateW := m.sessionsIDWidth(scope, project, sessionsShowTitle(bodyW)), bodyW
 	if bodyW > 0 {
 		gateW = max(bodyW-(idW-sessionIDWidth), 1) // 0 would read as "no width yet"
@@ -291,8 +366,9 @@ func (m *model) rebuildSessionsTable() {
 	router, showServer := m.sessionsShowServer()
 	// AGENT and SERVER are asked for by what is listed, then dropped whole when the terminal has
 	// no room. Kept, so the search can still read a dropped one.
-	twoAgents := m.sessionsListTwoAgents(scope, project)
-	hasUnits := m.sessionsListHasUnits(scope, project)
+	twoAgents := l.every || m.sessionsListTwoAgents(scope, project)
+	hasUnits := l.every || m.sessionsListHasUnits(scope, project)
+	showServer = showServer || l.every
 	want := alignSessionsHeaders(fitTableColumns(withSessionsIDWidth(
 		sessionsColumnsWith(gateW, twoAgents, showServer, hasUnits, m.sessionsListHasCostAside(scope, project)), idW), bodyW))
 	unitsW := sessionsColumnWidth(want, unitsColumnTitle)
@@ -317,11 +393,15 @@ func (m *model) rebuildSessionsTable() {
 	var full, bucketFull []table.SearchRow
 	var bucketRows []table.Row
 	var bucketIDs []string
-	emit := func(id string, b rowBuilder) {
+	var keys, bucketKeys []sessionKeys
+	emit := func(id string, b rowBuilder, k sessionKeys) {
 		if _, _, ok := pendingBucket(id); ok {
 			bucketRows = append(bucketRows, b.row)
 			bucketIDs = append(bucketIDs, id)
 			bucketFull = append(bucketFull, b.searchRow())
+			if whole {
+				bucketKeys = append(bucketKeys, k)
+			}
 			return
 		}
 		rows = append(rows, b.row)
@@ -330,14 +410,35 @@ func (m *model) rebuildSessionsTable() {
 		// says in full.
 		ids = append(ids, id)
 		full = append(full, b.searchRow())
+		if whole {
+			keys = append(keys, k)
+		}
 	}
-	q := m.searchQuery(paneSessions)
+	q := ""
+	if !whole {
+		q = m.searchQuery(paneSessions)
+	}
+	newRow := func() rowBuilder {
+		if whole {
+			return newWholeRowBuilder()
+		}
+		return newRowBuilder(q != "")
+	}
+	// SESSION's full value. The pane's search reads a pending bucket's agent there, as its cell
+	// shows. A report prints the id for every row, a bucket's too, so no two rows print the same
+	// SESSION and each is one --session takes.
+	idFull := func(id string) string {
+		if whole {
+			return id
+		}
+		return sessionIDSearch(id)
+	}
 	folded := m.foldedFigures()
 	for _, s := range m.sessions {
 		if !m.sessionListed(s, scope, project) || foldedInto(s) != "" {
 			continue
 		}
-		b := newRowBuilder(q != "")
+		b := newRow()
 		// A session that asked not to be recorded starts with "(not recorded) ", an imported
 		// session's title with "(*) ", and a session that another session started with "↳ ".
 		// Plain text, not dim: the table cuts a cell by its bytes, and a style's escape bytes
@@ -345,9 +446,9 @@ func (m *model) rebuildSessionsTable() {
 		// mark, in its short form (sessionIDMark).
 		mark := sessionMark(s)
 		if idMark := sessionIDMark(s); showTitle || idMark == "" {
-			b.cut(sessionIDCell(s.ID, idW), func() string { return sessionIDSearch(s.ID) })
+			b.cut(sessionIDCell(s.ID, idW), func() string { return idFull(s.ID) })
 		} else {
-			b.cut(idMark+sessionIDCell(s.ID, idW-lipgloss.Width(idMark)), func() string { return sessionIDSearch(s.ID) })
+			b.cut(idMark+sessionIDCell(s.ID, idW-lipgloss.Width(idMark)), func() string { return idFull(s.ID) })
 		}
 		// s.Title straight off the summary, where sessionLabel reaches the same value by id
 		// through m.servedTitle. Two routes, equal only because they read the same slice —
@@ -383,7 +484,7 @@ func (m *model) rebuildSessionsTable() {
 		// handleStreamEvent also wrote this field, the cell flipped between the two on live
 		// traffic. The cached-only rows below use len(cached) because the server does not list
 		// those at all.
-		b.cell(padLeft(fmt.Sprintf("%d", s.EventCount), eventsW))
+		b.right(fmt.Sprintf("%d", s.EventCount), eventsW)
 		// The buckets folded into this session are its calls; their figures are its too.
 		if f, ok := folded[s.ID]; ok {
 			s.CostMicros, s.AvoidedMicros, s.TotalTokens = s.CostMicros+f.cost, s.AvoidedMicros+f.avoided, s.TotalTokens+f.tokens
@@ -408,7 +509,7 @@ func (m *model) rebuildSessionsTable() {
 		net := money.NetMicros(counts)
 		// COST is the session's requests plus its keep-alive pings on an API key (money.SpendMicros).
 		spend := money.SpendMicros(counts)
-		b.cell(padLeft(sessionTokens(s.TotalTokens, m.events[s.ID]), tokensW))
+		b.right(sessionTokens(s.TotalTokens, m.events[s.ID]), tokensW)
 		cost := func() string { return sessionCostCell(spend, counts, s.Saturated, noLimit, s.Currencies, true) }
 		saved := func() string { return sessionSavedCellIn(net, s.Saturated, noLimit, s.Currencies) }
 		if showMoney {
@@ -430,8 +531,11 @@ func (m *model) rebuildSessionsTable() {
 		// The server's published figure is merged with agentop's own — see sessionContextFor for
 		// why neither source dominates. It is what lets a row idle since before agentop attached
 		// draw a gauge on the first poll, with nothing opened.
-		b.cell(padLeft(contextGauge(m.sessionContextFor(s.ID, s.PromptContext), contextW), contextW))
-		emit(s.ID, b)
+		prompt := m.sessionContextFor(s.ID, s.PromptContext)
+		b.right(contextGauge(prompt, contextW), contextW)
+		emit(s.ID, b, sessionKeys{updated: s.UpdatedAt, events: s.EventCount,
+			tokens: sessionTokenCount(s.TotalTokens, m.events[s.ID]), prompt: prompt,
+			cost: spend, saved: net, units: s.AvoidedUnits - s.PenaltyUnits})
 	}
 	// Sessions whose events agentop still holds but the server no longer lists.
 	// Retaining the events (#870) is only half a fix if there is no row to
@@ -450,8 +554,8 @@ func (m *model) rebuildSessionsTable() {
 			continue
 		}
 		cached := m.events[id]
-		b := newRowBuilder(q != "")
-		b.cut(sessionIDCell(id, idW), func() string { return sessionIDSearch(id) })
+		b := newRow()
+		b.cut(sessionIDCell(id, idW), func() string { return idFull(id) })
 		// These rows exist precisely because the server no longer lists the session, so there
 		// is no summary to carry a served title. Harvested metadata outlives the listing, so
 		// the cell can still fill from that. Named constant rather than a bare "" so the
@@ -479,8 +583,8 @@ func (m *model) rebuildSessionsTable() {
 		// session, so there is no update time to report, and what a reader needs to know is
 		// that these events are local.
 		b.cell(cachedMarker)
-		b.cell(padLeft(fmt.Sprintf("%d", len(cached)), eventsW))
-		b.cell(padLeft(sessionTokens(0, cached), tokensW))
+		b.right(fmt.Sprintf("%d", len(cached)), eventsW)
+		b.right(sessionTokens(0, cached), tokensW)
 		if showMoney {
 			// No figures for a session the server no longer lists. agentop holds these
 			// events and never held their costs: the money is summed server-side from the
@@ -491,55 +595,26 @@ func (m *model) rebuildSessionsTable() {
 			b.cell(emptyCell)
 		}
 		if unitsW > 0 {
-			b.cell(padLeft(emptyCell, unitsW))
+			b.right(emptyCell, unitsW)
 		}
 		// These rows DO have a context, and it is the one case where agentop's cache is the only
 		// possible source: the server has forgotten the session, so nothing else could answer.
 		// It does not list these rows at all, so there is no summary and no published figure —
 		// hence the nil, which is the merge's identity.
-		b.cell(padLeft(contextGauge(m.sessionContextFor(id, nil), contextW), contextW))
-		emit(id, b)
+		prompt := m.sessionContextFor(id, nil)
+		b.right(contextGauge(prompt, contextW), contextW)
+		emit(id, b, sessionKeys{events: len(cached), tokens: sessionTokenCount(0, cached), prompt: prompt})
 	}
 	rows, ids = append(rows, bucketRows...), append(ids, bucketIDs...)
+	if whole {
+		keys = append(keys, bucketKeys...)
+	}
 	if q == "" {
 		full = nil
 	} else {
 		full = append(full, bucketFull...)
 	}
-	// ONLY WHEN THE HEADER ACTUALLY CHANGES. SetRows(nil)
-	// resets the viewport's offset, and this function runs on every poll — clearing
-	// unconditionally scrolled the picker back under the operator twice a second, which
-	// TestSessionsTable_PollRebuildKeepsScrollPosition exists to catch.
-	//
-	// When it does change, the rows go first: SetColumns renders whatever rows are loaded, so
-	// there must be none it could misread.
-	//
-	// Only a change of headings needs that. Loaded rows read the same under new widths and new
-	// heading padding (alignSessionsHeaders), so those keep the scroll position.
-	if old := m.sessionsTbl.Columns(); !sameColumns(old, want) {
-		if !slices.EqualFunc(old, want, func(a, b table.Column) bool { return headerTitle(a) == headerTitle(b) }) {
-			m.sessionsTbl.SetRows(nil)
-		}
-		m.sessionsTbl.SetColumns(want)
-	}
-	m.sessionsTbl.SetCellStyle(sessionsCellStyle(want, ids))
-	m.sessionsTbl.SetRows(rows)
-	m.sessionsTbl.SetSearch(q, full)
-	// Published with the rows they describe, never separately.
-	m.sessionRowIDs = ids
-
-	// Restore cursor position if possible. Through setCursorVisible: a restored row
-	// past the first screenful would otherwise land one line below the rendered
-	// window, leaving the pane with no highlight — see setCursorVisible.
-	if prev != "" {
-		for i, id := range ids {
-			if id == prev {
-				setCursorVisible(&m.sessionsTbl, i)
-				return
-			}
-		}
-	}
-	setCursorVisible(&m.sessionsTbl, 0)
+	return sessionsBuild{cols: want, rows: rows, ids: ids, full: full, keys: keys}
 }
 
 // cachedOnlySessionIDs lists sessions agentop has events for that the server's
@@ -829,8 +904,17 @@ func relTime(now, t time.Time) string {
 // the server returned zero (older authbridge server without token
 // aggregation). Returns "—" when neither source has data.
 func sessionTokens(serverTotal int, cached []pipeline.SessionEvent) string {
+	total := sessionTokenCount(serverTotal, cached)
+	if total == 0 {
+		return "—"
+	}
+	return formatCompact(float64(total))
+}
+
+// sessionTokenCount is the count sessionTokens shows, 0 when it shows "—".
+func sessionTokenCount(serverTotal int, cached []pipeline.SessionEvent) int {
 	if serverTotal > 0 {
-		return formatCompact(float64(serverTotal))
+		return serverTotal
 	}
 	var total int
 	for i := range cached {
@@ -842,10 +926,7 @@ func sessionTokens(serverTotal int, cached []pipeline.SessionEvent) string {
 		}
 		total += cached[i].Inference.TotalTokens
 	}
-	if total == 0 {
-		return "—"
-	}
-	return formatCompact(float64(total))
+	return total
 }
 
 // selectedSessionID returns the cursor row's session ID, or "".
