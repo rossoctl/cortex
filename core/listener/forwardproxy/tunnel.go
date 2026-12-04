@@ -191,7 +191,7 @@ func (s *Server) refuseMisdirected(w http.ResponseWriter, r *http.Request, pctx 
 	}
 	pctx.Host = r.URL.Host
 	chain := s.clientChain(r)
-	sid := s.attributeForRecording(pctx, s.trustedSessionOf(r), r.Header, chain, connProcOf(r.Context()))
+	sid := s.attributeForRecording(pctx, callerSessionID(r), r.Header, chain, connProcOf(r.Context()))
 	pctx.OutboundSessionID = sid
 	if chain != nil {
 		defer s.touch(sid, chain)
@@ -271,6 +271,11 @@ const connectDialTimeout = 10 * time.Second
 // trust path. CONNECT targets are opaque externals (LiteMaaS, Bedrock,
 // GitHub API, etc.) where the agent's existing TLS is the right answer.
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	// The connection's binding first: a refused CONNECT is not counted and dials nothing.
+	r, ok := s.admit(w, r, requestHost(r))
+	if !ok {
+		return
+	}
 	s.noteTunnel()
 	attribution.Strip(r.Header)
 	pctx := &pipeline.Context{
@@ -282,6 +287,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		Headers:   r.Header.Clone(),
 		StartedAt: time.Now(),
 	}
+	setCaller(pctx, r)
 	// At construction, as in serveOutbound: the gate plugins run on this CONNECT before
 	// recordTunnelOpened builds its event, so the pin is what keeps the tunnel row
 	// attributed to the agent that opened it.
@@ -290,7 +296,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// The connection's own answer, resolved once for this CONNECT — the egress
 	// refusal below is recorded before hydration, so it needs the same trusted
 	// sid the hydrated path gets (see serveOutbound's, same reasoning).
-	trusted := s.trustedSessionOf(r)
+	trusted := callerSessionID(r)
 
 	// Egress allow list (#1483): when on, an off-list CONNECT target is refused
 	// here — before the SkipHosts match, so a skip entry cannot exempt an
@@ -422,10 +428,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// plugin ran, so there is nothing to attribute them to.
 	tl := s.newTunnelLog(pctx, skipped)
 	tl.conn = connProcOf(r.Context())
-	// Kept for AdoptBridgedRequest: the requests this tunnel decrypts are parsed
-	// fresh and inherit nothing from here, so a connection-derived identity has
-	// to be re-stamped from the CONNECT onto each of them.
-	tl.connect = r
+	// The requests this tunnel decrypts are parsed fresh and inherit nothing from
+	// here, so each carries the CONNECT's binding and is admitted on its own.
+	tl.binding, _ = pipeline.BindingFrom(r.Context())
 
 	// Plain TCP dial. See package-level comment on why mTLS doesn't
 	// apply here. r.Host on a CONNECT carries "host:port" already.
@@ -755,10 +760,9 @@ type tunnelLog struct {
 	// conn is the CONNECT's client process slot, handed to the requests a bridged tunnel
 	// decrypts; nil off the CONNECT path.
 	conn *attribution.Memo
-	// connect is the CONNECT request itself, kept for AdoptBridgedRequest so a
-	// listener that derived identity from the accepting connection can stamp it
-	// onto each decrypted request too. nil off the CONNECT path.
-	connect *http.Request
+	// binding is the CONNECT's connection binding, handed to each request the tunnel
+	// decrypts. nil off the CONNECT path and on a connection with no binding.
+	binding pipeline.Binding
 	// program is the client's program when the bridge rules named it, nil when they did
 	// not. bridgeServe records a handshake's failure against it when set and against the
 	// host when not, which is what the transparent listener and a nameless client get.

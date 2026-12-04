@@ -63,6 +63,12 @@ type bridgeScene struct {
 
 func newBridgeScene(t *testing.T, store *session.Store, procs *fakeProcs, configure ...func(*Server)) *bridgeScene {
 	t.Helper()
+	return newBridgeSceneWith(t, store, procs, nil, configure...)
+}
+
+// newBridgeSceneWith is newBridgeScene with hooks on the proxy's http.Server.
+func newBridgeSceneWith(t *testing.T, store *session.Store, procs *fakeProcs, hooks []func(*http.Server), configure ...func(*Server)) *bridgeScene {
+	t.Helper()
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("OK"))
 	}))
@@ -97,7 +103,7 @@ func newBridgeScene(t *testing.T, store *session.Store, procs *fakeProcs, config
 		for _, c := range configure {
 			c(s)
 		}
-	})
+	}, hooks...)
 	return sc
 }
 

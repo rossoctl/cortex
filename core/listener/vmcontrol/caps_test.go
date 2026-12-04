@@ -27,7 +27,6 @@ func newCappedStack(t *testing.T, limits Limits) (*Registry, *captureSink) {
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, limits), sink
