@@ -76,6 +76,7 @@ jobs:
       notes: ${{ steps.paths.outputs.notes }}
       promote: ${{ steps.paths.outputs.promote }}
       linkage: ${{ steps.paths.outputs.linkage }}
+      hostegressdriver: ${{ steps.paths.outputs.hostegressdriver }}
       central: ${{ steps.paths.outputs.central }}
       moca: ${{ steps.paths.outputs.moca }}
     steps:
@@ -123,6 +124,7 @@ jobs:
           want notes '^scripts/release_notes'
           want promote '^scripts/release_promote|^\.github/workflows/release-'
           want linkage '^scripts/check-gateway-linkage'
+          want hostegressdriver '^scripts/check-hostegress-driver'
           want central '^deploy/central/'
           want moca '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags|scripts/moca-conformance)/'
           # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
@@ -845,6 +847,20 @@ jobs:
 
       - name: Run check-gateway-linkage.sh tests
         run: sh scripts/check-gateway-linkage_test.sh
+
+  # check-hostegress-driver.sh runs only at release time, so without this job a
+  # regression in it would show only on a release.
+  hostegress-driver-script:
+    name: check-hostegress-driver.sh tests
+    needs: changes
+    if: needs.changes.outputs.hostegressdriver == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Run check-hostegress-driver.sh tests
+        run: sh scripts/check-hostegress-driver_test.sh
 
   # moca's egress conformance suite against the hostegress build (.github/CLAUDE.md).
   moca-conformance:
