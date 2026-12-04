@@ -764,6 +764,9 @@ func TestPortableUpdate_BeforeTheFirstRunLeavesNoDirectory(t *testing.T) {
 		f.provenanceErr = c.err
 		var out, errOut strings.Builder
 		runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut)
+		if want := "replaces " + self; !strings.Contains(out.String(), want) {
+			t.Errorf("%s: --to installed without naming the binary it replaces (want %q):\n%s", c.name, want, out.String())
+		}
 		if _, err := os.Lstat(filepath.Join(run, portable.DirName)); err == nil {
 			ents, _ := os.ReadDir(filepath.Join(run, portable.DirName))
 			t.Errorf("%s before the first run left %s behind (%d entries), with no descriptor:\n%s%s",
@@ -947,6 +950,87 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 			}
 			if len(f.provenanceChecked) != 0 {
 				t.Errorf("an install was attempted through %s: %v", c.name, f.provenanceChecked)
+			}
+		})
+	}
+}
+
+// TestPortableUpdate_RefusesAnInstalledCortex. `cortex --portable` from an installed
+// cortex -- the one on PATH, or ~/.local/bin/cortex -- is the binary the install's service
+// runs. Updating it would replace it outside the portable directory and write
+// <install>-old beside it, so both the deliberate update and the startup offer refuse. A
+// downloaded cortex on neither updates as before. Real files, since the check compares
+// them with os.SameFile.
+func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
+	f.install(t)
+	portableFixedNow(t, now)
+	setPortableVersionForTest(t, "v1.1.0")
+	prevArgs, prevSelf := os.Args, portableSelfPathFn
+	t.Cleanup(func() { os.Args, portableSelfPathFn = prevArgs, prevSelf })
+
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	onPath := filepath.Join(root, "onpath")
+	nowhere := filepath.Join(root, "nowhere")
+	for _, d := range []string{filepath.Join(home, ".local", "bin"), onPath, nowhere, filepath.Join(root, "dl")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := proxyBinary
+	if runtime.GOOS == "windows" {
+		exe += ".exe" // what LookPath finds there
+	}
+	for _, c := range []struct {
+		name, self, path string
+		refused          bool
+	}{
+		{"the install.sh binary", filepath.Join(home, ".local", "bin", exe), nowhere, true},
+		{"the cortex on PATH", filepath.Join(onPath, exe), onPath, true},
+		{"a downloaded cortex", filepath.Join(root, "dl", exe), nowhere, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			writePortableScript(t, c.self, "installed")
+			t.Setenv("PATH", c.path)
+			run := t.TempDir()
+			t.Chdir(run)
+			os.Args = []string{proxyBinary}
+			self := c.self
+			portableSelfPathFn = func() string { return self }
+			f.provenanceChecked = nil
+
+			got := portableUpdateRefusal()
+			if (got != "") != c.refused {
+				t.Fatalf("portableUpdateRefusal() = %q, want refused=%v", got, c.refused)
+			}
+			if !c.refused {
+				return
+			}
+			if !strings.Contains(got, "cortex update") {
+				t.Errorf("the refusal does not point at `cortex update`: %s", got)
+			}
+			var out, errOut strings.Builder
+			if code := runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut); code != 1 {
+				t.Errorf("update of %s: exit %d, want 1\n%s%s", c.name, code, out.String(), errOut.String())
+			}
+			p := portable.PathsFor(filepath.Join(run, portable.DirName))
+			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+			if !strings.Contains(out.String(), "Update check skipped") {
+				t.Errorf("the startup offer ran for %s:\n%s", c.name, out.String())
+			}
+			if len(f.provenanceChecked) != 0 {
+				t.Errorf("an install was attempted over %s: %v", c.name, f.provenanceChecked)
+			}
+			if _, err := os.Lstat(self + "-old"); err == nil {
+				t.Errorf("the update wrote %s-old beside the installed binary", self)
 			}
 		})
 	}

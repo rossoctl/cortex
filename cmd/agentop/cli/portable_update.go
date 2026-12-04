@@ -226,11 +226,26 @@ func portableOfferable(ctx context.Context, self string, advise bool) (tag, why 
 // exec, viewer and update all act on an install. And a link to an INSTALLED cortex
 // (ln -s "$(command -v cortex)" ~/bin/cortex-portable) would replace the installed binary
 // under its running service. A copy has neither problem, so that is what this asks for.
+//
+// AN INSTALLED cortex is refused too, whatever it is called. `cortex --portable` from the
+// cortex on PATH -- the README's own spelling once cortex is installed -- resolves to the
+// binary the install's service runs. The update would replace it without install.sh,
+// leave the service running the old one from memory, and write <install>-old outside the
+// portable directory. The install's binary is the one the service resolves
+// (resolveServicePaths): the cortex on PATH, else ~/.local/bin/cortex. A downloaded
+// cortex that is on neither, the README's first example, updates as before.
 func portableUpdateRefusal() string {
+	self := portableSelfPath()
+	if install := portableInstalledBinary(self); install != "" {
+		return fmt.Sprintf("%s is the installed cortex (%s), the binary an install's service "+
+			"runs: an update here would replace it outside the portable directory, leave %s-old "+
+			"beside it, and leave a running service on the old binary. Run `cortex update` to "+
+			"update the install, or use a separate copy for portable mode (%s) and update that",
+			self, install, self, "cp "+portable.ShellWord(self)+" cortex-portable")
+	}
 	if !portable.IsPortableExecutable(os.Args[0]) {
 		return ""
 	}
-	self := portableSelfPath()
 	if portable.IsPortableExecutable(self) {
 		return ""
 	}
@@ -239,6 +254,30 @@ func portableUpdateRefusal() string {
 		"leave %s-old, which is not a portable binary, and if %s is an installed cortex it would "+
 		"replace that one. Use a copy instead of a link (%s), and update the copy",
 		link, self, self, self, portableLinkToCopy(link, self))
+}
+
+// portableInstalledBinary names where self is installed -- "the cortex on your PATH" or
+// ~/.local/bin/cortex -- or "" when self is neither. Compared with os.SameFile, so a link
+// on PATH to self, or a different spelling of the same path, is still the same file.
+func portableInstalledBinary(self string) string {
+	fi, err := os.Stat(self)
+	if err != nil {
+		return ""
+	}
+	if found, lerr := exec.LookPath(proxyBinary); lerr == nil {
+		if ofi, serr := os.Stat(found); serr == nil && os.SameFile(fi, ofi) {
+			return "the cortex on your PATH"
+		}
+	}
+	if home, herr := os.UserHomeDir(); herr == nil {
+		for _, name := range []string{proxyBinary, proxyBinary + ".exe"} {
+			at := filepath.Join(home, ".local", "bin", name)
+			if ofi, serr := os.Stat(at); serr == nil && os.SameFile(fi, ofi) {
+				return at
+			}
+		}
+	}
+	return ""
 }
 
 // portableInvokedPath is the absolute path of the file argv0 names -- the LINK itself,

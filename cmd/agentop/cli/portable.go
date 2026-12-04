@@ -437,6 +437,9 @@ download INSIDE the portable directory, so this command writes nothing outside i
 the binary it replaces - which it names before it does. Run before the first
 ` + "`cortex --portable`" + `, it removes the directory it staged in again.
 
+It refuses to replace an installed cortex (the cortex on PATH, or ~/.local/bin/cortex):
+that is the binary an install's service runs, and ` + "`cortex update`" + ` updates it.
+
 A portable binary has no package manager behind it, so a run also looks for a newer
 release about once a day (every 20h, stamped in ` + portable.UpdateStampFile + ` inside the
 directory) and OFFERS it. It never installs one unattended: --yes approves the directory
@@ -600,6 +603,12 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	// The stamp is written here too, so a successful deliberate update does not leave the
 	// next start asking about a release it has just installed -- but only into a
 	// directory that outlives this command.
+	if *to != "" || *force {
+		// Asked nothing, so said here: the usage promises the binary it replaces is named
+		// before it is replaced.
+		_, _ = fmt.Fprintf(stdout, "Installing %s replaces %s, keeping the old one beside it.\n",
+			tag, portableSelfPath())
+	}
 	if !created {
 		portableWriteStamp(p.Stamp)
 	}
