@@ -116,7 +116,7 @@ cd $DEV && env -u HTTPS_PROXY -u HTTP_PROXY \
 only thing the plugin talks to.
 
 `env -u HTTPS_PROXY` matters: if your shell routes through your everyday Cortex, evolve's own
-LLM calls would go through it too and show up as agent traffic in agentop.
+LLM calls would go through it too and show up as agent traffic in the viewer.
 
 **Look for** — the first start downloads a small embedding model, then:
 
@@ -177,12 +177,12 @@ echo '{"env":{"HTTPS_PROXY":"http://127.0.0.1:47700","NODE_EXTRA_CA_CERTS":"'$HO
 Because the config lives outside `~/.cortex`, Cortex treats it as not-a-local-install: the
 **session archive is off** (sessions live in memory only), so the dev build cannot write to
 your real archive. It does write to the shared cost ledger in `~/.cortex/cost`, so test runs
-count toward today's cost in agentop.
+count toward today's cost in the viewer.
 
 ## 5. Start the dev Cortex — terminal 2
 
 ```bash
-env -u HTTPS_PROXY -u HTTP_PROXY $CORTEX_SRC/bin/cortex --config $DEV/config.yaml
+env -u HTTPS_PROXY -u HTTP_PROXY $CORTEX_SRC/bin/cortex serve --config $DEV/config.yaml
 ```
 
 **Look for**, among the startup lines:
@@ -274,7 +274,7 @@ What each field tells you:
   turns reuse the identical block, so prompt caching keeps working.
 - `no_tools` — a Claude Code side call (session title, summary). Left alone on purpose.
 
-You can see the same in the TUI with `agentop observe -endpoint http://127.0.0.1:47701`
+You can see the same in the TUI with `cortex observe -endpoint http://127.0.0.1:47701`
 (detail pane of a request), and the plugin's counters with
 `curl -s --noproxy '*' 127.0.0.1:47701/v1/pipeline | jq -c '.outbound[] | select(.name=="evolve") | .metrics'`:
 

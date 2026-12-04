@@ -3,7 +3,7 @@
 Removes unused tool definitions from outbound inference requests.
 
 > **Deprecated on the local install.** On a laptop, put the prune list in the
-> `context-guru` entry, at `engine.components.toolfilter.remove`. `agentop setup`
+> `context-guru` entry, at `engine.components.toolfilter.remove`. `cortex setup`
 > moves an existing `tool-prune` list there (see
 > [the upgrade migrations](laptop-service.md#the-upgrade-migrations)). In
 > toolfilter, `mcp__<server>` removes every tool of that server. The plugin stays
@@ -16,7 +16,7 @@ agent will never call in a given deployment. The manifest is assembled by the
 client, so the proxy is the only place to trim it without changing every client.
 
 The verdict is entirely configuration. `remove` names the tools to drop; there
-is no learning, no state and no storage dependency. `agentop tools scan` proposes
+is no learning, no state and no storage dependency. `cortex tools scan` proposes
 a list, but the plugin only ever does what it was told.
 
 ## Configuration
@@ -55,12 +55,12 @@ nothing, whatever the policy, so filling the list is the single act that enables
 it:
 
 ```sh
-agentop tools scan --write ~/.cortex/config.yaml
+cortex tools scan --write ~/.cortex/config.yaml
 ```
 
 The config is hot-reloaded, so no restart — unless this adds the first context operator to a
 proxy that started without one. Under `accounting.enabled: auto` that turns accounting on,
-and the reload is refused until `agentop service restart` (the accountant is built at
+and the reload is refused until `cortex service restart` (the accountant is built at
 startup). A reload does rebuild the plugin and
 therefore **resets its counters** — the same as a process restart.
 
@@ -85,7 +85,7 @@ Two occasions worth it:
 
 ## Reading the metrics
 
-`agentop`'s plugin detail pane shows a `Metrics:` section (source:
+The viewer's plugin detail pane shows a `Metrics:` section (source:
 `GET /v1/pipeline`):
 
 ```text
@@ -136,7 +136,7 @@ The plugin reports each removed tool to Cortex's accountant as an operation
 (`pctx.ReportOps`). Once the response's usage is in, the accountant prices the
 change — its tokens by tier, from where the tool sat against the cache boundary
 — and `inference-parser` publishes the figure in the cost record's `avoided[]`
-(see [`pricing.md`](pricing.md#cost-records)). `agentop` only reads it. A model
+(see [`pricing.md`](pricing.md#cost-records)). The viewer only reads it. A model
 with no rate shows the token saving with no dollar figure rather than one priced
 at another model's rate. With accounting off (`accounting.enabled: false`) no
 saving is recorded.
@@ -176,7 +176,7 @@ Two consequences worth being blunt about:
 - **`$ saved` is gross.** It counts what the removed definitions would have cost.
   What the change caused — the re-written prefix after a list change — is the
   accountant's penalty, carried beside it as `penaltyUsd` on the record and
-  `penaltyMicros` in the totals, and never subtracted from it. agentop shows the
+  `penaltyMicros` in the totals, and never subtracted from it. The viewer shows the
   net (saved minus penalty), which may be negative.
 - **The re-warm is invisible exactly when it is paid.** Applying a list change
   hot-reloads the config, which rebuilds the plugin and resets its counters — so
@@ -210,7 +210,7 @@ aggregate:
   fold it into a cost total or a budget. A test in `core/cost/usage` asserts that the spend
   totals are unchanged by a saving's presence and that the saving still lands.
 
-Independent of `agentop`'s per-run stats pane, which resets when the plugin's counters do.
+Independent of the viewer's per-run stats pane, which resets when the plugin's counters do.
 The ledger does not: a window survives a proxy restart, while the per-session total is
 scoped to the events the store still holds, continues across a restart where a session
 archive runs, and resets where none does. Both are correct, and they answer different
@@ -220,7 +220,7 @@ questions — do not read one as a check on the other.
 
 **Dollars work out of the box**, but rates are **not** a tool-prune option any
 more. They live in the top-level `pricing:` section (see `plugin-catalog.md`),
-resolved by `core/cost/pricing`, so `$ saved` here, `/v1/usage` and `agentop` all price
+resolved by `core/cost/pricing`, so `$ saved` here, `/v1/usage` and the viewer all price
 the same request identically. The 12 rate knobs and the built-in family table that
 used to live on this plugin are gone.
 
@@ -291,7 +291,7 @@ hide the gap inside the priced denominator, which is how a saving silently vanis
 ## Where the list comes from
 
 ```sh
-agentop tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
+cortex tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
 ```
 
 It reads `~/.claude/projects/**/*.jsonl`, deduplicates tool calls by their
@@ -316,7 +316,7 @@ mode ran, so a figure is never ambiguous about the window behind it.
 tools that were *offered*. This is structural, not a defect: a
 configured-but-never-invoked tool leaves no trace. Two consequences:
 
-- The removal candidates are tools agentop knows Claude Code ships that you never
+- The removal candidates are tools `cortex` knows Claude Code ships that you never
   called — which is also where most of the wasted tokens sit.
 - A tool name the scan has never heard of is **kept**. Removing a tool the model
   needs is the harmful direction of failure; carrying a few extra definitions is

@@ -1,13 +1,13 @@
 # IBM Bob
 
-IBM Bob is a VS Code fork. `agentop configure bob` routes both the Bob editor and
+IBM Bob is a VS Code fork. `cortex configure bob` routes both the Bob editor and
 the `bob` shell command through Cortex. Cortex files every child task in its root
-task's session, so one Bob run shows as one session. `agentop import --agent bob`
+task's session, so one Bob run shows as one session. `cortex import --agent bob`
 adds Bob tasks from before Cortex.
 
 ## Use it
 
-1. Run `agentop configure bob enable`. One command does both halves: the editor's
+1. Run `cortex configure bob enable`. One command does both halves: the editor's
    `settings.json`, and a `bob` function in `~/.zshrc` or `~/.bashrc`. It shows
    every change and asks once. `--yes` skips the question. Off macOS, add
    `--settings PATH` with the path of Bob's `settings.json` to every
@@ -20,10 +20,10 @@ adds Bob tasks from before Cortex.
    and does not read the CA block.
 3. Open a new terminal and run `bob`. A terminal that was open before `enable`
    does not have the function.
-4. Check: run `agentop observe`, send one prompt, and see a row for Bob.
-   `agentop configure bob status` shows what is set. In a terminal that was open
+4. Check: run `cortex observe`, send one prompt, and see a row for Bob.
+   `cortex configure bob status` shows what is set. In a terminal that was open
    before `enable`, it says `not enabled`.
-5. Undo: run `agentop configure bob disable`. Quit Bob and reopen it. Then open a
+5. Undo: run `cortex configure bob disable`. Quit Bob and reopen it. Then open a
    new terminal: `bob` keeps working in shells that are already open.
 
 ## What you see
@@ -56,7 +56,7 @@ session, so one Bob run shows as one session.
 The two headers come from the client and Cortex does not authenticate them.
 Cortex uses them only to group rows, never to identify a principal.
 
-#### What agentop shows
+#### What the viewer shows
 
 - Each subagent is a block. The block is collapsed at first.
 - Each subtask is a section with the label `subtask <id>`, at its place in the
@@ -75,7 +75,7 @@ Cortex uses them only to group rows, never to identify a principal.
 
 ## Import history
 
-`agentop import --agent bob` adds the Bob tasks from before Cortex to the
+`cortex import --agent bob` adds the Bob tasks from before Cortex to the
 session history and the cost ledger. It reads `~/.bob/db/bob.db` through the
 `sqlite3` program, so `sqlite3` must be on `PATH`. It covers Bob Shell and Bob
 IDE, and it does not write to the database.
@@ -85,7 +85,7 @@ IDE, and it does not write to the database.
 - A turn keeps Bob's own cost.
 
 Flags and output:
-[`agentop import`](../../cmd/agentop/README.md#importing-agent-history-agentop-import).
+[`cortex import`](../../cmd/agentop/README.md#importing-agent-history-cortex-import).
 Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-laptop-only).
 
 ## Known issues
@@ -99,7 +99,7 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
 - **A symlink chain, a dangling link, or another shell gets no rc block.** Place
   the printed block yourself. See [Symlinks](#symlinks).
 - **`disable` declines a block "edited since it was written".** Remove the block
-  by hand. See [Typing `bob` instead of `agentop exec -- bob`](#typing-bob-instead-of-agentop-exec----bob-the-shell-half-of-agentop-configure-bob).
+  by hand. See [Typing `bob` instead of `cortex exec -- bob`](#typing-bob-instead-of-cortex-exec----bob-the-shell-half-of-cortex-configure-bob).
 - **Bob's traffic passes through unread.** Quit Bob and reopen it from the Dock or
   Spotlight, and check the rc file that your login shell reads. See
   [Trusting Cortex's CA without the keychain (macOS)](#trusting-cortexs-ca-without-the-keychain-macos).
@@ -121,9 +121,9 @@ Problems that all agents share are in [troubleshooting.md](../troubleshooting.md
 
 ## How it works (for developers)
 
-### Routing the IBM Bob editor through Cortex (`agentop configure bob`)
+### Routing the IBM Bob editor through Cortex (`cortex configure bob`)
 
-IBM Bob is a VS Code fork, so it reads the VS Code proxy setting. `agentop
+IBM Bob is a VS Code fork, so it reads the VS Code proxy setting. `cortex
 configure bob enable` writes it as a flat, top-level key in Bob's user settings,
 and on macOS one more key beside it:
 
@@ -149,9 +149,9 @@ worse than the setting is worth. `disable` takes the lines back out the same way
 so enable-then-disable returns the file byte-for-byte.
 
 ```sh
-agentop configure bob enable      # write the settings and the bob function (on macOS, also the CA block)
-agentop configure bob disable     # remove what enable wrote
-agentop configure bob status      # report, and act on nothing: the verdict, then one line per half
+cortex configure bob enable      # write the settings and the bob function (on macOS, also the CA block)
+cortex configure bob disable     # remove what enable wrote
+cortex configure bob status      # report, and act on nothing: the verdict, then one line per half
 ```
 
 `enable` and `disable` show every change and ask once before writing, keep a
@@ -159,7 +159,7 @@ agentop configure bob status      # report, and act on nothing: the verdict, the
 use:
 
 ```sh
-agentop configure bob enable --yes    # no prompt
+cortex configure bob enable --yes    # no prompt
 ```
 
 Declined at the prompt, they write nothing and exit **3**. With no terminal to ask
@@ -187,7 +187,7 @@ macOS `enable` makes two changes, and neither touches the keychain:
 - **`"http.systemCertificates": false`**, which leaves `fetch` on Node's default
   store. `enable` adds it only when the key is absent, and records that it did in
   `~/.cortex/bob-state.json`; a `true`, or any value you chose, is refused rather
-  than overwritten. `disable` removes it only when that record says agentop added
+  than overwritten. `disable` removes it only when that record says Cortex added
   it and it is still `false`, so a `false` you set yourself is never taken out.
 - **A block in your shell's rc file** that exports `NODE_EXTRA_CA_CERTS` for IBM
   Bob only. Started from the Dock or Spotlight, Bob has no terminal to inherit
@@ -206,7 +206,7 @@ macOS `enable` makes two changes, and neither touches the keychain:
   ```
 
   The file, and every rule for editing it, is in
-  [the shell half](#typing-bob-instead-of-agentop-exec----bob-the-shell-half-of-agentop-configure-bob):
+  [the shell half](#typing-bob-instead-of-cortex-exec----bob-the-shell-half-of-cortex-configure-bob):
   `~/.zshrc` for zsh, `~/.bashrc` for bash, followed through one symlink, written
   atomically, and removed by `disable` only when it is exactly what `enable`
   wrote. Any other shell, a dangling link, or a deeper chain gets the block
@@ -229,7 +229,7 @@ a root trusted *only* in the keychain (some company-internal CAs) fails from Bob
 extensions. Bob's own UI and webviews are Chromium, trust only the keychain, and
 are not affected by any of this: they stay passed through unread.
 
-An older agentop printed a `sudo security add-trusted-cert` command for the
+An older release printed a `sudo security add-trusted-cert` command for the
 System keychain instead. `disable` prints its undo — two commands, because
 `delete-certificate` alone leaves the admin-domain trust settings the add wrote:
 
@@ -241,7 +241,7 @@ sudo security delete-certificate -c authbridge-tls-bridge-ca \
 
 Off macOS, `enable` prints how to add `ca.crt` to the system trust store — the
 usual Debian and Fedora routes, saying plainly that the step depends on the
-distribution — because that needs `sudo` and agentop does not escalate on its own.
+distribution — because that needs `sudo` and `cortex` does not escalate on its own.
 It is `ca.crt`, the single bridge CA, and deliberately **not** the `bundle.crt`
 beside it, which holds every platform root as well.
 
@@ -257,7 +257,7 @@ only scheme `enable` writes. The loopback spellings are folded together
 while the settings file names `127.0.0.1`, and a hand-typed address must not be
 called someone else's proxy.
 
-That is not a record agentop keeps: ownership of `http.proxy` is re-decided from
+That is not a record Cortex keeps: ownership of `http.proxy` is re-decided from
 the value each time. `http.systemCertificates` is the exception — see
 [Trusting Cortex's CA without the keychain (macOS)](#trusting-cortexs-ca-without-the-keychain-macos).
 
@@ -276,7 +276,7 @@ before it does it.
 **Whether anything is listening is a separate question**, reported on its own
 line. A stopped Cortex is the normal state of a laptop and is not a verdict on the
 setting: the setting is right either way, and the answer to "nothing is listening"
-is `agentop service start`, not an edit here.
+is `cortex service start`, not an edit here.
 
 `http.proxy` governs VS Code's core networking and its extension host. An
 extension that bundles its own HTTP client can still go around it; this is the
@@ -300,9 +300,14 @@ Bob/User/settings.json`). Elsewhere `--settings PATH` is required rather than
 guessed — writing a proxy setting into a file nothing reads is a silent no-op,
 which is worse than a refusal that names the flag.
 
-### Typing `bob` instead of `agentop exec -- bob` (the shell half of `agentop configure bob`)
+### Typing `bob` instead of `cortex exec -- bob` (the shell half of `cortex configure bob`)
 
-`agentop exec -- bob` routes one invocation. `agentop configure bob enable`
+The rc block it writes says `agentop exec -- bob "$@"`. That text is frozen: `enable`,
+`status`, `disable` and `uninstall` match an existing block byte for byte, so changing
+it would make each of them report a block you already have as edited by hand. The shim
+runs `cortex`, so the block does the same thing.
+
+`cortex exec -- bob` routes one invocation. `cortex configure bob enable`
 makes that the meaning of `bob` in every new shell, by appending a delimited
 block to your rc file:
 
@@ -317,7 +322,7 @@ export CORTEX_BOBSHELL=1
 
 Bob is one agent with two faces, and `configure bob` configures both: the IBM Bob
 **editor** — a VS Code fork, so the lever is `http.proxy` in its `settings.json`
-([the editor half](#routing-the-ibm-bob-editor-through-cortex-agentop-configure-bob))
+([the editor half](#routing-the-ibm-bob-editor-through-cortex-cortex-configure-bob))
 — and the **shell integration**, a `bob` function in your rc file so typing `bob`
 at a prompt runs through Cortex. Both halves' changes are listed under ONE preview
 and confirmed by ONE prompt, and a write failure in one half does not stop the
@@ -347,7 +352,7 @@ non-interactive shells unless `expand_aliases` is set, and `"$@"` forwards
 arguments explicitly, so `bob "two words"` stays one argument.
 
 It cannot recurse into itself, which is why there is no machinery to resolve
-the real binary past the function. `agentop exec` runs the `bob` binary as a child
+the real binary past the function. `cortex exec` runs the `bob` binary as a child
 process, and that process never reads your rc file, so the `bob` inside the body
 is always the one on `PATH`.
 
@@ -361,7 +366,7 @@ The basename of `$SHELL` picks it, and only these two:
 | …`/bash` | `~/.bashrc` |
 | anything else, or unset | nothing is written — `enable` prints the block for you to place, `disable` tells you which block to delete |
 
-That is the whole rule. `agentop` does not work out whether your shell will be a
+That is the whole rule. `cortex` does not work out whether your shell will be a
 login or a non-login shell, or which of zsh's four startup files you meant,
 because being wrong about it writes a block into a file nothing reads and
 leaves you with no reason to look there.
@@ -405,7 +410,7 @@ it — including a **non-interactive** subshell or a script, which does not read
 your startup file and therefore has no `bob` function at all. There, `bob` is the
 plain binary and Cortex is not in the path of the call, while the variable still
 says `1`. `status` cannot tell the two apart: the shell's function table lives in
-that shell's memory and is never exported, so `agentop`, as a child process, cannot
+that shell's memory and is never exported, so `cortex`, as a child process, cannot
 see it. To settle it in a particular shell, ask that shell: `type bob` says
 `bob is a function` when the function is live, and names a file when it is not.
 

@@ -3,7 +3,7 @@
 Two sidecar binaries, `cortex` and `cortex-envoy`, plus the `agentop` shim.
 The table below shows which are published.
 
-`cortex` carries the agentop commands as well: `cortex <command>` runs
+`cortex` carries the commands as well: `cortex <command>` runs
 [`agentop/cli`](agentop/cli/), the TUI and the setup, service, doctor, update,
 configure, cost and export commands. `agentop` is a small shim that execs
 `cortex "$@"`, so every existing `agentop …` command, script and service unit
@@ -42,8 +42,8 @@ has no Go code — only the image's `Dockerfile`, `entrypoint.sh` and the
 with `../agentop`, as it does `core`: CI and the Dockerfiles build with `GOWORK=off`,
 where only the replace resolves it.
 
-The agentop commands add about 9 MB to every `cortex` build, the images included —
-mostly `sigstore-go`, which `agentop update` uses to verify a release's provenance.
+The commands add about 9 MB to every `cortex` build, the images included —
+mostly `sigstore-go`, which `cortex update` uses to verify a release's provenance.
 Against that, a laptop installs one 74 MB binary and a 2 MB shim instead of 65 MB plus
 25 MB. The images carry the authbridge
 binary and — for the envoy variant — the Envoy proxy itself. There is
@@ -95,7 +95,7 @@ Every `cortex` build sends systemd `READY=1` once it serves, when
 | 8083 | Transparent inbound listener (`inbound_interception: transparent`) |
 | 9091 | Health (`listener.health_addr`) |
 | 9093 | Stats / config inspection |
-| 9094 | Session Events API (consumed by `agentop`) |
+| 9094 | Session Events API (consumed by `cortex observe`) |
 
 `8080` and `8083` are mutually exclusive: `inbound_interception` picks one
 inbound mechanism, and the preset fills only that one's address.
@@ -150,7 +150,7 @@ local single-host setups typically pin them all to `127.0.0.1`. `cortex
 ## Choosing a binary
 
 - **Default deployment**: use `cortex`. No Envoy, observable via
-  agentop. Cooperative egress (HTTP_PROXY) needs no iptables; the always-on
+  `cortex observe`. Cooperative egress (HTTP_PROXY) needs no iptables; the always-on
   `enforce-redirect` egress guard and the opt-in transparent inbound listener
   both use [`proxy-init`](../deploy/proxy-init/).
 - **Need ambient/transparent interception via Envoy**: use
@@ -159,7 +159,7 @@ local single-host setups typically pin them all to `127.0.0.1`. `cortex
 - **Size-constrained, no protocol-aware events needed**: use the
   `authbridge-lite` image — the `cortex` binary built with the
   `lite` profile from `scripts/profile-tags` (a sidecar
-  minimum). Same listener layout, but without parsers/OPA — agentop
+  minimum). Same listener layout, but without parsers/OPA — the viewer
   will only see denial events and basic auth-level invocations, not
   full A2A/MCP/Inference protocol context.
 

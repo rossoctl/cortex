@@ -21,15 +21,15 @@ end of the outbound pipeline. That slot runs each executable file in
 The installed binary carries more plugins: the `full` profile. A plugin runs only
 when the pipeline names it. To turn a plugin on, use one of these:
 
-- `agentop script install <name>` adds a shipped script plugin.
-  `agentop script list` shows them. See
-  [`agentop script`](../cmd/agentop/README.md#installing-a-bundled-script-plugin-agentop-script).
-- `agentop server add` and `agentop server use` turn on
+- `cortex script install <name>` adds a shipped script plugin.
+  `cortex script list` shows them. See
+  [`cortex script`](../cmd/agentop/README.md#installing-a-bundled-script-plugin-cortex-script).
+- `cortex server add` and `cortex server use` turn on
   [`inference-router`](#inference-router).
 - Edit `~/.cortex/config.yaml`. Cortex reloads a pipeline change, so you do not
   restart it.
 
-This is the `pipeline:` block that `cortex --local --write-config` writes to
+This is the `pipeline:` block that `cortex serve --local --write-config` writes to
 `~/.cortex/config.yaml`, without its comments:
 
 ```yaml
@@ -47,7 +47,7 @@ pipeline:
 ```
 
 The default config has no `toolfilter` block. To stop sending some tool
-definitions, run `agentop tools scan --write ~/.cortex/config.yaml`. It adds the
+definitions, run `cortex tools scan --write ~/.cortex/config.yaml`. It adds the
 list under `components: toolfilter: remove:`. A `toolfilter` block replaces the
 preset's own block, so under preset `ultrahigh` the block needs `defer: auto`
 too. `--write` adds it for you. Do not add an empty `toolfilter` block by hand.
@@ -129,7 +129,7 @@ record. See [`inference-parser-plugin.md`](inference-parser-plugin.md).
 
 ## `inference-router`
 
-Keeps each session on the server that it started on. `agentop server` manages it.
+Keeps each session on the server that it started on. `cortex server` manages it.
 See [`inference-router-plugin.md`](inference-router-plugin.md).
 
 ## `jwt-validation`

@@ -48,7 +48,7 @@ get to port 4000 can use your server key.
 ## Add it to the router
 
 ```sh
-agentop server add --main <word> --helper <word> \
+cortex server add --main <word> --helper <word> \
   --api anthropic-messages=/v1/messages <name> http://127.0.0.1:4000
 ```
 

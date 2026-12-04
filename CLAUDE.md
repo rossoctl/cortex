@@ -36,8 +36,8 @@ git diff --no-index CLAUDE.md .claude/worktrees/<topic>/CLAUDE.md
 
 **Worktrees do not isolate the running Cortex.** All sessions share one
 `~/.cortex/config.yaml` and one proxy on `:47600`, and every session's `HTTPS_PROXY`
-points at that proxy. `agentop service restart` and `make dev-install` restart the proxy and
-cut every attached session. `agentop setup`, `agentop service install` and
+points at that proxy. `cortex service restart` and `make dev-install` restart the proxy and
+cut every attached session. `cortex setup`, `cortex service install` and
 `scripts/install.sh` (which runs `agentop setup`) can restart it when they have something
 to change. Coordinate before you run any of them.
 
@@ -57,6 +57,12 @@ string outside `docs/superpowers/` (old records there are frozen, but
 new plans and specs still go there) is a mistake. The exceptions are code that removes a
 pre-rename binary, and the v0.4 file name `kagenti-extensions_<ver>_checksums.txt` that
 install-stats still counts.
+
+The commands are now top-level `cortex` commands - `cortex doctor`, `cortex import`,
+`cortex serve` - so new text says `cortex <command>`, not `agentop <command>`.
+`agentop` stays as the name of the shim that execs `cortex`, and as a frozen name on
+disk (`~/.cortex/agentop-config.yaml`, `AGENTOP_*`, the released tarball, the rc-file
+markers); those keep it.
 
 AuthBridge → Cortex is partial on purpose. Say **Cortex** for the product and its binaries
 (`cortex`, `cortex-envoy`, `cortex-cpex`). Say **AuthBridge** for the injected sidecar

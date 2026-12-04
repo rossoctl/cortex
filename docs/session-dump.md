@@ -3,7 +3,7 @@
 > **On a laptop the proxy now keeps sessions itself.** A local install writes every
 > session to `~/.cortex/sessions` ([#901](https://github.com/rossoctl/cortex/issues/901);
 > see [the laptop guide](laptop-service.md#session-history-is-kept-in-cortexsessions)),
-> so a restart no longer loses them, and agentop keeps listing them. This script is still
+> so a restart no longer loses them, and the viewer keeps listing them. This script is still
 > how you get sessions *out* as files. It is also the only way to keep anything from a
 > cluster sidecar, which has no archive. A whole dump covers the sessions in memory.
 > `--session <id>` also reaches a session that only the archive holds, because the
@@ -15,7 +15,7 @@ walks the [Session Events API](session-api.md) and writes what is
 currently resident to files.
 
 Use it for three things. Keep a session past a restart. Hand traffic to someone who
-cannot reach the proxy. Analyse many sessions at once. The `agentop` TUI shows none of
+cannot reach the proxy. Analyse many sessions at once. The viewer shows none of
 these.
 
 It is a snapshot tool, not storage. Two limits follow. It captures only what the store
@@ -31,12 +31,12 @@ and when. Read one before it goes anywhere the traffic pattern itself is sensiti
 
 ## Install
 
-`scripts/install.sh` fetches it with the release. `agentop setup` installs it next to
+`scripts/install.sh` fetches it with the release. `cortex setup` installs it next to
 `agentop` and `cortex`, as `~/.local/bin/cortex-session-dump`. Any install from the first
 release after this change therefore has it.
 
 The fetch is never fatal. If it fails, the installer warns you and installs the rest. `make dev-install` installs only
-the two binaries it builds, and `agentop uninstall` removes all three. Check with:
+the two binaries it builds, and `cortex uninstall` removes all three. Check with:
 
 ```sh
 cortex-session-dump --help
@@ -208,7 +208,7 @@ Distinct from session data, and often what you actually want:
 | Active config | `~/.cortex/config.yaml` | `kubectl get cm authbridge-runtime-config -o yaml` |
 | Config as loaded | `curl 127.0.0.1:47602/config` | `curl <pod>:9093/config` |
 | Hot-reload status | `curl 127.0.0.1:47602/reload/status` | `curl <pod>:9093/reload/status` |
-| Live session view | `agentop` | `agentop` (picks a pod, port-forwards for you) |
+| Live session view | `cortex observe` | `cortex observe` (picks a pod, port-forwards for you) |
 
 The stats port is `47602` on a laptop install and `9093` in-cluster, mirroring
 the session API's `47601` / `9094` split.

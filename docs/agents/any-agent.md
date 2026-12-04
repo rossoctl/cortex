@@ -1,38 +1,38 @@
 # Any other agent
 
 Some agents and tools have no settings file of their own, for example `curl`,
-`python`, `node` and test suites. For these, `agentop exec` sends one child process
-through Cortex. agentop then shows the requests of that process. See also the
+`python`, `node` and test suites. For these, `cortex exec` sends one child process
+through Cortex. The viewer then shows the requests of that process. See also the
 [supported agents table](../../README.md#supported-agents).
 
 ## Use it
 
-1. Run the command through `agentop exec`. Everything after `--` passes through as you type it:
+1. Run the command through `cortex exec`. Everything after `--` passes through as you type it:
    ```sh
-   agentop exec -- curl -sv https://api.anthropic.com/v1/messages
-   agentop exec -- claude --dangerously-skip-permissions
-   agentop exec -- bob
+   cortex exec -- curl -sv https://api.anthropic.com/v1/messages
+   cortex exec -- claude --dangerously-skip-permissions
+   cortex exec -- bob
    ```
 2. You do not restart anything. The environment applies only to that child process.
    Cortex must run, and its TLS bridge must be enabled.
-3. Check: run `agentop observe`, run the command, and see its row.
-4. Undo: there is nothing to undo. `agentop exec` changes no file and exports nothing
+3. Check: run `cortex observe`, run the command, and see its row.
+4. Undo: there is nothing to undo. `cortex exec` changes no file and exports nothing
    to your shell.
 5. To see the variables without running a command, use `--print`:
    ```sh
-   agentop exec --print                 # shell-quoted export lines
-   eval "$(agentop exec --print)"       # or apply them to the current shell
+   cortex exec --print                 # shell-quoted export lines
+   eval "$(cortex exec --print)"       # or apply them to the current shell
    ```
 
 ## Known issues
 
-- **agentop prints `note: … does not exist yet — Cortex writes it on first start`.**
+- **`cortex` prints `note: … does not exist yet — Cortex writes it on first start`.**
   Cortex has not started yet, so `ca.crt` does not exist. `exec` still runs the
   command and says so, but leaves the four replacing variables unset — the child
   keeps its own public roots and only bridged hosts fail, rather than losing all
   trust to a bundle with no bridge CA in it. Fix: start Cortex once
-  (`agentop service start`), then run the command again.
-- **agentop refuses with `has no enabled TLS bridge (tls_bridge.mode must be
+  (`cortex service start`), then run the command again.
+- **`cortex` refuses with `has no enabled TLS bridge (tls_bridge.mode must be
   "enabled")` or `has no tls_bridge.ca_dir`.** The TLS bridge is not enabled. Fix:
   set both `tls_bridge.mode: enabled` and `tls_bridge.ca_dir`, then restart Cortex.
   See [Requirements](#requirements) for the reason.
@@ -41,9 +41,9 @@ For problems that all agents share, see [Troubleshooting](../troubleshooting.md)
 
 ## How it works (for developers)
 
-### Running one command through Cortex (`agentop exec`)
+### Running one command through Cortex (`cortex exec`)
 
-`agentop configure claude-code enable` works because Claude Code has a settings
+`cortex configure claude-code enable` works because Claude Code has a settings
 file: the variables can be written once and reach every session on the machine,
 background agents included. Nothing else has that. `curl`, `python`,
 `node`, `gh` and your test suite read the process environment and nothing
@@ -51,11 +51,11 @@ else, and the usual workaround — exporting `HTTPS_PROXY` in your shell —
 leaks into every unrelated command in that terminal until you remember to
 unset it.
 
-`agentop exec` scopes the routing to a single child process. The examples are in
+`cortex exec` scopes the routing to a single child process. The examples are in
 [Use it](#use-it).
 
-Everything after `--` is passed through exactly as typed. agentop never
-parses it, so the command's own flags need no escaping — even ones agentop
+Everything after `--` is passed through exactly as typed. `cortex` never
+parses it, so the command's own flags need no escaping — even ones `cortex`
 also has, like `--print`.
 
 ### The variables
@@ -84,7 +84,7 @@ The CA names split two ways, and the difference matters. `NODE_EXTRA_CA_CERTS`
 pointing them at `ca.crt` would leave the child trusting the bridge and nothing
 else — breaking every host the bridge does not terminate. They get `bundle.crt`
 instead, which Cortex writes beside `ca.crt` on startup (bridge CA + platform
-roots). These are the same values `agentop configure claude-code enable` writes
+roots). These are the same values `cortex configure claude-code enable` writes
 into `settings.json`; `exec` reuses that derivation rather than repeating it, so
 the two commands cannot disagree.
 
@@ -111,40 +111,40 @@ same Cortex. Nothing is exported to your shell and no file is modified.
 
 ### Exit status and signals
 
-agentop exits with the child's status (127 if the command was not found,
+`cortex` exits with the child's status (127 if the command was not found,
 128+signum if it was killed), so it is safe in a pipeline or a Makefile.
 Keyboard signals (Ctrl-C) reach the child directly through the shared
-process group; a signal aimed at agentop itself — `timeout 30 agentop exec
+process group; a signal aimed at `cortex` itself — `timeout 30 cortex exec
 -- …`, a CI runner, systemd — is relayed to the child, so it is not left
 orphaned with the injected environment.
 
 ### --print
 
-`agentop exec --print` shows the variables without running anything. The commands
+`cortex exec --print` shows the variables without running anything. The commands
 are in [Use it](#use-it).
 
 `--print` emits paths only — it writes nothing. `bundle.crt` and `ca.crt` are
 created by Cortex itself on first start, so the exported paths keep resolving
-long after agentop exits, which is what makes the `eval` form usable.
+long after `cortex` exits, which is what makes the `eval` form usable.
 
 `--print` takes no command, and no `--`: it is a complete request on its own.
-Both `agentop exec --print -- curl …` and a bare `agentop exec --print --` are usage
+Both `cortex exec --print -- curl …` and a bare `cortex exec --print --` are usage
 errors — the first asks for two different things at once, the second promises a
 command and supplies none. The paths `--print` hands out are meant to be kept,
-and are the same ones `agentop configure claude-code enable` writes into
+and are the same ones `cortex configure claude-code enable` writes into
 `settings.json`; running a command is the opposite, applying them to one process
 for its lifetime. Asking for both in one invocation is a contradiction about
-which you want, so agentop says so rather than picking one.
+which you want, so `cortex` says so rather than picking one.
 
 ### Requirements
 
 Requires an enabled TLS bridge — both `tls_bridge.mode: enabled` and
 `tls_bridge.ca_dir`. `mode: disabled` with a `ca_dir` set is a valid config,
 but the bridge then terminates nothing, so a CA would buy the child nothing
-while breaking its https; `agentop exec` refuses rather than inject either half
+while breaking its https; `cortex exec` refuses rather than inject either half
 of a setup that cannot work.
 
-`agentop configure claude-code enable` has the same requirement. It also refuses
+`cortex configure claude-code enable` has the same requirement. It also refuses
 `tls_bridge.mode: disabled` with a `ca_dir` set, because the bridge then terminates
 no TLS and the CA does nothing. It points its four replacing variables at
 `bundle.crt`, not at the bare `ca.crt`.

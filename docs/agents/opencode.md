@@ -3,12 +3,12 @@
 [OpenCode](https://opencode.ai/) is a supported agent. Cortex recognises its User-Agent,
 groups its traffic by OpenCode's session id and parses its inference.
 Its traffic leaves from one per-user background service, `opencode serve --service`,
-and not from the `opencode` you run. `agentop configure opencode` routes that service
+and not from the `opencode` you run. `cortex configure opencode` routes that service
 through Cortex and takes that out again.
 
 ## Use it
 
-1. Enable: `agentop configure opencode enable`. It writes the proxy and CA variables
+1. Enable: `cortex configure opencode enable`. It writes the proxy and CA variables
    into the service's own environment (`service.json`) through the OpenCode CLI. It
    shows the changes and asks first. `--yes` skips the question. If the service runs,
    `enable` restarts it once with `opencode service restart`. That interrupts every
@@ -16,17 +16,17 @@ through Cortex and takes that out again.
    fails, run `opencode service restart`.
 2. Start the agent: run `opencode` as usual. If the service is stopped, this starts it
    with the new environment.
-3. Check: run `agentop observe`, send one prompt, and see a row for OpenCode.
-   `agentop configure opencode status` shows what is set and what the running service
+3. Check: run `cortex observe`, send one prompt, and see a row for OpenCode.
+   `cortex configure opencode status` shows what is set and what the running service
    uses.
-4. Undo: `agentop configure opencode disable`. The same restart rule applies.
+4. Undo: `cortex configure opencode disable`. The same restart rule applies.
 
 ## What you see
 
 **Its own agent.** OpenCode's TUI, its service and its inference client all send the
 same User-Agent, `opencode/<channel>/<version>/<client>` (for example
 `opencode/latest/2.0.21/cli`). Cortex recognises it as `opencode` and takes the version
-from the field after the channel. OpenCode therefore gets its own row in agentop's
+from the field after the channel. OpenCode therefore gets its own row in the viewer's
 agents pane instead of sharing `Other`.
 
 **Its own sessions.** On its inference requests the service sends a session id
@@ -87,7 +87,7 @@ at a rate:
 
 **Tool pruning is unsupported.** The `tool-prune` plugin acts on any request whose path
 ends in `/v1/chat/completions` or `/v1/messages`, Zen's included, and removes the tools
-named in its `remove` list. That list comes from `agentop tools scan`, which reads only
+named in its `remove` list. That list comes from `cortex tools scan`, which reads only
 Claude Code's transcripts and proposes only Claude Code's built-in tool names, so nothing
 builds a list for OpenCode. A list written by hand would be applied to OpenCode's
 requests; that was not tested.
@@ -101,7 +101,7 @@ without being recorded once the service has named a session. Before that, they a
 recorded. See
 [How traffic is grouped into sessions](../laptop-service.md#how-traffic-is-grouped-into-sessions).
 
-**Switching inference servers.** `agentop server use <name> --agent opencode`
+**Switching inference servers.** `cortex server use <name> --agent opencode`
 sends OpenCode's new sessions to that server, whatever provider is picked in
 OpenCode: its requests to OpenCode Zen (`/zen/v1/chat/completions`, `/messages`
 and `/responses`) or to any other provider are captured and sent to the server, so
@@ -109,7 +109,7 @@ nothing in `opencode.json` needs to change. OpenCode's own model choice goes fir
 a name the server refuses — every one of Zen's own, such as
 `nemotron-3.5-lightning-free` — is sent again, before OpenCode sees the refusal,
 with the server's `main` model for a request with tools and its `helper` model for
-one without, such as a title. OpenCode keeps showing the name it picked; agentop's
+one without, such as a title. OpenCode keeps showing the name it picked; the viewer's
 detail pane shows the model that answered. On a routed request the router puts the
 server's key in the `X-Api-Key` or `Authorization` header OpenCode sent, and adds
 `Authorization: Bearer <key>` when it sent neither. Zen's paid models are only
@@ -129,10 +129,10 @@ output limit lowered. The agent's own view of the conversation is not changed. S
 
 ## Import history
 
-`agentop import --agent opencode` adds the sessions that OpenCode keeps in
+`cortex import --agent opencode` adds the sessions that OpenCode keeps in
 `opencode.db` to Cortex's history and cost ledger. It needs the `sqlite3`
 program on `PATH`. Flags and output:
-[`agentop import`](../../cmd/agentop/README.md#importing-agent-history-agentop-import).
+[`cortex import`](../../cmd/agentop/README.md#importing-agent-history-cortex-import).
 
 ## Known issues
 
@@ -144,12 +144,12 @@ program on `PATH`. Flags and output:
   `pending:opencode@<pid>.<start>`, once one of them has identified the process as
   OpenCode by its User-Agent. The bucket is named for the topmost OpenCode process in
   the service's chain of parents, usually the service itself. The first session the
-  service names is linked to the bucket when the list is read, and agentop shows the
+  service names is linked to the bucket when the list is read, and the viewer shows the
   bucket's calls inside that session; the bucket itself is never renamed.
 - **Changing the service environment restarts the service.** When `enable` or `disable`
   changes it and the service is running, they restart it once, which interrupts every
   OpenCode session using it; an open OpenCode reconnects to it. Both say so first, and
-  ask unless given `--yes`. `agentop exec -- opencode` reaches the service only when
+  ask unless given `--yes`. `cortex exec -- opencode` reaches the service only when
   that command starts it, because the service keeps the environment it started with
   ([Enable and revert](#enable-and-revert)).
 - **Probes of local model servers that are not running.** The service probes local model
@@ -161,7 +161,7 @@ program on `PATH`. Flags and output:
   `/v1/usage`'s errors.
 - **`X-Session-Id` is a generic name.** Where it is read, by default on a laptop install,
   traffic from any client that sends it is grouped under its value, Pi (through the
-  extension `agentop configure pi` installs) and similar frameworks among them.
+  extension `cortex configure pi` installs) and similar frameworks among them.
 - **Rows recorded by a Cortex release that does not recognise OpenCode** keep the raw
   label `opencode/latest/2.0.21/cli` and show under `Other` until they age out.
 
@@ -171,15 +171,15 @@ One fact shapes all of it: OpenCode's traffic does not leave from the `opencode`
 The first client starts one background service per user, `opencode serve --service`,
 and that service sends all of OpenCode's traffic, for every session. Later clients reuse
 it, and it outlives them. It keeps the environment it started with. So proxy variables
-in your shell, or `agentop exec -- opencode`, reach it only when that command is the one
+in your shell, or `cortex exec -- opencode`, reach it only when that command is the one
 that starts it.
 
 ### Enable and revert
 
 ```sh
-agentop configure opencode enable    # route OpenCode's service through Cortex
-agentop configure opencode status    # what is set, and what the running service uses
-agentop configure opencode disable   # take it out again
+cortex configure opencode enable    # route OpenCode's service through Cortex
+cortex configure opencode status    # what is set, and what the running service uses
+cortex configure opencode disable   # take it out again
 ```
 
 **What `enable` writes.** The service keeps an environment of its own, the `env` block
@@ -188,8 +188,8 @@ of OpenCode's `service.json`. That file is `$XDG_CONFIG_HOME/opencode/service.js
 starts, those values take precedence over the environment it inherited, so the routing
 goes there and not into a shell profile. `enable` sets nine variables in that block,
 with one `opencode service set env NAME VALUE` call per variable that differs, the CA
-variables before the proxy. agentop never edits the file itself. These are the nine
-variables `agentop exec` sets, chosen for the reasons
+variables before the proxy. `cortex` never edits the file itself. These are the nine
+variables `cortex exec` sets, chosen for the reasons
 [any-agent.md](any-agent.md)
 gives. The addresses come from `~/.cortex/config.yaml`:
 
@@ -234,7 +234,7 @@ restart be Cortex's? The line is one of:
 - it is running with its old environment, and `opencode service restart` would put it
   on Cortex;
 - it is using Cortex, but its service environment does not route it there, so its next
-  start will not use Cortex. A service started under `agentop exec` looks like this, and
+  start will not use Cortex. A service started under `cortex exec` looks like this, and
   `enable` keeps it on Cortex, restarting it to do so;
 - it is not using Cortex;
 - it is not running;
@@ -278,7 +278,7 @@ terminal to ask on, they change nothing and exit 3. `--config PATH` reads a diff
 Cortex config. `--opencode BIN` names the CLI when it is neither on `PATH` nor in
 `~/.opencode/bin`. `status` takes `--config PATH` and `--opencode BIN` too.
 
-**`agentop exec -- opencode` instead.** This routes OpenCode only when it is the command
+**`cortex exec -- opencode` instead.** This routes OpenCode only when it is the command
 that starts the service. The service then keeps `exec`'s environment, so later clients
 that reuse it go through Cortex too, until the service restarts. When the service is
 stopped, a proxy already set in `service.json` beats `exec`'s environment, because the
@@ -300,7 +300,7 @@ runs under `exec`'s own environment, and `opencode` run through a wrapper such a
 
 ### Undoing it by hand
 
-Without agentop: list what the service environment holds, then unset only those of the
+Without `cortex`: list what the service environment holds, then unset only those of the
 nine that point at Cortex: a proxy on Cortex's address, or one of Cortex's CA files
 (under `~/.cortex/ca` unless you moved its `ca_dir`). Leave any that point elsewhere:
 they are not Cortex's. Then delete the record. The first `unset env` stops a running
@@ -372,11 +372,11 @@ exercised:
   agent and one `ses_…` session, with no `default` row;
 - the `exec` warning, with the command still running, in the single form it had before
   the restart-is-enough form was added;
-- no warning for `agentop exec -- opencode service status`;
+- no warning for `cortex exec -- opencode service status`;
 - the CA experiment in [CA trust](#ca-trust);
 - `set env` and `unset env` stopping the service;
 - an open TUI starting the service again without the new environment, which is why
-  agentop restarts it;
+  `cortex` restarts it;
 - the earlier `enable --yes` and `disable --yes`, which let the CLI stop the service and
   printed that it starts with the new environment the next time OpenCode runs; a plain
   client then started it on Cortex.
@@ -387,7 +387,7 @@ Then, on the final change, with an OpenCode TUI open:
   it `is using Cortex.`; the restarted service carried the proxy and CA variables, and the
   open TUI kept its connection;
 - `disable --yes` restarted it once more and reported it `no longer uses Cortex.`; the
-  restarted service had no proxy variable, although the shell agentop ran in exported one;
+  restarted service had no proxy variable, although the shell `cortex` ran in exported one;
 - an `opencode run` was grouped by `X-Session-Id` into one `ses_…` session under the
   `opencode` agent, with no `default` row.
 
@@ -396,13 +396,13 @@ Not tested live:
 - **A subagent or fork joining its parent's session.** For a session with no parent and
   no fork source, `X-Session-Id` carries the session's own id, which is the case that was
   run.
-- **Linux.** agentop's code paths and the process lookup's are unit-tested on Linux in a
+- **Linux.** The command's code paths and the process lookup's are unit-tested on Linux in a
   container, but OpenCode itself was not run there.
 - **Other OpenCode versions.** The User-Agent shape and the session header were captured
   from 2.0.21.
 - **Providers other than OpenCode Zen**, LiteLLM included.
   [#941](https://github.com/rossoctl/cortex/issues/941) has one user's report of a
-  LiteLLM run, started with `agentop exec` under its earlier name, in which token counts
+  LiteLLM run, started with `cortex exec` under its earlier name, in which token counts
   showed.
 
 Routing through `inference-router` was tested live on 2026-10-09 with OpenCode 2.0.26

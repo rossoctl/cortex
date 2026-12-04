@@ -1,13 +1,17 @@
-# Using agentop
+# Using cortex
 
-`agentop` shows the traffic that Cortex sees: sessions, events, tokens and cost.
+`cortex` shows the traffic that Cortex sees: sessions, events, tokens and cost.
 This guide is a first tour for a laptop user.
-For every flag and key, read the [agentop reference](../cmd/agentop/README.md).
-The screens on this page come from agentop with sample data.
+For every flag and key, read the [cortex reference](../cmd/agentop/README.md).
+The screens on this page come from the viewer with sample data.
+
+The commands on this page are also `agentop <command>`: `agentop` is a shim that runs
+`cortex`, so an old script keeps working. Write `cortex` in anything new. See
+[The `agentop` shim](../cmd/agentop/README.md#the-agentop-shim).
 
 ## Contents
 
-- [What you can do with agentop](#what-you-can-do-with-agentop)
+- [What you can do with cortex](#what-you-can-do-with-cortex)
 - [Open it](#open-it)
 - [The screen](#the-screen)
 - [See where the time went (Timeline)](#see-where-the-time-went-timeline)
@@ -21,12 +25,12 @@ The screens on this page come from agentop with sample data.
 - [Keys](#keys)
 - [Everyday commands](#everyday-commands)
 
-## What you can do with agentop
+## What you can do with cortex
 
 | Task | Key or command | Section |
 |---|---|---|
-| Connect a coding agent to Cortex | `agentop configure <agent> enable` | [Everyday commands](#everyday-commands) |
-| Watch the sessions of your agents, live | `agentop observe` | [Open it](#open-it) |
+| Connect a coding agent to Cortex | `cortex configure <agent> enable` | [Everyday commands](#everyday-commands) |
+| Watch the sessions of your agents, live | `cortex observe` | [Open it](#open-it) |
 | See where the time of a session went: model, tools, subagents, retries, waiting on you | `T` | [Timeline](#see-where-the-time-went-timeline) |
 | Read each request and response that your agent sent and received | `Enter` | [Events and Detail](#read-what-your-agent-sent-events-and-detail) |
 | See what your agents spent, by model, endpoint, agent or project | `$`, `A` | [Spend](#see-what-your-agents-spent) |
@@ -35,21 +39,22 @@ The screens on this page come from agentop with sample data.
 | Find text in any pane | `/` | [Search](#search) |
 | See, add and change the plugins that run | `P` | [Plugins](#see-and-change-the-plugins) |
 | Erase sessions, in memory and on disk | `x` | [Erase history](#erase-history) |
-| Stop recording a session that is running, and erase it | `R` or `agentop norecord` | [Stop recording a session](#stop-recording-a-session) |
-| Add the sessions that your agent ran before you installed Cortex | `agentop import` | [Everyday commands](#everyday-commands) |
+| Stop recording a session that is running, and erase it | `R` or `cortex norecord` | [Stop recording a session](#stop-recording-a-session) |
+| Add the sessions that your agent ran before you installed Cortex | `cortex import` | [Everyday commands](#everyday-commands) |
 
 ## Open it
 
 Run this command:
 
 ```sh
-agentop observe
+cortex observe
 ```
 
-On a laptop, `agentop observe` connects to the local Cortex.
+A bare `cortex`, with no arguments, does the same thing.
+On a laptop, `cortex observe` connects to the local Cortex.
 To watch a cluster, read [Choosing between a cluster and a local Cortex](../cmd/agentop/README.md#choosing-between-a-cluster-and-a-local-cortex---kubernetes) (cluster only).
 
-When two or more agents have traffic, agentop opens on the Agents pane first.
+When two or more agents have traffic, the viewer opens on the Agents pane first.
 Press `Enter` on `All agents` to see all sessions.
 
 ## The screen
@@ -110,7 +115,7 @@ Each agent cell shows how the agent used that time:
 
 Each host cell shows how many requests were in progress at the same time.
 Red shows an error or a refusal.
-At the right of each row, agentop shows the model time, the tool time and the output tokens per second for an agent, and the request count for a host.
+At the right of each row, the viewer shows the model time, the tool time and the output tokens per second for an agent, and the request count for a host.
 
 Use the timeline to answer these questions:
 
@@ -190,8 +195,8 @@ On a tool row, it opens at the tool call, with the output of the tool below it:
 
 ![The Agents pane: an All agents row, and one row for each coding agent with its sessions and its cost today](assets/agentop/agents.svg)
 
-To get the same data in a shell, run `agentop cost`.
-For example, `agentop cost --window month --by agent`.
+To get the same data in a shell, run `cortex cost`.
+For example, `cortex cost --window month --by agent`.
 For prices and gateway discounts, read [Pricing](pricing.md).
 
 ## See charts (Usage)
@@ -212,7 +217,7 @@ This works when the `inference-router` plugin routes to more than one server.
 - On the Agents pane, `S` selects the server for the new sessions of the highlighted agent.
 - On the Sessions pane, `S` moves the highlighted session to a different server.
 
-To add or remove a server, use the `agentop server` command.
+To add or remove a server, use the `cortex server` command.
 Read [Inference servers](inference-servers.md) and [Choosing an agent's server](../cmd/agentop/README.md#choosing-an-agents-server-s).
 
 ## Search
@@ -230,7 +235,7 @@ On the Events pane, press `Tab` after `/` to search the details of each row.
 ![The Pipeline pane: the plugins that run, in order](assets/agentop/pipeline.svg)
 
 - `P` opens the Pipeline pane. It shows the plugins that run, in order.
-- On the Pipeline pane, `e` opens the pipeline in `$EDITOR`. When you save, agentop shows the change, and `y` applies it. Cortex loads the new pipeline with no restart.
+- On the Pipeline pane, `e` opens the pipeline in `$EDITOR`. When you save, the viewer shows the change, and `y` applies it. Cortex loads the new pipeline with no restart.
 - Under the plugins that run, the `available` section lists the plugins that Cortex has but does not run.
 - `Enter` on a Pipeline row shows the plugin.
 
@@ -239,7 +244,7 @@ Read [Editing the pipeline](../cmd/agentop/README.md#editing-the-pipeline) and t
 ## Erase history
 
 **Caution:** these keys delete sessions from memory and from the disk.
-You cannot get them back. agentop asks before it deletes.
+You cannot get them back. The viewer asks before it deletes.
 
 - `x` on Sessions erases the highlighted session.
 - `x` on Agents erases all sessions of the highlighted agent.
@@ -251,13 +256,13 @@ When an agent still uses a session, its next request starts that session again.
 ### Stop recording a session
 
 `R` on Sessions stops recording the highlighted session and erases it.
-agentop asks first.
+The viewer asks first.
 The session keeps working, and its next requests show live, but Cortex does not record them.
 From a terminal, or from inside Claude Code with `!`:
 
 ```
-agentop norecord <session-id>          # says what it would erase
-agentop norecord --yes <session-id>    # stops recording and erases
+cortex norecord <session-id>           # says what it would erase
+cortex norecord --yes <session-id>     # stops recording and erases
 ```
 
 For Claude Code, the session id is Claude Code's own session id.
@@ -296,21 +301,21 @@ For more detail, read [Keybindings](../cmd/agentop/README.md#keybindings).
 
 | Command | What it does | Example | More |
 |---|---|---|---|
-| `observe` | Opens the traffic viewer (TUI) | `agentop observe` | [Panes](../cmd/agentop/README.md#panes) |
-| `setup` | Installs or repairs Cortex on this machine | `agentop setup` | [Laptop service](laptop-service.md) |
-| `doctor` | Checks the Cortex install on this machine | `agentop doctor` | [Laptop service](laptop-service.md) |
-| `update` | Installs the newest Cortex release. A service install also updates itself | `agentop update` | [Automatic updates](laptop-service.md#automatic-updates) |
-| `uninstall` | Removes Cortex from this machine | `agentop uninstall` | [Laptop service](laptop-service.md) |
-| `service` | Runs Cortex as a service: install, uninstall, status, stop, start, restart | `agentop service status` | [Laptop service](laptop-service.md) |
-| `configure` | Points a coding agent at Cortex: enable, disable, status | `agentop configure claude-code enable` | [configure status](../cmd/agentop/README.md#which-harnesses-are-wired-into-cortex-agentop-configure-status) |
-| `exec` | Runs a command with the proxy and CA of Cortex in its environment | `agentop exec -- curl https://example.com` | [exec](../cmd/agentop/README.md#running-one-command-through-cortex-agentop-exec) |
-| `server` | Lists or changes the inference server for the new sessions of each agent | `agentop server` | [server](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server) |
-| `script` | Lists, installs or removes the script plugins that Cortex ships | `agentop script list` | [script](../cmd/agentop/README.md#installing-a-bundled-script-plugin-agentop-script) |
-| `tools` | Reads your agent logs to find the tools that your agent never calls | `agentop tools scan` | [Token savings](laptop-token-savings.md) |
-| `pipeline` | Shows the plugin pipeline that runs | `agentop pipeline get` | [pipeline](../cmd/agentop/README.md#the-pipeline-that-runs-agentop-pipeline-get) |
-| `pricing` | Shows the model rates that Cortex uses | `agentop pricing` | [Pricing](pricing.md) |
-| `cost` | Shows what your agents spent | `agentop cost --window month --by agent` | [cost](../cmd/agentop/README.md#what-your-agents-have-spent-agentop-cost) |
-| `export` | Writes the archive as NDJSON with no content | `agentop export --out sessions.ndjson` | [Session export](session-export.md) |
-| `import` | Imports agent transcripts into Cortex | `agentop import --dry-run` | [import](../cmd/agentop/README.md#importing-agent-history-agentop-import) |
+| `observe` | Opens the traffic viewer (TUI) | `cortex observe` | [Panes](../cmd/agentop/README.md#panes) |
+| `setup` | Installs or repairs Cortex on this machine | `cortex setup` | [Laptop service](laptop-service.md) |
+| `doctor` | Checks the Cortex install on this machine | `cortex doctor` | [Laptop service](laptop-service.md) |
+| `update` | Installs the newest Cortex release. A service install also updates itself | `cortex update` | [Automatic updates](laptop-service.md#automatic-updates) |
+| `uninstall` | Removes Cortex from this machine | `cortex uninstall` | [Laptop service](laptop-service.md) |
+| `service` | Runs Cortex as a service: install, uninstall, status, stop, start, restart | `cortex service status` | [Laptop service](laptop-service.md) |
+| `configure` | Points a coding agent at Cortex: enable, disable, status | `cortex configure claude-code enable` | [configure status](../cmd/agentop/README.md#which-harnesses-are-wired-into-cortex-cortex-configure-status) |
+| `exec` | Runs a command with the proxy and CA of Cortex in its environment | `cortex exec -- curl https://example.com` | [exec](../cmd/agentop/README.md#running-one-command-through-cortex-cortex-exec) |
+| `server` | Lists or changes the inference server for the new sessions of each agent | `cortex server` | [server](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server) |
+| `script` | Lists, installs or removes the script plugins that Cortex ships | `cortex script list` | [script](../cmd/agentop/README.md#installing-a-bundled-script-plugin-cortex-script) |
+| `tools` | Reads your agent logs to find the tools that your agent never calls | `cortex tools scan` | [Token savings](laptop-token-savings.md) |
+| `pipeline` | Shows the plugin pipeline that runs | `cortex pipeline get` | [pipeline](../cmd/agentop/README.md#the-pipeline-that-runs-cortex-pipeline-get) |
+| `pricing` | Shows the model rates that Cortex uses | `cortex pricing` | [Pricing](pricing.md) |
+| `cost` | Shows what your agents spent | `cortex cost --window month --by agent` | [cost](../cmd/agentop/README.md#what-your-agents-have-spent-cortex-cost) |
+| `export` | Writes the archive as NDJSON with no content | `cortex export --out sessions.ndjson` | [Session export](session-export.md) |
+| `import` | Imports agent transcripts into Cortex | `cortex import --dry-run` | [import](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
 
 Run a command with `--help` for its full usage.

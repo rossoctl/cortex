@@ -228,6 +228,6 @@ def test_the_guides_install_steps_match_the_script():
     (slot,) = yaml.safe_load(textwrap.dedent(next(b for lang, b in blocks if lang == "yaml")))
     entry = yaml.safe_load((SCRIPT.parent / "entry.yaml").read_text())
     assert slot == {"name": "script", "config": {"dir": SCRIPT.parent.name, "fail_closed": entry["fail_closed"]}}
-    assert sh[0].strip() == "agentop script install " + SCRIPT.parent.name
+    assert sh[0].strip() == "cortex script install " + SCRIPT.parent.name
     server = re.search(r"claude mcp add -s local (\S+) --", sh[1]).group(1)
     assert "mcp__%s__" % server in SCRIPT.read_text()

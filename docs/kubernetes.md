@@ -16,7 +16,7 @@ and almost everything else follows from that difference.
   audience.
 - **Configuration is ConfigMaps**, not `~/.cortex/config.yaml`, and it hot-reloads.
 
-The plugin pipeline, the session API, and `agentop` are the same in both places. If you
+The plugin pipeline, the session API, and the viewer are the same in both places. If you
 learned them on your laptop, they behave identically in a pod.
 
 ## The journey
@@ -131,7 +131,7 @@ deployment, and the operator does not inject it.
    [session API quick examples](session-api.md#quick-examples).
 4. Read the reload status on `:9093`. The commands are in
    [config hot reload](framework-architecture.md#9-config-hot-reload).
-5. Point `agentop` at the pod with `kubectl port-forward`, or let it select a pod from
+5. Point `cortex observe` at the pod with `kubectl port-forward`, or let it select a pod from
    its own Namespaces → Pods picker.
 
 ## Troubleshooting

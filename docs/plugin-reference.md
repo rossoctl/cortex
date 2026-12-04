@@ -511,7 +511,7 @@ specific events through the `Custom` escape-hatch map.
 ### 1. Invocation record — field reference
 
 An `Invocation` says *which* plugin ran and *what* it did, in a
-5-value vocabulary shared across all plugins. agentop renders one row
+5-value vocabulary shared across all plugins. The viewer renders one row
 per invocation. Every plugin that runs on a pipeline pass produces
 at least one.
 
@@ -524,7 +524,7 @@ type Invocation struct {
     Path    string           // request path; framework-filled
 
     // Plugin-specific diagnostic context. Opaque to the framework;
-    // agentop renders as key=value rows in the detail pane.
+    // the viewer renders as key=value rows in the detail pane.
     Details map[string]string
 
     // Shadow is framework-set; plugins never write it. True when the
@@ -554,14 +554,14 @@ only in test harnesses where the plugin runs outside a
 
 `Reason` is a stable machine-readable label (e.g. `path_bypass`,
 `no_matching_route`, `jwt_failed`, `matched_tools/call`) that
-discriminates within an Action value. agentop filters can match
+discriminates within an Action value. The viewer's filters can match
 either — `/skip` shows every skip action regardless of reason;
 `/path_bypass` narrows to that specific skip flavour.
 
 **What to put in Details:**
 
 Suggested key conventions used by built-in plugins (operators
-already know these; agentop filters match substring on both key and
+already know these; the viewer's filters match substring on both key and
 value):
 
 - Auth gates (jwt-validation): `expected_issuer`, `expected_audiences`
@@ -587,7 +587,7 @@ stringify non-string data themselves. Conventions across built-ins:
 | `[]string` — JWT audiences | comma-joined (`"aud-a,aud-b"`) | RFC 7519 permits spaces in `aud`, so space-joining would be ambiguous |
 | `[]string` — other | comma-joined by default; pick a delimiter that can't appear in your values | operator split-on-delimiter needs one predictable choice |
 | `time.Time` | RFC 3339 | consistent with logs |
-| `time.Duration` | `strconv.FormatInt(d.Milliseconds(), 10)` + `_ms` suffix on the key | milliseconds integer is agentop-friendly |
+| `time.Duration` | `strconv.FormatInt(d.Milliseconds(), 10)` + `_ms` suffix on the key | milliseconds integer is viewer-friendly |
 
 If your field's elements might contain the delimiter, pick a different
 delimiter and document it on the field rather than escape — consumers
@@ -617,7 +617,7 @@ type MetricsProvider interface { Metrics() []Metric }
 
 `describePipeline` calls `Metrics()` while serving `/v1/pipeline`, so it must be
 safe for concurrent use with the request path and must not block — take a
-mutex, copy, release. Returning `nil` is fine; agentop renders `(none)`.
+mutex, copy, release. Returning `nil` is fine; the viewer renders `(none)`.
 
 Rules worth honouring:
 
@@ -647,7 +647,7 @@ attribution.
 
 Adding a new named extension is a core-library change: edit
 `model/extensions.go`, `model/session.go` (wire + JSON round-
-trip), the listener (snapshot + recorder), and agentop if you want
+trip), the listener (snapshot + recorder), and the viewer if you want
 bespoke rendering. Most new plugins don't need one — they emit an
 Invocation and publish extra context through the Custom map
 (below).
@@ -683,7 +683,7 @@ Rules for plugin-public events:
   store has no auth on it — only safe-to-log data belongs there.
 - **Key prefix MUST be the plugin's `Name()`.** Keeps namespaces clean
   so unrelated plugins don't collide.
-- **Payload schema is plugin-owned.** No central registry; agentop
+- **Payload schema is plugin-owned.** No central registry; the viewer
   treats unknown keys as raw JSON in the detail pane.
 
 ### Graduation: when to promote map → named category
@@ -693,7 +693,7 @@ Graduate to a typed slot when ≥2 of these are true:
 1. **Two or more plugins share the shape.** That's the signal the
    "category" concept is worth codifying — it prevents N plugins from
    each shipping their own near-identical struct.
-2. **agentop or the session API grows conditional logic on the key.**
+2. **The viewer or the session API grows conditional logic on the key.**
    If consumers already parse the payload, making the schema compile-
    checked is a net win.
 3. **The data is populated on nearly every deployment.** Core
@@ -764,7 +764,7 @@ nothing about how the response may be relayed.
 
 **A configured instance may declare less than its ceiling.** What an
 *unconfigured* instance's `Capabilities()` returns is the ceiling: it is what
-`plugins.Catalog()` reads, once, and so what `/v1/plugins` and agentop's catalog
+`plugins.Catalog()` reads, once, and so what `/v1/plugins` and the viewer's catalog
 show. After `Configure`, an instance may return less, and the pipeline it is
 built into reads that narrower set. A plugin whose config means it will never
 rewrite a response should drop `WritesResponseBody` there, so that it stops
@@ -825,7 +825,7 @@ func (p *Redactor) Capabilities() pipeline.PluginCapabilities {
 > a reader sees the request as the client sent it and the response as the
 > client receives it. The response pass runs in reverse, so every response
 > mutator has run before any reader does, and the parsers' per-frame pass runs
-> after it. Parser output, the session events agentop shows, and the cost
+> after it. Parser output, the session events the viewer shows, and the cost
 > settled from them therefore describe what the agent saw. The flip side: a
 > response mutator cannot use what the parsers found in this response, because
 > they have not seen it yet. It parses `pctx.ResponseBody` itself, as `cpex`
@@ -957,8 +957,8 @@ What it changes besides the bytes:
 - **The inference record.** When the parser built `pctx.Extensions.Inference`,
   `model` becomes the new name and `requestedModel` keeps the one the client sent
   (`omitempty`, present only while the two differ). Settlement prices `model`, so
-  the cost record and agentop's model column describe the model the request was
-  sent for, and agentop's detail pane shows both. With no extension none is
+  the cost record and the viewer's model column describe the model the request was
+  sent for, and the viewer's detail pane shows both. With no extension none is
   created.
 - **The timeline.** The framework records `modify/model_rewritten` with `from`
   and `to` in `Details`, after the `modify/body_rewritten` every `SetBody` records.
@@ -1079,7 +1079,7 @@ prompt-injection filters, etc.) iterate the contract via
 `pctx.ContentSources()` and never import any specific parser package.
 
 This section is optional. A parser that doesn't implement `ContentSource`
-still works for session bucketing and agentop rendering; it just isn't visible
+still works for session bucketing and viewer rendering; it just isn't visible
 to content-oriented guardrails.
 
 ### The contract

@@ -9,7 +9,7 @@ beyond going through the proxy. Routing is opt-in: an agent not listed
 under `agents` is not routed, and its requests go where it sent them, keys untouched,
 unless a request sends the key of a listed server (see **Choosing a server by the key a
 request sends**). Manage it
-with [`agentop server`](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server);
+with [`cortex server`](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server);
 the config stays hand-editable. Built for the laptop: it needs a listener that
 honors a redirect, so `cortex-envoy` and a config with an `mtls:` block refuse it
 at startup, and in-cluster use has not been examined.
@@ -22,9 +22,9 @@ at startup, and in-cluster use has not been examined.
   - `api` (map) — protocols the server serves, by protocol name, to the path it serves each at. Empty: requests go in the agent's protocol, to the agent's path. Valid keys: `anthropic-messages`, `chat-completions` and `responses`. Each path must be absolute, with no query, fragment or `..` segment. See **Servers that serve another protocol**.
   - `auth_header` (string) — header that carries `key`. `authorization` sends `Bearer <key>`; any other name sends the raw key. Empty: the agent's header, or the target protocol's usual one for a translated request.
   - `headers` (map) — fixed headers set on every request to this server after the plugins run. Values may use `${ENV_VAR}`.
-- `agents` (map) — agent name, as agentop shows it (`claude-code`, `opencode`), to a server name. Each value must name a listed server. `unknown`, the name for requests with no User-Agent, cannot be routed.
+- `agents` (map) — agent name, as the viewer shows it (`claude-code`, `opencode`), to a server name. Each value must name a listed server. `unknown`, the name for requests with no User-Agent, cannot be routed.
 - `key_routes` (map) — server name to server name. A request that sends the key of the first server goes to the second server. Both names must name a listed server. An `agents` entry wins over it. One hop only. See **Choosing a server by the key a request sends**.
-- `sessions` (map) — session id to a server name, moving one running session to that server. Each value must name a listed server, or be `""` to stop routing that session. An entry beats the session's pin and every rule below, and the pin follows it, so removing the entry does not move the session back; `agentop server move` and the TUI's `S` on a session row write these; a `server move` from the shell also prunes an entry whose session is neither live nor archived. A synthetic id (`default`, `pending:<agent>`) is refused: it holds many conversations, not one to move.
+- `sessions` (map) — session id to a server name, moving one running session to that server. Each value must name a listed server, or be `""` to stop routing that session. An entry beats the session's pin and every rule below, and the pin follows it, so removing the entry does not move the session back; `cortex server move` and the TUI's `S` on a session row write these; a `server move` from the shell also prunes an entry whose session is neither live nor archived. A synthetic id (`default`, `pending:<agent>`) is refused: it holds many conversations, not one to move.
 
 ```yaml
       - name: inference-router
@@ -153,7 +153,7 @@ decides:
   pin it settles keeps its agent binding. The moved history loses only the
   reasoning the new server cannot read (see Reasoning below); what a move costs is
   the cache — the session's whole context is
-  re-sent uncached on its first turn at the new server, which `agentop server move`
+  re-sent uncached on its first turn at the new server, which `cortex server move`
   and the TUI's confirmation say before the write.
 - A pin is its agent's. A request from another agent filed under the same session
   id — by process attribution, which files a command an agent runs under that
@@ -204,7 +204,7 @@ decides:
   the substitute from the start, with no refused round trip. A session keeps the
   substitute it was given, so a conversation never changes model part-way. The
   inference record's `model` becomes the server's, with `requestedModel` keeping
-  the agent's: settlement prices the server's model, and agentop's detail pane
+  the agent's: settlement prices the server's model, and the viewer's detail pane
   shows both.
 
   A request already sent with a substitute is never sent again, so a refused
@@ -256,7 +256,7 @@ decides:
   chosen or re-sent. The timeline shows two rows: the framework's shadow
   `modify/redirected`, and the router's `observe/would_route`.
 
-**Put it last in the outbound chain**, where `agentop server add` puts it. A
+**Put it last in the outbound chain**, where `cortex server add` puts it. A
 redirect moves `pctx.Host`, so the plugins before the router decide on the host
 the client asked for, and a plugin after it would see the server's instead; put
 nothing after it that keys on the host. Session events, usage and cost follow the
@@ -427,7 +427,7 @@ A 200 with a body that is not a model list stops the fetch with an error. A
 configured `auth_header` is the only header that the fetch sends.
 
 **Bob.** IBM Bob's gateway needs `auth_header: x-api-key` and the header
-`User-Agent: bob-shell`. Neither the router nor `agentop server add` sets them
+`User-Agent: bob-shell`. Neither the router nor `cortex server add` sets them
 for a Bob host. Give both on the command line. Without the User-Agent, Bob's
 edge refuses each request with an HTML 403, the model list included. It is
 expected to serve `chat-completions` under the `/inference` prefix. Nobody has
@@ -435,14 +435,14 @@ run the probe on a live Bob gateway. Use a static Bob API key from Bob's
 settings:
 
 ```sh
-agentop server add bob https://api.us-east.bob.ibm.com/inference \
+cortex server add bob https://api.us-east.bob.ibm.com/inference \
   --main premium-ide --helper fast \
   --auth-header x-api-key --header User-Agent=bob-shell
-agentop server use bob --agent claude-code
+cortex server use bob --agent claude-code
 ```
 
-`agentop server add` is expected to write this entry (see
-[`agentop server add`](../cmd/agentop/README.md#choosing-an-inference-server-agentop-server)):
+`cortex server add` is expected to write this entry (see
+[`cortex server add`](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server)):
 
 ```yaml
 servers:

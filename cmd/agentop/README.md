@@ -1,13 +1,15 @@
-# agentop
+# cortex
 
-Reference for `agentop`. For a first tour, read [Using agentop](../../docs/using-agentop.md).
+Reference for the `cortex` commands. For a first tour, read
+[Using cortex](../../docs/using-agentop.md).
 
-Every command here is also `cortex <command>`. The commands live in the `cortex`
-binary ([`cli/`](cli/)), and `agentop` is a shim ([`main.go`](main.go)) that execs
-`cortex "$@"` — so there is one binary to install and one version number to
-keep current. Both spellings work and always will; this page uses the short one.
+Every command here is `cortex <command>`, and a bare `cortex` opens the viewer. The
+commands live in the `cortex` binary ([`cli/`](cli/)); `agentop` is a shim
+([`main.go`](main.go)) that execs `cortex` — so there is one binary to install and one
+version number to keep current. Old `agentop ...` command lines keep working; see
+[The `agentop` shim](#the-agentop-shim).
 
-`agentop` works with the local Cortex on a laptop, and with an AuthBridge sidecar in a cluster.
+`cortex` works with the local Cortex on a laptop, and with an AuthBridge sidecar in a cluster.
 It reads the proxy's [session API](../../docs/session-api.md).
 It shows the sessions, the live event stream of each session, and each event as JSON.
 
@@ -38,9 +40,29 @@ make cortex   # ./bin/cortex and ./bin/agentop
 `agentop` looks for `cortex` beside itself first, then on `PATH`, so a `./bin` with
 both in it works with no install. The linux builds are fully static.
 
-## Updating (`agentop update`)
+## The `agentop` shim
 
-`agentop update` installs the newest release at once.
+`agentop` is a shim. It runs `cortex`. Old scripts, shell rc blocks and service
+units that say `agentop ...` keep working, and the name is not going away.
+
+The shim converts the old command line in this way:
+
+| `agentop ...` | runs |
+|---|---|
+| (no arguments) | `cortex` |
+| `<command> ...` | `cortex <command> ...` |
+| `--help`, `--version` | the same flag on `cortex` |
+| other flags | `cortex observe ...` |
+
+The last row is the old viewer flags: `agentop --endpoint X` runs
+`cortex observe --endpoint X`.
+
+Write `cortex` in anything new. The shim exists so that what is already on disk does
+not have to be rewritten.
+
+## Updating (`cortex update`)
+
+`cortex update` installs the newest release at once.
 [Automatic updates](../../docs/laptop-service.md#automatic-updates) tells how a service
 install updates itself.
 
@@ -48,33 +70,30 @@ install updates itself.
 
 The title bar shows one of these notices. When more than one applies, it shows the first:
 
-1. `· vX.Y.Z installed, quit and reopen agentop`, in green. The proxy already runs
-   vX.Y.Z. Only the open agentop still runs the old binary, so you do not need
-   `agentop service restart`.
-2. `· update to vX.Y.Z failed, see agentop doctor`, in red.
+1. `· vX.Y.Z installed, quit and reopen cortex`, in green. The proxy already runs
+   vX.Y.Z. Only the open viewer still runs the old binary, so you do not need
+   `cortex service restart`.
+2. `· update to vX.Y.Z failed, see cortex doctor`, in red.
 3. `· vX.Y.Z available`, in green: only when vX.Y.Z is newer than the installed release or
    release candidate. A `dev` or `main` build shows no notice.
 4. `· no update check since <date>`, in amber: service installs only, after 72 hours with no check.
 
 ## Run
 
-`agentop observe` connects to the Cortex on this machine. With no local Cortex, it opens
+`cortex observe` connects to the Cortex on this machine. With no local Cortex, it opens
 a picker of the AuthBridge agents in your current `kubectl` context. See
 [Choosing between a cluster and a local Cortex](#choosing-between-a-cluster-and-a-local-cortex---kubernetes):
 
 ```sh
-./agentop observe
+./cortex observe
 ```
 
-Bare `./agentop` does the same thing, but is **deprecated** and will stop
-opening the viewer in a future release. It printed no hint that the
-other subcommands existed, so anyone who never ran `--help` reasonably
-concluded the TUI was all agentop did — `agentop service` least visible of
-all, and that is what you need when Cortex is not running. Run
-`agentop --help` for the full list.
+Bare `./cortex` does the same thing: with no arguments it opens the viewer, as
+`cortex observe` does. Run `cortex --help` for the full list of commands: the viewer
+is one of them, and `cortex service` is the one you need when Cortex is not running.
 
 To profile the viewer itself, set `AGENTOP_PPROF_ADDR` to a loopback address
-before starting it — `AGENTOP_PPROF_ADDR=127.0.0.1:47603 agentop observe` —
+before starting it — `AGENTOP_PPROF_ADDR=127.0.0.1:47603 cortex observe` —
 and read the result with
 `go tool pprof http://127.0.0.1:47603/debug/pprof/heap`. Off unless set: the
 profiles expose the process's internals, and the viewer's heap holds the
@@ -90,10 +109,10 @@ session API on this host. Where that is depends on whether you have a Cortex
 installed: it goes to the address in `~/.cortex/config.yaml` when one answered
 there (47601 by default), and otherwise to `http://localhost:9094`, the
 in-cluster default port. The second case is the useful one when you already have
-your own `kubectl port-forward` running, when agentop runs inside the mesh, or
+your own `kubectl port-forward` running, when the viewer runs inside the mesh, or
 when your kubeconfig can't list pods but a tunnel is up.
 
-agentop probes `/v1/sessions` before switching panes, so an endpoint with
+The viewer probes `/v1/sessions` before switching panes, so an endpoint with
 nothing listening surfaces as a footer error and leaves you in the
 picker rather than dropping you into a silently empty session view.
 `Esc` from a session entered this way returns to the Namespaces pane
@@ -111,7 +130,7 @@ Pass `--endpoint` to skip the picker entirely:
 
 ```sh
 kubectl port-forward -n team1 pod/weather-agent-xxxx 9094:9094 &
-./agentop observe --endpoint http://localhost:9094
+./cortex observe --endpoint http://localhost:9094
 ```
 
 This preserves the pre-picker behavior for scripts, CI, or remote
@@ -119,7 +138,7 @@ session APIs that aren't in your kube context.
 
 ### Choosing between a cluster and a local Cortex (`--kubernetes`)
 
-With no `--endpoint`, agentop decides between the cluster picker and the Cortex
+With no `--endpoint`, the viewer decides between the cluster picker and the Cortex
 running on this machine (read from `~/.cortex/config.yaml`, and probed first —
 a stale config from an install that is no longer running is ignored). A Cortex
 that is still starting — right after a restart it accepts connections a few
@@ -130,19 +149,19 @@ nothing listening goes to the picker at once.
 that is answering wins and the picker appears only when none is:
 
 ```sh
-./agentop observe                # the local Cortex, when one is running
-./agentop observe --kubernetes   # the picker, even with a local Cortex running
+./cortex observe                # the local Cortex, when one is running
+./cortex observe --kubernetes   # the picker, even with a local Cortex running
 ```
 
 The default favours the local one because that is the quickstart, and it should
-need no flag: install Cortex on your laptop, run `agentop observe`, watch traffic.
+need no flag: install Cortex on your laptop, run `cortex observe`, watch traffic.
 `--kubernetes` is for the machine that has both — a local install AND cluster
 work — where the probe would otherwise win every time and `--endpoint` could
 only substitute for the picker by naming a namespace, a pod and a port-forward
 by hand.
 
 A machine with no local install needs no flag either: with nothing answering,
-`agentop observe` opens the picker on its own.
+`cortex observe` opens the picker on its own.
 
 The flag is ignored when `--endpoint` is given — an explicit address always
 wins. Resolution in full:
@@ -161,13 +180,13 @@ you into the session-events view. Esc backs out. `q` (or Ctrl+C) quits
 and tears the port-forward down.
 
 The picker shells out to `kubectl` — whatever context you're in is the
-context agentop uses. There's no separate auth.
+context the viewer uses. There's no separate auth.
 
 ### Naming sessions from Claude Code (`--skip-claude-metadata`)
 
 Cortex buckets traffic by session id, and a session id is a UUID. Claude Code
 knows more about the same session: it writes a transcript per session carrying a
-model-generated title and the directory the session ran in. `agentop observe`
+model-generated title and the directory the session ran in. `cortex observe`
 reads those transcripts and writes what it finds to
 `~/.cortex/session-metadata.json`, so the sessions table can show a `TITLE`
 column instead of a bare id.
@@ -179,7 +198,7 @@ so the column can be populated for a session with no transcript here at all.
 Everything below concerns the harvest only — including `--skip-claude-metadata`,
 which suppresses this route and not the served fallback.
 
-The scan runs in the **background**, while the viewer is already up: `agentop observe` paints
+The scan runs in the **background**, while the viewer is already up: `cortex observe` paints
 immediately and the titles appear when the scan finishes — usually before you have
 picked a pod. The viewer opens with whatever titles the last run recorded, so a scan
 only ever adds names.
@@ -187,8 +206,8 @@ only ever adds names.
 This happens by default; `--skip-claude-metadata` turns it off:
 
 ```sh
-./agentop observe                            # open the viewer; titles arrive as they scan
-./agentop observe --skip-claude-metadata     # skip the scan; previously-recorded titles still show
+./cortex observe                            # open the viewer; titles arrive as they scan
+./cortex observe --skip-claude-metadata     # skip the scan; previously-recorded titles still show
 ```
 
 The scan is also **incremental**: a transcript whose mtime has not moved since it was
@@ -226,9 +245,9 @@ transcript — the way to repair entries that are wrong — run the harvest
 explicitly:
 
 ```sh
-./agentop experimental read-claude-sessions              # full scan, reports counts
-./agentop experimental read-claude-sessions --dir PATH   # a different config dir
-./agentop experimental read-claude-sessions --merge=false  # rebuild, dropping stale entries
+./cortex experimental read-claude-sessions              # full scan, reports counts
+./cortex experimental read-claude-sessions --dir PATH   # a different config dir
+./cortex experimental read-claude-sessions --merge=false  # rebuild, dropping stale entries
 ```
 
 Both the background scan and the default subcommand run **upsert**, so an entry stays once
@@ -249,7 +268,7 @@ The UI has these panes. `Enter` drills in; `Esc` backs out.
 **Sessions is the only pane you land on.** Pipeline (`P`), Usage (`u`), Timeline
 (`T`) and Agents (`A`) are each opened by a key from the session views
 and return to the pane you pressed it on. There is no tab strip: Sessions is what
-agentop is for, and the others are surfaces you visit and leave.
+the viewer is for, and the others are surfaces you visit and leave.
 
 - **Sessions** (default): table of active sessions in the store, most
   recently updated first. Columns: session (truncated), title, updated
@@ -274,7 +293,7 @@ agentop is for, and the others are surfaces you visit and leave.
   was running when its agent was switched is still the one it started on. A host no
   server has, such as an unrouted agent's own provider, is shown without its port in
   parentheses, and a session with no inference traffic seen as an em dash. `S` on a
-  session's row moves it; see [`agentop server`](#choosing-an-inference-server-agentop-server). On a
+  session's row moves it; see [`cortex server`](#choosing-an-inference-server-cortex-server). On a
   terminal too narrow for it the column is left out, not squeezed, and so is
   `AGENT`; neither shows until `COST` and `SAVED` do, so widening the window never
   takes one away.
@@ -291,11 +310,11 @@ agentop is for, and the others are surfaces you visit and leave.
   API and `/` match on.
 
   `CTX(1M)` shows how full the conversation's context was on its latest turn.
-  [How CTX is derived](#how-ctx-is-derived) tells how agentop calculates it.
+  [How CTX is derived](#how-ctx-is-derived) tells how the viewer calculates it.
 
   It replaced an `ACTIVE` column whose `●` nobody acted on — `UPDATED` already
   answers "is this live", in seconds rather than as a dot. The `cached` marker
-  that column also carried, for sessions the server has forgotten but agentop
+  that column also carried, for sessions the server has forgotten but the viewer
   still holds events for, moved into `UPDATED`.
 
   With a session archive — a local install — the table lists every session the
@@ -321,7 +340,7 @@ agentop is for, and the others are surfaces you visit and leave.
   and survives restarts. `[?]` states both facts; the title deliberately does
   not, since no single span is true of every row.
 
-  The screen is shown in [Using agentop](../../docs/using-agentop.md#the-screen).
+  The screen is shown in [Using cortex](../../docs/using-agentop.md#the-screen).
 
   The two money columns are dropped entirely on a terminal too narrow to show a
   sub-cent charge honestly — below 93 columns — rather than rounded to `$0.00`
@@ -367,7 +386,7 @@ agentop is for, and the others are surfaces you visit and leave.
 
   <a id="spans-and-the-cost-ledger"></a>
   **Spans and the cost ledger.** Three of the four spans are ledger-backed, so what
-  agentop can really distinguish depends on whether the proxy keeps one:
+  the viewer can really distinguish depends on whether the proxy keeps one:
 
   | | `LAST 1H` | `TODAY` | `7 DAYS` | `MONTH` |
   |---|---|---|---|---|
@@ -380,7 +399,7 @@ agentop is for, and the others are surfaces you visit and leave.
   different captions. That is a known limitation rather than a design: the target is
   a local install, where the ledger is on by default and all four spans are real.
   `w` used to offer 15m/1h/6h, which is what a ledger-less deployment could actually
-  tell apart, and those remain reachable through `agentop cost --window` and the Usage
+  tell apart, and those remain reachable through `cortex cost --window` and the Usage
   pane.
 
   A poll chain that stops answering is dated on its own label — `TODAY 7m` — so a
@@ -429,7 +448,7 @@ agentop is for, and the others are surfaces you visit and leave.
 
   **A subscription login's cost is not money.** A Claude Pro or Max request has no
   per-token bill, so its cost at API rates is shown beside the money, labelled,
-  and never added: `$1.20 + $32.16 API equiv` on the band, in `agentop cost` and
+  and never added: `$1.20 + $32.16 API equiv` on the band, in `cortex cost` and
   at the end of a `$` drawer row, and `$32.16 API equiv` in the COST cell of a
   session or agent with no money, shortened to fit a narrow column. An agent with
   both shows both where its COST has room; a session with both shows its money,
@@ -582,7 +601,7 @@ agentop is for, and the others are surfaces you visit and leave.
   (an older proxy) keeps two rows that share one `#`:
 
   ```
-  agentop · ctx-abc-1234…
+  cortex · ctx-abc-1234…
 
    #   TIME          DIR   ACTION    PLUGIN             METHOD            STATUS   DURATION              BYTES              TOKENS                COST   HOST
    1   14:23:07.41   in    allow     jwt-validation                          200      118ms       ↑1.4kB ↓842B                                           weather-agent
@@ -634,7 +653,7 @@ agentop is for, and the others are surfaces you visit and leave.
   see what to add before you edit. Those rows have no position, direction, DEPS or
   events, and `Enter` on one opens its detail. The list is fetched each time `P`
   opens the pane. This section replaced the plugin catalog pane, which had its own
-  key, `C`. Outside the viewer, `agentop pipeline get` prints the same
+  key, `C`. Outside the viewer, `cortex pipeline get` prints the same
   composition — plus each plugin's description and config — and `--json` emits
   `/v1/pipeline`'s own shape for a script. It has no DEPS or event count:
   one is derived from the chain rather than reported by the proxy, the other
@@ -678,7 +697,7 @@ agentop is for, and the others are surfaces you visit and leave.
   legend entry.
 
   ```
-  agentop · http://localhost:9094 · usage · all
+  cortex · http://localhost:9094 · usage · all
 
     USAGE — all sessions — 10m0s @ 1m0s — tokens — by model
 
@@ -796,14 +815,14 @@ agentop is for, and the others are surfaces you visit and leave.
   before the proxy captured agent ids show their subagents as one row; a client
   Cortex does not recognise shows host rows alone. A proxy too old to
   serve the endpoint gets a line saying so.
-- **Kubernetes Namespaces** (optional): the way in when agentop has no endpoint
+- **Kubernetes Namespaces** (optional): the way in when the viewer has no endpoint
   to connect to — one row per namespace holding an AuthBridge agent, then a
   Pods pane, then an automatic `kubectl port-forward` into the session view.
   Shown when `--endpoint` was not given and either no local Cortex is answering
   or `--kubernetes` was passed; `[L]` leaves it for the Cortex on this machine.
 
   ```
-  agentop · pick namespace
+  cortex · pick namespace
 
    NAMESPACE                       PODS
    team1                           2
@@ -847,7 +866,7 @@ Layered on top of all of them:
      do.
 
   While it's up it owns the keyboard — `?`, `Esc`, or `q` closes it
-  (`q` closes the overlay rather than quitting agentop). This is the
+  (`q` closes the overlay rather than quitting the viewer). This is the
   discoverable home for keys the single-line footer has no room for,
   `P` among them. Two exceptions: while a pipeline edit is in flight
   that overlay is already modal and owns `y`/`N`, and while the search
@@ -890,7 +909,7 @@ Layered on top of all of them:
 | `Enter` / `→` / `l` | sessions, events | drill into selection; on a subagent block's header row in the events pane, collapse/expand the block instead |
 | `Esc` / `←` / `h` | detail, events | back out |
 | `Esc` | sessions | back to the agents picker when the list was reached by picking an agent there; otherwise (picker mode) tear down port-forward and back to pods. Sessions and the agents picker above it are the only panes that tear down — every key-opened surface returns to its caller instead |
-| `/` | any pane, and the key help | search what the pane shows, as in a text editor: every row stays, the matched characters are highlighted, and the cursor (or, in a text view, the view) jumps to the first match at or after where you pressed `/`, wrapping past the end, as you type. Case-insensitive substring of the text the pane displays: a table's columns that are turned on, at full width (a value cut to `…` matches in full, and so does a column the terminal had no room for); an exchange's or plugin's detail line by line, before it is wrapped; the key help's and the usage chart's lines as drawn. `deny` finds denied events because ACTION shows it. `Enter` keeps the place; `Esc` puts the place and the previous search back; `Enter` on an empty box clears the search. Each pane keeps its own search; the events pane's and an exchange's detail's last while you stay with one session (the detail's carries from exchange to exchange), and none is saved. On the events pane, `Tab` in the prompt turns on `[x] details`: then `Enter`, `n` and `N` find the next row whose detail view shows the query — in either half, every field, the exact capture too. The proxy finds the matches in one pass over memory and the archive (`GET /v1/sessions/{id}/search`), and agentop checks the summary rows it holds itself, so nothing is fetched. The footer counts the matches, and also the matches in events older than the ones agentop holds: Enter on the timeline's `▲` row loads those. A Cortex that predates the search says so in the footer |
+| `/` | any pane, and the key help | search what the pane shows, as in a text editor: every row stays, the matched characters are highlighted, and the cursor (or, in a text view, the view) jumps to the first match at or after where you pressed `/`, wrapping past the end, as you type. Case-insensitive substring of the text the pane displays: a table's columns that are turned on, at full width (a value cut to `…` matches in full, and so does a column the terminal had no room for); an exchange's or plugin's detail line by line, before it is wrapped; the key help's and the usage chart's lines as drawn. `deny` finds denied events because ACTION shows it. `Enter` keeps the place; `Esc` puts the place and the previous search back; `Enter` on an empty box clears the search. Each pane keeps its own search; the events pane's and an exchange's detail's last while you stay with one session (the detail's carries from exchange to exchange), and none is saved. On the events pane, `Tab` in the prompt turns on `[x] details`: then `Enter`, `n` and `N` find the next row whose detail view shows the query — in either half, every field, the exact capture too. The proxy finds the matches in one pass over memory and the archive (`GET /v1/sessions/{id}/search`), and the viewer checks the summary rows it holds itself, so nothing is fetched. The footer counts the matches, and also the matches in events older than the ones the viewer holds: Enter on the timeline's `▲` row loads those. A Cortex that predates the search says so in the footer |
 | `n` / `N` | any pane with a search, and the key help | next / previous match, wrapping at both ends; in a text view an off-screen match is scrolled to a third of the way down |
 | `x` | sessions, agents | erase the row under the cursor, in memory and on disk: the highlighted session, or every session of the highlighted agent — on *All agents*, every session this Cortex holds; that confirmation also shows the size on disk. Asks first, with the count; `y` erases, `n`/`esc` keeps. The cost ledger is kept. An agent still using a session brings it back with its next request. Refused — with the proxy's reason — anywhere but a loopback-only laptop install. Not in the footer; the `?` overlay names it |
 | `c` | events | open the column picker (`↑↓`/`jk` move, `space` toggle, `s` sort, `r` reset, `Esc`/`Enter`/`c` close); the selection and sort are saved on close |
@@ -919,9 +938,9 @@ Layered on top of all of them:
 | `Esc` | pipeline | back to the pane `P` was pressed on |
 | `A` | any session-view pane (not the picker) | open the per-agent breakdown — each coding agent's sessions, when it was last seen, and what it has spent today (`w` moves the window), plus a row for any agent that owns a listed session but has spent nothing in it, since the sessions list is not limited to today and every session in it needs a row to scope to. Capital `A` because lowercase `a` cycles the spend drawer's axis. Refetches on every press and opens however many agents it finds, one or none included; pressed on the agents pane it only refreshes the rows. Not in the footer, for width; the `?` overlay names it |
 | `↑↓` / `jk` | agents | move the cursor |
-| `↵` | agents | on a row that opens (sessions record a project), open it into its projects or close it. Opening puts the cursor on its `All projects` sub-row, so `↵` `↵` lists the agent's sessions. On any other row, scope to the agent under the cursor and list its sessions, whichever pane `A` was pressed on — including the agent already scoped, which stays scoped. **The first row, All agents, clears the scope** — from its `All projects` sub-row when sessions record a project. It reaches the sessions list, the usage pane, and the spend band and its drawer — except on the agents pane itself, where the band and the drawer follow the highlighted row instead of the committed scope; `agentop cost --agent` is a separate process. On a project sub-row, `↵` scopes to that project and its agent; on a project under All agents, to the project only; on the project `Other`, to the sessions and spend that record no project. `All projects` clears only the project scope. `x` and `S` act on the parent on the open row and on `All projects`, and do nothing on a project or `Other` sub-row |
-| `S` | agents | choose the inference server the highlighted agent's new sessions use: a picker over the pane, its cursor on what the agent has now. `↵` applies the highlighted entry, `Esc`/`q`/`Ctrl+C` close it, and an entry the config file already holds writes nothing. Opens only on an agent's row, when agentop is attached to this machine's Cortex and its `inference-router` routes; elsewhere a panel says why. See [Choosing an agent's server](#choosing-an-agents-server-s) |
-| `S` | sessions | move the highlighted session to another server: a picker, its cursor on the server the session uses now, so `↵` at once changes nothing. Opens only when agentop is attached to this machine's Cortex and its `inference-router` routes; elsewhere a notice says why |
+| `↵` | agents | on a row that opens (sessions record a project), open it into its projects or close it. Opening puts the cursor on its `All projects` sub-row, so `↵` `↵` lists the agent's sessions. On any other row, scope to the agent under the cursor and list its sessions, whichever pane `A` was pressed on — including the agent already scoped, which stays scoped. **The first row, All agents, clears the scope** — from its `All projects` sub-row when sessions record a project. It reaches the sessions list, the usage pane, and the spend band and its drawer — except on the agents pane itself, where the band and the drawer follow the highlighted row instead of the committed scope; `cortex cost --agent` is a separate process. On a project sub-row, `↵` scopes to that project and its agent; on a project under All agents, to the project only; on the project `Other`, to the sessions and spend that record no project. `All projects` clears only the project scope. `x` and `S` act on the parent on the open row and on `All projects`, and do nothing on a project or `Other` sub-row |
+| `S` | agents | choose the inference server the highlighted agent's new sessions use: a picker over the pane, its cursor on what the agent has now. `↵` applies the highlighted entry, `Esc`/`q`/`Ctrl+C` close it, and an entry the config file already holds writes nothing. Opens only on an agent's row, when the viewer is attached to this machine's Cortex and its `inference-router` routes; elsewhere a panel says why. See [Choosing an agent's server](#choosing-an-agents-server-s) |
+| `S` | sessions | move the highlighted session to another server: a picker, its cursor on the server the session uses now, so `↵` at once changes nothing. Opens only when the viewer is attached to this machine's Cortex and its `inference-router` routes; elsewhere a notice says why |
 | `Esc` | agents | back to the pane `A` was pressed on, leaving the scope as it is. When the picker opened itself at startup, or was reached with `Esc` from the sessions list, it is the level above that list instead, and `Esc` backs out as `Esc` on sessions does: to the pods picker, or nowhere with `--endpoint` |
 | `e` | pipeline | edit pipeline subtree in `$EDITOR` |
 | `y` | edit/diff | apply the edit |
@@ -933,21 +952,21 @@ Layered on top of all of them:
 
 **A trackpad or wheel scroll is `↑ ↓`**, in whichever pane has focus, in a terminal that
 turns a scroll over a full-screen program into arrow keys. Terminal.app does that only in
-application cursor-key mode, so when `TERM_PROGRAM=Apple_Terminal` agentop sets the mode,
+application cursor-key mode, so when `TERM_PROGRAM=Apple_Terminal` the viewer sets the mode,
 as vi does; without it the scroll moves Terminal.app's own scrollback instead. Elsewhere
 the mode stays off, because it makes xterm-style terminals send Home and End in a form
-agentop cannot read. agentop does not ask for mouse reporting, so click-and-drag
+the viewer cannot read. The viewer does not ask for mouse reporting, so click-and-drag
 selection stays the terminal's and copying text out of a pane works as it does at a
 shell prompt. The cost is that a scroll moves the focused pane, not the one under the
 pointer.
 
-**Autowrap is off while agentop runs**, in every terminal, and back on when it exits or
-hands the terminal to `$EDITOR`. agentop fits every row to the width its rendering library
+**Autowrap is off while the viewer runs**, in every terminal, and back on when it exits or
+hands the terminal to `$EDITOR`. The viewer fits every row to the width its rendering library
 measures, and a terminal can draw some text wider than that — Devanagari with a vowel
 sign, such as `वि`, measures one column to that library and two to others. With autowrap
 on, such a row wrapped and scrolled the whole screen up a line, and text from the event
 detail pane then stayed on the divider rows after leaving it (#1461). With it off, an
-overwide row loses its last column instead. agentop also repaints the whole screen on
+overwide row loses its last column instead. The viewer also repaints the whole screen on
 every pane change, which clears anything that still drifted.
 
 **The picker also opens itself at startup**, once per connection, when two or more
@@ -968,15 +987,15 @@ proxy names an agent only from a User-Agent it recognises (`claude-code`, `bob`,
 User-Agent, and one program can send several — the IBM Bob IDE was three rows before
 it was recognised, and none of them could reach its session ([#1210]). Picking `Other`
 lists every session that names no recognised agent, including the `default`
-bucket and sessions only agentop's cache still holds, so every listed
+bucket and sessions only the viewer's cache still holds, so every listed
 session belongs to exactly one row. An `Other` row that only sessions put there —
 no unrecognised traffic in the window — is shown when the picker opens, but never
-opens it by itself. Its figures are the pooled series, narrowed by agentop rather
+opens it by itself. Its figures are the pooled series, narrowed by the viewer rather
 than asked of the server, so the spend drawer reads `BY NONE` on every axis under
 it. The raw User-Agents are still in the unscoped drawer's agent axis and in
-`agentop cost --by agent`.
+`cortex cost --by agent`.
 
-**`agentop cost --by project` gives a row per project**, costliest first. A project is
+**`cortex cost --by project` gives a row per project**, costliest first. A project is
 the git repo root of the agent process's cwd, and traffic that had no project is the row
 `unknown`. On every `--by` axis the LABEL column widens to the longest label and cuts
 nothing. `--by` together with `--agent` stays refused: use one or the other.
@@ -986,7 +1005,7 @@ nothing. `--by` together with `--agent` stays refused: use one or the other.
 While a scope is active, two things on the usage pane change: `[b]` disappears
 from the footer, because the scope needs `group=agent` on the wire and there is
 no second axis left to break down by; and the latency metric plots that agent's
-own response times, which agentop asks of the server with `/v1/usage?agent=` —
+own response times, which the viewer asks of the server with `/v1/usage?agent=` —
 the `group=agent` series carries none, because a bucket's latency covers every
 agent that shared it. The server keeps them only for a recognised agent across
 all sessions, so under `Other`, within one session, or against a proxy too old
@@ -998,7 +1017,7 @@ buckets — the `default` bucket belongs to no one agent and is listed under `Ot
 says `agent=`. Against a server that names no session's agent, the list stays whole
 and its footer says `list not scoped`. The spend band and its drawer show that
 agent's figures, asked of the server with `/v1/usage?agent=`; against a server too
-old to answer that, agentop narrows the `group=agent` series itself, as the usage pane
+old to answer that, the viewer narrows the `group=agent` series itself, as the usage pane
 does. The drawer drops its agent axis and breaks the agent's spend down by model or
 endpoint in every window. It reads `BY NONE` under `Other`, and against an older proxy
 that cannot break the last hour down for one agent. Unscoped, the sessions pane gains an `AGENT` column when
@@ -1021,11 +1040,11 @@ drawer follow that project.
 **`↵` on a project sub-row scopes to that project.** The project scope narrows the
 sessions list to the sessions that recorded the project, and narrows the usage pane,
 the spend band and its drawer to the project's figures. Every title then says
-`project=<display name>`, beside `agent=` when an agent is scoped. agentop sends
+`project=<display name>`, beside `agent=` when an agent is scoped. The viewer sends
 `project=<label>`, the label that `group=project` reports, to the server (with `agent=` when an agent is scoped), and
 uses the reply only when the reply echoes `project`. A proxy that does not echo
-`project` (older than #2033) gets the old read: agentop asks for the `group=project`
-series and narrows the reply itself. agentop never sends `project=Other` or
+`project` (older than #2033) gets the old read: the viewer asks for the `group=project`
+series and narrows the reply itself. The viewer never sends `project=Other` or
 `project=(other)`: those scopes also use the old read. Under a project scope, `[b]` is
 inert on the usage pane and latency is not available per project. The drawer axes are
 `model` and `endpoint`, and `a` cycles them; the project `Other` has no axes. The
@@ -1058,11 +1077,11 @@ muted line counts the agent's sessions by the server each one goes to by its key
 started on, so the line does not say where each session is now. When no session sent
 the key of a configured server, the line reads `no session sends a known key now`.
 When the agent has an `agents:` entry, there is no line: that entry wins over the key.
-`↵` applies the highlighted entry, as in every agentop picker; `Esc`, `q` or
+`↵` applies the highlighted entry, as in every picker in the viewer; `Esc`, `q` or
 `Ctrl+C` closes it; choosing what the config file already holds writes nothing — the
 file decides, not where the cursor opened, since the route can change while the
 picker is up. The change is
-the one `agentop server use` or `reset` makes — the same file, the same checks — and
+the one `cortex server use` or `reset` makes — the same file, the same checks — and
 the footer shows `[switching claude-code → glm…]` until the proxy has reloaded, then
 one line, which stays until the next key:
 
@@ -1074,7 +1093,7 @@ The count is of the agent's sessions this proxy holds in memory whose inference 
 went somewhere other than the new choice (for a switch back to `by key`, to any
 of the servers), and is left out when there are none. A switch moves none of them:
 the router keeps a running session on the server it started on, across a proxy
-restart too (see [`agentop server`](#choosing-an-inference-server-agentop-server)).
+restart too (see [`cortex server`](#choosing-an-inference-server-cortex-server)).
 The sessions table's `SERVER` column shows where each one is, and `S` on a session's
 row moves that one.
 
@@ -1087,40 +1106,40 @@ failure that lands while another pane is up is the one line instead. A proxy tha
 reports neither a reload nor a refusal within 30 seconds is the line too: the file is
 left as written, and it names the `/reload/status` to check. A choice the file
 already holds writes nothing and says so — that it is already in force, or, when the
-pane has not caught up with an `agentop server use` or a hand edit, that the file
+pane has not caught up with an `cortex server use` or a hand edit, that the file
 holds it. A line wider than the terminal loses its beginning, not its end, and after
 every outcome the pane rereads the proxy's pipeline, so the column shows what the
 proxy runs.
 
-`S` opens only on an agent's row, when agentop is attached to this machine's Cortex —
-the one `~/.cortex/config.yaml` names, its stats server answering when agentop
+`S` opens only on an agent's row, when the viewer is attached to this machine's Cortex —
+the one `~/.cortex/config.yaml` names, its stats server answering when the viewer
 started — and that Cortex's router routes; `[S] server` is in the footer only there.
 Elsewhere `S` opens a small panel saying why, which `Esc`, `q`, `Ctrl+C` or `↵`
 closes: on `All agents` or `Other`; on `unknown`, which the router refuses to route;
-away from this machine's Cortex; before agentop has read that Cortex's pipeline; while
-a switch is still in flight; under `on_error: observe`, in the words `agentop server`
-uses; on a router config this agentop cannot decode, which takes an agentop as new as
+away from this machine's Cortex; before the viewer has read that Cortex's pipeline; while
+a switch is still in flight; under `on_error: observe`, in the words `cortex server`
+uses; on a router config this viewer cannot decode, which takes a `cortex` as new as
 the proxy; and with no router on `/v1/pipeline`, which is either none configured or
-one under `on_error: off` — the proxy does not build an `off` plugin, so agentop
+one under `on_error: off` — the proxy does not build an `off` plugin, so the viewer
 cannot tell the two apart, and the panel names both fixes. The pane lists only agents
-it has seen, so an agent that has not run yet is routed with `agentop server use
+it has seen, so an agent that has not run yet is routed with `cortex server use
 <name> --agent <agent>` instead.
 
 ## Settings
 
-agentop remembers the events-table column selection, the sort order, and the usage
+The viewer remembers the events-table column selection, the sort order, and the usage
 pane's view in `~/.cortex/agentop-config.yaml`. Columns and the sort are saved when the
 column picker closes with `Esc`/`Enter`/`c` (`q` quits without saving). There is no
 explicit save step.
 
 A `/` search is not saved: it lasts until you clear it or leave the connection — except on
-the namespaces and pods pickers and the key help, whose searches last until agentop exits. Older
-agentops filtered with `/` and saved the filter as `filter:`; this one ignores that key
+the namespaces and pods pickers and the key help, whose searches last until the viewer exits. Older
+viewers filtered with `/` and saved the filter as `filter:`; this one ignores that key
 and drops it the next time it saves.
 
 `--prefs PATH` reads and writes somewhere else. This is *not* the Cortex proxy
-config — that is `~/.cortex/config.yaml`, and `--config` on `agentop service` and
-`agentop configure claude-code`.
+config — that is `~/.cortex/config.yaml`, and `--config` on `cortex service` and
+`cortex configure claude-code`.
 
 ```yaml
 # agentop user settings. Written by agentop; safe to hand-edit or delete.
@@ -1159,7 +1178,7 @@ an unrecognised name or sort column is ignored. Inside an entry, always write
 The three `usage.*` keys are the view `[m]`, `[w]` and `[b]` choose, saved as you
 change them, so reopening the pane after a restart lands on the view you left. They
 are stored by name rather than by position, and a name this build does not have —
-a typo, or a value from a newer agentop — falls back to that field's default, so it
+a typo, or a value from a newer `cortex` — falls back to that field's default, so it
 costs you the setting and never a broken pane. The four extra groupings above are
 recognised, not defaulted: `[b]` does not cycle to them, but the pane renders them
 and they survive a restart.
@@ -1211,15 +1230,15 @@ were reading instead.
 
 ## Commands
 
-### Which harnesses are wired into Cortex (`agentop configure status`)
+### Which harnesses are wired into Cortex (`cortex configure status`)
 
-Each harness has its own `agentop configure <harness>` command. The guides for Bob,
+Each harness has its own `cortex configure <harness>` command. The guides for Bob,
 OpenCode and Pi are listed in [Per-agent configure](#per-agent-configure).
-To see all of them at once — without running five `agentop configure <harness> status`
+To see all of them at once — without running five `cortex configure <harness> status`
 commands and comparing five different output shapes — run it with no harness name:
 
 ```console
-$ agentop configure status
+$ cortex configure status
 HARNESS       STATUS        DETAIL
 claude-code   enabled       ~/.claude/settings.json
 bob           uncertain     editor: ~/Library/.../IBM Bob/User does not exist, so IBM Bob has not run here; shell: CORTEX_BOBSHELL is unset in this shell
@@ -1227,7 +1246,7 @@ opencode      uncertain     opencode not found on PATH or in ~/.opencode/bin
 codex         not enabled   no Cortex values in ~/.codex/.env
 pi            not enabled   extension: missing; shell: no pi function in ~/.zshrc
 
-For the detail on one of them: agentop configure <harness> status
+For the detail on one of them: cortex configure <harness> status
 ```
 
 Four verdicts, not two, because a boolean would be a lie for several of these:
@@ -1235,9 +1254,9 @@ Four verdicts, not two, because a boolean would be a lie for several of these:
 | STATUS | Means |
 |---|---|
 | `enabled` | Fully routed through Cortex, by that harness's own definition of fully. |
-| `not enabled` | agentop looked and the harness is not routed — a place to look, and nothing in it. |
+| `not enabled` | `cortex` looked and the harness is not routed — a place to look, and nothing in it. |
 | `partly enabled` | Some of it is in place: N of M keys set, or a value pointing at a loopback proxy that is not this machine's Cortex. `enable` has something left to do. |
-| `uncertain` | agentop could not establish an answer — a file it cannot read or parse, a key defined twice, or no configuration to read at all (bob with no settings directory, opencode with no binary). |
+| `uncertain` | `cortex` could not establish an answer — a file it cannot read or parse, a key defined twice, or no configuration to read at all (bob with no settings directory, opencode with no binary). |
 
 The distinction that matters is `uncertain` against `not enabled`: the first is "I
 could not tell", the second is a finding. The table takes no flags — the per-harness
@@ -1245,30 +1264,30 @@ overrides (`--settings`, `--env`, `--config`, `--opencode`) do not compose into 
 flag set, and anyone who needs a non-default path wants one harness's `status`, which
 already takes it. Exit status is 0 whatever the rows say.
 
-### Running one command through Cortex (`agentop exec`)
+### Running one command through Cortex (`cortex exec`)
 
-`agentop exec -- <command>` scopes Cortex routing to a single child process:
+`cortex exec -- <command>` scopes Cortex routing to a single child process:
 the nine proxy/CA variables in its environment, nothing written anywhere.
 
 ```sh
-agentop exec -- curl -sv https://api.anthropic.com/v1/messages
-agentop exec -- claude --dangerously-skip-permissions
-agentop exec --print              # the nine variables as export lines, runs nothing
+cortex exec -- curl -sv https://api.anthropic.com/v1/messages
+cortex exec -- claude --dangerously-skip-permissions
+cortex exec --print              # the nine variables as export lines, runs nothing
 ```
 
-It exits with the child's status, relays signals aimed at agentop to the child,
+It exits with the child's status, relays signals aimed at `cortex` to the child,
 and requires an enabled TLS bridge. The full contract — which variable gets
 which CA file and why, `--print`'s rules, what happens before Cortex's first
 start — is in [any-agent.md](../../docs/agents/any-agent.md).
 
-### Choosing an inference server (`agentop server`)
+### Choosing an inference server (`cortex server`)
 
 With several inference servers — LiteLLM gateways or local model servers — each
-with its own URL and key, `agentop server`
+with its own URL and key, `cortex server`
 chooses which one an agent's **new** sessions use, through the
 [`inference-router`](../../docs/plugin-catalog.md#inference-router) plugin. A
 session stays on the server it started on, including one already running when its
-agent is first routed, until you move it with `agentop server move` or `S` on the
+agent is first routed, until you move it with `cortex server move` or `S` on the
 sessions pane. Routing is opt-in per agent: until an agent is given
 a server, its traffic goes where the agent sends it. Once it is given one, its
 inference goes to that server wherever the agent addressed it — Anthropic,
@@ -1276,16 +1295,16 @@ OpenCode Zen, Bob's gateway, or another server — so the agent needs no setting
 its own beyond going through Cortex.
 
 ```sh
-agentop server add ete https://ete-litellm.example.com     --main opus --helper haiku                            # asks for the key; it does not echo
-agentop server add glm https://glm-litellm.example.com     --main glm --helper nemotron
-agentop server use glm --agent opencode                   # new opencode sessions → glm
-agentop server use ete --key-of glm                       # new sessions that send glm's key → ete
-agentop server reset --key-of glm                         # glm's key goes to glm again
-agentop server move <session-id> glm                      # move one running session → glm
-agentop server                                            # the servers, their models, their agents
-agentop server rename ete litellm-external                # a new name; its agents and running sessions follow
-agentop server reset --agent opencode                     # stop routing opencode
-agentop server remove glm                                 # refused while an agent uses it; the last takes the router out
+cortex server add ete https://ete-litellm.example.com     --main opus --helper haiku                            # asks for the key; it does not echo
+cortex server add glm https://glm-litellm.example.com     --main glm --helper nemotron
+cortex server use glm --agent opencode                   # new opencode sessions → glm
+cortex server use ete --key-of glm                       # new sessions that send glm's key → ete
+cortex server reset --key-of glm                         # glm's key goes to glm again
+cortex server move <session-id> glm                      # move one running session → glm
+cortex server                                            # the servers, their models, their agents
+cortex server rename ete litellm-external                # a new name; its agents and running sessions follow
+cortex server reset --agent opencode                     # stop routing opencode
+cortex server remove glm                                 # refused while an agent uses it; the last takes the router out
 ```
 
 A request that sends the key of a configured server goes to that server.
@@ -1293,7 +1312,7 @@ A request that sends the key of a configured server goes to that server.
 router's config, so new sessions that send `<server>`'s key go to `<name>`.
 `key_routes:` is one hop only. An agent's server, from `use --agent`, wins over
 it. `reset --key-of <server>`, or `use <server> --key-of <server>`, removes the
-entry. A session already running stays where it is. agentop never shows a key; it
+entry. A session already running stays where it is. `cortex` never shows a key; it
 names a key by the name of its server. See
 [`key_routes`](../../docs/inference-router-plugin.md#choosing-a-server-by-the-key-a-request-sends).
 
@@ -1334,7 +1353,7 @@ The listing after `use` reads:
 
 A server whose key is routed to another server shows `its key → <server>` in its
 agents cell: for example `its key → ete` on the row of `glm` after
-`agentop server use ete --key-of glm`.
+`cortex server use ete --key-of glm`.
 
 **Models.** A routed request goes with the model the agent asked for, so an agent
 keeps choosing its own models wherever the server serves them. Only when the
@@ -1354,10 +1373,10 @@ refusal is believed for an hour, and a session keeps the model it was given.
   wrong URL or key is caught here; it prints what each word names now. A name that
   exists is replaced only after a yes (`--yes` skips the question), which is how a
   key is rotated; with no terminal to ask on, nothing is written. Two servers can
-  have one URL, for example two teams' keys for one gateway. agentop names a
+  have one URL, for example two teams' keys for one gateway. `cortex` names a
   session's server from the server name that the proxy records for the session.
   A proxy older than this change does not record that name. For such a proxy,
-  agentop names the server from the host, so with two servers on one host it
+  `cortex` names the server from the host, so with two servers on one host it
   shows the first name in alphabetical order. The first `add`
   creates the plugin's entry, last in the outbound pipeline. A key or a word
   containing `$` is refused: the config loader would read it as an environment
@@ -1374,7 +1393,7 @@ refusal is believed for an hour, and a session keeps the model it was given.
     `headers: {<name>: ${NAME}}` by hand. The key headers and the hop-by-hop
     headers are refused.
 
-  `agentop server` shows these under the server: its `api`, its auth header, and
+  `cortex server` shows these under the server: its `api`, its auth header, and
   the header names, never their values.
 
   The URL can have a path, such as `https://h.example.com/inference`. The router
@@ -1416,7 +1435,7 @@ refusal is believed for an hour, and a session keeps the model it was given.
   them, the gateway can refuse each request. Then `add` stops at the model list:
 
   ```
-  agentop server add: could not read bob's model list: the server answered 403, 403, 403, 403 to its model list. Check its URL and key.
+  cortex server add: could not read bob's model list: the server answered 403, 403, 403, 403 to its model list. Check its URL and key.
   ```
 
   This message names the URL and the key, but a missing header gives it too.
@@ -1433,10 +1452,10 @@ refusal is believed for an hour, and a session keeps the model it was given.
   it is a JWT that expires after 12 hours.
 
   ```sh
-  agentop server add bob https://api.us-east.bob.ibm.com/inference \
+  cortex server add bob https://api.us-east.bob.ibm.com/inference \
     --main premium-ide --helper fast \
     --auth-header x-api-key --header User-Agent=bob-shell
-  agentop server use bob --agent claude-code
+  cortex server use bob --agent claude-code
   ```
 
   When you give `--auth-header`, the probe does not try `Authorization`, and
@@ -1457,7 +1476,7 @@ refusal is believed for an hour, and a session keeps the model it was given.
 - **`remove <name>`** refuses while an agent is routed to the server, or a
   `sessions:` entry moved a session to it, and names the commands that take them
   off it. It also refuses while a `key_routes:` entry names the server on either
-  side, and names the entry and `agentop server reset --key-of <server>`. A
+  side, and names the entry and `cortex server reset --key-of <server>`. A
   session that started on a removed server gets a 503 asking for a new session
   until the server is added back or the session is moved. So when
   sessions the proxy is running last sent their inference to the server, `remove`
@@ -1491,12 +1510,12 @@ refusal is believed for an hour, and a session keeps the model it was given.
   rewrite, whether or not the proxy holds it. A session the proxy no longer holds
   in memory, idle or not resumed since a restart, is not seen: with no entry, if
   it is resumed it gets the removed server's 503, and
-  `agentop server move <session-id> <new-name>` moves it. A session that only
+  `cortex server move <session-id> <new-name>` moves it. A session that only
   sent to the server's host, with no server recorded, gets no entry: the router
   did not route it, and an entry would. The entries stay in the file; a shell
   `server move` prunes those whose session is gone. If the router's entry
   changes while `rename` runs, it writes nothing and says to run it again.
-- **`agentop server`** lists each server's host (its whole URL when it is plain
+- **`cortex server`** lists each server's host (its whole URL when it is plain
   `http`), what its main and helper words name on its list now, read with its own
   key, the agents routed to it and, for a server whose key is routed to another
   server, `its key → <server>`. A server whose list cannot be read shows its
@@ -1542,9 +1561,9 @@ the server's refusal is answered with the `--main` or `--helper` model, as a
 LiteLLM refusal is:
 
 ```sh
-echo ollama | agentop server add ollama http://localhost:11434 \
+echo ollama | cortex server add ollama http://localhost:11434 \
   --main granite4.2:8b --helper granite4.2:8b --key-stdin
-agentop server use ollama --agent bob
+cortex server use ollama --agent bob
 ```
 
 The refusals recognised are Ollama 0.40.4's and 0.7.0's, vLLM 0.31.0's and
@@ -1558,20 +1577,20 @@ rather than refused, so set its context length above the agent's prompts: Claude
 Code's opening turn can pass 64k tokens, Bob's reach about 21k. On a Mac with
 less than 64 GB, see [Choose a model](../../docs/inference-servers.md#choose-a-model).
 
-### Importing agent history (`agentop import`)
+### Importing agent history (`cortex import`)
 
-`agentop import` reads the transcripts that an agent keeps on disk, and adds
+`cortex import` reads the transcripts that an agent keeps on disk, and adds
 them to Cortex's session history and cost ledger. Use it for the sessions that
 ran before you installed Cortex, or that did not go through it.
 
 ```sh
-agentop import                                  # every supported agent
-agentop import --agent claude-code --since 30d
-agentop import --agent bob                      # Bob's tasks, from ~/.bob/db/bob.db
-agentop import --agent codex                    # Codex's rollouts, from ~/.codex/sessions
-agentop import --agent opencode                 # OpenCode, from ~/.local/share/opencode/opencode.db
-agentop import --agent pi                       # Pi's sessions, from ~/.pi/agent/sessions
-agentop import --since 2026-10-01 --dry-run     # count only, write nothing
+cortex import                                  # every supported agent
+cortex import --agent claude-code --since 30d
+cortex import --agent bob                      # Bob's tasks, from ~/.bob/db/bob.db
+cortex import --agent codex                    # Codex's rollouts, from ~/.codex/sessions
+cortex import --agent opencode                 # OpenCode, from ~/.local/share/opencode/opencode.db
+cortex import --agent pi                       # Pi's sessions, from ~/.pi/agent/sessions
+cortex import --since 2026-10-01 --dry-run     # count only, write nothing
 ```
 
 | Flag | Meaning |
@@ -1579,24 +1598,24 @@ agentop import --since 2026-10-01 --dry-run     # count only, write nothing
 | `--agent` | `claude-code`, `bob`, `codex`, `opencode` or `pi`. `bob` and `opencode` need the `sqlite3` program on `PATH` |
 | `--since` | skip a transcript file last changed before this time: `YYYY-MM-DD` (local midnight) or `<N>d` (N days ago) |
 | `--dry-run` | count what an import would do, and write nothing |
-| `--endpoint` | the session API, as for `agentop cost` |
+| `--endpoint` | the session API, as for `cortex cost` |
 
 The proxy does the work in
 [`POST /v1/import`](../../docs/session-api.md#post-v1import--transcript-import-laptop-only).
-agentop does not open the archive or the ledger. The route exists only on a
+`cortex` does not open the archive or the ledger. The route exists only on a
 local install: the archive is on and the session API is loopback-only.
-Otherwise agentop says that the proxy has no import route, and exits 1. Only one
-import runs at a time. A second one prints `agentop import: an import is already
+Otherwise `cortex` says that the proxy has no import route, and exits 1. Only one
+import runs at a time. A second one prints `cortex import: an import is already
 running` and exits 1.
 
-On a terminal, agentop shows a progress bar on stderr while the proxy works:
+On a terminal, `cortex` shows a progress bar on stderr while the proxy works:
 
 ```text
 importing claude-code [█████████░░░░░░░░░░░]  45%  837/1851 sessions
 ```
 
 The bar counts sessions, skipped sessions too. Skipped sessions are fast, so
-the bar moves fast at first. With an older proxy, agentop shows a spinner.
+the bar moves fast at first. With an older proxy, `cortex` shows a spinner.
 
 The output is one line for each agent:
 
@@ -1621,14 +1640,14 @@ Its events show `n/a` for status, duration, bytes, host and plugin, because the
 proxy did not see them. Tokens and cost show values. A Claude Code, Codex,
 OpenCode or Pi turn is priced at today's rates. A Bob turn shows Bob's own cost.
 
-### Installing a bundled script plugin (`agentop script`)
+### Installing a bundled script plugin (`cortex script`)
 
 Cortex ships some [script plugins](../../docs/script-plugin.md#bundled-scripts)
-inside agentop. `agentop script` installs one in a single step:
+inside the viewer. `cortex script` installs one in a single step:
 
-    agentop script list                  every bundled plugin and its state
-    agentop script install <name>        copy it and add its slot
-    agentop script remove <name>         take both back out
+    cortex script list                  every bundled plugin and its state
+    cortex script install <name>        copy it and add its slot
+    cortex script remove <name>         take both back out
 
 - **`install`** copies the plugin's folder to `~/.cortex/plugins/<name>/` and
   adds a `script` slot for it to `~/.cortex/config.yaml`. It then waits for
@@ -1641,11 +1660,11 @@ inside agentop. `agentop script` installs one in a single step:
   `description`, `state`, `failClosed`, `scripts` and, with Cortex running,
   `loaded` and `notStarted`.
 
-`--config PATH` names another Cortex config, as for `agentop server`.
+`--config PATH` names another Cortex config, as for `cortex server`.
 
-### Finding unused tools (`agentop tools scan`)
+### Finding unused tools (`cortex tools scan`)
 
-`agentop tools scan` reads your agent transcripts and proposes the tools to stop
+`cortex tools scan` reads your agent transcripts and proposes the tools to stop
 sending. Without `--write`, it prints the YAML block. With `--write CONFIG`, it
 changes one line in CONFIG: the `remove:` list under
 `engine.components.toolfilter` of the `context-guru` entry. When CONFIG has no
@@ -1653,9 +1672,9 @@ changes one line in CONFIG: the `remove:` list under
 second run with the same result changes nothing. Flags and details:
 [`tool-prune-plugin.md`](../../docs/tool-prune-plugin.md#where-the-list-comes-from).
 
-### What your agents have spent (`agentop cost`)
+### What your agents have spent (`cortex cost`)
 
-`agentop cost` prints what your agents spent in a window. With no flag, it prints
+`cortex cost` prints what your agents spent in a window. With no flag, it prints
 the total for today. The flags:
 
 - `--window`: `today` (the default, from local midnight), `month` (from the 1st), `7d` (the last seven days, rolling), or a duration such as `1h` or `6h` (from the in-memory ring).
@@ -1672,26 +1691,26 @@ install and off in Kubernetes. When it is off, the command prints the window tha
 the proxy holds, not the window that you asked for.
 
 ```sh
-agentop cost --window month --by agent
-agentop cost --by model
-agentop cost --json
+cortex cost --window month --by agent
+cortex cost --by model
+cortex cost --json
 ```
 
 [Pricing](../../docs/pricing.md) tells how Cortex calculates a cost.
 
-### The pipeline that runs (`agentop pipeline get`)
+### The pipeline that runs (`cortex pipeline get`)
 
-`agentop pipeline get` prints the active plugin pipeline as a table. The table
+`cortex pipeline get` prints the active plugin pipeline as a table. The table
 shows the inbound chain, then the application, then the outbound chain. This is
 the same composition as the Pipeline pane (`P`).
 
 DESCRIPTION is the last column. The table has no EVENTS column and no DEPS column.
 `--json` prints the shape of `/v1/pipeline`, with `requires` and `requiresAny`.
-`--endpoint <URL>` asks this proxy, as for `agentop cost`.
+`--endpoint <URL>` asks this proxy, as for `cortex cost`.
 
 ```sh
-agentop pipeline get
-agentop pipeline get --json
+cortex pipeline get
+cortex pipeline get --json
 ```
 
 Use it to see the pipeline that runs. The config file alone does not show the
@@ -1700,11 +1719,11 @@ defaults. To change the pipeline, see [Editing the pipeline](#editing-the-pipeli
 ### Editing the pipeline
 
 Press `e` on the Pipeline pane to edit the runtime `pipeline:` subtree in
-`$EDITOR` (or `vi` if unset). On save, agentop shows a diff and asks
+`$EDITOR` (or `vi` if unset). On save, the viewer shows a diff and asks
 `apply this change?  [y] apply  [n] cancel`. `y` writes the change back, then polls the
 framework's `/reload/status` until the reload completes (success or failure).
 
-Where it writes depends on what you are connected to, not on how agentop was
+Where it writes depends on what you are connected to, not on how the viewer was
 started:
 
 | Connected to | `e` writes | Reload confirmed via |
@@ -1713,13 +1732,13 @@ started:
 | the Cortex on this machine | `~/.cortex/config.yaml` directly — the file that proxy was started with and already watches | that proxy's own stats address, `stats.address` in the same file |
 
 The local path needs neither kubectl nor a ConfigMap: the proxy watches its
-config file with fsnotify, so writing the file *is* the apply. agentop writes a
+config file with fsnotify, so writing the file *is* the apply. The viewer writes a
 temporary sibling and renames it over the target, so the watcher only ever sees
 a complete file — a half-written one would book a reload failure against an
 edit you never made.
 
 Local editing is offered whenever the endpoint on screen is this machine's
-Cortex: a bare `agentop` that auto-connected to it, `[l]` from the picker, or an
+Cortex: a bare `cortex` that auto-connected to it, `[l]` from the picker, or an
 explicit `--endpoint` aimed at its session API. Loopback spellings are
 interchangeable, so `--endpoint http://localhost:47601` and
 `http://127.0.0.1:47601` both match a config bound to either. A local Cortex
@@ -1738,15 +1757,15 @@ atomicity guarantee needs: a rename across filesystems fails `EXDEV`.
 
 That relies on the proxy watching the resolved file's directory, which the
 reloader does — but the reloader ships in `cortex`, and that installs
-separately from agentop. **A proxy started before that change still has the old
+separately from the viewer. **A proxy started before that change still has the old
 single watch**, so on Linux a symlinked config will not observe the write: the
-poll times out and rolls the edit back. Run `agentop service restart` after
-upgrading the proxy. agentop cannot detect the mismatch — nothing the proxy
+poll times out and rolls the edit back. Run `cortex service restart` after
+upgrading the proxy. The viewer cannot detect the mismatch — nothing the proxy
 exposes describes its watcher — so this is a note rather than a check.
 
-**A concurrent write aborts the apply.** This file has other writers — `agentop
-tools scan --write`, the config migration `agentop service install` runs, a second
-agentop session — and `$EDITOR` can be open for minutes. The apply re-reads the file
+**A concurrent write aborts the apply.** This file has other writers — `cortex
+tools scan --write`, the config migration `cortex service install` runs, a second
+viewer session — and `$EDITOR` can be open for minutes. The apply re-reads the file
 first and refuses
 if it moved, rather than renaming a whole file built from stale bytes over
 somebody else's change. The refusal names the likely culprits; re-open the edit
@@ -1778,7 +1797,7 @@ cannot finish.
 
 #### Pre-apply validation
 
-After save, agentop runs the same Requires/RequiresAny/RequiresLater
+After save, the viewer runs the same Requires/RequiresAny/RequiresLater
 checks the framework runs at reload-time, against the cached
 `/v1/plugins` catalog. Issues land as a red banner above the diff in ~50ms
 instead of at hot-reload — which means after the kubelet sync (~60s) in a
@@ -1789,7 +1808,7 @@ cluster, or about a second later locally:
   • [outbound] ibac pos 1: Requires "mcp-parser", but it is not in the outbound chain
 ```
 
-The prompt becomes "apply anyway?  [y] apply  [n] cancel" — agentop's check is
+The prompt becomes "apply anyway?  [y] apply  [n] cancel" — the viewer's check is
 non-blocking. The framework's own validateRelationships is the
 source of truth and will fire again at reload regardless.
 
@@ -1801,9 +1820,9 @@ fetch failed.
 
 Cluster path only — a local edit has no agent and skips all of this.
 
-The per-agent ConfigMap is named `authbridge-config-<agent>`. agentop
+The per-agent ConfigMap is named `authbridge-config-<agent>`. The viewer
 resolves `<agent>` from the selected pod's `app.kubernetes.io/name`
-label (operator sets this). If the label is absent, agentop
+label (operator sets this). If the label is absent, the viewer
 falls back to stripping the last two dash-separated segments of the
 pod name (the ReplicaSet hash + pod suffix).
 
@@ -1811,7 +1830,7 @@ pod name (the ReplicaSet hash + pod suffix).
 
 If the write succeeds but the reload fails (unknown plugin name, malformed
 config, validation error), the framework keeps the previous in-memory pipeline
-serving requests — but the stored config now holds the bad YAML. agentop detects
+serving requests — but the stored config now holds the bad YAML. The viewer detects
 this via `/reload/status` and re-applies the content captured at Fetch time,
 reconciling the stored state back to what is actually running.
 
@@ -1849,17 +1868,17 @@ Flashes auto-dismiss after a few seconds; if you miss one, query
 
 #### Permissions
 
-agentop shells out to `kubectl`; kubectl uses your kubeconfig. Editing
+The viewer shells out to `kubectl`; kubectl uses your kubeconfig. Editing
 requires `update` on `configmaps` in the agent's namespace (in
 addition to `get pods` which the picker already needs). RBAC denial
 surfaces verbatim in the overlay.
 
 #### Tempfile lifecycle
 
-agentop writes the editable pipeline subtree to `$TMPDIR/agentop-pipeline-*.yaml`
+The viewer writes the editable pipeline subtree to `$TMPDIR/agentop-pipeline-*.yaml`
 on every edit. The tempfile is **left in place on every exit path**
 (success, error, abort) so an interrupted edit is recoverable. On
-agentop launch, files older than 24h in this glob are swept
+each launch, files older than 24h in this glob are swept
 automatically — no manual cleanup needed.
 
 #### Hot-reload window
@@ -1868,8 +1887,8 @@ The framework reloads via a config-file watcher, so how long the wait is depends
 on how the edit reaches that file. In a cluster, kubelet syncs ConfigMap edits
 into the pod's mount within ~60s and the framework then debounces and reloads —
 typically under 90s wall-clock from apply. Locally there is nothing to sync: the
-proxy is already watching the file agentop wrote, so a reload normally lands in
-about a second. The overlay says which of the two you are waiting on. agentop shows
+proxy is already watching the file the viewer wrote, so a reload normally lands in
+about a second. The overlay says which of the two you are waiting on. The viewer shows
 a spinner either way.
 
 The poller terminates with one of:
@@ -1877,7 +1896,7 @@ The poller terminates with one of:
 - **Success** — `/reload/status.last_success` advances past the apply
   time.
 - **Failure** — `reloads_failed` increments past its baseline; the
-  framework's `last_error` is shown. agentop reads the baseline before it
+  framework's `last_error` is shown. The viewer reads the baseline before it
   writes, so a refusal that lands before the first poll is still seen. When
   `/reload/status` does not answer before the write, the first poll sets it.
 - **Unreachable** — 5 consecutive transport errors against `/reload/status`
@@ -1894,7 +1913,7 @@ The poller terminates with one of:
   takes to be declared.
 
 The proxy's half of this rule is in [`proxy-contract.md`](../../docs/proxy-contract.md#hot-reload).
-That page also lists the ports, endpoints and command lines that agentop uses in a
+That page also lists the ports, endpoints and command lines that `cortex` uses in a
 local Cortex.
 
 ### Plugin dependencies
@@ -1909,7 +1928,7 @@ Plugins declare dependencies in their `Capabilities()`:
   the named plugin must appear at a strictly-*higher* position, because
   the response pass walks the chain in reverse.
 
-agentop surfaces these in three places:
+The viewer surfaces these in three places:
 
 - **Pipeline pane DEPS column**: ✓ when all declared deps satisfied,
   ✗ when any fail, blank when no deps declared. The footer hint
@@ -1922,17 +1941,17 @@ agentop surfaces these in three places:
   above.
 
 The framework's own validateRelationships is the source of truth and
-runs at every reload. agentop's checks are the fast-feedback layer.
+runs at every reload. The viewer's checks are the fast-feedback layer.
 
 ## Per-agent configure
 
-- `agentop configure bob`: [docs/agents/bob.md](../../docs/agents/bob.md)
-- `agentop configure opencode`: [docs/agents/opencode.md](../../docs/agents/opencode.md)
-- `agentop configure pi`: [docs/agents/pi.md](../../docs/agents/pi.md)
+- `cortex configure bob`: [docs/agents/bob.md](../../docs/agents/bob.md)
+- `cortex configure opencode`: [docs/agents/opencode.md](../../docs/agents/opencode.md)
+- `cortex configure pi`: [docs/agents/pi.md](../../docs/agents/pi.md)
 
 ## Trust model
 
-`agentop` does no authentication — same as the server. Use only against
+`cortex` does no authentication — same as the server. Use only against
 sidecars reachable via in-cluster networking or a local port-forward.
 Session events contain raw user messages, LLM completions, and tool
 results; treat the output accordingly.
@@ -1947,7 +1966,7 @@ the table shows — measured at ~163x smaller, and the
 difference between a session that opens in milliseconds and one that takes seconds.
 
 The summary keeps completion and A2A message text, which the table does not show,
-because the `details` search reads them: agentop checks the summary rows it holds,
+because the `details` search reads them: the viewer checks the summary rows it holds,
 and the proxy checks only what the summary drops (`GET /v1/sessions/{id}/search`).
 So the search fetches no event. Dropping those fields as well would be ~299x instead
 of ~163x, and the proxy would then have to check them too.
@@ -1964,7 +1983,7 @@ has and the error goes to the footer.
 or after a failed fetch — it says so in the flash rather than handing you a
 body-less event that looks complete.
 
-Because a projected event is ~1KB rather than ~200KB, agentop asks for the server's
+Because a projected event is ~1KB rather than ~200KB, the viewer asks for the server's
 full 2000-event ceiling instead of the old 500. A normal session therefore arrives
 whole, and the `▲ press Enter to load N older events` row appears only for genuinely long ones.
 
@@ -1990,7 +2009,7 @@ opens them without the bodies. A request's headers are without credentials. A se
 opens `headers` when it matches there.
 
 Each section has its own `raw`. Its capture comes with the fetch of that half, and
-agentop keeps it. A section has no `raw` when the archive has no capture for its
+the viewer keeps it. A section has no `raw` when the archive has no capture for its
 half: an older proxy, an event written before capture, or one recorded in the last
 second. A search does not open
 `raw`, because it repeats the whole conversation; open it with `↵` to search inside
@@ -2050,7 +2069,7 @@ Three things worth knowing. The denominator is fixed at 1M, the largest
 window on any path the proxy sees, so a model with a smaller window reads
 lower than it really is.
 
-The figure comes from agentop's own event cache, filled by the live stream or
+The figure comes from the viewer's own event cache, filled by the live stream or
 by drilling into a session. The timeline fetch asks for `view=summary`, and
 that projection drops the slices this rule used to read, so it records their
 **lengths** before dropping them (`messageCount` / `toolCount`) and the gauge
@@ -2077,4 +2096,4 @@ figure that you do not trust, press `Esc` to go back to the Pods pane and enter
 the pod again. A different pod is the only thing that discards the figure.
 Re-attaching starts the column from the next event that streams. This reset is
 for the cluster picker only. On a laptop and under `--endpoint`, there is no
-Pods pane, so restart agentop.
+Pods pane, so restart the viewer.

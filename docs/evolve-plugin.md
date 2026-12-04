@@ -115,7 +115,7 @@ Each send is an identified batch (`source: cortex`, the session id, and a sequen
 unique to the plugin instance): a send that is retried after a timeout is skipped by evolve if
 it was already processed. Unsent turns live in memory. A Cortex restart drops them, and so does
 a config reload, which replaces the plugin instance: a change to any plugin's config does that,
-agentop's plugin toggles included. A learning call in progress is cancelled too, and evolve's
+the viewer's plugin toggles included. A learning call in progress is cancelled too, and evolve's
 work on it is lost. The new instance doesn't send the earlier turns again; it learns from each
 session's next prompt on.
 
@@ -146,7 +146,7 @@ reason otherwise) and publishes `plugins.evolve` on its session event:
 ```
 
 `ids` name exactly which guidelines shaped the request; `sources` is the session batch each
-was learned from (comma-separated for a guideline consolidated from several). agentop's detail pane shows the event; the plugin pane shows counters
+was learned from (comma-separated for a guideline consolidated from several). The viewer's detail pane shows the event; the plugin pane shows counters
 (`requests injected`, `fetch errors`, `sessions sent to learn`, …).
 
 ## Failure policy: open

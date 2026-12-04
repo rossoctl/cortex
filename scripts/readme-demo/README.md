@@ -11,7 +11,7 @@ go test ./...               # includes the staleness checks
 
 ## The stills
 
-`stills.yaml` makes the screens of [Using agentop](../../docs/using-agentop.md): one
+`stills.yaml` makes the screens of [Using cortex](../../docs/using-agentop.md): one
 still SVG for each beat, named for its label, in `docs/assets/agentop/`. They come from
 the same capture as the demo, with the same fixture. Each beat needs `alt`, the
 image's description. Keys accumulate from beat to beat, as in the demo. Its
@@ -22,14 +22,14 @@ bucket, so the chart is one bar. The spend breakdown needs a grid of at least 29
 ## What it is
 
 A 50-second animated SVG that follows the README's quick start: the install one-liner,
-`agentop configure claude-code enable` in a new terminal, three Claude Code sessions
-started as usual, then `agentop observe`. In agentop, the Timeline pane shows one
+`cortex configure claude-code enable` in a new terminal, three Claude Code sessions
+started as usual, then `cortex observe`. In the viewer, the Timeline pane shows one
 session's main agent and its five subagents as they work: the bars grow, the
 subagents hand back one by one, and each row has its `tok/s`. Then the events pane of
 another session shows each tool call as its own row, and Enter on one opens the call
 and its output.
 
-**The agentop screens are rendered by the real agentop.** `tuicapture.go` starts a real
+**The viewer screens are rendered by the real viewer.** `tuicapture.go` starts a real
 `session.Store`, `usage.Aggregator` and `ledger.Writer`, attaches the
 production Bubble Tea model to them through the real HTTP API, feeds events, and
 captures `View()`. So every column heading, bar and figure in the asset came out of
@@ -53,7 +53,7 @@ that overflows the grid.
 
 A shell step with `ansi: true` is drawn exactly as the program writes it to a
 terminal: its lines carry SGR escapes, spelled `\e` in YAML, and are decoded as the
-agentop screens are. The install act is one, because setup's colours are what make it
+viewer screens are. The install act is one, because setup's colours are what make it
 read as setup. `bar: N` makes line N a progress bar that fills during its own delay.
 
 To see a frame at a chosen moment, inject a global negative delay — every animation

@@ -89,14 +89,14 @@ PYTHONPATH=~/.cortex/plugins/_sdk ~/.cortex/plugins/10-secrets.py --replay <sess
 replayed 305 requests: 217 modified, 0 denied, 0 errors, 88 unchanged
 ```
 
-Session ids are in agentop's sessions pane. Replay rebuilds each request from
+Session ids are in the viewer's sessions pane. Replay rebuilds each request from
 the prompt text Cortex recorded, so it covers hooks that work on text —
 `replace_text`, `latest_text`, `texts` — and not ones that depend on exact body
 bytes or headers.
 
 ## Watch it, then turn it on
 
-In agentop each script has its own row on every request it ran on, named after
+In the viewer each script has its own row on every request it ran on, named after
 its file (`10-secrets.py` is `secrets`): `modify (shadow)` for an edit it would
 have made, `deny (shadow)` for a request it would have blocked. Anything the
 script `print`s appears on that row.
@@ -207,12 +207,12 @@ pipeline:
 
 ## Bundled scripts
 
-Cortex ships some script plugins. agentop installs one in a single step:
+Cortex ships some script plugins. `cortex` installs one in a single step:
 
 ```sh
-agentop script list
-agentop script install moca-sandbox
-agentop script remove moca-sandbox
+cortex script list
+cortex script install moca-sandbox
+cortex script remove moca-sandbox
 ```
 
 Each bundled script plugin is a folder with its own settings. Installing it:
@@ -250,7 +250,7 @@ Other sessions are untouched. Its slot fails closed.
 1. Install it:
 
    ```sh
-   agentop script install moca-sandbox
+   cortex script install moca-sandbox
    ```
 
    It adds this slot as the last outbound entry:
@@ -329,7 +329,7 @@ the thinking blocks the client sent back. Blocks with `signatureBytes` and no
 1. Install it:
 
    ```sh
-   agentop script install thinking-fill
+   cortex script install thinking-fill
    ```
 
    It adds this slot as the last outbound entry, or ahead of a slot that
@@ -346,7 +346,7 @@ the thinking blocks the client sent back. Blocks with `signatureBytes` and no
    affected version. It does nothing for other hosts, and stops by itself when
    the gateway is upgraded.
 
-To check that it works, open the slot's plugin detail in agentop (pipeline pane,
+To check that it works, open the slot's plugin detail in the viewer (pipeline pane,
 Enter on the `thinking-fill` script slot): `edits` under Metrics counts the
 requests it changed. Each changed row also prints `thinking-fill:
 kept N earlier thinking block(s)`.
@@ -360,7 +360,7 @@ What it costs, and what it does not cover:
 - **Only Anthropic Messages requests** (`/v1/messages`). LiteLLM's other
   endpoints are not changed.
 - **Not a fix.** Upgrade the gateway to LiteLLM 1.105.2 or later, but not
-  1.106.0, when you can. Then `agentop script remove thinking-fill`.
+  1.106.0, when you can. Then `cortex script remove thinking-fill`.
 
 ### Adding a bundled script
 
@@ -368,13 +368,13 @@ A bundled script plugin is a folder under `core/plugins/script/catalog/entries/`
 the scripts, any `_`-prefixed helpers, and an `entry.yaml`:
 
 ```yaml
-description: One line, shown by agentop script list
+description: One line, shown by cortex script list
 fail_closed: false      # optional; the slot's setting
 timeout: 2s             # optional; the slot's setting
 rewrite_response: false # set it when a script declares @on.response(rewrite=True)
 ```
 
-`agentop script install` puts a slot that does not rewrite responses ahead of
+`cortex script install` puts a slot that does not rewrite responses ahead of
 one that does. The pipeline refuses a response reader after a response writer.
 
 The folder's name is the slot's `dir`. A test in that package checks every
