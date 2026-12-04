@@ -50,14 +50,15 @@ You can also run Cortex in a terminal of its own, unsupervised:
 
 ```sh
 cortex serve --local         # in its own terminal, or backgrounded
-cortex                       # the viewer, as usual
+cortex observe               # the viewer, in another terminal
 ```
 
 What you give up that way: no restart after a crash, and nothing brings it back at
 login. Stop it with `kill $(pgrep -f '^([^ ]*/)?cortex( serve( .*)?| -.*)$')` — there is no service to stop.
 The pattern matches the proxy and not a command. Every command runs as
-`cortex <command>` now, and a bare `cortex` is the viewer — so matching the binary
-name alone would also kill your viewer or a `cortex exec` session.
+`cortex <command>` now, and a bare `cortex` is the viewer (except on a moca host, where
+the `MOCA_EGRESS_CONTROL_SOCK` socket makes a bare `cortex` the proxy) — so matching the
+binary name alone would also kill your viewer or a `cortex exec` session.
 
 Two assumptions that do not hold in such environments, and what happens:
 

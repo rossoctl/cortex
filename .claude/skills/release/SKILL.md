@@ -46,7 +46,7 @@ keep a patch small was a freeze on `main`, and 40 PRs waited.
    suffix stays a prerelease forever, because promote accepts only `vX.Y.Z`.
 6. **Do not delete or move a published tag.** Install stats and the auto-updater read
    it. Make a new patch.
-7. **Do not run `scripts/install.sh` or `cortex setup` on this machine to test.** They
+7. **Do not run `scripts/install.sh`, `cortex setup` or `agentop setup` on this machine to test.** They
    restart the proxy that all sessions use. The smoke tests install the release in CI.
 8. **Ask the user before each `git push` of a tag or a branch.** A tag push publishes a
    release.

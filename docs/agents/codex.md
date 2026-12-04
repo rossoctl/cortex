@@ -459,7 +459,7 @@ claude-code's and OpenCode's.
 ### What disable does
 
 `disable` removes the variables that still hold the value `enable` wrote, removes the
-`# Added by cortex configure codex enable` marker if it is still exactly as written, and
+`# Added by agentop configure codex enable` marker if it is still exactly as written, and
 deletes the record — so an `enable` / `disable` cycle is a round trip that leaves the file
 as it found it. A variable you changed after `enable`, such as to a company proxy or CA
 bundle, is left as it is, and `disable` names it, as Claude Code's `disable` does. It judges
