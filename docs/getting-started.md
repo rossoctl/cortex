@@ -87,7 +87,10 @@ to Cortex, so while Cortex is not running, the agent's requests fail. Start
 `cortex serve --local` again, or disconnect the agent with
 `cortex configure <agent> disable`.
 
-Nothing installs new releases this way. Run `cortex update` to update.
+Nothing installs new releases this way. To update, stop Cortex with `Ctrl-C`, run the
+install command from step 1 again, with `--install-only`, and start `cortex serve --local`
+again. Do not use `cortex update` here: once `~/.cortex/config.yaml` exists, it runs a
+full setup, which installs a service.
 
 To undo it, press `Ctrl-C`, disconnect each agent, and run `cortex uninstall`
 (see [Undo it](#undo-it)).
@@ -107,13 +110,14 @@ The process id is in `~/.cortex/proxy.pid`, and the output goes to `~/.cortex/pr
 - The `--supervise` parent restarts the proxy after a crash.
 - Nothing starts it again after a reboot or at login. To start it, run
   `cortex setup --no-service`.
-- Nothing installs new releases. Run `cortex update` to update.
+- Nothing installs new releases. Run `cortex update` to update, while the proxy runs.
 - To stop it, run `kill $(cat ~/.cortex/proxy.pid)`. `install.sh --stop` and
   `cortex uninstall` also stop it.
-- `cortex doctor` knows that Cortex runs without a service while `~/.cortex/proxy.pid`
-  is there. The fixes that it names then keep `--no-service`, so a repair does not
-  install a service. `install.sh --stop` deletes that file, so after it, doctor's fixes
-  install a service. Start Cortex again with `cortex setup --no-service` instead.
+- `cortex update` and `cortex doctor` know that Cortex runs without a service while
+  `~/.cortex/proxy.pid` is there. Then `cortex update` keeps `--no-service`, and so do
+  the fixes that doctor names, so neither installs a service. `install.sh --stop`
+  deletes that file, so after it, both install a service. Start Cortex again with
+  `cortex setup --no-service` first.
 
 The same rule applies here: while the proxy is stopped, a connected agent's requests fail.
 
