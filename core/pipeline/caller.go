@@ -3,18 +3,13 @@ package pipeline
 import (
 	"context"
 	"net/http"
-	"time"
 )
 
 // Caller is who a connection binding says sent a request. A listener stores
 // it on pctx.Caller after the binding admits the request.
 type Caller struct {
-	SessionID   string
-	Subject     string
-	Claims      map[string]string
-	Credentials []string
-	Expires     time.Time
-	Grant       []byte
+	SessionID string
+	Subject   string
 }
 
 // Binding is the identity source for the requests on one connection. A

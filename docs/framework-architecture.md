@@ -821,12 +821,8 @@ attaches a `pipeline.Binding` to the request context of the connection with
 ```go
 // core/pipeline/caller.go
 type Caller struct {
-	SessionID   string
-	Subject     string
-	Claims      map[string]string
-	Credentials []string
-	Expires     time.Time
-	Grant       []byte
+	SessionID string
+	Subject   string
 }
 type Binding interface {
 	Admit(w http.ResponseWriter, r *http.Request, host string) (c Caller, ok bool)
