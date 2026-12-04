@@ -50,7 +50,7 @@ Run this command:
 cortex observe
 ```
 
-A bare `cortex`, with no arguments, does the same thing.
+On a laptop, in a terminal, a bare `cortex` with no arguments does the same thing.
 On a laptop, `cortex observe` connects to the local Cortex.
 To watch a cluster, read [Choosing between a cluster and a local Cortex](../cmd/agentop/README.md#choosing-between-a-cluster-and-a-local-cortex---kubernetes) (cluster only).
 

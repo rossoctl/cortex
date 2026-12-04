@@ -159,8 +159,6 @@ added, unless other tools in `~/.local/bin` still need them, and removes `agento
 `cortex`, `cortex-session-dump` and `cortex-gateway` from `~/.local/bin`. A step that fails is reported
 with its fix, the rest still run, and the end lists what was left behind.
 
-It does not unroute Codex. Run `cortex configure codex disable` before you uninstall.
-
 `--purge` also deletes `~/.cortex`: config, CA, logs, cost history, session history,
 the viewer's UI settings. It goes last, and only when every removal before it worked: after a failed
 one `~/.cortex` stays, and the end lists it, with the `rm -rf` to run once the fixes
@@ -836,7 +834,8 @@ with the push off; for a config that is there already, the flag changes nothing 
 
 1. Open `~/.cortex/config.yaml`.
 2. Under `metrics_push:`, set `enabled: false`.
-3. Run `cortex service restart`. On Windows there is no service: `Ctrl-C` the
+3. Run `cortex service restart`, or restart Cortex yourself
+   [without a service](getting-started.md#restart-cortex-without-a-service). On Windows there is no service: `Ctrl-C` the
    `cortex serve --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
 
 **To turn the push back on:**
