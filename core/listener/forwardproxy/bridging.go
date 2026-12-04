@@ -100,7 +100,8 @@ func (s *Server) failClosed() bool { return s.TLSBridge != nil && s.TLSBridge.Fa
 
 // refuseFailClosed ends a connection fail-closed will neither bridge nor tunnel:
 // it records the open with reason and a close with status and kind, then closes
-// the client.
+// the client. It writes no answer: the client has its 200 already and the bytes
+// on the connection are TLS, so no HTTP answer can reach it.
 func (s *Server) refuseFailClosed(client net.Conn, host string, tl *tunnelLog, reason pipeline.TunnelReason, status int, kind string, err error) {
 	slog.Warn("tls-bridge refused (fail_closed)", "host", pipeline.SanitizeLogValue(host),
 		"reason", reason, "client", clientAddr(client), "error", err)

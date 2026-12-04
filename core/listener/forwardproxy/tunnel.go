@@ -17,7 +17,6 @@ import (
 
 	"github.com/rossoctl/cortex/core/attribution"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
-	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/listener/internal/sessionevent"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
@@ -130,8 +129,8 @@ func refuseConnect(w http.ResponseWriter, r *http.Request, pctx *pipeline.Contex
 	// A policy answer, not a failed exchange. skip_hosts destinations are refused too (a bypass
 	// must not become an SSRF bypass), and tl's rows are no-ops for them, exactly as the dial
 	// failure's are.
-	httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
+	refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 	// The 426 rule again: a delivered 403 the Finisher reads as an allow, because the guard did
 	// what it was configured to.
 	pctx.StatusCode = http.StatusForbidden
@@ -166,15 +165,13 @@ func (s *Server) tunnelOrDial(clientConn net.Conn, dialTarget string, parent *up
 	tl.close(http.StatusOK, nil, sent, received)
 }
 
-// misdirectedBody is the 421's body. Static: the Host it refuses is the client's own
-// input, and echoing it back would make the proxy a reflector.
-const misdirectedBody = "misdirected request: the Host header does not name this tunnel's destination\n"
-
 // refuseMisdirected answers a bridged request whose Host names another authority than
 // the tunnel's with 421 Misdirected Request (RFC 9110 §15.5.20), without running the
 // pipeline or contacting any upstream. The rows it records name the tunnel's authority
 // as the host, since that is where the request would have gone; the Host the client
-// sent goes in the error message only, and carries no path or query.
+// sent goes in the error message only, and carries no path or query. The reason is
+// static: the Host it refuses is the client's own input, and echoing it back would make
+// the proxy a reflector.
 func (s *Server) refuseMisdirected(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog) {
 	claimed := r.Host
 	if len(claimed) > 255 {
@@ -182,9 +179,8 @@ func (s *Server) refuseMisdirected(w http.ResponseWriter, r *http.Request, pctx 
 	}
 	slog.Warn("forward-proxy: refused a bridged request whose Host is not the tunnel's",
 		"tunnel", pipeline.SanitizeLogValue(r.URL.Host), "host", pipeline.SanitizeLogValue(claimed), "method", r.Method)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusMisdirectedRequest)
-	_, _ = io.WriteString(w, misdirectedBody)
+	refuse(w, r, pipeline.DenyStatus(http.StatusMisdirectedRequest, pipeline.ErrorKindMisdirectedRequest,
+		"misdirected request: the Host header does not name this tunnel's destination"), nil)
 
 	if s.Sessions == nil {
 		return
@@ -305,9 +301,8 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// contacted: the refusal happens at a point Go's resolver has not run
 	// (it runs inside net.DialTimeout, which this return never reaches), which
 	// is the conformance contract's "no DNS, no connect" by construction. The
-	// named 403 is written with plain WriteRejection, never
-	// WriteRejectionForRequest: the egress boundary's answer is the contract,
-	// and the MCP JSON-RPC 200 rewrite would hide it behind a protocol frame.
+	// 403 gets no MCP rewrite: the egress boundary's refusal is the answer,
+	// and the JSON-RPC 200 rewrite would hide it behind a protocol frame.
 	if s.EgressAllow != nil && !s.EgressAllow.Allows(r.Host, "tcp") {
 		host := hostOnly(r.Host)
 		action := egressAllowRefusal(pctx, host)
@@ -324,7 +319,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// lands in a log file.
 		slog.Info("forward-proxy: CONNECT destination refused by egress allow list",
 			"host", pipeline.SanitizeLogValue(host))
-		httpx.WriteRejection(w, action)
+		refuse(w, r, action, nil)
 		return
 	}
 
@@ -381,7 +376,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// surfaces this as one failed tool call rather than a
 			// transport break. Falls through to plain HTTP-level
 			// rejection for non-MCP traffic.
-			httpx.WriteRejectionForRequest(w, action, pctx)
+			refuse(w, r, action, pctx)
 			return
 		}
 	}
@@ -411,11 +406,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// Verify hijack capability BEFORE dialing upstream. If hijacking
 	// isn't supported the failure mode should be a 500 to the client,
 	// not a half-opened TCP connection to the upstream. The actual
-	// Hijack() call happens after dial succeeds — http.Error needs an
+	// Hijack() call happens after dial succeeds — refuse needs an
 	// un-hijacked ResponseWriter to deliver the dial-failure 502.
 	if _, ok := w.(http.Hijacker); !ok {
 		slog.Error("forward-proxy: ResponseWriter does not support hijacking", "host", pipeline.SanitizeLogValue(r.Host))
-		http.Error(w, `{"error":"connect not supported by listener"}`, http.StatusInternalServerError)
+		refuse(w, r, pipeline.DenyStatus(http.StatusInternalServerError, "connect_unsupported", "connect not supported by listener"), nil)
 		return
 	}
 
@@ -465,7 +460,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("forward-proxy: CONNECT destination resolution failed",
 					"host", pipeline.SanitizeLogValue(r.Host),
 					"error", pipeline.SanitizeControlRunes(cerr.Error()))
-				http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+				refuse(w, r, upstreamUnreachable(), nil)
 				tl.open(pipeline.TunnelDialFailed)
 				tl.close(http.StatusBadGateway, dialError(cerr), 0, 0)
 				return
@@ -501,7 +496,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if !bridgeable {
 			slog.Warn("forward-proxy: CONNECT upstream dial failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
-			http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+			refuse(w, r, upstreamUnreachable(), nil)
 			// Recorded rather than dropped: an unreachable destination used to leave no
 			// trace in the timeline at all.
 			tl.open(pipeline.TunnelDialFailed)
@@ -528,7 +523,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			host := hostOnly(r.Host)
 			slog.Warn("tls-bridge refused (fail_closed)", "host", pipeline.SanitizeLogValue(host),
 				"reason", pipeline.TunnelOriginUnverified, "error", verr)
-			httpx.WriteRejection(w, pipeline.MocaRefusal(http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified, host))
+			refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified, "upstream certificate did not verify"), nil)
 			pctx.StatusCode = http.StatusBadGateway
 			tl.open(pipeline.TunnelOriginUnverified)
 			tl.close(http.StatusBadGateway, &pipeline.EventError{Kind: pipeline.ErrorKindUpstreamUnverified, Message: verr.Error()}, 0, 0)

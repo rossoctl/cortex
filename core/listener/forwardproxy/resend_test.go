@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,5 +440,25 @@ func TestResend_AHopRequestIsNotResendable(t *testing.T) {
 	doVia(t, hopClient(proxy), req)
 	if len(probe.seen) != 1 || probe.seen[0] {
 		t.Fatalf("Resendable = %v, want false with a hop", probe.seen)
+	}
+}
+
+// A Resender that ignores Resendable still cannot send a hopped request again: the
+// resend would go on the direct client and skip the gateway.
+func TestResend_AHopRequestIsNeverSentAgain(t *testing.T) {
+	var originHits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { originHits.Add(1) }))
+	t.Cleanup(origin.Close)
+	g := newFakeGateway(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
+	proxy, _ := hopProxy(t, gatewayAddr(g), false, nil, &substituter{target: origin.URL, sub: "glm-5-3", resend: true})
+	req, _ := http.NewRequest(http.MethodPost, "http://api.example.com/v1/messages", strings.NewReader(`{"model":"m"}`))
+	if st, _, _ := doVia(t, hopClient(proxy), req); st != http.StatusBadRequest {
+		t.Errorf("status = %d, want the gateway's 400", st)
+	}
+	if n := originHits.Load(); n != 0 {
+		t.Errorf("origin got %d requests, want 0", n)
+	}
+	if n := len(g.requests()); n != 1 {
+		t.Errorf("gateway got %d requests, want 1", n)
 	}
 }

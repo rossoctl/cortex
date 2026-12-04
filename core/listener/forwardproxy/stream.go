@@ -321,7 +321,7 @@ func (s *Server) streamPassthrough(w http.ResponseWriter, r *http.Request, resp 
 	// anything is written. streamFallbackBuffered runs its own RunResponse, so
 	// this is done only on the flushing path to avoid double-dispatch.
 	if respAction := s.OutboundPipeline.RunResponse(r.Context(), pctx); respAction.Type == pipeline.Reject {
-		s.rejectResponse(w, pctx, respAction)
+		s.rejectResponse(w, r, pctx, respAction)
 		return
 	}
 
@@ -400,7 +400,7 @@ func (s *Server) streamFallbackBuffered(w http.ResponseWriter, r *http.Request, 
 	defer cancelPhase()
 	respAction := s.OutboundPipeline.RunResponse(phaseCtx, pctx)
 	if respAction.Type == pipeline.Reject {
-		s.rejectResponse(w, pctx, respAction)
+		s.rejectResponse(w, r, pctx, respAction)
 		return
 	}
 	if s.OutboundPipeline.ForPctx(pctx).HasStreamingResponders() {
@@ -438,7 +438,7 @@ func (s *Server) streamFallbackBuffered(w http.ResponseWriter, r *http.Request, 
 			}
 			frameAction := s.OutboundPipeline.RunResponseFrame(foldCtx, pctx, frame, false)
 			if frameAction.Type == pipeline.Reject {
-				s.rejectResponse(w, pctx, frameAction)
+				s.rejectResponse(w, r, pctx, frameAction)
 				return
 			}
 		}
@@ -449,7 +449,7 @@ func (s *Server) streamFallbackBuffered(w http.ResponseWriter, r *http.Request, 
 		defer cancelFinal()
 		finalAction := s.OutboundPipeline.RunResponseFrame(finalCtx, pctx, nil, true)
 		if finalAction.Type == pipeline.Reject {
-			s.rejectResponse(w, pctx, finalAction)
+			s.rejectResponse(w, r, pctx, finalAction)
 			return
 		}
 	}

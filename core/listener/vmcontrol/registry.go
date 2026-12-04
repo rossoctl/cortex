@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
-	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // Limits bounds what one VM, and one session, may consume.
@@ -305,7 +304,7 @@ func (l *trackedListener) answerCap(c net.Conn, vmID string, report func()) {
 		delete(l.answering, c)
 		l.mu.Unlock()
 	}()
-	status, h, body := pipeline.MocaRefusal(http.StatusTooManyRequests, DecisionConnCap, vmID).Violation.Render()
+	status, h, body := mocaRefusal(http.StatusTooManyRequests, DecisionConnCap, vmID).Violation.Render()
 	resp := &http.Response{
 		StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: h,
 		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body)), Close: true,

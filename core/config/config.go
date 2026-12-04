@@ -1120,9 +1120,9 @@ type ListenerConfig struct {
 	// consult SkipHosts — that is the hard egress guard and must not
 	// be self-exemptable via the agent's outbound destination.
 	//
-	// When EgressAllowHosts (or MOCA_EGRESS_ALLOW) is non-empty, the
-	// allowlist is checked FIRST and a skip pattern cannot exempt an
-	// off-list host: the allowlist is the outer boundary.
+	// When EgressAllowHosts is non-empty, the allowlist is checked
+	// FIRST and a skip pattern cannot exempt an off-list host: the
+	// allowlist is the outer boundary.
 	//
 	// Match-all patterns ("*", "**", whitespace-only) and patterns
 	// containing ":port" are rejected at startup so a single
@@ -1140,12 +1140,13 @@ type ListenerConfig struct {
 
 	// EgressAllowHosts is the forward proxy's deny-by-default destination
 	// allow list (#1483, MOCA MI1 §8.5): when non-empty, an outbound
-	// destination not on the list is refused with 403 destination_denied
-	// naming the host — header X-Moca-Egress-Error, text/plain body
-	// "destination_denied: <host>\n", the moca egress conformance
-	// contract's refusal shape — before the plugin pipeline, before DNS
-	// resolution and before any dial, so an off-list host is answered by
-	// name rather than left to time out. Applies to CONNECT targets,
+	// destination not on the list is refused with 403 destination_denied,
+	// body {"error":"destination_denied","message":"destination not on the
+	// egress allow list"} with the header X-Cortex-Egress-Error:
+	// destination_denied. On a connection that the moca driver hands over,
+	// the answer is moca's format. The refusal comes before the plugin
+	// pipeline, before DNS resolution and before any dial, so an off-list
+	// host is answered rather than left to time out. Applies to CONNECT targets,
 	// absolute-form http:// hosts, and the target a plugin's redirect
 	// moved a request to.
 	//
@@ -1159,11 +1160,9 @@ type ListenerConfig struct {
 	// boundary, and a skip_hosts entry for an off-list host is refused,
 	// not honored — bypass must not become an egress bypass.
 	//
-	// When this field is empty, the binary falls back to the
-	// MOCA_EGRESS_ALLOW environment variable (comma-separated host:port
-	// entries) — the channel the MOCA conformance harness drives the
-	// target with. Both empty means the feature is off and outbound
-	// behavior is unchanged.
+	// The hostegress build also reads MOCA_EGRESS_ALLOW (comma-separated
+	// host:port) when the VM control socket is set; this field wins when
+	// both are set. Other builds ignore MOCA_EGRESS_ALLOW.
 	//
 	// SCOPE — this gates the FORWARD PROXY's paths only, and "outer
 	// boundary" above means outer with respect to skip_hosts, not with

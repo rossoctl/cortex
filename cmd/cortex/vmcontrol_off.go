@@ -5,13 +5,14 @@ package main
 import (
 	"log/slog"
 	"net"
+	"strings"
 
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
 )
 
 // A build without the moca driver has no VM control channel and ignores its
-// settings, MOCA_EGRESS_CONTROL_* among them. These stand in for what main.go
-// calls.
+// settings, MOCA_EGRESS_CONTROL_* and MOCA_EGRESS_ALLOW among them. These
+// stand in for what main.go calls.
 
 // controlConfig is always zero here, so the channel is always off.
 type controlConfig struct{ Socket string }
@@ -19,13 +20,21 @@ type controlConfig struct{ Socket string }
 type vmControlServer interface{ Close() error }
 
 // resolveControlConfig warns when the socket is set, which names the wrong
-// binary on a MOCA host.
+// binary on a MOCA host. It also warns when MOCA_EGRESS_ALLOW is set: earlier
+// releases read it in every build, so ignoring it in silence would turn the
+// deny-by-default list off with no sign.
 func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 	if getenv("MOCA_EGRESS_CONTROL_SOCK") != "" {
 		slog.Warn("vm control: MOCA_EGRESS_CONTROL_SOCK is set but this build has no moca driver (build the hostegress profile); ignoring it")
 	}
+	if strings.TrimSpace(getenv("MOCA_EGRESS_ALLOW")) != "" {
+		slog.Warn("vm control: MOCA_EGRESS_ALLOW is set but this build ignores it (set listener.egress_allow_hosts)")
+	}
 	return controlConfig{}, nil
 }
+
+// egressAllowEntries is the config field: this build ignores MOCA_EGRESS_ALLOW.
+func egressAllowEntries(configured []string, _ controlConfig) []string { return configured }
 
 // startVMControl is unreachable: main.go calls it only for a non-empty Socket.
 func startVMControl(controlConfig, *forwardproxy.Server) vmControlServer { return nil }

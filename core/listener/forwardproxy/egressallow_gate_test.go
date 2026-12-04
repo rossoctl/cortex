@@ -18,10 +18,9 @@ import (
 
 // The egress allow list (#1483, MOCA MI1 §8.5): when on, an off-list
 // destination — CONNECT target or absolute-form http:// host — is refused
-// with 403 destination_denied naming the host, in the moca egress
-// conformance suite's refusal shape (header X-Moca-Egress-Error, text/plain
-// body "destination_denied: <host>\n"), before the pipeline, before DNS and
-// before any dial. The in-tree pin for "the upstream was never contacted" is
+// with 403 destination_denied, in Cortex's JSON shape with the header
+// X-Cortex-Egress-Error (a bound connection gets its binding's shape; see
+// refusal_test.go), before the pipeline, before DNS and before any dial. The in-tree pin for "the upstream was never contacted" is
 // the origin's accept counter plus the gate's pre-dial placement; the
 // conformance suite's zero-DNS-queries assertion needs its Target adapter for
 // cortex (moca main has only conformance/), so upstream-accepts-0 is the
@@ -73,24 +72,15 @@ func newAllowHarness(t *testing.T, entries ...string) *allowHarness {
 	return h
 }
 
-// assertMocaRefusal pins the conformance suite's wantRefusal shape on a
-// response: status, X-Moca-Egress-Error, text/plain, and the exact body.
-func assertMocaRefusal(t *testing.T, resp *http.Response, host string) {
+// assertDeniedRefusal pins the allow list's refusal on a response: 403
+// destination_denied in Cortex's JSON shape with X-Cortex-Egress-Error.
+func assertDeniedRefusal(t *testing.T, resp *http.Response) {
 	t.Helper()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", resp.StatusCode)
-	}
-	if got := resp.Header.Get("X-Moca-Egress-Error"); got != "destination_denied" {
-		t.Errorf("X-Moca-Egress-Error = %q, want destination_denied", got)
-	}
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-		t.Errorf("Content-Type = %q, want text/plain*", ct)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	if want := "destination_denied: " + host + "\n"; string(body) != want {
-		t.Errorf("body = %q, want %q", body, want)
-	}
+	assertCortexRefusal(t, resp, http.StatusForbidden, "destination_denied")
 }
+
+// deniedBody is the allow list's refusal body.
+const deniedBody = `{"error":"destination_denied","message":"destination not on the egress allow list"}`
 
 // deniedRow finds the session's denied-phase row and pins that it carries the
 // egress-allowlist invocation — the audit event the conformance suite counts
@@ -121,8 +111,8 @@ func TestEgressAllow_RefusesOffListCONNECT(t *testing.T) {
 		t.Fatalf("CONNECT off-list = %q, want 403", line)
 	}
 	body, _ := io.ReadAll(br)
-	if want := "destination_denied: off.test\n"; string(body) != want {
-		t.Errorf("body = %q, want %q", body, want)
+	if string(body) != deniedBody {
+		t.Errorf("body = %q, want %q", body, deniedBody)
 	}
 	if n := h.reached.Load(); n != 0 {
 		t.Errorf("origin accepted %d connection(s), want 0 — the refusal must precede the dial", n)
@@ -161,7 +151,7 @@ func TestEgressAllow_RefusesOffListGET(t *testing.T) {
 		t.Fatalf("GET through the proxy: %v", err)
 	}
 	defer resp.Body.Close()
-	assertMocaRefusal(t, resp, "off.test")
+	assertDeniedRefusal(t, resp)
 	if n := h.reached.Load(); n != 0 {
 		t.Errorf("origin reached %d time(s), want 0", n)
 	}
@@ -180,7 +170,7 @@ func TestEgressAllow_PortlessURLDefaultsTo80(t *testing.T) {
 		t.Fatalf("GET through the proxy: %v", err)
 	}
 	defer resp.Body.Close()
-	assertMocaRefusal(t, resp, "off.test")
+	assertDeniedRefusal(t, resp)
 }
 
 // TestEgressAllow_OnListFlowsThrough: the permissive half — a CONNECT to the
@@ -283,7 +273,7 @@ func TestEgressAllow_RefusesOffListRedirect(t *testing.T) {
 		t.Fatalf("GET through the proxy: %v", err)
 	}
 	defer resp.Body.Close()
-	assertMocaRefusal(t, resp, "off.test")
+	assertDeniedRefusal(t, resp)
 	if n := h.reached.Load(); n != 0 {
 		t.Errorf("origin reached %d time(s), want 0 — the steered request must not dial", n)
 	}
@@ -315,7 +305,7 @@ func TestEgressAllow_RefusesStrayBracketDestination(t *testing.T) {
 				t.Fatalf("CONNECT %q = %q, want 403", target, line)
 			}
 			body, _ := io.ReadAll(br)
-			if !strings.HasPrefix(string(body), "destination_denied: ") {
+			if string(body) != deniedBody {
 				t.Errorf("body = %q, want a destination_denied refusal", body)
 			}
 			if n := h.reached.Load(); n != 0 {

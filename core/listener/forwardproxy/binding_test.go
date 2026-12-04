@@ -26,6 +26,8 @@ type testBinding struct {
 	c      pipeline.Caller
 	refuse bool
 	admits atomic.Int32
+	// refusal, when set, is what Refusal returns; else Refusal returns its input.
+	refusal func(pipeline.Action, string) pipeline.Action
 }
 
 func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (pipeline.Caller, bool) {
@@ -35,6 +37,13 @@ func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (p
 		return pipeline.Caller{}, false
 	}
 	return b.c, true
+}
+
+func (b *testBinding) Refusal(a pipeline.Action, host string) pipeline.Action {
+	if b.refusal != nil {
+		return b.refusal(a, host)
+	}
+	return a
 }
 
 // bindAll is an http.Server hook that attaches b to every connection's context, after
@@ -256,10 +265,10 @@ func TestBinding_EmptySessionIsBindingError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	assertCortexRefusal(t, resp, http.StatusInternalServerError, "binding_error")
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusInternalServerError || strings.TrimSpace(string(body)) != "binding_error" || hits.Load() != 0 {
-		t.Errorf("plain: %d %q, backend hits %d; want 500 binding_error and none", resp.StatusCode, body, hits.Load())
+	if hits.Load() != 0 {
+		t.Errorf("plain: backend hits %d; want none", hits.Load())
 	}
 
 	_, cresp := rawConnect(t, procs, proxyURL, strings.TrimPrefix(backendURL, "http://"), 100)

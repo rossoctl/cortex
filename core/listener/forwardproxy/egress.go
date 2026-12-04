@@ -11,7 +11,6 @@ import (
 
 	"github.com/rossoctl/cortex/core/attribution"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
-	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -46,10 +45,9 @@ func NewEgressHandler(token string, upstream http.RoundTripper) http.Handler {
 			var refusal *egressguard.Refusal
 			if errors.As(err, &refusal) {
 				slog.Warn("egress: destination refused", "dest", dest, "error", pipeline.SanitizeLogValue(err.Error()))
-				w.Header().Set(headerEgressError, "destination_private")
-				// The same body as direct mode (serveOutbound), so the client sees one refusal shape.
-				httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-					fmt.Sprintf("refusing to reach private destination %s (%s)", refusal.Host, refusal.Addr)))
+				// The same answer as direct mode (serveOutbound), so the client sees one refusal shape.
+				refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+					fmt.Sprintf("refusing to reach private destination %s (%s)", refusal.Host, refusal.Addr)), nil)
 				return
 			}
 			if r.Context().Err() != nil {
@@ -57,13 +55,14 @@ func NewEgressHandler(token string, upstream http.RoundTripper) http.Handler {
 			}
 			fail := model.TransportError(err)
 			slog.Warn("egress: upstream failed", "dest", dest, "kind", fail.Kind, "error", pipeline.SanitizeLogValue(fail.Message))
+			// Set here as well: fail.Kind is often not an egress code, and cortex-gateway reads it.
 			w.Header().Set(headerEgressError, fail.Kind)
-			w.WriteHeader(http.StatusBadGateway)
+			refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, fail.Kind, "upstream request failed"), nil)
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !tokenMatches(r.Header.Get(headerToken), token) {
-			w.WriteHeader(http.StatusForbidden)
+			refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, "egress_token_invalid", "egress token does not match"), nil)
 			return
 		}
 		raw := r.Header.Get(headerDest)
@@ -73,7 +72,7 @@ func NewEgressHandler(token string, upstream http.RoundTripper) http.Handler {
 		}
 		if _, ok := parseEgressDest(raw); !ok {
 			slog.Warn("egress: bad destination", "dest", pipeline.SanitizeLogValue(raw))
-			http.Error(w, "bad "+headerDest, http.StatusBadRequest)
+			refuse(w, r, pipeline.DenyStatus(http.StatusBadRequest, "bad_request", "bad "+headerDest), nil)
 			return
 		}
 		rp.ServeHTTP(w, r)

@@ -17,9 +17,15 @@ type Caller struct {
 // the request. When ok is false, Admit has written the refusal to w.
 //
 // Only a trusted identity source (a driver that owns the connection) attaches
-// a binding. Refusal (#2086) and Record (#2089) join this interface later.
+// a binding. Record (#2089) joins this interface later.
 type Binding interface {
 	Admit(w http.ResponseWriter, r *http.Request, host string) (c Caller, ok bool)
+
+	// Refusal returns the answer for a refusal that the core or a plugin makes
+	// for a request on this connection. a is the refusal in Cortex's shape (its
+	// Violation keeps the code, the reason and any headers); host is the
+	// destination host. A source that keeps Cortex's shape returns a.
+	Refusal(a Action, host string) Action
 }
 
 type bindingCtxKey struct{}

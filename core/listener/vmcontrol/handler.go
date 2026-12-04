@@ -89,7 +89,7 @@ func (b *vmBinding) chargeRequest(w http.ResponseWriter, r *http.Request, host s
 	}
 	b.sink.Emit(e)
 	w.Header().Set("Connection", "close")
-	httpx.WriteRejection(w, pipeline.MocaRefusal(http.StatusTooManyRequests, DecisionRequestCap, host))
+	httpx.WriteRejection(w, mocaRefusal(http.StatusTooManyRequests, DecisionRequestCap, host))
 	return false
 }
 
