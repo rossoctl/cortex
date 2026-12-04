@@ -107,8 +107,16 @@ func PortableUpdateCheck(stdout io.Writer, stdin io.Reader, p portable.Paths, un
 	if !portableStampIsDue(p.Stamp) {
 		return 0, false
 	}
+	if portableInstalledBinary(portableSelfPath()) != "" {
+		// An installed cortex run with --portable: `cortex update` updates that binary,
+		// so the offer is not this mode's to make, and saying why on every start would be
+		// a paragraph about an update nobody asked for. Nothing to say, and no stamp.
+		return 0, false
+	}
 	if why := portableUpdateRefusal(); why != "" {
-		// No offer at all: accepting it would do the harm the refusal describes.
+		// No offer at all: accepting it would do the harm the refusal describes. Stamped,
+		// so it is said once per check window rather than on every start.
+		portableWriteStamp(p.Stamp)
 		_, _ = fmt.Fprintf(stdout, "Update check skipped: %s\n", why)
 		return 0, false
 	}

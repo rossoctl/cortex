@@ -903,7 +903,7 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 		refused    bool
 	}{
 		{"a link to a cortex beside it", "/work/bin/cortex", true},
-		{"a link to an installed cortex", "/usr/local/bin/cortex", true},
+		{"a link to a cortex elsewhere", "/usr/local/bin/cortex", true},
 		{"a copy named cortex-portable", "/home/u/bin/cortex-portable", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -955,6 +955,12 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 			if !strings.Contains(out.String(), "Update check skipped") {
 				t.Errorf("the startup offer ran through %s:\n%s", c.name, out.String())
 			}
+			// Said once per check window, not on every start: the refusal is stamped.
+			out.Reset()
+			PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+			if out.Len() != 0 {
+				t.Errorf("the next start through %s repeated the refusal:\n%s", c.name, out.String())
+			}
 			if len(f.provenanceChecked) != 0 {
 				t.Errorf("an install was attempted through %s: %v", c.name, f.provenanceChecked)
 			}
@@ -996,10 +1002,15 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 	for _, c := range []struct {
 		name, self, path string
 		refused          bool
+		viaLink          bool // run as a cortex-portable symlink to self
 	}{
-		{"the install.sh binary", filepath.Join(home, ".local", "bin", exe), nowhere, true},
-		{"the cortex on PATH", filepath.Join(onPath, exe), onPath, true},
-		{"a downloaded cortex", filepath.Join(root, "dl", exe), nowhere, false},
+		{"the install.sh binary", filepath.Join(home, ".local", "bin", exe), nowhere, true, false},
+		{"the cortex on PATH", filepath.Join(onPath, exe), onPath, true, false},
+		{"a downloaded cortex", filepath.Join(root, "dl", exe), nowhere, false, false},
+		// ln -s "$(command -v cortex)" ~/bin/cortex-portable: the link resolves to the
+		// installed binary, so this is the installed case - silent at startup, refused by
+		// update - not the link case, whose advice would rm a link to the install.
+		{"a cortex-portable link to the cortex on PATH", filepath.Join(onPath, exe), onPath, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			writePortableScript(t, c.self, "installed")
@@ -1007,6 +1018,16 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 			run := t.TempDir()
 			t.Chdir(run)
 			os.Args = []string{proxyBinary}
+			if c.viaLink {
+				if runtime.GOOS == "windows" {
+					t.Skip("symlinks need privileges on Windows")
+				}
+				link := filepath.Join(t.TempDir(), "cortex-portable")
+				if err := os.Symlink(c.self, link); err != nil {
+					t.Fatal(err)
+				}
+				os.Args = []string{link}
+			}
 			self := c.self
 			portableSelfPathFn = func() string { return self }
 			f.provenanceChecked = nil
@@ -1039,10 +1060,18 @@ func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
 			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			out.Reset()
-			PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
-			if !strings.Contains(out.String(), "Update check skipped") {
-				t.Errorf("the startup offer ran for %s:\n%s", c.name, out.String())
+			// The startup offer says NOTHING for an installed cortex: `cortex update` covers
+			// that binary, and a paragraph about it on every start is noise. No stamp
+			// either -- nothing was checked.
+			for i := 0; i < 2; i++ {
+				out.Reset()
+				PortableUpdateCheck(&out, strings.NewReader("y\n"), p, false)
+				if out.Len() != 0 {
+					t.Errorf("start %d of %s printed:\n%s", i+1, c.name, out.String())
+				}
+			}
+			if _, err := os.Lstat(p.Stamp); err == nil {
+				t.Errorf("the skipped offer for %s wrote %s", c.name, p.Stamp)
 			}
 			if len(f.provenanceChecked) != 0 {
 				t.Errorf("an install was attempted over %s: %v", c.name, f.provenanceChecked)
