@@ -43,7 +43,7 @@
 - Create: `core/listener/forwardproxy/connect_pipelined_test.go`
 
 **Interfaces:**
-- Consumes (existing test helpers, same package): `connectServer(t, store, bridge) *Server` (`tunnelreason_integration_test.go:268`), `connectProxy(t, s) (addr string, done <-chan struct{})` and `waitDone(t, done)` (`tunnelclose_test.go:75,123`), `bridgeEngine(t, originPort int, upstreamCA []byte) *tlsbridge.Engine` (`tunnelclose_test.go:400`), `serveOnce(t, serve func(net.Conn) string) (addr string, got <-chan string)` and `readCount` (`tunnelbehaviour_test.go:126,136`), `portOf(authority) int` (`tunnel.go`), `bufferedConn{Conn, r}` (`tlsbridge_integration_test.go:~500`).
+- Consumes (existing test helpers, same package): `connectServer(t, store, bridge) *Server` (`tunnelreason_integration_test.go:268`), `connectProxy(t, s) (addr string, done <-chan struct{})` and `waitDone(t, done)` (`tunnelclose_test.go:75,123`), `bridgeEngine(t, originPort int, upstreamCA []byte) *tlsbridge.Engine` (`tunnelclose_test.go:400`), `serveOnce(t, serve func(net.Conn) string) (addr string, got <-chan string)` and `readCount` (`tunnelbehaviour_test.go:126,136`), `portOf(authority) int` (`tunnel.go`), `bufferedConn{Conn, r}` (`tlsbridge_integration_test.go:501`), `certPEM(*httptest.Server) []byte` (`redirect_test.go:177`).
 - Produces: nothing that other tasks use.
 
 - [ ] **Step 1: Write the failing test `TestHandleConnect_KeepsPipelinedBytes`** in `connect_pipelined_test.go`.
@@ -53,15 +53,15 @@
   Opaque subtests, table over `{"bridge off", nil}` and `{"bridge on, port not bridged", bridgeEngine(t, 443, nil)}`:
   - `payload := bytes.Repeat([]byte("p"), 64)`.
   - `origin, got := serveOnce(t, func(c net.Conn) string { b, err := io.ReadAll(c); if err != nil { return err.Error() }; return string(b) })`.
-  - `s := connectServer(t, nil, engine)`; `addr, done := connectProxy(t, s)`.
+  - `store := session.New(5*time.Minute, 100, 0)`; `defer store.Close()`; `s := connectServer(t, store, engine)`; `addr, done := connectProxy(t, s)`. (No existing test passes a nil store, so do not pass one.)
   - `c := dialPipelined(t, addr, origin, payload)`; then `c.(*net.TCPConn).CloseWrite()`.
   - Read the response with `http.ReadResponse(bufio.NewReader(c), nil)`; assert `StatusCode == 200`.
   - Assert `<-got == string(payload)`. Close `c`, then `waitDone(t, done)`.
 
   Bridged subtest ("bridge on, port bridged"):
-  - Origin: `httptest.NewTLSServer` that writes `OK-PIPELINED` on `/x`. Engine: `bridgeEngine(t, portOf(target), <origin cert PEM>)`.
+  - Origin: `httptest.NewTLSServer` that writes `OK-PIPELINED` on `/x`. `target := strings.TrimPrefix(origin.URL, "https://")`. Engine: `bridgeEngine(t, portOf(target), certPEM(origin))` (`certPEM` is in `redirect_test.go:177`). Same store and proxy setup as the opaque subtests.
   - Client: a `net.Conn` wrapper type `pipelineConn` whose first `Write` sends the CONNECT head plus the bytes that `crypto/tls` writes (the ClientHello) in one `Write` on the socket, and whose `Read` first consumes the `200` with `http.ReadResponse` on a `bufio.Reader` and then reads from that reader (same idea as `bufferedConn`).
-  - `tls.Client(pipelineConn, &tls.Config{ServerName: "127.0.0.1", RootCAs: <pool of engine.CAPEM>, NextProtos: []string{"http/1.1"}})`; `Handshake()` must succeed.
+  - `tls.Client(pipelineConn, &tls.Config{ServerName: "127.0.0.1", RootCAs: pool, NextProtos: []string{"http/1.1"}})`; Build `pool := x509.NewCertPool(); pool.AppendCertsFromPEM(engine.CAPEM)` first. `Handshake()` must succeed.
   - Write `GET /x` from a goroutine and read the response with `http.ReadResponse` (the same split as `TestConnectBridge`, because the bridge does an upstream round-trip). Assert body `OK-PIPELINED`.
 
 - [ ] **Step 2: Run it and see it fail**
@@ -89,6 +89,16 @@
 | PR | Title | Parent | Tasks | estLines |
 |---|---|---|---|---|
 | P1 | `Fix: Keep the bytes a client sends behind its CONNECT` | none | T1 | 180 |
+
+## Gate
+
+Run from the worktree root:
+
+```sh
+cd core && GOWORK=off go vet ./... && test -z "$(gofmt -l .)" && GOWORK=off go test -race -timeout 300s ./listener/forwardproxy/... && cd .. && pre-commit run --from-ref 9cc4f9b3b283f334761f2b287fedc6180b1def7d --to-ref HEAD
+```
+
+The vet and gofmt steps were run on the unchanged base on 2026-12-04. Both are clean.
 
 ## For a human after review
 
