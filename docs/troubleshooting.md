@@ -431,8 +431,9 @@ agent's call still works. `tls_bridge.fail_closed: true` instead bridges or refu
 every connection the bridge intercepts, so policy judged on a host covers every byte
 sent to it:
 
-- An origin that fails verification is refused on the CONNECT: `502` with
-  `X-Moca-Egress-Error: upstream_unverified`. The check is a `HEAD` bounded at 10s,
+- An origin that fails verification is refused on the CONNECT: `502`
+  `upstream_unverified`, with `X-Cortex-Egress-Error: upstream_unverified` and a
+  JSON body. The check is a `HEAD` bounded at 10s,
   so a timeout or reset is refused the same way; `error.message` says which. An
   origin that could not be dialled still gets a `200`, and each request is verified
   when sent.

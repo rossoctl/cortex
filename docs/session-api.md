@@ -1268,10 +1268,13 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   counted as an error — the guard did what it was configured to. The Finisher
   sees an **allow** with status 403, as for the 426. **A 403
   `destination_denied` is the egress allow list's refusal**
-  (`listener.egress_allow_hosts`, or `MOCA_EGRESS_ALLOW`): the destination was
-  not on the deny-by-default list, and the proxy refused it by name — header
-  `X-Moca-Egress-Error`, text/plain body `destination_denied: <host>\n` —
-  before the pipeline, before DNS and before any dial. Off-list CONNECT
+  (`listener.egress_allow_hosts`): the destination was not on the
+  deny-by-default list. The proxy refused it before the pipeline, before DNS
+  and before any dial. The answer is Cortex's JSON shape
+  (`{"error":"destination_denied","message":...}`) with the header
+  `X-Cortex-Egress-Error: destination_denied`. Only on a connection that the
+  moca driver hands over is the answer in moca's format: header
+  `X-Moca-Egress-Error`, text/plain body `destination_denied: <host>`. Off-list CONNECT
   targets, absolute-form hosts and the target a plugin's redirect moved a
   request to all land this way, as a `phase: "denied"` row carrying an
   `egress-allowlist` invocation whose `details.host` names the host; the row's
