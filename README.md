@@ -209,7 +209,8 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
   and `cortex serve --local` say so when they write that config.
   [Details](./docs/laptop-service.md#the-metrics_push-configuration).
   - To turn it off: in `~/.cortex/config.yaml`, set `metrics_push.enabled: false`, then
-    on macOS and Linux, run `cortex service restart`.
+    on macOS and Linux, run `cortex service restart`
+    ([without a service](./docs/getting-started.md#restart-cortex-without-a-service), restart it yourself).
   - To turn it back on: set `metrics_push.enabled: true`, and restart the same way.
   - On Windows, see [Metrics push](./docs/windows.md#metrics-push).
 - **Cortex's own calls:** LiteLLM's public [price list](./docs/pricing.md), hourly

@@ -85,7 +85,7 @@ Nothing runs on its own this way. `Ctrl-C` stops Cortex.
 **Start `cortex serve --local` before your agent.** A connected agent sends its traffic
 to Cortex, so while Cortex is not running, the agent's requests fail. Start
 `cortex serve --local` again, or disconnect the agent with
-`cortex configure <agent> disable`.
+`cortex configure <agent> disable` and restart the agent.
 
 Nothing installs new releases this way. To update, stop Cortex with `Ctrl-C`, run the
 install command from step 1 again, with `--install-only`, and start `cortex serve --local`
@@ -120,6 +120,21 @@ The process id is in `~/.cortex/proxy.pid`, and the output goes to `~/.cortex/pr
   `cortex setup --no-service` first.
 
 The same rule applies here: while the proxy is stopped, a connected agent's requests fail.
+
+### Restart Cortex without a service
+
+Some pages say to run `cortex service restart` after a change, because Cortex reads some
+settings only when it starts. Without a service, that command restarts nothing.
+Restart Cortex this way instead:
+
+- In a terminal: press `Ctrl-C` where `cortex serve --local` runs, and run it again.
+- In the background: run `cortex setup --no-service --restart`. It stops the background
+  proxy, waits for it to exit, and starts it again. Do not run `kill` and then
+  `cortex setup --no-service` back to back: setup can find the old proxy still running,
+  start nothing, and leave no Cortex once it exits.
+
+The same goes for `cortex service stop` and `cortex service start`: stop or start Cortex
+in the way that matches how you run it.
 
 ### Move to a service later
 

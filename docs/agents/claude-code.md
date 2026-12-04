@@ -15,7 +15,8 @@ It also parses Claude Code's inference.
    `claude --resume` continues the conversation.
    Every session goes through Cortex until you disable it.
    While enabled, Claude Code needs Cortex to run, because its requests go to the proxy.
-   `cortex service status` shows if the proxy is up.
+   `cortex service status` shows if the service or the background proxy is up.
+   A `cortex serve --local` runs in its own terminal.
 3. Check: run `cortex observe`, send one prompt, and find a `claude-code` row.
    `cortex configure claude-code status` shows what is set.
 4. Undo: `cortex configure claude-code disable`, then restart each `claude` again.
