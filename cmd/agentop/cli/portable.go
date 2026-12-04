@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -172,6 +173,33 @@ func portableExplicitEndpoint(args []string) bool {
 		}
 	}
 	return false
+}
+
+// portableObserveKubernetes reports whether observe's args turn on --kubernetes, which
+// watches a cluster and needs no local instance. The LAST occurrence decides, as the flag
+// parser's does, and `--kubernetes=false` is off. portableObserveLocal still keeps the
+// default block from being probed: with no instance here it answers "".
+func portableObserveKubernetes(args []string) bool {
+	on := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		parts := strings.SplitN(a, "=", 2)
+		if strings.TrimLeft(parts[0], "-") != "kubernetes" {
+			continue
+		}
+		if len(parts) == 1 {
+			on = true
+			continue
+		}
+		v, err := strconv.ParseBool(parts[1])
+		on = err == nil && v
+	}
+	return on
 }
 
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
@@ -440,24 +468,32 @@ func runPortableUpdate(args []string, stdout, stderr io.Writer) int {
 	if *list {
 		return portableListReleases(ctx, stdout, stderr)
 	}
-	if why := portableUpdateRefusal(); why != "" && !*check {
-		_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update: ")+why)
+	refusal := portableUpdateRefusal()
+	if refusal != "" && !*check {
+		_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update: ")+refusal)
 		return 1
 	}
 	if *check {
-		tag, why := portableOfferableRelease(ctx, version)
+		// A check still runs through a link: it installs nothing. It must not advise the
+		// `update --to` that is refused, though, and it says why this binary cannot update.
+		tag, why := portableOfferable(ctx, version, refusal == "")
 		if why == portableNoReleaseList {
 			// A check that could not look is a failed check, exit 1 as the usage says --
 			// not "current", which a script would read as nothing to do.
 			_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update --check: ")+why)
 			return 1
 		}
+		code := 0
 		if tag == "" {
 			_, _ = fmt.Fprintln(stdout, why)
-			return 0
+		} else {
+			_, _ = fmt.Fprintf(stdout, "%s is available (this is %s).\n", tag, displayVersion())
+			code = portableUpdateExitAvailable
 		}
-		_, _ = fmt.Fprintf(stdout, "%s is available (this is %s).\n", tag, displayVersion())
-		return portableUpdateExitAvailable
+		if refusal != "" {
+			_, _ = fmt.Fprintln(stderr, portableSpell("cortex --portable update: ")+refusal)
+		}
+		return code
 	}
 
 	p, err := portableDir()

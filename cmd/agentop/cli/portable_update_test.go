@@ -918,6 +918,24 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 			if code := runPortableUpdate([]string{"--to", "v1.2.0"}, &out, &errOut); code != 1 {
 				t.Errorf("update through %s: exit %d, want 1\n%s", c.name, code, errOut.String())
 			}
+			// --check still answers through a link, and adds why this binary cannot
+			// update itself; from a dev build it must not advise the refused `update --to`.
+			for _, v := range []string{"v1.1.0", "dev"} {
+				setPortableVersionForTest(t, v)
+				out.Reset()
+				errOut.Reset()
+				code := runPortableUpdate([]string{"--check"}, &out, &errOut)
+				if want := map[string]int{"v1.1.0": portableUpdateExitAvailable, "dev": 0}[v]; code != want {
+					t.Errorf("update --check as %s through %s: exit %d, want %d\n%s%s", v, c.name, code, want, out.String(), errOut.String())
+				}
+				if strings.Contains(out.String()+errOut.String(), "--to") {
+					t.Errorf("update --check as %s through %s advises the refused update --to:\n%s%s", v, c.name, out.String(), errOut.String())
+				}
+				if !strings.Contains(errOut.String(), "Use a copy instead of a link") {
+					t.Errorf("update --check as %s through %s does not say why it cannot update:\n%s", v, c.name, errOut.String())
+				}
+			}
+			setPortableVersionForTest(t, "v1.1.0")
 			p := portable.PathsFor(filepath.Join(run, portable.DirName))
 			if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 				t.Fatal(err)

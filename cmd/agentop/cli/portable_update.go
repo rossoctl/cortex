@@ -174,13 +174,20 @@ func portableWriteStamp(path string) {
 	_ = os.WriteFile(path, []byte(portableNow().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
 
-// portableOfferableRelease is the newest release worth offering over self, or "" and the
-// reason there is none.
 // portableNoReleaseList is portableOfferableRelease's answer when it could not look at
 // all, which `update --check` reports as a failure rather than as "current".
 const portableNoReleaseList = "could not reach the release list; keeping this build"
 
+// portableOfferableRelease is the newest release worth offering over self, or "" and the
+// reason there is none.
 func portableOfferableRelease(ctx context.Context, self string) (tag, why string) {
+	return portableOfferable(ctx, self, true)
+}
+
+// portableOfferable is portableOfferableRelease, with the advice to run `update --to` left
+// out of the reason when advise is false: through a link that command is refused, and
+// `update --check` must not recommend it two lines after saying so.
+func portableOfferable(ctx context.Context, self string, advise bool) (tag, why string) {
 	latest := portableLatestRelease()
 	if latest == "" {
 		return "", portableNoReleaseList
@@ -188,9 +195,12 @@ func portableOfferableRelease(ctx context.Context, self string) (tag, why string
 	if !updatestatus.IsRelease(self) {
 		// A dev build, or a main-channel build, can be AHEAD of every release. Offering
 		// to replace it with an older one is a downgrade dressed as an update.
-		return "", fmt.Sprintf(portableSpellf("this is %s, not a release build, so it can be newer than %s; "+
-			"run `cortex --portable update --to %s` to install that one deliberately"),
-			displayVersion(), latest, latest)
+		why := fmt.Sprintf("this is %s, not a release build, so it can be newer than %s",
+			displayVersion(), latest)
+		if advise {
+			why += fmt.Sprintf(portableSpellf("; run `cortex --portable update --to %s` to install that one deliberately"), latest)
+		}
+		return "", why
 	}
 	if !updatestatus.Newer(latest, self) {
 		return "", fmt.Sprintf("%s is the newest release", self)

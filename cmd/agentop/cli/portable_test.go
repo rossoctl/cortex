@@ -495,6 +495,28 @@ func TestPortableExplicitEndpoint(t *testing.T) {
 	}
 }
 
+// TestPortableObserveKubernetes: `observe --kubernetes` watches a cluster and needs no
+// instance here, so Main lets it through the no-instance refusal. The last occurrence
+// decides, `=false` is off, and a --kubernetes after `--` is not observe's flag.
+func TestPortableObserveKubernetes(t *testing.T) {
+	for args, want := range map[string]bool{
+		"--kubernetes":                    true,
+		"-kubernetes":                     true,
+		"--kubernetes=true":               true,
+		"--kubernetes=false":              false,
+		"--kubernetes --kubernetes=false": false,
+		"--kubernetes=false --kubernetes": true,
+		"--kubernetes=maybe":              false,
+		"-- --kubernetes":                 false,
+		"--endpoint=":                     false,
+		"":                                false,
+	} {
+		if got := portableObserveKubernetes(strings.Fields(args)); got != want {
+			t.Errorf("portableObserveKubernetes(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
 // TestPortableRM_RefusesASymlinkedDirectory: rm compares the directory it approved with
 // the one it deletes, and a link at that path is not a directory it may delete.
 func TestPortableRM_RefusesASymlinkedDirectory(t *testing.T) {
