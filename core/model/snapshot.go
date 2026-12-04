@@ -175,8 +175,8 @@ func ExchangeFailure(ctx context.Context, err error) (int, *EventError) {
 // surfaces to the client as the same synthetic 502, so Kind is what tells an
 // operator whether to look at the network, the upstream, DNS, or a trust store.
 //
-// Matched on types with errors.Is/errors.As, unlike handshakeFailureReason, which
-// cannot. TestTransportError verifies every branch against a real failed request.
+// Matched on types with errors.Is/errors.As. TestTransportError verifies every
+// branch against a real failed request.
 //
 // ORDER MATTERS for the forward proxy, whose client.Do wraps every error in a
 // *url.Error. That implements net.Error, so each of its errors satisfies
@@ -206,7 +206,7 @@ func TransportError(err error) *EventError {
 		kind = "upstream_refused"
 	case errors.As(err, &dnsErr):
 		kind = "upstream_dns"
-	case errors.As(err, &certErr), isTLSAlert(err):
+	case errors.As(err, &certErr), RemoteAlert(err) != "":
 		// Unverifiable chain, or the peer refused the handshake with an alert. A
 		// mismatch the client detects itself has no typed error and falls through
 		// to upstream_error; catching it would mean matching message text.
@@ -215,21 +215,22 @@ func TransportError(err error) *EventError {
 	return &EventError{Kind: kind, Message: causeOf(err)}
 }
 
-// isTLSAlert reports whether the peer refused the TLS handshake with an alert: a
-// protocol version it will not speak, a client certificate it requires.
+// RemoteAlert is the text of the TLS alert the peer sent to refuse the handshake
+// ("tls: unknown certificate authority"), or "" when err holds no received alert.
 //
 // Not tls.AlertError, which is the QUIC transport's type. Over TCP, crypto/tls
 // reports a received alert as a *net.OpError with Op "remote error" around an
-// unexported alert value, so the Op is the typed part to match. Walked layer by
-// layer because errors.As would stop at the first *net.OpError, and the
-// transport's "proxyconnect" one can sit above it.
-func isTLSAlert(err error) bool {
+// unexported alert value, so the Op is the typed part to match and the alert is
+// its text. Walked layer by layer because errors.As would stop at the first
+// *net.OpError, and the transport's "proxyconnect" one can sit above it. A
+// handshake error also wraps it in the unexported *tls.permanentError.
+func RemoteAlert(err error) string {
 	for ; err != nil; err = errors.Unwrap(err) {
-		if op, ok := err.(*net.OpError); ok && op.Op == "remote error" {
-			return true
+		if op, ok := err.(*net.OpError); ok && op.Op == "remote error" && op.Err != nil {
+			return op.Err.Error()
 		}
 	}
-	return false
+	return ""
 }
 
 // causeOf is err's text without the request URL a *url.Error puts in front of it.

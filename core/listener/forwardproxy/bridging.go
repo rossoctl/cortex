@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
@@ -488,7 +489,7 @@ func handshakeFailureReason(err error) pipeline.TunnelReason {
 	if err == nil {
 		return ""
 	}
-	if certAlerts[remoteAlert(err)] {
+	if certAlerts[model.RemoteAlert(err)] {
 		return pipeline.TunnelClientRejectedCA
 	}
 	switch msg := err.Error(); {
@@ -508,18 +509,4 @@ var certAlerts = map[string]bool{
 	"tls: expired certificate":           true,
 	"tls: unknown certificate":           true,
 	"tls: unknown certificate authority": true,
-}
-
-// remoteAlert is the text of the alert the peer sent, or "" for any other error.
-// crypto/tls reports a received alert as a *net.OpError with Op "remote error" around
-// an unexported alert value, so the Op is the typed part and the alert is its text.
-// Walked layer by layer, as model.isTLSAlert does, because the handshake wraps it in
-// the unexported *tls.permanentError.
-func remoteAlert(err error) string {
-	for ; err != nil; err = errors.Unwrap(err) {
-		if op, ok := err.(*net.OpError); ok && op.Op == "remote error" && op.Err != nil {
-			return op.Err.Error()
-		}
-	}
-	return ""
 }
