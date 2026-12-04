@@ -130,13 +130,16 @@ func TestHandleConnect_KeepsPipelinedBytes(t *testing.T) {
 		store := session.New(5*time.Minute, 100, 0)
 		defer store.Close()
 		s := connectServer(t, store, engine)
-		addr, _ := connectProxy(t, s)
+		addr, done := connectProxy(t, s)
 
 		raw, err := net.Dial("tcp", addr)
 		if err != nil {
 			t.Fatalf("dial proxy: %v", err)
 		}
 		t.Cleanup(func() { _ = raw.Close() })
+		// A failure guard, not a wait: a lost ClientHello fails the handshake here
+		// instead of hanging the package until its -timeout.
+		_ = raw.SetDeadline(time.Now().Add(10 * time.Second))
 
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(engine.CAPEM) {
@@ -174,5 +177,7 @@ func TestHandleConnect_KeepsPipelinedBytes(t *testing.T) {
 		if string(body) != "OK-PIPELINED" {
 			t.Errorf("body = %q, want OK-PIPELINED", body)
 		}
+		_ = tconn.Close()
+		waitDone(t, done)
 	})
 }
