@@ -523,10 +523,10 @@ type TunnelReason string
 // token you grep for in the proxy log.
 const (
 	// TunnelClientRejectedCA — the client sent a TLS alert rejecting our leaf, so it
-	// does not trust the bridge CA. Claimed ONLY on a "remote error: tls:
-	// bad certificate" / "unknown certificate authority", which is the peer actively
-	// refusing us. Usually a process that started before the CA was minted, since CA
-	// files are read once at startup.
+	// does not trust the bridge CA. Claimed ONLY on a received certificate alert
+	// (bad_certificate through certificate_unknown, or unknown_ca), which is the
+	// peer actively refusing us. Usually a process that started before the CA was
+	// minted, since CA files are read once at startup.
 	TunnelClientRejectedCA TunnelReason = "client-rejected-ca"
 	// TunnelClientHungUp — the client disappeared mid-handshake without sending an
 	// alert. CA distrust is one cause, but so is a cancelled request or a dead

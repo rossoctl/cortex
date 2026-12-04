@@ -481,24 +481,45 @@ func (s *Server) caFingerprint() string {
 // them all "the client does not trust our CA" would send people restarting agents
 // over problems that were never about trust.
 //
-// "remote error: tls:" is the discriminator — it means the PEER sent us an alert, so
-// it actively rejected something rather than merely going away. bad_certificate and
-// unknown_ca are the two alerts a client sends when it will not accept our chain.
-//
-// Matched on the string because the error is wrapped in the unexported
-// *tls.permanentError: errors.As against tls.AlertError returns false for it, which I
-// verified rather than assumed.
+// A received alert is the discriminator — it means the PEER refused something rather
+// than merely going away. Only the certificate alerts (certAlerts) say it refused our
+// leaf.
 func handshakeFailureReason(err error) pipeline.TunnelReason {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "remote error: tls: bad certificate"),
-		strings.Contains(msg, "remote error: tls: unknown certificate authority"):
+	if certAlerts[remoteAlert(err)] {
 		return pipeline.TunnelClientRejectedCA
+	}
+	switch msg := err.Error(); {
 	case errors.Is(err, io.EOF), strings.Contains(msg, "EOF"):
 		return pipeline.TunnelClientHungUp
 	}
 	return pipeline.TunnelHandshakeFailed
+}
+
+// certAlerts are crypto/tls's texts for the alerts a client sends when it refuses the
+// certificate it was shown: bad_certificate (42) through certificate_unknown (46), and
+// unknown_ca (48). BoringSSL, so every Chromium network service, refuses with 46.
+var certAlerts = map[string]bool{
+	"tls: bad certificate":               true,
+	"tls: unsupported certificate":       true,
+	"tls: revoked certificate":           true,
+	"tls: expired certificate":           true,
+	"tls: unknown certificate":           true,
+	"tls: unknown certificate authority": true,
+}
+
+// remoteAlert is the text of the alert the peer sent, or "" for any other error.
+// crypto/tls reports a received alert as a *net.OpError with Op "remote error" around
+// an unexported alert value, so the Op is the typed part and the alert is its text.
+// Walked layer by layer, as model.isTLSAlert does, because the handshake wraps it in
+// the unexported *tls.permanentError.
+func remoteAlert(err error) string {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if op, ok := err.(*net.OpError); ok && op.Op == "remote error" && op.Err != nil {
+			return op.Err.Error()
+		}
+	}
+	return ""
 }
