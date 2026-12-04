@@ -30,12 +30,12 @@ func TestResolveControlConfig(t *testing.T) {
 		},
 		{
 			name:   "single tenancy",
-			getenv: env(envControlSock, "/run/c.sock", envControlUIDs, "501", envTenancy, "single"),
+			getenv: env(envControlSock, "/run/c.sock", envControlUIDs, "501", envTenancy, "single", envEgressAllow, "api.github.com:443"),
 			wantOn: true,
 		},
 		{
 			name:   "tenancy unset",
-			getenv: env(envControlSock, "/run/c.sock", envControlUIDs, "0"),
+			getenv: env(envControlSock, "/run/c.sock", envControlUIDs, "0", envEgressAllow, "api.github.com:443"),
 			wantOn: true,
 		},
 		{
@@ -52,6 +52,16 @@ func TestResolveControlConfig(t *testing.T) {
 			name:    "socket without uids is a misconfiguration",
 			getenv:  env(envControlSock, "/run/c.sock"),
 			wantErr: envControlUIDs,
+		},
+		{
+			name:    "socket and uids without an allow list is a misconfiguration",
+			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0"),
+			wantErr: envEgressAllow,
+		},
+		{
+			name:    "a blank allow list is a misconfiguration",
+			getenv:  env(envControlSock, "/run/c.sock", envControlUIDs, "0", envEgressAllow, " , "),
+			wantErr: envEgressAllow,
 		},
 		{
 			name:    "a non-integer uid names the variable",
@@ -85,18 +95,37 @@ func TestResolveControlConfig(t *testing.T) {
 		})
 	}
 
-	// The uid list parses comma-separated with whitespace.
-	cc, err := resolveControlConfig(env(envControlSock, "/run/c.sock", envControlUIDs, "0, 501 ,2"))
+	// The uid list parses comma-separated with whitespace, and the allow list
+	// lands in the config.
+	cc, err := resolveControlConfig(env(envControlSock, "/run/c.sock", envControlUIDs, "0, 501 ,2",
+		envEgressAllow, " api.github.com:443 , b.test:80"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cc.AllowedUIDs) != 3 || cc.AllowedUIDs[0] != 0 || cc.AllowedUIDs[1] != 501 || cc.AllowedUIDs[2] != 2 {
 		t.Errorf("uids = %v, want [0 501 2]", cc.AllowedUIDs)
 	}
+	if len(cc.EgressAllow) != 2 || cc.EgressAllow[0] != "api.github.com:443" || cc.EgressAllow[1] != "b.test:80" {
+		t.Errorf("egress allow = %v, want [api.github.com:443 b.test:80]", cc.EgressAllow)
+	}
+}
+
+// The config field wins when both are set; the env list fills an empty field.
+func TestEgressAllowEntries(t *testing.T) {
+	cc := controlConfig{EgressAllow: []string{"env.test:443"}}
+	if got := egressAllowEntries([]string{"cfg.test:443"}, cc); len(got) != 1 || got[0] != "cfg.test:443" {
+		t.Errorf("both set: got %v, want the config field", got)
+	}
+	if got := egressAllowEntries(nil, cc); len(got) != 1 || got[0] != "env.test:443" {
+		t.Errorf("empty field: got %v, want the env list", got)
+	}
+	if got := egressAllowEntries(nil, controlConfig{}); got != nil {
+		t.Errorf("neither set: got %v, want nil", got)
+	}
 }
 
 func TestResolveControlConfigLimits(t *testing.T) {
-	base := map[string]string{envControlSock: "/run/c.sock", envControlUIDs: "0"}
+	base := map[string]string{envControlSock: "/run/c.sock", envControlUIDs: "0", envEgressAllow: "api.github.com:443"}
 	resolve := func(kv ...string) (controlConfig, error) {
 		m := map[string]string{}
 		for k, v := range base {
