@@ -2,6 +2,7 @@ package forwardproxy
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -531,7 +532,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		verified = true
 	}
 
-	clientConn, _, err := w.(http.Hijacker).Hijack()
+	clientConn, brw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		if upstream != nil {
 			_ = upstream.Close()
@@ -550,6 +551,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		enableKeepalive(upstream)
 	}
 	enableKeepalive(clientConn)
+	// net/http can read past the CONNECT head; replay those bytes before the socket.
+	if n := brw.Reader.Buffered(); n > 0 {
+		head, _ := brw.Reader.Peek(n)
+		clientConn = &peekedConn{Conn: clientConn, r: bufio.NewReader(io.MultiReader(bytes.NewReader(head), clientConn))}
+	}
 
 	// Tell the agent the tunnel is up. Per RFC 7231 §4.3.6 a 200 to
 	// CONNECT signals "tunnel established"; the body is empty and any
