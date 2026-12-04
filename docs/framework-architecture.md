@@ -810,6 +810,52 @@ blocks.
 > Nothing in-tree exercises the Envoy filter chains — re-verify by hand after
 > changing them.
 
+### 8b. Connection identity: Binding and Caller
+
+An identity source can tell the forward proxy who sent each request on a
+connection. Today the only source is the moca driver in
+[`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md). The source
+attaches a `pipeline.Binding` to the request context of the connection with
+`pipeline.WithBinding`. Only a trusted identity source attaches a binding.
+
+```go
+// core/pipeline/caller.go
+type Caller struct {
+	SessionID   string
+	Subject     string
+	Claims      map[string]string
+	Credentials []string
+	Expires     time.Time
+	Grant       []byte
+}
+type Binding interface {
+	Admit(w http.ResponseWriter, r *http.Request, host string) (c Caller, ok bool)
+}
+func WithBinding(ctx context.Context, b Binding) context.Context
+func BindingFrom(ctx context.Context) (Binding, bool)
+```
+
+The forward proxy calls `Binding.Admit(w, r, host)` once for each request, at
+its two entry points: `serveOutbound` and `handleConnect`. A decrypted request
+in a TLS-bridged tunnel gets the binding of its CONNECT, and the proxy admits it
+on its own. `host` is the host of the request without its port. For a decrypted
+request, `host` is the host of the tunnel.
+
+- When `Admit` returns false, the request ends. The binding has already
+  answered it.
+- When `Admit` returns a `Caller` with an empty `SessionID`, the proxy answers
+  `500 binding_error`.
+- Else, `Caller.SessionID` is the session of the request. The proxy records it
+  as `SessionSourceConnection`, and it wins over every header-derived and
+  process-derived id.
+- A non-empty `Caller.Subject` sets `pctx.Identity` to
+  `pipeline.SubjectIdentity(subject)`. The moca driver sets no subject.
+
+`pctx.Caller` is nil for a request with no binding. Each WebSocket turn keeps
+the `Caller` and the `Identity` of its handshake.
+
+Two methods join the interface later: `Refusal` (#2086) and `Record` (#2089).
+
 The pipeline **does own**:
 - The `Plugin` interface contract.
 - `pipeline.Context` structure and invariants.
