@@ -26,6 +26,8 @@ type testBinding struct {
 	c      pipeline.Caller
 	refuse bool
 	admits atomic.Int32
+	// refusal, when set, is what Refusal returns; else Refusal returns its input.
+	refusal func(pipeline.Action, string) pipeline.Action
 }
 
 func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (pipeline.Caller, bool) {
@@ -35,6 +37,13 @@ func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (p
 		return pipeline.Caller{}, false
 	}
 	return b.c, true
+}
+
+func (b *testBinding) Refusal(a pipeline.Action, host string) pipeline.Action {
+	if b.refusal != nil {
+		return b.refusal(a, host)
+	}
+	return a
 }
 
 // bindAll is an http.Server hook that attaches b to every connection's context, after
