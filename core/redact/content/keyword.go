@@ -670,8 +670,21 @@ func proseAfter(text string, vs, ve int) bool {
 // call, a generic or an index ("hash_password(raw)", "useRef<HTMLInputElement>",
 // "Mapped[str]", "Hash::make(x)", "decodeB64(enc)"), which is code, not a secret. A value that is
 // no identifier ("Hnt7rQx2Lp(9)", which a .env loader takes as it is) is checked as a password.
+// A "<" opens a generic only before a type's name: "password=…</p>" ends at a closing tag.
 func callAfter(text string, ve, vs int) bool {
-	return ve < len(text) && (text[ve] == '(' || text[ve] == '<' || text[ve] == '[') && codeIdentifier(text[vs:ve])
+	if ve >= len(text) {
+		return false
+	}
+	switch text[ve] {
+	case '(', '[':
+	case '<':
+		if ve+1 >= len(text) || !isLetter(text[ve+1]) {
+			return false
+		}
+	default:
+		return false
+	}
+	return codeIdentifier(text[vs:ve])
 }
 
 // codeIdentifier reports whether v is a code identifier, perhaps qualified (a.b, A::b, $x->y):

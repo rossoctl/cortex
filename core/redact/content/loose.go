@@ -168,17 +168,25 @@ func RedactCutWord(s string) string {
 // assigned to a secret's name ("DB_PASSWORD=Sun"), with its tier's marker. Only for text known to
 // be cut there: in whole text, "sk-" and "eyJ" at the end are not a key.
 func RedactCutKey(s string) (string, bool) {
+	if start, cat, ok := cutKeyAt(s); ok {
+		return s[:start] + marker(cat), true
+	}
+	return s, false
+}
+
+// cutKeyAt is where RedactCutKey's replacement of s starts, and its category.
+func cutKeyAt(s string) (start int, cat string, ok bool) {
 	if m := urlPasswordAtEnd.FindStringSubmatchIndex(s); m != nil && !isPort(s[m[4]:m[5]]) {
 		// The URL rule's form: the scheme and the user kept, the password a marker.
-		return s[:m[4]] + marker(catPassword), true
+		return m[4], catPassword, true
 	}
 	if m := keyFragmentAtEnd.FindStringSubmatchIndex(s); m != nil {
-		return s[:m[2]] + marker(catAPIKey), true
+		return m[2], catAPIKey, true
 	}
 	if m := assignmentAtEnd.FindStringSubmatchIndex(s); m != nil {
 		if t := nameTier(s[m[2]:m[3]]); t != tierNone {
-			return s[:m[4]] + marker(t.cat()), true
+			return m[4], t.cat(), true
 		}
 	}
-	return s, false
+	return 0, "", false
 }

@@ -12,6 +12,45 @@ import (
 // pngHeader is the 8-byte signature every PNG file starts with.
 var pngHeader = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
+// MapJSONStrings gives each string value decoded, with its key, walks JSON in JSON, skips binary
+// strings, leaves keys and numbers alone, and returns an unchanged body as it was.
+func TestMapJSONStrings(t *testing.T) {
+	var seen []string
+	img := base64.StdEncoding.EncodeToString(append(pngHeader, make([]byte, 64)...))
+	in := `{"alice":"alice","n":12345678,"inner":"{\"k\":\"a\\nalice\"}","source":{"type":"base64","data":"` + img + `"}}`
+	out, ok := MapJSONStrings([]byte(in), func(text, key string) string {
+		seen = append(seen, key+"="+text)
+		return strings.ReplaceAll(text, "alice", "X")
+	})
+	// The key "alice" goes too, and its value still gets the key as written.
+	want := `{"X":"X","n":12345678,"inner":"{\"k\":\"a\\nX\"}","source":{"type":"base64","data":"` + img + `"}}`
+	if !ok || string(out) != want {
+		t.Errorf("got %s\nwant %s", out, want)
+	}
+	if got := strings.Join(seen, "|"); got != "=alice|alice=alice|=n|=inner|=k|k=a\nalice|=source|=type|type=base64|=data" {
+		t.Errorf("strings seen: %q", got)
+	}
+	// Keys stay unique: two that map to one name take a counter; a key the body repeats as it
+	// was is left alone.
+	toX := func(s, _ string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "alice", "X"), "bob", "X") }
+	for in, want := range map[string]string{
+		`{"alice":1,"bob":2,"X":3,"X#2":4}`: `{"X":1,"X#2":2,"X#3":3,"X#2#2":4}`,
+		`{"a":1,"a":2}`:                     `{"a":1,"a":2}`,
+		`{"o":{"alice":1},"p":{"bob":2}}`:   `{"o":{"X":1},"p":{"X":2}}`,
+	} {
+		if out, _ := MapJSONStrings([]byte(in), toX); string(out) != want {
+			t.Errorf("%s -> %s, want %s", in, out, want)
+		}
+	}
+	same := []byte(`{"a": "b\/c" , "c":[1,"d"]}`)
+	if out, ok := MapJSONStrings(same, func(s, _ string) string { return s }); !ok || &out[0] != &same[0] {
+		t.Errorf("an unchanged body is not returned as it was: %s", out)
+	}
+	if out, ok := MapJSONStrings([]byte("not json"), func(string, string) string { return "x" }); ok || string(out) != "not json" {
+		t.Errorf("not JSON: %s %v", out, ok)
+	}
+}
+
 func redactJSON(s string) (string, JSONStats) {
 	out, st := New().JSON([]byte(s))
 	return string(out), st
