@@ -67,18 +67,31 @@ ConfigMap contracts in
 The [hostegress build](#hostegress-build) also starts with no `--config` when
 `MOCA_EGRESS_CONTROL_SOCK` is set, and needs no `PATH` or `HOME`. It then
 requires `MOCA_EGRESS_CONTROL_UIDS` and, as moca's own egress proxy does,
-`MOCA_EGRESS_ALLOW`, whose entries here are `host:port`. `MOCA_EGRESS_ALLOW` is
+`MOCA_EGRESS_ALLOW`, in moca's grammar (`host[:port]`, `*.suffix`, or `*`
+alone for allow-all). `MOCA_EGRESS_ALLOW` is
 required whenever `MOCA_EGRESS_CONTROL_SOCK` is set, with or without
-`--config`. When both are set, `listener.egress_allow_hosts` wins. It runs a built-in
+`--config`. When both are set, `listener.egress_allow_hosts` wins, and keeps
+its strict `host:port` grammar. It runs a built-in
 config ([`cortex/hostegress.yaml`](cortex/hostegress.yaml)): the forward proxy
-with the egress guard on, no session store, no hot-reload, and every listener
-on a loopback port the kernel picks. Any local process can reach that forward
-proxy, beside the VM listeners. On `SIGTERM` it stops at once, as moca's
+with the egress guard on, no transparent listener, no session store, no
+hot-reload, and every listener on a loopback port the kernel picks. A local
+process can reach that TCP forward proxy on `127.0.0.1`, but it refuses every
+request with `403 no_binding`: only requests on the VM listeners have a
+binding. On `SIGTERM` it stops at once, as moca's
 egress proxy does: it closes every listener and open connection, then exits 0.
 The socket, the uids and the allow list have no defaults here, so whatever
-starts it sets each one explicitly. It warns at startup naming any other
-`MOCA_EGRESS_` variable that is set, such as moca's resolver or permitted
-CIDRs, since this config reads none of them.
+starts it sets each one explicitly. It also reads moca's
+`MOCA_EGRESS_IDLE_TIMEOUT_S` (default 300), `MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S`
+(default: the idle value), `MOCA_EGRESS_RESOLVER` (`host:port`) and
+`MOCA_EGRESS_PERMIT_CIDRS` (comma list). The timeouts take positive integers
+only; zero is refused. A bad value is a startup error that names the variable;
+an error never prints a CIDR value. A credential setting without
+`MOCA_EGRESS_CREDENTIALS_URL` is a startup error; credentials themselves are
+#2088. With the socket set, `listener.egress_guard.enabled` must be true. It
+warns at startup naming any other `MOCA_EGRESS_` variable that is set, since
+this config reads none of them. The VM control channel's notes
+([`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md)) give the
+full rules.
 
 Every `cortex` build sends systemd `READY=1` once it serves, when
 `NOTIFY_SOCKET` is set, so it can run as a `Type=notify` unit. Under
@@ -178,7 +191,8 @@ nothing publishes it yet.
 The channel runs on Unix only: a non-Unix `hostegress` build exits at startup
 when `MOCA_EGRESS_CONTROL_SOCK` is set. Every other `cortex` build ignores
 the VM control channel's variables (`MOCA_EGRESS_CONTROL_*`, `MOCA_TENANCY`,
-`MOCA_EGRESS_MAX_*`, `MOCA_EGRESS_ALLOW`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
+`MOCA_EGRESS_MAX_*`, `MOCA_EGRESS_ALLOW`, the timeouts, `MOCA_EGRESS_RESOLVER`,
+`MOCA_EGRESS_PERMIT_CIDRS`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
 set.
 
 ## cpex builds
