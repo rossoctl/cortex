@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -208,11 +209,20 @@ func TestPortableOff_NewFlagsAreRefusedWithoutPortable(t *testing.T) {
 	}{
 		{[]string{"--yes"}, "--yes only applies with --portable"},
 		{[]string{"--portable-port-base", "50000"}, "--portable-port-base only applies with --portable"},
+		// --local has no --yes of its own, and --write-config returns before any later check.
+		{[]string{"--local", "--yes", "--write-config"}, "--yes only applies with --portable"},
+		{[]string{"--local", "--portable-port-base", "47900", "--write-config"}, "--portable-port-base only applies with --portable"},
+		// The default value, given explicitly, is still a flag that does nothing here.
+		{[]string{"--portable-port-base", strconv.Itoa(portable.DefaultPortBase), "--config", "/x/y.yaml"}, "--portable-port-base only applies with --portable"},
 		{[]string{"--portable", "--local"}, "mutually exclusive"},
 		{[]string{"--portable", "--config", "/x/y.yaml"}, "mutually exclusive"},
 		{[]string{"--portable", "--portable-port-base", "80"}, "needs root"},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			// --local --write-config writes under $HOME when it is not refused.
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			out, code := runCortexForTest(t, bin, tc.args...)
 			if code == 0 {
 				t.Errorf("exit 0 for %v; want a refusal\n%s", tc.args, out)

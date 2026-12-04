@@ -506,6 +506,18 @@ func serve(args []string) int {
 		// An exported CORTEX_PORTABLE is invisible, so a run that ignores it says so.
 		slog.Warn("portable mode: " + portableReq.Override)
 	}
+	// Refused on EVERY path that is not portable, and before --local's block: its
+	// --write-config returns success early, and --local has no --yes of its own. Given,
+	// not compared with the default: an explicit `--portable-port-base 47800` is as much
+	// a flag that does nothing here as any other value.
+	if !portableReq.On {
+		if *portableYes {
+			log.Fatal("--yes only applies with --portable")
+		}
+		if portablePortBaseGiven {
+			log.Fatal("--portable-port-base only applies with --portable")
+		}
+	}
 	if portableReq.On && (*local || *demoDeprecated) {
 		log.Fatal("--portable and --local are mutually exclusive: --local installs its config " +
 			"and CA under $HOME, which is the one thing portable mode exists not to do")
@@ -623,13 +635,6 @@ func serve(args []string) int {
 		portablePaths = res.Paths
 		slog.Info("portable mode — one directory, nothing outside it",
 			"dir", res.Paths.Dir, "config", res.ConfigPath, "requested_by", portableReq.Why)
-	} else {
-		if *portableYes && !*local {
-			log.Fatal("--yes only applies with --portable")
-		}
-		if *portablePortBase != portable.DefaultPortBase {
-			log.Fatal("--portable-port-base only applies with --portable")
-		}
 	}
 
 	// builtin is the config of a start from the environment alone (builtinConfig), with no
