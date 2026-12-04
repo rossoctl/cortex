@@ -51,36 +51,70 @@ To try Cortex without installing anything, see [Try it without installing](#try-
 **Portable mode: one binary, one directory.** Nothing goes in `$HOME`. No service runs,
 and no settings file changes. It asks before it writes, and one command removes all of it.
 
-You need no installer. Download `cortex_<tag>_<os>_<arch>.tar.gz` (for example
-`cortex_v0.10.4_darwin_arm64.tar.gz`) from the
-[latest release](https://github.com/rossoctl/cortex/releases/latest), and extract the one
-`cortex` binary in it. It does not have to be on `PATH`. The commands below call it by its
-path, so put that path in `CORTEX`:
+You need no installer, only the `cortex` binary. Each
+[release](https://github.com/rossoctl/cortex/releases) has one archive per platform,
+named `cortex_<tag>_<os>_<arch>`: `.tar.gz` for macOS (`darwin`) and Linux, `.zip` for
+Windows. For example, `cortex_v0.11.0-rc.1_darwin_arm64.tar.gz` is for an Apple silicon
+Mac, and `cortex_v0.11.0-rc.1_linux_amd64.tar.gz` is for x86-64 Linux.
+
+On macOS or Linux, download it and unpack just the binary into the current directory, in
+one line. Naming the copy `cortex-portable` makes it always portable, so no flag is
+needed (see below):
 
 ```sh
-CORTEX=~/Downloads/cortex               # where you extracted it
-cd ~/my-project                         # the directory you work in
-"$CORTEX" --portable                    # shows what it will create, then asks
+CORTEX_REL=https://github.com/rossoctl/cortex/releases/download/v0.11.0-rc.1/cortex_v0.11.0-rc.1_darwin_arm64.tar.gz
+curl -fsSL "$CORTEX_REL" | tar -xzf - cortex && mv cortex cortex-portable
 ```
 
-Then, in another terminal, send one agent through it:
+On Windows, download the `.zip` from the release page, open it with Explorer (or
+`Expand-Archive`), and take `cortex.exe` out of it.
+
+Start it in the directory you want it to keep its files in. That can be any directory:
+your project, or one made for it.
 
 ```sh
-CORTEX=~/Downloads/cortex
 cd ~/my-project
-"$CORTEX" --portable exec -- claude     # or any command: curl, node, python, bob
+./cortex-portable                       # shows what it will create, then asks
 ```
 
-Next time, run `"$CORTEX" --portable` in the same directory. It reuses what it made and
-starts. (With `cortex` on your `PATH`, plain `cortex --portable` does the same.)
+Then, in another terminal, send an agent through it, and watch it:
+
+```sh
+./cortex-portable exec -- claude        # or any command: curl, node, python, bob
+./cortex-portable observe               # in a third terminal: the live viewer
+```
+
+Next time, run `./cortex-portable` in the same directory. It reuses what it made and
+starts. With the binary named `cortex`, spell each command with the flag instead:
+`cortex --portable`, `cortex --portable exec -- claude`, `cortex --portable observe`.
 
 `cortex --portable` writes **only** `./.cortex-portable/` in the directory you run it
-from: the config, a CA made there, the session history and the cost ledger. It listens on
-loopback only, on ports 47800-47804, in the foreground. `Ctrl-C` stops it. Then:
+from: the config, the session history and the cost ledger, and the certificate of the CA
+it signs with. That CA is built into the binary, the same in every copy, and its key is
+never written anywhere. It listens on loopback only, on ports 47800-47804, in the
+foreground. `Ctrl-C` stops it. Then:
 
 ```sh
-"$CORTEX" --portable rm                 # deletes that directory, and nothing else
+./cortex-portable rm                    # deletes that directory, and nothing else
 ```
+
+**From another directory, or from a sandbox.** `exec` and `observe` also work from a
+directory where no portable Cortex was started, such as an agent's sandbox that can see
+only its own directory. There they use the portable Cortex running on the default ports,
+or, if none is, an installed Cortex, and they say which one and where its files are. The
+agent's sessions are recorded there, not in the directory you run them from.
+
+```sh
+cd ~/sandbox/agent-1                    # nothing of Cortex's in here
+~/my-project/cortex-portable exec -- claude
+```
+
+The agent needs to trust the Cortex's CA. When it cannot read the CA file in the
+Cortex's directory, `exec` hands it the CA built into the binary, as a temporary copy
+deleted when the agent exits. Nothing is written in the agent's directory. If that
+Cortex signs with another CA (a directory made by an older release), `exec` asks before
+it fetches that CA from it; `--fetch-ca` answers yes for a script. Outside portable mode,
+`exec` offers to save an installed Cortex's CA as `./cortex-ca.crt` for later runs.
 
 **A copy named `cortex-portable` is always portable.** Run `cp cortex cortex-portable`.
 Then `cortex-portable` starts, `cortex-portable exec -- claude` sends an agent through it,
@@ -104,7 +138,7 @@ made again, and the session history, cost ledger and CA beside it are kept.
 
 **Updates are offered, never installed unattended.** No package manager stands behind a
 portable binary, so it looks for a newer release about once a day and **offers** it.
-`"$CORTEX" --portable update --check` answers for a script, and `--force` installs now. It
+`./cortex-portable update --check` answers for a script, and `--force` installs now. It
 will not replace an installed cortex (the one on your `PATH`, or `~/.local/bin/cortex`):
 `cortex update` updates an install.
 
