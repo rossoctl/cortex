@@ -969,6 +969,7 @@ func TestPortableUpdate_RefusesThroughALinkToANonPortableBinary(t *testing.T) {
 // downloaded cortex on neither updates as before. Real files, since the check compares
 // them with os.SameFile.
 func TestPortableUpdate_RefusesAnInstalledCortex(t *testing.T) {
+	t.Setenv(portable.EnvVar, "") // the advice depends on it; set below where it is the case
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	f := newPortableFakeRelease(t, "v1.2.0", []byte("#!/bin/sh\necho new\n"), now.Add(-7*time.Hour))
 	f.install(t)

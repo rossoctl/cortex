@@ -75,7 +75,7 @@ from: the config, a CA made there, the session history and the cost ledger. It l
 loopback only, on ports 47800-47804, in the foreground. `Ctrl-C` stops it. Then:
 
 ```sh
-cortex --portable rm                    # deletes that directory, and nothing else
+"$CORTEX" --portable rm                 # deletes that directory, and nothing else
 ```
 
 **A copy named `cortex-portable` is always portable.** Run `cp cortex cortex-portable`.
