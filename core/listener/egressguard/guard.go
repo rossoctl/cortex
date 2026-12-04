@@ -19,6 +19,10 @@
 // A well-known-prefix NAT64 address (64:ff9b::/96) is checked by the IPv4
 // address it embeds, so [64:ff9b::7f00:1] is refused as the 127.0.0.1 it
 // carries; the v6 form is still what gets dialed.
+//
+// The resolver and the dial timeout are options (WithResolver, WithDialTimeout),
+// off by default: without them the guard asks net.DefaultResolver and dials with
+// a zero net.Dialer.
 package egressguard
 
 import (
@@ -27,6 +31,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // Guard checks and dials outbound destinations. Construct with New; the zero
@@ -49,13 +54,41 @@ type Guard struct {
 	// supply the addresses rather than hope for them. Production is
 	// net.InterfaceAddrs.
 	ifaceAddrs func() ([]net.Addr, error)
+
+	// dialTimeout is the net.Dialer Timeout of DialContext. Zero means no timeout.
+	dialTimeout time.Duration
 }
+
+// Option configures a Guard in New.
+type Option func(*Guard)
+
+// WithResolver makes the guard resolve names with r. A nil r keeps
+// net.DefaultResolver.
+func WithResolver(r *net.Resolver) Option {
+	return func(g *Guard) {
+		if r == nil {
+			return
+		}
+		g.resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return r.LookupNetIP(ctx, "ip", host)
+		}
+	}
+}
+
+// WithDialTimeout sets the connect timeout of DialContext. Zero keeps no timeout.
+func WithDialTimeout(d time.Duration) Option {
+	return func(g *Guard) { g.dialTimeout = d }
+}
+
+// dialContext is the dial step of DialContext. A variable so a test can see the
+// dialer the guard used without a real dial.
+var dialContext = (*net.Dialer).DialContext
 
 // New builds a Guard that refuses the destinations described in the package
 // comment, except where a permit prefix covers them. Permit CIDRs are
 // accepted even when they cover never-permitted space (an operator copying a
 // broad list is not a boot failure); the never-permitted ranges simply win.
-func New(permitCIDRs []string) (*Guard, error) {
+func New(permitCIDRs []string, opts ...Option) (*Guard, error) {
 	permit := make([]netip.Prefix, 0, len(permitCIDRs))
 	for _, cidr := range permitCIDRs {
 		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
@@ -64,13 +97,17 @@ func New(permitCIDRs []string) (*Guard, error) {
 		}
 		permit = append(permit, prefix.Masked())
 	}
-	return &Guard{
+	g := &Guard{
 		permit: permit,
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		},
 		ifaceAddrs: net.InterfaceAddrs,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(g)
+	}
+	return g, nil
 }
 
 // Refusal is the typed error a refused destination produces. Host is the
@@ -197,8 +234,8 @@ func (g *Guard) DialContext(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, checked)
+	d := net.Dialer{Timeout: g.dialTimeout}
+	return dialContext(&d, ctx, network, checked)
 }
 
 // check applies the refusal rules to one address. It returns the Refusal to
