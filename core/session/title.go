@@ -991,14 +991,23 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 	return b.String(), false
 }
 
-// visibleAt reports that s starts with a rune the fold shows: not whitespace, NUL, a control
-// rune, or the start of an ANSI sequence.
+// visibleAt reports that the next rune the fold shows in s, past control runes (a zero-width
+// space or joiner) and ANSI sequences, is visible text, not whitespace or NUL. It looks at most
+// 16 bytes ahead, so a long run of controls cannot make it scan the title.
 func visibleAt(s string) bool {
-	if s == "" || content.ANSILen(s) > 0 {
-		return false
+	for i := 0; i < len(s) && i <= 16; {
+		if k := content.ANSILen(s[i:]); k > 0 {
+			i += k
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if model.IsControlRune(r) && r != 0 {
+			i += size
+			continue
+		}
+		return r != utf8.RuneError && r != 0 && !unicode.IsSpace(r)
 	}
-	r, _ := utf8.DecodeRuneInString(s)
-	return r != utf8.RuneError && r != 0 && !unicode.IsSpace(r) && !model.IsControlRune(r)
+	return false
 }
 
 // dropSeveredMarker removes a redaction marker a clip cut short at t's end: "…[REDACTED:api_k",
