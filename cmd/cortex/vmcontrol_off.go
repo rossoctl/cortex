@@ -7,6 +7,8 @@ import (
 	"net"
 	"strings"
 
+	"github.com/rossoctl/cortex/core/listener/egressallow"
+	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
 )
 
@@ -33,8 +35,25 @@ func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 	return controlConfig{}, nil
 }
 
-// egressAllowEntries is the config field: this build ignores MOCA_EGRESS_ALLOW.
-func egressAllowEntries(configured []string, _ controlConfig) []string { return configured }
+// egressAllower is the config field: this build ignores MOCA_EGRESS_ALLOW.
+func egressAllower(configured []string, _ controlConfig) (egressallow.Allower, int, error) {
+	if len(configured) == 0 {
+		return nil, 0, nil
+	}
+	m, err := egressallow.New(configured)
+	if err != nil {
+		return nil, 0, err
+	}
+	return m, len(configured), nil
+}
+
+// guardSettings, forwardOptions and checkGuard add nothing: this build has
+// no driver settings.
+func guardSettings(controlConfig) ([]string, []egressguard.Option) { return nil, nil }
+
+func forwardOptions(controlConfig) []forwardproxy.Option { return nil }
+
+func checkGuard(controlConfig, bool) error { return nil }
 
 // startVMControl is unreachable: main.go calls it only for a non-empty Socket.
 func startVMControl(controlConfig, *forwardproxy.Server) vmControlServer { return nil }

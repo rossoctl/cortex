@@ -84,6 +84,7 @@ func assertMarker(t *testing.T, resp *http.Response, code, host string) {
 var wantEgressHeader = map[string]bool{
 	"destination_denied":   true,
 	"destination_private":  true,
+	"no_binding":           true,
 	"upstream_unverified":  true,
 	"upstream_unreachable": true,
 }

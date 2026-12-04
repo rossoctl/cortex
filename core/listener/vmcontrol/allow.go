@@ -129,6 +129,9 @@ func normalizeAllowHost(h string) (string, error) {
 	return h, nil
 }
 
+// Len is the entry count, for the start-up log.
+func (l *AllowList) Len() int { return len(l.entries) }
+
 // Allows reports whether dest ("host:port", or a bare host) is on the list.
 // A missing port, in dest or in an entry, is 80 for scheme "http" and 443
 // for anything else ("tcp" for CONNECT, "https" after a redirect). An

@@ -35,16 +35,22 @@ import (
 // site reads.
 var portableMode bool
 
+// builtinStart is set when this process was started from the built-in
+// host-egress config (no --config): a moca host, which has no iptables
+// REDIRECT in front of it either.
+var builtinStart bool
+
 // noRedirectInFront reports whether nothing REDIRECTs traffic to this process, so the
 // transparent (enforce-redirect) listeners are not bound.
 //
-// Two reasons it can be true, and they are different facts about the deployment:
-// a local install (~/.cortex, whichever flag started it) and a portable run. Neither
-// has iptables in front of it.
+// Three reasons it can be true, and they are different facts about the deployment:
+// a local install (~/.cortex, whichever flag started it), a portable run, and a
+// start from the built-in host-egress config. None has iptables in front of it.
 //
-// WITH PORTABLE MODE OFF THIS IS EXACTLY localInstall, which is what lets
-// TestPortableOff_ListenerPlanIsUnchanged assert equality rather than sample.
-func noRedirectInFront() bool { return localInstall || portableMode }
+// WITH PORTABLE MODE AND builtinStart OFF THIS IS EXACTLY localInstall, which is
+// what lets TestPortableOff_ListenerPlanIsUnchanged assert equality rather than
+// sample.
+func noRedirectInFront() bool { return localInstall || portableMode || builtinStart }
 
 // portableSetupResult is what setting up a portable directory produced.
 type portableSetupResult struct {

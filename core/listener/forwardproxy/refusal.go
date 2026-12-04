@@ -16,6 +16,7 @@ const codeUpstreamUnreachable = "upstream_unreachable"
 // request without a binding.
 var egressCodes = map[string]bool{
 	"destination_denied":                 true,
+	"no_binding":                         true,
 	pipeline.ErrorKindDestinationPrivate: true,
 	pipeline.ErrorKindUpstreamUnverified: true,
 	codeUpstreamUnreachable:              true,
