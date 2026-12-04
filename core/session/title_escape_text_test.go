@@ -69,12 +69,22 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 		}
 	}
 	// From the bot's third review: the escape that takes the first letter followed by a zero-width
-	// rune or by another escape, not by visible text. The squeeze looks past those for the text,
-	// and the rules keep "ESC x" as ESC and its letter, so "ESC g" + "ESC[1m" + "hp_" reads "ghp_".
+	// rune or by another escape, not by visible text. The squeeze never drops a two-byte "ESC x",
+	// and the rules keep it as ESC and its letter, so "ESC g" + "ESC[1m" + "hp_" reads "ghp_".
+	// From the fourth review: more than 16 bytes between them (six zero-width spaces, a truecolor
+	// SGR, an OSC 8 link), which beat a bounded look-ahead.
+	zw6 := strings.Repeat(string(rune(0x200b)), 6)
+	truecolor := "\x1b[38;2;255;100;0m"
 	for _, in := range []string{
-		"fix \x1b[0m\x1bp​assword: Sunflower",
-		"fix \x1b[0m\x1bg​hp_" + strings.Repeat("G", 36),
-		"fix \x1b[0m\x1bg‍hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bg" + zw6 + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bp" + zw6 + "assword: Sunflower",
+		"fix \x1b[0m\x1bg" + truecolor + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bp" + truecolor + "assword: Sunflower",
+		"fix \x1b[0m\x1bg\x1b]8;;https://example.com/x\x07hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bg" + zw6[:3] + "\x1b[1m" + zw6[:3] + "\x1b[2m" + zw6[:3] + "hp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bp\u200bassword: Sunflower",
+		"fix \x1b[0m\x1bg\u200bhp_" + strings.Repeat("G", 36),
+		"fix \x1b[0m\x1bg\u200dhp_" + strings.Repeat("G", 36),
 		"fix \x1b[0m\x1bg\x1b[1mhp_" + strings.Repeat("G", 36),
 		"fix \x1b[0m\x1bg\x1b[0mhp_" + strings.Repeat("G", 36),
 	} {
