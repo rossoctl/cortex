@@ -953,7 +953,10 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 			// reads as a sequence. Dropped as the run's second one, it would take the word's first
 			// letter with it, and no rule anchored on that word (a key prefix, a host, a command,
 			// "password:") would see it. One is kept at most per run: the text after it ends the run.
-			if !(lastCtl && lastSeq) || visibleAt(s[i+k:]) || content.KeyPrefixAt(s[i+k-1:]) {
+			// A two-byte "ESC x" is never dropped, whatever follows it: its x was text before ESC x
+			// was read as a sequence, and any look-ahead bound can be beaten (a truecolor SGR, an
+			// OSC 8 link, zero-width runes). So a run of "ESC 7" is not cut to one.
+			if !(lastCtl && lastSeq) || (k == 2 && s[i] == 0x1b) || visibleAt(s[i+k:]) || content.KeyPrefixAt(s[i+k-1:]) {
 				flush()
 				if b.Len()+k > n {
 					return b.String(), true
