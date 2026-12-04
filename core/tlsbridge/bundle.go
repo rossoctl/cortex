@@ -139,20 +139,13 @@ func EnsureTrustBundle(caDir string) (string, error) {
 		return "", err
 	}
 
-	// CA first: a verifier that stops at the first match spends no time walking
-	// the public roots to find ours, and a human running `head` on the file sees
-	// which CA was grafted in.
-	var buf bytes.Buffer
-	buf.Write(ensureTrailingNewline(caPEM))
-	buf.WriteString("# --- platform roots from " + rootsPath + " ---\n")
-	buf.Write(ensureTrailingNewline(rootsPEM))
-
-	if existing, rerr := os.ReadFile(bundlePath); rerr == nil && bytes.Equal(existing, buf.Bytes()) {
+	bundle := assembleTrustBundle(caPEM, rootsPath, rootsPEM)
+	if existing, rerr := os.ReadFile(bundlePath); rerr == nil && bytes.Equal(existing, bundle) {
 		return bundlePath, nil
 	}
 	// 0644 like ca.crt: this is public trust material, and every tool reading it
 	// runs as the user or as another service account.
-	if werr := atomicWriteFile(bundlePath, buf.Bytes(), 0o644); werr != nil {
+	if werr := atomicWriteFile(bundlePath, bundle, 0o644); werr != nil {
 		// A read-only ca_dir is the in-cluster norm, not a fault: classify it so
 		// the caller can report it at the right level instead of warning about
 		// laptop tooling on every production start.
@@ -162,6 +155,38 @@ func EnsureTrustBundle(caDir string) (string, error) {
 		return "", fmt.Errorf("tlsbridge: write trust bundle %s: %w", bundlePath, werr)
 	}
 	return bundlePath, nil
+}
+
+// TrustBundle is the bundle EnsureTrustBundle writes, built in memory from caPEM and
+// this machine's platform roots: the bridge CA first, then the roots.
+//
+// For a client that has the CA's certificate but cannot read the proxy's bundle.crt,
+// such as `cortex exec` in a sandbox confined to one directory. It is assembled from
+// THIS machine's roots, which is what a client on this machine should trust anyway.
+// Returns ErrNoSystemRoots (wrapped) when no platform root source can be read.
+func TrustBundle(caPEM []byte) ([]byte, error) {
+	if !parseable(caPEM) {
+		return nil, errors.New("tlsbridge: the bridge CA is not a PEM certificate")
+	}
+	rootsPath, rootsPEM, err := findSystemRoots()
+	if err != nil {
+		return nil, err
+	}
+	return assembleTrustBundle(caPEM, rootsPath, rootsPEM), nil
+}
+
+// assembleTrustBundle is the bundle's one layout, so a file EnsureTrustBundle writes and
+// one TrustBundle builds cannot differ.
+//
+// CA first: a verifier that stops at the first match spends no time walking the public
+// roots to find ours, and a human running `head` on the file sees which CA was grafted
+// in.
+func assembleTrustBundle(caPEM []byte, rootsPath string, rootsPEM []byte) []byte {
+	var buf bytes.Buffer
+	buf.Write(ensureTrailingNewline(caPEM))
+	buf.WriteString("# --- platform roots from " + rootsPath + " ---\n")
+	buf.Write(ensureTrailingNewline(rootsPEM))
+	return buf.Bytes()
 }
 
 // isNotWritable reports whether err is the filesystem refusing the write, as

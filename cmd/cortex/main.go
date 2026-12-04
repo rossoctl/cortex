@@ -1513,7 +1513,8 @@ func serve(args []string) int {
 	}
 	var statOpts []observe.Option
 	if bridge != nil {
-		statOpts = append(statOpts, observe.WithTLSBridgeUnread(bridge.UnreadHandler()))
+		statOpts = append(statOpts, observe.WithTLSBridgeUnread(bridge.UnreadHandler()),
+			observe.WithTLSBridgeCA(bridge.CAPEM))
 	}
 	// pprof exposes the process's internals (allocation stack traces, argv,
 	// caller-started CPU/trace profiling), so it rides the same loopback-only

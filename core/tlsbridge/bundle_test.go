@@ -377,3 +377,45 @@ func TestEnsureTrustBundle_ReadOnlyCADirIsClassified(t *testing.T) {
 		t.Error("a read-only ca_dir must not report as missing system roots")
 	}
 }
+
+// TrustBundle is the in-memory twin of EnsureTrustBundle, for a client that has the CA
+// but cannot read the proxy's bundle.crt. It must lay the bytes out exactly as the file
+// is laid out, so a tool cannot behave differently depending on which one it was given.
+func TestTrustBundle_IsTheFileEnsureTrustBundleWrites(t *testing.T) {
+	ca, roots := realPEM(t), realPEM(t)
+	withSystemRoots(t, roots)
+	path, err := EnsureTrustBundle(caDirWith(t, ca))
+	if err != nil {
+		t.Fatalf("EnsureTrustBundle: %v", err)
+	}
+	onDisk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inMemory, err := TrustBundle(ca)
+	if err != nil {
+		t.Fatalf("TrustBundle: %v", err)
+	}
+	if !bytes.Equal(inMemory, onDisk) {
+		t.Errorf("TrustBundle differs from the bundle.crt EnsureTrustBundle writes:\n%s\n---\n%s", inMemory, onDisk)
+	}
+}
+
+// No platform roots: no bundle at all, as EnsureTrustBundle refuses. A CA-only bundle in
+// a REPLACING variable would distrust every host the bridge does not terminate.
+func TestTrustBundle_NoSystemRootsIsAnError(t *testing.T) {
+	withSystemRoots(t, nil)
+	if b, err := TrustBundle(realPEM(t)); err == nil || !errors.Is(err, ErrNoSystemRoots) {
+		t.Errorf("TrustBundle with no roots = %d bytes, %v; want ErrNoSystemRoots", len(b), err)
+	}
+}
+
+// What a client fetched is checked before it becomes a trust store: a stats port that
+// answered with its index page, as one built without WithTLSBridgeCA does for any path,
+// is not a CA.
+func TestTrustBundle_RefusesSomethingThatIsNotACertificate(t *testing.T) {
+	withSystemRoots(t, realPEM(t))
+	if _, err := TrustBundle([]byte("<!doctype html><title>cortex</title>")); err == nil {
+		t.Error("TrustBundle accepted an HTML page as the bridge CA")
+	}
+}
