@@ -780,8 +780,11 @@ func portableReleaseTags(ctx context.Context) ([]string, error) {
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rels); err != nil {
-		return nil, err
+	// 16 MiB, not 1: each release carries its notes and its asset list, and a page of 100
+	// was 1.7 MB by v0.11.0-rc.1. Cut at 1 MiB the JSON ended mid-document, and --list
+	// failed with a bare "unexpected EOF".
+	if err := json.NewDecoder(io.LimitReader(resp.Body, portableReleasesLimit)).Decode(&rels); err != nil {
+		return nil, fmt.Errorf("reading the release list: %w", err)
 	}
 	var out []string
 	for _, r := range rels {
@@ -799,6 +802,9 @@ func portableReleaseTags(ctx context.Context) ([]string, error) {
 	}
 	return out, nil
 }
+
+// portableReleasesLimit bounds the release list's JSON (see portableReleaseTags).
+const portableReleasesLimit = 16 << 20
 
 // portableReleasesAPI lists the repository's releases. A var so a test can serve them.
 var portableReleasesAPI = "https://api.github.com/repos/rossoctl/cortex/releases?per_page=100"
