@@ -93,7 +93,7 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request, host string) (*ht
 		return nil, false
 	}
 	if c.SessionID == "" {
-		http.Error(w, "binding_error", http.StatusInternalServerError)
+		refuse(w, r, pipeline.DenyStatus(http.StatusInternalServerError, "binding_error", "binding returned no session"), nil)
 		return nil, false
 	}
 	return r.WithContext(withCaller(r.Context(), &c)), true

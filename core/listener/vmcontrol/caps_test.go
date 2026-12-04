@@ -17,8 +17,9 @@ import (
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
-// newCappedStack is newVMEgressStack with limits.
-func newCappedStack(t *testing.T, limits Limits) (*Registry, *captureSink) {
+// newCappedStack is newVMEgressStack with limits. Each configure edits the forward proxy
+// before the registry is built.
+func newCappedStack(t *testing.T, limits Limits, configure ...func(*forwardproxy.Server)) (*Registry, *captureSink) {
 	t.Helper()
 	p, err := pipeline.New([]pipeline.Plugin{&sessionProbe{}})
 	if err != nil {
@@ -27,6 +28,9 @@ func newCappedStack(t *testing.T, limits Limits) (*Registry, *captureSink) {
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Client:           http.DefaultClient,
+	}
+	for _, c := range configure {
+		c(fp)
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, limits), sink
