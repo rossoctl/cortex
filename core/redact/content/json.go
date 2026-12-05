@@ -218,7 +218,8 @@ func isPairLabel(s string) bool {
 // keyedValue falls back to when the tier's own check fails. So "token" and "secret_recovery_phrase"
 // are two kinds, and two labels of one kind read a value the same way. Duplicate keys are valid
 // JSON, so without this an object of n labels and n values would cost n×n (from the bot review).
-// A value is read at most 33 times: the cookie's kind, and 4 tiers × 4 checks × 2.
+// A scalar value is read at most 33 times: the cookie's kind, and 4 tiers × 4 checks × 2. A value
+// that is a JSON document is read once, under the first label, so nesting does not multiply it.
 func (j *jsonScan) pairKeys(labels []string) []string {
 	type ranked struct {
 		label string
@@ -341,7 +342,14 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 						repl = j.value(doc, l, depth, repl)
 						continue
 					}
-					for _, k := range keys {
+					tries := keys
+					if j.nested(doc, l, depth) {
+						// A value that is a JSON document is read as one, under its top-ranked
+						// label only: each further label would read the whole document again,
+						// and nested values would multiply that by their depth (from the review).
+						tries = keys[:1]
+					}
+					for _, k := range tries {
 						l.key = k // the name its sibling gives it
 						n := len(repl)
 						if repl = j.value(doc, l, depth, repl); len(repl) > n {
@@ -451,6 +459,17 @@ func hasKey(m map[string]bool, k string) bool { _, ok := m[k]; return ok }
 func (j *jsonScan) skipped(n int) {
 	j.st.SkippedBinary++
 	j.st.SkippedBinaryBytes += n
+}
+
+// nested reports whether value reads l as a JSON document of its own (a JSON string holding
+// JSON), by the same test value applies.
+func (j *jsonScan) nested(doc string, l literal, depth int) bool {
+	raw := doc[l.start+1 : l.end-1]
+	if isBinaryDataURI(raw) || len(raw) >= minBinaryGuard && isBinaryBase64(raw) {
+		return false
+	}
+	text := decodeJSONString(raw)
+	return depth < maxJSONDepth && looksLikeJSONContainer(text) && json.Valid([]byte(text))
 }
 
 // value redacts one string value, adding its replacement to repl when it changed.

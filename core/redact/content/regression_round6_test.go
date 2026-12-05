@@ -161,6 +161,36 @@ func TestRound6_ManySiblingLabelsAreLinear(t *testing.T) {
 	}
 }
 
+// From the review of the per-kind bound: a labelled value that is JSON in a JSON string was read
+// again under every kind of label, and each level of nesting multiplied that: 17 labels of
+// distinct kinds, 4 levels deep, took 37 s. Read once per level, a document three levels deep
+// costs a few times one level deep, not 17 × 17 times.
+func TestRound6_NestedLabelledValuesDoNotMultiply(t *testing.T) {
+	labels := []string{"Cookie", "password", "password_jwt_secret", "password_mnemonic", "password_totp_seed",
+		"password_mnemonic_jwt_secret", "_jwt_secret", "_key", "mnemonic_jwt_secret", "mnemonic_key", "secret",
+		"secret_mnemonic", "secret_totp_seed", "key_totp_seed", "_mnemonic", "_totp_seed", "sessionid"}
+	inner := `[` + strings.TrimSuffix(strings.Repeat(`"ok",`, 200), ",") + `]`
+	wrap := func(depth int) []byte {
+		doc := inner
+		for range depth {
+			var b strings.Builder
+			b.WriteString("{")
+			for _, l := range labels {
+				fmt.Fprintf(&b, `"name":%q,`, l)
+			}
+			fmt.Fprintf(&b, `"value":%q}`, doc)
+			doc = b.String()
+		}
+		return []byte(doc)
+	}
+	one, three := wrap(1), wrap(3)
+	ds, dl, ratio := growth(func() { New().JSON(one) }, func() { New().JSON(three) })
+	// timing: a generous bound on a cost that grew by the label count per level before the fix
+	if ratio > 40 {
+		t.Errorf("%v one level deep but %v three levels deep, x%.1f: nesting multiplies the reads", ds, dl, ratio)
+	}
+}
+
 // What the round-6 fixes must keep.
 func TestRound6_Kept(t *testing.T) {
 	checkCases(t, nil, []string{
