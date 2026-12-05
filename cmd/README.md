@@ -174,7 +174,10 @@ proxy on a MOCA host. It is the one build that links the moca driver
 it carries `static-inject`. CI builds and tests it, and runs moca's egress
 conformance suite against it (see
 [`scripts/moca-conformance/`](../scripts/moca-conformance/));
-nothing publishes it yet.
+each release publishes it as `cortex-hostegress_<ver>_linux_amd64.tar.gz`
+and `cortex-hostegress_<ver>_linux_arm64.tar.gz` (the binary inside is
+`cortex`), for moca's KVM hosts. There is no darwin or windows file and no
+image.
 The channel runs on Unix only: a non-Unix `hostegress` build exits at startup
 when `MOCA_EGRESS_CONTROL_SOCK` is set. Every other `cortex` build ignores
 the VM control channel's variables (`MOCA_EGRESS_CONTROL_*`, `MOCA_TENANCY`,
