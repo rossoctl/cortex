@@ -39,7 +39,18 @@ type Server struct {
 	closed bool
 	conns  map[*serverConn]struct{}
 	wg     sync.WaitGroup
+
+	// sinkCloser, when set, is closed by Close after every connection is
+	// dropped and its binding unregistered (#2089): the unregistrations emit
+	// audit events into the asynchronous sink, and its close flushes them.
+	sinkCloser interface{ Close() error }
 }
+
+// SetSinkCloser arranges for Close to also close c, after the handler has
+// unregistered every binding. The asynchronous audit sink's Close flushes the
+// events those unregistrations queued, so main's shutdown order — forward
+// proxy listeners first, then the control server — leaves no line behind.
+func (s *Server) SetSinkCloser(c interface{ Close() error }) { s.sinkCloser = c }
 
 // serverConn is one control connection. vms is its set of bound vm_ids: with
 // key, the (connection, vm_id) keys of its bindings.
@@ -139,7 +150,9 @@ func (s *Server) Serve() error {
 }
 
 // Close stops accepting, drops every connection and waits until each
-// connection's bindings have been handed to Handler.Unregister.
+// connection's bindings have been handed to Handler.Unregister, then closes
+// the sink closer SetSinkCloser armed, flushing the audit lines those
+// unregistrations queued.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
@@ -153,6 +166,11 @@ func (s *Server) Close() error {
 		_ = sc.c.Close()
 	}
 	s.wg.Wait()
+	if s.sinkCloser != nil {
+		if cerr := s.sinkCloser.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}
 	return err
 }
 

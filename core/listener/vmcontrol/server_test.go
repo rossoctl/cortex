@@ -104,6 +104,8 @@ type recordingHandler struct {
 	lns          map[ownedVM]net.Listener
 	// unregisteredCh is signalled after each Unregister.
 	unregisteredCh chan struct{}
+	// onUnregistered, when set, runs at the end of each Unregister.
+	onUnregistered func()
 }
 
 func newRecordingHandler() *recordingHandler {
@@ -131,6 +133,9 @@ func (h *recordingHandler) Unregister(owner ConnKey, vmID string) error {
 	select {
 	case h.unregisteredCh <- struct{}{}:
 	default:
+	}
+	if h.onUnregistered != nil {
+		h.onUnregistered()
 	}
 	return nil
 }
@@ -485,4 +490,52 @@ func TestIsTemporaryAccept(t *testing.T) {
 			}
 		})
 	}
+}
+
+// close_flushes_the_sink_after_unregister: Close hands every binding to
+// Unregister first and closes the sink closer only after the last one is
+// done, so the audit lines the unregistrations queue are flushed (#2089).
+func TestServerCloseFlushesSinkAfterUnregister(t *testing.T) {
+	h := newRecordingHandler()
+	srv, path := newTestServer(t, h)
+	unregDone := make(chan struct{}, 1)
+	h.onUnregistered = func() { unregDone <- struct{}{} }
+	closer := &recordingCloser{after: unregDone}
+	srv.SetSinkCloser(closer)
+	tc := dialControl(t, path)
+
+	ln, _ := vmSocket(t, "vm-a.sock")
+	if rep := tc.handover("vm-a", "sid-a", ln); !rep.Ok {
+		t.Fatalf("register: %s", rep.Message)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !closer.closed {
+		t.Error("Close did not close the sink closer")
+	}
+	if !closer.sawUnregister {
+		t.Error("sink closer ran before Unregister")
+	}
+	if _, unregistered := h.calls(); len(unregistered) != 1 {
+		t.Errorf("unregistered %v, want the one binding", unregistered)
+	}
+}
+
+// recordingCloser records that Close ran, and checks while closing that
+// Unregister had already finished.
+type recordingCloser struct {
+	after         chan struct{}
+	closed        bool
+	sawUnregister bool
+}
+
+func (c *recordingCloser) Close() error {
+	select {
+	case <-c.after:
+		c.sawUnregister = true
+	default:
+	}
+	c.closed = true
+	return nil
 }
