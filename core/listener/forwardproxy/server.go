@@ -935,7 +935,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			// into Outcome.
 			rec := &interceptAnswer{ResponseWriter: w}
 			if _, ok := tun.Outbound(rec, r); !ok {
-				// The 426 rule: a tunnel refusal (401 revoked, 403 path
+				// The 426 rule: a tunnel refusal (401 revoked, 400 path
 				// confusion, 503 lookup) is a policy answer, and the deferred
 				// RunFinish reads zero StatusCode as OutcomeError.
 				pctx.StatusCode = rec.status
