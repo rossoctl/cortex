@@ -712,11 +712,13 @@ func TestIntercept_UnverifiedUpstreamAnswers502(t *testing.T) {
 	defer store.Close()
 	// Roots that trust nothing the origin presents.
 	tun, _ := newTunnelFor(t, x509.NewCertPool())
+	outcomes := make(chan pipeline.RequestOutcome, 4)
 	b := &testBinding{
 		c: pipeline.Caller{SessionID: "vm-1"},
 		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
 			return tun, true
 		},
+		record: func(o pipeline.RequestOutcome) { outcomes <- o },
 	}
 	sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(b)})
 	if sc.engine.FailClosed {
@@ -727,6 +729,14 @@ func TestIntercept_UnverifiedUpstreamAnswers502(t *testing.T) {
 	defer func() { _ = raw.Close() }()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("CONNECT answered %d, want 502", resp.StatusCode)
+	}
+	// The refused CONNECT never opens the tunnel, so no decrypted request can
+	// Record: the CONNECT itself must leave its one outcome (#2089).
+	// The outcome is recorded before the 502 is written, so it is already
+	// queued when the response arrives; a hang ends at go test's -timeout.
+	o := <-outcomes
+	if o.Status != http.StatusBadGateway || !o.Tunnel || o.Code != pipeline.ErrorKindUpstreamUnverified {
+		t.Errorf("Record outcome = %+v, want a 502 tunnel outcome coded %q", o, pipeline.ErrorKindUpstreamUnverified)
 	}
 	// The binding shapes the refusal itself (Refusal), so the answer carries the
 	// code in its body rather than the no-binding egress header.
@@ -753,11 +763,13 @@ func TestIntercept_SNIMismatchEndsConnection(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(origin.Certificate())
 	tun, guestRoots := newTunnelFor(t, roots)
+	outcomes := make(chan pipeline.RequestOutcome, 4)
 	b := &testBinding{
 		c: pipeline.Caller{SessionID: "vm-1"},
 		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
 			return tun, true
 		},
+		record: func(o pipeline.RequestOutcome) { outcomes <- o },
 	}
 	proxyURL := interceptProxy(t, store, b, nil)
 	target := strings.TrimPrefix(origin.URL, "https://")
@@ -774,6 +786,14 @@ func TestIntercept_SNIMismatchEndsConnection(t *testing.T) {
 	eventually(t, store, func() bool {
 		return slices.Contains(tunnelReasons(store, "vm-1"), pipeline.TunnelSNIMismatch)
 	}, "an sni-mismatch tunnel row under vm-1")
+	// The mismatched SNI is the tunnel's one outcome (#2089): no decrypted
+	// request follows a refused handshake, so the CONNECT records it itself.
+	// The outcome is recorded inside the refused handshake, so it is already
+	// queued once Handshake returns; a hang ends at go test's -timeout.
+	o := <-outcomes
+	if o.Status != http.StatusMisdirectedRequest || !o.Tunnel || o.Code != pipeline.ErrorKindMisdirectedRequest {
+		t.Errorf("Record outcome = %+v, want a 421 tunnel outcome coded %q", o, pipeline.ErrorKindMisdirectedRequest)
+	}
 }
 
 // A first byte that is not a TLS ClientHello ends the connection; the upstream
