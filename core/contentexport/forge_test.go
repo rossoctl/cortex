@@ -163,6 +163,8 @@ func TestForges_OwnerAlphabetProbes(t *testing.T) {
 		"Result:\n{\"login\":\"success\"} and {\"login\":\"alice\"}":             "Result:\n{\"login\":\"success\"} and {\"login\":\"[REDACTED:owner]\"}",
 		"git@private-mail.org and git+alice@private-mail.org":                    "[REDACTED:email] and [REDACTED:email]",
 		"git@github.com:alice/x.git":                                             "git@github.com:[REDACTED:owner]/[REDACTED:repo].git",
+		// A raw gist (from the review of b5b52e9f0).
+		"curl -fsSL https://gist.githubusercontent.com/alice/abc123/raw/x.sh": "curl -fsSL https://gist.githubusercontent.com/[REDACTED:owner]/[REDACTED:repo]/raw/x.sh",
 	} {
 		if got := string(id.apply([]byte(in), map[string]int{})); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)

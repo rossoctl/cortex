@@ -29,7 +29,7 @@ import (
 //     "github:<owner>/<repo>" (gitlab:, bitbucket:), and the API's JSON fields "full_name",
 //     "nameWithOwner" and "login".
 //
-// FORGE HOSTS are github.com (www., api., raw.githubusercontent.com, gist., codeload.), gitlab.com
+// FORGE HOSTS are github.com (www., api., raw.githubusercontent.com, gist., gist.githubusercontent.com, codeload.), gitlab.com
 // and bitbucket.org; any host whose first label (after raw., api., gist., www. or codeload.) is
 // github, gitlab or ghe (github.ibm.com, github.acme-corp.com, raw.github.corp.example); and the
 // hosts of a forges list, ~/.cortex/redact-forges.txt (ghe by another name). Not forges: docs.github.com, cli.github.com, github.blog, <owner>.github.io (its owner is
@@ -68,7 +68,7 @@ func loadForges(dir string) ([]string, error) {
 // knownForges are the public forge hosts.
 var knownForges = map[string]bool{
 	"github.com": true, "www.github.com": true, "api.github.com": true, "raw.githubusercontent.com": true,
-	"gist.github.com": true, "codeload.github.com": true,
+	"gist.github.com": true, "codeload.github.com": true, "gist.githubusercontent.com": true,
 	"gitlab.com": true, "www.gitlab.com": true, "bitbucket.org": true, "www.bitbucket.org": true, "api.bitbucket.org": true,
 }
 

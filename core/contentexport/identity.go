@@ -386,24 +386,31 @@ func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
 	}
 	// First each content block whole, its deltas joined (content.MapSSEBlocks): a value the
 	// stream cut across deltas is seen whole. Then every line on its own, for the rest of it.
+	//
+	// Two block passes. The first runs the JSON fields' rules on a tool call's arguments, whole,
+	// so a "username" or a "path_with_namespace" cut across deltas goes. A field rule replaces a
+	// whole value with markers, so the rest of the arguments is kept as written (an escape such
+	// as 京 included) and the result maps back to the deltas. The second runs the text rules,
+	// as on every block.
+	b = content.MapSSEBlocks(b, func(text string, isJSON bool) (string, func()) {
+		if !isJSON {
+			return text, func() {}
+		}
+		got := map[string]int{}
+		out, ok := content.MapJSONStrings([]byte(text), func(v, key string) string {
+			if r, hit := fieldRule(v, key, got); hit {
+				return r
+			}
+			return v
+		})
+		if !ok {
+			return text, func() {} // arguments the stream cut short are no JSON
+		}
+		return string(out), func() { addCounts(counts, got) }
+	}, identityTokens)
 	b = content.MapSSEBlocks(b, func(text string, isJSON bool) (string, func()) {
 		got := map[string]int{} // counted only for a block that is kept: the line pass counts the rest
-		commit := func() {
-			for k, v := range got {
-				counts[k] += v
-			}
-		}
-		// A tool call's arguments, whole: the JSON fields' rules too, so a "username" or a
-		// "path_with_namespace" cut across deltas goes. Arguments the stream cut short are no
-		// JSON, and get the text rules.
-		if isJSON {
-			fields := map[string]int{}
-			if o, ok := id.applyJSON([]byte(text), fields); ok {
-				got = fields
-				return string(o), commit
-			}
-		}
-		return id.applyText(text, isJSON, got), commit
+		return id.applyText(text, isJSON, got), func() { addCounts(counts, got) }
 	}, identityTokens)
 	lines := bytes.SplitAfter(b, []byte("\n"))
 	changed := false
@@ -433,30 +440,46 @@ func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
 // applyJSON is applyBody for a JSON document; ok is false when b is not one.
 func (id *identity) applyJSON(b []byte, counts map[string]int) ([]byte, bool) {
 	return content.MapJSONStrings(b, func(text, key string) string {
-		switch key {
-		case "full_name", "nameWithOwner":
-			if m := ownerRepoRe.FindStringSubmatch(text); m != nil && !keptRepoOwners[strings.ToLower(m[1])] {
-				counts["owner"]++
-				counts["repo"]++
-				return "[REDACTED:owner]/[REDACTED:repo]"
-			}
-		case "path_with_namespace":
-			// GitLab's: <group>[/<subgroup>...]/<project>, each a GitLab path (dots and "_" too),
-			// with up to 20 groups (GitLab's limit). Not "full_path", which a file listing uses too.
-			if segs := strings.Split(text, "/"); len(segs) >= 2 && len(segs) <= 21 && !keptRepoOwners[strings.ToLower(segs[0])] &&
-				!slices.ContainsFunc(segs, func(s string) bool { return !gitlabPathRe.MatchString(s) }) {
-				counts["owner"]++
-				counts["repo"]++
-				return strings.Repeat("[REDACTED:owner]/", len(segs)-1) + "[REDACTED:repo]"
-			}
-		case "login", "username":
-			if gitlabPathRe.MatchString(text) && !keptRepoOwners[strings.ToLower(text)] && !loginWords[strings.ToLower(text)] {
-				counts["owner"]++
-				return "[REDACTED:owner]"
-			}
+		if r, hit := fieldRule(text, key, counts); hit {
+			return r
 		}
 		return id.applyText(text, false, counts)
 	})
+}
+
+// fieldRule is the JSON fields' rules: the markers for a string value under key, and true, when
+// the key as written makes the whole value an owner's (and repo's); otherwise "", false.
+func fieldRule(text, key string, counts map[string]int) (string, bool) {
+	switch key {
+	case "full_name", "nameWithOwner":
+		if m := ownerRepoRe.FindStringSubmatch(text); m != nil && !keptRepoOwners[strings.ToLower(m[1])] {
+			counts["owner"]++
+			counts["repo"]++
+			return "[REDACTED:owner]/[REDACTED:repo]", true
+		}
+	case "path_with_namespace":
+		// GitLab's: <group>[/<subgroup>...]/<project>, each a GitLab path (dots and "_" too),
+		// with up to 20 groups (GitLab's limit). Not "full_path", which a file listing uses too.
+		if segs := strings.Split(text, "/"); len(segs) >= 2 && len(segs) <= 21 && !keptRepoOwners[strings.ToLower(segs[0])] &&
+			!slices.ContainsFunc(segs, func(s string) bool { return !gitlabPathRe.MatchString(s) }) {
+			counts["owner"]++
+			counts["repo"]++
+			return strings.Repeat("[REDACTED:owner]/", len(segs)-1) + "[REDACTED:repo]", true
+		}
+	case "login", "username":
+		if gitlabPathRe.MatchString(text) && !keptRepoOwners[strings.ToLower(text)] && !loginWords[strings.ToLower(text)] {
+			counts["owner"]++
+			return "[REDACTED:owner]", true
+		}
+	}
+	return "", false
+}
+
+// addCounts adds got's counts to counts.
+func addCounts(counts, got map[string]int) {
+	for k, v := range got {
+		counts[k] += v
+	}
 }
 
 var ownerRepoRe = regexp.MustCompile(`^` + ownerPat + `/` + repoPat + `$`)

@@ -245,7 +245,14 @@ when it was taken, and a session's calls past its limits. See
 - **A call recorded without its content** is a line marked in `cortex.capture`, never left out.
 - **A long session.** Cortex reads at most the newest 200,000 events of one session, so the
   oldest calls of a longer session are not exported. Nothing in the output says so yet.
-- **Redaction is best effort**, as above. Read an export before you share it.
+- **Redaction is best effort**, as above. Read an export before you share it. These forms are
+  known to keep an owner or a repository:
+  - A repository name written again without its owner, such as a checkout's folder name, is
+    kept unless it is in `redact-terms.txt`.
+  - In `gh api` given as an array of arguments, a path element with a blank in it keeps its
+    owner and repository.
+  - In raw text that is not JSON, a Windows path after an odd number of double quotes keeps
+    its owner and repository.
 - **Only this machine can ask.** The proxy serves the content export to a caller on this
   machine only, and not through another proxy.
 
