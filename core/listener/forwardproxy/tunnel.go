@@ -793,6 +793,11 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return uc, nil
 	}
 
+	// The tunnel's own outcome is its requests' (#2089, B4): only they Record.
+	// Set here, past every refusal above: a CONNECT refused before the 200
+	// opens no tunnel, so no request ever Records in its place — the CONNECT
+	// itself keeps its outcome, and with it its audit line.
+	tl.noRecord = true
 	clientConn, brw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		_ = upstream.Close()
@@ -838,6 +843,14 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		reason := handshakeFailureReason(gerr)
 		if errors.Is(gerr, tlsbridge.ErrSNIMismatch) {
 			reason = pipeline.TunnelSNIMismatch
+			// The mismatched SNI is the connection's one audit line (#2089): the
+			// CONNECT was answered 200, so no decrypted request Records in its
+			// place. The line says what the handshake refused, not the 200.
+			recordOutcome(r, pipeline.RequestOutcome{
+				Status: http.StatusMisdirectedRequest,
+				Tunnel: true,
+				Code:   pipeline.ErrorKindMisdirectedRequest,
+			})
 		}
 		tl.open(reason)
 		tl.close(http.StatusOK, &pipeline.EventError{Kind: "tls_handshake", Message: gerr.Error()}, 0, 0)
