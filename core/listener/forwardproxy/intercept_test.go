@@ -46,12 +46,11 @@ func interceptProxy(t *testing.T, store *session.Store, b pipeline.Binding, conf
 	return ts.URL
 }
 
-// fakeTunnel is a test Tunnel: a leaf from its own ephemeral CA, roots it is
-// handed, and an Outbound that counts and allows.
+// fakeTunnel is a test Tunnel: a leaf from its own ephemeral CA and roots it is
+// handed.
 type fakeTunnel struct {
-	cert     func(string) (*tls.Certificate, error)
-	roots    *x509.CertPool
-	outbound atomic.Int32
+	cert  func(string) (*tls.Certificate, error)
+	roots *x509.CertPool
 }
 
 func (f *fakeTunnel) TLS() pipeline.TunnelTLS {
@@ -61,11 +60,6 @@ func (f *fakeTunnel) TLS() pipeline.TunnelTLS {
 		RootCAs:     f.roots,
 		MinVersion:  tls.VersionTLS12,
 	}
-}
-
-func (f *fakeTunnel) Outbound(_ http.ResponseWriter, _ *http.Request) (any, bool) {
-	f.outbound.Add(1)
-	return nil, true
 }
 
 // newTunnelFor mints a Tunnel whose guest leaf comes from a fresh ephemeral

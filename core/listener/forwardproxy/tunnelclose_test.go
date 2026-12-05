@@ -600,7 +600,7 @@ func TestBridgedHandler_RequestAfterTheCloseRecordsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	req := httptest.NewRequest(http.MethodGet, "https://example.com/x", nil).WithContext(ctx)
-	s.bridgedHandler("example.com:443", tl, nil, nil).ServeHTTP(httptest.NewRecorder(), req)
+	s.bridgedHandler("example.com:443", tl).ServeHTTP(httptest.NewRecorder(), req)
 
 	onePair(t, store, session.DefaultSessionID)
 	if v := store.View(session.DefaultSessionID); len(v.Events) != 2 {
