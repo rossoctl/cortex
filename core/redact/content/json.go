@@ -212,10 +212,13 @@ func isPairLabel(s string) bool {
 // names it ({"name":"auth_token","type":"cookie","value":...}), and a seed phrase under a "token"
 // sibling still gets the seed-phrase check. So the result does not depend on the labels' order.
 //
-// Only the first label of each kind of rule is kept: a cookie's, a password's, another secret
-// word's, a key's, and one for each of namedSecret's checks. Two labels of one kind read a value
-// the same way, and duplicate keys are valid JSON, so without this an object of n labels and n
-// values would cost n×n (from the bot review). A value is read at most 8 times.
+// Only the first label of each kind is kept. A kind is everything a value's reading branches on:
+// a cookie's rule (it does not look at the name), or the tier, with namedSecret's check for the
+// name (namedSecretKind) and whether it names an application's own secret (ownedSecretName), which
+// keyedValue falls back to when the tier's own check fails. So "token" and "secret_recovery_phrase"
+// are two kinds, and two labels of one kind read a value the same way. Duplicate keys are valid
+// JSON, so without this an object of n labels and n values would cost n×n (from the bot review).
+// A value is read at most 33 times: the cookie's kind, and 4 tiers × 4 checks × 2.
 func (j *jsonScan) pairKeys(labels []string) []string {
 	type ranked struct {
 		label string
@@ -230,15 +233,18 @@ func (j *jsonScan) pairKeys(labels []string) []string {
 		r, kind := 0, 0
 		switch t := nameTier(l); {
 		case isCookieName(l):
-			r, kind = 3, 7
-		case t == tierPassword:
-			r, kind = 2, 6
-		case t == tierSecret:
-			r, kind = 1, 5
-		case t == tierKey:
-			r, kind = 1, 4
+			r, kind = 3, -1 // one kind: a cookie's rule does not look at the name
 		default:
-			kind = namedSecretKind(l) // 0 to 3
+			switch t {
+			case tierPassword:
+				r = 2
+			case tierSecret, tierKey:
+				r = 1
+			}
+			kind = int(t)*8 + namedSecretKind(l)*2
+			if ownedSecretName(l) {
+				kind++
+			}
 		}
 		if seen[kind] {
 			continue
