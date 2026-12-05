@@ -29,16 +29,16 @@ func replaceNames(t *testing.T, names []string, in string) (string, int) {
 }
 
 func TestNames_FormsAndCases(t *testing.T) {
-	names := []string{"Yoav Katz", "Mary-Jane O'Neil", "Katz, Dana", "Rose Green", "Will Smith"}
+	names := []string{"Noam Sela", "Mary-Jane O'Neil", "Sela, Dana", "Rose Green", "Will Smith"}
 	for in, want := range map[string]string{
-		"ask Yoav Katz or yoav.katz or YOAV_KATZ or yoavkatz": "ask [REDACTED:name] or [REDACTED:name] or [REDACTED:name] or [REDACTED:name]",
-		"Yoav said, then Katz's review":                       "[REDACTED:name] said, then [REDACTED:name]'s review",
+		"ask Noam Sela or noam.sela or NOAM_SELA or noamsela": "ask [REDACTED:name] or [REDACTED:name] or [REDACTED:name] or [REDACTED:name]",
+		"Noam said, then Sela's review":                       "[REDACTED:name] said, then [REDACTED:name]'s review",
 		"mary-jane o’neil and maryjane.oneil":                 "[REDACTED:name] and [REDACTED:name]",
-		"dana.katz and katz.dana":                             "[REDACTED:name] and [REDACTED:name]",
+		"dana.sela and sela.dana":                             "[REDACTED:name] and [REDACTED:name]",
 		"a rose is green, Rose agreed":                        "a rose is green, [REDACTED:name] agreed",
 		"we will see; Will's PR; Don't; WILL":                 "we will see; [REDACTED:name]'s PR; Don't; [REDACTED:name]",
-		"Yoavs and Katzenberg stay":                           "Yoavs and Katzenberg stay",
-		"{\"t\":\"hi\\nYoav\"}":                               "{\"t\":\"hi\\n[REDACTED:name]\"}",
+		"Noams and Selaenberg stay":                           "Noams and Selaenberg stay",
+		"{\"t\":\"hi\\nNoam\"}":                               "{\"t\":\"hi\\n[REDACTED:name]\"}",
 	} {
 		if got, _ := replaceNames(t, names, in); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
@@ -98,7 +98,7 @@ func TestLists_OnlyTheFilesAreRead(t *testing.T) {
 }
 
 func TestNames_HebrewPrefixesMarksAndNotes(t *testing.T) {
-	names := []string{"דנה לוי", "Seán Ó Briain", "Dana Levi (IBM Research)", "<dana@x.com> Avi Cohen", "Yoav Katz/Haifa/IBM"}
+	names := []string{"דנה לוי", "Seán Ó Briain", "Dana Levi (IBM Research)", "<dana@x.com> Avi Cohen", "Noam Sela/Haifa/IBM"}
 	for in, want := range map[string]string{
 		"ולדנה כתבה":                  "ול[REDACTED:name] כתבה", // two prefixes: and, to
 		"שלוי אמר":                    "ש[REDACTED:name] אמר",
@@ -106,7 +106,7 @@ func TestNames_HebrewPrefixesMarksAndNotes(t *testing.T) {
 		norm.NFD.String("Seán wrote"): "[REDACTED:name] wrote",
 		"Dana Levi and IBM Research":  "[REDACTED:name] and IBM Research",
 		"Avi Cohen":                   "[REDACTED:name]",
-		"Yoav Katz in Haifa":          "[REDACTED:name] in Haifa",
+		"Noam Sela in Haifa":          "[REDACTED:name] in Haifa",
 	} {
 		if got, _ := replaceNames(t, names, in); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
@@ -181,7 +181,7 @@ func TestNames_ManyPartsWarn(t *testing.T) {
 
 func TestReadListFile_Encodings(t *testing.T) {
 	dir := t.TempDir()
-	want := []string{"דנה לוי", "Yoav Katz"}
+	want := []string{"דנה לוי", "Noam Sela"}
 	u16 := utf16.Encode([]rune(strings.Join(want, "\n")))
 	le, be := []byte{0xff, 0xfe}, []byte{0xfe, 0xff}
 	for _, u := range u16 {
@@ -238,17 +238,17 @@ func TestHostEntry(t *testing.T) {
 // gone, the JSON stays valid; an unreadable list refuses the export.
 func TestWrite_NamesAndHostsLists(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(dir, namesFile), []byte("# colleagues\nYoav Katz  # teammate\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, namesFile), []byte("# colleagues\nNoam Sela  # teammate\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, hostsFile), []byte("lab.example.org\ncorp\n"), 0o600)
 	a := withArchive(t, func(s *session.Store) {
-		call(s, sessA, "r1", `{"messages":[{"role":"user","content":"ask yoav.katz about build.lab.example.org"}]}`, `{"content":[]}`)
+		call(s, sessA, "r1", `{"messages":[{"role":"user","content":"ask noam.sela about build.lab.example.org"}]}`, `{"content":[]}`)
 	})
 	cfg := IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: dir}
 	var out bytes.Buffer
 	if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: cfg}); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(out.Bytes(), []byte("yoav")) || bytes.Contains(out.Bytes(), []byte("lab.example.org")) ||
+	if bytes.Contains(out.Bytes(), []byte("noam")) || bytes.Contains(out.Bytes(), []byte("lab.example.org")) ||
 		!json.Valid(bytes.TrimSpace(out.Bytes())) {
 		t.Errorf("export: %s", out.Bytes())
 	}
