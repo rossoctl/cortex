@@ -686,7 +686,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		// the provider can refuse (pipeline.Context.Resendable). Not for a WebSocket upgrade,
 		// which never resends, and not with a hop: resendIfAsked sends again on the direct
 		// client, so the second attempt would skip the gateway.
-		if s.Hop == nil && !upgradesToWebSocket(r.Header) {
+		if s.Hop == nil && !UpgradesToWebSocket(r.Header) {
 			pctx.SetResendable()
 		}
 		action := s.OutboundPipeline.Run(r.Context(), pctx)
@@ -747,7 +747,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// answer it below, with the socket carried or a 426.
 	answeredHere := wantsResponsesWebSocket(r) &&
 		(s.ResponsesWebSockets == config.ResponsesWebSocketsParse || s.ResponsesWebSockets == config.ResponsesWebSocketsDecline)
-	forwardUpgrade := upgradesToWebSocket(r.Header) && !answeredHere
+	forwardUpgrade := UpgradesToWebSocket(r.Header) && !answeredHere
 
 	// Before the request row is recorded, 20-odd lines below, and NOT down beside
 	// stripForUpstream where the strip itself happens — the row is appended first,
@@ -943,14 +943,15 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 				// forged into either would forge a log entry (#1539's CodeQL finding).
 				"host", pipeline.SanitizeLogValue(r.Host),
 				"method", pipeline.SanitizeControlRunes(r.Method), "addr", ref.Addr.String())
-			refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+			status := refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
 				fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 			// A delivered answer, not a failed exchange — the 426 rule: the Finisher
 			// reads non-zero StatusCode as an allow, and the guard did what it was
 			// configured to. usage keys off EventError.Kind, which stays set below.
-			pctx.StatusCode = http.StatusForbidden
+			// status is what refuse wrote: a binding's Refusal may have changed it.
+			pctx.StatusCode = status
 			if !skipped {
-				s.recordOutboundResponseEvent(pctx, http.StatusForbidden, &pipeline.EventError{
+				s.recordOutboundResponseEvent(pctx, status, &pipeline.EventError{
 					Kind:    pipeline.ErrorKindDestinationPrivate,
 					Message: ref.Error(),
 				})
@@ -1366,9 +1367,10 @@ func (s *Server) bindingResponse(w http.ResponseWriter, r *http.Request, pctx *p
 		return true
 	}
 	_ = resp.Body.Close()
-	refuse(w, r, *a, nil)
-	// A delivered answer, as at the egress-guard refusal above.
-	status, _, _ := a.Violation.Render()
+	// A delivered answer, as at the egress-guard refusal above. The status
+	// is the one the refusal writer wrote — a binding's Refusal may have
+	// changed it from the action's own.
+	status := refuse(w, r, *a, nil)
 	pctx.StatusCode = status
 	if !skipped {
 		s.recordOutboundResponseEvent(pctx, status, &pipeline.EventError{Kind: a.Violation.Code, Message: a.Violation.Reason})

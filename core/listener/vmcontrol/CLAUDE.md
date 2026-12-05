@@ -35,7 +35,7 @@ YAML follows when there is an operator to configure it):**
 | `MOCA_EGRESS_MAX_REQUESTS_PER_SESSION` | Requests per session, summed across its VMs (default 10000). Same parsing. |
 | `MOCA_EGRESS_ALLOW` | Comma-separated egress allow list in moca's grammar (`allow.go`, `ParseAllow`). Required when the socket is set. See "The allow list" below. `listener.egress_allow_hosts` wins when both are set, and keeps its strict `host:port` grammar. |
 | `MOCA_EGRESS_IDLE_TIMEOUT_S` | Idle time of a VM connection, in seconds (default 300). Positive integer; zero and anything else are a boot failure naming the variable. |
-| `MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S` | Time to wait for the upstream's response headers, in seconds (default: the idle value). Same parsing. A time-out is `502 upstream_unreachable`. |
+| `MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S` | Time to wait for the upstream's response headers, in seconds (default: the idle value). Same parsing. A time-out is `502 upstream_unreachable`. Applies to the forward-proxy transport and to the TLS bridge's re-origination client, so bridged upstreams are bounded the same. |
 | `MOCA_EGRESS_RESOLVER` | `host:port` of the DNS server that the egress guard asks. Unset = `net.DefaultResolver`. |
 | `MOCA_EGRESS_PERMIT_CIDRS` | Comma-separated CIDRs added to the egress guard's permit list. A bad item is a boot failure; the error never prints a value. |
 | `MOCA_EGRESS_CREDENTIALS_*`, `MOCA_EGRESS_NONE_TTL_S`, `MOCA_EGRESS_CA_*`, `MOCA_EGRESS_UPSTREAM_CA` | Not read yet: credentials are #2088. When `MOCA_EGRESS_CREDENTIALS_URL` is unset, any of `_CREDENTIALS_TOKEN_FILE`, `_CREDENTIALS_CA`, `_CREDENTIALS_TIMEOUT`, `_NONE_TTL_S`, `_CA_CERT_FILE`, `_CA_KEY_FILE`, `_UPSTREAM_CA` set is a boot failure (`<NAME> is set but MOCA_EGRESS_CREDENTIALS_URL is not`). With the URL set, all eight are in the "not read" warning. |
@@ -82,11 +82,14 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
   strips `X-Moca-*`, `Proxy-Authorization` and the session-id headers
   (`guestStrippedHeaders`) from the guest request, charges the request cap,
   and returns `Caller{SessionID: sid}`. It also strips the guest's `Proxy-*`
-  headers and the headers that its `Connection` header names. Other guest
-  headers, `Authorization` and `User-Agent` among them, are not stripped.
+  headers and the headers that its `Connection` header names — except the
+  WebSocket upgrade pair, which must reach the origin for a handshake to be
+  forwarded (`forwardproxy.UpgradesToWebSocket`). Other guest headers,
+  `Authorization` and `User-Agent` among them, are not stripped.
   After the request cap is charged, a request that is not HTTP/1.1 gets
   `400 bad_request`. `vmBinding.Response` strips the upstream's `Proxy-*`,
-  `X-Moca-*` and `Connection`-named headers before the guest sees them.
+  `X-Moca-*` and `Connection`-named headers before the guest sees them (an
+  upgrade-shaped answer keeps its `Upgrade` for the same handshake reason).
   The driver sets `forwardproxy.Server.RequireBinding`, so a request with no
   binding gets `403 no_binding` and nothing is dialed. The `Caller`'s session
   **wins over every header- and process-derived id** and is recorded as

@@ -215,9 +215,9 @@ func nat64Embedded(ip netip.Addr) (netip.Addr, bool) {
 	return netip.AddrFrom4([4]byte(b[12:16])), true
 }
 
-// cgnat is RFC 6598 shared address space: not RFC 1918, not globally routed,
-// and home to Alibaba's metadata service (100.100.100.200). Refused like
-// private space, permit-able like it too.
+// cgnat is RFC 6598 shared address space: not RFC 1918, not globally routed.
+// Refused like private space, permit-able like it too — except the Alibaba
+// metadata service inside it, which no permit opens (neverPermitted).
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
 // awsMetadataV6 is the AWS instance metadata service's IPv6 form. It is ULA,
@@ -261,12 +261,14 @@ func (g *Guard) check(host string, ip netip.Addr) *Refusal {
 // the address is in one. Link-local unicast carries the cloud metadata
 // service (169.254.169.254 on every major cloud, fd00:ec2::254 on AWS's
 // IPv6 path); unspecified reaches loopback on mainstream stacks; multicast
-// is not a unicast destination. Broadcast and the two cloud addresses below
+// is not a unicast destination. Broadcast and the three cloud addresses below
 // are moca's always-refused set (its allow-all rule refuses them too), so
 // the moca driver's allow-all needs no guard code of its own.
 func (g *Guard) neverPermitted(host string, ip netip.Addr) *Refusal {
 	switch {
 	case ip == awsMetadataV6:
+		return &Refusal{Host: host, Addr: ip}
+	case ip == alibabaMetadata:
 		return &Refusal{Host: host, Addr: ip}
 	case ip == broadcast:
 		return &Refusal{Host: host, Addr: ip}
@@ -288,6 +290,12 @@ var broadcast = netip.MustParseAddr("255.255.255.255")
 // azureWireServer is 168.63.129.16, Azure's wire-server channel. moca refuses
 // it always, so the shared guard does too.
 var azureWireServer = netip.MustParseAddr("168.63.129.16")
+
+// alibabaMetadata is 100.100.100.200, Alibaba's IMDS, inside the otherwise
+// permit-able RFC 6598 CGNAT space. moca refuses it before the permit list,
+// so a 100.64.0.0/10 permit (Tailscale and other CGNAT overlays) must not
+// open it; the shared guard does the same.
+var alibabaMetadata = netip.MustParseAddr("100.100.100.200")
 
 // refusable reports whether ip is in the refused-but-permit-able space:
 // loopback, RFC 1918 / unique-local, RFC 6598 CGNAT, or one of this host's

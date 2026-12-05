@@ -214,13 +214,15 @@ func TestCheckAddr_NAT64CheckedByEmbeddedV4(t *testing.T) {
 
 // TestCheckAddr_CGNATPermittable: RFC 6598 space is refused by default but,
 // like RFC 1918, a covering permit opens it — an operator whose carrier
-// network legitimately sits there should not need 0.0.0.0/0 to say so.
+// network legitimately sits there should not need 0.0.0.0/0 to say so. The
+// Alibaba metadata service inside it is the exception (see
+// TestCheckAddr_MocaMetadataNotPermittable).
 func TestCheckAddr_CGNATPermittable(t *testing.T) {
 	g, err := New([]string{"100.64.0.0/10"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := g.CheckAddr(context.Background(), "tcp", "100.100.100.200:80"); err != nil {
+	if _, err := g.CheckAddr(context.Background(), "tcp", "100.64.0.1:80"); err != nil {
 		t.Errorf("CGNAT with a covering permit: %v", err)
 	}
 }

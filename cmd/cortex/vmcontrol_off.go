@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/rossoctl/cortex/core/listener/egressallow"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
@@ -17,7 +18,12 @@ import (
 // stand in for what main.go calls.
 
 // controlConfig is always zero here, so the channel is always off.
-type controlConfig struct{ Socket string }
+type controlConfig struct {
+	Socket string
+	// ResponseHeaderTimeout matches the moca driver's field so main.go reads
+	// it in every build; it is always zero here.
+	ResponseHeaderTimeout time.Duration
+}
 
 type vmControlServer interface{ Close() error }
 
