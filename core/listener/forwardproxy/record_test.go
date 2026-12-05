@@ -540,3 +540,39 @@ func TestRecord_SkipHostsConnectRecords(t *testing.T) {
 		t.Errorf("bytes = %d up / %d down, want 4 / 4", o.BytesUp, o.BytesDown)
 	}
 }
+
+// An intercepted CONNECT whose upstream dial fails still gets its one Record:
+// no decrypted request exists to carry the outcome, so the CONNECT records it
+// itself. noRecord is armed only once the tunnel is bridged and its requests
+// take over (B4).
+func TestRecord_InterceptedConnectDialFailureRecords(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	b := newRecordBinding()
+	b.intercept = func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+		return &fakeTunnel{}, true
+	}
+	proxyURL := interceptProxy(t, store, b, nil)
+	// Port 1 on the loopback: nothing listens there, so the tunnel's upstream
+	// dial fails before any TLS is spoken.
+	raw, _, resp := interceptConnect(t, proxyURL, "127.0.0.1:1")
+	_ = raw.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("CONNECT answered %d, want 502", resp.StatusCode)
+	}
+
+	outs := b.awaitOutcomes(t, 1)
+	if got := len(b.snapshot()); got != 1 {
+		t.Fatalf("Record was called %d times, want exactly 1", got)
+	}
+	o := outs[0].o
+	if !o.Tunnel || o.Intercepted {
+		t.Errorf("Tunnel/Intercepted = %v/%v, want true/false", o.Tunnel, o.Intercepted)
+	}
+	if o.Status != http.StatusBadGateway {
+		t.Errorf("Status = %d, want 502", o.Status)
+	}
+	if o.Code != "upstream_unreachable" {
+		t.Errorf("Code = %q, want upstream_unreachable", o.Code)
+	}
+}
