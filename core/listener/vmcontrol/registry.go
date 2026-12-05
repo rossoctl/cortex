@@ -89,6 +89,9 @@ type Registry struct {
 	// creds is the credential control plane client (#2088), set by
 	// SetCredentials before any VM registers; nil = credentials off.
 	creds *CredClient
+	// credCache wraps creds (#2088 T5); SetCredentials builds it with the
+	// client. Unregister drops a session's entries from it.
+	credCache *CredCache
 
 	now func() time.Time
 
@@ -132,6 +135,7 @@ func (r *Registry) SetCredentials(s CredentialSettings) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.creds = c
+	r.credCache = NewCredCache(c)
 	return nil
 }
 
@@ -184,7 +188,9 @@ func (r *Registry) Unregister(owner ConnKey, vmID string) error {
 	b := r.vms[k]
 	delete(r.vms, k)
 	if b != nil {
-		r.release(b.sid)
+		if r.release(b.sid) && r.credCache != nil {
+			r.credCache.DropSession(b.sid)
+		}
 	}
 	r.mu.Unlock()
 	if b != nil {
@@ -227,13 +233,18 @@ func (r *Registry) acquire(sid string) *sessionRequests {
 }
 
 // release drops one registered VM's hold on sid's request count. With the
-// last one, the count starts its sessionIdle. Caller holds r.mu.
-func (r *Registry) release(sid string) {
-	if s := r.sessions[sid]; s != nil {
-		if s.vms--; s.vms == 0 {
-			s.idleSince = r.now()
-		}
+// last one, the count starts its sessionIdle, and it reports true so the
+// caller can drop the session's credential cache. Caller holds r.mu.
+func (r *Registry) release(sid string) bool {
+	s := r.sessions[sid]
+	if s == nil {
+		return false
 	}
+	if s.vms--; s.vms == 0 {
+		s.idleSince = r.now()
+		return true
+	}
+	return false
 }
 
 // sessionRequests is one session's request count, shared by its VMs' bindings.
