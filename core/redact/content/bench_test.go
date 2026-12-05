@@ -15,10 +15,11 @@ import (
 // both, so a loaded runner does not fail a linear rule and a quadratic one cannot pass. See
 // growth for how the two sizes are timed.
 //
-// n IS 16 KiB, not the 64 KiB it was at 4x: 8x at 64 KiB, best of 5, would take this test from
-// about 80s to about 6 minutes under CI's -race.
+// n IS 8 KiB, not the 16 KiB it was, and not the 64 KiB it was before that: the ratio the test
+// checks is the same at any size, and each halving takes about 30s off this test under CI's
+// -race (8x at 64 KiB, best of 5, was about 6 minutes).
 func TestLinearOnAdversarialInput(t *testing.T) {
-	const n = 16 << 10
+	const n = 8 << 10
 	rep := func(s string, size int) string { return strings.Repeat(s, size/len(s)) }
 	r := func(s string) func(int) string { return func(size int) string { return rep(s, size) } }
 	// under sizes a case whose work depends on a 64 KiB limit so that BOTH sizes are under it: one

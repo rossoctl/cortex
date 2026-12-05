@@ -508,15 +508,15 @@ func sameShape(a, b any, key string) bool {
 }
 
 // An image-heavy request costs time in proportion to its size: its base64 is skipped unread. The
-// test compares 5 MB with 40 MB, a ratio, not a wall-clock bound, so the race detector and a
+// test compares 2.5 MB with 20 MB, a ratio, not a wall-clock bound, so the race detector and a
 // slow runner slow both alike: 8 times the body, timed as growth says, within maxGrowth (#2176).
 // BenchmarkJSONImage40MB measures the speed itself.
 func TestJSON_ImageBodyIsLinear(t *testing.T) {
-	small, large := []byte(randomImageJSON(5<<20)), []byte(randomImageJSON(40<<20))
+	small, large := []byte(randomImageJSON(2500<<10)), []byte(randomImageJSON(20000<<10))
 	ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) })
-	t.Logf("image body: %v at 5 MB, %v at 40 MB (x%.1f)", ds, dl, ratio)
+	t.Logf("image body: %v at 2.5 MB, %v at 20 MB (x%.1f)", ds, dl, ratio)
 	if ratio > maxGrowth {
-		t.Errorf("image body: %v at 5 MB but %v at 40 MB, x%.1f for 8 times the input: not linear", ds, dl, ratio)
+		t.Errorf("image body: %v at 2.5 MB but %v at 20 MB, x%.1f for 8 times the input: not linear", ds, dl, ratio)
 	}
 }
 
