@@ -132,12 +132,21 @@ func TestProject_RefusalRow(t *testing.T) {
 			defer store.Close()
 			fp := &fakeProjects{}
 			var hooks []func(*http.Server)
+			var b *testBinding
 			if tc.trusted != "" {
-				hooks = append(hooks, bindAll(&testBinding{c: pipeline.Caller{SessionID: tc.trusted}}))
+				b = &testBinding{c: pipeline.Caller{SessionID: tc.trusted}}
+				hooks = append(hooks, bindAll(b))
 			}
 			sc := newBridgeSceneWith(t, store, procs, hooks, func(s *Server) {
 				s.ProjectOf = fp.of
 			})
+			if b != nil {
+				// A bound CONNECT is decrypted only through its binding's Tunnel
+				// (#2088), so give it one over the scene's CA.
+				b.intercept = func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+					return sc.boundTunnel(), true
+				}
+			}
 			raw, _, cresp := connectAs(t, procs, sc.proxyURL, sc.target, 100)
 			if cresp.StatusCode != http.StatusOK {
 				t.Fatalf("CONNECT answered %d", cresp.StatusCode)

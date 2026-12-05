@@ -281,6 +281,7 @@ func TestTunnelReasonsAreDocumented(t *testing.T) {
 		TunnelBridgeDisabled,
 		TunnelPassthroughPort, TunnelPassthroughNonTLS, TunnelPassthroughHost,
 		TunnelDialFailed, TunnelSNIMismatch, TunnelRefusedNonTLS,
+		TunnelInterceptRefused, TunnelBindingOpaque,
 	} {
 		if !strings.Contains(string(doc), string(reason)) {
 			t.Errorf("tunnel reason %q is not in troubleshooting.md; an operator who sees "+

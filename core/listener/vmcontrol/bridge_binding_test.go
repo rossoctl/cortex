@@ -21,12 +21,48 @@ import (
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 
+// vmTestTunnel is a Tunnel over the stack's own CA, standing in for the
+// driver's credential-based vmTunnel until PR P2 lands (#2088).
+type vmTestTunnel struct {
+	m     *tlsbridge.Minter
+	roots *x509.CertPool
+}
+
+func (v *vmTestTunnel) TLS() pipeline.TunnelTLS {
+	return pipeline.TunnelTLS{
+		Certificate: v.m.GetCertificateForHost,
+		NextProtos:  []string{"http/1.1"},
+		RootCAs:     v.roots,
+		MinVersion:  tls.VersionTLS12,
+	}
+}
+
+func (*vmTestTunnel) Outbound(_ http.ResponseWriter, _ *http.Request) (any, bool) {
+	return nil, true
+}
+
+// registerBridgedVM registers a VM and hands its binding the stack's Tunnel: a
+// bound CONNECT is decrypted only through its binding's Intercept (#2088), and
+// the driver's own decision arrives with the credential client in PR P2.
+func registerBridgedVM(t *testing.T, reg *Registry, vmID, sid string, tun pipeline.Tunnel) string {
+	t.Helper()
+	addr := registerTCPVM(t, reg, vmID, sid)
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for _, b := range reg.vms {
+		if b.vmID == vmID {
+			b.tunnel = tun
+		}
+	}
+	return addr
+}
+
 // newBridgedVMEgressStack is newVMEgressStack with a TLS bridge configured, so
 // a guest's CONNECT to the origin is decrypted and its inner requests run
 // through the forward proxy's own handler rather than being relayed opaquely.
-// Returns the stack plus the origin's authority and the root pool a guest needs
-// to trust the forged leaf.
-func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.Store, *sessionProbe, string, *x509.CertPool, *http.Header) {
+// Returns the stack plus the origin's authority, the root pool a guest needs
+// to trust the forged leaf, and the Tunnel its VMs intercept with.
+func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.Store, *sessionProbe, string, *x509.CertPool, *http.Header, pipeline.Tunnel) {
 	t.Helper()
 	store := session.New(5*time.Minute, 100, 0)
 	t.Cleanup(store.Close)
@@ -67,9 +103,10 @@ func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.St
 	if err != nil {
 		t.Fatalf("NewDecision: %v", err)
 	}
+	mint := tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})
 	engine := &tlsbridge.Engine{
 		Decision: decision,
-		Term:     tlsbridge.NewTerminator(tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})),
+		Term:     tlsbridge.NewTerminator(mint),
 		Skip:     tlsbridge.NewSkipSet(),
 		Upstream: up,
 		CAPEM:    src.CACertPEM(),
@@ -82,12 +119,15 @@ func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.St
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Sessions:         store,
-		Client:           http.DefaultClient,
+		// A bound tunnel's decrypted requests ride this client until T3 gives
+		// each Tunnel its own connection (#2088), so it must trust the origin.
+		Client:           up,
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader, session.SessionIDHeader},
 		TLSBridge:        engine,
 	}
 	sink := &captureSink{}
-	return NewRegistry(fp, sink, Limits{}), sink, store, probe, authority, roots, &originSaw
+	tun := &vmTestTunnel{m: mint, roots: roots}
+	return NewRegistry(fp, sink, Limits{}), sink, store, probe, authority, roots, &originSaw, tun
 }
 
 // bridgedGuestGet opens a CONNECT through a VM socket, completes TLS against
@@ -150,8 +190,8 @@ func portOfAuthority(authority string) string {
 // down, where TestRegistryIdentityFromConnection's stack has no bridge and so
 // could never have caught it (#1569 review).
 func TestBridgedRequestKeepsTheVMBinding(t *testing.T) {
-	reg, sink, store, probe, authority, roots, originSaw := newBridgedVMEgressStack(t)
-	vmA := registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg, sink, store, probe, authority, roots, originSaw, tun := newBridgedVMEgressStack(t)
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
 
 	resp := bridgedGuestGet(t, vmA, authority, roots, "/bridged", map[string]string{
 		// Everything a guest might assert to escape its own session.
@@ -219,8 +259,8 @@ func TestBridgedRequestKeepsTheVMBinding(t *testing.T) {
 // (clawgenti review of #2384), and Admit's protocol check stays as the
 // backstop.
 func TestBridgedVMHTTP2ClientFallsBackToHTTP11(t *testing.T) {
-	reg, _, _, _, authority, roots, _ := newBridgedVMEgressStack(t)
-	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg, _, _, _, authority, roots, _, tun := newBridgedVMEgressStack(t)
+	addr := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
 
 	raw := guest(t, addr)
 	defer func() { _ = raw.Close() }()

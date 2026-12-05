@@ -308,9 +308,9 @@ func TestRequestCapIsPerSession(t *testing.T) {
 // A request decrypted inside a bridged tunnel counts like any other, so one
 // CONNECT cannot carry requests past the cap.
 func TestRequestCapCountsBridgedRequests(t *testing.T) {
-	reg, sink, _, _, authority, roots, originSaw := newBridgedVMEgressStack(t)
+	reg, sink, _, _, authority, roots, originSaw, tun := newBridgedVMEgressStack(t)
 	reg.limits.MaxRequestsPerSession = 2 // the CONNECT and one request inside it
-	vmA := registerTCPVM(t, reg, "vm-a", "sid-a")
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
 
 	raw := guest(t, vmA)
 	if resp := guestConnect(t, raw, authority); resp.StatusCode != http.StatusOK {

@@ -3,6 +3,8 @@ package forwardproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +32,9 @@ type dialFailMemo struct {
 	err error
 	at  time.Time
 }
+
+// Tunnel is the binding-owned intercepted connection of #2088.
+type Tunnel = pipeline.Tunnel
 
 // dialFailMemoTTL is how long a failed pre-dial is remembered, so a destination
 // that drops packets — where a dial burns the whole connectDialTimeout — is not
@@ -427,6 +432,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// The requests this tunnel decrypts are parsed fresh and inherit nothing from
 	// here, so each carries the CONNECT's binding and is admitted on its own.
 	tl.binding, _ = pipeline.BindingFrom(r.Context())
+	binding := tl.binding
 
 	// Plain TCP dial. See package-level comment on why mTLS doesn't
 	// apply here. r.Host on a CONNECT carries "host:port" already.
@@ -436,7 +442,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// verbatim by the bridge-fall-open re-dial below, so no second resolution
 	// can ever re-answer between check and connect (the DNS-rebinding window).
 	dialTarget := r.Host
-	bridgeable := s.bridgeable(r.Host)
+	// A bound CONNECT never consults the bridge's own rules — not its dial memo
+	// (a binding's tunnel dials direct), not its verdicts (#2088).
+	bridgeable := binding == nil && s.bridgeable(r.Host)
 	var resolveErr error // a non-refusal CheckAddr failure: the name would not resolve
 	// A target behind the parent proxy is not checked here: its name may not
 	// resolve on this host, and the parent owns the check.
@@ -473,6 +481,35 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// address" — moca's egress conformance reads it off the tunnel open row.
 		pctx.DialedAddr = checked
 	}
+
+	// The binding's interception decision (#2088): after the address check, before
+	// the dial. A Tunnel takes tunnelServe; nil keeps the opaque path below, with
+	// every tls_bridge decision skipped for this CONNECT; false means the binding
+	// has answered w and nothing is dialed.
+	var tun Tunnel
+	if binding != nil {
+		rec := &interceptAnswer{ResponseWriter: w, status: http.StatusForbidden}
+		var want bool
+		tun, want = binding.Intercept(rec, r, hostOnly(r.Host), portOf(r.Host), dialTarget)
+		if !want {
+			slog.Info("forward-proxy: CONNECT refused by the connection's binding",
+				"host", pipeline.SanitizeLogValue(r.Host))
+			// Recorded like the egress-guard refusal: open and close rows, no dial.
+			// The binding wrote its own answer (the interface contract), so the core
+			// writes nothing to w.
+			pctx.StatusCode = rec.status
+			tl.open(pipeline.TunnelInterceptRefused)
+			tl.close(rec.status, nil, 0, 0)
+			return
+		}
+	}
+	if tun != nil {
+		// A resolve failure never reaches here: with a binding, bridgeable is
+		// false, so the address check answered it above.
+		s.tunnelServe(w, r, pctx, tl, tun, dialTarget)
+		return
+	}
+
 	var upstream net.Conn
 	var memoized bool
 	err := resolveErr
@@ -516,7 +553,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// not verify is answered 502 upstream_unverified and no tunnel opens. A failed
 	// pre-dial skips this, as it skips bridgeServe's probe.
 	verified := false
-	if s.failClosed() && dialFail == nil && s.TLSBridge.Decision.Intercepts(hostOnly(r.Host), portOf(r.Host)) {
+	if binding == nil && s.failClosed() && dialFail == nil && s.TLSBridge.Decision.Intercepts(hostOnly(r.Host), portOf(r.Host)) {
 		if verr := s.verifyUpstream(r.Host); verr != nil {
 			if upstream != nil {
 				_ = upstream.Close()
@@ -571,8 +608,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reason := pipeline.TunnelBridgeDisabled
+	if binding != nil {
+		// A bound CONNECT the binding left opaque: its own choice, not the
+		// bridge's, and no peek at the first bytes either.
+		reason = pipeline.TunnelBindingOpaque
+	}
 
-	if s.TLSBridge != nil {
+	if s.TLSBridge != nil && binding == nil {
 		pc := &peekedConn{Conn: clientConn, r: bufio.NewReaderSize(clientConn, sniffBufSize)}
 		clientConn = pc // replay peeked bytes into whichever path runs
 		// A server-first protocol (SSH, SMTP) sends nothing until it reads the
@@ -640,6 +682,150 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// Bidirectional copy until either side closes.
 	sent, received := tunnel(clientConn, upstream)
 	tl.close(http.StatusOK, nil, sent, received)
+}
+
+// tunnelServe runs the core's fixed rules for a Tunnel a binding asked for
+// (#2088): verify the upstream with a real TLS handshake before the guest gets
+// its 200, terminate the guest's TLS, and serve the decrypted requests on that
+// one upstream connection. A failure on either leg ends the connection — a
+// bound tunnel never falls back to an opaque tunnel, whatever
+// tls_bridge.fail_closed says. s.TLSBridge is never consulted and may be nil.
+func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog, t Tunnel, dialTarget string) {
+	// The hijack check first, as handleConnect does: the refusals below need an
+	// un-hijacked ResponseWriter.
+	if _, ok := w.(http.Hijacker); !ok {
+		slog.Error("forward-proxy: ResponseWriter does not support hijacking", "host", pipeline.SanitizeLogValue(r.Host))
+		refuse(w, r, pipeline.DenyStatus(http.StatusInternalServerError, "connect_unsupported", "connect not supported by listener"), nil)
+		return
+	}
+	// A bound CONNECT goes direct: no parent proxy, no dial-fail memo.
+	upstream, err, _ := s.dialUpstream(dialTarget, false, nil)
+	if err != nil {
+		var ref *egressguard.Refusal
+		if errors.As(err, &ref) {
+			refuseConnect(w, r, pctx, tl, ref, "own-listener check")
+			return
+		}
+		slog.Warn("forward-proxy: intercepted CONNECT upstream dial failed",
+			"host", pipeline.SanitizeLogValue(r.Host), "error", err)
+		refuse(w, r, upstreamUnreachable(), nil)
+		tl.open(pipeline.TunnelDialFailed)
+		tl.close(http.StatusBadGateway, dialError(err), 0, 0)
+		return
+	}
+
+	// Verify the upstream BEFORE the guest gets its 200: a TLS handshake with the
+	// tunnel's roots. No request is sent.
+	tc := t.TLS()
+	uconn := tls.Client(upstream, &tls.Config{
+		ServerName: hostOnly(r.Host),
+		RootCAs:    tc.RootCAs,
+		NextProtos: tc.NextProtos,
+		MinVersion: tc.MinVersion,
+	})
+	_ = uconn.SetDeadline(time.Now().Add(connectDialTimeout))
+	if herr := uconn.Handshake(); herr != nil {
+		_ = upstream.Close()
+		slog.Warn("forward-proxy: intercepted CONNECT upstream did not verify",
+			"host", pipeline.SanitizeLogValue(r.Host),
+			"reason", pipeline.TunnelOriginUnverified, "error", herr)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified, "upstream certificate did not verify"), nil)
+		pctx.StatusCode = http.StatusBadGateway
+		tl.open(pipeline.TunnelOriginUnverified)
+		tl.close(http.StatusBadGateway, &pipeline.EventError{Kind: pipeline.ErrorKindUpstreamUnverified, Message: herr.Error()}, 0, 0)
+		return
+	}
+	_ = uconn.SetDeadline(time.Time{})
+
+	clientConn, brw, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		_ = upstream.Close()
+		slog.Error("forward-proxy: CONNECT hijack failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
+		return
+	}
+	enableKeepalive(upstream)
+	enableKeepalive(clientConn)
+	// net/http can read past the CONNECT head; replay those bytes before the socket.
+	if n := brw.Reader.Buffered(); n > 0 {
+		head, _ := brw.Reader.Peek(n)
+		clientConn = &peekedConn{Conn: clientConn, r: bufio.NewReader(io.MultiReader(bytes.NewReader(head), clientConn))}
+	}
+	// Same bytes as handleConnect's opaque tunnel.
+	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		_ = clientConn.Close()
+		_ = upstream.Close()
+		slog.Debug("forward-proxy: CONNECT 200 write failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
+		return
+	}
+
+	// The guest's first bytes must be a TLS ClientHello. A server-first protocol or
+	// plaintext ends the connection: no opaque fallback on a bound tunnel.
+	pc := &peekedConn{Conn: clientConn, r: bufio.NewReaderSize(clientConn, sniffBufSize)}
+	_ = pc.SetReadDeadline(time.Now().Add(connectSniffTimeout))
+	first, _ := pc.Peek(5)
+	_ = pc.SetReadDeadline(time.Time{})
+	if len(first) < 5 || first[0] != 0x16 {
+		_ = pc.Close()
+		_ = upstream.Close()
+		tl.open(pipeline.TunnelRefusedNonTLS)
+		tl.close(http.StatusOK, &pipeline.EventError{Kind: pipeline.ErrorKindNotTLS, Message: "not a TLS handshake"}, 0, 0)
+		return
+	}
+	gconn, gerr := tlsbridge.TerminateGuest(pc, hostOnly(r.Host), tlsbridge.GuestTLSOptions{
+		Certificate: tc.Certificate,
+		NextProtos:  tc.NextProtos,
+		MinVersion:  tc.MinVersion,
+	})
+	if gerr != nil {
+		_ = pc.Close() // the failed handshake killed the guest's connection
+		_ = upstream.Close()
+		reason := handshakeFailureReason(gerr)
+		if errors.Is(gerr, tlsbridge.ErrSNIMismatch) {
+			reason = pipeline.TunnelSNIMismatch
+		}
+		tl.open(reason)
+		tl.close(http.StatusOK, &pipeline.EventError{Kind: "tls_handshake", Message: gerr.Error()}, 0, 0)
+		return
+	}
+	markBridged(tl)
+	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uconn), s.BridgedIdleTimeout)
+	// Until T3 gives the tunnel its own upstream client, the one handshaked
+	// connection lives on the tunnel context; close it when serving ends.
+	_ = uconn.Close()
+	tl.finish()
+}
+
+// interceptAnswer records the status a binding's Intercept wrote, so the rows
+// recorded for a refused CONNECT carry the status the client actually got.
+// Default 403: a binding that returns false without writing is broken, and the
+// row still needs a status.
+type interceptAnswer struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *interceptAnswer) WriteHeader(code int) {
+	a.status = code
+	a.ResponseWriter.WriteHeader(code)
+}
+
+// tunnelKey carries a bound tunnel and its one handshaked upstream connection on
+// the context of each request the tunnel decrypts. T3's serveOutbound reads them
+// back (#2088).
+type tunnelKey struct{}
+
+type tunnelCtx struct {
+	t        Tunnel
+	upstream *tls.Conn
+}
+
+func withTunnel(ctx context.Context, t Tunnel, upstream *tls.Conn) context.Context {
+	return context.WithValue(ctx, tunnelKey{}, tunnelCtx{t: t, upstream: upstream})
+}
+
+func tunnelFrom(ctx context.Context) (Tunnel, *tls.Conn, bool) {
+	v, ok := ctx.Value(tunnelKey{}).(tunnelCtx)
+	return v.t, v.upstream, ok
 }
 
 // enableKeepalive turns on TCP keepalive with a 30s probe interval on

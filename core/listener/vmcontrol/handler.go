@@ -26,6 +26,10 @@ type vmBinding struct {
 	ln       *trackedListener
 	srv      *http.Server
 	requests *sessionRequests // shared with the session's other VMs
+	// tunnel, when set, is what Intercept returns: the seam this package's
+	// tests use until the credential client makes Intercept decide per caller
+	// (PR P2, #2088).
+	tunnel pipeline.Tunnel
 
 	// mu guards aborted and the live-set join below it.
 	mu      sync.Mutex
@@ -183,6 +187,17 @@ func stripMocaHeaders(h http.Header) {
 func (b *vmBinding) Response(_ *http.Request, resp *http.Response) *pipeline.Action {
 	stripMocaHeaders(resp.Header)
 	return nil
+}
+
+// Intercept is the seam #2088 adds to pipeline.Binding. The moca driver's
+// per-caller interception lands in PR P2 (the credential client, cache and
+// vmTunnel); until then a VM's CONNECT is an opaque tunnel, which is today's
+// behavior.
+func (b *vmBinding) Intercept(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+	if b.tunnel != nil {
+		return b.tunnel, true
+	}
+	return nil, true
 }
 
 // ServeHTTP is the per-VM wrapper around the forward proxy's handler: it

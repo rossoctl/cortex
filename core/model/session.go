@@ -619,6 +619,14 @@ const (
 	// bridge intercepts sent bytes that are not a TLS handshake, so it was closed
 	// rather than tunnelled.
 	TunnelRefusedNonTLS TunnelReason = "refused-non-tls"
+	// TunnelInterceptRefused — the connection's binding refused the CONNECT
+	// itself (Binding.Intercept answered the client), so nothing was dialed.
+	// The close row carries the status the binding wrote.
+	TunnelInterceptRefused TunnelReason = "intercept-refused"
+	// TunnelBindingOpaque — the connection's binding returned no Tunnel, so the
+	// bytes stayed opaque at the binding's own choice. The core's interception
+	// rules (tls_bridge) were not consulted for this CONNECT.
+	TunnelBindingOpaque TunnelReason = "binding-opaque"
 )
 
 // EventTLS describes the TLS state of a connection that produced a
