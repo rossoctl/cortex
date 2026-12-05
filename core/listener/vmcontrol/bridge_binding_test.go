@@ -37,6 +37,10 @@ func (v *vmTestTunnel) TLS() pipeline.TunnelTLS {
 	}
 }
 
+func (*vmTestTunnel) Outbound(_ http.ResponseWriter, _ *http.Request) (any, bool) {
+	return nil, true
+}
+
 // registerBridgedVM registers a VM and hands its binding the stack's Tunnel: a
 // bound CONNECT is decrypted only through its binding's Intercept (#2088), and
 // the driver's own decision arrives with the credential client in PR P2.

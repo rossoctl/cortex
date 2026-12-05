@@ -46,11 +46,14 @@ func interceptProxy(t *testing.T, store *session.Store, b pipeline.Binding, conf
 	return ts.URL
 }
 
-// fakeTunnel is a test Tunnel: a leaf from its own ephemeral CA and roots it is
-// handed.
+// fakeTunnel is a test Tunnel: a leaf from its own ephemeral CA, roots it is
+// handed, and an Outbound that counts and allows. refuse, when set, answers
+// the request itself and reports ok false.
 type fakeTunnel struct {
-	cert  func(string) (*tls.Certificate, error)
-	roots *x509.CertPool
+	cert     func(string) (*tls.Certificate, error)
+	roots    *x509.CertPool
+	outbound atomic.Int32
+	refuse   func(w http.ResponseWriter, r *http.Request)
 }
 
 func (f *fakeTunnel) TLS() pipeline.TunnelTLS {
@@ -61,6 +64,108 @@ func (f *fakeTunnel) TLS() pipeline.TunnelTLS {
 		MinVersion:  tls.VersionTLS12,
 	}
 }
+
+func (f *fakeTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool) {
+	f.outbound.Add(1)
+	if f.refuse != nil {
+		f.refuse(w, r)
+		return nil, false
+	}
+	return nil, true
+}
+
+// interceptOrigin is a TLS origin whose certificate comes from a fresh
+// ephemeral CA: roots is the pool that verifies it, accepts counts the TCP
+// connections the origin took.
+type interceptOrigin struct {
+	url     string
+	roots   *x509.CertPool
+	accepts *atomic.Int32
+	hits    atomic.Int32
+}
+
+// newInterceptOrigin starts one HTTPS origin whose handler counts the
+// requests it served.
+func newInterceptOrigin(t *testing.T, h http.HandlerFunc) *interceptOrigin {
+	t.Helper()
+	src, err := tlsbridge.NewEphemeralSource()
+	if err != nil {
+		t.Fatalf("NewEphemeralSource: %v", err)
+	}
+	m := tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})
+	ca, _ := src.Issuer()
+	leaf, err := m.GetCertificateForHost("127.0.0.1")
+	if err != nil {
+		t.Fatalf("mint the origin leaf: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &interceptOrigin{url: "https://" + ln.Addr().String()}
+	o.roots = x509.NewCertPool()
+	o.roots.AddCert(ca)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			o.hits.Add(1)
+			if h != nil {
+				h(w, r)
+				return
+			}
+			_, _ = w.Write([]byte("ok"))
+		}),
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{*leaf}},
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	cl := &countingListener{Listener: ln}
+	o.accepts = &cl.n
+	go func() { _ = srv.ServeTLS(cl, "", "") }()
+	return o
+}
+
+// guestTLS handshakes the guest leg of an intercepted CONNECT whose 200 was
+// already read on raw.
+func guestTLS(t *testing.T, raw net.Conn, guestRoots *x509.CertPool, host string) *tls.Conn {
+	t.Helper()
+	tc := tls.Client(raw, &tls.Config{ServerName: host, RootCAs: guestRoots})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("guest handshake: %v", err)
+	}
+	return tc
+}
+
+// guestGet writes one GET over the guest leg and returns its response.
+func guestGet(t *testing.T, tc *tls.Conn, url string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := req.Write(tc); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tc), req)
+	if err != nil {
+		t.Fatalf("read the decrypted answer: %v", err)
+	}
+	return resp
+}
+
+// singleConnListener hands one already-accepted conn to http.Serve.
+type singleConnListener struct {
+	c    net.Conn
+	done bool
+}
+
+func (l *singleConnListener) Accept() (net.Conn, error) {
+	if l.done {
+		return nil, net.ErrClosed
+	}
+	l.done = true
+	return l.c, nil
+}
+func (l *singleConnListener) Close() error   { return nil }
+func (l *singleConnListener) Addr() net.Addr { return l.c.RemoteAddr() }
 
 // newTunnelFor mints a Tunnel whose guest leaf comes from a fresh ephemeral
 // CA, and returns that CA's pool so a guest can trust it.
@@ -293,30 +398,40 @@ func TestIntercept_TunnelServesTheDecryptedRequest(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	handshaked := make(chan struct{})
+	release := make(chan struct{})
+	var up *tls.Conn
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		// The verify leg: a TLS handshake, no request. No request ever arrives
-		// on this connection — the handshake alone is the verify.
+		// Hold the upstream handshake: while it waits, the guest must not have
+		// its 200. No request is sent on this connection — the handshake alone
+		// is the verify.
+		<-release
 		srv := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{*upleaf}, NextProtos: []string{"http/1.1"}})
 		if err := srv.Handshake(); err != nil {
 			_ = c.Close()
 			return
 		}
+		up = srv
 		close(handshaked)
-		_ = srv.Close()
+		// The decrypted requests ride THIS connection: the origin serves HTTP
+		// on it, and no other connection is ever accepted.
+		_ = (&http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		})}).Serve(&singleConnListener{c: srv})
 	}()
 
 	tun, guestRoots := newTunnelFor(t, roots)
 	b := &testBinding{c: pipeline.Caller{SessionID: "vm-1"}, intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
 		return tun, true
 	}}
-	// Until T3, a decrypted request still rides the proxy's own client, so that
-	// client must trust the origin.
+	// The proxy's own client trusts nothing here on purpose: a decrypted request
+	// routed through it would fail its verify. The tunnel's one handshaked
+	// connection is the only leg that verifies against roots.
 	proxyURL := interceptProxy(t, store, b, func(s *Server) {
-		s.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+		s.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
 	})
 
 	raw, err := net.Dial("tcp", strings.TrimPrefix(proxyURL, "http://"))
@@ -328,14 +443,9 @@ func TestIntercept_TunnelServesTheDecryptedRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-handshaked
-	// The decrypted request arrives on the proxy's own client until T3, so the
-	// origin serves it over a fresh TLS connection.
-	hs := &http.Server{
-		Handler:   http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }),
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{*upleaf}},
+	if up == nil {
+		t.Fatal("the upstream handshake did not complete")
 	}
-	t.Cleanup(func() { _ = hs.Close() })
-	go func() { _ = hs.ServeTLS(ln, "", "") }()
 	resp, err := http.ReadResponse(bufio.NewReader(raw), nil)
 	if err != nil {
 		t.Fatalf("read the 200 after the handshake: %v", err)
@@ -343,22 +453,92 @@ func TestIntercept_TunnelServesTheDecryptedRequest(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
 	}
-	tc := tls.Client(raw, &tls.Config{ServerName: "127.0.0.1", RootCAs: guestRoots})
-	if err := tc.Handshake(); err != nil {
-		t.Fatalf("guest handshake: %v", err)
-	}
-	req, _ := http.NewRequest(http.MethodGet, "https://"+ln.Addr().String()+"/x", nil)
-	if err := req.Write(tc); err != nil {
-		t.Fatal(err)
-	}
-	gresp, err := http.ReadResponse(bufio.NewReader(tc), req)
-	if err != nil {
-		t.Fatalf("read the decrypted answer: %v", err)
-	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	gresp := guestGet(t, tc, "https://"+ln.Addr().String()+"/x")
 	body, _ := io.ReadAll(gresp.Body)
 	_ = gresp.Body.Close()
 	if string(body) != "ok" {
 		t.Fatalf("decrypted answer = %q, want ok", body)
+	}
+	if n := tun.outbound.Load(); n != 1 {
+		t.Errorf("Outbound ran %d times, want 1", n)
+	}
+}
+
+// Every decrypted request of one Tunnel rides that Tunnel's single handshaked
+// upstream connection: the proxy's own client is never the sender, and the
+// origin takes no second TCP connection. The tunnel's Outbound hook runs once
+// per request, after the pipeline, as the step before the send.
+func TestIntercept_DecryptedRequestsRideTheTunnelsConnection(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	origin := newInterceptOrigin(t, nil)
+	tun, guestRoots := newTunnelFor(t, origin.roots)
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return tun, true
+		},
+	}
+	proxyURL := interceptProxy(t, store, b, func(s *Server) {
+		s.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
+	})
+	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	for _, path := range []string{"/a", "/b"} {
+		r := guestGet(t, tc, origin.url+path)
+		body, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if string(body) != "ok" {
+			t.Errorf("GET %s: answer %q (status %d), want ok", path, body, r.StatusCode)
+		}
+	}
+	if n := origin.accepts.Load(); n != 1 {
+		t.Errorf("the origin took %d TCP connections, want 1: the decrypted requests did not ride the tunnel's connection", n)
+	}
+	if n := tun.outbound.Load(); n != 2 {
+		t.Errorf("Outbound ran %d times, want 2", n)
+	}
+}
+
+// Outbound returning ok false is the answer: the guest gets the tunnel's own
+// response and the origin serves nothing.
+func TestIntercept_OutboundRefusalAnswersAndSendsNothing(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	origin := newInterceptOrigin(t, nil)
+	tun, guestRoots := newTunnelFor(t, origin.roots)
+	tun.refuse = func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no credential", http.StatusForbidden)
+	}
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return tun, true
+		},
+	}
+	proxyURL := interceptProxy(t, store, b, func(s *Server) {
+		s.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
+	})
+	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	r := guestGet(t, tc, origin.url+"/x")
+	body, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("decrypted answer = %d %q, want the tunnel's 403", r.StatusCode, body)
+	}
+	if n := origin.hits.Load(); n != 0 {
+		t.Errorf("the origin served %d requests, want none", n)
+	}
+	if n := tun.outbound.Load(); n != 1 {
+		t.Errorf("Outbound ran %d times, want 1", n)
 	}
 }
 

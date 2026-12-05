@@ -306,7 +306,7 @@ func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnel
 	markBridged(tl)
 
 	// 3) Serve the decrypted conn through the UNCHANGED pipeline.
-	tlsbridge.ServeConnIdle(tconn, s.bridgedHandler(authority, tl), s.BridgedIdleTimeout)
+	tlsbridge.ServeConnIdle(tconn, s.bridgedHandler(authority, tl, nil, nil), s.BridgedIdleTimeout)
 	// ServeConn returns once the connection has closed. A bridged tunnel's decrypted
 	// requests answer it and agentop folds the open into the first of them, so a close row
 	// there would render as an orphan response. With no recorded request at all there is
@@ -326,8 +326,10 @@ func (s *Server) bridgeable(authority string) bool {
 }
 
 // bridgedHandler serves one bridged tunnel's decrypted requests through the
-// pipeline.
-func (s *Server) bridgedHandler(authority string, tl *tunnelLog) http.Handler {
+// pipeline. t, when non-nil, is the binding's Tunnel this CONNECT was
+// intercepted with, and upstream its one-connection client; both ride the
+// request context for serveOutbound (#2088).
+func (s *Server) bridgedHandler(authority string, tl *tunnelLog, t Tunnel, upstream *http.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !tl.admit() {
 			return
