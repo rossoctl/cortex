@@ -50,6 +50,51 @@ func TestNames_FormsAndCases(t *testing.T) {
 	}
 }
 
+// From the review: a one-word entry written in lowercase is a login or a handle. Only its
+// Capitalized and UPPER forms were matched, so it stayed where it was written as listed.
+func TestNames_ALowercaseLoginInAnyCase(t *testing.T) {
+	for in, want := range map[string]string{
+		"ping jdoe about it":     "ping [REDACTED:name] about it",
+		"github.com/jdoe/repo":   "github.com/[REDACTED:name]/repo",
+		"Jdoe and JDOE and JDoe": "[REDACTED:name] and [REDACTED:name] and [REDACTED:name]",
+		"jdoes and xjdoe stay":   "jdoes and xjdoe stay",
+	} {
+		if got, _ := replaceNames(t, []string{"jdoe"}, in); got != want {
+			t.Errorf("%q\n got %q\nwant %q", in, got, want)
+		}
+	}
+	// A Capitalized one-word entry is still a name that may be a word: only as written.
+	if got, _ := replaceNames(t, []string{"Will"}, "we will see, Will"); got != "we will see, [REDACTED:name]" {
+		t.Errorf("Will: %q", got)
+	}
+}
+
+// From the review: a URL escape before a part was read as the digit it ends with, so the part
+// had no boundary before it and stayed.
+func TestNames_AfterAURLEscape(t *testing.T) {
+	for in, want := range map[string]string{
+		"q=Dana%20Levi&x=1":    "q=[REDACTED:name]%20[REDACTED:name]&x=1",
+		"search?q=Dana%2BLevi": "search?q=[REDACTED:name]%2B[REDACTED:name]",
+		"cafe%C3%A9Levi stays": "cafe%C3%A9Levi stays",
+		"a%2FLevi%2Fb":         "a%2F[REDACTED:name]%2Fb",
+	} {
+		if got, _ := replaceNames(t, []string{"Dana Levi"}, in); got != want {
+			t.Errorf("%q\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// From the review: the lists are Cortex's own files, read by the process that runs the export.
+// No environment variable adds to them: one set on the export command never reached Cortex.
+func TestLists_OnlyTheFilesAreRead(t *testing.T) {
+	t.Setenv("CORTEX_REDACT_NAMES", "Dana Levi")
+	t.Setenv("CORTEX_REDACT_HOSTS", "corp.example.com")
+	names, hosts, err := loadLists(t.TempDir())
+	if err != nil || len(names) != 0 || len(hosts) != 0 {
+		t.Errorf("names %q, hosts %q, err %v: want none from the environment", names, hosts, err)
+	}
+}
+
 func TestNames_HebrewPrefixesMarksAndNotes(t *testing.T) {
 	names := []string{"דנה לוי", "Seán Ó Briain", "Dana Levi (IBM Research)", "<dana@x.com> Avi Cohen", "Yoav Katz/Haifa/IBM"}
 	for in, want := range map[string]string{
