@@ -232,15 +232,24 @@ func joinedForms(parts []string) []string {
 		rec(0, "")
 		return out
 	}
+	// One separator throughout, each part still in every apostrophe form (from the review: only
+	// the first form was, so "anna maria rose oneil" kept a four-part O'Neil).
 	for _, sep := range nameSeparators {
-		var b strings.Builder
-		for i, p := range parts {
-			if i > 0 {
-				b.WriteString(sep)
+		var one func(i int, acc string)
+		one = func(i int, acc string) {
+			if i == len(parts) {
+				out = append(out, acc)
+				return
 			}
-			b.WriteString(apostropheForms(p)[0])
+			for _, f := range apostropheForms(parts[i]) {
+				if i == 0 {
+					one(1, f)
+				} else {
+					one(i+1, acc+sep+f)
+				}
+			}
 		}
-		out = append(out, b.String())
+		one(0, "")
 	}
 	return out
 }
@@ -255,6 +264,16 @@ func markForms(w string) []string {
 type nameMatcher struct {
 	anyCase *regexp.Regexp // full names, matched in any case
 	cased   *regexp.Regexp // single parts, Capitalized or UPPER, matched as written
+	// The same, anchored at both ends: is a shorter span at a match's start a name too (replace)?
+	anyCaseWhole, casedWhole *regexp.Regexp
+}
+
+// whole is re anchored at both ends, or nil.
+func whole(re *regexp.Regexp) *regexp.Regexp {
+	if re == nil {
+		return nil
+	}
+	return regexp.MustCompile(`^(?:` + re.String() + `)$`)
 }
 
 // newNameMatcher builds the matcher for names, or nil when there are none. warn gets a note
@@ -308,6 +327,7 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 	if m.anyCase == nil && m.cased == nil {
 		return nil
 	}
+	m.anyCaseWhole, m.casedWhole = whole(m.anyCase), whole(m.cased)
 	return m
 }
 
@@ -437,20 +457,39 @@ func (m *nameMatcher) replace(s string, counts map[string]int) string {
 			continue
 		}
 		cased := re == m.cased
+		whole := m.anyCaseWhole
+		if cased {
+			whole = m.casedWhole
+		}
 		locs := re.FindAllStringIndex(s, -1)
 		if locs == nil {
 			continue
 		}
+		ok := func(i, j int) bool {
+			return nameBoundaryBefore(s, i, s[i:j]) && nameBoundaryAfter(s, j) &&
+				!(cased && (contractionAfter(s, j) || underscoreBeside(s, i, j)))
+		}
 		var b strings.Builder
 		last := 0
 		for _, l := range locs {
-			if !nameBoundaryBefore(s, l[0], s[l[0]:l[1]]) || !nameBoundaryAfter(s, l[1]) ||
-				cased && (contractionAfter(s, l[1]) || underscoreBeside(s, l[0], l[1])) {
-				continue
+			end := l[1]
+			if !ok(l[0], end) {
+				// The longest name here does not end at a boundary; a shorter one may (from the
+				// review: with "Dana Levi Cohen" listed too, "dana levi cohenberg" kept "dana levi").
+				end = -1
+				for k := l[1] - 1; k > l[0]; k-- {
+					if nameBoundaryAfter(s, k) && whole.MatchString(s[l[0]:k]) && ok(l[0], k) {
+						end = k
+						break
+					}
+				}
+				if end < 0 {
+					continue
+				}
 			}
 			b.WriteString(s[last:l[0]])
 			b.WriteString("[REDACTED:name]")
-			last = l[1]
+			last = end
 			counts["name"]++
 		}
 		if last > 0 {
