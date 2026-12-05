@@ -1076,7 +1076,8 @@ func clientPort(c net.Conn) string {
 // branch added later cannot be uncovered by forgetting to re-check a flag.
 //
 // skipped means the destination matched SkipHosts, where no plugin ran and there is
-// nothing to attribute an event to: neither row is recorded.
+// nothing to attribute a timeline row to: neither row is recorded. The audit outcome
+// still is, at the close — no wrapper writes a fallback line for this CONNECT.
 type tunnelLog struct {
 	s       *Server
 	pctx    *pipeline.Context
