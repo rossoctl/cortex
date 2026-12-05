@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+// From the CodeRabbit review: an edit found in a shown view keeps its Quote, so a bare value in
+// JSON inside an OSC is replaced with a quoted marker, as String does, and the JSON stays valid.
+func TestStringSkipping_ShownViewKeepsTheQuote(t *testing.T) {
+	in := "\x1b]0;{\"password\":12345678}\a"
+	out, _ := New().StringSkipping(in)
+	if !strings.Contains(out, `"password":"[REDACTED:password]"`) {
+		t.Errorf("%q -> %q, want a quoted marker", in, out)
+	}
+}
+
 // A key with an ANSI escape, a format character or a combining mark inside it is found, and
 // replaced whole, the runes inside included; text without them is as String has it.
 func TestStringSkipping(t *testing.T) {
