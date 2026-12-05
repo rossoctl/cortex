@@ -56,10 +56,9 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 		mapped = r.Find(s, Context{})
 	}
 	for _, shown := range views {
-		// Byte for byte, so its edits are edits of s.
-		for _, e := range r.Find(shown, Context{}) {
-			mapped = append(mapped, Edit{Start: e.Start, End: e.End, Cat: e.Cat})
-		}
+		// Byte for byte, so its edits are edits of s, whole: a Quote must stay, or a bare value
+		// in JSON inside an OSC is replaced with an unquoted marker.
+		mapped = append(mapped, r.Find(shown, Context{})...)
 	}
 	if len(mapped) == 0 {
 		return nil
