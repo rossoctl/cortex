@@ -20,6 +20,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/rossoctl/cortex/core/tlsbridge"
 	"time"
 )
 
@@ -469,6 +471,17 @@ func (cs *credServer) tokenFile(t *testing.T) string {
 	return p
 }
 
+// leafCAFiles writes a fresh leaf-signing CA pair and returns its paths.
+func leafCAFiles(t *testing.T) (cert, key string) {
+	t.Helper()
+	dir := t.TempDir()
+	cert, key = filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")
+	if _, err := tlsbridge.NewGeneratedFileSource(cert, key, filepath.Join(dir, "trust.pem")); err != nil {
+		t.Fatalf("write the leaf CA: %v", err)
+	}
+	return cert, key
+}
+
 // Registry.SetCredentials constructs the client once: the settings reach the
 // driver's construction path, and a bad setting is a construction error.
 func TestRegistrySetCredentials(t *testing.T) {
@@ -480,10 +493,18 @@ func TestRegistrySetCredentials(t *testing.T) {
 	if err := reg.SetCredentials(CredentialSettings{URL: "https://creds.test", TokenFile: filepath.Join(t.TempDir(), "missing")}); err == nil {
 		t.Error("bad settings: want a construction error")
 	}
-	if err := reg.SetCredentials(CredentialSettings{URL: cs.srv.URL, TokenFile: cs.tokenFile(t), CA: cs.caFile}); err != nil {
+	// The URL without a leaf CA cannot intercept: a construction error.
+	if err := reg.SetCredentials(CredentialSettings{URL: cs.srv.URL, TokenFile: cs.tokenFile(t), CA: cs.caFile}); err == nil {
+		t.Error("no leaf CA: want a construction error")
+	}
+	cert, key := leafCAFiles(t)
+	if err := reg.SetCredentials(CredentialSettings{URL: cs.srv.URL, TokenFile: cs.tokenFile(t), CA: cs.caFile, LeafCACertFile: cert, LeafCAKeyFile: key}); err != nil {
 		t.Fatalf("good settings: %v", err)
 	}
 	if reg.creds == nil {
 		t.Error("registry holds no client after SetCredentials")
+	}
+	if reg.itls == nil {
+		t.Error("registry holds no interception TLS after SetCredentials")
 	}
 }

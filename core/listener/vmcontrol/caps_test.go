@@ -228,7 +228,7 @@ func TestConnCapAnswerReportsAndCloses(t *testing.T) {
 func TestConnCapBlockedSink(t *testing.T) {
 	inner := newPipeListener()
 	sink := &gatedSink{gate: make(chan struct{}), events: make(chan Event, 1)}
-	b := newVMBinding(&forwardproxy.Server{}, sink, "vm-a", "sid-a", inner, 0, DefaultIdleTimeout, &sessionRequests{max: 1})
+	b := newVMBinding(&forwardproxy.Server{}, sink, "vm-a", "sid-a", inner, 0, DefaultIdleTimeout, &sessionRequests{max: 1}, nil, nil)
 	inner.accepts = make(chan net.Conn, maxCapAnswersPerVM+2)
 	var clients []net.Conn
 	for i := 0; i < maxCapAnswersPerVM+1; i++ {

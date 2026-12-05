@@ -332,6 +332,11 @@ func resolveCredentialSettings(getenv func(string) string, cc *controlConfig) er
 	cc.MocaCACertFile = credFileDefault(getenv, envCACertFile, credDirCACert, false)
 	cc.MocaCAKeyFile = credFileDefault(getenv, envCAKeyFile, credDirCAKey, false)
 	cc.UpstreamCA = strings.TrimSpace(getenv(envUpstreamCA))
+	// The leaf CA reaches the driver through the settings; SetCredentials
+	// fails the boot when the URL is set but the pair is missing or unusable.
+	cc.Creds.LeafCACertFile = cc.MocaCACertFile
+	cc.Creds.LeafCAKeyFile = cc.MocaCAKeyFile
+	cc.Creds.UpstreamCAFile = cc.UpstreamCA
 	return nil
 }
 

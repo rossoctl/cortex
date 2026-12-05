@@ -309,10 +309,12 @@ func TestResolveCredentialSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := vmcontrol.CredentialSettings{
-		URL:       "https://creds.test",
-		TokenFile: filepath.Join(dir, "egress-token"),
-		Timeout:   vmcontrol.DefaultCredTimeout,
-		NoneTTL:   60 * time.Second,
+		URL:            "https://creds.test",
+		TokenFile:      filepath.Join(dir, "egress-token"),
+		Timeout:        vmcontrol.DefaultCredTimeout,
+		NoneTTL:        60 * time.Second,
+		LeafCACertFile: filepath.Join(dir, "egress-ca.crt"),
+		LeafCAKeyFile:  filepath.Join(dir, "egress-ca.key"),
 	}
 	if cc.Creds != want {
 		t.Errorf("creds = %+v, want %+v (no api-ca file: CA must stay empty)", cc.Creds, want)

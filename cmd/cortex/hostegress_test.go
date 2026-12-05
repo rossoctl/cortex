@@ -21,6 +21,7 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
 	"github.com/rossoctl/cortex/core/listener/vmcontrol"
+	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 
 // fwdAddrRe reads the forward proxy's address from the child's log:
@@ -122,11 +123,16 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	}
 	defer notify.Close()
 
-	// The credentials URL needs a readable token file now that the driver
-	// reads it (#2088); a placeholder one, no lookup happens in this test.
+	// The credentials URL needs a readable token file and a leaf-signing CA
+	// pair now that the driver reads them (#2088); placeholders, no lookup or
+	// interception happens in this test.
 	tokenFile := filepath.Join(dir, "egress-token")
 	if err := os.WriteFile(tokenFile, []byte("test-token"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	caCert, caKey := filepath.Join(dir, "egress-ca.crt"), filepath.Join(dir, "egress-ca.key")
+	if _, err := tlsbridge.NewGeneratedFileSource(caCert, caKey, filepath.Join(dir, "trust.pem")); err != nil {
+		t.Fatalf("write the leaf CA: %v", err)
 	}
 	c := startChildEnv(t, os.Args[0], []string{
 		runMainEnv + "=main",
@@ -135,6 +141,8 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 		envEgressAllow + "=api.github.com:443",
 		envCredentialsURL + "=https://creds.test",
 		envCredentialsTokenFile + "=" + tokenFile,
+		envCACertFile + "=" + caCert,
+		envCAKeyFile + "=" + caKey,
 		"NOTIFY_SOCKET=" + notifyPath,
 	})
 	ready := make(chan string, 1)

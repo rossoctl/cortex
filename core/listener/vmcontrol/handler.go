@@ -27,9 +27,13 @@ type vmBinding struct {
 	srv      *http.Server
 	requests *sessionRequests // shared with the session's other VMs
 	// tunnel, when set, is what Intercept returns: the seam this package's
-	// tests use until the credential client makes Intercept decide per caller
-	// (PR P2, #2088).
+	// tests use to hand a binding a ready-made Tunnel.
 	tunnel pipeline.Tunnel
+	// creds and itls are the credential cache and TLS pieces SetCredentials
+	// armed (#2088). Both nil = credentials off: Intercept leaves every
+	// CONNECT an opaque tunnel, today's behavior.
+	creds *CredCache
+	itls  *interceptTLS
 
 	// mu guards aborted and the live-set join below it.
 	mu      sync.Mutex
@@ -37,11 +41,11 @@ type vmBinding struct {
 	live    sync.WaitGroup // in-flight request wrappers
 }
 
-func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests) *vmBinding {
+func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests, creds *CredCache, itls *interceptTLS) *vmBinding {
 	b := &vmBinding{
 		vmID: vmID, sid: sid,
 		inner: fp.Handler(), sink: sink,
-		requests: requests,
+		requests: requests, creds: creds, itls: itls,
 	}
 	b.ln = newTrackedListener(ln, maxConns, idle, b.refuseConn)
 	// ReadHeaderTimeout matches bootstrap's (also gosec G112). Together with
@@ -189,13 +193,37 @@ func (b *vmBinding) Response(_ *http.Request, resp *http.Response) *pipeline.Act
 	return nil
 }
 
-// Intercept is the seam #2088 adds to pipeline.Binding. The moca driver's
-// per-caller interception lands in PR P2 (the credential client, cache and
-// vmTunnel); until then a VM's CONNECT is an opaque tunnel, which is today's
-// behavior.
-func (b *vmBinding) Intercept(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+// Intercept decides an admitted CONNECT (#2088): the session's credentials
+// for the host decide it. A lookup error answers 503 credential_unavailable
+// in moca's shape and nothing is dialed. With no credential for the CONNECT's
+// port the tunnel stays opaque — the core does not consult tls_bridge for it.
+// With one, a CA that is not valid now answers 503 leaf_unavailable here,
+// where the guest has not yet been told 200; past this point a mint failure
+// ends the connection instead.
+func (b *vmBinding) Intercept(w http.ResponseWriter, r *http.Request, host string, port int, _ string) (pipeline.Tunnel, bool) {
 	if b.tunnel != nil {
-		return b.tunnel, true
+		return b.tunnel, true // this package's test seam
+	}
+	if b.creds == nil || b.itls == nil {
+		return nil, true // credentials off: an opaque tunnel, today's behavior
+	}
+	creds, err := b.creds.Get(r.Context(), b.sid, host)
+	if err != nil {
+		httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeCredentialUnavailable, host))
+		return nil, false
+	}
+	for _, c := range creds {
+		if c.Port != port {
+			continue
+		}
+		if _, err := b.itls.minter.GetCertificateForHost(host); err != nil {
+			httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeLeafUnavailable, host))
+			return nil, false
+		}
+		return &vmTunnel{
+			sid: b.sid, host: host, port: port,
+			cache: b.creds, itls: b.itls, injected: map[string]bool{},
+		}, true
 	}
 	return nil, true
 }
