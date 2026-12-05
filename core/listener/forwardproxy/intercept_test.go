@@ -381,12 +381,9 @@ func TestIntercept_BodyOnlyRefusalKeepsTheWrittenAnswer(t *testing.T) {
 	}, "an intercept-refused tunnel row under vm-1")
 }
 
-// The intercepted tunnel serves the guest end to end: the upstream verifies,
-// the guest handshakes against the minted leaf, and the decrypted request is
-// answered. That the 200 comes only after the verify is pinned event-based by
-// TestIntercept_UnverifiedUpstreamAnswers502: an unverifiable upstream is
-// answered 502, never a 200 first.
-func TestIntercept_TunnelServesTheDecryptedRequest(t *testing.T) {
+// The guest gets its 200 only after the upstream's TLS handshake verified, and
+// the decrypted request is served on that one connection.
+func TestIntercept_TunnelVerifiesUpstreamBefore200(t *testing.T) {
 	store := session.New(0, 0, 0)
 	defer store.Close()
 	src, err := tlsbridge.NewEphemeralSource()
