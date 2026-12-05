@@ -14,19 +14,19 @@ import (
 const claudeMdReminder = "<system-reminder>\n" +
 	"Codebase and user instructions are shown below. Be sure to adhere to these instructions.\n\n" +
 	"Contents of C:\\Users\\alice\\.claude\\CLAUDE.md (user's private global instructions for all projects):\n\n" +
-	"# Personal\n\n## Permission prompts\n- VPN host 9.209.58.192, ask in #whitewater-github\n- naïve café\n\n" +
+	"# Personal\n\n## Build notes\n- Staging host 192.0.2.10, ask in #example-help\n- naïve café\n\n" +
 	"Contents of C:\\work\\proj\\CLAUDE.md (project instructions, checked into the codebase):\n\n" +
-	"# Project\nUse ibm-ghe-com.\n" +
+	"# Project\nUse corp-chat-room.\n" +
 	"\n# currentDate\nToday's date is 2026-11-25.\n" +
 	"</system-reminder>\nnow fix the bug"
 
 // readAttachment is a file read for the agent: an instruction file and an ordinary one.
 const readAttachment = "<system-reminder>\nCalled the Read tool with the following input: {\"file_path\":\"C:\\\\Users\\\\alice\\\\.claude\\\\projects\\\\x\\\\memory\\\\vpn.md\"}\n</system-reminder>\n" +
-	"<system-reminder>\nResult of calling the Read tool:\n1\tsecret plan: 9.209.58.192\n</system-reminder>\n" +
+	"<system-reminder>\nResult of calling the Read tool:\n1\tsecret plan: 192.0.2.10\n</system-reminder>\n" +
 	"<system-reminder>\nCalled the Read tool with the following input: {\"file_path\":\"C:\\\\work\\\\main.go\"}\n</system-reminder>\n" +
 	"<system-reminder>\nResult of calling the Read tool:\n1\tpackage main\n</system-reminder>"
 
-var personal = []string{"9.209.58.192", "whitewater-github", "ibm-ghe-com", "Permission prompts", "naïve", "secret plan"}
+var personal = []string{"192.0.2.10", "example-help", "corp-chat-room", "Build notes", "naïve", "secret plan"}
 
 func TestFillInstructions_ClaudeMdAndMemoryReads(t *testing.T) {
 	for name, text := range map[string]string{"claudeMd": claudeMdReminder, "read": readAttachment} {
@@ -87,7 +87,7 @@ func TestWrite_InstructionsFilledByDefault(t *testing.T) {
 		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &line); err != nil {
 			t.Fatal(err)
 		}
-		has := bytes.Contains(out.Bytes(), []byte("whitewater-github"))
+		has := bytes.Contains(out.Bytes(), []byte("example-help"))
 		if has != raw || !raw && line.Cortex.Redactions["instructions"] != 2 {
 			t.Errorf("raw=%v: file text there %v, redactions %v", raw, has, line.Cortex.Redactions)
 		}

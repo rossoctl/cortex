@@ -20,8 +20,8 @@ import (
 
 // THE NAMES AND HOSTS LISTS (#1921 A2), ported from claude-record's redactor (its names and hosts
 // lists, with the encoding and name-splitting fixes of its #41):
-//   - ~/.cortex/redact-names.txt: other people's names, one full name per line ("Yoav Katz",
-//     "Katz, Yoav", "Dana Levi (IBM Research)", "<dana@x.com> Dana Levi", "Yoav Katz/Haifa/IBM").
+//   - ~/.cortex/redact-names.txt: other people's names, one full name per line ("Noam Sela",
+//     "Sela, Noam", "Dana Levi (IBM Research)", "<dana@x.com> Dana Levi", "Noam Sela/Haifa/IBM").
 //     A "#" starts a comment;
 //   - ~/.cortex/redact-hosts.txt: internal domains, one per line, added to HostSuffixes
 //     ("lab.example.com", "https://a.b.com:8443/x" and "*.a.b.com" are taken as their domain).
@@ -180,8 +180,8 @@ func splitName(s string) []string {
 
 var nameNotes = regexp.MustCompile(`\([^)]*(?:\)|$)|<[^>]*(?:>|$)`)
 
-// namePartLists returns a name's parts, first name first: "Yoav Katz" gives [[Yoav Katz]];
-// "Katz, Yoav" gives [[Yoav Katz] [Katz Yoav]]. Not part of the name: an address-book suffix
+// namePartLists returns a name's parts, first name first: "Noam Sela" gives [[Noam Sela]];
+// "Sela, Noam" gives [[Noam Sela] [Sela Noam]]. Not part of the name: an address-book suffix
 // ("/Haifa/IBM"), and a note in parentheses or an email in angle brackets, wherever they are.
 func namePartLists(name string) [][]string {
 	name = strings.SplitN(name, "/", 2)[0]
