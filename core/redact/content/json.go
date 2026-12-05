@@ -204,14 +204,61 @@ func isPairLabel(s string) bool {
 	return len(s) <= 64 && len(strings.Fields(s)) <= 4
 }
 
-// pairKey is the first of labels that names a secret, or "".
-func (j *jsonScan) pairKey(labels []string) string {
-	for _, l := range labels {
-		if j.key(l).named {
-			return l
-		}
+// pairKeys are the labels that name a secret, the one whose rule takes the most first, whatever
+// the labels' order: a cookie's name (its value is a list of pairs), then a password's (the widest
+// rule), then another secret word's (token, key), then one only namedSecret checks (a seed
+// phrase, a TOTP seed). Of equal ones, the first. A value is read under each in turn until one
+// finds a secret in it: a single cookie's value is one bare value, not pairs, and its sibling
+// names it ({"name":"auth_token","type":"cookie","value":...}), and a seed phrase under a "token"
+// sibling still gets the seed-phrase check. So the result does not depend on the labels' order.
+//
+// Only the first label of each kind is kept. A kind is everything a value's reading branches on:
+// a cookie's rule (it does not look at the name), or the tier, with namedSecret's check for the
+// name (namedSecretKind) and whether it names an application's own secret (ownedSecretName), which
+// keyedValue falls back to when the tier's own check fails. So "token" and "secret_recovery_phrase"
+// are two kinds, and two labels of one kind read a value the same way. Duplicate keys are valid
+// JSON, so without this an object of n labels and n values would cost n×n (from the bot review).
+// A scalar value is read at most 33 times: the cookie's kind, and 4 tiers × 4 checks × 2. A value
+// that is a JSON document is read once, under the first label, so nesting does not multiply it.
+func (j *jsonScan) pairKeys(labels []string) []string {
+	type ranked struct {
+		label string
+		rank  int
 	}
-	return ""
+	var out []ranked
+	seen := map[int]bool{}
+	for _, l := range labels {
+		if !j.key(l).named {
+			continue
+		}
+		r, kind := 0, 0
+		switch t := nameTier(l); {
+		case isCookieName(l):
+			r, kind = 3, -1 // one kind: a cookie's rule does not look at the name
+		default:
+			switch t {
+			case tierPassword:
+				r = 2
+			case tierSecret, tierKey:
+				r = 1
+			}
+			kind = int(t)*8 + namedSecretKind(l)*2
+			if ownedSecretName(l) {
+				kind++
+			}
+		}
+		if seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		out = append(out, ranked{l, r})
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].rank > out[b].rank })
+	keys := make([]string, len(out))
+	for i, r := range out {
+		keys[i] = r.label
+	}
+	return keys
 }
 
 // literal is a string value in a document: doc[start:end], quotes included, and its key.
@@ -288,12 +335,27 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if !top.obj {
 				repl = j.array(doc, top, depth, repl)
 			}
-			if k := j.pairKey(top.labels); len(top.values) > 0 {
+			if len(top.values) > 0 {
+				keys := j.pairKeys(top.labels)
 				for _, l := range top.values {
-					if k != "" {
-						l.key = k // the name its sibling gives it
+					if len(keys) == 0 {
+						repl = j.value(doc, l, depth, repl)
+						continue
 					}
-					repl = j.value(doc, l, depth, repl)
+					tries := keys
+					if j.nested(doc, l, depth) {
+						// A value that is a JSON document is read as one, under its top-ranked
+						// label only: each further label would read the whole document again,
+						// and nested values would multiply that by their depth (from the review).
+						tries = keys[:1]
+					}
+					for _, k := range tries {
+						l.key = k // the name its sibling gives it
+						n := len(repl)
+						if repl = j.value(doc, l, depth, repl); len(repl) > n {
+							break
+						}
+					}
 				}
 			}
 			expectKey = false
@@ -397,6 +459,17 @@ func hasKey(m map[string]bool, k string) bool { _, ok := m[k]; return ok }
 func (j *jsonScan) skipped(n int) {
 	j.st.SkippedBinary++
 	j.st.SkippedBinaryBytes += n
+}
+
+// nested reports whether value reads l as a JSON document of its own (a JSON string holding
+// JSON), by the same test value applies.
+func (j *jsonScan) nested(doc string, l literal, depth int) bool {
+	raw := doc[l.start+1 : l.end-1]
+	if isBinaryDataURI(raw) || len(raw) >= minBinaryGuard && isBinaryBase64(raw) {
+		return false
+	}
+	text := decodeJSONString(raw)
+	return depth < maxJSONDepth && looksLikeJSONContainer(text) && json.Valid([]byte(text))
 }
 
 // value redacts one string value, adding its replacement to repl when it changed.
