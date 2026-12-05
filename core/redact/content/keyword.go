@@ -43,8 +43,8 @@ const valueChars = "[^\\s'\"`,;&(){}\\[\\]<>\\\\]"
 // body): they are outside the value, and kept. Group 6 is a value in braces, kept whole: ODBC's
 // "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one. A quoted
 // name may close a subscript ("]") before the assignment: os.environ["API_TOKEN"] = "x",
-// $config['db_password'] = 'x'.
-var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["']\]?)?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
+// $config['db_password'] = 'x'. The name may end in one "@" word: DB_PASS_1@PRIMARY=x.
+var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_-]+)?)(?:\\?["']\]?)?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
 	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` +
 	valueChars + `+)|(\{[^{}"'\\\r\n]+\}))`)
 
@@ -261,6 +261,62 @@ func keywordStart(text string, p int) int {
 
 func isNameByte(c byte) bool { return isTokenByte(c) || c == '.' }
 
+// atWordEnd is the end of an "@" and a word after a name that ends at end, where an assignment
+// follows them, or end: DB_PASS_1@PRIMARY=..., a password for one of several hosts, is one name,
+// as JSON reads it as a key. The word has no dot, so an address (pass@example.com: ...) is not a
+// name. Nor is the eval metric (passMetricAt). keywordPattern and RedactCutKey's
+// assignmentAtEnd take the same "@" word.
+func atWordEnd(text string, end int) int {
+	if end >= len(text) || text[end] != '@' {
+		return end
+	}
+	e := end + 1
+	for e < len(text) && e-end <= 64 && isTokenByte(text[e]) {
+		e++
+	}
+	if e == end+1 || !assignmentAt(text, e) {
+		return end
+	}
+	s := end
+	for s > 0 && end-s < 64 && isNameByte(text[s-1]) {
+		s--
+	}
+	if passMetricAt(text[s:e], assignmentByte(text, e)) {
+		return end
+	}
+	return e
+}
+
+// passMetricAt reports whether name, "pass", an "@" and a word, assigned with op, is the eval
+// metric and not a password's name: pass@1, pass@k, pass@n whatever follows, and any "pass@word"
+// given with ":" (PASS@ONE: <model>, pass@sample: <run>). "PASS@PRIMARY=<pw>", an environment
+// line, is a password's.
+func passMetricAt(name string, op byte) bool {
+	w, ok := strings.CutPrefix(strings.ToLower(name), "pass@")
+	if !ok {
+		return false
+	}
+	return isDigits(w) || w == "k" || w == "n" || op != '='
+}
+
+// assignmentByte is the assignment's first byte after a name ending at i (as assignmentAt reads
+// it), or 0.
+func assignmentByte(text string, i int) byte {
+	if i < len(text) && text[i] == '\\' {
+		i++
+	}
+	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
+		i++
+	}
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+		i++
+	}
+	if i < len(text) {
+		return text[i]
+	}
+	return 0
+}
+
 // rescanBudgetPer is how many times its own length a run of rescanned text may be scanned
 // again (findKeywords): enough for URLs nested 4 deep.
 const rescanBudgetPer = 4
@@ -291,6 +347,7 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		for end < len(text) && end-p < 128 && isNameByte(text[end]) {
 			end++
 		}
+		end = atWordEnd(text, end)
 		nameRunEnd = end
 		if !assignmentAt(text, end) {
 			continue

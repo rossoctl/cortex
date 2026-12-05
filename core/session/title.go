@@ -888,16 +888,26 @@ func between(s, open, closing string) string {
 // escape, a zero-width or format character, or a combining mark inside it. They run again after
 // the fold, and a key the final clip cuts short is replaced too.
 func sanitizeTitle(s string) string {
-	s = strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || model.IsControlRune(r) })
-	if s == "" {
+	t := strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || model.IsControlRune(r) })
+	if t == "" {
 		return ""
 	}
+	// An escape the trim would cut off is kept: the rules read its leftover ("P1" before a key)
+	// as an escape's, and the fold drops the ESC anyway. Not one that ANSILen reads (a CSI, an
+	// OSC): kept, the squeeze and the probe would skip it whole, a CSI's final letter with it
+	// ("ESC[1p" + "assword="), where with the ESC trimmed the rules read the text as main did.
+	if k := len(s) - len(t); k > 0 && s[k-1] == 0x1b && content.ANSILen(s[k-1:]) == 0 {
+		t = s[k-1:]
+	} else if k > 1 && s[k-2] == 0xc2 && s[k-1] >= 0x80 && s[k-1] <= 0x9f {
+		t = s[k-2:]
+	}
+	s = t
 	sq, cut := squeezeSpace(s, titleRawBytes, titleScanBytes)
 	raw, _ := titleRedactor.StringSkipping(sq)
 	if cut {
 		raw = content.RedactCutWord(raw)
 	}
-	t := foldTitleTo(raw, titleWindow)
+	t = foldTitleTo(raw, titleWindow)
 	t, _ = titleRedactor.StringSkipping(t)
 	return clipTitleRunes(t)
 }
@@ -940,7 +950,10 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		// the key. A run keeps its first control rune and its first sequence, so a run of
 		// sequences cannot fill the window either.
 		if k := content.ANSILen(s[i:]); k > 0 {
-			if !(lastCtl && lastSeq) {
+			// Except a CSI whose final byte starts a key: "ESC[1g" + "hp_...". Dropped as the run's
+			// second one, it would take the key's first letter with it, and the rules would never
+			// see the prefix.
+			if !(lastCtl && lastSeq) || content.KeyPrefixAt(s[i+k-1:]) {
 				flush()
 				if b.Len()+k > n {
 					return b.String(), true
