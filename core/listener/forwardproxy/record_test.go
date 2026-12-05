@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rossoctl/cortex/core/listener/egressallow"
+	"github.com/rossoctl/cortex/core/listener/skiphost"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -403,4 +405,138 @@ func TestRecord_StoreOffStillRecords(t *testing.T) {
 			t.Errorf("Status = %d, want 421", o.o.Status)
 		}
 	})
+}
+
+// An empty-body POST keeps its Content-Length: 0 and no Transfer-Encoding
+// upstream: net/http hands a zero-length body to the handler as http.NoBody,
+// and wrapping that in the byte counter would turn every empty-body
+// POST/PUT/PATCH into a chunked request no upstream asked for.
+func TestRecord_EmptyBodyPostKeepsZeroContentLength(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	var (
+		gotCL int64
+		gotTE []string
+	)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCL = r.ContentLength
+		gotTE = r.TransferEncoding
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(backend.Close)
+
+	proxyURL := interceptProxy(t, store, nil, nil)
+	resp, err := recordProxyClient(t, proxyURL).Post(backend.URL+"/x", "text/plain", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("answer = %d, want 200", resp.StatusCode)
+	}
+	if gotCL != 0 {
+		t.Errorf("backend ContentLength = %d, want 0", gotCL)
+	}
+	if len(gotTE) != 0 {
+		t.Errorf("backend TransferEncoding = %v, want none", gotTE)
+	}
+}
+
+// A CONNECT the egress allow list refuses after admission still gets its one
+// Record: Tunnel set, the refusal's 403 and code, and no dial address — the
+// refusal precedes any dial.
+func TestRecord_EgressAllowRefusedConnect(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	allow, err := egressallow.New([]string{"on.test:443"})
+	if err != nil {
+		t.Fatalf("egressallow.New: %v", err)
+	}
+	b := newRecordBinding()
+	proxyURL := interceptProxy(t, store, b, func(s *Server) {
+		s.EgressAllow = allow
+	})
+	raw, _, resp := interceptConnect(t, proxyURL, "off.test:443")
+	_ = raw.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("CONNECT answered %d, want 403", resp.StatusCode)
+	}
+
+	outs := b.awaitOutcomes(t, 1)
+	if got := len(b.snapshot()); got != 1 {
+		t.Fatalf("Record was called %d times, want exactly 1", got)
+	}
+	o := outs[0].o
+	if !o.Tunnel || o.Intercepted {
+		t.Errorf("Tunnel/Intercepted = %v/%v, want true/false", o.Tunnel, o.Intercepted)
+	}
+	if o.Status != http.StatusForbidden {
+		t.Errorf("Status = %d, want 403", o.Status)
+	}
+	if o.Code != "destination_denied" {
+		t.Errorf("Code = %q, want destination_denied", o.Code)
+	}
+	if o.DialAddr != "" {
+		t.Errorf("DialAddr = %q, want empty: the refusal precedes the dial", o.DialAddr)
+	}
+}
+
+// A skip_hosts CONNECT gets no session rows, but its outcome is still owed:
+// one Record at the tunnel's close, with the bytes it carried.
+func TestRecord_SkipHostsConnectRecords(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = echo.Close() })
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(c, c); _ = c.Close() }()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(echo.Addr().String())
+	skip, err := skiphost.New([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("skiphost.New: %v", err)
+	}
+	b := newRecordBinding()
+	proxyURL := interceptProxy(t, store, b, func(s *Server) {
+		s.SkipHosts = skip
+	})
+	raw, _, resp := interceptConnect(t, proxyURL, echo.Addr().String())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	if _, err := raw.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(raw, buf); err != nil {
+		t.Fatalf("read the echo: %v", err)
+	}
+	_ = raw.Close()
+
+	outs := b.awaitOutcomes(t, 1)
+	if got := len(b.snapshot()); got != 1 {
+		t.Fatalf("Record was called %d times, want exactly 1", got)
+	}
+	o := outs[0].o
+	if !o.Tunnel || o.Intercepted {
+		t.Errorf("Tunnel/Intercepted = %v/%v, want true/false", o.Tunnel, o.Intercepted)
+	}
+	if o.Status != http.StatusOK {
+		t.Errorf("Status = %d, want 200", o.Status)
+	}
+	if !strings.Contains(o.DialAddr, ":"+port) {
+		t.Errorf("DialAddr = %q, want it to name the tunnel port %s", o.DialAddr, port)
+	}
+	if o.BytesUp != 4 || o.BytesDown != 4 {
+		t.Errorf("bytes = %d up / %d down, want 4 / 4", o.BytesUp, o.BytesDown)
+	}
 }

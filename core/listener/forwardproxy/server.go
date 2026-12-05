@@ -530,7 +530,9 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// BytesUp for the request's outcome (#2089): counted as the body enters the
 	// pipeline, so the figure is the client's own bytes whether a plugin buffers
 	// or rewrites them, or nothing reads the body at all.
-	if r.Body != nil {
+	// http.NoBody stays unwrapped: the transport reads it as "no body" only in that
+	// exact type, and a wrapper around it turns an empty-body POST into chunked.
+	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = bodycount.Wrap(r.Body, &pctx.RequestBytes)
 	}
 	// The request's one audit outcome (#2089), recorded on every exit an
