@@ -539,15 +539,18 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// exchange's, or the refusal's where pctx.StatusCode is still zero: refusal
 	// paths leave it zero on purpose, so the Finisher keeps reading the refusal
 	// as a denial.
-	var outboundNote any // what the tunnel's Outbound returned, nil off a tunnel
-	var gotAddr string   // the address the direct dial used
+	var outboundNote any               // what the tunnel's Outbound returned, nil off a tunnel
+	var gotAddr atomic.Pointer[string] // the address the direct dial used; atomic: GotConn can fire on the dialing goroutine
 	defer func() {
 		_, _, onTunnel := tunnelFrom(r.Context())
 		status := pctx.StatusCode
 		if status == 0 {
 			status = refusalStatus(r)
 		}
-		addr := gotAddr
+		addr := ""
+		if p := gotAddr.Load(); p != nil {
+			addr = *p
+		}
 		if onTunnel {
 			addr = tunnelAddrOf(r.Context())
 		}
@@ -959,9 +962,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		// stands.
 		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
 			GotConn: func(i httptrace.GotConnInfo) {
-				if gotAddr == "" {
-					gotAddr = i.Conn.RemoteAddr().String()
-				}
+				a := i.Conn.RemoteAddr().String()
+				gotAddr.CompareAndSwap(nil, &a)
 			},
 		}))
 	}

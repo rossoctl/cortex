@@ -242,6 +242,70 @@ func TestRecord_DecryptedRequestsOnInterceptedTunnel(t *testing.T) {
 	}
 }
 
+// An Intercept-refused CONNECT keeps its outcome: one Record with Tunnel set,
+// the refusal's status and code, and the address the core had checked.
+func TestRecord_InterceptRefusedConnect(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	b := newRecordBinding()
+	b.intercept = func(http.ResponseWriter, *http.Request, string, int, string) (pipeline.Tunnel, bool) {
+		return nil, false // answers nothing: the core writes the 403
+	}
+	proxyURL := interceptProxy(t, store, b, nil)
+	raw, _, resp := interceptConnect(t, proxyURL, "example.test:443")
+	_ = raw.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("CONNECT answered %d, want the core's 403", resp.StatusCode)
+	}
+	outs := b.awaitOutcomes(t, 1)
+	if len(b.snapshot()) != 1 {
+		t.Fatalf("Record was called %d times, want exactly 1", len(b.snapshot()))
+	}
+	o := outs[0].o
+	if !o.Tunnel || o.Intercepted {
+		t.Errorf("Tunnel/Intercepted = %v/%v, want true/false", o.Tunnel, o.Intercepted)
+	}
+	if o.Status != http.StatusForbidden {
+		t.Errorf("Status = %d, want 403", o.Status)
+	}
+	if o.Code != "intercept_refused" {
+		t.Errorf("Code = %q, want intercept_refused", o.Code)
+	}
+	if o.DialAddr == "" {
+		t.Errorf("DialAddr is empty, want the address the core had checked")
+	}
+}
+
+// A binding that answered a refused CONNECT itself sets the outcome's Status,
+// but not its Code: the core never ran refuse, so there is no refusal code to
+// read, and the driver's own answer is the only attribution it gets.
+func TestRecord_InterceptRefusedConnectWithBindingAnswer(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	b := newRecordBinding()
+	b.intercept = func(w http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+		http.Error(w, "the binding's own answer", http.StatusTeapot)
+		return nil, false
+	}
+	proxyURL := interceptProxy(t, store, b, nil)
+	raw, _, resp := interceptConnect(t, proxyURL, "example.test:443")
+	_ = raw.Close()
+	if resp.StatusCode != http.StatusTeapot {
+		t.Fatalf("CONNECT answered %d, want the binding's 418", resp.StatusCode)
+	}
+	outs := b.awaitOutcomes(t, 1)
+	o := outs[0].o
+	if o.Status != http.StatusTeapot {
+		t.Errorf("Status = %d, want the binding's 418", o.Status)
+	}
+	if o.Code != "" {
+		t.Errorf("Code = %q, want empty: refuse never ran, so no code exists", o.Code)
+	}
+	if !o.Tunnel {
+		t.Errorf("Tunnel = false, want true")
+	}
+}
+
 // A request Admit refused gets no Record: the driver already wrote its own
 // line for the cap.
 func TestRecord_AdmitRefusalRecordsNothing(t *testing.T) {
