@@ -346,10 +346,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// lands in a log file.
 		slog.Info("forward-proxy: CONNECT destination refused by egress allow list",
 			"host", pipeline.SanitizeLogValue(host))
-		status := refuse(w, r, action, nil)
-		// The CONNECT's one audit outcome (#2089): this return never reaches a
-		// tunnel close, so the outcome is recorded here, beside the deny row.
-		recordOutcome(r, pipeline.RequestOutcome{Status: status, Tunnel: true})
+		refuse(w, r, action, nil)
 		return
 	}
 
@@ -406,10 +403,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// surfaces this as one failed tool call rather than a
 			// transport break. Falls through to plain HTTP-level
 			// rejection for non-MCP traffic.
-			status := refuse(w, r, action, pctx)
-			// The CONNECT's one audit outcome (#2089): this return never
-			// reaches a tunnel close, so the outcome is recorded here.
-			recordOutcome(r, pipeline.RequestOutcome{Status: status, Tunnel: true})
+			refuse(w, r, action, pctx)
 			return
 		}
 	}
@@ -857,11 +851,6 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	markBridged(tl)
-	// The tunnel's own outcome is its requests' from here on (#2089, B4): only
-	// they Record. Set only now, so a CONNECT that failed before this point —
-	// the dial, the origin's certificate, the guest's TLS — still records its
-	// own outcome, with no decrypted request to carry it.
-	tl.noRecord = true
 	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
 	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc, dialTarget), s.BridgedIdleTimeout)
 	// The guest side is done. The tunnel's upstream goes with it: a later
