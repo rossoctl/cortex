@@ -67,15 +67,18 @@ path), in any script; in Chinese or Japanese text, only where it stands apart fr
 characters around it. The local user, host and display name are those of the account Cortex runs as: you,
 for "cortex service" and a Cortex you start yourself. If Cortex runs under another account
 (a container, sudo, a shared server), your user and host names are not matched; put your
-name in redact-names.txt. Cloud project and account ids in a call's path and model id
-(Vertex, Bedrock) become markers too.
-Other people's names and more internal domains come from two lists in ~/.cortex, one entry
-per line, UTF-8 (or UTF-16 with a byte-order mark): redact-names.txt ("Dana Levi", "Levi,
-Dana") and redact-hosts.txt ("corp.example.com"). CORTEX_REDACT_NAMES and CORTEX_REDACT_HOSTS
-add entries, comma-separated. A list that cannot be read stops the export.
+name and login in that account's redact-names.txt. Cloud project and account ids in a call's
+path and model id (Vertex, Bedrock) become markers too.
+Other people's names and more internal domains come from two lists in the ~/.cortex folder of
+the account Cortex runs under, one entry per line, UTF-8 (or UTF-16 with a byte-order mark):
+redact-names.txt ("Dana Levi", "Levi, Dana", a login such as "jdoe") and redact-hosts.txt
+("corp.example.com"). Cortex reads them, not this command, so edit the lists, not this
+command's environment. A list that cannot be read stops the export.
 
-Personal instruction files the agent sent along (CLAUDE.md, MEMORY.md, memory files) keep
-their header lines, but their content is replaced with filler of the same length.
+Personal instruction files that Claude Code attaches to a request itself (CLAUDE.md,
+MEMORY.md and memory files, in its system reminders) keep their header lines, but their
+content is replaced with filler of the same length. A file the agent reads or writes with a
+tool is part of the work and is kept.
 
 --raw exports the content as it was recorded, secrets included. It is for a file that
 never leaves this machine.

@@ -22,10 +22,14 @@ import (
 // lists, with the encoding and name-splitting fixes of its #41):
 //   - ~/.cortex/redact-names.txt: other people's names, one full name per line ("Yoav Katz",
 //     "Katz, Yoav", "Dana Levi (IBM Research)", "<dana@x.com> Dana Levi", "Yoav Katz/Haifa/IBM").
-//     A "#" starts a comment. CORTEX_REDACT_NAMES adds names, comma-separated;
+//     A "#" starts a comment;
 //   - ~/.cortex/redact-hosts.txt: internal domains, one per line, added to HostSuffixes
 //     ("lab.example.com", "https://a.b.com:8443/x" and "*.a.b.com" are taken as their domain).
-//     An entry with no dot is ignored, with a warning. CORTEX_REDACT_HOSTS adds domains.
+//     An entry with no dot is ignored, with a warning.
+//
+// The lists are read by the process that runs the export, Cortex itself, from the home of the
+// account it runs under; no environment variable adds to them (from the review: one set on the
+// export command never reached Cortex, and was silently ignored).
 //
 // A list file is UTF-8, with or without a byte-order mark, or UTF-16 or UTF-32 with one (Windows
 // PowerShell 5 writes UTF-16). Anything else, or a NUL in the text (UTF-16 without a mark), is an
@@ -123,14 +127,11 @@ func decode32(b []byte, big bool) (string, error) {
 	return sb.String(), nil
 }
 
-// listed returns an env var's comma-separated values and a list file's lines, comments ("#"
-// to the line's end) removed.
-func listed(envVar, path string) ([]string, error) {
-	values := strings.Split(os.Getenv(envVar), ",")
+// listed returns a list file's lines, comments ("#" to the line's end) and blank lines removed.
+func listed(path string) ([]string, error) {
 	lines, err := readListFile(path)
-	values = append(values, lines...)
 	var out []string
-	for _, v := range values {
+	for _, v := range lines {
 		if i := strings.IndexByte(v, '#'); i >= 0 {
 			v = v[:i]
 		}
@@ -275,6 +276,17 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 				for _, f := range joinedForms(parts) {
 					anyCase[f] = true
 				}
+			}
+			// A one-word entry written in lowercase is a login or a handle ("jdoe"), not a name
+			// that is also a word: it is matched in any case, as written too (from the review:
+			// only Jdoe and JDOE were, so "ping jdoe" kept it).
+			if r, _ := utf8.DecodeRuneInString(parts[0]); len(parts) == 1 && unicode.IsLower(r) {
+				for _, f := range apostropheForms(parts[0]) {
+					if f != "" {
+						anyCase[f] = true
+					}
+				}
+				continue
 			}
 			for _, p := range parts {
 				for _, f := range apostropheForms(p) {
@@ -447,6 +459,12 @@ func nameBoundaryBefore(s string, i int, match string) bool {
 	if r, ok := escapedRuneBefore(s, i); ok {
 		return !isWordRune(r)
 	}
+	// A URL escape before it is the byte it stands for: "q=Dana%20Levi" has a space before Levi,
+	// not the digit 0 (from the review). An escaped byte of a longer UTF-8 letter continues it.
+	if i >= 3 && s[i-3] == '%' && isHexByte(s[i-2]) && isHexByte(s[i-1]) {
+		b := unhex(s[i-2])<<4 | unhex(s[i-1])
+		return b < 0x80 && !isWordRune(rune(b))
+	}
 	r, _ := utf8.DecodeLastRuneInString(s[:i])
 	if !isWordRune(r) {
 		return true
@@ -470,6 +488,21 @@ func nameBoundaryBefore(s string, i int, match string) bool {
 		}
 	}
 	return false
+}
+
+func isHexByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// unhex is a hex digit's value; c is one (isHexByte).
+func unhex(c byte) byte {
+	switch {
+	case c <= '9':
+		return c - '0'
+	case c >= 'a':
+		return c - 'a' + 10
+	}
+	return c - 'A' + 10
 }
 
 func nameBoundaryAfter(s string, j int) bool {
@@ -502,15 +535,15 @@ func contractionAfter(s string, j int) bool {
 	return false
 }
 
-// loadLists reads the names and hosts lists from dir (the Cortex directory) and the env vars.
-// A hosts entry that is no domain is left out with a warning.
+// loadLists reads the names and hosts lists from dir (the Cortex directory). A hosts entry that
+// is no domain is left out with a warning.
 func loadLists(dir string) (names, hostSuffixes []string, err error) {
 	warn := func(msg string) { slog.Warn("contentexport: " + msg) }
-	names, err = listed("CORTEX_REDACT_NAMES", filepath.Join(dir, namesFile))
+	names, err = listed(filepath.Join(dir, namesFile))
 	if err != nil {
 		return nil, nil, err
 	}
-	hosts, err := listed("CORTEX_REDACT_HOSTS", filepath.Join(dir, hostsFile))
+	hosts, err := listed(filepath.Join(dir, hostsFile))
 	if err != nil {
 		return nil, nil, err
 	}

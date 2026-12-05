@@ -26,8 +26,7 @@ const (
 
 // call appends one model call (request and response, each with its capture) to id.
 // testConfig is the identity config the tests export with: a user and a host in no test's text,
-// and an empty list folder, so no test reads this machine's own names or lists (main_test.go
-// clears the CORTEX_REDACT_* variables).
+// and an empty list folder, so no test reads this machine's own names or lists.
 func testConfig(t *testing.T) IdentityConfig {
 	t.Helper()
 	return IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: t.TempDir()}

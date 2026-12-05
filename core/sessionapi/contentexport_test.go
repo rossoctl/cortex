@@ -48,12 +48,9 @@ func contentExportServer(t *testing.T) *httptest.Server {
 }
 
 // contentExportServerWithLists is contentExportServer with its redact lists read from listDir,
-// and none of this machine's user, host, lists or CORTEX_REDACT_* variables.
+// and none of this machine's user, host or lists.
 func contentExportServerWithLists(t *testing.T, listDir string) *httptest.Server {
 	t.Helper()
-	for _, v := range []string{"CORTEX_REDACT_NAMES", "CORTEX_REDACT_HOSTS"} {
-		t.Setenv(v, "")
-	}
 	root := t.TempDir()
 	a, err := archive.Open(root)
 	if err != nil {
