@@ -142,6 +142,20 @@ func TestSanitizeTitle_ACSIThatOpensTheTitle(t *testing.T) {
 			t.Errorf("%q\n -> %q, still holds the password", in, got)
 		}
 	}
+	// From the review of that fix: a title that opens with an SGR glued to a key (leak 1 at the
+	// title's start, the commonest shape of a colored key), with or without blanks before it,
+	// is read with the ESC put back too.
+	key := fakeGitHubKey()
+	for _, in := range []string{
+		"\x1b[31m" + key,
+		"\x1b[0mtoken" + key,
+		"  \x1b[1;31m" + key,
+		"\t\x1b[38;2;10;20;30m" + key,
+	} {
+		if got := sanitizeTitle(in); strings.Contains(got, "GGGGGGGG") {
+			t.Errorf("%q\n -> %q, still holds the key", in, got)
+		}
+	}
 	// The escapes the trim must still keep: a DCS whose leftover is glued to a key.
 	if got := sanitizeTitle("\x1bP1ghp_" + strings.Repeat("G", 36) + "\x1b\\"); strings.Contains(got, "GGGGGGGG") {
 		t.Errorf("a DCS that opens the title: %q", got)
