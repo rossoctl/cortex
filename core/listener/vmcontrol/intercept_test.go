@@ -183,7 +183,7 @@ func outboundRequest(path string) *http.Request {
 }
 
 func newTunnelForTest(cache *CredCache, port int) *vmTunnel {
-	return &vmTunnel{sid: "sid-a", host: "api.test", port: port, cache: cache, injected: map[string]bool{}}
+	return &vmTunnel{sid: "sid-a", host: "api.test", port: port, cache: cache, injected: map[string]injectedCred{}}
 }
 
 // Outbound sets every listed header, deletes the guest's Authorization first,
