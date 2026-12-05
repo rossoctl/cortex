@@ -89,6 +89,13 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, `{"error":`+string(msg)+`}`, http.StatusBadRequest)
 			return
 		}
+		if errors.Is(err, contentexport.ErrListFile) && !cw.wrote {
+			// A redact list that cannot be read stops the export: said, with the file and why,
+			// so the person can fix it.
+			msg, _ := json.Marshal(err.Error())
+			jsonError(w, `{"error":`+string(msg)+`}`, http.StatusInternalServerError)
+			return
+		}
 		if !cw.wrote {
 			jsonError(w, `{"error":"archive read failed"}`, http.StatusInternalServerError)
 			return
