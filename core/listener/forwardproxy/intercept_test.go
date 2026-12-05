@@ -49,6 +49,31 @@ func interceptProxy(t *testing.T, store *session.Store, b pipeline.Binding, conf
 	return ts.URL
 }
 
+// interceptProxyPipeline is interceptProxy over a caller-chosen plugin list,
+// so a test can assert on the outcome a request's Finisher saw.
+func interceptProxyPipeline(t *testing.T, store *session.Store, b pipeline.Binding, plugins []pipeline.Plugin, configure func(*Server)) (proxyURL string) {
+	t.Helper()
+	p, err := plugintesting.BuildPipeline(plugins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{
+		OutboundPipeline: pipeline.NewHolder(p),
+		Sessions:         store,
+		Client:           &http.Client{Transport: &http.Transport{Proxy: nil}},
+	}
+	if configure != nil {
+		configure(srv)
+	}
+	ts := httptest.NewUnstartedServer(srv.Handler())
+	if b != nil {
+		bindAll(b)(ts.Config)
+	}
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
 // fakeTunnel is a test Tunnel: a leaf from its own ephemeral CA, roots it is
 // handed, and an Outbound that counts and allows. refuse, when set, answers
 // the request itself and reports ok false.
@@ -510,6 +535,39 @@ func TestIntercept_DecryptedRequestsRideTheTunnelsConnection(t *testing.T) {
 	}
 }
 
+// A decrypted request on an intercepted tunnel never hops: the hop's gateway
+// would replace the tunnel's own verified connection and skip its rules, so
+// the request rides the tunnel even with a Hop configured (#2388 review).
+func TestIntercept_HopNeverTakesATunneledRequest(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	origin := newInterceptOrigin(t, nil)
+	tun, guestRoots := newTunnelFor(t, origin.roots)
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return tun, true
+		},
+	}
+	hop := NewHop("127.0.0.1:1", hopTestToken) // nothing listens there
+	hop.ready.Store(true)
+	proxyURL := interceptProxy(t, store, b, func(s *Server) { s.Hop = hop })
+	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	r := guestGet(t, tc, origin.url+"/a")
+	body, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("decrypted answer = %d %q, want 200 ok: the request went to the hop, not the tunnel", r.StatusCode, body)
+	}
+	if n := tun.outbound.Load(); n != 1 {
+		t.Errorf("Outbound ran %d times, want 1", n)
+	}
+}
+
 // A decrypted request that meets a 3xx is handed to the guest as-is: the
 // tunnel's client never follows the redirect, so the credential headers the
 // pipeline injected on the original path are not re-sent on another one.
@@ -555,8 +613,46 @@ func TestIntercept_RedirectIsAnsweredNotFollowed(t *testing.T) {
 	}
 }
 
+// An upstream that drops the connection after a request does not strand the
+// tunnel: the next decrypted request dials a fresh connection that verifies
+// against the tunnel's roots, and the guest never sees the internal dial
+// state (#2388 review).
+func TestIntercept_UpstreamDropRedialsVerified(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	origin := newInterceptOrigin(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Connection", "close") // the origin hangs up each time
+		_, _ = w.Write([]byte("ok"))
+	})
+	tun, guestRoots := newTunnelFor(t, origin.roots)
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return tun, true
+		},
+	}
+	proxyURL := interceptProxy(t, store, b, nil)
+	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	for _, path := range []string{"/a", "/b"} {
+		r := guestGet(t, tc, origin.url+path)
+		body, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusOK || string(body) != "ok" {
+			t.Fatalf("GET %s: answer %d %q, want 200 ok — the dropped upstream stranded the tunnel", path, r.StatusCode, body)
+		}
+	}
+	if n := origin.accepts.Load(); n < 2 {
+		t.Errorf("the origin took %d TCP connections, want at least 2: no fresh connection was dialed", n)
+	}
+}
+
 // Outbound returning ok false is the answer: the guest gets the tunnel's own
-// response and the origin serves nothing.
+// response, the origin serves nothing, and the row records the refusal as a
+// delivered answer (the 426 rule), not as a failed exchange (#2388 review).
 func TestIntercept_OutboundRefusalAnswersAndSendsNothing(t *testing.T) {
 	store := session.New(0, 0, 0)
 	defer store.Close()
@@ -571,7 +667,8 @@ func TestIntercept_OutboundRefusalAnswersAndSendsNothing(t *testing.T) {
 			return tun, true
 		},
 	}
-	proxyURL := interceptProxy(t, store, b, func(s *Server) {
+	fin := &outcomeRecorder{}
+	proxyURL := interceptProxyPipeline(t, store, b, []pipeline.Plugin{fin}, func(s *Server) {
 		s.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
 	})
 	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
@@ -590,6 +687,10 @@ func TestIntercept_OutboundRefusalAnswersAndSendsNothing(t *testing.T) {
 	}
 	if n := tun.outbound.Load(); n != 1 {
 		t.Errorf("Outbound ran %d times, want 1", n)
+	}
+	if got := fin.seen(); got.FinalAction != pipeline.OutcomeAllow || got.StatusCode != http.StatusForbidden {
+		t.Errorf("outcome = %v/%d, want allow/403 — a tunnel refusal is a policy answer, not a failed exchange",
+			got.FinalAction, got.StatusCode)
 	}
 }
 

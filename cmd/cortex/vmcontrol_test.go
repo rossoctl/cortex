@@ -341,14 +341,15 @@ func TestResolveCredentialSettings(t *testing.T) {
 		t.Errorf("explicit token file: %v, %+v", err, cc.Creds)
 	}
 
-	// The timeout and none TTL parse; the none TTL clamps to 5-300 s.
+	// The timeout and none TTL parse; the none TTL passes through as read,
+	// and NewCredClient clamps it to 5-300 s.
 	cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test",
 		envCredentialsTimeout, "7", envNoneTTL, "1"))
-	if err != nil || cc.Creds.Timeout != 7*time.Second || cc.Creds.NoneTTL != 5*time.Second {
-		t.Errorf("timeout 7, none ttl 1: %+v, %v; want 7 s and the 5 s clamp", cc.Creds, err)
+	if err != nil || cc.Creds.Timeout != 7*time.Second || cc.Creds.NoneTTL != 1*time.Second {
+		t.Errorf("timeout 7, none ttl 1: %+v, %v; want 7 s and 1 s as read", cc.Creds, err)
 	}
-	if cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envNoneTTL, "999")); err != nil || cc.Creds.NoneTTL != 300*time.Second {
-		t.Errorf("none ttl 999: %+v, %v; want the 300 s clamp", cc.Creds, err)
+	if cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envNoneTTL, "999")); err != nil || cc.Creds.NoneTTL != 999*time.Second {
+		t.Errorf("none ttl 999: %+v, %v; want 999 s as read", cc.Creds, err)
 	}
 	for _, bad := range []string{"0", "-1", "abc"} {
 		if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envNoneTTL, bad)); err == nil || !strings.Contains(err.Error(), envNoneTTL) {

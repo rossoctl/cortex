@@ -162,7 +162,6 @@ func TestCredLookupRequestShape(t *testing.T) {
 	}
 }
 
-// The token file is read once at construction; a read failure then is a
 // expiresAt is optional: absent or null means the credential does not lapse
 // (moca's own client parses it the same way).
 func TestCredLookupExpiresAtOptional(t *testing.T) {
@@ -185,6 +184,7 @@ func TestCredLookupExpiresAtOptional(t *testing.T) {
 	}
 }
 
+// The token file is read once at construction; a read failure then is a
 // construction error.
 func TestCredClientTokenFileReadOnce(t *testing.T) {
 	cs := newCredServer(t)

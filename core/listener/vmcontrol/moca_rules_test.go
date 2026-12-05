@@ -3,6 +3,7 @@ package vmcontrol
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -414,6 +415,29 @@ func TestAdmitRefusesHTTP2(t *testing.T) {
 		t.Errorf("X-Moca-Egress-Error = %q, want %q", got, CodeBadRequest)
 	}
 	// The audit line is ServeHTTP's to emit; the HTTP/1.0 test above pins it.
+}
+
+// The decrypted-request rules (origin-form, TRACE/TRACK) are moca's rules for
+// its own intercepted tunnels. A request another feature decrypted — r.TLS
+// set, no intercepted tunnel on the context — is not the driver's to police
+// and must pass Admit (#2388 review).
+func TestAdmitDecryptedRulesNeedAnInterceptedTunnel(t *testing.T) {
+	reg, _ := newVMStackWithLimits(t, Limits{MaxRequestsPerSession: 100})
+	registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg.mu.Lock()
+	b := reg.vms[vmKey{ConnKey(1), "vm-a"}]
+	reg.mu.Unlock()
+	if b == nil {
+		t.Fatal("no binding registered")
+	}
+	for _, method := range []string{http.MethodGet, http.MethodTrace, "TRACK"} {
+		r := httptest.NewRequest(method, "http://elsewhere.test/x", nil)
+		r.RequestURI = "http://elsewhere.test/x" // absolute form, as sent
+		r.TLS = &tls.ConnectionState{}           // decrypted, but not by this driver
+		if _, ok := b.Admit(httptest.NewRecorder(), r, "elsewhere.test"); !ok {
+			t.Errorf("Admit(%s, decrypted but not on a tunnel) = false, want true", method)
+		}
+	}
 }
 
 // A plain (non-TLS, non-CONNECT) request to a port that holds a credential is

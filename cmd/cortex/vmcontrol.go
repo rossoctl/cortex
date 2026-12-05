@@ -307,7 +307,7 @@ func credFileDefault(getenv func(string) string, name, def string, mustExist boo
 
 // resolveCredentialSettings reads the credential settings with the URL set:
 // the file defaults under CREDENTIALS_DIRECTORY, the timeout (default 3 s)
-// and the none TTL (default 60 s, clamped 5-300 s).
+// and the none TTL (default 60 s; NewCredClient clamps it to 5-300 s).
 func resolveCredentialSettings(getenv func(string) string, cc *controlConfig) error {
 	var err error
 	cc.Creds = vmcontrol.CredentialSettings{
@@ -322,12 +322,6 @@ func resolveCredentialSettings(getenv func(string) string, cc *controlConfig) er
 	}
 	if cc.Creds.NoneTTL, err = positiveSeconds(getenv, envNoneTTL, defaultNoneTTL); err != nil {
 		return err
-	}
-	if cc.Creds.NoneTTL < 5*time.Second {
-		cc.Creds.NoneTTL = 5 * time.Second
-	}
-	if cc.Creds.NoneTTL > 300*time.Second {
-		cc.Creds.NoneTTL = 300 * time.Second
 	}
 	cc.MocaCACertFile = credFileDefault(getenv, envCACertFile, credDirCACert, false)
 	cc.MocaCAKeyFile = credFileDefault(getenv, envCAKeyFile, credDirCAKey, false)

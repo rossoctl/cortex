@@ -83,6 +83,34 @@ func TestCredCache_TTLClamp(t *testing.T) {
 	}
 }
 
+// A successful reply's TTL is clamped like a not-found one: the wire can say
+// zero, negative or huge, and the entry never outlives 300 s nor lapses early
+// (#2388 review).
+func TestCredCache_OkReplyTTLClamp(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ttl  time.Duration
+		want time.Duration
+	}{
+		{"zero raises to 5s", 0, 5 * time.Second},
+		{"negative raises to 5s", -30 * time.Second, 5 * time.Second},
+		{"over the cap lowers to 300s", 1000 * time.Second, 300 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, clock := newTestCache(t, func(context.Context, string, string) ([]Credential, time.Duration, error) {
+				return []Credential{{Name: "n", Port: 443}}, tc.ttl, nil
+			})
+			if _, err := c.Get(context.Background(), "s1", "example.com"); err != nil {
+				t.Fatal(err)
+			}
+			e := c.entry(t, "s1", "example.com")
+			if got := e.expires.Sub(clock.t); got != tc.want {
+				t.Fatalf("TTL = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCredCache_EarliestExpiresAtLowersTTL(t *testing.T) {
 	c, clock := newTestCache(t, nil)
 	c.lookup = func(context.Context, string, string) ([]Credential, time.Duration, error) {
