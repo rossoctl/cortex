@@ -258,13 +258,17 @@ func TestMint_IssuerWarningIsOncePerProcess(t *testing.T) {
 // fixedExpiryCASource is a CASource whose CA carries a caller-chosen NotAfter, so a
 // test can present an aging issuer without waiting a year.
 type fixedExpiryCASource struct {
-	t        *testing.T
-	notAfter time.Time
-	cert     *x509.Certificate
-	key      crypto.Signer
+	t         *testing.T
+	notAfter  time.Time
+	notBefore time.Time // zero → a year back
+	cert      *x509.Certificate
+	key       crypto.Signer
 }
 
 func (f *fixedExpiryCASource) Issuer() (*x509.Certificate, crypto.Signer) {
+	if f.notBefore.IsZero() {
+		f.notBefore = time.Now().Add(-365 * 24 * time.Hour)
+	}
 	if f.cert == nil {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -273,7 +277,7 @@ func (f *fixedExpiryCASource) Issuer() (*x509.Certificate, crypto.Signer) {
 		tmpl := &x509.Certificate{
 			SerialNumber:          big.NewInt(2),
 			Subject:               pkix.Name{CommonName: "authbridge-tls-bridge-ca"},
-			NotBefore:             time.Now().Add(-365 * 24 * time.Hour),
+			NotBefore:             f.notBefore, // zero handled below: a year back
 			NotAfter:              f.notAfter,
 			IsCA:                  true,
 			KeyUsage:              x509.KeyUsageCertSign,
@@ -295,4 +299,65 @@ func (f *fixedExpiryCASource) Issuer() (*x509.Certificate, crypto.Signer) {
 func (f *fixedExpiryCASource) CACertPEM() []byte {
 	crt, _ := f.Issuer()
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: crt.Raw})
+}
+
+// --- MinterOpts.ClampNotAfter / RefuseInvalidIssuer (bound tunnels) ---
+
+// ClampNotAfter caps the leaf's NotAfter at the issuer CA's, so a bound tunnel
+// never presents a leaf that outlives the chain it rides on.
+func TestMint_ClampNotAfter(t *testing.T) {
+	caNotAfter := time.Now().Add(2 * time.Hour)
+	src := &fixedExpiryCASource{t: t, notAfter: caNotAfter}
+	m := NewMinter(src, MinterOpts{LeafTTL: 24 * time.Hour, ClampNotAfter: true})
+	cert, err := m.GetCertificateForHost("example.com")
+	if err != nil {
+		t.Fatalf("GetCertificateForHost: %v", err)
+	}
+	// x509 validity truncates to whole seconds, so compare against the CA's
+	// NotAfter rather than to it: the leaf must not outlive the CA.
+	if cert.Leaf.NotAfter.After(caNotAfter) || cert.Leaf.NotAfter.Before(time.Now()) {
+		t.Errorf("leaf NotAfter %v, want it clamped to the CA's %v", cert.Leaf.NotAfter, caNotAfter)
+	}
+}
+
+// Without the clamp the leaf keeps its own (longer) validity.
+func TestMint_NoClampByDefault(t *testing.T) {
+	src := &fixedExpiryCASource{t: t, notAfter: time.Now().Add(2 * time.Hour)}
+	m := NewMinter(src, MinterOpts{LeafTTL: 24 * time.Hour})
+	cert, err := m.GetCertificateForHost("example.com")
+	if err != nil {
+		t.Fatalf("GetCertificateForHost: %v", err)
+	}
+	if cert.Leaf.NotAfter.Before(time.Now().Add(24 * time.Hour)) {
+		t.Errorf("leaf NotAfter %v was clamped without ClampNotAfter", cert.Leaf.NotAfter)
+	}
+}
+
+// RefuseInvalidIssuer turns the expiring-CA warning into a hard error, so a
+// driver that must not serve from a dead CA fails the mint instead.
+func TestMint_RefuseInvalidIssuer(t *testing.T) {
+	var logbuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	for _, tc := range []struct {
+		name      string
+		notBefore time.Time
+	}{
+		{"CA expired yesterday", time.Now().Add(-365 * 24 * time.Hour)},
+		{"CA not valid yet", time.Now().Add(24 * time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &fixedExpiryCASource{t: t, notAfter: time.Now().Add(-24 * time.Hour)}
+			src.notBefore = tc.notBefore
+			m := NewMinter(src, MinterOpts{RefuseInvalidIssuer: true})
+			if _, err := m.GetCertificateForHost("example.com"); err == nil {
+				t.Error("mint with an invalid issuer CA succeeded, want an error")
+			}
+		})
+	}
+	if got := logbuf.String(); got != "" {
+		t.Errorf("refused mints must not also warn:\n%s", got)
+	}
 }
