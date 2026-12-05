@@ -56,6 +56,8 @@ func TestHostEgressBuiltinConfig(t *testing.T) {
 	for _, read := range []string{envResolver, envPermitCIDRs, envIdleTimeout, envRespHeaderTimeout} {
 		env[read] = "x"
 	}
+	env["MOCA_EGRESS_FUTURE"] = "x" // still unread: the warning's subject
+
 	var log bytes.Buffer
 	restore := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
@@ -64,8 +66,11 @@ func TestHostEgressBuiltinConfig(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("got ok=%v, %v; want the built-in config", ok, err)
 	}
-	if !strings.Contains(log.String(), "vars=["+envCredentialsURL+"]") {
-		t.Errorf("no warning names only the unread %s: %s", envCredentialsURL, log.String())
+	if !strings.Contains(log.String(), "vars=[MOCA_EGRESS_FUTURE]") {
+		t.Errorf("no warning names only the unread MOCA_EGRESS_FUTURE: %s", log.String())
+	}
+	if strings.Contains(log.String(), envCredentialsURL) {
+		t.Errorf("warning names %s, which the driver reads: %s", envCredentialsURL, log.String())
 	}
 	for _, read := range []string{envResolver, envPermitCIDRs, envIdleTimeout, envRespHeaderTimeout} {
 		if strings.Contains(log.String(), read) {
@@ -117,12 +122,19 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	}
 	defer notify.Close()
 
+	// The credentials URL needs a readable token file now that the driver
+	// reads it (#2088); a placeholder one, no lookup happens in this test.
+	tokenFile := filepath.Join(dir, "egress-token")
+	if err := os.WriteFile(tokenFile, []byte("test-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c := startChildEnv(t, os.Args[0], []string{
 		runMainEnv + "=main",
 		envControlSock + "=" + ctrlPath,
 		envControlUIDs + "=" + strconv.Itoa(os.Getuid()),
 		envEgressAllow + "=api.github.com:443",
 		envCredentialsURL + "=https://creds.test",
+		envCredentialsTokenFile + "=" + tokenFile,
 		"NOTIFY_SOCKET=" + notifyPath,
 	})
 	ready := make(chan string, 1)
@@ -187,8 +199,8 @@ func TestHostEgressStartsFromEnvironment(t *testing.T) {
 	if !strings.Contains(out, "drain=false") {
 		t.Errorf("the shutdown is not logged as drain=false:\n%s", out)
 	}
-	if !strings.Contains(out, envCredentialsURL) {
-		t.Errorf("no warning names the unread %s from the real environment:\n%s", envCredentialsURL, out)
+	if strings.Contains(out, envCredentialsURL) {
+		t.Errorf("warning names %s, which the driver reads:\n%s", envCredentialsURL, out)
 	}
 	var byDesign []string
 	for _, w := range []string{"pipeline has no plugins", "VENDOR LIST"} {

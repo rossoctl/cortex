@@ -17,6 +17,11 @@ import (
 // for everything a VM sends.
 func startVMControl(cfg controlConfig, fp *forwardproxy.Server) vmControlServer {
 	reg := vmcontrol.NewRegistry(fp, vmcontrol.NewJSONSink(os.Stdout), cfg.Limits)
+	// Credentials (#2088): the token is read and the URL validated here, so
+	// a broken setting fails the boot rather than the first lookup.
+	if err := reg.SetCredentials(cfg.Creds); err != nil {
+		fatalf("vm control: credentials: %v", err)
+	}
 	srv, err := vmcontrol.NewServer(cfg.Socket, cfg.AllowedUIDs, reg)
 	if err != nil {
 		fatalf("vm control: %v", err)
