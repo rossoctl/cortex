@@ -23,14 +23,37 @@ var egressCodes = map[string]bool{
 	codeUpstreamUnreachable:              true,
 }
 
-// refusalCodeKey is the context key refuse stores a refusal's code under.
+// refusalCodeKey is the context key refuse stores a refusal's answer under.
 type refusalCodeKey struct{}
+
+// refusalAnswer is what refuse stored on the request: the violation's code and
+// the status the client actually got. The status differs from the violation's
+// own when a binding's Refusal reshaped the answer.
+type refusalAnswer struct {
+	code   string
+	status int
+}
 
 // refusalCode returns the code of the violation refuse wrote for r, or "" when
 // r never went through refuse.
 func refusalCode(r *http.Request) string {
-	code, _ := r.Context().Value(refusalCodeKey{}).(string)
-	return code
+	a, _ := refusalAnswerOf(r)
+	return a.code
+}
+
+// refusalStatus returns the status refuse wrote for r, or 0 when r never went
+// through refuse. The outcome builder reads it where pctx.StatusCode is still
+// zero, which is every refusal path: those leave it zero on purpose, so the
+// Finisher's OutcomeFromContext keeps reading the refusal as a denial.
+func refusalStatus(r *http.Request) int {
+	a, _ := refusalAnswerOf(r)
+	return a.status
+}
+
+// refusalAnswerOf is the answer refuse stored for r, if any.
+func refusalAnswerOf(r *http.Request) (refusalAnswer, bool) {
+	a, ok := r.Context().Value(refusalCodeKey{}).(refusalAnswer)
+	return a, ok
 }
 
 // refuse writes the refusal a to w for r and returns the status it wrote —
@@ -50,17 +73,24 @@ func refuse(w http.ResponseWriter, r *http.Request, a pipeline.Action, pctx *pip
 		v.Code = "denied"
 	}
 	a.Violation = &v
-	// Replace r in place so the code reaches the caller's r: the outcome builder in
-	// #2089 reads it after the handler returns.
-	*r = *r.WithContext(context.WithValue(r.Context(), refusalCodeKey{}, v.Code))
+	status := refuseWritten(w, r, a, pctx)
+	// Replace r in place so the answer reaches the caller's r: the outcome builder
+	// in #2089 reads it after the handler returns.
+	*r = *r.WithContext(context.WithValue(r.Context(), refusalCodeKey{}, refusalAnswer{code: v.Code, status: status}))
+	return status
+}
+
+// refuseWritten is refuse's writing half: it puts the answer on w and returns
+// the status it wrote.
+func refuseWritten(w http.ResponseWriter, r *http.Request, a pipeline.Action, pctx *pipeline.Context) int {
 	if b, ok := pipeline.BindingFrom(r.Context()); ok {
 		shaped := b.Refusal(a, requestHost(r))
 		httpx.WriteRejection(w, shaped)
 		status, _, _ := shaped.Violation.Render()
 		return status
 	}
-	if egressCodes[v.Code] {
-		w.Header().Set(headerEgressError, v.Code)
+	if egressCodes[a.Violation.Code] {
+		w.Header().Set(headerEgressError, a.Violation.Code)
 	}
 	if pctx != nil {
 		httpx.WriteRejectionForRequest(w, a, pctx)

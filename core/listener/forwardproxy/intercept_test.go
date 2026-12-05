@@ -85,6 +85,9 @@ type fakeTunnel struct {
 	// inject, when set, is what Outbound sets on the request, standing in
 	// for a driver's credential headers.
 	inject map[string]string
+	// note, when set, is what Outbound returns, standing in for a driver's
+	// audit note (#2089).
+	note any
 }
 
 func (f *fakeTunnel) TLS() pipeline.TunnelTLS {
@@ -105,7 +108,7 @@ func (f *fakeTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool
 	for name, value := range f.inject {
 		r.Header.Set(name, value)
 	}
-	return nil, true
+	return f.note, true
 }
 
 // interceptOrigin is a TLS origin whose certificate comes from a fresh

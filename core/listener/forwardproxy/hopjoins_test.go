@@ -41,7 +41,7 @@ func serveBridged(s *Server, tl *tunnelLog, path string) int {
 	req.Host = "example.com"
 	req.Header.Set(session.ClaudeCodeSessionHeader, "sess-1")
 	rec := httptest.NewRecorder()
-	s.bridgedHandler("example.com:443", tl, nil, nil).ServeHTTP(rec, req)
+	s.bridgedHandler("example.com:443", tl, nil, nil, "").ServeHTTP(rec, req)
 	return rec.Code
 }
 
