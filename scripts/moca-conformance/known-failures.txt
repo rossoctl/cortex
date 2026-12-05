@@ -15,7 +15,6 @@ inner_host_mismatch_421 # #2089
 credential_injected_placeholder_overwritten # #2089
 credential_revoked_mid_connection_401 # #2089
 credential_selected_by_path_prefix # #2089
-lookup_error_503_no_dial # #2089
 upstream_dropped_after_injection_502 # #2089
 
 # net/http answers its Host header, which carries userinfo, 400 before the

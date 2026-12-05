@@ -154,15 +154,20 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 	} else if r.TLS == nil && r.Method != http.MethodConnect && b.creds != nil {
 		// A plain request to a port that holds a credential for this host
 		// would carry the credential's secret in the clear: refuse it, dial
-		// nothing. A lookup error does not refuse — no credential, no rule.
-		if creds, err := b.creds.Get(r.Context(), b.sid, host); err == nil {
-			if port := plainRequestPort(r); port != 0 {
-				for _, c := range creds {
-					if c.Port == port {
-						w.Header().Set("Connection", "close")
-						httpx.WriteRejection(w, mocaRefusal(http.StatusForbidden, CodePlaintextCredential, host))
-						return pipeline.Caller{}, false
-					}
+		// nothing. A lookup error is an unknown credential state, which is
+		// never a tunnel either (moca I5): refuse 503, dial nothing.
+		creds, err := b.creds.Get(r.Context(), b.sid, host)
+		if err != nil {
+			w.Header().Set("Connection", "close")
+			httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeCredentialUnavailable, host))
+			return pipeline.Caller{}, false
+		}
+		if port := plainRequestPort(r); port != 0 {
+			for _, c := range creds {
+				if c.Port == port {
+					w.Header().Set("Connection", "close")
+					httpx.WriteRejection(w, mocaRefusal(http.StatusForbidden, CodePlaintextCredential, host))
+					return pipeline.Caller{}, false
 				}
 			}
 		}

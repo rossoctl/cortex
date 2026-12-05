@@ -441,15 +441,10 @@ func TestAdmitDecryptedRulesNeedAnInterceptedTunnel(t *testing.T) {
 }
 
 // A plain (non-TLS, non-CONNECT) request to a port that holds a credential is
-// refused 403 plaintext_credential and nothing is dialed; a lookup error does
-// not refuse it — no credential, no rule (#2088 T7).
+// refused 403 plaintext_credential and nothing is dialed; a lookup error
+// refuses 503 credential_unavailable and nothing is dialed — an unknown
+// credential state is never a tunnel (moca I5, #2088 T7).
 func TestPlainRequestWithCredentialRefused(t *testing.T) {
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer origin.Close()
-	host := strings.TrimPrefix(origin.URL, "http://")
-
 	reg, sink := newVMStackWithLimits(t, Limits{})
 	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
 	reg.mu.Lock()
@@ -482,20 +477,23 @@ func TestPlainRequestWithCredentialRefused(t *testing.T) {
 		t.Errorf("audit status = %d, want 403", e.Status)
 	}
 
-	// A lookup error must not refuse the plain request: it passes through to
-	// the origin unchanged.
+	// A lookup error refuses 503 credential_unavailable and nothing is
+	// dialed, so an unresolvable host proves it.
 	b.creds = fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
 		return nil, 0, fmt.Errorf("control plane down")
 	})
 	c2 := guest(t, addr)
 	defer func() { _ = c2.Close() }()
-	fmt.Fprintf(c2, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	fmt.Fprint(c2, "GET http://no-such-host.test/y HTTP/1.1\r\nHost: no-such-host.test\r\n\r\n")
 	resp2, err := http.ReadResponse(bufio.NewReader(c2), nil)
 	if err != nil {
 		t.Fatalf("read second response: %v", err)
 	}
 	defer func() { _ = resp2.Body.Close() }()
-	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("lookup-error status = %d, want 200 (passed through)", resp2.StatusCode)
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("lookup-error status = %d, want 503", resp2.StatusCode)
+	}
+	if got := resp2.Header.Get("X-Moca-Egress-Error"); got != "credential_unavailable" {
+		t.Errorf("X-Moca-Egress-Error = %q, want credential_unavailable", got)
 	}
 }
