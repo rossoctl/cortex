@@ -3,6 +3,7 @@ package forwardproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -725,12 +726,13 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 	// Verify the upstream BEFORE the guest gets its 200: a TLS handshake with the
 	// tunnel's roots. No request is sent.
 	tc := t.TLS()
-	uconn := tls.Client(upstream, &tls.Config{
+	tlsCfg := &tls.Config{
 		ServerName: hostOnly(r.Host),
 		RootCAs:    tc.RootCAs,
 		NextProtos: tc.NextProtos,
 		MinVersion: tc.MinVersion,
-	})
+	}
+	uconn := tls.Client(upstream, tlsCfg)
 	_ = uconn.SetDeadline(time.Now().Add(connectDialTimeout))
 	if herr := uconn.Handshake(); herr != nil {
 		_ = upstream.Close()
@@ -744,6 +746,23 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	_ = uconn.SetDeadline(time.Time{})
+	// redial replaces the tunnel's upstream connection when the origin drops
+	// it: the same guarded dial, verified with the same roots, so a fresh leg
+	// never runs behind the tunnel's rules.
+	redial := func() (*tls.Conn, error) {
+		c, derr, _ := s.dialUpstream(dialTarget, false, nil)
+		if derr != nil {
+			return nil, derr
+		}
+		uc := tls.Client(c, tlsCfg)
+		_ = uc.SetDeadline(time.Now().Add(connectDialTimeout))
+		if herr := uc.Handshake(); herr != nil {
+			_ = c.Close()
+			return nil, herr
+		}
+		_ = uc.SetDeadline(time.Time{})
+		return uc, nil
+	}
 
 	clientConn, brw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
@@ -796,12 +815,48 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	markBridged(tl)
-	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl), s.BridgedIdleTimeout)
-	// The verify connection carries no request: until #2088 gives the tunnel its
-	// own upstream connection, a decrypted request rides one of the proxy's own
-	// clients (s.Client, or the bridge's when the request is bridge-marked).
+	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
+	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc), s.BridgedIdleTimeout)
+	// The guest side is done. The tunnel's upstream goes with it: a later
+	// decrypted request never rides a leg the tunnel's rules did not cover.
+	uc.CloseIdleConnections()
 	_ = uconn.Close()
 	tl.finish()
+}
+
+// tunnelUpstreamClient is the one-connection-at-a-time client of an
+// intercepted tunnel: every decrypted request of the connection rides the TLS
+// connection its CONNECT handshaked, so the tunnel's RootCAs stay the verify
+// on that leg (#2088). When the origin drops that connection, redial supplies
+// the next one — the same guarded dial, verified with the same roots.
+// headerTimeout is the server's own response-header ceiling for its
+// re-origination client; zero keeps it unset, as on the default client.
+func tunnelUpstreamClient(conn *tls.Conn, redial func() (*tls.Conn, error), headerTimeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		MaxConnsPerHost:       1,
+		MaxIdleConnsPerHost:   1,
+		ForceAttemptHTTP2:     false,
+		ResponseHeaderTimeout: headerTimeout,
+	}
+	var mu sync.Mutex
+	tr.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if conn != nil {
+			c := conn
+			conn = nil
+			return c, nil
+		}
+		return redial()
+	}
+	// The server's own client answers a 3xx as-is (server.go); a decrypted
+	// request must not re-send its injected credentials on a redirected path.
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // interceptAnswer records the status a binding's Intercept wrote, so the rows
@@ -826,6 +881,33 @@ func (a *interceptAnswer) Write(p []byte) (int, error) {
 		a.status = http.StatusOK
 	}
 	return a.ResponseWriter.Write(p)
+}
+
+// tunnelKey carries a bound tunnel and its one-connection upstream client on
+// the context of each request the tunnel decrypts. serveOutbound reads them
+// back (#2088).
+type tunnelKey struct{}
+
+type tunnelCtx struct {
+	t      Tunnel
+	client *http.Client
+}
+
+func withTunnel(ctx context.Context, t Tunnel, client *http.Client) context.Context {
+	return context.WithValue(ctx, tunnelKey{}, tunnelCtx{t: t, client: client})
+}
+
+func tunnelFrom(ctx context.Context) (Tunnel, *http.Client, bool) {
+	v, ok := ctx.Value(tunnelKey{}).(tunnelCtx)
+	return v.t, v.client, ok
+}
+
+// TunnelFrom reports the intercepted tunnel the request arrived on, when it
+// arrived on one (#2088). A driver's Binding reads it to apply rules only to
+// its own intercepted connections.
+func TunnelFrom(ctx context.Context) (Tunnel, bool) {
+	t, _, ok := tunnelFrom(ctx)
+	return t, ok
 }
 
 // enableKeepalive turns on TCP keepalive with a 30s probe interval on

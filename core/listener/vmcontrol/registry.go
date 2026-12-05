@@ -86,6 +86,16 @@ type Registry struct {
 	fp     *forwardproxy.Server
 	sink   AuditSink
 	limits Limits
+	// creds is the credential control plane client (#2088), set by
+	// SetCredentials before any VM registers; nil = credentials off.
+	creds *CredClient
+	// credCache wraps creds (#2088 T5); SetCredentials builds it with the
+	// client. Unregister drops a session's entries from it.
+	credCache *CredCache
+	// itls is the interception TLS pieces (#2088 T6): the leaf minter over
+	// moca's CA and the upstream roots. SetCredentials builds it; nil until
+	// then, which keeps every CONNECT an opaque tunnel.
+	itls *interceptTLS
 
 	now func() time.Time
 
@@ -112,6 +122,31 @@ func NewRegistry(fp *forwardproxy.Server, sink AuditSink, limits Limits) *Regist
 		fp: fp, sink: sink, limits: limits, now: time.Now,
 		vms: map[vmKey]*vmBinding{}, sessions: map[string]*sessionRequests{},
 	}
+}
+
+// SetCredentials arms the driver's credential lookup (#2088): the settings
+// reach the driver's construction path here. It validates them and reads the
+// token file and moca's CA pair once, so a broken setting — the URL without a
+// usable leaf CA among them — is a construction error and fails the boot.
+// Call it before Register; a zero URL means credentials stay off.
+func (r *Registry) SetCredentials(s CredentialSettings) error {
+	if s.URL == "" {
+		return nil
+	}
+	c, err := NewCredClient(s)
+	if err != nil {
+		return err
+	}
+	itls, err := newInterceptTLS(s)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.creds = c
+	r.credCache = NewCredCache(c)
+	r.itls = itls
+	return nil
 }
 
 // vmKey is one binding's key: the control connection that registered it, and
@@ -142,7 +177,7 @@ func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte,
 		r.mu.Unlock()
 		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
 	}
-	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID))
+	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID), r.credCache, r.itls)
 	r.vms[k] = b
 	r.mu.Unlock()
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close
@@ -163,7 +198,9 @@ func (r *Registry) Unregister(owner ConnKey, vmID string) error {
 	b := r.vms[k]
 	delete(r.vms, k)
 	if b != nil {
-		r.release(b.sid)
+		if r.release(b.sid) && r.credCache != nil {
+			r.credCache.DropSession(b.sid)
+		}
 	}
 	r.mu.Unlock()
 	if b != nil {
@@ -206,13 +243,18 @@ func (r *Registry) acquire(sid string) *sessionRequests {
 }
 
 // release drops one registered VM's hold on sid's request count. With the
-// last one, the count starts its sessionIdle. Caller holds r.mu.
-func (r *Registry) release(sid string) {
-	if s := r.sessions[sid]; s != nil {
-		if s.vms--; s.vms == 0 {
-			s.idleSince = r.now()
-		}
+// last one, the count starts its sessionIdle, and it reports true so the
+// caller can drop the session's credential cache. Caller holds r.mu.
+func (r *Registry) release(sid string) bool {
+	s := r.sessions[sid]
+	if s == nil {
+		return false
 	}
+	if s.vms--; s.vms == 0 {
+		s.idleSince = r.now()
+		return true
+	}
+	return false
 }
 
 // sessionRequests is one session's request count, shared by its VMs' bindings.

@@ -51,6 +51,10 @@ type Binding interface {
 type Tunnel interface {
 	// TLS is the configuration for both legs of the connection.
 	TLS() TunnelTLS
+	// Outbound runs on each decrypted request after the outbound pipeline, as
+	// the last step before the upstream send. When ok is false, it has answered
+	// w and the core sends nothing.
+	Outbound(w http.ResponseWriter, r *http.Request) (note any, ok bool)
 }
 
 // TunnelTLS is the TLS configuration of one Tunnel: both legs, the guest's and

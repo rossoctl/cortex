@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,9 +28,13 @@ type vmBinding struct {
 	srv      *http.Server
 	requests *sessionRequests // shared with the session's other VMs
 	// tunnel, when set, is what Intercept returns: the seam this package's
-	// tests use until the credential client makes Intercept decide per caller
-	// (PR P2, #2088).
+	// tests use to hand a binding a ready-made Tunnel.
 	tunnel pipeline.Tunnel
+	// creds and itls are the credential cache and TLS pieces SetCredentials
+	// armed (#2088). Both nil = credentials off: Intercept leaves every
+	// CONNECT an opaque tunnel, today's behavior.
+	creds *CredCache
+	itls  *interceptTLS
 
 	// mu guards aborted and the live-set join below it.
 	mu      sync.Mutex
@@ -37,11 +42,11 @@ type vmBinding struct {
 	live    sync.WaitGroup // in-flight request wrappers
 }
 
-func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests) *vmBinding {
+func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests, creds *CredCache, itls *interceptTLS) *vmBinding {
 	b := &vmBinding{
 		vmID: vmID, sid: sid,
 		inner: fp.Handler(), sink: sink,
-		requests: requests,
+		requests: requests, creds: creds, itls: itls,
 	}
 	b.ln = newTrackedListener(ln, maxConns, idle, b.refuseConn)
 	// ReadHeaderTimeout matches bootstrap's (also gosec G112). Together with
@@ -122,7 +127,84 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 		httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
 		return pipeline.Caller{}, false
 	}
+	// The decrypted-request rules of #2088 T7, scoped to this driver's own
+	// intercepted tunnels: r.TLS is set on every request the proxy decrypted,
+	// including one the general tls_bridge feature took, and those are not
+	// moca's to police. A plain VM request or a CONNECT carries no TLS state.
+	if _, onTunnel := forwardproxy.TunnelFrom(r.Context()); onTunnel {
+		// Origin-form only: the request-target as the guest spelled it
+		// (RequestURI) must start with a slash. r.URL's scheme and host are
+		// already the core's rewrite here, so they say nothing about the
+		// target's form.
+		if !strings.HasPrefix(r.RequestURI, "/") {
+			w.Header().Set("Connection", "close")
+			httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
+			return pipeline.Caller{}, false
+		}
+		// No method that echoes the request back to the guest.
+		if r.Method == http.MethodTrace || strings.EqualFold(r.Method, "TRACK") {
+			w.Header().Set("Connection", "close")
+			httpx.WriteRejection(w, mocaRefusal(http.StatusMethodNotAllowed, CodeBadRequest, host))
+			return pipeline.Caller{}, false
+		}
+		// An intercepted connection never upgrades: the core must not start a
+		// WebSocket on one. Non-intercepted VM connections keep the deliberate
+		// forwarding (#1488).
+		dropTunnelUpgrade(r.Header)
+	} else if r.TLS == nil && r.Method != http.MethodConnect && b.creds != nil {
+		// A plain request to a port that holds a credential for this host
+		// would carry the credential's secret in the clear: refuse it, dial
+		// nothing. A lookup error is an unknown credential state, which is
+		// never a tunnel either (moca I5): refuse 503, dial nothing.
+		creds, err := b.creds.Get(r.Context(), b.sid, host)
+		if err != nil {
+			w.Header().Set("Connection", "close")
+			httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeCredentialUnavailable, host))
+			return pipeline.Caller{}, false
+		}
+		if port := plainRequestPort(r); port != 0 {
+			for _, c := range creds {
+				if c.Port == port {
+					w.Header().Set("Connection", "close")
+					httpx.WriteRejection(w, mocaRefusal(http.StatusForbidden, CodePlaintextCredential, host))
+					return pipeline.Caller{}, false
+				}
+			}
+		}
+	}
 	return pipeline.Caller{SessionID: b.sid}, true
+}
+
+// dropTunnelUpgrade removes the Upgrade pair stripMocaHeaders kept: on an
+// intercepted connection the core must not key its WebSocket forwarding on it.
+func dropTunnelUpgrade(h http.Header) {
+	h.Del("Upgrade")
+	var keep []string
+	for _, v := range h.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if t := strings.TrimSpace(tok); t != "" && !strings.EqualFold(t, "upgrade") {
+				keep = append(keep, t)
+			}
+		}
+	}
+	h.Del("Connection")
+	for _, t := range keep {
+		h.Add("Connection", t)
+	}
+}
+
+// plainRequestPort is the port a plain (non-TLS, non-CONNECT) request is
+// addressed to, or 0 when it does not spell one that parses.
+func plainRequestPort(r *http.Request) int {
+	p := r.URL.Port()
+	if p == "" {
+		return 80
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // guestStrippedHeaders are the client-asserted identity headers a VM guest
@@ -184,18 +266,51 @@ func stripMocaHeaders(h http.Header) {
 // Response is the binding's hook on each upstream answer: it strips the
 // headers the guest must not see from the upstream's copy, X-Moca-Egress-Error
 // among them, so only the proxy's own refusals set that header.
-func (b *vmBinding) Response(_ *http.Request, resp *http.Response) *pipeline.Action {
+func (b *vmBinding) Response(r *http.Request, resp *http.Response) *pipeline.Action {
 	stripMocaHeaders(resp.Header)
+	// No upgrade answer on an intercepted connection: an upstream 1xx there is
+	// a 502, the core closes the body and writes this through Refusal (#2088
+	// T7). A 101 on a non-intercepted connection stays the core's own splice.
+	if _, ok := forwardproxy.TunnelFrom(r.Context()); ok {
+		if resp.StatusCode == http.StatusSwitchingProtocols || (resp.StatusCode >= 100 && resp.StatusCode < 200) {
+			a := mocaRefusal(http.StatusBadGateway, CodeUpstreamUnreachable, auditHost(r.Host))
+			return &a
+		}
+	}
 	return nil
 }
 
-// Intercept is the seam #2088 adds to pipeline.Binding. The moca driver's
-// per-caller interception lands in PR P2 (the credential client, cache and
-// vmTunnel); until then a VM's CONNECT is an opaque tunnel, which is today's
-// behavior.
-func (b *vmBinding) Intercept(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+// Intercept decides an admitted CONNECT (#2088): the session's credentials
+// for the host decide it. A lookup error answers 503 credential_unavailable
+// in moca's shape and nothing is dialed. With no credential for the CONNECT's
+// port the tunnel stays opaque — the core does not consult tls_bridge for it.
+// With one, a CA that is not valid now answers 503 leaf_unavailable here,
+// where the guest has not yet been told 200; past this point a mint failure
+// ends the connection instead.
+func (b *vmBinding) Intercept(w http.ResponseWriter, r *http.Request, host string, port int, _ string) (pipeline.Tunnel, bool) {
 	if b.tunnel != nil {
-		return b.tunnel, true
+		return b.tunnel, true // this package's test seam
+	}
+	if b.creds == nil || b.itls == nil {
+		return nil, true // credentials off: an opaque tunnel, today's behavior
+	}
+	creds, err := b.creds.Get(r.Context(), b.sid, host)
+	if err != nil {
+		httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeCredentialUnavailable, host))
+		return nil, false
+	}
+	for _, c := range creds {
+		if c.Port != port {
+			continue
+		}
+		if _, err := b.itls.minter.GetCertificateForHost(host); err != nil {
+			httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeLeafUnavailable, host))
+			return nil, false
+		}
+		return &vmTunnel{
+			sid: b.sid, host: host, port: port,
+			cache: b.creds, itls: b.itls, injected: map[string]bool{},
+		}, true
 	}
 	return nil, true
 }

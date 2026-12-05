@@ -97,6 +97,11 @@ type Server struct {
 	Shared           pipeline.SharedStore // process-scoped store; set by main, may be nil
 	Client           *http.Client
 
+	// tunnelHeaderTimeout is the ResponseHeaderTimeout of an intercepted
+	// tunnel's one-connection upstream client — the same setting the server's
+	// own client got from WithResponseHeaderTimeout. Zero keeps it unset.
+	tunnelHeaderTimeout time.Duration
+
 	// SkipHosts, when non-nil and matching the request Host, causes
 	// the listener to forward the request as a transparent proxy:
 	// no pipeline run, no session recording. Applies to both HTTP
@@ -384,6 +389,9 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 		Self:             o.self,
 		StampAttribution: o.stamp,
 		UpstreamProxy:    o.parent,
+		// The intercepted-tunnel client re-origination carries the same
+		// response-header ceiling the server's own client was given.
+		tunnelHeaderTimeout: o.responseHeaderTimeout,
 		Client: &http.Client{
 			// No Client.Timeout — Go applies that to the entire
 			// request lifecycle including body read, which kills
@@ -781,9 +789,14 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		}
 	}
 
+	// The intercepted tunnel a decrypted request arrived on, if any. Hoisted
+	// here because the hop decision below must know it: a tunneled request
+	// never hops — the gateway would replace the tunnel's own verified
+	// connection and skip its rules.
+	tun, tclient, onTunnel := tunnelFrom(r.Context())
 	// Hop branch point 2: the gateway records the rows of a request the hop sends.
 	// An origin-form request has no dial target; it stays on the direct path, where client.Do refuses it with a 502.
-	hopped := s.Hop != nil && !skipped && !forwardUpgrade && r.URL.Scheme != "" && r.URL.Host != ""
+	hopped := s.Hop != nil && !onTunnel && !skipped && !forwardUpgrade && r.URL.Scheme != "" && r.URL.Host != ""
 	if !skipped && s.Sessions != nil {
 		sid := s.recordingSessionID(sessionID, r.Header, chain)
 		// Pin this session so the paired response event records into the
@@ -886,7 +899,12 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	}
 
 	client := s.Client
-	if isBridge && s.TLSBridge != nil {
+	// An intercepted tunnel's decrypted request rides the tunnel's own
+	// one-connection client — never s.Client, whose verify knows nothing of the
+	// tunnel's roots, and never the bridge's, which belongs to unbound bridges.
+	if onTunnel {
+		client = tclient
+	} else if isBridge && s.TLSBridge != nil {
 		// No upgrade-specific client, though this one negotiates h2: net/http
 		// pins a WebSocket upgrade to HTTP/1.1 on its own (Request.requiresHTTP1
 		// matches the Connection/Upgrade pair stripForUpstream just normalized
@@ -908,6 +926,21 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	} else {
 		if s.StampAttribution {
 			stampAttribution(r.Header, pctx)
+		}
+		if onTunnel {
+			// The tunnel's rules run LAST, after the pipeline and every plugin
+			// and recorder: the headers they saw are the guest's own, not the
+			// injected ones. ok false: the tunnel answered the guest itself and
+			// nothing is sent. The note return is dropped until #2089 wires it
+			// into Outcome.
+			rec := &interceptAnswer{ResponseWriter: w}
+			if _, ok := tun.Outbound(rec, r); !ok {
+				// The 426 rule: a tunnel refusal (401 revoked, 400 path
+				// confusion, 503 lookup) is a policy answer, and the deferred
+				// RunFinish reads zero StatusCode as OutcomeError.
+				pctx.StatusCode = rec.status
+				return
+			}
 		}
 		resp, err = client.Do(r)
 	}

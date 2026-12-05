@@ -42,6 +42,12 @@ func unreadMocaEnv(environ []string) []string {
 		envMaxConnsPerVM: true, envMaxRequestsPerSession: true,
 		envIdleTimeout: true, envRespHeaderTimeout: true,
 		envResolver: true, envPermitCIDRs: true,
+		// The credential settings are the driver's now (#2088); without
+		// MOCA_EGRESS_CREDENTIALS_URL, resolveControlConfig fails the boot
+		// over any of them, so none reaches this warning unread.
+		envCredentialsURL: true, envCredentialsTokenFile: true, envCredentialsCA: true,
+		envCredentialsTimeout: true, envNoneTTL: true, envCACertFile: true,
+		envCAKeyFile: true, envUpstreamCA: true,
 	}
 	var names []string
 	for _, kv := range environ {
