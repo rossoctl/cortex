@@ -893,10 +893,13 @@ func sanitizeTitle(s string) string {
 		return ""
 	}
 	// An escape the trim would cut off is kept: the rules read its leftover ("P1" before a key)
-	// as an escape's, and the fold drops the ESC anyway. Not one that ANSILen reads (a CSI, an
-	// OSC): kept, the squeeze and the probe would skip it whole, a CSI's final letter with it
-	// ("ESC[1p" + "assword="), where with the ESC trimmed the rules read the text as main did.
-	if k := len(s) - len(t); k > 0 && s[k-1] == 0x1b && content.ANSILen(s[k-1:]) == 0 {
+	// as an escape's, and the fold drops the ESC anyway. One that ANSILen reads (a CSI, an OSC)
+	// is read both ways: first trimmed, as main read it, so a CSI's final letter stays text
+	// ("ESC[1p" + "assword="); then with its ESC put back, as the fold shows it, so a key glued
+	// to it is seen too ("ESC[31m" + a key, the commonest form of a colored key).
+	k := len(s) - len(t)
+	trimmedSeq := k > 0 && s[k-1] == 0x1b && content.ANSILen(s[k-1:]) > 0
+	if k > 0 && s[k-1] == 0x1b && !trimmedSeq {
 		t = s[k-1:]
 	} else if k > 1 && s[k-2] == 0xc2 && s[k-1] >= 0x80 && s[k-1] <= 0x9f {
 		t = s[k-2:]
@@ -904,6 +907,11 @@ func sanitizeTitle(s string) string {
 	s = t
 	sq, cut := squeezeSpace(s, titleRawBytes, titleScanBytes)
 	raw, _ := titleRedactor.StringSkipping(sq)
+	if trimmedSeq {
+		q, _ := squeezeSpace("\x1b"+raw, len(raw)+1, len(raw)+1)
+		withESC, _ := titleRedactor.StringSkipping(q)
+		raw = strings.TrimPrefix(withESC, "\x1b")
+	}
 	if cut {
 		raw = content.RedactCutWord(raw)
 	}
