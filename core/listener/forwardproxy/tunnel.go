@@ -497,7 +497,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// Recorded like the egress-guard refusal: open and close rows, no dial.
 			// The binding wrote its own answer (the interface contract); one that
 			// returned false without writing is broken, and net/http would answer
-			// an implicit 200 — so the core writes the 403 the rows claim.
+			// an implicit 200 — so the core writes the 403 the rows claim. A body
+			// without a WriteHeader already committed net/http's implicit 200, so
+			// the rows record that, and the core writes nothing after it.
 			status := rec.status
 			if status == 0 {
 				status = refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, "intercept_refused",
@@ -705,6 +707,7 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	// A bound CONNECT goes direct: no parent proxy, no dial-fail memo.
+	// shortcut: an intercepted tunnel cannot ride a parent proxy; moca's host dials direct, pass the parent through when a bound host needs one
 	upstream, err, _ := s.dialUpstream(dialTarget, false, nil)
 	if err != nil {
 		var ref *egressguard.Refusal
@@ -803,8 +806,8 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 
 // interceptAnswer records the status a binding's Intercept wrote, so the rows
 // recorded for a refused CONNECT carry the status the client actually got.
-// status stays 0 when the binding wrote nothing; the caller then answers 403
-// itself, because net/http would otherwise send an implicit 200.
+// status stays 0 only when the binding wrote nothing at all; the caller then
+// answers 403 itself, because net/http would otherwise send an implicit 200.
 type interceptAnswer struct {
 	http.ResponseWriter
 	status int
@@ -813,6 +816,16 @@ type interceptAnswer struct {
 func (a *interceptAnswer) WriteHeader(code int) {
 	a.status = code
 	a.ResponseWriter.WriteHeader(code)
+}
+
+// Write records the implicit 200 net/http answers when a binding writes a body
+// without a WriteHeader: the answer is already on the wire, so the caller must
+// not write anything after it.
+func (a *interceptAnswer) Write(p []byte) (int, error) {
+	if a.status == 0 {
+		a.status = http.StatusOK
+	}
+	return a.ResponseWriter.Write(p)
 }
 
 // tunnelKey carries a bound tunnel and its one handshaked upstream connection on
