@@ -973,7 +973,10 @@ For the unreloadable cases, `Status.LastError` names the field(s) that changed a
 `skip_hosts` lists infrastructure destinations — OTel collectors, metrics
 endpoints, log shippers — whose traffic should bypass the plugin pipeline
 **and** session recording entirely. A matched request is forwarded as a
-transparent proxy: no plugin runs, no event is appended.
+transparent proxy: no plugin runs, no event is appended. One exception: a
+matched CONNECT on a bound connection still leaves its one audit event, through
+`Binding.Record` (#2089) — the tunnel's close records it, since no wrapper
+writes a fallback line for that CONNECT.
 
 ```yaml
 listener:
