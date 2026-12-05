@@ -1,6 +1,7 @@
 package forwardproxy
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/rossoctl/cortex/core/listener/httpx"
@@ -22,6 +23,16 @@ var egressCodes = map[string]bool{
 	codeUpstreamUnreachable:              true,
 }
 
+// refusalCodeKey is the context key refuse stores a refusal's code under.
+type refusalCodeKey struct{}
+
+// refusalCode returns the code of the violation refuse wrote for r, or "" when
+// r never went through refuse.
+func refusalCode(r *http.Request) string {
+	code, _ := r.Context().Value(refusalCodeKey{}).(string)
+	return code
+}
+
 // refuse writes the refusal a to w for r and returns the status it wrote —
 // which a binding's Refusal may have changed from a's own, so callers
 // recording pctx.StatusCode take it from here and not from rendering a
@@ -39,6 +50,9 @@ func refuse(w http.ResponseWriter, r *http.Request, a pipeline.Action, pctx *pip
 		v.Code = "denied"
 	}
 	a.Violation = &v
+	// Replace r in place so the code reaches the caller's r: the outcome builder in
+	// #2089 reads it after the handler returns.
+	*r = *r.WithContext(context.WithValue(r.Context(), refusalCodeKey{}, v.Code))
 	if b, ok := pipeline.BindingFrom(r.Context()); ok {
 		shaped := b.Refusal(a, requestHost(r))
 		httpx.WriteRejection(w, shaped)
