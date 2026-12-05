@@ -117,7 +117,11 @@ jobs:
           want corecmd "^(core|cmd)/|${core_docs}"
           want laptop "^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/|${agentop_files}"
           want cpex '^(core|cmd/cortex|cmd/cortex-cpex|cmd/agentop|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$|^docs/cpex-plugin\.md$'
-          want readme '^(core|cmd/agentop|scripts/readme-demo|docs/assets)/'
+          # The demo legs are three jobs and about seven minutes, so a PR runs them only
+          # when the demo's own inputs change. A core/ or cmd/agentop change that breaks
+          # the demo is caught by the push run to main, which main-failure-report.yaml
+          # turns into an issue.
+          want readme '^(scripts/readme-demo|docs/assets)/'
           want proxyinit '^deploy/proxy-init/'
           want installsh '^scripts/install(_test)?\.sh$|^\.github/workflows/release-binaries\.yaml$|^Makefile$'
           want installps1 '^scripts/install(_test)?\.ps1$'
