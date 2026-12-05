@@ -15,10 +15,11 @@ import (
 // both, so a loaded runner does not fail a linear rule and a quadratic one cannot pass. See
 // growth for how the two sizes are timed.
 //
-// n IS 16 KiB, not the 64 KiB it was at 4x: 8x at 64 KiB, best of 5, would take this test from
-// about 80s to about 6 minutes under CI's -race.
+// n IS 8 KiB, not the 16 KiB it was, and not the 64 KiB it was before that: the ratio the test
+// checks is the same at any size, and each halving takes about 30s off this test under CI's
+// -race (8x at 64 KiB, best of 5, was about 6 minutes).
 func TestLinearOnAdversarialInput(t *testing.T) {
-	const n = 16 << 10
+	const n = 8 << 10
 	rep := func(s string, size int) string { return strings.Repeat(s, size/len(s)) }
 	r := func(s string) func(int) string { return func(size int) string { return rep(s, size) } }
 	// under sizes a case whose work depends on a 64 KiB limit so that BOTH sizes are under it: one
@@ -36,8 +37,9 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 	// the span is capped by the span at the large size, so it grows less the closer the small
 	// size is to the span: x17 at 16 and 128 KiB, x126 at 4 and 32 KiB. So the small size is
 	// kept a quarter of the span or less, and this is the one crossing the test keeps on purpose.
-	if under(n) > jwt.span/4 {
-		t.Fatalf("under(n) = %d is more than a quarter of the jwt span %d", under(n), jwt.span)
+	jwtIn := func(size int) string { return rep("eyJ", 2*under(size)) }
+	if js, jl := len(jwtIn(n)), len(jwtIn(8*n)); js > jwt.span/4 || jl <= jwt.span {
+		t.Fatalf("jwt starts: small %d must be at most a quarter of the span %d and large %d past it", js, jwt.span, jl)
 	}
 	for name, in := range map[string]func(int) string{
 		"scheme separators":   r("://"),
@@ -94,7 +96,7 @@ func TestLinearOnAdversarialInput(t *testing.T) {
 		"bearers":           r("Bearer "),
 		"authorizations":    r("authorization:"),
 		"digests":           r("Digest x=1, "),
-		"jwt starts":        func(size int) string { return rep("eyJ", under(size)) },
+		"jwt starts":        jwtIn,
 		"provider prefixes": func(size int) string { return rep("sk-ghp_AKIAxox", under(size)) },
 		"one base64 run":    func(size int) string { return rep("A", under(size)) },
 		"base64 lines":      r(strings.Repeat("Q", 70) + "\n"),

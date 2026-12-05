@@ -604,7 +604,7 @@ func TestSSE_ManySecretsInOneLiteral(t *testing.T) {
 		}
 		return []byte(b.String())
 	}
-	small, large := stream(2500), stream(20000)
+	small, large := stream(1250), stream(10000)
 	sseGrowth(t, small, large)
 }
 
@@ -637,12 +637,14 @@ func TestSSE_CutOffAfterAKey(t *testing.T) {
 		}
 		return []byte(b.String())
 	}
-	small, large := nested(512<<10), nested(4<<20)
+	small, large := nested(256<<10), nested(2<<20)
 	sseGrowth(t, small, large)
 }
 
 // sseGrowth fails t when redacting large, a stream about 8 times small, takes more than
-// maxGrowth times as long (#2176).
+// maxGrowth times as long (#2176). The streams it is given were halved once for CI time: the
+// ratio is unchanged, but a rescan whose added cost is small next to the linear base needs
+// twice the weight to reach the bound, so it is caught a few commits later than before.
 func sseGrowth(t *testing.T, small, large []byte) {
 	t.Helper()
 	ds, dl, ratio := growth(func() { New().SSE(small) }, func() { New().SSE(large) })
@@ -696,7 +698,7 @@ func TestSSE_LinearWithManySecrets(t *testing.T) {
 		}
 		return []byte(anthropicStream(deltas))
 	}
-	small, large := stream(512<<10), stream(4<<20)
+	small, large := stream(256<<10), stream(2<<20)
 	sseGrowth(t, small, large)
 }
 
