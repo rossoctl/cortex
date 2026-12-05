@@ -104,6 +104,27 @@ func TestCredCache_EarliestExpiresAtLowersTTL(t *testing.T) {
 	}
 }
 
+func TestCredCache_ZeroExpiresAtIsKeptAndDoesNotLowerTTL(t *testing.T) {
+	c, clock := newTestCache(t, nil)
+	c.lookup = func(context.Context, string, string) ([]Credential, time.Duration, error) {
+		return []Credential{
+			{Name: "no-expiry"},
+			{Name: "b", ExpiresAt: clock.t.Add(30 * time.Second)},
+		}, 60 * time.Second, nil
+	}
+	creds, err := c.Get(context.Background(), "s1", "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(creds) != 2 || creds[0].Name != "no-expiry" {
+		t.Fatalf("a no-expiry credential is kept whole, got %v", creds)
+	}
+	e := c.entry(t, "s1", "example.com")
+	if got := e.expires.Sub(clock.t); got != 30*time.Second {
+		t.Fatalf("a no-expiry credential must not lower the TTL, got %v", got)
+	}
+}
+
 func TestCredCache_EmptyListIsCached(t *testing.T) {
 	calls := 0
 	c, _ := newTestCache(t, func(context.Context, string, string) ([]Credential, time.Duration, error) {
