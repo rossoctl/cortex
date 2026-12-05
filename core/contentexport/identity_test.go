@@ -3,6 +3,7 @@ package contentexport
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -73,13 +74,48 @@ func TestIdentity_ShortHexAndAccentedNamesDoNotPanic(t *testing.T) {
 	idn := identityFor(t, IdentityConfig{Users: []string{"Nicolás", "Kristóf"}, Hosts: []string{"cafe", "abc123"}})
 	in := `{"p":"/home/Nicolás/x","q":"C:\\Users\\Kristóf\\y","h":"built on cafe and abc123"}`
 	out := string(idn.apply([]byte(in), map[string]int{}))
+	// A hex host ("cafe") can occur inside a pseudonym's 8 hex digits by chance, so the
+	// pseudonyms are taken out before looking for what survived (from the CodeRabbit review).
+	rest := pseudonymRe.ReplaceAllString(out, "")
 	for _, name := range []string{"Nicolás", "Kristóf", "cafe", "abc123"} {
-		if strings.Contains(out, name) {
+		if strings.Contains(rest, name) {
 			t.Errorf("%s -> %s: %q survived", in, out, name)
 		}
 	}
 	if strings.Count(out, "host-") != 2 {
 		t.Errorf("%s -> %s: want two host- pseudonyms", in, out)
+	}
+}
+
+// pseudonymRe is a user or host pseudonym, as userName and hostName write them.
+var pseudonymRe = regexp.MustCompile(`(?:user|host)-[0-9a-f]{8}`)
+
+// From the bot review: the account's own display name was kept in two common shapes. A word that
+// starts with a non-ASCII capital ("Øystein", "Łukasz") was skipped, so with one word left no full
+// name was built either; and a Windows "Last, First" display name kept its comma in the surname.
+func TestIdentity_DisplayNamesInEveryScriptAndOrder(t *testing.T) {
+	for _, c := range []struct {
+		display string
+		in      string
+		gone    []string
+	}{
+		{"Øystein Ödegaard", `{"t":"Øystein Ödegaard; Øystein said"}`, []string{"Øystein", "Ödegaard"}},
+		{"Łukasz Kowalski", `{"t":"Łukasz Kowalski; Łukasz said"}`, []string{"Łukasz", "Kowalski"}},
+		{"Levi, Dana", `{"t":"Dana Levi wrote; ask Levi."}`, []string{"Levi", "Dana"}},
+		{"Ödegaard, Øystein", `{"t":"\"Øystein Ödegaard\" wrote"}`, []string{"Øystein", "Ödegaard"}},
+	} {
+		idn := identityFor(t, IdentityConfig{Names: strings.Fields(c.display)})
+		counts := map[string]int{}
+		out := string(idn.apply([]byte(c.in), counts))
+		rest := pseudonymRe.ReplaceAllString(out, "")
+		for _, w := range c.gone {
+			if strings.Contains(rest, w) {
+				t.Errorf("display %q: %s -> %s: %q survived (%v)", c.display, c.in, out, w, counts)
+			}
+		}
+		if !json.Valid([]byte(out)) {
+			t.Errorf("display %q: %s -> invalid JSON %s", c.display, c.in, out)
+		}
 	}
 }
 
