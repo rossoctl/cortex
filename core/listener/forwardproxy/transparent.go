@@ -261,7 +261,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 		if upstream != nil {
 			_ = upstream.Close() // bridgeServe dials its own verified upstream
 		}
-		s.bridgeServe(clientConn, host, key, tl, dialFail != nil)
+		s.bridgeServe(clientConn, host, key, tl, dialFail != nil, false)
 		return
 	}
 
@@ -282,7 +282,7 @@ func (s *Server) HandleTransparentConn(clientConn net.Conn, dst string) {
 				}
 				// The open is already recorded above, so bridgeServe's own open calls are
 				// no-ops here; what it still records through tl is the close.
-				if s.bridgeServe(clientConn, host, key, tl, dialFail != nil) {
+				if s.bridgeServe(clientConn, host, key, tl, dialFail != nil, false) {
 					return
 				}
 				// bridgeServe fell open (upstream-verify failed) → re-dial for the tunnel.

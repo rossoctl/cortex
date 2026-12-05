@@ -211,3 +211,41 @@ func TestBridgedRequestKeepsTheVMBinding(t *testing.T) {
 		t.Errorf("audit event attributed to vm-b: %+v", e)
 	}
 }
+
+// TestBridgedVMHTTP2ClientFallsBackToHTTP11: an h2-capable guest on a
+// bridged VM tunnel must fall back to HTTP/1.1, not be refused. moca's
+// intercept path offers only http/1.1 in ALPN, so the fallback is the
+// client's own; the bridge pins ALPN the same way on VM-bound tunnels
+// (clawgenti review of #2384), and Admit's protocol check stays as the
+// backstop.
+func TestBridgedVMHTTP2ClientFallsBackToHTTP11(t *testing.T) {
+	reg, _, _, _, authority, roots, _ := newBridgedVMEgressStack(t)
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+
+	raw := guest(t, addr)
+	defer func() { _ = raw.Close() }()
+	resp := guestConnect(t, raw, authority)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := tls.Client(raw, &tls.Config{
+		ServerName: hostOf(authority), RootCAs: roots,
+		NextProtos: []string{"h2", "http/1.1"},
+	})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("TLS handshake over the tunnel: %v", err)
+	}
+	defer func() { _ = tc.Close() }()
+	if got := tc.ConnectionState().NegotiatedProtocol; got != "http/1.1" {
+		t.Fatalf("ALPN negotiated %q, want http/1.1 (the client falls back, it is not refused)", got)
+	}
+	fmt.Fprintf(tc, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", authority)
+	inner, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatalf("read inner response: %v", err)
+	}
+	defer func() { _ = inner.Body.Close() }()
+	if inner.StatusCode != http.StatusOK {
+		t.Fatalf("inner status = %d, want 200", inner.StatusCode)
+	}
+}

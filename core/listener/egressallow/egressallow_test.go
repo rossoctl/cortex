@@ -19,6 +19,7 @@ func TestNew_RejectsWideningEntries(t *testing.T) {
 		"example.com:65536",
 		"example.com:notaport",
 		":443",  // no host
+		"*",     // the allow-everything spelling of MOCA_EGRESS_ALLOW
 		"*:443", // wildcard host
 		"**:443",
 	} {

@@ -129,13 +129,14 @@ func refuseConnect(w http.ResponseWriter, r *http.Request, pctx *pipeline.Contex
 	// A policy answer, not a failed exchange. skip_hosts destinations are refused too (a bypass
 	// must not become an SSRF bypass), and tl's rows are no-ops for them, exactly as the dial
 	// failure's are.
-	refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+	status := refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
 		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 	// The 426 rule again: a delivered 403 the Finisher reads as an allow, because the guard did
-	// what it was configured to.
-	pctx.StatusCode = http.StatusForbidden
+	// what it was configured to. status is what refuse wrote: a binding's
+	// Refusal may have changed it.
+	pctx.StatusCode = status
 	tl.open(pipeline.TunnelDestPrivate)
-	tl.close(http.StatusForbidden, &pipeline.EventError{
+	tl.close(status, &pipeline.EventError{
 		Kind:    pipeline.ErrorKindDestinationPrivate,
 		Message: ref.Error(),
 	}, 0, 0)
@@ -599,7 +600,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			if upstream != nil {
 				_ = upstream.Close() // bridgeServe dials its own verified upstream
 			}
-			if s.bridgeServe(clientConn, authority, key, tl, dialFail != nil || verified) {
+			// A VM-bound CONNECT pins the decrypted leg to HTTP/1.1: the
+			// binding's Admit refuses anything else, and ALPN pinned to 1.1
+			// makes an h2-capable guest fall back rather than be refused.
+			if s.bridgeServe(clientConn, authority, key, tl, dialFail != nil || verified,
+				func() bool { _, ok := pipeline.BindingFrom(r.Context()); return ok }()) {
 				return
 			}
 			// fell open → re-dial for the tunnel. That tunnel is opaque, so it

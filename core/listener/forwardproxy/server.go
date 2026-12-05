@@ -117,7 +117,12 @@ type Server struct {
 	// is on it is the outer boundary, and a skip_hosts entry for an off-list
 	// host must not turn a bypass into an egress bypass. nil keeps the
 	// listener's behavior unchanged; see config.ListenerConfig.EgressAllowHosts.
-	EgressAllow *egressallow.Matcher
+	EgressAllow egressallow.Allower
+
+	// RequireBinding refuses every request that has no connection binding with
+	// 403 no_binding, before anything is dialed. Off keeps unbound requests as
+	// they are.
+	RequireBinding bool
 
 	TLSBridge *tlsbridge.Engine // nil = disabled; set by caller after NewServer
 
@@ -276,6 +281,15 @@ type options struct {
 	self   *egressguard.Self
 	stamp  bool
 	parent *upstreamproxy.Parent
+
+	responseHeaderTimeout time.Duration
+}
+
+// WithResponseHeaderTimeout sets the transport's ResponseHeaderTimeout to d. An upstream
+// that sends no headers in time is answered 502 upstream_unreachable. Zero, the default,
+// sets no ceiling (see the note in NewServer).
+func WithResponseHeaderTimeout(d time.Duration) Option {
+	return func(o *options) { o.responseHeaderTimeout = d }
 }
 
 // WithSelf refuses every connection the proxy dials that reached this process's own
@@ -337,7 +351,8 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 		// inbound request context + the per-Read idle timer on
 		// streaming bodies are the bounds; an unrecoverably wedged
 		// upstream is closed when the client cancels the request.
-	}
+		// WithResponseHeaderTimeout sets one only when a caller asks.
+		ResponseHeaderTimeout: o.responseHeaderTimeout}
 
 	if mtls != nil {
 		if mtls.Source == nil {
@@ -671,7 +686,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		// the provider can refuse (pipeline.Context.Resendable). Not for a WebSocket upgrade,
 		// which never resends, and not with a hop: resendIfAsked sends again on the direct
 		// client, so the second attempt would skip the gateway.
-		if s.Hop == nil && !upgradesToWebSocket(r.Header) {
+		if s.Hop == nil && !UpgradesToWebSocket(r.Header) {
 			pctx.SetResendable()
 		}
 		action := s.OutboundPipeline.Run(r.Context(), pctx)
@@ -732,7 +747,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// answer it below, with the socket carried or a 426.
 	answeredHere := wantsResponsesWebSocket(r) &&
 		(s.ResponsesWebSockets == config.ResponsesWebSocketsParse || s.ResponsesWebSockets == config.ResponsesWebSocketsDecline)
-	forwardUpgrade := upgradesToWebSocket(r.Header) && !answeredHere
+	forwardUpgrade := UpgradesToWebSocket(r.Header) && !answeredHere
 
 	// Before the request row is recorded, 20-odd lines below, and NOT down beside
 	// stripForUpstream where the strip itself happens — the row is appended first,
@@ -928,14 +943,15 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 				// forged into either would forge a log entry (#1539's CodeQL finding).
 				"host", pipeline.SanitizeLogValue(r.Host),
 				"method", pipeline.SanitizeControlRunes(r.Method), "addr", ref.Addr.String())
-			refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+			status := refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
 				fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 			// A delivered answer, not a failed exchange — the 426 rule: the Finisher
 			// reads non-zero StatusCode as an allow, and the guard did what it was
 			// configured to. usage keys off EventError.Kind, which stays set below.
-			pctx.StatusCode = http.StatusForbidden
+			// status is what refuse wrote: a binding's Refusal may have changed it.
+			pctx.StatusCode = status
 			if !skipped {
-				s.recordOutboundResponseEvent(pctx, http.StatusForbidden, &pipeline.EventError{
+				s.recordOutboundResponseEvent(pctx, status, &pipeline.EventError{
 					Kind:    pipeline.ErrorKindDestinationPrivate,
 					Message: ref.Error(),
 				})
@@ -964,6 +980,9 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		if !skipped {
 			s.recordOutboundResponseEvent(pctx, status, fail)
 		}
+		return
+	}
+	if !s.bindingResponse(w, r, pctx, resp, skipped) {
 		return
 	}
 
@@ -1334,6 +1353,29 @@ func stripForUpstream(r *http.Request, ownEncoding, keepUpgrade bool) {
 	if ownEncoding {
 		r.Header.Del("Accept-Encoding")
 	}
+}
+
+// bindingResponse runs the binding's Response on resp. It reports false when the
+// binding refused it; the refusal is then written and recorded.
+func (s *Server) bindingResponse(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, resp *http.Response, skipped bool) bool {
+	b, ok := pipeline.BindingFrom(r.Context())
+	if !ok {
+		return true
+	}
+	a := b.Response(r, resp)
+	if a == nil {
+		return true
+	}
+	_ = resp.Body.Close()
+	// A delivered answer, as at the egress-guard refusal above. The status
+	// is the one the refusal writer wrote — a binding's Refusal may have
+	// changed it from the action's own.
+	status := refuse(w, r, *a, nil)
+	pctx.StatusCode = status
+	if !skipped {
+		s.recordOutboundResponseEvent(pctx, status, &pipeline.EventError{Kind: a.Violation.Code, Message: a.Violation.Reason})
+	}
+	return false
 }
 
 // resendIfAsked gives the outbound pipeline's Resenders a look at each refused answer,

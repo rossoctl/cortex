@@ -27,6 +27,12 @@ type Limits struct {
 	// sessionIdle after its last one unregisters, so a VM registered again in
 	// that window continues it.
 	MaxRequestsPerSession int
+	// IdleTimeout is how long a VM's connection may sit idle — no byte in
+	// either direction — before it is closed and its conn slot freed. Every
+	// Read and Write on the connection resets the timer, so a tunnel that
+	// moves bytes stays open. The per-VM http.Server's IdleTimeout is the
+	// same value.
+	IdleTimeout time.Duration
 }
 
 // The default limits are moca-egress's, so a deployment moving from it keeps
@@ -34,7 +40,15 @@ type Limits struct {
 const (
 	DefaultMaxConnsPerVM         = 32
 	DefaultMaxRequestsPerSession = 10000
+	DefaultIdleTimeout           = 300 * time.Second
 )
+
+// IdleTimeout is the pre-#2370 fixed default, kept only so code outside this
+// repo that imports vmcontrol.IdleTimeout keeps compiling (core/ is consumed
+// outside this repo). It no longer drives anything here.
+//
+// Deprecated: use Limits.IdleTimeout with DefaultIdleTimeout.
+const IdleTimeout = 60 * time.Second
 
 // Bounds on answering connections over the cap. They are safety bounds, not
 // policy, so they are not configurable.
@@ -91,6 +105,9 @@ func NewRegistry(fp *forwardproxy.Server, sink AuditSink, limits Limits) *Regist
 	if limits.MaxRequestsPerSession <= 0 {
 		limits.MaxRequestsPerSession = DefaultMaxRequestsPerSession
 	}
+	if limits.IdleTimeout <= 0 {
+		limits.IdleTimeout = DefaultIdleTimeout
+	}
 	return &Registry{
 		fp: fp, sink: sink, limits: limits, now: time.Now,
 		vms: map[vmKey]*vmBinding{}, sessions: map[string]*sessionRequests{},
@@ -125,7 +142,7 @@ func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte,
 		r.mu.Unlock()
 		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
 	}
-	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.acquire(sessionID))
+	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID))
 	r.vms[k] = b
 	r.mu.Unlock()
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close
@@ -221,6 +238,11 @@ func (s *sessionRequests) charge() bool { return s.used.Add(1) <= s.max }
 type trackedListener struct {
 	inner    net.Listener
 	maxConns int
+	// idle closes an accepted connection that has moved no byte for idle; a
+	// zero value arms no timer. It bounds plain requests, bridged tunnels and
+	// opaque CONNECT tunnels alike, because every byte on either leg passes
+	// through the guest conn.
+	idle time.Duration
 	// refused takes each connection over the cap, with what to do about it.
 	refused func(net.Conn, capRefusal)
 
@@ -241,9 +263,9 @@ type capRefusal struct {
 	coalesced uint64 // earlier refusals that event stands for
 }
 
-func newTrackedListener(inner net.Listener, maxConns int, refused func(net.Conn, capRefusal)) *trackedListener {
+func newTrackedListener(inner net.Listener, maxConns int, idle time.Duration, refused func(net.Conn, capRefusal)) *trackedListener {
 	return &trackedListener{
-		inner: inner, maxConns: maxConns, refused: refused,
+		inner: inner, maxConns: maxConns, idle: idle, refused: refused,
 		conns: map[*trackedConn]struct{}{}, answering: map[net.Conn]struct{}{},
 	}
 }
@@ -267,7 +289,10 @@ func (l *trackedListener) Accept() (net.Conn, error) {
 			continue
 		}
 		l.reported = false
-		tc := &trackedConn{Conn: c, ln: l}
+		tc := &trackedConn{Conn: c, ln: l, idle: l.idle}
+		if l.idle > 0 {
+			tc.timer = time.AfterFunc(l.idle, func() { _ = c.Close() })
+		}
 		l.conns[tc] = struct{}{}
 		l.mu.Unlock()
 		return tc, nil
@@ -359,14 +384,38 @@ func (l *trackedListener) remove(c *trackedConn) {
 }
 
 // trackedConn is an accepted connection that removes itself from its listener
-// on Close.
+// on Close, and closes itself after idle with no byte moved.
 type trackedConn struct {
 	net.Conn
-	ln   *trackedListener
-	once sync.Once
+	ln    *trackedListener
+	idle  time.Duration
+	timer *time.Timer
+	once  sync.Once
+}
+
+func (c *trackedConn) Read(b []byte) (int, error) {
+	c.arm()
+	return c.Conn.Read(b)
+}
+
+func (c *trackedConn) Write(b []byte) (int, error) {
+	c.arm()
+	return c.Conn.Write(b)
+}
+
+// arm restarts the idle timer, called before each Read and Write.
+func (c *trackedConn) arm() {
+	if c.timer != nil {
+		c.timer.Reset(c.idle)
+	}
 }
 
 func (c *trackedConn) Close() error {
-	c.once.Do(func() { c.ln.remove(c) })
+	c.once.Do(func() {
+		c.ln.remove(c)
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+	})
 	return c.Conn.Close()
 }

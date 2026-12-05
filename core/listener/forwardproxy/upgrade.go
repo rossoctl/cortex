@@ -30,7 +30,7 @@ const declinedUpgradeBody = `{"detail":"WebSocket transport is not available thr
 // origin makes of the upgrade.
 func wantsResponsesWebSocket(r *http.Request) bool {
 	return r.Method == http.MethodGet &&
-		upgradesToWebSocket(r.Header) &&
+		UpgradesToWebSocket(r.Header) &&
 		isOpenAIResponsesHost(r.URL.Host) &&
 		strings.HasSuffix(r.URL.Path, "/responses")
 }
@@ -57,7 +57,7 @@ func isOpenAIResponsesHost(authority string) bool {
 	return false
 }
 
-// upgradesToWebSocket reports whether h is a WebSocket upgrade REQUEST. RFC 9110
+// UpgradesToWebSocket reports whether h is a WebSocket upgrade REQUEST. RFC 9110
 // §7.8 makes Upgrade a comma-separated list, matched case-insensitively and in any
 // repeat of the header, so "websocket, h2c" asks for a WebSocket as surely as
 // "websocket" does. A token may carry a version ("websocket/13"); only the name
@@ -77,7 +77,7 @@ func isOpenAIResponsesHost(authority string) bool {
 // the client expected an ordinary HTTP response to into an opaque byte pipe whose
 // frames no plugin inspects. Measured end to end before this check existed
 // (TestForwardProxy_UpgradeWithoutConnectionTokenIsStripped) (#1549 review).
-func upgradesToWebSocket(h http.Header) bool {
+func UpgradesToWebSocket(h http.Header) bool {
 	if !headerListContainsToken(h, "Connection", "upgrade") {
 		return false
 	}
@@ -210,7 +210,7 @@ func (s *Server) relayUpgradedWebSocket(w http.ResponseWriter, r *http.Request, 
 	// client is the one that would have to detect that, after the proxy already
 	// committed its connection. Refuse before the hijack, while a 502 is still
 	// writable (#1549 review).
-	if !upgradesToWebSocket(resp.Header) {
+	if !UpgradesToWebSocket(resp.Header) {
 		got := pipeline.SanitizeLogValue(resp.Header.Get("Upgrade"))
 		slog.Error("forward-proxy: origin switched to another protocol than the WebSocket requested — not relaying",
 			"host", host, "upgrade", got)

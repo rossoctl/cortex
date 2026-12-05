@@ -826,6 +826,8 @@ type Caller struct {
 }
 type Binding interface {
 	Admit(w http.ResponseWriter, r *http.Request, host string) (c Caller, ok bool)
+	Refusal(a Action, host string) Action
+	Response(r *http.Request, resp *http.Response) *Action
 }
 func WithBinding(ctx context.Context, b Binding) context.Context
 func BindingFrom(ctx context.Context) (Binding, bool)
@@ -855,6 +857,32 @@ the core or a plugin makes for a request on the connection. `a` is the refusal
 in Cortex's shape: its `Violation` keeps the code, the reason and any headers.
 `host` is the destination host. A source that keeps Cortex's shape returns `a`.
 The moca driver returns moca's format.
+
+`Response(r, resp)` runs once on each upstream response that reaches the
+client of an admitted request. The forward proxy calls it after
+`resendIfAsked` and before the response pipeline, so no plugin and no client
+has seen `resp` yet. It may edit `resp.Header` in place. A non-nil result is a
+refusal: the proxy closes `resp.Body` and writes the result through the
+refusal writer, so the binding's `Refusal` shapes it. A response that a
+Resender discards never reaches the client, so the binding does not see it.
+The moca driver strips the upstream's `Proxy-*`, `X-Moca-*` and
+`Connection`-named headers there.
+
+Options for a bound connection, each off by default:
+
+- `forwardproxy.Server.RequireBinding`: a request with no binding gets
+  `403 no_binding`, and nothing is dialed.
+- `forwardproxy.WithResponseHeaderTimeout(d)`: on time-out, the proxy writes
+  `502 upstream_unreachable` through the refusal writer.
+- `egressguard.WithResolver(*net.Resolver)` and `egressguard.WithDialTimeout(d)`.
+  With the guard on, the plain-HTTP dial, the CONNECT dial and the TLS
+  bridge's upstream all resolve through the guard, so one resolver covers
+  all three.
+- `forwardproxy.Server.EgressAllow` is an `egressallow.Allower`, so a driver
+  can give its own matcher. Nil allows every destination.
+
+The moca driver uses each of them. It sets the resolver only when
+`MOCA_EGRESS_RESOLVER` is set.
 
 `Record` (#2089) joins the interface later.
 
@@ -1077,8 +1105,10 @@ where the sandbox's egress is meant to be public-only, and list the private
 prefixes still needed in `permit_cidrs`.
 
 `permit_cidrs` covers prefixes within the refused space only. Link-local,
-unspecified, multicast and the AWS IPv6 metadata address (`fd00:ec2::254`)
-are **never** permitted, whatever the list says: `0.0.0.0` reaches loopback
+unspecified, multicast, broadcast, the cloud metadata addresses
+(`fd00:ec2::254`, `168.63.129.16`, `100.100.100.200` — the last inside the
+permit-able RFC 6598 CGNAT space) are **never** permitted, whatever the list
+says: `0.0.0.0` reaches loopback
 on every mainstream stack, `169.254.169.254` is the metadata service this
 guard exists among other things to protect — a permit of `0.0.0.0/0` does not
 open it — and `fd00:ec2::254` is that service's IPv6 form, which would

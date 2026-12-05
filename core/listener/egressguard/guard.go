@@ -19,6 +19,10 @@
 // A well-known-prefix NAT64 address (64:ff9b::/96) is checked by the IPv4
 // address it embeds, so [64:ff9b::7f00:1] is refused as the 127.0.0.1 it
 // carries; the v6 form is still what gets dialed.
+//
+// The resolver and the dial timeout are options (WithResolver, WithDialTimeout),
+// off by default: without them the guard asks net.DefaultResolver and dials with
+// a zero net.Dialer.
 package egressguard
 
 import (
@@ -27,6 +31,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // Guard checks and dials outbound destinations. Construct with New; the zero
@@ -49,13 +54,41 @@ type Guard struct {
 	// supply the addresses rather than hope for them. Production is
 	// net.InterfaceAddrs.
 	ifaceAddrs func() ([]net.Addr, error)
+
+	// dialTimeout is the net.Dialer Timeout of DialContext. Zero means no timeout.
+	dialTimeout time.Duration
 }
+
+// Option configures a Guard in New.
+type Option func(*Guard)
+
+// WithResolver makes the guard resolve names with r. A nil r keeps
+// net.DefaultResolver.
+func WithResolver(r *net.Resolver) Option {
+	return func(g *Guard) {
+		if r == nil {
+			return
+		}
+		g.resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return r.LookupNetIP(ctx, "ip", host)
+		}
+	}
+}
+
+// WithDialTimeout sets the connect timeout of DialContext. Zero keeps no timeout.
+func WithDialTimeout(d time.Duration) Option {
+	return func(g *Guard) { g.dialTimeout = d }
+}
+
+// dialContext is the dial step of DialContext. A variable so a test can see the
+// dialer the guard used without a real dial.
+var dialContext = (*net.Dialer).DialContext
 
 // New builds a Guard that refuses the destinations described in the package
 // comment, except where a permit prefix covers them. Permit CIDRs are
 // accepted even when they cover never-permitted space (an operator copying a
 // broad list is not a boot failure); the never-permitted ranges simply win.
-func New(permitCIDRs []string) (*Guard, error) {
+func New(permitCIDRs []string, opts ...Option) (*Guard, error) {
 	permit := make([]netip.Prefix, 0, len(permitCIDRs))
 	for _, cidr := range permitCIDRs {
 		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
@@ -64,13 +97,17 @@ func New(permitCIDRs []string) (*Guard, error) {
 		}
 		permit = append(permit, prefix.Masked())
 	}
-	return &Guard{
+	g := &Guard{
 		permit: permit,
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		},
 		ifaceAddrs: net.InterfaceAddrs,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(g)
+	}
+	return g, nil
 }
 
 // Refusal is the typed error a refused destination produces. Host is the
@@ -178,9 +215,9 @@ func nat64Embedded(ip netip.Addr) (netip.Addr, bool) {
 	return netip.AddrFrom4([4]byte(b[12:16])), true
 }
 
-// cgnat is RFC 6598 shared address space: not RFC 1918, not globally routed,
-// and home to Alibaba's metadata service (100.100.100.200). Refused like
-// private space, permit-able like it too.
+// cgnat is RFC 6598 shared address space: not RFC 1918, not globally routed.
+// Refused like private space, permit-able like it too — except the Alibaba
+// metadata service inside it, which no permit opens (neverPermitted).
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
 // awsMetadataV6 is the AWS instance metadata service's IPv6 form. It is ULA,
@@ -197,8 +234,8 @@ func (g *Guard) DialContext(ctx context.Context, network, addr string) (net.Conn
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, checked)
+	d := net.Dialer{Timeout: g.dialTimeout}
+	return dialContext(&d, ctx, network, checked)
 }
 
 // check applies the refusal rules to one address. It returns the Refusal to
@@ -224,10 +261,18 @@ func (g *Guard) check(host string, ip netip.Addr) *Refusal {
 // the address is in one. Link-local unicast carries the cloud metadata
 // service (169.254.169.254 on every major cloud, fd00:ec2::254 on AWS's
 // IPv6 path); unspecified reaches loopback on mainstream stacks; multicast
-// is not a unicast destination.
+// is not a unicast destination. Broadcast and the three cloud addresses below
+// are moca's always-refused set (its allow-all rule refuses them too), so
+// the moca driver's allow-all needs no guard code of its own.
 func (g *Guard) neverPermitted(host string, ip netip.Addr) *Refusal {
 	switch {
 	case ip == awsMetadataV6:
+		return &Refusal{Host: host, Addr: ip}
+	case ip == alibabaMetadata:
+		return &Refusal{Host: host, Addr: ip}
+	case ip == broadcast:
+		return &Refusal{Host: host, Addr: ip}
+	case ip == azureWireServer:
 		return &Refusal{Host: host, Addr: ip}
 	case ip.IsLinkLocalUnicast():
 		return &Refusal{Host: host, Addr: ip}
@@ -238,6 +283,19 @@ func (g *Guard) neverPermitted(host string, ip netip.Addr) *Refusal {
 	}
 	return nil
 }
+
+// broadcast is IPv4 limited broadcast: never a dialable destination.
+var broadcast = netip.MustParseAddr("255.255.255.255")
+
+// azureWireServer is 168.63.129.16, Azure's wire-server channel. moca refuses
+// it always, so the shared guard does too.
+var azureWireServer = netip.MustParseAddr("168.63.129.16")
+
+// alibabaMetadata is 100.100.100.200, Alibaba's IMDS, inside the otherwise
+// permit-able RFC 6598 CGNAT space. moca refuses it before the permit list,
+// so a 100.64.0.0/10 permit (Tailscale and other CGNAT overlays) must not
+// open it; the shared guard does the same.
+var alibabaMetadata = netip.MustParseAddr("100.100.100.200")
 
 // refusable reports whether ip is in the refused-but-permit-able space:
 // loopback, RFC 1918 / unique-local, RFC 6598 CGNAT, or one of this host's

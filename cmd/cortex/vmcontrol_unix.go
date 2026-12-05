@@ -16,9 +16,6 @@ import (
 // requests, which makes which-socket-accepted-the-connection the session identity
 // for everything a VM sends.
 func startVMControl(cfg controlConfig, fp *forwardproxy.Server) vmControlServer {
-	// A bridged tunnel holds its VM's conn slot as long as it is open. This
-	// applies to every bridged tunnel the proxy serves.
-	fp.BridgedIdleTimeout = vmcontrol.IdleTimeout
 	reg := vmcontrol.NewRegistry(fp, vmcontrol.NewJSONSink(os.Stdout), cfg.Limits)
 	srv, err := vmcontrol.NewServer(cfg.Socket, cfg.AllowedUIDs, reg)
 	if err != nil {
@@ -29,9 +26,14 @@ func startVMControl(cfg controlConfig, fp *forwardproxy.Server) vmControlServer 
 			fatalf("vm control: %v", err)
 		}
 	}()
+	// A request no VM sent is refused (403 no_binding): the control channel
+	// is the only path into this proxy on a moca host.
+	fp.RequireBinding = true
 	slog.Info("vm control listening — MOCA SBX per-VM egress sockets",
 		"socket", cfg.Socket, "allowed_uids", cfg.AllowedUIDs,
 		"max_conns_per_vm", reg.Limits().MaxConnsPerVM,
-		"max_requests_per_session", reg.Limits().MaxRequestsPerSession)
+		"max_requests_per_session", reg.Limits().MaxRequestsPerSession,
+		"idle_timeout", cfg.Limits.IdleTimeout,
+		"response_header_timeout", cfg.ResponseHeaderTimeout)
 	return srv
 }

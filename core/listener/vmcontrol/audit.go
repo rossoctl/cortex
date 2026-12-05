@@ -9,8 +9,10 @@ import (
 )
 
 // Decision values recorded in Event.Decision: the ones a VM listener's own
-// wrapper emits. The rest of moca's set (destination_denied, credential_*, …)
-// and the fields left empty here are not emitted yet.
+// wrapper emits. A refusal's code (bad_request, destination_denied, …) is
+// taken from the answer's X-Moca-Egress-Error and lands in Decision too. The
+// rest of moca's set (credential_*, …) and the fields left empty here are not
+// emitted yet.
 const (
 	DecisionTunnel     = "tunnel"
 	DecisionForward    = "forward"

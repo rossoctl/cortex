@@ -26,7 +26,7 @@ func TestTerminator_AgentTrustingCAHandshakes(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		tconn, err := term.Terminate(c2, "api.example.com", false)
+		tconn, err := term.Terminate(c2, "api.example.com", false, false)
 		if err != nil {
 			errc <- err
 			return
@@ -76,7 +76,7 @@ func TestServeConn_HTTP11KeepAlive(t *testing.T) {
 
 	// Server side: terminate, then serve with keep-alive.
 	go func() {
-		tconn, err := term.Terminate(c2, "api.example.com", false)
+		tconn, err := term.Terminate(c2, "api.example.com", false, false)
 		if err != nil {
 			return
 		}
@@ -144,7 +144,7 @@ func TestServeConnIdle_ClosesIdleConn(t *testing.T) {
 			served := make(chan struct{})
 			go func() {
 				defer close(served)
-				if tconn, err := term.Terminate(c2, "api.example.com", false); err == nil {
+				if tconn, err := term.Terminate(c2, "api.example.com", false, false); err == nil {
 					if tc.header == 0 {
 						ServeConnIdle(tconn, ok, time.Millisecond)
 					} else {
@@ -215,7 +215,7 @@ func TestTerminator_ExactSNI(t *testing.T) {
 		c1, c2 := net.Pipe()
 		errc := make(chan error, 1)
 		go func() {
-			tconn, err := term.Terminate(c2, "api.example.com", true)
+			tconn, err := term.Terminate(c2, "api.example.com", true, false)
 			if err == nil {
 				_ = tconn.Close()
 			}
