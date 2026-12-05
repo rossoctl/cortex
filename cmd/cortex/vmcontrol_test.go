@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -257,7 +259,7 @@ func TestResolveControlConfigBadValues(t *testing.T) {
 }
 
 // A credential setting without MOCA_EGRESS_CREDENTIALS_URL is a start-up
-// error naming both; with the URL set, all eight stay unread until #2088.
+// error naming both; with the URL set, all eight are read with no error.
 func TestCredentialSettingsNeedURL(t *testing.T) {
 	names := []string{
 		"MOCA_EGRESS_CREDENTIALS_TOKEN_FILE",
@@ -277,9 +279,78 @@ func TestCredentialSettingsNeedURL(t *testing.T) {
 	if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test")); err != nil {
 		t.Errorf("url alone: %v, want no error", err)
 	}
+	// The two numeric settings need a value that parses now that they are
+	// read; the file names take any string.
+	values := map[string]string{envCredentialsTimeout: "8", envNoneTTL: "8"}
 	for _, name := range names {
-		if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", name, "x")); err != nil {
+		v, ok := values[name]
+		if !ok {
+			v = "x"
+		}
+		if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", name, v)); err != nil {
 			t.Errorf("%s with the url: %v, want no error", name, err)
+		}
+	}
+}
+
+// With the URL set, the settings land in the config: the file defaults come
+// from CREDENTIALS_DIRECTORY when the explicit variable is not set, the
+// API-CA default counts only when the file exists, and the timeout and none
+// TTL take their defaults.
+func TestResolveCredentialSettings(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"egress-token", "egress-ca.crt", "egress-ca.key"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cc, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envCredDir, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := vmcontrol.CredentialSettings{
+		URL:       "https://creds.test",
+		TokenFile: filepath.Join(dir, "egress-token"),
+		Timeout:   vmcontrol.DefaultCredTimeout,
+		NoneTTL:   60 * time.Second,
+	}
+	if cc.Creds != want {
+		t.Errorf("creds = %+v, want %+v (no api-ca file: CA must stay empty)", cc.Creds, want)
+	}
+	if cc.MocaCACertFile != filepath.Join(dir, "egress-ca.crt") || cc.MocaCAKeyFile != filepath.Join(dir, "egress-ca.key") {
+		t.Errorf("moca CA files = %q, %q; want the directory defaults", cc.MocaCACertFile, cc.MocaCAKeyFile)
+	}
+	if cc.UpstreamCA != "" {
+		t.Errorf("upstream CA = %q, want empty", cc.UpstreamCA)
+	}
+
+	// The API-CA default applies only when moca deployed the file.
+	apiCA := filepath.Join(dir, "egress-api-ca.crt")
+	if err := os.WriteFile(apiCA, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envCredDir, dir)); err != nil || cc.Creds.CA != apiCA {
+		t.Errorf("api-ca default: %v, CA = %q", err, cc.Creds.CA)
+	}
+
+	// An explicit variable wins over the file default.
+	if cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envCredDir, dir,
+		envCredentialsTokenFile, "/explicit/token")); err != nil || cc.Creds.TokenFile != "/explicit/token" {
+		t.Errorf("explicit token file: %v, %+v", err, cc.Creds)
+	}
+
+	// The timeout and none TTL parse; the none TTL clamps to 5-300 s.
+	cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test",
+		envCredentialsTimeout, "7", envNoneTTL, "1"))
+	if err != nil || cc.Creds.Timeout != 7*time.Second || cc.Creds.NoneTTL != 5*time.Second {
+		t.Errorf("timeout 7, none ttl 1: %+v, %v; want 7 s and the 5 s clamp", cc.Creds, err)
+	}
+	if cc, err = resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envNoneTTL, "999")); err != nil || cc.Creds.NoneTTL != 300*time.Second {
+		t.Errorf("none ttl 999: %+v, %v; want the 300 s clamp", cc.Creds, err)
+	}
+	for _, bad := range []string{"0", "-1", "abc"} {
+		if _, err := resolveControlConfig(controlEnv(envCredentialsURL, "https://creds.test", envNoneTTL, bad)); err == nil || !strings.Contains(err.Error(), envNoneTTL) {
+			t.Errorf("none ttl %q: error %v, want one naming the variable", bad, err)
 		}
 	}
 }

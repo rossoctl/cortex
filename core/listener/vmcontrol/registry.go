@@ -86,6 +86,9 @@ type Registry struct {
 	fp     *forwardproxy.Server
 	sink   AuditSink
 	limits Limits
+	// creds is the credential control plane client (#2088), set by
+	// SetCredentials before any VM registers; nil = credentials off.
+	creds *CredClient
 
 	now func() time.Time
 
@@ -112,6 +115,24 @@ func NewRegistry(fp *forwardproxy.Server, sink AuditSink, limits Limits) *Regist
 		fp: fp, sink: sink, limits: limits, now: time.Now,
 		vms: map[vmKey]*vmBinding{}, sessions: map[string]*sessionRequests{},
 	}
+}
+
+// SetCredentials arms the driver's credential lookup (#2088): the settings
+// reach the driver's construction path here. It validates them and reads the
+// token file once, so a broken setting is a construction error and fails the
+// boot. Call it before Register; a zero URL means credentials stay off.
+func (r *Registry) SetCredentials(s CredentialSettings) error {
+	if s.URL == "" {
+		return nil
+	}
+	c, err := NewCredClient(s)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.creds = c
+	return nil
 }
 
 // vmKey is one binding's key: the control connection that registered it, and

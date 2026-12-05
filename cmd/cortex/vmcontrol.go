@@ -9,6 +9,8 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -47,22 +49,41 @@ const (
 	envResolver          = "MOCA_EGRESS_RESOLVER"
 	envPermitCIDRs       = "MOCA_EGRESS_PERMIT_CIDRS"
 
-	// Credentials (#2088) are not read yet: the URL keeps the seven names
-	// below out of the start-up error, and the settings stay in the
-	// built-in config's "not read" warning.
-	envCredentialsURL = "MOCA_EGRESS_CREDENTIALS_URL"
+	// Credentials (#2088): the URL turns them on; the other names are read
+	// only with it, so one set alone is a start-up error (the need-URL list
+	// below).
+	envCredentialsURL       = "MOCA_EGRESS_CREDENTIALS_URL"
+	envCredentialsTokenFile = "MOCA_EGRESS_CREDENTIALS_TOKEN_FILE"
+	envCredentialsCA        = "MOCA_EGRESS_CREDENTIALS_CA"
+	envCredentialsTimeout   = "MOCA_EGRESS_CREDENTIALS_TIMEOUT"
+	envNoneTTL              = "MOCA_EGRESS_NONE_TTL_S"
+	envCACertFile           = "MOCA_EGRESS_CA_CERT_FILE"
+	envCAKeyFile            = "MOCA_EGRESS_CA_KEY_FILE"
+	envUpstreamCA           = "MOCA_EGRESS_UPSTREAM_CA"
+	// envCredDir is moca's service-directory variable: the credential files'
+	// default location when the explicit variable is not set.
+	envCredDir = "CREDENTIALS_DIRECTORY"
+)
+
+// moca's file defaults under CREDENTIALS_DIRECTORY.
+const (
+	credDirToken   = "egress-token"
+	credDirAPICA   = "egress-api-ca.crt"
+	credDirCACert  = "egress-ca.crt"
+	credDirCAKey   = "egress-ca.key"
+	defaultNoneTTL = 60 * time.Second
 )
 
 // credentialSettingsNeedURL are read only with MOCA_EGRESS_CREDENTIALS_URL;
 // one set alone is a misconfiguration, not a silent no-op.
 var credentialSettingsNeedURL = []string{
-	"MOCA_EGRESS_CREDENTIALS_TOKEN_FILE",
-	"MOCA_EGRESS_CREDENTIALS_CA",
-	"MOCA_EGRESS_CREDENTIALS_TIMEOUT",
-	"MOCA_EGRESS_NONE_TTL_S",
-	"MOCA_EGRESS_CA_CERT_FILE",
-	"MOCA_EGRESS_CA_KEY_FILE",
-	"MOCA_EGRESS_UPSTREAM_CA",
+	envCredentialsTokenFile,
+	envCredentialsCA,
+	envCredentialsTimeout,
+	envNoneTTL,
+	envCACertFile,
+	envCAKeyFile,
+	envUpstreamCA,
 }
 
 // controlConfig is the resolved VM control channel; a zero Socket means off.
@@ -80,6 +101,14 @@ type controlConfig struct {
 	// PermitCIDRs are added to the guard's permit list.
 	PermitCIDRs           []string
 	ResponseHeaderTimeout time.Duration
+	// Creds is the credential control plane's settings (#2088); a zero URL
+	// means credentials are off. MocaCACertFile/MocaCAKeyFile are moca's
+	// leaf-minting CA (per-VM interception, #2088 T6); UpstreamCA is added to
+	// the system roots for upstream checks. Parsed here, used by the driver.
+	Creds          vmcontrol.CredentialSettings
+	MocaCACertFile string
+	MocaCAKeyFile  string
+	UpstreamCA     string
 }
 
 // egressAllower is the forward proxy's egress allow list: the config field
@@ -247,8 +276,63 @@ func resolveControlConfig(getenv func(string) string) (controlConfig, error) {
 				return cc, fmt.Errorf("%s is set but %s is not", name, envCredentialsURL)
 			}
 		}
+		return cc, nil
+	}
+	if err := resolveCredentialSettings(getenv, &cc); err != nil {
+		return cc, err
 	}
 	return cc, nil
+}
+
+// credFileDefault answers name's value: the explicit variable, else the
+// file default under CREDENTIALS_DIRECTORY when that directory is set and
+// the default file exists (moca's rule: a default nobody deployed must not
+// turn into a boot failure).
+func credFileDefault(getenv func(string) string, name, def string, mustExist bool) string {
+	if v := strings.TrimSpace(getenv(name)); v != "" {
+		return v
+	}
+	dir := getenv(envCredDir)
+	if dir == "" {
+		return ""
+	}
+	p := filepath.Join(dir, def)
+	if mustExist {
+		if _, err := os.Stat(p); err != nil {
+			return ""
+		}
+	}
+	return p
+}
+
+// resolveCredentialSettings reads the credential settings with the URL set:
+// the file defaults under CREDENTIALS_DIRECTORY, the timeout (default 3 s)
+// and the none TTL (default 60 s, clamped 5-300 s).
+func resolveCredentialSettings(getenv func(string) string, cc *controlConfig) error {
+	var err error
+	cc.Creds = vmcontrol.CredentialSettings{
+		URL:       strings.TrimSpace(getenv(envCredentialsURL)),
+		TokenFile: credFileDefault(getenv, envCredentialsTokenFile, credDirToken, false),
+		// The API CA replaces this client's roots; its file default counts
+		// only when moca deployed it.
+		CA: credFileDefault(getenv, envCredentialsCA, credDirAPICA, true),
+	}
+	if cc.Creds.Timeout, err = positiveSeconds(getenv, envCredentialsTimeout, vmcontrol.DefaultCredTimeout); err != nil {
+		return err
+	}
+	if cc.Creds.NoneTTL, err = positiveSeconds(getenv, envNoneTTL, defaultNoneTTL); err != nil {
+		return err
+	}
+	if cc.Creds.NoneTTL < 5*time.Second {
+		cc.Creds.NoneTTL = 5 * time.Second
+	}
+	if cc.Creds.NoneTTL > 300*time.Second {
+		cc.Creds.NoneTTL = 300 * time.Second
+	}
+	cc.MocaCACertFile = credFileDefault(getenv, envCACertFile, credDirCACert, false)
+	cc.MocaCAKeyFile = credFileDefault(getenv, envCAKeyFile, credDirCAKey, false)
+	cc.UpstreamCA = strings.TrimSpace(getenv(envUpstreamCA))
+	return nil
 }
 
 // resolveEgressAllow picks whether MOCA_EGRESS_ALLOW is present at all, for
