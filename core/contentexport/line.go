@@ -190,6 +190,11 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 			reqOut = out
 			counts["user_id"] += n
 		}
+		// The person's instruction and memory files, as same-length filler (instructions.go).
+		if out, n := fillInstructions(reqOut); n > 0 {
+			reqOut = out
+			counts["instructions"] += n
+		}
 		if ps.idn != nil {
 			reqOut = ps.idn.applyBody(reqOut, counts)
 		}

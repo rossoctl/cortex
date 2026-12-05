@@ -3,6 +3,8 @@ package contentexport
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,20 +14,31 @@ import (
 
 // testIdentity knows one user and one host, so the tests do not depend on the machine.
 func testIdentity() *identity {
-	return newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}})
+	idn, _ := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}, ListDir: noListsDir})
+	return idn
 }
 
-// identityFor builds the identity rules for c, with a user and a host that are nowhere in the
-// tests' text when c names none.
-func identityFor(t *testing.T, c IdentityConfig) *identity {
+// identityFor builds the identity rules with the given lists in a fresh Cortex directory.
+func identityFor(t *testing.T, files map[string]string, c IdentityConfig) *identity {
 	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if c.Users == nil {
 		c.Users = []string{"nobodyhere"}
 	}
 	if c.Hosts == nil {
 		c.Hosts = []string{"nohost"}
 	}
-	return newIdentity(newPseudonyms(), c)
+	c.ListDir = dir
+	id, err := newIdentity(newPseudonyms(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 func TestIdentity_HomePathsInEverySpelling(t *testing.T) {
@@ -69,13 +82,26 @@ func TestIdentity_ASpacedWindowsAccount(t *testing.T) {
 		{"Jane Doe", `{"cwd":"C:/Users/Jane Doe/work"}`, "Doe"},
 		{"Bo Li", `{"cwd":"C:\\Users\\Bo Li\\notes"}`, "Li\\"},
 	} {
-		idn := identityFor(t, IdentityConfig{Users: []string{c.user}, Names: strings.Fields(c.user)})
+		idn := identityFor(t, nil, IdentityConfig{Users: []string{c.user}, Names: strings.Fields(c.user)})
 		out := string(idn.apply([]byte(c.in), map[string]int{}))
 		if strings.Contains(out, c.leak) || !json.Valid([]byte(out)) {
 			t.Errorf("%s -> %s: %q survived", c.in, out, c.leak)
 		}
 		if p := idn.userName(c.user); strings.Contains(c.in, "wrote") && strings.Count(out, p) != 2 {
 			t.Errorf("%s -> %s: want %s in the path and in prose", c.in, out, p)
+		}
+	}
+	// From the review of that fix: with every account name read before the home rule, an account
+	// named "home" took the root of "/home/bobsmith/" and the home rule no longer saw bobsmith;
+	// and a folder merely shaped like a pseudonym was kept as if it were one.
+	for _, c := range []struct{ user, in, leak string }{
+		{"home", `{"cwd":"/home/bobsmith/src"}`, "bobsmith"},
+		{"users", `{"cwd":"C:\\Users\\bobsmith\\src"}`, "bobsmith"},
+		{"nobodyhere", `{"cwd":"/home/user-deadbeef/src"}`, "deadbeef"},
+	} {
+		idn := identityFor(t, nil, IdentityConfig{Users: []string{c.user}})
+		if out := string(idn.apply([]byte(c.in), map[string]int{})); strings.Contains(out, c.leak) {
+			t.Errorf("%s (user %q) -> %s: %q survived", c.in, c.user, out, c.leak)
 		}
 	}
 }
@@ -92,7 +118,7 @@ func TestIdentity_ShortHexAndAccentedNamesDoNotPanic(t *testing.T) {
 			t.Errorf("%s -> %s (%v)", in, out, counts)
 		}
 	}
-	idn := identityFor(t, IdentityConfig{Users: []string{"Nicolás", "Kristóf"}, Hosts: []string{"cafe", "abc123"}})
+	idn := identityFor(t, nil, IdentityConfig{Users: []string{"Nicolás", "Kristóf"}, Hosts: []string{"cafe", "abc123"}})
 	in := `{"p":"/home/Nicolás/x","q":"C:\\Users\\Kristóf\\y","h":"built on cafe and abc123"}`
 	out := string(idn.apply([]byte(in), map[string]int{}))
 	// A hex host ("cafe") can occur inside a pseudonym's 8 hex digits by chance, so the
@@ -140,7 +166,7 @@ func TestIdentity_DisplayNamesInEveryScriptAndOrder(t *testing.T) {
 		{"Min-Jun Kim", `{"t":"Min-Jun Kim wrote"}`, []string{"Min-Jun", "Kim"}},
 		{"Mark Page", `{"t":"Mark Page Marketing report"}`, []string{"Mark Page"}},
 	} {
-		idn := identityFor(t, IdentityConfig{Names: strings.Fields(c.display)})
+		idn := identityFor(t, nil, IdentityConfig{Names: strings.Fields(c.display)})
 		counts := map[string]int{}
 		out := string(idn.apply([]byte(c.in), counts))
 		rest := pseudonymRe.ReplaceAllString(out, "")
@@ -158,12 +184,12 @@ func TestIdentity_DisplayNamesInEveryScriptAndOrder(t *testing.T) {
 // A short name word alone is kept: "Amy" without "Lee" is not taken for the person, and a longer
 // word the full name ran into keeps its letters.
 func TestIdentity_ShortNameWordsOnlyBesideTheRest(t *testing.T) {
-	idn := identityFor(t, IdentityConfig{Names: []string{"Amy", "Lee"}})
+	idn := identityFor(t, nil, IdentityConfig{Names: []string{"Amy", "Lee"}})
 	in := `{"t":"ask Amy about it; Lee Street"}`
 	if out := string(idn.apply([]byte(in), map[string]int{})); out != in {
 		t.Errorf("%s -> %s: a short word alone was replaced", in, out)
 	}
-	idn = identityFor(t, IdentityConfig{Names: []string{"Mark", "Page"}})
+	idn = identityFor(t, nil, IdentityConfig{Names: []string{"Mark", "Page"}})
 	out := string(idn.apply([]byte(`{"t":"Mark Page Marketing report"}`), map[string]int{}))
 	if !strings.Contains(out, " Marketing report") {
 		t.Errorf("the longer word lost letters: %s", out)
@@ -195,7 +221,7 @@ func TestIdentity_UserAndHostAsWordsAndEmails(t *testing.T) {
 // The display name's words are replaced where written as a name, and nowhere else.
 func TestIdentity_DisplayNameWords(t *testing.T) {
 	// "ALICE" as a directory stores it: matched as "Alice" in prose too.
-	idn := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"x"}, Names: []string{"ALICE", "Grace", "Al"}})
+	idn, _ := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"x"}, Names: []string{"ALICE", "Grace", "Al"}, ListDir: noListsDir})
 	in := `{"t":"Alice decides.\nAlice's PR; grace period; Graceful; Al Gore; Grace said so"}`
 	out := string(idn.apply([]byte(in), map[string]int{}))
 	for _, gone := range []string{"Alice"} {
@@ -214,7 +240,7 @@ func TestIdentity_DisplayNameWords(t *testing.T) {
 
 // A short or common user name is replaced only as a whole word, so it does not eat other words.
 func TestIdentity_ShortNamesAsWholeWords(t *testing.T) {
-	idn := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"dan", "root"}, Hosts: []string{"x"}})
+	idn, _ := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"dan", "root"}, Hosts: []string{"x"}, ListDir: noListsDir})
 	in := `{"t":"dan ran danger.go as root"}`
 	out := string(idn.apply([]byte(in), map[string]int{}))
 	if strings.Contains(out, "dan ") || !strings.Contains(out, "danger.go") || !strings.Contains(out, "as root") {
@@ -235,7 +261,7 @@ func TestWrite_ThinkingTheIdentityRulesChangedIsMarked(t *testing.T) {
 		call(s, sessA, "r2", `{"messages":[]}`, stream)
 	})
 	var out bytes.Buffer
-	st, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: IdentityConfig{Users: []string{"bobsmith"}}})
+	st, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: IdentityConfig{Users: []string{"bobsmith"}, ListDir: noListsDir}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +290,7 @@ func TestWrite_ThinkingTheIdentityRulesChangedIsMarked(t *testing.T) {
 // A first name that is also a common word is replaced only beside the rest of the name, as a path
 // segment, or in an email; alone at a sentence's start it is the word (from the hostile review).
 func TestIdentity_NamesThatAreWords(t *testing.T) {
-	id := identityFor(t, IdentityConfig{Names: []string{"Mark", "Levi"}, Users: []string{"mlevi"}})
+	id := identityFor(t, nil, IdentityConfig{Names: []string{"Mark", "Levi"}, Users: []string{"mlevi"}})
 	in := "Will this work? Mark the test as flaky. Mark Levi wrote it; so did Levi, Mark. See /docs/Mark/notes and mark.levi@corp-mail.org"
 	out := string(id.apply([]byte(in), map[string]int{}))
 	if !strings.HasPrefix(out, "Will this work? Mark the test as flaky. user-") {
@@ -277,7 +303,7 @@ func TestIdentity_NamesThatAreWords(t *testing.T) {
 	if out := string(id.apply([]byte("by Mark J. Levi"), map[string]int{})); strings.Contains(out, "Mark") || strings.Contains(out, "Levi") {
 		t.Errorf("middle initial: %q", out)
 	}
-	id2 := identityFor(t, IdentityConfig{Names: []string{"Will", "Page"}, Users: []string{"wpage"}})
+	id2 := identityFor(t, nil, IdentityConfig{Names: []string{"Will", "Page"}, Users: []string{"wpage"}})
 	in2 := `{"type":"page","action":"Will","argv":["git","notes","page"],"p":"app/page/index.tsx","m":"this will page the on-call"}`
 	if out := string(id2.applyBody([]byte(in2), map[string]int{})); out != in2 {
 		t.Errorf("the words were replaced:\n%s\n-> %s", in2, out)
@@ -287,7 +313,7 @@ func TestIdentity_NamesThatAreWords(t *testing.T) {
 // A person named for a container account's word (Dev, Jenkins) is still matched by name (from the
 // re-check).
 func TestIdentity_PeopleNamedLikeAccounts(t *testing.T) {
-	id := identityFor(t, IdentityConfig{Names: []string{"Devon", "Jenkins"}, Users: []string{"dj"}})
+	id := identityFor(t, nil, IdentityConfig{Names: []string{"Devon", "Jenkins"}, Users: []string{"dj"}})
 	if out := string(id.apply([]byte("Jenkins approved; ask Devon Jenkins."), map[string]int{})); strings.Contains(out, "Jenkins") {
 		t.Errorf("the name was kept: %q", out)
 	}
@@ -297,7 +323,7 @@ func TestIdentity_PeopleNamedLikeAccounts(t *testing.T) {
 // still is (from the hostile review).
 func TestIdentity_ContainerAccountsAreWords(t *testing.T) {
 	for _, u := range []string{"node", "vscode", "dev", "app"} {
-		id := identityFor(t, IdentityConfig{Users: []string{u}})
+		id := identityFor(t, nil, IdentityConfig{Users: []string{u}})
 		in := "run node index.js; see node_modules, .vscode/settings.json, the dev server and app.py in /home/" + u + "/src"
 		out := string(id.apply([]byte(in), map[string]int{}))
 		if !strings.HasPrefix(out, "run node index.js; see node_modules, .vscode/settings.json, the dev server and app.py in ") ||
@@ -314,7 +340,7 @@ func TestWrite_IdentityRedactedByDefault(t *testing.T) {
 		call(s, sessA, "r1", `{"system":"cwd: C:\\Users\\ALICEJOHNSON\\repo","messages":[{"role":"user","content":"hi from DESKTOP-K4F2TKRP"}]}`,
 			"event: content_block_delta\ndata: {\"delta\":{\"text\":\"wrote /home/ALICEJOHNSON/a.txt\"}}\n\n")
 	})
-	cfg := IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}}
+	cfg := IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}, ListDir: noListsDir}
 	for _, raw := range []bool{false, true} {
 		var out bytes.Buffer
 		if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Raw: raw, Identity: cfg}); err != nil {
@@ -335,7 +361,7 @@ func TestWrite_IdentityRedactedByDefault(t *testing.T) {
 // Keys name paths too (~/.claude.json keys its projects by path), so they go through the rules
 // and stay unique (from the light check).
 func TestIdentity_JSONKeys(t *testing.T) {
-	id := identityFor(t, IdentityConfig{Users: []string{"bobsmith"}, Names: []string{"Dana", "Levi"}, Hosts: []string{"x"}})
+	id := identityFor(t, nil, IdentityConfig{Users: []string{"bobsmith"}, Names: []string{"Dana", "Levi"}, Hosts: []string{"x"}})
 	in := `{"projects":{"C:\\Users\\bobsmith\\src\\x":{}},"Dana Levi":1,"build.lab.ibm.com":2}`
 	out := string(id.applyBody([]byte(in), map[string]int{}))
 	var got map[string]any
@@ -359,7 +385,7 @@ func TestIdentity_JSONKeys(t *testing.T) {
 // pair together, for the secret rules. The identity rules still see each element and each value
 // on its own: an argv and a Kubernetes env entry with a home path.
 func TestIdentity_ArgvAndNameValuePairs(t *testing.T) {
-	id := identityFor(t, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
+	id := identityFor(t, nil, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
 	for _, in := range []string{
 		`{"command":["cp","/home/bobsmith/src/x","/tmp/y"]}`,
 		`{"args":["--config","C:\\Users\\bobsmith\\.kube\\config"]}`,
@@ -381,7 +407,7 @@ func TestIdentity_ArgvAndNameValuePairs(t *testing.T) {
 // A value the stream cut across deltas is seen whole: an email cut mid-word, a home path, a
 // streamed tool call's path (from the hostile review). The stream's lines and framing stay.
 func TestIdentity_ValuesSplitAcrossDeltas(t *testing.T) {
-	id := identityFor(t, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
+	id := identityFor(t, nil, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
 	tool := func(s string) string {
 		b, _ := json.Marshal(s)
 		return `data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":` + string(b) + "}}\n\n"

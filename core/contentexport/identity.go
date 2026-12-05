@@ -2,8 +2,10 @@ package contentexport
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,8 +33,8 @@ import (
 // quote or a backslash, and a match that starts on a JSON escape's letter ("\nalice@…") keeps it:
 // the body stays valid JSON, and an SSE stream keeps its framing.
 //
-// NOT YET: other people's names in prose; a host given as an IP address; the cwd's project
-// names.
+// NOT YET: other people's names in prose unless they are listed (namelists.go); a host given as
+// an IP address; the cwd's project names.
 
 // IdentityConfig tunes identity redaction. The zero value reads the user and host from the
 // environment and uses DefaultHostSuffixes.
@@ -42,8 +44,14 @@ type IdentityConfig struct {
 	// Names are the words of the person's display name, replaced where they appear capitalized as
 	// whole words ("Dana asked"); empty means the account's display name.
 	Names []string
-	// HostSuffixes are the domains whose hosts are internal; nil means DefaultHostSuffixes.
+	// HostSuffixes are the domains whose hosts are internal; nil means DefaultHostSuffixes. The
+	// hosts list (namelists.go) adds to them.
 	HostSuffixes []string
+	// People are other people's names to replace, beside the names list's.
+	People []string
+	// ListDir holds the names and hosts lists (redact-names.txt, redact-hosts.txt); empty means
+	// ~/.cortex.
+	ListDir string
 }
 
 // DefaultHostSuffixes are the internal domains replaced by default.
@@ -110,11 +118,34 @@ type identity struct {
 	shorts    []*regexp.Regexp
 	hosts     []string
 	hostRe    *regexp.Regexp // hosts under HostSuffixes: at least one label before the suffix
+	listRe    *regexp.Regexp // the hosts list's: the listed host itself, or any host under it
+	people    *nameMatcher   // the names list's, and People
 }
 
-// newIdentity builds the identity rules for one export.
-func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
+// newIdentity builds the identity rules for one export. It fails when a names or hosts list
+// exists but cannot be read: the export refuses rather than go out unredacted.
+func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 	id := &identity{ps: ps}
+	dir := c.ListDir
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			// Said, not silent: an unreadable list stops the export, so a list that is never
+			// looked for must not pass unnoticed either.
+			slog.Warn("contentexport: no home folder, so the names and hosts lists are not read", "err", err)
+		} else {
+			dir = filepath.Join(home, ".cortex")
+		}
+	}
+	var listedNames, listedHosts []string
+	if dir != "" {
+		var err error
+		if listedNames, listedHosts, err = loadLists(dir); err != nil {
+			return nil, err
+		}
+	}
+	id.people = newNameMatcher(append(slices.Clone(c.People), listedNames...),
+		func(msg string) { slog.Warn("contentexport: " + msg) })
 	users := c.Users
 	if len(users) == 0 {
 		users = localUsers()
@@ -214,9 +245,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 	if suffixes == nil {
 		suffixes = DefaultHostSuffixes
 	}
-	// A suffix ("ibm.com") is a domain whose HOSTS are internal, so it needs a label in front.
+	// A suffix ("ibm.com") is a domain whose HOSTS are internal, so it needs a label in front. A
+	// hosts-list entry names a host the person wants hidden, so it matches on its own too
+	// ("ssh lab.example.org"), and with any labels in front.
 	id.hostRe = domainPattern(suffixes, `(?:\.`+hostLabel+`)*\.`)
-	return id
+	id.listRe = domainPattern(listedHosts, `(?:\.`+hostLabel+`)*\.|`)
+	return id, nil
 }
 
 // hostLabel is one DNS label.
@@ -294,8 +328,6 @@ var (
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))([^\\/%"'\s:*?<>|\x60]+)`)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
-	// userPseudonym is a home folder the users rule has already replaced: homeRe keeps it.
-	userPseudonym = regexp.MustCompile(`^user-[0-9a-f]{8}$`)
 )
 
 // applyBody replaces the identities in a body and counts them by kind. The rules read TEXT, so
@@ -415,19 +447,37 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 		counts["email"]++
 		return "[REDACTED:email]"
 	})
-	// The account's own names first: a home folder ends at a space, so "C:\Users\Jane Doe\" read by
-	// homeRe first left "Doe", and the users rule no longer saw the whole name (from the review).
+	// An account name with a space first: a home folder ends at the space, so "C:\Users\Jane Doe\"
+	// read by homeRe first left "Doe", and the users rule no longer saw the whole name (from the
+	// review). The others after homeRe, as before: read first, an account named "home" took the
+	// root of "/home/bob/" and homeRe no longer saw bob. homeRe keeps the pseudonyms of the first
+	// pass only, not every folder shaped like one.
+	var early map[string]bool
 	for _, u := range id.users {
-		s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+		if strings.IndexFunc(u, unicode.IsSpace) >= 0 {
+			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+			if early == nil {
+				early = map[string]bool{}
+			}
+			early[id.userName(u)] = true
+		}
 	}
 	s = homeRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := homeRe.FindStringSubmatch(m)
-		if keptHomeFolders[strings.ToLower(g[2])] || userPseudonym.MatchString(g[2]) {
+		if keptHomeFolders[strings.ToLower(g[2])] || early[g[2]] {
 			return m
 		}
 		counts["user"]++
 		return g[1] + id.userName(g[2])
 	})
+	if id.people != nil {
+		s = id.people.replace(s, counts)
+	}
+	for _, u := range id.users {
+		if strings.IndexFunc(u, unicode.IsSpace) < 0 {
+			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+		}
+	}
 	if id.fullName != nil {
 		s = replaceWholeMatches(s, id.fullName, func(m string) string {
 			return nameWord.ReplaceAllStringFunc(m, func(w string) string { counts["user"]++; return id.userName(w) })
@@ -449,8 +499,10 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 	for _, h := range id.hosts {
 		s = replaceWord(s, h, false, func() string { counts["host"]++; return id.hostName(h) })
 	}
-	if id.hostRe != nil {
-		s = replaceHosts(s, id.hostRe, func(m string) string { counts["host"]++; return id.hostName(m) })
+	for _, re := range []*regexp.Regexp{id.listRe, id.hostRe} {
+		if re != nil {
+			s = replaceHosts(s, re, func(m string) string { counts["host"]++; return id.hostName(m) })
+		}
 	}
 	return s
 }
@@ -499,7 +551,9 @@ func replaceMatches(s string, re *regexp.Regexp, f func(string) string) string {
 // replaceHosts is replaceMatches for host names, where a match must be a whole host: not
 // followed by more of one ("lab.example.organic", "lab.example.org.evil.com" is another host),
 // and not preceded by a letter, digit, "-" or "." ("xlab.example.org"; an escape's letter before
-// it does not count).
+// it does not count). A lone leading dot does not count either (".lab.example.org" in NO_PROXY, a
+// cookie domain, "*.lab.example.org"), nor a URL escape of a byte that is no host character
+// ("%2F%2Flab.example.org"), whose hex digits a match that starts on them leaves in place.
 func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 	locs := re.FindAllStringIndex(s, -1)
 	if locs == nil {
@@ -512,7 +566,10 @@ func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 		if escapeLetter(s, start) {
 			start++
 		}
-		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) ||
+		if start > 0 && s[start-1] == '%' && start+2 < end && isAlnum(s[start+2]) && escapedNonHost(s, start+2) {
+			start += 2 // "%2Fwiki.…": the 2F is the escape's
+		}
+		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) && !leadingDot(s, start) && !escapedNonHost(s, start) ||
 			end < len(s) && (isAlnum(s[end]) || s[end] == '-' || s[end] == '.' && end+1 < len(s) && isAlnum(s[end+1])) {
 			continue
 		}
@@ -528,6 +585,22 @@ func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 }
 
 func hostChar(c byte) bool { return isAlnum(c) || c == '-' || c == '.' }
+
+// leadingDot reports whether the byte before s[i] is a "." that follows no host character: a
+// label before it would have been part of the match.
+func leadingDot(s string, i int) bool {
+	return i > 0 && s[i-1] == '.' && (i == 1 || !hostChar(s[i-2]))
+}
+
+// escapedNonHost reports whether a URL escape ("%2F") of a byte that is no host character ends
+// right before s[i].
+func escapedNonHost(s string, i int) bool {
+	if i < 3 || s[i-3] != '%' || !isHexByte(s[i-2]) || !isHexByte(s[i-1]) {
+		return false
+	}
+	c := unhex(s[i-2])<<4 | unhex(s[i-1])
+	return c < 0x80 && !hostChar(c)
+}
 
 // escapeLetter reports whether s[i] is the letter of an escape: "n", "r", "t", "b", "f" or "u"
 // after an odd run of backslashes.

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +43,13 @@ func sseText(deltas ...string) string {
 // response hold planted secrets, a second call whose response is gzipped, and a call with no
 // capture) and serves it.
 func contentExportServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return contentExportServerWithLists(t, t.TempDir())
+}
+
+// contentExportServerWithLists is contentExportServer with its redact lists read from listDir,
+// and none of this machine's user, host or lists.
+func contentExportServerWithLists(t *testing.T, listDir string) *httptest.Server {
 	t.Helper()
 	root := t.TempDir()
 	a, err := archive.Open(root)
@@ -82,11 +91,33 @@ func contentExportServer(t *testing.T) *httptest.Server {
 	}
 	t.Cleanup(func() { a.Close() })
 	srv := New(":0", store, WithArchive(a))
-	// A user and a host in no test's text, not this machine's own.
-	srv.exportIdentity = contentexport.IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}}
+	srv.exportIdentity = contentexport.IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: listDir}
 	ts := httptest.NewServer(srv.server.Handler)
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+// A redact list that cannot be read stops the export with an error that names the list and
+// why, not a bare "archive read failed" (from the review).
+func TestContentExport_AnUnreadableListIsNamed(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "redact-names.txt"), []byte{'D', 0xff, 'a'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := contentExportServerWithLists(t, dir)
+	resp, err := http.Get(ts.URL + "/v1/content-export?session=s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct{ Error string }
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(body.Error, "redact-names.txt") ||
+		!strings.Contains(body.Error, "UTF-8") {
+		t.Errorf("status %d, error %q: want a 500 naming redact-names.txt and the cause", resp.StatusCode, body.Error)
+	}
 }
 
 func mustJSON(s string) string {
