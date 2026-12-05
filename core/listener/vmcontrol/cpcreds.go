@@ -173,17 +173,20 @@ type credReply struct {
 			Name  string `json:"name"`
 			Value string `json:"value"`
 		} `json:"headers"`
-		ExpiresAt string `json:"expiresAt"`
+		// nil (absent or null) means the credential does not lapse, as in
+		// moca's own client.
+		ExpiresAt *string `json:"expiresAt"`
 	} `json:"credentials"`
 }
 
 type notFoundReply struct {
-	Code       string `json:"code"`
+	// The wire field is "error", moca's own client's name for it.
+	Code       string `json:"error"`
 	TTLSeconds *int64 `json:"ttlSeconds"`
 }
 
 // Lookup returns the credentials for (session, host), or a typed error. A
-// 404 body {"code":"no_credential"|"sandbox_not_found","ttlSeconds":n} is a
+// 404 body {"error":"no_credential"|"sandbox_not_found","ttlSeconds":n} is a
 // typed *NotFound, not an error.
 func (c *CredClient) Lookup(ctx context.Context, session, host string) ([]Credential, time.Duration, error) {
 	body, err := json.Marshal(credRequest{Sandbox: session, Host: host})
@@ -228,11 +231,13 @@ func (c *CredClient) parseOK(raw []byte) ([]Credential, time.Duration, error) {
 	creds := make([]Credential, 0, len(reply.Credentials))
 	for i, rc := range reply.Credentials {
 		cred := Credential{Name: rc.Name, Port: rc.Port, PathPrefix: rc.PathPrefix, Subject: reply.Subject}
-		expiresAt, err := time.Parse(time.RFC3339, rc.ExpiresAt)
-		if err != nil {
-			return nil, 0, fmt.Errorf("credential lookup: credential %d: expiresAt is not RFC 3339", i)
+		if rc.ExpiresAt != nil {
+			expiresAt, err := time.Parse(time.RFC3339, *rc.ExpiresAt)
+			if err != nil {
+				return nil, 0, fmt.Errorf("credential lookup: credential %d: expiresAt is not RFC 3339", i)
+			}
+			cred.ExpiresAt = expiresAt
 		}
-		cred.ExpiresAt = expiresAt
 		for _, rh := range rc.Headers {
 			cred.Headers = append(cred.Headers, Header{Name: rh.Name, Value: rh.Value})
 		}

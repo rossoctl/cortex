@@ -54,7 +54,7 @@ func newCredServer(t *testing.T) *credServer {
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"code":"no_credential"}`))
+		_, _ = w.Write([]byte(`{"error":"no_credential"}`))
 	}))}
 	t.Cleanup(cs.srv.Close)
 	// The CA the client must trust: the test server's own certificate, as
@@ -141,6 +141,28 @@ func TestCredLookupRequestShape(t *testing.T) {
 }
 
 // The token file is read once at construction; a read failure then is a
+// expiresAt is optional: absent or null means the credential does not lapse
+// (moca's own client parses it the same way).
+func TestCredLookupExpiresAtOptional(t *testing.T) {
+	for name, reply := range map[string]string{
+		"absent": `{"subject":"s","ttlSeconds":10,"credentials":[{"name":"n","port":443,"pathPrefix":"","headers":[{"name":"X-A","value":"v"}]}]}`,
+		"null":   `{"subject":"s","ttlSeconds":10,"credentials":[{"name":"n","port":443,"pathPrefix":"","headers":[{"name":"X-A","value":"v"}],"expiresAt":null}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cs := newCredServer(t)
+			cs.armOK(reply)
+			c := cs.client(t, nil)
+			creds, _, err := c.Lookup(context.Background(), "s", "h.test")
+			if err != nil {
+				t.Fatalf("lookup: %v", err)
+			}
+			if !creds[0].ExpiresAt.IsZero() {
+				t.Errorf("ExpiresAt = %v, want zero (no expiry)", creds[0].ExpiresAt)
+			}
+		})
+	}
+}
+
 // construction error.
 func TestCredClientTokenFileReadOnce(t *testing.T) {
 	cs := newCredServer(t)
@@ -172,7 +194,7 @@ func TestCredLookupNotFound(t *testing.T) {
 	c := cs.client(t, nil)
 	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"no_credential"}`)
+		_, _ = io.WriteString(w, `{"error":"no_credential"}`)
 	}
 	creds, _, err := c.Lookup(context.Background(), "s", "h.test")
 	var nf *NotFound
@@ -188,7 +210,7 @@ func TestCredLookupNotFound(t *testing.T) {
 	} {
 		cs.reply = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprintf(w, `{"code":"no_credential","ttlSeconds":%d}`, int(tc.in/time.Second))
+			fmt.Fprintf(w, `{"error":"no_credential","ttlSeconds":%d}`, int(tc.in/time.Second))
 		}
 		if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 			t.Fatal("want not-found")
@@ -198,7 +220,7 @@ func TestCredLookupNotFound(t *testing.T) {
 	}
 	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"sandbox_not_found"}`)
+		_, _ = io.WriteString(w, `{"error":"sandbox_not_found"}`)
 	}
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Fatal("want not-found")
@@ -207,14 +229,14 @@ func TestCredLookupNotFound(t *testing.T) {
 	}
 	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"code":"sandbox_not_found","ttlSeconds":9}`)
+		_, _ = io.WriteString(w, `{"error":"sandbox_not_found","ttlSeconds":9}`)
 	}
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Fatal("want not-found")
 	} else if e, ok := err.(*NotFound); !ok || e.TTL != 9*time.Second {
 		t.Errorf("sandbox_not_found ttlSeconds=9: ttl = %v", e.TTL)
 	}
-	for _, bad := range []string{`{"code":"other"}`, `not json`, ``} {
+	for _, bad := range []string{`{"error":"other"}`, `not json`, ``} {
 		cs.reply = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, bad)

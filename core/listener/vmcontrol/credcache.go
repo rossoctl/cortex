@@ -154,10 +154,11 @@ func (c *CredCache) okEntry(key credKey, creds []Credential, ttl time.Duration, 
 	kept := creds[:0]
 	earliest := time.Time{}
 	for _, cred := range creds {
-		if cred.ExpiresAt.Sub(start) < 5*time.Second {
+		// A zero ExpiresAt means the credential does not lapse.
+		if !cred.ExpiresAt.IsZero() && cred.ExpiresAt.Sub(start) < 5*time.Second {
 			continue
 		}
-		if earliest.IsZero() || cred.ExpiresAt.Before(earliest) {
+		if !cred.ExpiresAt.IsZero() && (earliest.IsZero() || cred.ExpiresAt.Before(earliest)) {
 			earliest = cred.ExpiresAt
 		}
 		kept = append(kept, cred)
@@ -166,7 +167,7 @@ func (c *CredCache) okEntry(key credKey, creds []Credential, ttl time.Duration, 
 		return &credEntry{key: key, creds: []Credential{}, expires: start.Add(5 * time.Second)}
 	}
 	expires := start.Add(clampTTL(ttl))
-	if earliest.Before(expires) {
+	if !earliest.IsZero() && earliest.Before(expires) {
 		expires = earliest
 	}
 	return &credEntry{key: key, creds: kept, expires: expires}

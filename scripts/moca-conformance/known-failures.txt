@@ -7,24 +7,24 @@
 # one event per decrypted request (#2089).
 connect_tunnel_opaque # #2089
 dns_rebinding_resolved_once # #2089
+inner_host_mismatch_421 # #2089
 
-# Credential injection and interception (#2088). The cases that go through a
-# TLS tunnel fail at the handshake: the proxy does not intercept the tunnel,
-# so the guest sees the upstream certificate and cannot verify it. The other
-# cases fail because no credential is injected and no lookup is made.
+# Credential injection and interception (#2088). The decrypted requests of an
+# intercepted tunnel are re-originated on the forward proxy's own client, so
+# the upstream's certificate is checked against the system roots alone: the
+# answer is 502 upstream_unverified (MOCA_EGRESS_UPSTREAM_CA is not applied
+# on that path), and the tunnel's Outbound hook — the injection rules — runs
+# nowhere. The CONNECT, plaintext and lookup-error answers are right; only
+# the decrypted-request send is broken.
 credential_injected_placeholder_overwritten # #2088
 credential_keyed_by_session # #2088
 credential_revoked_mid_connection_401 # #2088
 credential_selected_by_path_prefix # #2088
 credential_sets_every_header # #2088
-inner_host_mismatch_421 # #2088
 lookup_cached_single_flight # #2088
 lookup_error_503_no_dial # #2088
 path_traversal_refused_when_path_scoped # #2088
-plaintext_http_credential_403 # #2088
-trace_refused_on_intercepted_conn # #2088
 upstream_dropped_after_injection_502 # #2088
-upstream_unverified_502 # #2088
 
 # net/http answers its Host header, which carries userinfo, 400 before the
 # proxy sees the request (rossoctl/moca#1108); its audit event is #2089's.
