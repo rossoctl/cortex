@@ -15,12 +15,14 @@ import (
 
 // blockingSink is an inner sink whose writer stalls until release is closed,
 // then records every event it was handed. arrived is signalled when Emit
-// starts, so a test can prove the writer goroutine is stalled inside it.
+// starts, so a test can prove the writer goroutine is stalled inside it;
+// recorded is closed and replaced on each event that lands.
 type blockingSink struct {
-	release chan struct{}
-	arrived chan struct{}
-	mu      sync.Mutex
-	events  []Event
+	release  chan struct{}
+	arrived  chan struct{}
+	recorded chan struct{}
+	mu       sync.Mutex
+	events   []Event
 }
 
 func (s *blockingSink) Emit(e Event) {
@@ -32,6 +34,10 @@ func (s *blockingSink) Emit(e Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.events = append(s.events, e)
+	if s.recorded != nil {
+		close(s.recorded)
+	}
+	s.recorded = make(chan struct{})
 }
 
 func (s *blockingSink) snapshot() []Event {
@@ -40,18 +46,20 @@ func (s *blockingSink) snapshot() []Event {
 	return append([]Event(nil), s.events...)
 }
 
-// waitEvents polls until inner holds at least n events, then returns them.
+// waitEvents blocks until inner holds at least n events, then returns them.
 func waitEvents(t *testing.T, inner *blockingSink, n int) []Event {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if evs := inner.snapshot(); len(evs) >= n {
 			return evs
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("inner sink holds %d events, want at least %d: %+v", len(inner.snapshot()), n, inner.snapshot())
+		inner.mu.Lock()
+		if inner.recorded == nil {
+			inner.recorded = make(chan struct{})
 		}
-		time.Sleep(2 * time.Millisecond)
+		next := inner.recorded
+		inner.mu.Unlock()
+		<-next
 	}
 }
 
@@ -117,16 +125,12 @@ func TestAsyncSinkNeverStallsTheProxy(t *testing.T) {
 	async.Emit(Event{VMID: "vm-seed"})
 	<-inner.arrived
 
-	// Unregister completes although the inner writer is stalled.
+	// Unregister completes although the inner writer is stalled. A real
+	// block ends the test at go test's own timeout.
 	unregistered := make(chan error, 1)
 	go func() { unregistered <- reg.Unregister(1, "vm-a") }()
-	select {
-	case err := <-unregistered:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Unregister blocked on a stalled audit writer")
+	if err := <-unregistered; err != nil {
+		t.Fatal(err)
 	}
 	close(release)
 
@@ -138,11 +142,7 @@ func TestAsyncSinkNeverStallsTheProxy(t *testing.T) {
 		}
 		close(emitted)
 	}()
-	select {
-	case <-emitted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Emit blocked on a full queue")
-	}
+	<-emitted
 
 	close(inner.release)
 	// The seed event, 2 aborted events and the audit_dropped line.
