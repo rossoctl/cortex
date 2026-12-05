@@ -185,3 +185,20 @@ func egressAllowRefusal(pctx *pipeline.Context, host string) pipeline.Action {
 	})
 	return pipeline.DenyStatus(http.StatusForbidden, "destination_denied", "destination not on the egress allow list")
 }
+
+// recordOutcome hands one admitted request's terminal outcome to the
+// connection's binding (#2089). It is the only Record call site shape: every
+// path that ends a request funnels here. A request with no binding records
+// nothing — the helper is a no-op, never a panic. Code, when the caller left
+// it empty, is the refusal's, from refuse's context store: a request the core
+// refused after Admit still tells the driver which rule answered.
+func recordOutcome(r *http.Request, o pipeline.RequestOutcome) {
+	b, ok := pipeline.BindingFrom(r.Context())
+	if !ok {
+		return
+	}
+	if o.Code == "" {
+		o.Code = refusalCode(r)
+	}
+	b.Record(r, o)
+}
