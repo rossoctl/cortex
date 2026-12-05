@@ -59,6 +59,27 @@ func TestIdentity_HomePathsInEverySpelling(t *testing.T) {
 	}
 }
 
+// From the review of the rebase: a Windows account whose name has a space. The home rule ends a
+// folder at the space, so read first it left the surname ("C:\Users\user-… Doe\") and the users
+// rule no longer saw the whole name, which then took a second pseudonym in prose.
+func TestIdentity_ASpacedWindowsAccount(t *testing.T) {
+	for _, c := range []struct{ user, in, leak string }{
+		{"Jane Doe", `{"cwd":"C:\\Users\\Jane Doe\\notes","m":"Jane Doe wrote"}`, "Doe"},
+		{"Jane Doe", `{"x":"{\"p\":\"C:\\\\Users\\\\Jane Doe\\\\src\"}"}`, "Doe"},
+		{"Jane Doe", `{"cwd":"C:/Users/Jane Doe/work"}`, "Doe"},
+		{"Bo Li", `{"cwd":"C:\\Users\\Bo Li\\notes"}`, "Li\\"},
+	} {
+		idn := identityFor(t, IdentityConfig{Users: []string{c.user}, Names: strings.Fields(c.user)})
+		out := string(idn.apply([]byte(c.in), map[string]int{}))
+		if strings.Contains(out, c.leak) || !json.Valid([]byte(out)) {
+			t.Errorf("%s -> %s: %q survived", c.in, out, c.leak)
+		}
+		if p := idn.userName(c.user); strings.Contains(c.in, "wrote") && strings.Count(out, p) != 2 {
+			t.Errorf("%s -> %s: want %s in the path and in prose", c.in, out, p)
+		}
+	}
+}
+
 // From the bot review: a user or host name that is all hex ("ed", "abc", "1234", "cafe") gave a
 // pseudonym of its own short length, and its 8-digit prefix panicked; a user name whose 6th byte
 // falls inside a letter ("Nicolás") made the 8.3 short-name pattern invalid UTF-8, and its
