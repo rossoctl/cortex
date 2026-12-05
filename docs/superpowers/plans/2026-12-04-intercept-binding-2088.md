@@ -47,6 +47,8 @@ P2 stacks on P1: the driver's `Intercept` implements the seam T2 adds. Each PR p
 
 ### Task T1: tlsbridge termination and minting options
 
+**Depends on:** (none)
+
 **Files:**
 - Modify: `core/tlsbridge/terminator.go`
 - Modify: `core/tlsbridge/minter.go` (MinterOpts only)
@@ -63,6 +65,8 @@ P2 stacks on P1: the driver's `Intercept` implements the seam T2 adds. Each PR p
 **Steps:** add the failing tests (SNI-mismatch for a name, empty SNI accepted for an IP literal and refused for a name, MinVersion honored, clamp and refuse-invalid-issuer cases; a leaf whose CA expired yesterday errors under `RefuseInvalidIssuer`), run `GOWORK=off go test ./tlsbridge/...` from `core/` to see them fail, implement, re-run to pass, run `TestMint_WarnsWhenIssuerIsExpiring` unchanged, `gofmt -l core/tlsbridge`, commit `feat: add guest-termination and minter options for bound tunnels`.
 
 ### Task T2: the seam — Binding.Intercept, Tunnel, TunnelTLS, and the CONNECT path
+
+**Depends on:** T1 (tunnelServe calls `tlsbridge.TerminateGuest` and passes `GuestTLSOptions` this task adds)
 
 **Files:**
 - Modify: `core/pipeline/caller.go`
@@ -113,6 +117,8 @@ type TunnelTLS struct {
 
 ### Task T3: serveOutbound — one upstream connection and the Outbound hook
 
+**Depends on:** T2 (consumes `withTunnel`/`tunnelFrom` and the handshaked upstream conn T2 stores; changes the same `tunnel.go`/`server.go` code paths)
+
 **Files:**
 - Modify: `core/listener/forwardproxy/server.go` (the client-choice block at `client := s.Client`, about line 873) and `tunnel.go`/`bridging.go` as the context plumbing needs
 - Test: `core/listener/forwardproxy/intercept_test.go`
@@ -128,6 +134,8 @@ type TunnelTLS struct {
 **Steps:** failing tests first — two decrypted requests on one Tunnel, upstream test server counts TCP/TLS connections == 1; a fake plugin that records the headers it saw asserts the header `Outbound` sets is absent from the plugin's and the recorder's view (run with a recording listener); `Outbound` returning false sends nothing upstream (server sees no request) and answers the guest. Implement, re-run, whole package, commit `feat: per-tunnel upstream connection and Outbound hook`.
 
 ### Task T4 (PR P2): moca credential settings and client
+
+**Depends on:** (none)
 
 **Files:**
 - Create: `core/listener/vmcontrol/cpcreds.go`
@@ -171,6 +179,8 @@ func (c *CredClient) Lookup(ctx context.Context, session, host string) ([]Creden
 
 ### Task T5: the credential cache
 
+**Depends on:** T4 (wraps `CredClient.Lookup` this task adds)
+
 **Files:**
 - Create: `core/listener/vmcontrol/credcache.go`
 - Test: `core/listener/vmcontrol/credcache_test.go`
@@ -185,6 +195,8 @@ func (c *CredClient) Lookup(ctx context.Context, session, host string) ([]Creden
 **Steps:** failing tests, implement, pass, commit `feat: moca credential cache with single-flight and session drop`.
 
 ### Task T6: vmBinding.Intercept and the vmTunnel
+
+**Depends on:** T1 (`MinterOpts.ClampNotAfter`/`RefuseInvalidIssuer`), T2 (implements `Binding.Intercept`/`Tunnel`/`TunnelTLS`), T5 (uses `CredCache`)
 
 **Files:**
 - Create: `core/listener/vmcontrol/intercept.go`
@@ -205,6 +217,8 @@ func (c *CredClient) Lookup(ctx context.Context, session, host string) ([]Creden
 
 ### Task T7: decrypted-request rules in Admit and Response
 
+**Depends on:** T6 (reads the vmTunnel state and the tunnel context T6's connections set; changes the same `handler.go`)
+
 **Files:**
 - Modify: `core/listener/vmcontrol/handler.go`
 - Test: `core/listener/vmcontrol/moca_rules_test.go`, `core/listener/vmcontrol/bridge_binding_test.go`
@@ -220,6 +234,8 @@ func (c *CredClient) Lookup(ctx context.Context, session, host string) ([]Creden
 **Steps:** failing tests (one per rule, driven through the forward proxy over a real TLS tunnel like `bridge_binding_test.go` does), implement, pass, commit `feat: moca decrypted-request rules on VM tunnels`.
 
 ### Task T8: conformance list and driver docs
+
+**Depends on:** T7 (the conformance suite tests the behavior T6 and T7 add; the list edit matches what that run shows — T7 transitively covers T6)
 
 **Files:**
 - Modify: `scripts/moca-conformance/known-failures.txt`
@@ -249,3 +265,5 @@ Run from the worktree root, one command:
 ```
 
 Note: `core/listener/vmcontrol/server_test.go` skips its AF_UNIX binds on macOS; CI's Linux runners run them. The conformance suite itself runs only in CI (task T8 runs it once manually).
+
+Gate check on the unchanged base (2026-12-04): `gofmt -l core cmd/cortex` empty; `GOWORK=off go vet ./...` in `core/` and `cmd/cortex` both pass. Test, tidy and pre-commit steps were not run here.
