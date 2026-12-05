@@ -92,6 +92,10 @@ type Registry struct {
 	// credCache wraps creds (#2088 T5); SetCredentials builds it with the
 	// client. Unregister drops a session's entries from it.
 	credCache *CredCache
+	// itls is the interception TLS pieces (#2088 T6): the leaf minter over
+	// moca's CA and the upstream roots. SetCredentials builds it; nil until
+	// then, which keeps every CONNECT an opaque tunnel.
+	itls *interceptTLS
 
 	now func() time.Time
 
@@ -122,8 +126,9 @@ func NewRegistry(fp *forwardproxy.Server, sink AuditSink, limits Limits) *Regist
 
 // SetCredentials arms the driver's credential lookup (#2088): the settings
 // reach the driver's construction path here. It validates them and reads the
-// token file once, so a broken setting is a construction error and fails the
-// boot. Call it before Register; a zero URL means credentials stay off.
+// token file and moca's CA pair once, so a broken setting — the URL without a
+// usable leaf CA among them — is a construction error and fails the boot.
+// Call it before Register; a zero URL means credentials stay off.
 func (r *Registry) SetCredentials(s CredentialSettings) error {
 	if s.URL == "" {
 		return nil
@@ -132,10 +137,15 @@ func (r *Registry) SetCredentials(s CredentialSettings) error {
 	if err != nil {
 		return err
 	}
+	itls, err := newInterceptTLS(s)
+	if err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.creds = c
 	r.credCache = NewCredCache(c)
+	r.itls = itls
 	return nil
 }
 
@@ -167,7 +177,7 @@ func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte,
 		r.mu.Unlock()
 		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
 	}
-	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID))
+	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID), r.credCache, r.itls)
 	r.vms[k] = b
 	r.mu.Unlock()
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close

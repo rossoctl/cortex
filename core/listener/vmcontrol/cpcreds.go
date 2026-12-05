@@ -34,6 +34,15 @@ type CredentialSettings struct {
 	// NoneTTL is MOCA_EGRESS_NONE_TTL_S, the not-found TTL; <=0 means the
 	// 60 s default, clamped to 5-300 s.
 	NoneTTL time.Duration
+	// LeafCACertFile and LeafCAKeyFile are MOCA_EGRESS_CA_CERT_FILE and
+	// _KEY_FILE, moca's leaf-minting CA, with the file defaults under
+	// CREDENTIALS_DIRECTORY. Required with the URL: SetCredentials fails
+	// without a usable pair.
+	LeafCACertFile string
+	LeafCAKeyFile  string
+	// UpstreamCAFile is MOCA_EGRESS_UPSTREAM_CA, ADDED to the system roots
+	// for upstream checks (the API CA above replaces them instead).
+	UpstreamCAFile string
 }
 
 // Header is one credential header the control plane names.
