@@ -32,6 +32,16 @@ type testBinding struct {
 	// responses counts Response calls; response, when set, is what Response returns.
 	responses atomic.Int32
 	response  func(*http.Request, *http.Response) *pipeline.Action
+	// intercept, when set, is what Intercept returns; else (nil, true): opaque.
+	intercept func(w http.ResponseWriter, r *http.Request, host string, port int, dialAddr string) (pipeline.Tunnel, bool)
+	// intercepts counts Intercept calls; sawIntercept records each call's arguments.
+	intercepts   atomic.Int32
+	sawIntercept []interceptArgs
+}
+
+type interceptArgs struct {
+	host, dialAddr string
+	port           int
 }
 
 func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (pipeline.Caller, bool) {
@@ -56,6 +66,15 @@ func (b *testBinding) Response(r *http.Request, resp *http.Response) *pipeline.A
 		return b.response(r, resp)
 	}
 	return nil
+}
+
+func (b *testBinding) Intercept(w http.ResponseWriter, r *http.Request, host string, port int, dialAddr string) (pipeline.Tunnel, bool) {
+	b.intercepts.Add(1)
+	b.sawIntercept = append(b.sawIntercept, interceptArgs{host: host, port: port, dialAddr: dialAddr})
+	if b.intercept != nil {
+		return b.intercept(w, r, host, port, dialAddr)
+	}
+	return nil, true
 }
 
 // bindAll is an http.Server hook that attaches b to every connection's context, after
@@ -225,6 +244,9 @@ func TestBinding_AdmitsEachRequestOnce(t *testing.T) {
 		defer store.Close()
 		b := &testBinding{c: caller}
 		sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(b)})
+		b.intercept = func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return sc.boundTunnel(), true
+		}
 		if st := guestBridgedGet(t, sc, procs, "/v1/x"); st != http.StatusOK {
 			t.Fatalf("bridged GET answered %d", st)
 		}
@@ -311,7 +333,11 @@ func TestBinding_SubjectSetsIdentity(t *testing.T) {
 		store := session.New(0, 0, 0)
 		defer store.Close()
 		probe := &callerProbe{}
-		sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(&testBinding{c: caller})}, withProbe(t, probe))
+		b := &testBinding{c: caller}
+		sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(b)}, withProbe(t, probe))
+		b.intercept = func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return sc.boundTunnel(), true
+		}
 		if st := guestBridgedGet(t, sc, procs, "/v1/x"); st != http.StatusOK {
 			t.Fatalf("bridged GET answered %d", st)
 		}
@@ -332,6 +358,7 @@ func TestBinding_WebSocketTurnsKeepTheHandshakeCaller(t *testing.T) {
 	probe := &callerProbe{}
 	b := &testBinding{c: pipeline.Caller{SessionID: "vm-1", Subject: "alice"}}
 	h := newWSHarnessWith(t, config.ResponsesWebSocketsParse, []func(*http.Server){bindAll(b)}, probe)
+	b.intercept = h.boundIntercept()
 	c := h.dial(t, nil)
 	if c.status != http.StatusSwitchingProtocols {
 		t.Fatalf("handshake answered %d (%s), want 101", c.status, c.body)
@@ -442,6 +469,9 @@ func TestBindingResponseRunsOncePerBridgedResponse(t *testing.T) {
 	defer store.Close()
 	b := &testBinding{c: pipeline.Caller{SessionID: "vm-1"}, response: editXUp}
 	sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(b)})
+	b.intercept = func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+		return sc.boundTunnel(), true
+	}
 	raw, _, cresp := connectAs(t, procs, sc.proxyURL, sc.target, 100)
 	if cresp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d", cresp.StatusCode)
@@ -530,6 +560,7 @@ func TestBinding_ResponsesWebSocketAnswerIsFiltered(t *testing.T) {
 		return nil
 	}}
 	h := newWSHarnessWith(t, config.ResponsesWebSocketsParse, []func(*http.Server){bindAll(b)})
+	b.intercept = h.boundIntercept()
 	c := h.dial(t, nil)
 	if c.status != http.StatusSwitchingProtocols {
 		t.Fatalf("handshake answered %d (%s), want 101", c.status, c.body)

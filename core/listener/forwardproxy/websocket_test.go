@@ -174,6 +174,10 @@ type wsHarness struct {
 	origin *wsOrigin
 	proxy  *httptest.Server
 	caPEM  []byte
+	// mint mints leaves from the harness CA, and originRoots verify the origin,
+	// for a test whose binding intercepts with its own Tunnel (#2088).
+	mint        *tlsbridge.Minter
+	originRoots *x509.CertPool
 	// holder is the outbound pipeline the proxy runs, so a test can swap it as a hot
 	// reload does.
 	holder *pipeline.Holder
@@ -214,6 +218,9 @@ func newWSHarnessWith(t *testing.T, mode string, hooks []func(*http.Server), plu
 		CAPEM:    src.CACertPEM(),
 	}
 	h.caPEM = engine.CAPEM
+	h.mint = tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})
+	h.originRoots = x509.NewCertPool()
+	h.originRoots.AppendCertsFromPEM(originCAPEM)
 
 	all := append([]pipeline.Plugin{inferenceparser.NewInferenceParser()}, plugins...)
 	p, err := plugintesting.BuildPipeline(all)
@@ -224,8 +231,14 @@ func newWSHarnessWith(t *testing.T, mode string, hooks []func(*http.Server), plu
 	srv := &Server{
 		OutboundPipeline: h.holder,
 		Sessions:         h.store,
-		Client:           http.DefaultClient,
-		TLSBridge:        engine,
+		// A bound tunnel's decrypted requests ride this client until T3 gives
+		// each Tunnel its own connection (#2088), so it must reach and trust the
+		// origin, as the bridge's upstream client does.
+		Client: &http.Client{Transport: &http.Transport{
+			DialContext:     toOrigin,
+			TLSClientConfig: &tls.Config{RootCAs: h.originRoots},
+		}},
+		TLSBridge: engine,
 		// Codex's session header, as a laptop install reads it.
 		SessionIDHeaders:    []string{session.CodexSessionHeader},
 		ResponsesWebSockets: mode,
@@ -244,6 +257,15 @@ func newWSHarnessWith(t *testing.T, mode string, hooks []func(*http.Server), plu
 	h.proxy.Start()
 	t.Cleanup(h.proxy.Close)
 	return h
+}
+
+// boundIntercept is an Intercept hook that hands the connection a Tunnel over
+// the harness's own CA, so a bound test connection is still decrypted: the core
+// no longer consults tls_bridge for a bound CONNECT (#2088).
+func (h *wsHarness) boundIntercept() func(http.ResponseWriter, *http.Request, string, int, string) (pipeline.Tunnel, bool) {
+	return func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+		return &fakeTunnel{cert: h.mint.GetCertificateForHost, roots: h.originRoots}, true
+	}
 }
 
 // wsClient is the Codex end: a WebSocket over a CONNECT bridge through the proxy.

@@ -16,6 +16,10 @@ func (*stubBinding) Refusal(a Action, _ string) Action { return a }
 
 func (*stubBinding) Response(*http.Request, *http.Response) *Action { return nil }
 
+func (*stubBinding) Intercept(http.ResponseWriter, *http.Request, string, int, string) (Tunnel, bool) {
+	return nil, true
+}
+
 func TestBindingFromBareContext(t *testing.T) {
 	if b, ok := BindingFrom(context.Background()); b != nil || ok {
 		t.Fatalf("BindingFrom(bare) = %v, %v; want nil, false", b, ok)

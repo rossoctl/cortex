@@ -325,7 +325,8 @@ func (s *Server) bridgeable(authority string) bool {
 	return s.TLSBridge != nil && s.TLSBridge.Decision.HandlesPort(portOf(authority))
 }
 
-// bridgedHandler serves one bridged tunnel's decrypted requests through the pipeline.
+// bridgedHandler serves one bridged tunnel's decrypted requests through the
+// pipeline.
 func (s *Server) bridgedHandler(authority string, tl *tunnelLog) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !tl.admit() {
