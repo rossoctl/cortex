@@ -2,6 +2,8 @@ package vmcontrol
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -413,4 +415,85 @@ func TestAdmitRefusesHTTP2(t *testing.T) {
 		t.Errorf("X-Moca-Egress-Error = %q, want %q", got, CodeBadRequest)
 	}
 	// The audit line is ServeHTTP's to emit; the HTTP/1.0 test above pins it.
+}
+
+// The decrypted-request rules (origin-form, TRACE/TRACK) are moca's rules for
+// its own intercepted tunnels. A request another feature decrypted — r.TLS
+// set, no intercepted tunnel on the context — is not the driver's to police
+// and must pass Admit (#2388 review).
+func TestAdmitDecryptedRulesNeedAnInterceptedTunnel(t *testing.T) {
+	reg, _ := newVMStackWithLimits(t, Limits{MaxRequestsPerSession: 100})
+	registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg.mu.Lock()
+	b := reg.vms[vmKey{ConnKey(1), "vm-a"}]
+	reg.mu.Unlock()
+	if b == nil {
+		t.Fatal("no binding registered")
+	}
+	for _, method := range []string{http.MethodGet, http.MethodTrace, "TRACK"} {
+		r := httptest.NewRequest(method, "http://elsewhere.test/x", nil)
+		r.RequestURI = "http://elsewhere.test/x" // absolute form, as sent
+		r.TLS = &tls.ConnectionState{}           // decrypted, but not by this driver
+		if _, ok := b.Admit(httptest.NewRecorder(), r, "elsewhere.test"); !ok {
+			t.Errorf("Admit(%s, decrypted but not on a tunnel) = false, want true", method)
+		}
+	}
+}
+
+// A plain (non-TLS, non-CONNECT) request to a port that holds a credential is
+// refused 403 plaintext_credential and nothing is dialed; a lookup error
+// refuses 503 credential_unavailable and nothing is dialed — an unknown
+// credential state is never a tunnel (moca I5, #2088 T7).
+func TestPlainRequestWithCredentialRefused(t *testing.T) {
+	reg, sink := newVMStackWithLimits(t, Limits{})
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg.mu.Lock()
+	b := reg.vms[vmKey{ConnKey(1), "vm-a"}]
+	reg.mu.Unlock()
+	if b == nil {
+		t.Fatal("vm-a not registered")
+	}
+
+	// A credential scoped to the plain port (80): the plain request is refused
+	// before any dial, so an unresolvable host proves it.
+	b.creds = fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
+		return []Credential{cred(80, "", Header{"Authorization", "Bearer x"})}, 30 * time.Second, nil
+	})
+	c := guest(t, addr)
+	fmt.Fprint(c, "GET http://no-such-host.test/x HTTP/1.1\r\nHost: no-such-host.test\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Moca-Egress-Error"); got != "plaintext_credential" {
+		t.Errorf("X-Moca-Egress-Error = %q, want plaintext_credential", got)
+	}
+	e := sink.awaitEvent("vm-a", "plaintext_credential")
+	if e.Status != http.StatusForbidden {
+		t.Errorf("audit status = %d, want 403", e.Status)
+	}
+
+	// A lookup error refuses 503 credential_unavailable and nothing is
+	// dialed, so an unresolvable host proves it.
+	b.creds = fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
+		return nil, 0, fmt.Errorf("control plane down")
+	})
+	c2 := guest(t, addr)
+	defer func() { _ = c2.Close() }()
+	fmt.Fprint(c2, "GET http://no-such-host.test/y HTTP/1.1\r\nHost: no-such-host.test\r\n\r\n")
+	resp2, err := http.ReadResponse(bufio.NewReader(c2), nil)
+	if err != nil {
+		t.Fatalf("read second response: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	if resp2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("lookup-error status = %d, want 503", resp2.StatusCode)
+	}
+	if got := resp2.Header.Get("X-Moca-Egress-Error"); got != "credential_unavailable" {
+		t.Errorf("X-Moca-Egress-Error = %q, want credential_unavailable", got)
+	}
 }
