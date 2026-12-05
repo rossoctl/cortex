@@ -143,7 +143,8 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 	for _, n := range names {
 		words = append(words, nameWord.FindAllString(n, -1)...)
 	}
-	var kept []string // the name words matched at all
+	var kept []string  // the name words matched at all
+	var short []string // capitalized words of 2 or 3 letters ("Amy", "Li"): only beside another
 	for _, n := range words {
 		// Four letters or more, and capitalized: "Dana", "Øystein", not "Al". A script without
 		// case (Hebrew, Arabic, Chinese, Japanese, Korean) has no capital to test and no lowercase
@@ -153,6 +154,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 		minLen := 4
 		if !cased {
 			minLen = 2
+		}
+		if cased && unicode.IsUpper(first) && utf8.RuneCountInString(n) >= 2 && utf8.RuneCountInString(n) < minLen {
+			// Too short to replace on its own ("Al", "May", "Bob"), but beside the rest of the
+			// name the other word is the context: "Amy Lee", "Tom Smith" (fullName).
+			short = append(short, n)
+			continue
 		}
 		if utf8.RuneCountInString(n) < minLen || cased && !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
 			continue
@@ -181,6 +188,7 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 			}
 		}
 	}
+	kept = append(kept, short...)
 	if distinctFold(kept) >= 2 {
 		// The full name, in its order or "Last, First", whatever each word is, as written (not
 		// lowercase: "this will page the on-call"), perhaps with a middle initial ("Mark J. Levi").
@@ -594,8 +602,13 @@ func replaceWholeMatches(s string, re *regexp.Regexp, f func(string) string) str
 		if r, _ := utf8.DecodeLastRuneInString(s[:i]); i > 0 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
 			continue
 		}
-		if r, _ := utf8.DecodeRuneInString(s[j:]); j < len(s) && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			continue
+		if !wordEndAt(s, j) {
+			// The greedy match ran into a word ("Mark Page Mark" of "Mark Page Marketing"): take
+			// the longest shorter match from i that ends where a word does, as \b let it.
+			j = shorterWholeMatch(s, re, i, j)
+			if j < 0 {
+				continue
+			}
 		}
 		b.WriteString(s[last:i])
 		b.WriteString(f(s[i:j]))
@@ -606,6 +619,26 @@ func replaceWholeMatches(s string, re *regexp.Regexp, f func(string) string) str
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// wordEndAt reports that no letter or digit, in any script, follows s[:j].
+func wordEndAt(s string, j int) bool {
+	r, _ := utf8.DecodeRuneInString(s[j:])
+	return j >= len(s) || !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+// shorterWholeMatch is the end of the longest match of re that starts at i, ends before j and
+// ends where a word does, or -1. A match is a display name, so the search is short.
+func shorterWholeMatch(s string, re *regexp.Regexp, i, j int) int {
+	for k := j - 1; k > i; k-- {
+		if !wordEndAt(s, k) {
+			continue
+		}
+		if m := re.FindStringIndex(s[i:k]); m != nil && m[0] == 0 && m[1] == k-i {
+			return k
+		}
+	}
+	return -1
 }
 
 func asciiLower(s string) string {
