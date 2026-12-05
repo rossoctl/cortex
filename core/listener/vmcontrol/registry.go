@@ -64,9 +64,10 @@ const (
 	capAnswerTimeout = time.Second
 )
 
-// capEventEvery is how many conn_cap refusals one audit event may stand for,
-// between admissions. moca-egress coalesces per second instead.
-const capEventEvery = 64
+// capEventWindow is how long one conn_cap audit event stands for the
+// refusals after it: at most one event per VM per window (moca-egress's
+// per-second coalescing).
+const capEventWindow = time.Second
 
 // sessionIdle is how long a session's request count outlives its last VM;
 // sweepEvery is how often Register looks for counts past it. Both are
@@ -177,7 +178,7 @@ func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte,
 		r.mu.Unlock()
 		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
 	}
-	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID), r.credCache, r.itls)
+	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID), r.credCache, r.itls, r.now)
 	r.vms[k] = b
 	r.mu.Unlock()
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close
@@ -290,12 +291,13 @@ type trackedListener struct {
 
 	mu    sync.Mutex
 	conns map[*trackedConn]struct{} // nil once closed
-	// answering holds the conn_cap answers in flight. reported is set once a
-	// refusal has been reported since the last admission, and suppressed
-	// counts the refusals since the last report.
+	// answering holds the conn_cap answers in flight. lastReport is the
+	// clock time of the last conn_cap event (zero until the first), and
+	// suppressed counts the refusals since that event.
 	answering  map[net.Conn]struct{}
-	reported   bool
+	lastReport time.Time
 	suppressed uint64
+	now        func() time.Time
 }
 
 // capRefusal is how one connection over the cap is turned away.
@@ -305,10 +307,16 @@ type capRefusal struct {
 	coalesced uint64 // earlier refusals that event stands for
 }
 
-func newTrackedListener(inner net.Listener, maxConns int, idle time.Duration, refused func(net.Conn, capRefusal)) *trackedListener {
+// newTrackedListener builds a listener over inner. A nil now means
+// time.Now; tests inject a fake clock for the coalescing window.
+func newTrackedListener(inner net.Listener, maxConns int, idle time.Duration, refused func(net.Conn, capRefusal), now func() time.Time) *trackedListener {
+	if now == nil {
+		now = time.Now
+	}
 	return &trackedListener{
 		inner: inner, maxConns: maxConns, idle: idle, refused: refused,
 		conns: map[*trackedConn]struct{}{}, answering: map[net.Conn]struct{}{},
+		now: now,
 	}
 }
 
@@ -330,7 +338,7 @@ func (l *trackedListener) Accept() (net.Conn, error) {
 			l.refused(c, d)
 			continue
 		}
-		l.reported = false
+		l.lastReport = time.Time{} // an admission ends the window: the next refusal reports
 		tc := &trackedConn{Conn: c, ln: l, idle: l.idle}
 		if l.idle > 0 {
 			tc.timer = time.AfterFunc(l.idle, func() { _ = c.Close() })
@@ -343,8 +351,9 @@ func (l *trackedListener) Accept() (net.Conn, error) {
 
 // chargeCap decides how c, over the cap, is turned away. Only an answered
 // refusal reports, so the audit write rides an answer slot: the first answered
-// refusal since the last admission, and every one after capEventEvery
-// refusals. An answer is tracked until answerCap ends it. Caller holds l.mu.
+// refusal since the last admission, and the first after capEventWindow has
+// passed since the last event. An answer is tracked until answerCap ends it.
+// Caller holds l.mu.
 func (l *trackedListener) chargeCap(c net.Conn) capRefusal {
 	if len(l.answering) >= maxCapAnswersPerVM {
 		l.suppressed++
@@ -352,12 +361,12 @@ func (l *trackedListener) chargeCap(c net.Conn) capRefusal {
 	}
 	l.answering[c] = struct{}{}
 	d := capRefusal{answer: true}
-	if l.reported && l.suppressed < capEventEvery-1 {
+	if !l.lastReport.IsZero() && l.now().Sub(l.lastReport) < capEventWindow {
 		l.suppressed++
 		return d
 	}
 	d.report, d.coalesced = true, l.suppressed
-	l.reported, l.suppressed = true, 0
+	l.lastReport, l.suppressed = l.now(), 0
 	return d
 }
 
