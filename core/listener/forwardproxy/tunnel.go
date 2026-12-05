@@ -722,8 +722,6 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 // bound tunnel never falls back to an opaque tunnel, whatever
 // tls_bridge.fail_closed says. s.TLSBridge is never consulted and may be nil.
 func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog, t Tunnel, dialTarget string) {
-	// The tunnel's own outcome is its requests' (#2089, B4): only they Record.
-	tl.noRecord = true
 	// The hijack check first, as handleConnect does: the refusals below need an
 	// un-hijacked ResponseWriter.
 	if _, ok := w.(http.Hijacker); !ok {
@@ -840,6 +838,11 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	markBridged(tl)
+	// The tunnel's own outcome is its requests' from here on (#2089, B4): only
+	// they Record. Set only now, so a CONNECT that failed before this point —
+	// the dial, the origin's certificate, the guest's TLS — still records its
+	// own outcome, with no decrypted request to carry it.
+	tl.noRecord = true
 	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
 	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc, dialTarget), s.BridgedIdleTimeout)
 	// The guest side is done. The tunnel's upstream goes with it: a later
