@@ -81,11 +81,16 @@ func callerSessionID(r *http.Request) string {
 }
 
 // admit runs the connection's binding on r, addressed to host, at an entry point.
-// With no binding it returns r, true. When the binding refuses, it has answered w,
+// With no binding it returns r, true, or under RequireBinding answers 403 no_binding and
+// returns nil, false. When the binding refuses, it has answered w,
 // and admit returns nil, false. A Caller with no session is a broken binding: 500.
 func (s *Server) admit(w http.ResponseWriter, r *http.Request, host string) (*http.Request, bool) {
 	b, ok := pipeline.BindingFrom(r.Context())
 	if !ok {
+		if s.RequireBinding {
+			refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, "no_binding", "request has no connection binding"), nil)
+			return nil, false
+		}
 		return r, true
 	}
 	c, ok := b.Admit(w, r, host)

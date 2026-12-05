@@ -20,10 +20,8 @@ and ignores the variables below. To run `cmd/cortex`'s driver tests:
 from `cmd/cortex`. With `MOCA_EGRESS_CONTROL_SOCK`, `MOCA_EGRESS_CONTROL_UIDS`
 and `MOCA_EGRESS_ALLOW` set, that build needs no `--config`: it starts from
 `cmd/cortex/hostegress.yaml` (see
-[`cmd/README.md`](../../../cmd/README.md#configuration)). It reads none of
-the moca conformance harness's other variables (`MOCA_EGRESS_RESOLVER`,
-`MOCA_EGRESS_PERMIT_CIDRS`, the timeouts), and warns at startup naming each
-`MOCA_EGRESS_` variable it finds set but does not read.
+[`cmd/README.md`](../../../cmd/README.md#configuration)). It warns at startup
+naming each `MOCA_EGRESS_` variable it finds set but does not read.
 
 **Environment (env-only for now — the conformance harness's channel; operator
 YAML follows when there is an operator to configure it):**
@@ -35,7 +33,27 @@ YAML follows when there is an operator to configure it):**
 | `MOCA_TENANCY` | `unset`/`single` = this slice; `multi` = **boot failure** naming the variable (single-tenant only, MI1 S2). Checked only when the socket is set. |
 | `MOCA_EGRESS_MAX_CONNS_PER_VM` | Concurrent connections per VM (default 32). Positive integer; anything else is a boot failure naming the variable. |
 | `MOCA_EGRESS_MAX_REQUESTS_PER_SESSION` | Requests per session, summed across its VMs (default 10000). Same parsing. |
-| `MOCA_EGRESS_ALLOW` | Comma-separated `host:port` egress allow list. Required when the socket is set. `listener.egress_allow_hosts` wins when both are set. |
+| `MOCA_EGRESS_ALLOW` | Comma-separated egress allow list in moca's grammar (`allow.go`, `ParseAllow`). Required when the socket is set. See "The allow list" below. `listener.egress_allow_hosts` wins when both are set, and keeps its strict `host:port` grammar. |
+| `MOCA_EGRESS_IDLE_TIMEOUT_S` | Idle time of a VM connection, in seconds (default 300). Positive integer; zero and anything else are a boot failure naming the variable. |
+| `MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S` | Time to wait for the upstream's response headers, in seconds (default: the idle value). Same parsing. A time-out is `502 upstream_unreachable`. Applies to the forward-proxy transport and to the TLS bridge's re-origination client, so bridged upstreams are bounded the same. |
+| `MOCA_EGRESS_RESOLVER` | `host:port` of the DNS server that the egress guard asks. Unset = `net.DefaultResolver`. |
+| `MOCA_EGRESS_PERMIT_CIDRS` | Comma-separated CIDRs added to the egress guard's permit list. A bad item is a boot failure; the error never prints a value. |
+| `MOCA_EGRESS_CREDENTIALS_*`, `MOCA_EGRESS_NONE_TTL_S`, `MOCA_EGRESS_CA_*`, `MOCA_EGRESS_UPSTREAM_CA` | Not read yet: credentials are #2088. When `MOCA_EGRESS_CREDENTIALS_URL` is unset, any of `_CREDENTIALS_TOKEN_FILE`, `_CREDENTIALS_CA`, `_CREDENTIALS_TIMEOUT`, `_NONE_TTL_S`, `_CA_CERT_FILE`, `_CA_KEY_FILE`, `_UPSTREAM_CA` set is a boot failure (`<NAME> is set but MOCA_EGRESS_CREDENTIALS_URL is not`). With the URL set, all eight are in the "not read" warning. |
+
+With the socket set, the driver gives settings to the egress guard (a 10 s dial
+timeout, the resolver, the permit CIDRs). Thus it requires
+`listener.egress_guard.enabled`; with the guard off, startup fails. With the
+guard on, the plain-HTTP dial, the CONNECT dial and the TLS bridge's upstream
+all resolve through the guard, so the resolver covers each of them.
+
+**The allow list** (`MOCA_EGRESS_ALLOW`): entries are `host[:port]`. An entry
+with no port means 443 for CONNECT and 80 for plain HTTP. `*.suffix` matches
+strict subdomains only: `*.example.com` matches neither `example.com` nor
+`badexample.com`. Hosts are compared in lower case with no trailing dot. `*`
+alone is allow-all: no allow list and no private-range check. Link-local,
+the metadata addresses `169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`
+and `168.63.129.16`, multicast, unspecified and `255.255.255.255` stay
+refused. `*` with other entries is a boot failure.
 
 Every refusal on a connection the driver hands over is in moca's format:
 `vmBinding.Refusal` turns the forward proxy's refusal into status,
@@ -63,8 +81,20 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
   `Admit` once for each plain request, CONNECT and decrypted request. `Admit`
   strips `X-Moca-*`, `Proxy-Authorization` and the session-id headers
   (`guestStrippedHeaders`) from the guest request, charges the request cap,
-  and returns `Caller{SessionID: sid}`. Other guest headers, `Authorization`
-  and `User-Agent` among them, are not stripped. The `Caller`'s session
+  and returns `Caller{SessionID: sid}`. It also strips the guest's `Proxy-*`
+  headers and the headers that its `Connection` header names — except the
+  WebSocket upgrade pair, which must reach the origin for a handshake to be
+  forwarded (`forwardproxy.UpgradesToWebSocket`). Other guest headers,
+  `Authorization` and `User-Agent` among them, are not stripped. **This is a
+  deliberate divergence from moca**, which strips `Upgrade` in both directions
+  and answers the origin's 101 with `502 upstream_unreachable`: cortex
+  forwards VM WebSockets on purpose. Do not "fix" it back in a parity pass.
+  After the request cap is charged, a request that is not HTTP/1.1 gets
+  `400 bad_request`. `vmBinding.Response` strips the upstream's `Proxy-*`,
+  `X-Moca-*` and `Connection`-named headers before the guest sees them (an
+  upgrade-shaped answer keeps its `Upgrade` for the same handshake reason).
+  The driver sets `forwardproxy.Server.RequireBinding`, so a request with no
+  binding gets `403 no_binding` and nothing is dialed. The `Caller`'s session
   **wins over every header- and process-derived id** and is recorded as
   `SessionSourceConnection`. Thus a guest cannot file its VM's traffic under a
   session that it only names. The driver sets no `Caller.Subject`, so
@@ -98,7 +128,11 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
 - **Audit seed** (#1477 scope; #1482 completes it): one terminal JSON line per
   request on stdout, in moca's `Event` shape (`vm_id`, `sid`, `host`,
   `method`, `path`, `status`, `decision` of `tunnel`/`forward`/`aborted`/
-  `conn_cap`/`request_cap`, `via: "moca-egress"`). `sub`, `dial_addr`, `credential`, byte counts and the
+  `conn_cap`/`request_cap`, `via: "moca-egress"`). `host` has no port, is
+  lower case and has no trailing dot. When the answer carries
+  `X-Moca-Egress-Error`, its code is the `decision` (for example
+  `bad_request`, `destination_denied`). `vmBinding.Response` removes that
+  header from upstream answers, so only the proxy's own refusals set it. `sub`, `dial_addr`, `credential`, byte counts and the
   journald/async seam are #1482's. A request that arrives inside the
   **aborted window** — after Unregister set the flag, before it closed the
   conns — is answered `503` with `Connection: close` and emits its own
@@ -110,12 +144,14 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
   `fatalf`: an `EMFILE` on a proxy holding a listener per VM plus their
   tunnels would otherwise exit the process and take every VM's egress with it.
   Each per-VM `http.Server` also carries bootstrap's `ReadHeaderTimeout`
-  (10s) and a 60s `IdleTimeout`, so a guest cannot hold a conn slot by
-  dripping headers or parking idle keep-alives. The forward proxy's
-  `BridgedIdleTimeout` gives bridged tunnels the same 60s between requests,
-  on h1 and h2, and on h1 for reading each request's headers, the first
-  included. An opaque CONNECT tunnel holds its slot until either side closes
-  it or Unregister does.
+  (10s), so a guest cannot hold a conn slot by dripping headers.
+- **Idle timeout** (`Limits.IdleTimeout`, default 300 s): every `Read` and
+  `Write` on a VM connection resets a timer on its `trackedConn`, and the
+  timer closes the connection. Every byte on either leg passes through the
+  guest conn, so one timer bounds plain requests, bridged tunnels and opaque
+  CONNECT tunnels. A tunnel that moves bytes stays open. The per-VM
+  `http.Server.IdleTimeout` is the same value. The driver does not set the
+  forward proxy's `BridgedIdleTimeout`.
 - **Caps** (`Limits`; names and defaults follow moca-egress, the mechanics are
   ours):
   - **Per-VM connections** are counted in `trackedListener`. One past the cap

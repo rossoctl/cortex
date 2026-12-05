@@ -73,7 +73,9 @@ func newWSOrigin(t *testing.T) (*wsOrigin, []byte) {
 		}
 		defer conn.Close()
 		accept := wsAccept(r.Header.Get("Sec-Websocket-Key"))
-		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+		// X-Moca-Egress-Error: a forging origin, so a test can check the
+		// binding's Response filter runs on this path too.
+		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Moca-Egress-Error: forged\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
 		_ = brw.Flush()
 		o.serve(conn, brw.Reader)
 	}))

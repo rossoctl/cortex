@@ -155,6 +155,21 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, status, fail)
 		return
 	}
+	// The binding's Response hook runs here rather than through
+	// bindingResponse: this path returns before serveOutbound's call, and a
+	// VM binding strips X-Moca-* and Proxy-* from what the guest sees, the
+	// 101 included. A refusal is answered before the hijack, so nothing is
+	// left half-spliced (#2384 review).
+	if b, ok := pipeline.BindingFrom(r.Context()); ok {
+		if a := b.Response(r, resp); a != nil {
+			_ = resp.Body.Close()
+			cancel()
+			status := refuse(w, r, *a, nil)
+			pctx.StatusCode = status
+			s.recordWebSocketRefusal(pctx, tl, sid, chain, status, nil)
+			return
+		}
+	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		// The origin refused the upgrade (401, 403, 426…): relay its answer as an
 		// ordinary response, so the client sees what it would have without Cortex.

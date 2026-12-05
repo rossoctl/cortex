@@ -40,6 +40,8 @@ func unreadMocaEnv(environ []string) []string {
 	read := map[string]bool{
 		envControlSock: true, envControlUIDs: true, envEgressAllow: true,
 		envMaxConnsPerVM: true, envMaxRequestsPerSession: true,
+		envIdleTimeout: true, envRespHeaderTimeout: true,
+		envResolver: true, envPermitCIDRs: true,
 	}
 	var names []string
 	for _, kv := range environ {
