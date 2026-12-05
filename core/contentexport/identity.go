@@ -82,8 +82,9 @@ func distinctFold(ws []string) int {
 	return len(seen)
 }
 
-// wordRun is a run of letters: one word of a matched full name.
-var wordRun = regexp.MustCompile(`\pL+`)
+// nameWord is one word of a display name: letters and their marks, with a hyphen or an
+// apostrophe inside kept, so "Jean-Luc", "Li-Wei" and "O'Neil" are one word each.
+var nameWord = regexp.MustCompile(`[\pL\pM]+(?:['’-][\pL\pM]+)*`)
 
 // commonUserNames are account names too generic to replace as words.
 var commonUserNames = map[string]bool{"root": true, "admin": true, "administrator": true, "user": true,
@@ -135,17 +136,25 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 			names = []string{u.Name}
 		}
 	}
-	// The name's words are its runs of letters: a Windows display name is often "Levi, Dana", and
-	// the comma is no part of the surname.
+	// The name's words are its runs of letters, a hyphen or an apostrophe inside one kept
+	// (nameWord): a Windows display name is often "Levi, Dana", and the comma is no part of the
+	// surname, while "Jean-Luc" and "O'Neil" are one name each.
 	var words []string
 	for _, n := range names {
-		words = append(words, wordRun.FindAllString(n, -1)...)
+		words = append(words, nameWord.FindAllString(n, -1)...)
 	}
 	var kept []string // the name words matched at all
 	for _, n := range words {
-		// Four letters or more, and capitalized, in any script: "Dana", "Øystein", not "Al".
+		// Four letters or more, and capitalized: "Dana", "Øystein", not "Al". A script without
+		// case (Hebrew, Arabic, Chinese, Japanese, Korean) has no capital to test and no lowercase
+		// word to mistake the name for, and its names are shorter ("王小明", "דנה"): two letters.
 		first, size := utf8.DecodeRuneInString(n)
-		if utf8.RuneCountInString(n) < 4 || !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
+		cased := unicode.IsUpper(first) || unicode.IsLower(first) || unicode.IsTitle(first)
+		minLen := 4
+		if !cased {
+			minLen = 2
+		}
+		if utf8.RuneCountInString(n) < minLen || cased && !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
 			continue
 		}
 		// As stored ("DANA", a directory often keeps capitals) and as written in prose; never in
@@ -409,7 +418,7 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 	}
 	if id.fullName != nil {
 		s = replaceWholeMatches(s, id.fullName, func(m string) string {
-			return wordRun.ReplaceAllStringFunc(m, func(w string) string { counts["user"]++; return id.userName(w) })
+			return nameWord.ReplaceAllStringFunc(m, func(w string) string { counts["user"]++; return id.userName(w) })
 		})
 	}
 	for _, n := range id.names {

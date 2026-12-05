@@ -103,6 +103,14 @@ func TestIdentity_DisplayNamesInEveryScriptAndOrder(t *testing.T) {
 		{"Łukasz Kowalski", `{"t":"Łukasz Kowalski; Łukasz said"}`, []string{"Łukasz", "Kowalski"}},
 		{"Levi, Dana", `{"t":"Dana Levi wrote; ask Levi."}`, []string{"Levi", "Dana"}},
 		{"Ödegaard, Øystein", `{"t":"\"Øystein Ödegaard\" wrote"}`, []string{"Øystein", "Ödegaard"}},
+		// From the next review: a hyphenated given name is one word, kept whole, and a name in a
+		// script without case is taken without a capital, and from two letters.
+		{"Li-Wei Chen", `{"t":"Li-Wei Chen wrote; ask Li-Wei"}`, []string{"Li-Wei", "Chen"}},
+		{"Jean-Luc Picard", `{"t":"Jean-Luc Picard wrote; ask Jean-Luc"}`, []string{"Jean", "Luc", "Picard"}},
+		{"מיכל יעקבי", `{"t":"מיכל יעקבי wrote this; ask מיכל"}`, []string{"מיכל", "יעקבי"}},
+		{"محمد أحمد", `{"t":"محمد أحمد wrote this"}`, []string{"محمد", "أحمد"}},
+		{"김민준", `{"t":"김민준 wrote this"}`, []string{"김민준"}},
+		{"王小明", `{"t":"王小明 wrote this"}`, []string{"王小明"}},
 	} {
 		idn := identityFor(t, IdentityConfig{Names: strings.Fields(c.display)})
 		counts := map[string]int{}

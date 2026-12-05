@@ -63,7 +63,8 @@ user's name in home paths (any user), the local user and host names, and interna
 names (IBM domains by default); email addresses become markers, except an agent's own
 vendor and no-reply ones. Your own display name is removed where it is written as a name
 (a first name that is also a word, such as Will or Mark, only beside your surname or in a
-path). The local user, host and display name are those of the account Cortex runs as: you,
+path), in any script; in Chinese or Japanese text, only where it stands apart from the
+characters around it. The local user, host and display name are those of the account Cortex runs as: you,
 for "cortex service" and a Cortex you start yourself. If Cortex runs under another account
 (a container, sudo, a shared server), they are that account's, and yours are not matched.
 Cloud project and account ids in a call's path and model id (Vertex, Bedrock) become markers
