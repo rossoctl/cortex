@@ -20,7 +20,7 @@ type Caller struct {
 // Response once on each upstream response that reaches the client.
 //
 // Only a trusted identity source (a driver that owns the connection) attaches
-// a binding. Record (#2089) joins this interface later.
+// a binding.
 type Binding interface {
 	Admit(w http.ResponseWriter, r *http.Request, host string) (c Caller, ok bool)
 
@@ -43,6 +43,28 @@ type Binding interface {
 	//   (t, true):    intercept, with t.
 	//   (_, false):   Intercept has answered w. Nothing is dialed.
 	Intercept(w http.ResponseWriter, r *http.Request, host string, port int, dialAddr string) (Tunnel, bool)
+
+	// Record receives the one terminal outcome of each admitted request.
+	Record(r *http.Request, o RequestOutcome)
+}
+
+// RequestOutcome is how one admitted request ended, in terms that any
+// binding can use. The core has no credential type: a driver that injects
+// a credential puts what it needs in the Note that Tunnel.Outbound
+// returned, and reads it back in Record.
+//
+// Not named Outcome: pipeline already exports an Outcome for plugin
+// accounting (#2089's seam block calls this type Outcome; the clash with
+// the exported plugin Outcome forced the longer name).
+type RequestOutcome struct {
+	Status      int
+	Code        string // the refusal code, "" when the request was not refused
+	Tunnel      bool   // an opaque CONNECT
+	Intercepted bool   // a CONNECT that a Tunnel opened
+	DialAddr    string // the checked address that was dialed, "" when none
+	BytesUp     int64
+	BytesDown   int64
+	Note        any // what Tunnel.Outbound returned for this request (#2088), else nil
 }
 
 // Tunnel is one intercepted connection. The driver keeps its own
