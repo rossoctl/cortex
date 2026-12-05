@@ -219,9 +219,36 @@ func TestIntercept_RefusalAnswersAndDialsNothing(t *testing.T) {
 	}, "an intercept-refused tunnel row under vm-1")
 }
 
-// The guest gets its 200 only after the upstream's TLS handshake verified, and
-// the decrypted request is served on that one connection.
-func TestIntercept_TunnelVerifiesUpstreamBefore200(t *testing.T) {
+// A binding that returns false without writing its own answer is broken, but
+// the client must still get the 403 the rows record — not net/http's implicit
+// 200.
+func TestIntercept_UnwrittenRefusalGetsA403(t *testing.T) {
+	procs := newFakeProcs(fproc(100, 50, "/bin/claude"))
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(http.ResponseWriter, *http.Request, string, int, string) (pipeline.Tunnel, bool) {
+			return nil, false
+		},
+	}
+	proxyURL, _, _ := newProcessProxy(t, store, procs, nil, bindAll(b))
+	raw, resp := rawConnect(t, procs, proxyURL, "example.test:443", 100)
+	defer func() { _ = raw.Close() }()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("CONNECT answered %d, want 403: an unwritten refusal must not become an implicit 200", resp.StatusCode)
+	}
+	eventually(t, store, func() bool {
+		return slices.Contains(tunnelReasons(store, "vm-1"), pipeline.TunnelInterceptRefused)
+	}, "an intercept-refused tunnel row under vm-1")
+}
+
+// The intercepted tunnel serves the guest end to end: the upstream verifies,
+// the guest handshakes against the minted leaf, and the decrypted request is
+// answered. That the 200 comes only after the verify is pinned event-based by
+// TestIntercept_UnverifiedUpstreamAnswers502: an unverifiable upstream is
+// answered 502, never a 200 first.
+func TestIntercept_TunnelServesTheDecryptedRequest(t *testing.T) {
 	store := session.New(0, 0, 0)
 	defer store.Close()
 	src, err := tlsbridge.NewEphemeralSource()
@@ -242,16 +269,13 @@ func TestIntercept_TunnelVerifiesUpstreamBefore200(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	handshaked := make(chan struct{})
-	release := make(chan struct{})
 	go func() {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		// Hold the upstream handshake: while it waits, the guest must not have
-		// its 200. No request ever arrives on this connection — the handshake
-		// alone is the verify.
-		<-release
+		// The verify leg: a TLS handshake, no request. No request ever arrives
+		// on this connection — the handshake alone is the verify.
 		srv := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{*upleaf}, NextProtos: []string{"http/1.1"}})
 		if err := srv.Handshake(); err != nil {
 			_ = c.Close()
@@ -279,13 +303,6 @@ func TestIntercept_TunnelVerifiesUpstreamBefore200(t *testing.T) {
 	if _, err := fmt.Fprintf(raw, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr(), ln.Addr()); err != nil {
 		t.Fatal(err)
 	}
-	// No 200 while the upstream handshake is held.
-	_ = raw.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-	if _, err := raw.Read(make([]byte, 1)); err == nil {
-		t.Fatal("the guest got its 200 before the upstream was verified")
-	}
-	_ = raw.SetReadDeadline(time.Time{})
-	close(release)
 	<-handshaked
 	// The decrypted request arrives on the proxy's own client until T3, so the
 	// origin serves it over a fresh TLS connection.

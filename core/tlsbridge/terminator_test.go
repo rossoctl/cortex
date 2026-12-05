@@ -247,16 +247,24 @@ func TestTerminator_ExactSNI(t *testing.T) {
 func TestTerminateGuest_SNI(t *testing.T) {
 	src, _ := NewEphemeralSource()
 	m := NewMinter(src, MinterOpts{})
-	cert := func(host string) (*tls.Certificate, error) { return m.GetCertificateForHost(host) }
+	var minted atomic.Value // string: the name Certificate was called with
+	cert := func(host string) (*tls.Certificate, error) {
+		minted.Store(host)
+		return m.GetCertificateForHost(host)
+	}
 	for _, tc := range []struct {
 		name, host, sni string
 		refused         bool
+		wantName        string // the name the leaf was minted for, when not refused
 	}{
-		{"matching SNI", "api.example.com", "api.example.com", false},
-		{"SNI for another host", "api.example.com", "evil.test", true},
-		{"empty SNI for a name", "api.example.com", "", true},
-		{"empty SNI for an IP literal", "10.0.0.5", "", false},
-		{"empty SNI for an IP literal with port", "10.0.0.5:443", "", false},
+		{"matching SNI", "api.example.com", "api.example.com", false, "api.example.com"},
+		{"SNI for another host", "api.example.com", "evil.test", true, ""},
+		{"empty SNI for a name", "api.example.com", "", true, ""},
+		{"empty SNI for an IP literal", "10.0.0.5", "", false, "10.0.0.5"},
+		{"empty SNI for an IP literal with port", "10.0.0.5:443", "", false, "10.0.0.5"},
+		// A Go client sends no SNI for an IP literal, so the port-stripping of the
+		// SNI rule needs a name: SNI "api.example.com" against host:port.
+		{"SNI naming the port-stripped host", "api.example.com:443", "api.example.com", false, "api.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c1, c2 := net.Pipe()
@@ -284,6 +292,9 @@ func TestTerminateGuest_SNI(t *testing.T) {
 			}
 			if cerr != nil || serr != nil {
 				t.Errorf("client err %v, server err %v, want a handshake", cerr, serr)
+			}
+			if got, _ := minted.Load().(string); got != tc.wantName {
+				t.Errorf("leaf minted for %q, want %q: a port must not reach the minted name", got, tc.wantName)
 			}
 		})
 	}

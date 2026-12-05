@@ -69,11 +69,14 @@ type GuestTLSOptions struct {
 }
 
 // TerminateGuest completes the server-side TLS handshake against the guest of a
-// bound tunnel. Unlike Terminate, the SNI rule is fixed: a non-empty SNI must
-// sameHost-match host, and an empty SNI is allowed only when host is an IP
-// literal — for a name there is no telling which host the guest means.
+// bound tunnel. authority is the CONNECT's host or host:port; its port, when
+// present, is dropped before the SNI rule and the minted name use it. Unlike
+// Terminate, the SNI rule is fixed: a non-empty SNI must sameHost-match the
+// host, and an empty SNI is allowed only when the host is an IP literal — for a
+// name there is no telling which host the guest means.
 // The handshake is bounded by handshakeTimeout; the deadline is cleared on success.
-func TerminateGuest(client net.Conn, host string, o GuestTLSOptions) (*tls.Conn, error) {
+func TerminateGuest(client net.Conn, authority string, o GuestTLSOptions) (*tls.Conn, error) {
+	host := stripPort(authority)
 	cfg := &tls.Config{
 		NextProtos: o.NextProtos,
 		MinVersion: o.MinVersion,
@@ -84,7 +87,7 @@ func TerminateGuest(client net.Conn, host string, o GuestTLSOptions) (*tls.Conn,
 					return nil, ErrSNIMismatch
 				}
 				name = chi.ServerName
-			} else if net.ParseIP(stripPort(host)) == nil {
+			} else if net.ParseIP(host) == nil {
 				return nil, ErrSNIMismatch
 			}
 			if o.Certificate == nil {
