@@ -279,6 +279,27 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.noteTunnel()
+	// The CONNECT's one audit outcome (#2089), the same shape as serveOutbound's
+	// defer: every exit an admitted CONNECT can take ends in exactly one Record.
+	// The tunnelLog takes the outcome over once it opens — it records at close,
+	// or its decrypted requests do instead (B4) — so this defer covers the exits
+	// before that: the egress-allow refusal, a pipeline Reject, the hijack check,
+	// a skip_hosts tunnel whose close records the outcome but no rows, and the
+	// failures that never open the tunnel. Status and code are the refusal's
+	// where one was stored; DialAddr stays empty until a dial target exists, and
+	// stays so on the exits that dial nothing.
+	var tl *tunnelLog
+	dialTarget := ""
+	defer func() {
+		if tl != nil && tl.ownsOutcome() {
+			return
+		}
+		recordOutcome(r, pipeline.RequestOutcome{
+			Status:   refusalStatus(r),
+			Tunnel:   true,
+			DialAddr: dialTarget,
+		})
+	}()
 	attribution.Strip(r.Header)
 	pctx := &pipeline.Context{
 		Direction: pipeline.Outbound,
@@ -427,8 +448,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// discovered inside bridgeServe. The close is recorded when the tunnel ends, or at
 	// once when it never opened. Neither is recorded for a SkipHosts destination: no
 	// plugin ran, so there is nothing to attribute them to.
-	tl := s.newTunnelLog(pctx, skipped)
+	tl = s.newTunnelLog(pctx, skipped)
 	tl.conn = connProcOf(r.Context())
+	tl.r = r
 	// The requests this tunnel decrypts are parsed fresh and inherit nothing from
 	// here, so each carries the CONNECT's binding and is admitted on its own.
 	tl.binding, _ = pipeline.BindingFrom(r.Context())
@@ -441,7 +463,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// off, else the address the guard checked — resolved once here, and reused
 	// verbatim by the bridge-fall-open re-dial below, so no second resolution
 	// can ever re-answer between check and connect (the DNS-rebinding window).
-	dialTarget := r.Host
+	dialTarget = r.Host
 	// A bound CONNECT never consults the bridge's own rules — not its dial memo
 	// (a binding's tunnel dials direct), not its verdicts (#2088).
 	bridgeable := binding == nil && s.bridgeable(r.Host)
@@ -481,6 +503,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// address" — moca's egress conformance reads it off the tunnel open row.
 		pctx.DialedAddr = checked
 	}
+	tl.dialAddr = dialTarget
 
 	// The binding's interception decision (#2088): after the address check, before
 	// the dial. A Tunnel takes tunnelServe; nil keeps the opaque path below, with
@@ -815,8 +838,13 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	markBridged(tl)
+	// The tunnel's own outcome is its requests' from here on (#2089, B4): only
+	// they Record. Set only now, so a CONNECT that failed before this point —
+	// the dial, the origin's certificate, the guest's TLS — still records its
+	// own outcome, with no decrypted request to carry it.
+	tl.noRecord = true
 	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
-	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc), s.BridgedIdleTimeout)
+	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc, dialTarget), s.BridgedIdleTimeout)
 	// The guest side is done. The tunnel's upstream goes with it: a later
 	// decrypted request never rides a leg the tunnel's rules did not cover.
 	uc.CloseIdleConnections()
@@ -883,23 +911,32 @@ func (a *interceptAnswer) Write(p []byte) (int, error) {
 	return a.ResponseWriter.Write(p)
 }
 
-// tunnelKey carries a bound tunnel and its one-connection upstream client on
-// the context of each request the tunnel decrypts. serveOutbound reads them
-// back (#2088).
+// tunnelKey carries a bound tunnel, its one-connection upstream client and the
+// address that connection was dialed to, on the context of each request the
+// tunnel decrypts. serveOutbound reads them back (#2088; the address since
+// #2089, for the request's outcome).
 type tunnelKey struct{}
 
 type tunnelCtx struct {
 	t      Tunnel
 	client *http.Client
+	addr   string
 }
 
-func withTunnel(ctx context.Context, t Tunnel, client *http.Client) context.Context {
-	return context.WithValue(ctx, tunnelKey{}, tunnelCtx{t: t, client: client})
+func withTunnel(ctx context.Context, t Tunnel, client *http.Client, addr string) context.Context {
+	return context.WithValue(ctx, tunnelKey{}, tunnelCtx{t: t, client: client, addr: addr})
 }
 
 func tunnelFrom(ctx context.Context) (Tunnel, *http.Client, bool) {
 	v, ok := ctx.Value(tunnelKey{}).(tunnelCtx)
 	return v.t, v.client, ok
+}
+
+// tunnelAddrOf is the address the tunnel's upstream connection was dialed to,
+// "" off a tunnel. The decrypted request's outcome reports it (#2089).
+func tunnelAddrOf(ctx context.Context) string {
+	v, _ := ctx.Value(tunnelKey{}).(tunnelCtx)
+	return v.addr
 }
 
 // TunnelFrom reports the intercepted tunnel the request arrived on, when it
@@ -1036,6 +1073,16 @@ type tunnelLog struct {
 	// host when not, which is what the transparent listener and a nameless client get.
 	program *tlsbridge.Program
 
+	// r and dialAddr are the CONNECT's own request and dial target, kept so the
+	// close can hand the tunnel's outcome to the binding (#2089). r is nil off
+	// the CONNECT path.
+	r        *http.Request
+	dialAddr string
+	// noRecord marks an intercepted tunnel (tunnelServe): its CONNECT opened a
+	// Tunnel, so the tunnel itself records no outcome — only its decrypted
+	// requests do (issue #2089, B4).
+	noRecord bool
+
 	mu     sync.Mutex
 	opened bool
 	closed bool
@@ -1085,16 +1132,51 @@ func (t *tunnelLog) open(reason pipeline.TunnelReason) {
 	t.bucket = t.s.recordTunnelOpened(t.pctx, reason)
 }
 
+// ownsOutcome reports whether this tunnelLog has taken the CONNECT's audit
+// outcome off its caller's defer: it records the outcome at its close (open
+// recorded now, or deferred to a bridged tunnel's first decrypted request), or
+// suppresses it because only the decrypted requests record (#2089, B4). False
+// while the caller still owes the outcome itself — an exit before the tunnel
+// opened. A skipped tunnel reports false until its close records the outcome.
+func (t *tunnelLog) ownsOutcome() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.noRecord || t.opened || t.deferred || t.closed
+}
+
 // close records the tunnel's close row: the first call wins, and a close with no open
 // records nothing, since it would be a response pairing with no request. See
 // recordTunnelClosed for what each argument means.
 func (t *tunnelLog) close(status int, fail *pipeline.EventError, up, down int64) {
 	if t.skipped {
+		// No rows for a skip_hosts destination — no plugin ran, so there is
+		// nothing to attribute them to — but the binding is still owed its one
+		// outcome per admitted request (#2089). Exactly once, like the rows.
+		t.recordSkippedOutcome(status, up, down)
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.closeLocked(status, fail, up, down)
+}
+
+// recordSkippedOutcome is close's outcome half for a skip_hosts tunnel: the
+// status its close carries, the bytes it moved, and the dial target — with no
+// open or close row beside them.
+func (t *tunnelLog) recordSkippedOutcome(status int, up, down int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.r == nil {
+		return
+	}
+	t.closed = true
+	recordOutcome(t.r, pipeline.RequestOutcome{
+		Status:    status,
+		Tunnel:    true,
+		DialAddr:  firstNonEmpty(t.pctx.DialedAddr, t.dialAddr),
+		BytesUp:   up,
+		BytesDown: down,
+	})
 }
 
 func (t *tunnelLog) closeLocked(status int, fail *pipeline.EventError, up, down int64) {
@@ -1103,6 +1185,18 @@ func (t *tunnelLog) closeLocked(status int, fail *pipeline.EventError, up, down 
 	}
 	t.closed = true
 	t.s.recordTunnelClosed(t.pctx, t.bucket, t.reason, status, fail, up, down)
+	// The tunnel's one audit outcome (#2089), beside its rows: the checked
+	// address when the guard produced one, else the target that was dialed.
+	// Held under t.mu, which is safe because Record does not re-enter tunnelLog.
+	if t.r != nil && !t.noRecord {
+		recordOutcome(t.r, pipeline.RequestOutcome{
+			Status:    status,
+			Tunnel:    true,
+			DialAddr:  firstNonEmpty(t.pctx.DialedAddr, t.dialAddr),
+			BytesUp:   up,
+			BytesDown: down,
+		})
+	}
 }
 
 // admit counts a decrypted request the bridged tunnel is about to serve, and refuses it
