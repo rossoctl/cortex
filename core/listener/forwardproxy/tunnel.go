@@ -787,11 +787,6 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return uc, nil
 	}
 
-	// The tunnel's own outcome is its requests' (#2089, B4): only they Record.
-	// Set here, past every refusal above: a CONNECT refused before the 200
-	// opens no tunnel, so no request ever Records in its place — the CONNECT
-	// itself keeps its outcome, and with it its audit line.
-	tl.noRecord = true
 	clientConn, brw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		_ = upstream.Close()
@@ -845,12 +840,20 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 				Tunnel: true,
 				Code:   pipeline.ErrorKindMisdirectedRequest,
 			})
+			// That 421 is this tunnel's one outcome: the close below must not
+			// add a second one beside it.
+			tl.noRecord = true
 		}
 		tl.open(reason)
 		tl.close(http.StatusOK, &pipeline.EventError{Kind: "tls_handshake", Message: gerr.Error()}, 0, 0)
 		return
 	}
 	markBridged(tl)
+	// The tunnel's own outcome is its requests' from here on (#2089, B4): only
+	// they Record. Set only now, so a CONNECT that failed before this point —
+	// the dial, the origin's certificate, the guest's TLS — still records its
+	// own outcome, with no decrypted request to carry it.
+	tl.noRecord = true
 	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
 	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc, dialTarget), s.BridgedIdleTimeout)
 	// The guest side is done. The tunnel's upstream goes with it: a later
