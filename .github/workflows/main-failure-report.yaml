@@ -2,9 +2,10 @@ name: Main failure report
 
 # CI and Build-Publish catch less on PRs than they used to (the demo legs and the
 # Docker builds are path-gated now), and nobody watches the Actions tab for a red
-# main. This watcher turns a failed push run to main into an issue, so a break that
-# slipped past a PR lands in an inbox. It opens one issue and comments on it for
-# every later failure while it stays open; close the issue once main is green again.
+# main — the nightly CI schedule included. This watcher turns a failed run on main
+# (a push or the nightly schedule) into an issue, so a break that slipped past a
+# PR lands in an inbox. It opens one issue and comments on it for every later
+# failure while it stays open; close the issue once main is green again.
 
 on:
   workflow_run:
@@ -22,11 +23,12 @@ concurrency:
 
 jobs:
   report:
-    # Only a failed push to main. A PR run fails in its own PR, and a workflow_run
-    # for a tag or a release branch is watched by the release smoke workflows.
+    # Only a failed run on main: a push or the nightly schedule. A PR run fails
+    # in its own PR, and a workflow_run for a tag or a release branch is watched
+    # by the release smoke workflows.
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
       github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -41,16 +43,16 @@ jobs:
           run_url="${{ github.event.workflow_run.html_url }}"
           # Match the title in jq, not with --search: the search index lags issue
           # creation, so two failures a minute apart would open two issues.
-          # limit 400: the list is newest first, so a smaller limit loses the
+          # limit 1000: the list is newest first, so a smaller limit loses the
           # open report issue once the repo has that many open issues.
-          n=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --limit 400 \
+          n=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --limit 1000 \
             --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // ""')
           if [ -n "${n:-}" ]; then
             gh issue comment "$n" --repo "${GITHUB_REPOSITORY}" \
               --body "Failed again (${wf}): ${run_url}"
           else
             gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" \
-              --body "A push to main failed (${wf}): ${run_url}
+              --body "A run on main failed (${wf}): ${run_url}
 
           Nobody watches a red main otherwise. See the run log for the cause,
           then close this issue once main is green again."
