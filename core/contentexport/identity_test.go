@@ -111,6 +111,13 @@ func TestIdentity_DisplayNamesInEveryScriptAndOrder(t *testing.T) {
 		{"محمد أحمد", `{"t":"محمد أحمد wrote this"}`, []string{"محمد", "أحمد"}},
 		{"김민준", `{"t":"김민준 wrote this"}`, []string{"김민준"}},
 		{"王小明", `{"t":"王小明 wrote this"}`, []string{"王小明"}},
+		// From the third review: a capitalized word of 2 or 3 letters counts beside the rest of
+		// the name, and a full name followed by a longer word is matched short of it.
+		{"Amy Lee", `{"t":"Amy Lee wrote"}`, []string{"Amy", "Lee"}},
+		{"Bo Li", `{"t":"Bo Li wrote"}`, []string{"Bo Li"}},
+		{"Tom Smith", `{"t":"Tom Smith wrote"}`, []string{"Tom", "Smith"}},
+		{"Min-Jun Kim", `{"t":"Min-Jun Kim wrote"}`, []string{"Min-Jun", "Kim"}},
+		{"Mark Page", `{"t":"Mark Page Marketing report"}`, []string{"Mark Page"}},
 	} {
 		idn := identityFor(t, IdentityConfig{Names: strings.Fields(c.display)})
 		counts := map[string]int{}
@@ -124,6 +131,21 @@ func TestIdentity_DisplayNamesInEveryScriptAndOrder(t *testing.T) {
 		if !json.Valid([]byte(out)) {
 			t.Errorf("display %q: %s -> invalid JSON %s", c.display, c.in, out)
 		}
+	}
+}
+
+// A short name word alone is kept: "Amy" without "Lee" is not taken for the person, and a longer
+// word the full name ran into keeps its letters.
+func TestIdentity_ShortNameWordsOnlyBesideTheRest(t *testing.T) {
+	idn := identityFor(t, IdentityConfig{Names: []string{"Amy", "Lee"}})
+	in := `{"t":"ask Amy about it; Lee Street"}`
+	if out := string(idn.apply([]byte(in), map[string]int{})); out != in {
+		t.Errorf("%s -> %s: a short word alone was replaced", in, out)
+	}
+	idn = identityFor(t, IdentityConfig{Names: []string{"Mark", "Page"}})
+	out := string(idn.apply([]byte(`{"t":"Mark Page Marketing report"}`), map[string]int{}))
+	if !strings.Contains(out, " Marketing report") {
+		t.Errorf("the longer word lost letters: %s", out)
 	}
 }
 
