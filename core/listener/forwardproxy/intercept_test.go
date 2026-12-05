@@ -504,6 +504,51 @@ func TestIntercept_DecryptedRequestsRideTheTunnelsConnection(t *testing.T) {
 	}
 }
 
+// A decrypted request that meets a 3xx is handed to the guest as-is: the
+// tunnel's client never follows the redirect, so the credential headers the
+// pipeline injected on the original path are not re-sent on another one.
+func TestIntercept_RedirectIsAnsweredNotFollowed(t *testing.T) {
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	var hits atomic.Int64
+	origin := newInterceptOrigin(t, func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("Location", "/elsewhere")
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("followed"))
+	})
+	tun, guestRoots := newTunnelFor(t, origin.roots)
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return tun, true
+		},
+	}
+	proxyURL := interceptProxy(t, store, b, nil)
+	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	r := guestGet(t, tc, origin.url+"/a")
+	_, _ = io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusFound {
+		t.Fatalf("the guest got status %d, want 302: the tunnel's client followed the redirect", r.StatusCode)
+	}
+	if loc := r.Header.Get("Location"); loc != "/elsewhere" {
+		t.Errorf("Location = %q, want /elsewhere", loc)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("the origin served %d requests, want 1: the redirect was followed inside the tunnel", n)
+	}
+	if n := tun.outbound.Load(); n != 1 {
+		t.Errorf("Outbound ran %d times, want 1", n)
+	}
+}
+
 // Outbound returning ok false is the answer: the guest gets the tunnel's own
 // response and the origin serves nothing.
 func TestIntercept_OutboundRefusalAnswersAndSendsNothing(t *testing.T) {
