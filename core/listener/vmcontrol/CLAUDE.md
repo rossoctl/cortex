@@ -85,7 +85,10 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
   headers and the headers that its `Connection` header names — except the
   WebSocket upgrade pair, which must reach the origin for a handshake to be
   forwarded (`forwardproxy.UpgradesToWebSocket`). Other guest headers,
-  `Authorization` and `User-Agent` among them, are not stripped.
+  `Authorization` and `User-Agent` among them, are not stripped. **This is a
+  deliberate divergence from moca**, which strips `Upgrade` in both directions
+  and answers the origin's 101 with `502 upstream_unreachable`: cortex
+  forwards VM WebSockets on purpose. Do not "fix" it back in a parity pass.
   After the request cap is charged, a request that is not HTTP/1.1 gets
   `400 bad_request`. `vmBinding.Response` strips the upstream's `Proxy-*`,
   `X-Moca-*` and `Connection`-named headers before the guest sees them (an

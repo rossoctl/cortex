@@ -519,3 +519,23 @@ func TestBindingResponseNotCalledWithoutBinding(t *testing.T) {
 		t.Errorf("client headers = %v, want the upstream's X-Up and no X-Edited", resp.Header)
 	}
 }
+
+// The Responses WebSocket path returns before bindingResponse, so the
+// binding's Response hook must run on the origin's answer itself: a VM
+// binding strips X-Moca-Egress-Error from what the guest sees, 101 included
+// (#2384 review).
+func TestBinding_ResponsesWebSocketAnswerIsFiltered(t *testing.T) {
+	b := &testBinding{c: pipeline.Caller{SessionID: "vm-1"}, response: func(_ *http.Request, resp *http.Response) *pipeline.Action {
+		resp.Header.Del("X-Moca-Egress-Error")
+		return nil
+	}}
+	h := newWSHarnessWith(t, config.ResponsesWebSocketsParse, []func(*http.Server){bindAll(b)})
+	c := h.dial(t, nil)
+	if c.status != http.StatusSwitchingProtocols {
+		t.Fatalf("handshake answered %d (%s), want 101", c.status, c.body)
+	}
+	if got := c.header.Get("X-Moca-Egress-Error"); got != "" {
+		t.Errorf("guest's 101 carries X-Moca-Egress-Error %q, want it stripped", got)
+	}
+	c.close()
+}

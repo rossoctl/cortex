@@ -301,7 +301,7 @@ func TestAllowStarAndMix(t *testing.T) {
 // With allow-all, the guard permits ordinary and private addresses and still
 // refuses the never-permitted tier: link-local, cloud metadata, broadcast.
 func TestGuardSettingsAllowAll(t *testing.T) {
-	permit, opts := guardSettings(controlConfig{Socket: "/run/c.sock", AllowAll: true})
+	permit, opts := guardSettings(controlConfig{Socket: "/run/c.sock", AllowAll: true}, false)
 	g, err := egressguard.New(permit, opts...)
 	if err != nil {
 		t.Fatal(err)
@@ -364,7 +364,21 @@ func TestCheckGuard(t *testing.T) {
 // guardSettings with no socket gives main nothing: the guard stays as the
 // config alone built it.
 func TestGuardSettingsOff(t *testing.T) {
-	if permit, opts := guardSettings(controlConfig{}); permit != nil || opts != nil {
+	if permit, opts := guardSettings(controlConfig{}, false); permit != nil || opts != nil {
 		t.Errorf("no socket: %v, %v; want nil, nil", permit, opts)
+	}
+}
+
+// A configured listener.egress_allow_hosts wins over MOCA_EGRESS_ALLOW="*"
+// (egressAllower's rule), so the wildcard adds no guard permits: a configured
+// name that resolves into private space stays refused (#2384 review).
+func TestGuardSettingsConfiguredListWins(t *testing.T) {
+	permit, _ := guardSettings(controlConfig{Socket: "/run/c.sock", AllowAll: true}, true)
+	g, err := egressguard.New(permit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.CheckAddr(context.Background(), "tcp", "10.0.0.8:443"); err == nil {
+		t.Error("CheckAddr(10.0.0.8) with a configured allow list and MOCA_EGRESS_ALLOW=* permitted, want refused")
 	}
 }

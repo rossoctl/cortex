@@ -1111,7 +1111,7 @@ func serve(args []string) int {
 	// bridge must not become the path around the guard. Off unless configured
 	// (a sidecar's ordinary upstreams live in exactly the refused space).
 	var egress *egressguard.Guard
-	guardPermit, guardOpts := guardSettings(ctrlCfg)
+	guardPermit, guardOpts := guardSettings(ctrlCfg, len(cfg.Listener.EgressAllowHosts) > 0)
 	guardOn := cfg.Listener.EgressGuard != nil && cfg.Listener.EgressGuard.Enabled
 	if guardOn {
 		g, gerr := egressguard.New(append(slices.Clone(cfg.Listener.EgressGuard.PermitCIDRs), guardPermit...), guardOpts...)
