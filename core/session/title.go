@@ -893,8 +893,10 @@ func sanitizeTitle(s string) string {
 		return ""
 	}
 	// An escape the trim would cut off is kept: the rules read its leftover ("P1" before a key)
-	// as an escape's, and the fold drops the ESC anyway.
-	if k := len(s) - len(t); k > 0 && s[k-1] == 0x1b {
+	// as an escape's, and the fold drops the ESC anyway. Not one that ANSILen reads (a CSI, an
+	// OSC): kept, the squeeze and the probe would skip it whole, a CSI's final letter with it
+	// ("ESC[1p" + "assword="), where with the ESC trimmed the rules read the text as main did.
+	if k := len(s) - len(t); k > 0 && s[k-1] == 0x1b && content.ANSILen(s[k-1:]) == 0 {
 		t = s[k-1:]
 	} else if k > 1 && s[k-2] == 0xc2 && s[k-1] >= 0x80 && s[k-1] <= 0x9f {
 		t = s[k-2:]

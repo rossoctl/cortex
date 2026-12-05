@@ -130,6 +130,24 @@ func TestSanitizeTitle_TextAnEscapeShows(t *testing.T) {
 	}
 }
 
+// From the CodeRabbit review of the cut-down change: a CSI that opens the title. Keeping the ESC
+// the trim cut off made the squeeze and the probe skip "ESC[1p" whole, its "p" with it; main
+// trimmed the ESC and read "[1password" as text. Both redacted on main.
+func TestSanitizeTitle_ACSIThatOpensTheTitle(t *testing.T) {
+	for _, in := range []string{
+		"\x1b[1p" + string(rune(0x301)) + "assword=Sunflower\nHOST=db",
+		"\x1b[0m\x1b[1password: Sunflower99x",
+	} {
+		if got := sanitizeTitle(in); strings.Contains(got, "Sunflower") {
+			t.Errorf("%q\n -> %q, still holds the password", in, got)
+		}
+	}
+	// The escapes the trim must still keep: a DCS whose leftover is glued to a key.
+	if got := sanitizeTitle("\x1bP1ghp_" + strings.Repeat("G", 36) + "\x1b\\"); strings.Contains(got, "GGGGGGGG") {
+		t.Errorf("a DCS that opens the title: %q", got)
+	}
+}
+
 // testSixthReviewRows are the sixth review's inputs, all redacted on main.
 //   - A run's first sequence a CSI whose final byte is the word's first letter, then an SGR or an
 //     OSC 8: main's fold dropped the second sequence and showed the letter glued to the word.
