@@ -2,6 +2,7 @@ package vmcontrol
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -42,13 +43,13 @@ type vmBinding struct {
 	live    sync.WaitGroup // in-flight request wrappers
 }
 
-func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests, creds *CredCache, itls *interceptTLS) *vmBinding {
+func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests, creds *CredCache, itls *interceptTLS, now func() time.Time) *vmBinding {
 	b := &vmBinding{
 		vmID: vmID, sid: sid,
 		inner: fp.Handler(), sink: sink,
 		requests: requests, creds: creds, itls: itls,
 	}
-	b.ln = newTrackedListener(ln, maxConns, idle, b.refuseConn)
+	b.ln = newTrackedListener(ln, maxConns, idle, b.refuseConn, now)
 	// ReadHeaderTimeout matches bootstrap's (also gosec G112). Together with
 	// IdleTimeout it frees the conn slot of a guest that drips headers or parks
 	// idle connections.
@@ -79,29 +80,110 @@ func (b *vmBinding) refuseConn(c net.Conn, d capRefusal) {
 }
 
 // chargeRequest counts r, addressed to host, against the session's request
-// cap. Over the cap it emits the audit event, answers 429 request_cap naming
-// host with the connection closed after it, and reports false. The refusal
-// leaves no session-store row; the audit event is its record.
+// cap. Over the cap it answers 429 request_cap naming host with the connection
+// closed after it, its audit line beside it (refuseRequest), and reports
+// false. The refusal leaves no session-store row; the audit event is its
+// record.
 func (b *vmBinding) chargeRequest(w http.ResponseWriter, r *http.Request, host string) bool {
 	if b.requests.charge() {
 		return true
 	}
-	e := b.event(r, http.StatusTooManyRequests)
-	e.Host, e.Decision = auditHost(host), DecisionRequestCap
+	b.refuseRequest(w, r, host, http.StatusTooManyRequests, DecisionRequestCap)
+	return false
+}
+
+// refuseRequest answers w in moca's shape and writes the request's one
+// terminal audit line itself: a request the driver refuses before the core
+// admits it never reaches Record, so its line is the driver's to write, like
+// chargeRequest's request_cap.
+func (b *vmBinding) refuseRequest(w http.ResponseWriter, r *http.Request, host string, status int, code string) {
+	w.Header().Set("Connection", "close")
+	httpx.WriteRejection(w, mocaRefusal(status, code, host))
+	if sw, ok := w.(*statusWriter); ok {
+		sw.refused = true // Admit refused the request and emitted its line
+	}
+	e := b.event(r, status)
+	e.Host, e.Decision = auditHost(host), code
 	if r.Method != http.MethodConnect {
 		e.Path = RedactPath(r.URL)
 	}
 	b.sink.Emit(e)
-	w.Header().Set("Connection", "close")
-	httpx.WriteRejection(w, mocaRefusal(http.StatusTooManyRequests, DecisionRequestCap, host))
-	return false
 }
 
 var _ pipeline.Binding = (*vmBinding)(nil)
 
-// Record is a no-op placeholder until #2089's T4 builds moca's audit event
-// from the outcome. The interface needs it so the build stays green.
-func (b *vmBinding) Record(r *http.Request, o pipeline.RequestOutcome) {}
+// Record builds moca's audit event for one admitted request's terminal
+// outcome (#2089): the decision, the credential's name and subject when the
+// tunnel's note carries them, the checked dial address and the byte counts.
+// The core calls it exactly once per admitted request; a request Admit or
+// chargeRequest refused never reaches it, because the driver wrote that
+// request's line itself.
+func (b *vmBinding) Record(r *http.Request, o pipeline.RequestOutcome) {
+	b.mu.Lock()
+	aborted := b.aborted
+	b.mu.Unlock()
+	if aborted {
+		return // the wrapper writes the request's one aborted line
+	}
+	// A CONNECT that opened a Tunnel never reaches here: the core marks its
+	// tunnelLog noRecord, so only the tunnel's decrypted requests Record
+	// (issue #2089, B4).
+	note, _ := o.Note.(outboundNote)
+	code := o.Code
+	if code == "" {
+		code = note.code
+	}
+	if code == "" && r.Method == http.MethodConnect {
+		// An Intercept the binding answered itself: its answer never met the
+		// core's refusal writer, so the code rides the request.
+		code = interceptCode(r)
+	}
+	e := b.event(r, o.Status)
+	e.DialAddr, e.BytesUp, e.BytesDown = o.DialAddr, o.BytesUp, o.BytesDown
+	switch {
+	case code != "":
+		e.Decision = code
+	case note.revoked:
+		e.Decision = DecisionCredentialRevoked
+	case note.credential != "":
+		e.Decision = DecisionCredentialInjected
+	case o.Tunnel:
+		e.Decision = DecisionTunnel
+	default:
+		e.Decision = DecisionForward
+	}
+	if r.Method != http.MethodConnect {
+		e.Path = RedactPath(r.URL)
+	}
+	if note.credential != "" {
+		e.Credential = note.credential // a name, never a value
+	}
+	switch e.Decision {
+	case DecisionCredentialInjected:
+		e.Sub = note.sub
+	case CodeUpstreamUnreachable:
+		if note.credential != "" && !note.revoked {
+			e.Sub = note.sub
+		}
+	}
+	b.sink.Emit(e)
+}
+
+// interceptCodeKey carries an Intercept refusal's code on the CONNECT's
+// request, where Record reads it back.
+type interceptCodeKey struct{}
+
+// withInterceptCode stores code on r in place, the way net/http itself adopts
+// a context: the core keeps its own *http.Request pointer, so a rebinding the
+// caller never sees would lose the code.
+func withInterceptCode(r *http.Request, code string) {
+	*r = *r.WithContext(context.WithValue(r.Context(), interceptCodeKey{}, code))
+}
+
+func interceptCode(r *http.Request) string {
+	code, _ := r.Context().Value(interceptCodeKey{}).(string)
+	return code
+}
 
 // Admit is the VM's pipeline.Binding: the forward proxy calls it once per plain
 // request, CONNECT and decrypted request. It strips the guest's identity headers
@@ -116,9 +198,6 @@ func (b *vmBinding) Record(r *http.Request, o pipeline.RequestOutcome) {}
 func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (pipeline.Caller, bool) {
 	stripGuestHeaders(r)
 	if !b.chargeRequest(w, r, host) {
-		if sw, ok := w.(*statusWriter); ok {
-			sw.refused = true
-		}
 		return pipeline.Caller{}, false
 	}
 	// moca-egress speaks HTTP/1.1 only. The wrapper writes the line from the
@@ -127,8 +206,7 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 	// connection negotiates h2 with Terminate, and those decrypted requests
 	// reach here too.
 	if r.ProtoMajor != 1 || r.ProtoMinor != 1 {
-		w.Header().Set("Connection", "close")
-		httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
+		b.refuseRequest(w, r, host, http.StatusBadRequest, CodeBadRequest)
 		return pipeline.Caller{}, false
 	}
 	// The decrypted-request rules of #2088 T7, scoped to this driver's own
@@ -141,14 +219,12 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 		// already the core's rewrite here, so they say nothing about the
 		// target's form.
 		if !strings.HasPrefix(r.RequestURI, "/") {
-			w.Header().Set("Connection", "close")
-			httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
+			b.refuseRequest(w, r, host, http.StatusBadRequest, CodeBadRequest)
 			return pipeline.Caller{}, false
 		}
 		// No method that echoes the request back to the guest.
 		if r.Method == http.MethodTrace || strings.EqualFold(r.Method, "TRACK") {
-			w.Header().Set("Connection", "close")
-			httpx.WriteRejection(w, mocaRefusal(http.StatusMethodNotAllowed, CodeBadRequest, host))
+			b.refuseRequest(w, r, host, http.StatusMethodNotAllowed, CodeBadRequest)
 			return pipeline.Caller{}, false
 		}
 		// An intercepted connection never upgrades: the core must not start a
@@ -162,15 +238,13 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 		// never a tunnel either (moca I5): refuse 503, dial nothing.
 		creds, err := b.creds.Get(r.Context(), b.sid, host)
 		if err != nil {
-			w.Header().Set("Connection", "close")
-			httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeCredentialUnavailable, host))
+			b.refuseRequest(w, r, host, http.StatusServiceUnavailable, CodeCredentialUnavailable)
 			return pipeline.Caller{}, false
 		}
 		if port := plainRequestPort(r); port != 0 {
 			for _, c := range creds {
 				if c.Port == port {
-					w.Header().Set("Connection", "close")
-					httpx.WriteRejection(w, mocaRefusal(http.StatusForbidden, CodePlaintextCredential, host))
+					b.refuseRequest(w, r, host, http.StatusForbidden, CodePlaintextCredential)
 					return pipeline.Caller{}, false
 				}
 			}
@@ -300,6 +374,7 @@ func (b *vmBinding) Intercept(w http.ResponseWriter, r *http.Request, host strin
 	}
 	creds, err := b.creds.Get(r.Context(), b.sid, host)
 	if err != nil {
+		withInterceptCode(r, CodeCredentialUnavailable)
 		httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeCredentialUnavailable, host))
 		return nil, false
 	}
@@ -308,20 +383,23 @@ func (b *vmBinding) Intercept(w http.ResponseWriter, r *http.Request, host strin
 			continue
 		}
 		if _, err := b.itls.minter.GetCertificateForHost(host); err != nil {
+			withInterceptCode(r, CodeLeafUnavailable)
 			httpx.WriteRejection(w, mocaRefusal(http.StatusServiceUnavailable, CodeLeafUnavailable, host))
 			return nil, false
 		}
 		return &vmTunnel{
 			sid: b.sid, host: host, port: port,
-			cache: b.creds, itls: b.itls, injected: map[string]bool{},
+			cache: b.creds, itls: b.itls, injected: map[string]injectedCred{},
 		}, true
 	}
 	return nil, true
 }
 
 // ServeHTTP is the per-VM wrapper around the forward proxy's handler: it
-// attaches the binding to the request context, where the forward proxy finds it
-// and calls Admit, and emits exactly one terminal audit line per request.
+// attaches the binding to the request context, where the forward proxy finds
+// it, calls Admit and reports the request's one terminal outcome through
+// Record. The wrapper's own line is the aborted one; every refusal Admit or
+// chargeRequest writes carries its line with it.
 func (b *vmBinding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Join the live set under mu, or refuse: an Add racing Unregister's Wait
 	// could be missed and hang nothing but its own accounting. Past this gate,
@@ -341,7 +419,7 @@ func (b *vmBinding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "close")
 		sw := newStatusWriter(w)
 		http.Error(sw, "egress binding closed", http.StatusServiceUnavailable)
-		b.emit(sw, r)
+		b.abortedLine(sw, r)
 		return
 	}
 	b.live.Add(1)
@@ -351,35 +429,23 @@ func (b *vmBinding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(pipeline.WithBinding(r.Context(), b))
 	sw := newStatusWriter(w)
 	b.inner.ServeHTTP(sw, r)
-	if !sw.refused { // Admit's request_cap line is this request's line
-		b.emit(sw, r)
-	}
-}
-
-// emit writes the request's one terminal audit line. A CONNECT that was
-// established reports 200: the proxy writes that status itself on the raw
-// connection after hijacking, where statusWriter cannot see it. When the
-// answer carries X-Moca-Egress-Error, its code is the decision — the proxy's
-// own refusals only; Response strips an upstream's forged copy.
-func (b *vmBinding) emit(sw *statusWriter, r *http.Request) {
-	e := b.event(r, sw.status)
+	// The request's terminal line is the core's Record call (#2089); the
+	// wrapper's own line is the aborted one — a request Unregister cut down
+	// mid-flight has its Record dropped as aborted, so this is its one line.
+	// A request Admit refused (sw.refused) already wrote its own.
 	b.mu.Lock()
 	aborted := b.aborted
 	b.mu.Unlock()
-	switch {
-	case aborted:
-		e.Decision = DecisionAborted
-	case r.Method == http.MethodConnect:
-		e.Decision = DecisionTunnel
-	default:
-		e.Decision = DecisionForward
-		e.Path = RedactPath(r.URL)
+	if aborted && !sw.refused {
+		b.abortedLine(sw, r)
 	}
-	if !aborted {
-		if code := sw.Header().Get("X-Moca-Egress-Error"); code != "" {
-			e.Decision = code
-		}
-	}
+}
+
+// abortedLine is the wrapper's own terminal line: an aborted binding's one
+// record for a request it owned.
+func (b *vmBinding) abortedLine(sw *statusWriter, r *http.Request) {
+	e := b.event(r, sw.status)
+	e.Decision = DecisionAborted
 	b.sink.Emit(e)
 }
 

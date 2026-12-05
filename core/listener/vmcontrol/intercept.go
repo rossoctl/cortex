@@ -74,7 +74,21 @@ type vmTunnel struct {
 	itls  *interceptTLS
 
 	mu       sync.Mutex
-	injected map[string]bool // path prefixes that injected on an earlier request
+	injected map[string]injectedCred // path prefixes that injected on an earlier request, with the credential each used
+}
+
+// injectedCred remembers the credential a path prefix injected, so a later
+// revocation can name it on the audit line.
+type injectedCred struct{ name, sub string }
+
+// outboundNote is what vmTunnel.Outbound hands the core for one decrypted
+// request; vmBinding.Record reads it back from RequestOutcome.Note (#2089).
+// The core treats it as opaque.
+type outboundNote struct {
+	code       string // Outbound's own refusal code, "" when it injected or passed the request through
+	credential string // the injected credential's name, or the revoked one's
+	sub        string // that credential's subject
+	revoked    bool   // an earlier injection on this connection was revoked
 }
 
 func (t *vmTunnel) TLS() pipeline.TunnelTLS {
@@ -88,13 +102,13 @@ func (t *vmTunnel) TLS() pipeline.TunnelTLS {
 
 // Outbound applies moca's injection rules to one decrypted request, as the
 // last step before the upstream send. ok false means it has answered w and
-// the core sends nothing. The note return value is unused here; #2089 wires
-// it into Outcome.
+// the core sends nothing. The note tells Record which credential was
+// injected, or which rule refused (#2089).
 func (t *vmTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool) {
 	creds, err := t.cache.Get(r.Context(), t.sid, t.host)
 	if err != nil {
 		t.refuse(w, http.StatusServiceUnavailable, CodeCredentialUnavailable, false)
-		return nil, false
+		return outboundNote{code: CodeCredentialUnavailable}, false
 	}
 	var portCreds []Credential
 	for _, c := range creds {
@@ -108,16 +122,16 @@ func (t *vmTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool) 
 	for _, c := range portCreds {
 		if c.PathPrefix != "/" && confusedPath(raw) {
 			t.refuse(w, http.StatusBadRequest, CodeBadRequest, false)
-			return nil, false
+			return outboundNote{code: CodeBadRequest}, false
 		}
 	}
 	t.mu.Lock()
-	for prefix := range t.injected {
+	for prefix, c := range t.injected {
 		if !hasPrefix(portCreds, prefix) {
 			t.mu.Unlock()
 			// Revocation: no fall back to "/" or any other prefix.
 			t.refuse(w, http.StatusUnauthorized, CodeCredentialRevoked, true)
-			return nil, false
+			return outboundNote{revoked: true, credential: c.name, sub: c.sub}, false
 		}
 	}
 	var best *Credential
@@ -128,7 +142,7 @@ func (t *vmTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool) 
 		}
 	}
 	if best != nil {
-		t.injected[best.PathPrefix] = true
+		t.injected[best.PathPrefix] = injectedCred{name: best.Name, sub: best.Subject}
 	}
 	t.mu.Unlock()
 	if best == nil {
@@ -138,7 +152,7 @@ func (t *vmTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool) 
 	for _, h := range best.Headers {
 		r.Header.Set(h.Name, h.Value)
 	}
-	return nil, true
+	return outboundNote{credential: best.Name, sub: best.Subject}, true
 }
 
 // refuse answers w in moca's shape; close asks for Connection: close.

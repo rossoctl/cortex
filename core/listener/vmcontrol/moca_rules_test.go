@@ -4,16 +4,20 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
+	"github.com/rossoctl/cortex/core/listener/skiphost"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -231,6 +235,72 @@ func TestOffListConnectAuditsDestinationDenied(t *testing.T) {
 	}
 	if e.Status != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", e.Status)
+	}
+	if n := len(sink.forVM("vm-a")); n != 1 {
+		t.Errorf("vm-a has %d events, want 1", n)
+	}
+}
+
+// newSkipStack is newVMStackWithLimits with every 127.0.0.1 destination
+// skip-listed, so a CONNECT to a local origin takes the SkipHosts path.
+func newSkipStack(t *testing.T) (*Registry, *captureSink) {
+	t.Helper()
+	reg, sink := newVMStackWithLimits(t, Limits{})
+	skip, err := skiphost.New([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("skiphost.New: %v", err)
+	}
+	reg.fp.SkipHosts = skip
+	return reg, sink
+}
+
+// TestSkipHostsConnectAuditsTunnel: a skip-listed CONNECT records no timeline
+// rows, but it still owes its one audit event. The tunnel's close is the only
+// place that can write it (#2089 review: with the rows suppressed, the wrapper's
+// old fallback line gone, this was the one CONNECT shape with no audit at all).
+func TestSkipHostsConnectAuditsTunnel(t *testing.T) {
+	reg, sink := newSkipStack(t)
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	up := silentOrigin(t)
+
+	c := guest(t, addr)
+	resp := guestConnect(t, c, up)
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		_ = c.Close()
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	_ = c.Close() // ends the tunnel; that close is what records the outcome
+
+	e := sink.awaitEvent("vm-a", "tunnel")
+	if e.Status != http.StatusOK {
+		t.Errorf("audit status = %d, want 200", e.Status)
+	}
+	if e.Host != "127.0.0.1" {
+		t.Errorf("audit host = %q, want 127.0.0.1", e.Host)
+	}
+	if n := len(sink.forVM("vm-a")); n != 1 {
+		t.Errorf("vm-a has %d events, want 1", n)
+	}
+}
+
+// TestSkipHostsConnectDialFailureAudits: a skip-listed CONNECT whose dial
+// fails takes the same skipped close, so it leaves its one 502 event too.
+func TestSkipHostsConnectDialFailureAudits(t *testing.T) {
+	reg, sink := newSkipStack(t)
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+
+	c := guest(t, addr)
+	defer func() { _ = c.Close() }()
+	resp := guestConnect(t, c, "127.0.0.1:1") // nothing listens on port 1
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("CONNECT answered %d, want 502", resp.StatusCode)
+	}
+	e := sink.awaitEvent("vm-a", "upstream_unreachable")
+	if e.Status != http.StatusBadGateway {
+		t.Errorf("audit status = %d, want 502", e.Status)
 	}
 	if n := len(sink.forVM("vm-a")); n != 1 {
 		t.Errorf("vm-a has %d events, want 1", n)
@@ -495,5 +565,336 @@ func TestPlainRequestWithCredentialRefused(t *testing.T) {
 	}
 	if got := resp2.Header.Get("X-Moca-Egress-Error"); got != "credential_unavailable" {
 		t.Errorf("X-Moca-Egress-Error = %q, want credential_unavailable", got)
+	}
+}
+
+// --- vmBinding.Record (#2089 T4) ---
+
+// recordBinding is a vmBinding with only what Record reads.
+func recordBinding(sink AuditSink) *vmBinding {
+	return &vmBinding{vmID: "vm-r", sid: "sid-r", sink: sink}
+}
+
+func recordRequest(method, target string) *http.Request {
+	r := httptest.NewRequest(method, target, nil)
+	r.Host = "UP.Test.:1"
+	return r
+}
+
+// The decision is picked in order: the outcome's code, the tunnel note's
+// revoked flag, the note's credential, an opaque tunnel, else forward.
+func TestRecordDecisionSelection(t *testing.T) {
+	cases := []struct {
+		name string
+		r    *http.Request
+		o    pipeline.RequestOutcome
+		want string
+	}{
+		{
+			name: "code wins",
+			r:    recordRequest(http.MethodGet, "http://up.test/x"),
+			o:    pipeline.RequestOutcome{Status: 403, Code: "destination_denied"},
+			want: "destination_denied",
+		},
+		{
+			name: "revoked note",
+			r:    recordRequest(http.MethodGet, "http://up.test/x"),
+			o:    pipeline.RequestOutcome{Status: 401, Note: outboundNote{revoked: true, credential: "c", sub: "s"}},
+			want: DecisionCredentialRevoked,
+		},
+		{
+			name: "outbound refusal code",
+			r:    recordRequest(http.MethodGet, "http://up.test/x"),
+			o:    pipeline.RequestOutcome{Status: 503, Note: outboundNote{code: CodeCredentialUnavailable}},
+			want: CodeCredentialUnavailable,
+		},
+		{
+			name: "injected note",
+			r:    recordRequest(http.MethodGet, "http://up.test/x"),
+			o:    pipeline.RequestOutcome{Status: 200, Note: outboundNote{credential: "c", sub: "s"}},
+			want: DecisionCredentialInjected,
+		},
+		{
+			name: "opaque tunnel",
+			r:    recordRequest(http.MethodConnect, "http://up.test:443"),
+			o:    pipeline.RequestOutcome{Status: 200, Tunnel: true, DialAddr: "up.test:443"},
+			want: DecisionTunnel,
+		},
+		{
+			name: "plain forward",
+			r:    recordRequest(http.MethodGet, "http://up.test/x"),
+			o:    pipeline.RequestOutcome{Status: 200},
+			want: DecisionForward,
+		},
+	}
+	for _, tc := range cases {
+		sink := &captureSink{}
+		recordBinding(sink).Record(tc.r, tc.o)
+		events := sink.forVM("vm-r")
+		if len(events) != 1 {
+			t.Errorf("%s: %d events, want 1", tc.name, len(events))
+			continue
+		}
+		if events[0].Decision != tc.want {
+			t.Errorf("%s: decision = %q, want %q", tc.name, events[0].Decision, tc.want)
+		}
+	}
+}
+
+// sub rides only credential_injected, and upstream_unreachable with a
+// not-revoked credential in the note; the credential name rides both injected
+// and revoked lines, never a value.
+func TestRecordSubAndCredential(t *testing.T) {
+	cases := []struct {
+		name       string
+		o          pipeline.RequestOutcome
+		wantSub    string
+		wantCredOK bool
+	}{
+		{
+			name:       "injected",
+			o:          pipeline.RequestOutcome{Note: outboundNote{credential: "c", sub: "s"}},
+			wantSub:    "s",
+			wantCredOK: true,
+		},
+		{
+			name:       "revoked",
+			o:          pipeline.RequestOutcome{Note: outboundNote{revoked: true, credential: "c", sub: "s"}},
+			wantSub:    "",
+			wantCredOK: true,
+		},
+		{
+			name:       "upstream unreachable, not revoked",
+			o:          pipeline.RequestOutcome{Code: CodeUpstreamUnreachable, Note: outboundNote{credential: "c", sub: "s"}},
+			wantSub:    "s",
+			wantCredOK: true,
+		},
+		{
+			name:       "upstream unreachable, revoked",
+			o:          pipeline.RequestOutcome{Code: CodeUpstreamUnreachable, Note: outboundNote{revoked: true, credential: "c", sub: "s"}},
+			wantSub:    "",
+			wantCredOK: true,
+		},
+		{
+			name:       "another code with a note",
+			o:          pipeline.RequestOutcome{Code: "destination_denied", Note: outboundNote{credential: "c", sub: "s"}},
+			wantSub:    "",
+			wantCredOK: true,
+		},
+	}
+	for _, tc := range cases {
+		sink := &captureSink{}
+		recordBinding(sink).Record(recordRequest(http.MethodGet, "http://up.test/x"), tc.o)
+		events := sink.forVM("vm-r")
+		if len(events) != 1 {
+			t.Errorf("%s: %d events, want 1", tc.name, len(events))
+			continue
+		}
+		e := events[0]
+		if e.Sub != tc.wantSub {
+			t.Errorf("%s: sub = %q, want %q", tc.name, e.Sub, tc.wantSub)
+		}
+		if tc.wantCredOK && e.Credential != "c" {
+			t.Errorf("%s: credential = %q, want c", tc.name, e.Credential)
+		}
+		if !tc.wantCredOK && e.Credential != "" {
+			t.Errorf("%s: credential = %q, want empty", tc.name, e.Credential)
+		}
+	}
+}
+
+// The line carries the redacted path (never on a CONNECT), the normalized
+// host, the dial address and both byte counts.
+func TestRecordPathHostAndCounts(t *testing.T) {
+	sink := &captureSink{}
+	r := recordRequest(http.MethodGet, "http://up.test/x?a=1#f")
+	recordBinding(sink).Record(r, pipeline.RequestOutcome{
+		Status: 200, DialAddr: "127.0.0.1:9443", BytesUp: 3, BytesDown: 5,
+	})
+	e := sink.forVM("vm-r")[0]
+	if e.Path != "/x" {
+		t.Errorf("path = %q, want /x (no query)", e.Path)
+	}
+	if e.Host != "up.test" {
+		t.Errorf("host = %q, want up.test", e.Host)
+	}
+	if e.DialAddr != "127.0.0.1:9443" {
+		t.Errorf("dial_addr = %q, want 127.0.0.1:9443", e.DialAddr)
+	}
+	if e.BytesUp != 3 || e.BytesDown != 5 {
+		t.Errorf("bytes = %d/%d, want 3/5", e.BytesUp, e.BytesDown)
+	}
+	if e.Status != 200 || e.Method != http.MethodGet {
+		t.Errorf("status/method = %d/%s, want 200/GET", e.Status, e.Method)
+	}
+
+	sink2 := &captureSink{}
+	recordBinding(sink2).Record(recordRequest(http.MethodConnect, "http://up.test:443"),
+		pipeline.RequestOutcome{Status: 200, Tunnel: true, DialAddr: "up.test:443"})
+	if e := sink2.forVM("vm-r")[0]; e.Path != "" {
+		t.Errorf("CONNECT path = %q, want empty", e.Path)
+	}
+}
+
+// Record drops the outcome of an aborted binding (the wrapper writes the one
+// aborted line). A CONNECT that opened a Tunnel never reaches Record at all —
+// the core marks its tunnelLog noRecord — so only its decrypted requests
+// (Intercepted: true) leave events.
+func TestRecordDrops(t *testing.T) {
+	sink := &captureSink{}
+	b := recordBinding(sink)
+	b.aborted = true
+	b.Record(recordRequest(http.MethodGet, "http://up.test/x"), pipeline.RequestOutcome{Status: 200})
+	if n := len(sink.forVM("vm-r")); n != 0 {
+		t.Errorf("aborted binding: %d events, want 0", n)
+	}
+
+	// A decrypted request on an intercepted tunnel records.
+	sink2 := &captureSink{}
+	recordBinding(sink2).Record(recordRequest(http.MethodGet, "http://up.test/x"),
+		pipeline.RequestOutcome{Status: 200, Intercepted: true, DialAddr: "up.test:443"})
+	if n := len(sink2.forVM("vm-r")); n != 1 {
+		t.Errorf("decrypted request: %d events, want 1", n)
+	}
+
+	// An intercepted CONNECT the binding answered keeps its outcome.
+	sink3 := &captureSink{}
+	b3 := recordBinding(sink3)
+	b3.Record(recordRequest(http.MethodConnect, "http://up.test:443"), pipeline.RequestOutcome{Status: 503, Intercepted: true, Code: CodeCredentialUnavailable})
+	events := sink3.forVM("vm-r")
+	if len(events) != 1 || events[0].Decision != CodeCredentialUnavailable {
+		t.Errorf("refused intercept: %+v, want one %s line", events, CodeCredentialUnavailable)
+	}
+}
+
+// An Intercept refusal the binding answered itself keeps its code on the
+// CONNECT's own line: the answer never met the core's refusal writer.
+func TestRecordInterceptRefusalCode(t *testing.T) {
+	itls, _ := testInterceptTLS(t)
+	cache := fakeCredCache(time.Now, func(context.Context, string, string) ([]Credential, time.Duration, error) {
+		return nil, 0, fmt.Errorf("control plane down")
+	})
+	sink := &captureSink{}
+	b := &vmBinding{vmID: "vm-r", sid: "sid-r", sink: sink, creds: cache, itls: itls}
+	r := connectRequest("api.test", 443)
+	if _, ok := b.Intercept(httptest.NewRecorder(), r, "api.test", 443, "api.test:443"); ok {
+		t.Fatal("Intercept allowed a lookup error")
+	}
+	b.Record(r, pipeline.RequestOutcome{Status: 503, Tunnel: true})
+	events := sink.forVM("vm-r")
+	if len(events) != 1 {
+		t.Fatalf("%d events, want 1", len(events))
+	}
+	if events[0].Decision != CodeCredentialUnavailable {
+		t.Errorf("decision = %q, want %q", events[0].Decision, CodeCredentialUnavailable)
+	}
+}
+
+// Exactly moca's JSON keys: the host agent drops a line with an unknown field.
+func TestRecordEventJSONKeys(t *testing.T) {
+	var buf syncBuffer
+	b := recordBinding(NewJSONSink(&buf))
+	b.Record(recordRequest(http.MethodGet, "https://api.test/api/x"), pipeline.RequestOutcome{
+		Status: 200, DialAddr: "127.0.0.1:443",
+		Note: outboundNote{credential: "c", sub: "s"},
+	})
+	var got map[string]any
+	if err := json.Unmarshal(buf.bytes(), &got); err != nil {
+		t.Fatalf("not one JSON line: %v (%q)", err, buf.bytes())
+	}
+	want := map[string]bool{
+		"time": true, "via": true, "vm_id": true, "sid": true, "sub": true,
+		"host": true, "dial_addr": true, "method": true, "path": true,
+		"status": true, "bytes_up": true, "bytes_down": true,
+		"credential": true, "decision": true,
+	}
+	if len(got) != len(want) {
+		t.Errorf("key set = %v, want exactly %d keys", got, len(want))
+	}
+	for key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("audit line missing %q: %v", key, got)
+		}
+	}
+	for key := range got {
+		if !want[key] {
+			t.Errorf("audit line carries unknown key %q", key)
+		}
+	}
+}
+
+// Through the real core path: a decrypted request whose tunnel injected a
+// credential leaves one credential_injected line naming the credential and its
+// subject — and the CONNECT itself leaves none.
+func TestInterceptedRequestAuditsCredentialInjected(t *testing.T) {
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(origin.Close)
+	authority := strings.TrimPrefix(origin.URL, "https://")
+	_, portStr, _ := net.SplitHostPort(authority)
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	itls, guestRoots := testInterceptTLS(t)
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots.AddCert(origin.Certificate())
+	itls.rootCAs = roots
+
+	cache := fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
+		return []Credential{{
+			Name: "ci", Port: port, PathPrefix: "/api",
+			Headers: []Header{{"Authorization", "Bearer x"}},
+			Subject: "user-1",
+		}}, 30 * time.Second, nil
+	})
+
+	reg, sink := newVMStackWithLimits(t, Limits{})
+	reg.fp.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	armIntercept(reg, "vm-a", cache, itls)
+
+	c := guest(t, addr)
+	resp := guestConnect(t, c, authority)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	tc := tls.Client(c, &tls.Config{ServerName: "127.0.0.1", RootCAs: guestRoots, NextProtos: []string{"http/1.1"}})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("guest handshake: %v", err)
+	}
+	fmt.Fprintf(tc, "GET /api/x HTTP/1.1\r\nHost: %s\r\nAuthorization: placeholder\r\n\r\n", authority)
+	gresp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatalf("read the decrypted answer: %v", err)
+	}
+	if gresp.StatusCode != http.StatusOK {
+		t.Fatalf("decrypted answer = %d, want 200", gresp.StatusCode)
+	}
+	_ = gresp.Body.Close()
+
+	e := sink.awaitEvent("vm-a", DecisionCredentialInjected)
+	if e.Method != http.MethodGet || e.Status != http.StatusOK {
+		t.Errorf("method/status = %s/%d, want GET/200", e.Method, e.Status)
+	}
+	if e.Credential != "ci" || e.Sub != "user-1" {
+		t.Errorf("credential/sub = %q/%q, want ci/user-1", e.Credential, e.Sub)
+	}
+	if e.Path != "/api/x" {
+		t.Errorf("path = %q, want /api/x", e.Path)
+	}
+	if e.DialAddr == "" {
+		t.Error("dial_addr empty on an injected request")
+	}
+	for _, ev := range sink.forVM("vm-a") {
+		if ev.Method == http.MethodConnect {
+			t.Errorf("the CONNECT left its own line: %+v", ev)
+		}
 	}
 }

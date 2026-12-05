@@ -37,6 +37,8 @@ type testBinding struct {
 	// intercepts counts Intercept calls; sawIntercept records each call's arguments.
 	intercepts   atomic.Int32
 	sawIntercept []interceptArgs
+	// record, when set, is what Record hands its outcome to.
+	record func(pipeline.RequestOutcome)
 }
 
 type interceptArgs struct {
@@ -44,7 +46,11 @@ type interceptArgs struct {
 	port           int
 }
 
-func (b *testBinding) Record(_ *http.Request, _ pipeline.RequestOutcome) {}
+func (b *testBinding) Record(_ *http.Request, o pipeline.RequestOutcome) {
+	if b.record != nil {
+		b.record(o)
+	}
+}
 
 func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (pipeline.Caller, bool) {
 	b.admits.Add(1)
