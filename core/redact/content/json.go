@@ -68,7 +68,7 @@ func (r *Redactor) JSON(b []byte) ([]byte, JSONStats) {
 		return out, st
 	}
 	j := jsonScan{r: r, st: &st}
-	out, changed := j.document(string(b), 0, "")
+	out, changed := j.document(string(b), 0, nil)
 	if !changed {
 		return b, st
 	}
@@ -91,7 +91,7 @@ func MapJSONStrings(b []byte, fn func(text, key string) string) (out []byte, ok 
 		return b, false
 	}
 	j := jsonScan{st: &JSONStats{Redacted: Stats{}}, mapFn: fn}
-	doc, changed := j.document(string(b), 0, "")
+	doc, changed := j.document(string(b), 0, nil)
 	if !changed {
 		return b, true
 	}
@@ -168,6 +168,8 @@ type container struct {
 	// key is the object key this container is the value of. An array's elements take it as
 	// theirs: in "tokens": ["...", "..."] each value is a token.
 	key string
+	// keys are an array's keys when it takes a document's outer keys (literal.keys).
+	keys []string
 	// typ is the object's "type" value, when it is a short string.
 	typ string
 	// deferred are the string values whose skip depends on typ, which may come after them:
@@ -219,7 +221,9 @@ func isPairLabel(s string) bool {
 // are two kinds, and two labels of one kind read a value the same way. Duplicate keys are valid
 // JSON, so without this an object of n labels and n values would cost n×n (from the bot review).
 // A scalar value is read at most 33 times: the cookie's kind, and 4 tiers × 4 checks × 2. A value
-// that is a JSON document is read once, under the first label, so nesting does not multiply it.
+// that is a JSON document is parsed once, with every key: only its values that take the outer key
+// (its top-level scalars and array elements) try each, so nesting adds to the cost, never
+// multiplies it.
 func (j *jsonScan) pairKeys(labels []string) []string {
 	type ranked struct {
 		label string
@@ -261,17 +265,29 @@ func (j *jsonScan) pairKeys(labels []string) []string {
 	return keys
 }
 
-// literal is a string value in a document: doc[start:end], quotes included, and its key.
+// literal is a string value in a document: doc[start:end], quotes included, and its key. keys,
+// when set, are the keys it is read under in turn, until one redacts it (a sibling label's
+// candidates, or the outer keys of the document it sits in); key is then the first.
 type literal struct {
 	start, end int
 	key        string
+	keys       []string
+}
+
+// keysOf returns the keys l is read under.
+func (l literal) keysOf() []string {
+	if len(l.keys) > 0 {
+		return l.keys
+	}
+	return []string{l.key}
 }
 
 // document scans one valid JSON document and returns it with its secrets replaced, and whether
-// anything changed. outerKey is the key the document sits under, for JSON in a JSON string
-// ({"password":"[\"...\"]"}): its top-level values take it, as an array's elements take theirs.
-func (j *jsonScan) document(doc string, depth int, outerKey string) (string, bool) {
-	repl := j.replacements(doc, depth, outerKey)
+// anything changed. outerKeys are the keys the document sits under, for JSON in a JSON string
+// ({"password":"[\"...\"]"}): its top-level values take them, as an array's elements take
+// theirs. More than one when a sibling label names the value: each is tried in turn.
+func (j *jsonScan) document(doc string, depth int, outerKeys []string) (string, bool) {
+	repl := j.replacements(doc, depth, outerKeys)
 	if len(repl) == 0 {
 		return doc, false
 	}
@@ -290,16 +306,30 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 // replacements scans one valid JSON document and returns what document replaces in it, sorted by
 // start and not overlapping: each a string literal (or a number) and its encoded replacement.
 // The SSE layer maps them back onto the deltas a streamed tool call's JSON came in.
-func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replacement {
+func (j *jsonScan) replacements(doc string, depth int, outerKeys []string) []replacement {
 	var (
 		repl      []replacement
 		stack     []*container
 		key       string // the key of the value that comes next, in an object
 		expectKey bool
 	)
+	// valueKeys returns the keys the value that comes next is read under: none but valueKey's
+	// in an object, the outer keys at the top level and in the arrays that take them.
+	valueKeys := func() []string {
+		if len(stack) == 0 {
+			return outerKeys
+		}
+		if top := stack[len(stack)-1]; !top.obj {
+			return top.keys
+		}
+		return nil
+	}
 	valueKey := func() string {
 		if len(stack) == 0 {
-			return outerKey
+			if len(outerKeys) == 0 {
+				return ""
+			}
+			return outerKeys[0]
 		}
 		if top := stack[len(stack)-1]; top.obj {
 			return key
@@ -319,7 +349,7 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if len(stack) > 0 {
 				stack[len(stack)-1].mixed = true
 			}
-			stack = append(stack, &container{obj: c == '{', key: valueKey()})
+			stack = append(stack, &container{obj: c == '{', key: valueKey(), keys: valueKeys()})
 			expectKey = c == '{'
 			i++
 		case '}', ']':
@@ -338,24 +368,10 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if len(top.values) > 0 {
 				keys := j.pairKeys(top.labels)
 				for _, l := range top.values {
-					if len(keys) == 0 {
-						repl = j.value(doc, l, depth, repl)
-						continue
+					if len(keys) > 0 {
+						l.key, l.keys = keys[0], keys // the names its siblings give it
 					}
-					tries := keys
-					if j.nested(doc, l, depth) {
-						// A value that is a JSON document is read as one, under its top-ranked
-						// label only: each further label would read the whole document again,
-						// and nested values would multiply that by their depth (from the review).
-						tries = keys[:1]
-					}
-					for _, k := range tries {
-						l.key = k // the name its sibling gives it
-						n := len(repl)
-						if repl = j.value(doc, l, depth, repl); len(repl) > n {
-							break
-						}
-					}
+					repl = j.value(doc, l, depth, repl)
 				}
 			}
 			expectKey = false
@@ -371,7 +387,7 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 				i = end
 				continue
 			}
-			l := literal{start: i, end: end, key: valueKey()}
+			l := literal{start: i, end: end, key: valueKey(), keys: valueKeys()}
 			i = end
 			if len(stack) == 0 {
 				repl = j.value(doc, l, depth, repl)
@@ -417,7 +433,11 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if c == '-' || c >= '0' && c <= '9' {
 				// A number under a secret-named key ("password": 12345678) is checked as text would
 				// be. A redacted one becomes a string: the marker is not a number.
-				repl = j.number(doc[start:i], start, valueKey(), repl)
+				keys := valueKeys()
+				if len(keys) == 0 {
+					keys = []string{valueKey()}
+				}
+				repl = j.number(doc[start:i], start, keys, repl)
 			}
 		}
 	}
@@ -461,18 +481,10 @@ func (j *jsonScan) skipped(n int) {
 	j.st.SkippedBinaryBytes += n
 }
 
-// nested reports whether value reads l as a JSON document of its own (a JSON string holding
-// JSON), by the same test value applies.
-func (j *jsonScan) nested(doc string, l literal, depth int) bool {
-	raw := doc[l.start+1 : l.end-1]
-	if isBinaryDataURI(raw) || len(raw) >= minBinaryGuard && isBinaryBase64(raw) {
-		return false
-	}
-	text := decodeJSONString(raw)
-	return depth < maxJSONDepth && looksLikeJSONContainer(text) && json.Valid([]byte(text))
-}
-
-// value redacts one string value, adding its replacement to repl when it changed.
+// value redacts one string value, adding its replacement to repl when it changed. A scalar is
+// read under each of its keys in turn until one redacts it. A JSON document is parsed once, with
+// all of them as its outer keys (from the review: read under the first only, an array in a string
+// lost the sibling labels' other kinds).
 func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) []replacement {
 	raw := doc[l.start+1 : l.end-1]
 	if isBinaryDataURI(raw) || len(raw) >= minBinaryGuard && isBinaryBase64(raw) {
@@ -481,7 +493,7 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 	}
 	text := decodeJSONString(raw)
 	if depth < maxJSONDepth && looksLikeJSONContainer(text) && json.Valid([]byte(text)) {
-		inner, changed := j.document(text, depth+1, l.key)
+		inner, changed := j.document(text, depth+1, l.keysOf())
 		if changed {
 			repl = append(repl, replacement{l.start, l.end, encodeJSONString(inner)})
 		}
@@ -493,7 +505,12 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 		}
 		return repl
 	}
-	edits := j.r.Find(text, j.context(l.key))
+	var edits []Edit
+	for _, k := range l.keysOf() {
+		if edits = j.r.Find(text, j.context(k)); len(edits) > 0 {
+			break
+		}
+	}
 	if len(edits) == 0 {
 		return repl
 	}
@@ -553,7 +570,12 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 	// No key: the array's key, when it names a secret, already makes each element a candidate.
 	joined := j.r.Find(line.String(), Context{})
 	for i, l := range top.strs {
-		edits := j.r.Find(texts[i], j.context(l.key))
+		var edits []Edit
+		for _, k := range l.keysOf() {
+			if edits = j.r.Find(texts[i], j.context(k)); len(edits) > 0 {
+				break
+			}
+		}
 		sg := segs[i]
 		for _, e := range joined {
 			// An edit may take the element's quotes with it: they are the line's, not its own.
@@ -703,15 +725,20 @@ func argvTexts(doc string, top *container) []string {
 // number redacts a number literal num at doc[start:] under key, when the key names a secret.
 // A number shorter than any secret under that key can be ("prompt_token_ids": [31337, ...]:
 // "token" is a secret name, but a 5-digit number under it is not one) is not looked at.
-func (j *jsonScan) number(num string, start int, key string, repl []replacement) []replacement {
+func (j *jsonScan) number(num string, start int, keys []string, repl []replacement) []replacement {
 	if j.mapFn != nil {
 		return repl
 	}
-	k := j.key(key)
-	if k.minNum == 0 || len(num) < k.minNum {
-		return repl
+	var edits []Edit
+	for _, key := range keys {
+		k := j.key(key)
+		if k.minNum == 0 || len(num) < k.minNum {
+			continue
+		}
+		if edits = j.r.Find(num, Context{Key: key}); len(edits) > 0 {
+			break
+		}
 	}
-	edits := j.r.Find(num, Context{Key: key})
 	if len(edits) == 0 {
 		return repl
 	}

@@ -101,10 +101,42 @@ func TestRound6_CookieLabelBesideAToken(t *testing.T) {
 //   - A password label beside a Cookie label.
 //   - A seed phrase beside a "token" label, which ranks above it: the seed-phrase check still runs.
 func TestRound6_EverySiblingLabelIsTried(t *testing.T) {
+	for _, c := range siblingLabelRows() {
+		for _, in := range []string{
+			`{` + c.a + `,` + c.b + `,"value":"` + c.value + `"}`,
+			`{` + c.b + `,` + c.a + `,"value":"` + c.value + `"}`,
+		} {
+			if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), c.secret) {
+				t.Errorf("%s: leaked: %s", in, out)
+			}
+		}
+	}
+}
+
+// From the review of the nesting bound: the same rows with the value a JSON array in a JSON
+// string. Read under the top-ranked label only, its elements lost the other labels' kinds.
+func TestRound6_EverySiblingLabelReachesAnArrayInAString(t *testing.T) {
+	for _, c := range siblingLabelRows() {
+		for _, arr := range []string{`[\"` + c.value + `\"]`, `[\"` + c.value + `\",\"other\"]`} {
+			for _, in := range []string{
+				`{` + c.a + `,` + c.b + `,"value":"` + arr + `"}`,
+				`{` + c.b + `,` + c.a + `,"value":"` + arr + `"}`,
+			} {
+				if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), c.secret) {
+					t.Errorf("%s: leaked: %s", in, out)
+				}
+			}
+		}
+	}
+}
+
+// siblingLabelRows are two sibling labels, a value they name, and the part of it that must not
+// survive.
+func siblingLabelRows() []struct{ a, b, value, secret string } {
 	tok := mixed(40)
 	pw := hntPassword() + "9"
 	phrase := "abandon ability able about above absent absorb abstract absurd abuse access accident"
-	for _, c := range []struct{ a, b, value, secret string }{
+	return []struct{ a, b, value, secret string }{
 		{`"name":"auth_token"`, `"type":"cookie"`, tok, tok},
 		{`"name":"session_token"`, `"type":"Set-Cookie"`, tok, tok},
 		{`"name":"password"`, `"type":"Cookie"`, pw, pw},
@@ -116,15 +148,6 @@ func TestRound6_EverySiblingLabelIsTried(t *testing.T) {
 		{`"name":"api_token"`, `"type":"mnemonic_secret"`, phrase, "absurd abuse"},
 		{`"name":"token"`, `"key":"jwt_secret"`, "correct-horse-battery-staple-xq7", "battery-staple"},
 		{`"name":"auth_token"`, `"key":"SESSION_SECRET"`, "correct-horse-battery-staple-xq7", "battery-staple"},
-	} {
-		for _, in := range []string{
-			`{` + c.a + `,` + c.b + `,"value":"` + c.value + `"}`,
-			`{` + c.b + `,` + c.a + `,"value":"` + c.value + `"}`,
-		} {
-			if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), c.secret) {
-				t.Errorf("%s: leaked: %s", in, out)
-			}
-		}
 	}
 }
 
