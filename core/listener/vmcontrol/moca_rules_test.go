@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
+	"github.com/rossoctl/cortex/core/listener/skiphost"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -234,6 +235,72 @@ func TestOffListConnectAuditsDestinationDenied(t *testing.T) {
 	}
 	if e.Status != http.StatusForbidden {
 		t.Errorf("status = %d, want 403", e.Status)
+	}
+	if n := len(sink.forVM("vm-a")); n != 1 {
+		t.Errorf("vm-a has %d events, want 1", n)
+	}
+}
+
+// newSkipStack is newVMStackWithLimits with every 127.0.0.1 destination
+// skip-listed, so a CONNECT to a local origin takes the SkipHosts path.
+func newSkipStack(t *testing.T) (*Registry, *captureSink) {
+	t.Helper()
+	reg, sink := newVMStackWithLimits(t, Limits{})
+	skip, err := skiphost.New([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("skiphost.New: %v", err)
+	}
+	reg.fp.SkipHosts = skip
+	return reg, sink
+}
+
+// TestSkipHostsConnectAuditsTunnel: a skip-listed CONNECT records no timeline
+// rows, but it still owes its one audit event. The tunnel's close is the only
+// place that can write it (#2089 review: with the rows suppressed, the wrapper's
+// old fallback line gone, this was the one CONNECT shape with no audit at all).
+func TestSkipHostsConnectAuditsTunnel(t *testing.T) {
+	reg, sink := newSkipStack(t)
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	up := silentOrigin(t)
+
+	c := guest(t, addr)
+	resp := guestConnect(t, c, up)
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		_ = c.Close()
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	_ = c.Close() // ends the tunnel; that close is what records the outcome
+
+	e := sink.awaitEvent("vm-a", "tunnel")
+	if e.Status != http.StatusOK {
+		t.Errorf("audit status = %d, want 200", e.Status)
+	}
+	if e.Host != "127.0.0.1" {
+		t.Errorf("audit host = %q, want 127.0.0.1", e.Host)
+	}
+	if n := len(sink.forVM("vm-a")); n != 1 {
+		t.Errorf("vm-a has %d events, want 1", n)
+	}
+}
+
+// TestSkipHostsConnectDialFailureAudits: a skip-listed CONNECT whose dial
+// fails takes the same skipped close, so it leaves its one 502 event too.
+func TestSkipHostsConnectDialFailureAudits(t *testing.T) {
+	reg, sink := newSkipStack(t)
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+
+	c := guest(t, addr)
+	defer func() { _ = c.Close() }()
+	resp := guestConnect(t, c, "127.0.0.1:1") // nothing listens on port 1
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("CONNECT answered %d, want 502", resp.StatusCode)
+	}
+	e := sink.awaitEvent("vm-a", "upstream_unreachable")
+	if e.Status != http.StatusBadGateway {
+		t.Errorf("audit status = %d, want 502", e.Status)
 	}
 	if n := len(sink.forVM("vm-a")); n != 1 {
 		t.Errorf("vm-a has %d events, want 1", n)
