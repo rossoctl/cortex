@@ -127,10 +127,11 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 		httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
 		return pipeline.Caller{}, false
 	}
-	// The decrypted-request rules of #2088 T7. r.TLS is set only on a request
-	// the proxy itself decrypted — a plain VM request or a CONNECT carries no
-	// TLS state.
-	if r.TLS != nil {
+	// The decrypted-request rules of #2088 T7, scoped to this driver's own
+	// intercepted tunnels: r.TLS is set on every request the proxy decrypted,
+	// including one the general tls_bridge feature took, and those are not
+	// moca's to police. A plain VM request or a CONNECT carries no TLS state.
+	if _, onTunnel := forwardproxy.TunnelFrom(r.Context()); onTunnel {
 		// Origin-form only: the request-target as the guest spelled it
 		// (RequestURI) must start with a slash. r.URL's scheme and host are
 		// already the core's rewrite here, so they say nothing about the
@@ -149,10 +150,8 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 		// An intercepted connection never upgrades: the core must not start a
 		// WebSocket on one. Non-intercepted VM connections keep the deliberate
 		// forwarding (#1488).
-		if _, ok := forwardproxy.TunnelFrom(r.Context()); ok {
-			dropTunnelUpgrade(r.Header)
-		}
-	} else if r.Method != http.MethodConnect && b.creds != nil {
+		dropTunnelUpgrade(r.Header)
+	} else if r.TLS == nil && r.Method != http.MethodConnect && b.creds != nil {
 		// A plain request to a port that holds a credential for this host
 		// would carry the credential's secret in the clear: refuse it, dial
 		// nothing. A lookup error does not refuse — no credential, no rule.

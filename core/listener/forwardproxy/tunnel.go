@@ -726,12 +726,13 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 	// Verify the upstream BEFORE the guest gets its 200: a TLS handshake with the
 	// tunnel's roots. No request is sent.
 	tc := t.TLS()
-	uconn := tls.Client(upstream, &tls.Config{
+	tlsCfg := &tls.Config{
 		ServerName: hostOnly(r.Host),
 		RootCAs:    tc.RootCAs,
 		NextProtos: tc.NextProtos,
 		MinVersion: tc.MinVersion,
-	})
+	}
+	uconn := tls.Client(upstream, tlsCfg)
 	_ = uconn.SetDeadline(time.Now().Add(connectDialTimeout))
 	if herr := uconn.Handshake(); herr != nil {
 		_ = upstream.Close()
@@ -745,6 +746,23 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	_ = uconn.SetDeadline(time.Time{})
+	// redial replaces the tunnel's upstream connection when the origin drops
+	// it: the same guarded dial, verified with the same roots, so a fresh leg
+	// never runs behind the tunnel's rules.
+	redial := func() (*tls.Conn, error) {
+		c, derr, _ := s.dialUpstream(dialTarget, false, nil)
+		if derr != nil {
+			return nil, derr
+		}
+		uc := tls.Client(c, tlsCfg)
+		_ = uc.SetDeadline(time.Now().Add(connectDialTimeout))
+		if herr := uc.Handshake(); herr != nil {
+			_ = c.Close()
+			return nil, herr
+		}
+		_ = uc.SetDeadline(time.Time{})
+		return uc, nil
+	}
 
 	clientConn, brw, err := w.(http.Hijacker).Hijack()
 	if err != nil {
@@ -797,36 +815,39 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	markBridged(tl)
-	uc := tunnelUpstreamClient(uconn, s.tunnelHeaderTimeout)
+	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
 	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc), s.BridgedIdleTimeout)
-	// The guest side is done. The one upstream connection the tunnel owns goes
-	// with it: a later decrypted request never opens a second leg the tunnel's
-	// rules never covered.
+	// The guest side is done. The tunnel's upstream goes with it: a later
+	// decrypted request never rides a leg the tunnel's rules did not cover.
 	uc.CloseIdleConnections()
 	_ = uconn.Close()
 	tl.finish()
 }
 
-// tunnelUpstreamClient is the one-connection client of an intercepted tunnel:
-// every decrypted request of the connection rides the single TLS connection
-// its CONNECT handshaked, so the tunnel's RootCAs stay the verify on that leg
-// and no second connection is ever opened behind its rules (#2088). headerTimeout
-// is the server's own response-header ceiling for its re-origination client;
-// zero keeps it unset, as on the default client.
-func tunnelUpstreamClient(conn *tls.Conn, headerTimeout time.Duration) *http.Client {
+// tunnelUpstreamClient is the one-connection-at-a-time client of an
+// intercepted tunnel: every decrypted request of the connection rides the TLS
+// connection its CONNECT handshaked, so the tunnel's RootCAs stay the verify
+// on that leg (#2088). When the origin drops that connection, redial supplies
+// the next one — the same guarded dial, verified with the same roots.
+// headerTimeout is the server's own response-header ceiling for its
+// re-origination client; zero keeps it unset, as on the default client.
+func tunnelUpstreamClient(conn *tls.Conn, redial func() (*tls.Conn, error), headerTimeout time.Duration) *http.Client {
 	tr := &http.Transport{
 		MaxConnsPerHost:       1,
 		MaxIdleConnsPerHost:   1,
 		ForceAttemptHTTP2:     false,
 		ResponseHeaderTimeout: headerTimeout,
 	}
-	used := false
+	var mu sync.Mutex
 	tr.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
-		if used {
-			return nil, errors.New("the tunnel's upstream connection is gone")
+		mu.Lock()
+		defer mu.Unlock()
+		if conn != nil {
+			c := conn
+			conn = nil
+			return c, nil
 		}
-		used = true
-		return conn, nil
+		return redial()
 	}
 	// The server's own client answers a 3xx as-is (server.go); a decrypted
 	// request must not re-send its injected credentials on a redirected path.
