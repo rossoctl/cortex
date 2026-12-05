@@ -3,20 +3,6 @@
 # the job on a failing case missing from this list and on a listed case that
 # passes, so a fix removes its lines in the same change.
 
-# Audit fields: no dial_addr and no byte counts in the tunnel event, and no
-# one event per decrypted request (#2089).
-connect_tunnel_opaque # #2089
-dns_rebinding_resolved_once # #2089
-inner_host_mismatch_421 # #2089
-
-# Credential injection and interception (#2088): the wire behavior is right;
-# each case waits on an audit event only #2089 emits (the credential field,
-# the per-request decision and the 502/401 event kinds).
-credential_injected_placeholder_overwritten # #2089
-credential_revoked_mid_connection_401 # #2089
-credential_selected_by_path_prefix # #2089
-upstream_dropped_after_injection_502 # #2089
-
 # net/http answers its Host header, which carries userinfo, 400 before the
-# proxy sees the request (rossoctl/moca#1108); its audit event is #2089's.
-audit_query_removed # #2089, then rossoctl/moca#1108
+# proxy sees the request (rossoctl/moca#1108).
+audit_query_removed # rossoctl/moca#1108
