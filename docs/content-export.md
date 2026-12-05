@@ -145,10 +145,13 @@ cannot be joined on a stand-in.
   session id in it is kept when it is the line's own session id, and gets a stand-in otherwise.
 - The user name in home paths, for any user, the local user name, and your display name where
   it is written as a name. Each becomes `user-` and 8 hex digits, so paths keep their shape. Of
-  your display name, only the words of four letters or more that start with a capital A to Z
-  are matched. A word that is also a common word, such as Will or Stone, is replaced only beside
-  the rest of your name, or in a path. A shorter name, such as Li, is not matched. Add it to
-  `redact-names.txt`.
+  your display name, the words of four letters or more that start with a capital letter, in any
+  alphabet, are matched; in a script without capitals, such as Chinese, Japanese, Korean or
+  Hebrew, the words of two letters or more. A word that is also a common word, such as Will or
+  Stone, is replaced only beside the rest of your name, or in a path. A shorter word, such as
+  Amy or Li, is replaced only beside the rest of your name ("Amy Lee"). `redact-names.txt` takes
+  names of three letters or more, so Amy can be listed there to be matched on its own, but Li
+  cannot: an entry under three letters is left out.
 - The local host name, and host names under the internal domains Cortex knows and the ones you
   list. Each becomes `host-` and 8 hex digits.
 

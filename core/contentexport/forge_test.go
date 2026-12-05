@@ -123,11 +123,64 @@ func TestForges_FinalProbes(t *testing.T) {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
 		}
 	}
-	// A term after a word that only ends in host- or user- counts.
-	m := newTermMatcher([]string{"falcon"}, func(string) {})
+	// A term after a word that only ends in host- or user- counts, and so does one after host-
+	// that is no pseudonym (those end in 8 hex digits); a pseudonym's digits stay.
+	m := newTermMatcher([]string{"falcon", "deadbeef"}, func(string) {})
 	for in, want := range map[string]string{
 		"ghost-falcon and superuser-falcon": "ghost-[REDACTED:term] and superuser-[REDACTED:term]",
-		"host-falcon":                       "host-falcon",
+		"host-falcon":                       "host-[REDACTED:term]",
+		"host-deadbeef and user-deadbeef":   "host-deadbeef and user-deadbeef",
+		"see deadbeef":                      "see [REDACTED:term]",
+	} {
+		if got := m.replace(in, map[string]int{}); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+// From the review of 994740998: owners with "." and "_" (GitLab, Bitbucket, a GitHub Enterprise
+// Managed User) in URLs, remotes and shorthands; a GitLab shorthand's groups; a repo that starts
+// with "."; two Pages hosts in a row; a login state in raw text; git@ kept only on a forge; and
+// GitLab namespaces deeper than 8.
+func TestForges_OwnerAlphabetProbes(t *testing.T) {
+	id := identityFor(t, nil, IdentityConfig{HostSuffixes: []string{}})
+	for in, want := range map[string]string{
+		"https://gitlab.com/bob.smith/secret_proj":                               "https://gitlab.com/[REDACTED:owner]/[REDACTED:repo]",
+		"git@gitlab.com:bob.smith/secret_proj.git":                               "git@gitlab.com:[REDACTED:owner]/[REDACTED:repo].git",
+		"https://gitlab.com/acme.corp/team.alpha/secret_proj/-/merge_requests/3": "https://gitlab.com/[REDACTED:owner]/[REDACTED:repo]/[REDACTED:repo]/-/merge_requests/3",
+		"https://bitbucket.org/bob_smith/proj":                                   "https://bitbucket.org/[REDACTED:owner]/[REDACTED:repo]",
+		"https://github.com/bob-smith_acme/proj":                                 "https://github.com/[REDACTED:owner]/[REDACTED:repo]",
+		"https://github.com/anthropics_team/proj":                                "https://github.com/[REDACTED:owner]/[REDACTED:repo]",
+		"github.com/bob.keys and github.com/bob.gpg":                             "github.com/[REDACTED:owner].keys and github.com/[REDACTED:owner].gpg",
+		`"dep": "gitlab:bob.smith/proj"`:                                         `"dep": "gitlab:[REDACTED:owner]/[REDACTED:repo]"`,
+		`"dep": "bitbucket:bob_smith/proj"`:                                      `"dep": "bitbucket:[REDACTED:owner]/[REDACTED:repo]"`,
+		`"dep": "gitlab:grp/subgrp/proj"`:                                        `"dep": "gitlab:[REDACTED:owner]/[REDACTED:repo]/[REDACTED:repo]"`,
+		"gh repo clone bob-smith_acme/proj":                                      "gh repo clone [REDACTED:owner]/[REDACTED:repo]",
+		"gh repo clone alice/.github":                                            "gh repo clone [REDACTED:owner]/[REDACTED:repo]",
+		`{"full_name":"alice/.github"}`:                                          `{"full_name":"[REDACTED:owner]/[REDACTED:repo]"}`,
+		`{"full_name":"bob_smith/proj"}`:                                         `{"full_name":"[REDACTED:owner]/[REDACTED:repo]"}`,
+		"alice.github.io bob.github.io":                                          "[REDACTED:owner].github.io [REDACTED:owner].github.io",
+		"Result:\n{\"login\":\"success\"} and {\"login\":\"alice\"}":             "Result:\n{\"login\":\"success\"} and {\"login\":\"[REDACTED:owner]\"}",
+		"git@private-mail.org and git+alice@private-mail.org":                    "[REDACTED:email] and [REDACTED:email]",
+		"git@github.com:alice/x.git":                                             "git@github.com:[REDACTED:owner]/[REDACTED:repo].git",
+	} {
+		if got := string(id.apply([]byte(in), map[string]int{})); got != want {
+			t.Errorf("%q\n got %q\nwant %q", in, got, want)
+		}
+	}
+	// A JSON field's rule (applyBody): a GitLab namespace 8 groups deep.
+	in := `{"path_with_namespace":"g1/g2/g3/g4/g5/g6/g7/g8/proj"}`
+	want := `{"path_with_namespace":"` + strings.Repeat("[REDACTED:owner]/", 8) + `[REDACTED:repo]"}`
+	if got := string(id.applyBody([]byte(in), map[string]int{})); got != want {
+		t.Errorf("%q\n got %q\nwant %q", in, got, want)
+	}
+	// A term inside a longer one that fails its boundaries still goes: at the same start, or
+	// inside the span.
+	m := newTermMatcher([]string{"acme corp", "acme", "Blue Heron", "Heron"}, func(string) {})
+	for in, want := range map[string]string{
+		"acme corporate": "[REDACTED:term] corporate",
+		"skyblue heron":  "skyblue [REDACTED:term]",
+		"acme corp ok":   "[REDACTED:term] ok",
 	} {
 		if got := m.replace(in, map[string]int{}); got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
@@ -252,6 +305,8 @@ func TestIdentity_ValuesSplitAcrossDeltas(t *testing.T) {
 		text("Mail ali") + text("ce@corp-mail.org today"),
 		text(`see C:\Users\bo`) + text(`bsmith\x and /home/bob`) + text("smith/y"),
 		text("gh repo clone ali") + text("ce/secretproj"),
+		// JSON fields of a tool call's arguments, cut across deltas (from the review of 994740998).
+		tool(`{"username":"ali`) + tool(`ce.smith","path_with_namespace":"alice.smith/team/secretproj"}`),
 		// Two values far apart in one block (from the re-check).
 		text("Mail ali") + text("ce@corp-mail.org. "+strings.Repeat("more prose ", 140)) + text("see /home/bo") + text("bsmith/y"),
 	} {

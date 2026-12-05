@@ -48,7 +48,11 @@ var markerWords = map[string]bool{"redacted": true, "owner": true, "repo": true,
 	"project": true, "account": true}
 
 // termMatcher replaces the listed terms.
-type termMatcher struct{ re *regexp.Regexp }
+type termMatcher struct {
+	re *regexp.Regexp
+	// termWhole is re anchored at both ends: is a shorter span at a match's start a term too?
+	termWhole *regexp.Regexp
+}
 
 func newTermMatcher(terms []string, warn func(string)) *termMatcher {
 	words := map[string]bool{}
@@ -79,7 +83,7 @@ func newTermMatcher(terms []string, warn func(string)) *termMatcher {
 	if re == nil {
 		return nil
 	}
-	return &termMatcher{re: re}
+	return &termMatcher{re: re, termWhole: regexp.MustCompile(`^(?:` + re.String() + `)$`)}
 }
 
 // termParts splits a term into its words: at spaces, "-", "_" and ".", and at a camelCase
@@ -110,21 +114,38 @@ func termParts(t string) []string {
 	return parts
 }
 
-// replace replaces each term in s that stands as a word (termBoundary) with [REDACTED:term].
+// replace replaces each term in s that stands as a word (termBoundary) with [REDACTED:term]: at
+// each start, the longest term that ends at a boundary. A match that cannot start where it does
+// is passed by one character only, so a term inside it is still found ("skyblue heron" with
+// "Blue Heron" and "Heron" listed); one that cannot end where it does is cut to a shorter term
+// that can ("acme corporate" with "acme corp" and "acme" listed).
 func (m *termMatcher) replace(s string, counts map[string]int) string {
-	locs := m.re.FindAllStringIndex(s, -1)
-	if locs == nil {
-		return s
-	}
 	var b strings.Builder
 	last := 0
-	for _, l := range locs {
-		if !termBoundaryBefore(s, l[0]) || !termBoundaryAfter(s, l[1]) {
+	for pos := 0; pos < len(s); {
+		l := m.re.FindStringIndex(s[pos:])
+		if l == nil {
+			break
+		}
+		i, j := pos+l[0], pos+l[1]
+		end := -1
+		if termBoundaryBefore(s, i) {
+			for k := j; k > i; k-- {
+				if (k == len(s) || utf8.RuneStart(s[k])) && termBoundaryAfter(s, k) &&
+					(k == j || m.termWhole.MatchString(s[i:k])) {
+					end = k
+					break
+				}
+			}
+		}
+		if end < 0 {
+			_, size := utf8.DecodeRuneInString(s[i:])
+			pos = i + size
 			continue
 		}
-		b.WriteString(s[last:l[0]])
+		b.WriteString(s[last:i])
 		b.WriteString("[REDACTED:term]")
-		last = l[1]
+		last, pos = end, end
 		counts["term"]++
 	}
 	if last == 0 {
@@ -145,12 +166,12 @@ const maxVersionDigits = 3
 
 // termBoundaryBefore reports whether a term may start at i: a name boundary (nameBoundaryBefore),
 // or a camelCase one, a lower-case letter or a digit before a Title-case part ("myZephyr", not
-// "smART"). Never right after one of the export's own pseudonyms' prefixes ("host-", "user-").
+// "smART"). Never inside one of the export's own pseudonyms ("host-" or "user-" and 8 hex digits).
 func termBoundaryBefore(s string, i int) bool {
-	// Our pseudonym prefix is "host-" or "user-" at a word's start: ghost-falcon and
-	// superuser-falcon are words of their own, and their term counts.
+	// A pseudonym's prefix is at a word's start, and its 8 hex digits end the word: ghost-falcon,
+	// superuser-falcon and host-falcon are no pseudonyms, and their term counts.
 	for _, pre := range []string{"host-", "user-"} {
-		if k := i - len(pre); k >= 0 && s[k:i] == pre && (k == 0 || !isAlnum(s[k-1])) {
+		if k := i - len(pre); k >= 0 && s[k:i] == pre && (k == 0 || !isAlnum(s[k-1])) && pseudonymHexAt(s, i) {
 			return false
 		}
 	}
@@ -161,6 +182,20 @@ func termBoundaryBefore(s string, i int) bool {
 	r, size := utf8.DecodeRuneInString(s[i:])
 	next, _ := utf8.DecodeRuneInString(s[i+size:])
 	return unicode.IsUpper(r) && unicode.IsLower(next) && (unicode.IsLower(p) || unicode.IsDigit(p))
+}
+
+// pseudonymHexAt reports whether a pseudonym's 8 lower-case hex digits start at s[i] and end the
+// word there (userName, hostName).
+func pseudonymHexAt(s string, i int) bool {
+	if i+8 > len(s) || (i+8 < len(s) && isAlnum(s[i+8])) {
+		return false
+	}
+	for _, c := range []byte(s[i : i+8]) {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // termBoundaryAfter reports whether a term may end at j: a name boundary, a short version number

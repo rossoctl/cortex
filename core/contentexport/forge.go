@@ -44,9 +44,11 @@ import (
 // The rules run on each JSON string value decoded (identity.applyBody), so JSON in JSON is read
 // as text, not guessed at through its escapes.
 //
-// NOT YET: a URL split across two stream deltas. KNOWN LIMIT: raw text that is not JSON, with an
-// odd number of double quotes before a Windows path, keeps that path's owner and repo
-// (identity.applyBody).
+// OWNERS may hold "." and "_" besides GitHub's letters, digits and "-": GitLab's bob.smith,
+// Bitbucket's bob_smith, a GitHub Enterprise Managed User's bob_acme.
+//
+// KNOWN LIMIT: raw text that is not JSON, with an odd number of double quotes before a Windows
+// path, keeps that path's owner and repo (identity.applyBody).
 
 // forgesFile is the forges list's name in the Cortex directory.
 const forgesFile = "redact-forges.txt"
@@ -130,35 +132,53 @@ var forgeURLRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9._~-])(?:([a-z0-9._~-]{1,6
 	`((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}\.?)` +
 	`(?:(:\d{1,5}/)|(/)|(:))([a-z0-9][a-z0-9._/-]{0,400})?`)
 
-// pagesOwnerRe is an owner's GitHub Pages site.
-var pagesOwnerRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9.-])([a-z0-9][a-z0-9-]{0,38})\.github\.io(?:$|[^a-z0-9-])`)
+// pagesOwnerRe is an owner's GitHub Pages site. Its end is checked after the match (pagesEnd), so
+// the separator after it stays free to start the next one ("alice.github.io bob.github.io").
+var pagesOwnerRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9.-])([a-z0-9][a-z0-9-]{0,38})\.github\.io`)
+
+// pagesEnd reports whether a Pages host ending at s[e] ends there: "alice.github.iox" and
+// "alice.github.io-x" are other hosts.
+func pagesEnd(s string, e int) bool {
+	return e == len(s) || !(isAlnum(s[e]) || s[e] == '-')
+}
 
 const (
-	ownerPat = `([A-Za-z0-9][A-Za-z0-9-]{0,38})`
-	repoPat  = `([A-Za-z0-9][A-Za-z0-9._-]{0,99})`
+	// ownerPat is any forge's owner (see OWNERS above); a match is trimmed by cleanOwner.
+	ownerPat = `([A-Za-z0-9][A-Za-z0-9._-]{0,99})`
+	// repoPat is a repo, which may start with "." (.github); a match is trimmed by cleanRepo.
+	repoPat = `([A-Za-z0-9._-][A-Za-z0-9._-]{0,99})`
+	// gitlabReposPat is a GitLab project with the groups above it (up to 20): group 2, split at "/".
+	gitlabReposPat = `([A-Za-z0-9._-][A-Za-z0-9._/-]{0,999})`
 	// ghFlags are gh's flags before the argument, each with its value if it takes one ("-X GET",
 	// "-H 'Accept: x'" as one word): a value never holds "/", so the path is not taken for one.
 	ghFlags = `(?:-[^\s]{1,40}(?:[ \t]+(?:'[^'\n]{0,120}'|"[^"\n]{0,120}"|[^\s/'"-][^\s/]{0,60}))?[ \t]+){0,8}`
 )
 
+// loginFieldRe is a "login" field in raw text: group 1 its value, kept when it is a state
+// (loginWords), as the JSON walker keeps it.
+var loginFieldRe = regexp.MustCompile(`\\{0,3}"login\\{0,3}"[ \t]*:[ \t]*\\{0,3}"` + ownerPat + `\\{0,3}"`)
+
 // bareRepoRes are owner/repo written with no URL, in the forms that mean it: group 1 the owner,
-// group 2 (where present) the repo. Flags are matched in their own case: gh's -R is not cp's -r.
+// group 2 (where present) the repo, or a GitLab project with its groups ("a/b/c", one repo each).
+// Flags are matched in their own case: gh's -R is not cp's -r.
 var bareRepoRes = []*regexp.Regexp{
 	regexp.MustCompile(`\bgh[ \t]+repo[ \t]+(?:clone|view|fork|create|delete|edit|sync|archive|unarchive|rename|set-default)[ \t]+` + ghFlags + ownerPat + `/` + repoPat),
-	regexp.MustCompile(`\bgh[ \t]+repo[ \t]+list[ \t]+` + ghFlags + ownerPat + `(?:$|[^A-Za-z0-9/-])`),
+	regexp.MustCompile(`\bgh[ \t]+repo[ \t]+list[ \t]+` + ghFlags + ownerPat + `(?:$|[^A-Za-z0-9._/-])`),
 	regexp.MustCompile(`\bgh[ \t][^\n|;&]{0,300}?(?:-R|--repo)(?:[ \t]+|=)` + ownerPat + `/` + repoPat),
 	regexp.MustCompile(`\bgh[ \t]+api[ \t]+` + ghFlags + `/?repos/` + ownerPat + `/` + repoPat),
 	regexp.MustCompile(`\bgh[ \t]+api[ \t]+` + ghFlags + `/?(?:orgs|users)/` + ownerPat),
 	regexp.MustCompile(`\bGH_REPO=["']?` + ownerPat + `/` + repoPat),
-	regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:github|gitlab|bitbucket):` + ownerPat + `/` + repoPat),
+	regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:github|bitbucket):` + ownerPat + `/` + repoPat),
+	regexp.MustCompile(`(?i)(?:^|[^a-z0-9])gitlab:` + ownerPat + `/` + gitlabReposPat),
 	regexp.MustCompile(`\\{0,3}"(?:full_name|nameWithOwner)\\{0,3}"[ \t]*:[ \t]*\\{0,3}"` + ownerPat + `\\{0,3}/` + repoPat + `\\{0,3}"`),
-	regexp.MustCompile(`\\{0,3}"login\\{0,3}"[ \t]*:[ \t]*\\{0,3}"` + ownerPat + `\\{0,3}"`),
+	loginFieldRe,
 }
 
 // decodeForURLs is s with the spellings a URL hides its separators in made plain: "%2F", "%3A"
 // and their double encodings "%252F" and "%253A"; "\/" at any depth of JSON escaping; and a
 // Windows path's "\" (one or two, as JSON escapes it) before a letter or digit, by the rule in
-// the loop below. at maps each byte of the result to its offset in s, and one past the end to
+// the loop below. at maps each byte of the result to its offset in s; one past the end is len(s)
+// (forgeEdits). Each byte of the result stands for at least one byte of s, so at never outgrows
 // len(s).
 //
 // quoted says whether s is raw bytes whose double quotes open and close JSON strings (a body
@@ -167,7 +187,7 @@ var bareRepoRes = []*regexp.Regexp{
 // backslash in it is a character, so it is read as raw text outside a string.
 func (f *forges) decodeForURLs(s string, quoted bool) (string, []int) {
 	var b strings.Builder
-	at := make([]int, 0, len(s)+1)
+	at := make([]int, 0, len(s))
 	put := func(i int, c byte) { at = append(at, i); b.WriteByte(c) }
 	pct := func(i int) (byte, int) { // a percent-encoded "/" or ":" at i, once or twice encoded
 		j := i
@@ -249,7 +269,6 @@ func (f *forges) decodeForURLs(s string, quoted bool) (string, []int) {
 		put(i, s[i])
 		i++
 	}
-	at = append(at, len(s))
 	return b.String(), at
 }
 
@@ -269,15 +288,22 @@ type forgeEdit struct {
 	marker     string
 }
 
-// cleanOwner is the owner part of a segment: its leading run of owner characters ("alice.keys",
-// "alice." give alice).
+// ownerSuffixes are what GitHub serves an owner's keys and feed under (/alice.keys, /alice.gpg,
+// /alice.atom), and a remote's ".git": not part of the owner.
+var ownerSuffixes = []string{".keys", ".gpg", ".atom", ".git"}
+
+// cleanOwner is the owner part of a segment, which may hold "." and "_" (bob.smith, bob_smith):
+// the segment without an ownerSuffixes suffix and trailing dots ("alice.keys", "alice." give
+// alice).
 func cleanOwner(seg string) string {
-	for i := 0; i < len(seg); i++ {
-		if c := seg[i]; !(isAlnum(c) || c == '-') {
-			return seg[:i]
+	seg = strings.TrimRight(seg, ".")
+	for _, suf := range ownerSuffixes {
+		if len(seg) > len(suf) && strings.EqualFold(seg[len(seg)-len(suf):], suf) {
+			seg = seg[:len(seg)-len(suf)]
+			break
 		}
 	}
-	return seg
+	return strings.TrimRight(seg, ".")
 }
 
 // cleanRepo is the repo part of a segment: without a version pin ("@v1.2"), a ".git" suffix and
@@ -303,7 +329,11 @@ func (f *forges) forgeEdits(s string, quoted bool) []forgeEdit {
 		if pe <= ps {
 			return
 		}
-		edits = append(edits, forgeEdit{at[ps], at[pe], marker})
+		end := len(s) // pe is one past the end of probe
+		if pe < len(at) {
+			end = at[pe]
+		}
+		edits = append(edits, forgeEdit{at[ps], end, marker})
 	}
 	for _, m := range forgeURLRe.FindAllStringSubmatchIndex(probe, -1) {
 		host := probe[m[4]:m[5]]
@@ -386,19 +416,31 @@ func (f *forges) forgeEdits(s string, quoted bool) []forgeEdit {
 		}
 	}
 	for _, m := range pagesOwnerRe.FindAllStringSubmatchIndex(probe, -1) {
-		if owner := probe[m[2]:m[3]]; !keptRepoOwners[strings.ToLower(owner)] {
+		if owner := probe[m[2]:m[3]]; pagesEnd(probe, m[1]) && !keptRepoOwners[strings.ToLower(owner)] {
 			span(m[2], m[3], "[REDACTED:owner]")
 		}
 	}
 	for _, re := range bareRepoRes {
 		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-			if keptRepoOwners[strings.ToLower(s[m[2]:m[3]])] {
+			owner := cleanOwner(s[m[2]:m[3]])
+			if owner == "" || keptRepoOwners[strings.ToLower(owner)] || re == loginFieldRe && loginWords[strings.ToLower(owner)] {
 				continue
 			}
-			edits = append(edits, forgeEdit{m[2], m[3], "[REDACTED:owner]"})
+			edits = append(edits, forgeEdit{m[2], m[2] + len(owner), "[REDACTED:owner]"})
 			if len(m) > 4 && m[4] >= 0 {
-				if repo := cleanRepo(s[m[4]:m[5]]); repo != "" {
-					edits = append(edits, forgeEdit{m[4], m[4] + len(repo), "[REDACTED:repo]"})
+				// One repo, or a GitLab project's groups and project, each its own.
+				for off, p := m[4], s[m[4]:m[5]]; ; {
+					k := strings.IndexByte(p, '/')
+					if k < 0 {
+						k = len(p)
+					}
+					if repo := cleanRepo(p[:k]); repo != "" {
+						edits = append(edits, forgeEdit{off, off + len(repo), "[REDACTED:repo]"})
+					}
+					if k == len(p) {
+						break
+					}
+					off, p = off+k+1, p[k+1:]
 				}
 			}
 		}
