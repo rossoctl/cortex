@@ -43,6 +43,13 @@ const (
 	DefaultIdleTimeout           = 300 * time.Second
 )
 
+// IdleTimeout is the pre-#2370 fixed default, kept only so code outside this
+// repo that imports vmcontrol.IdleTimeout keeps compiling (core/ is consumed
+// outside this repo). It no longer drives anything here.
+//
+// Deprecated: use Limits.IdleTimeout with DefaultIdleTimeout.
+const IdleTimeout = 60 * time.Second
+
 // Bounds on answering connections over the cap. They are safety bounds, not
 // policy, so they are not configurable.
 const (

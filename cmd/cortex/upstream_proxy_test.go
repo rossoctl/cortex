@@ -51,7 +51,7 @@ func TestUpstreamParent_BridgeAndProbeUseParent(t *testing.T) {
 			if err != nil || parent == nil {
 				t.Fatalf("upstreamParent = %v, %v; want a parent", parent, err)
 			}
-			client, err := tlsbridge.NewUpstreamClient(nil, false, bridgeUpstreamOptions(tc.guard, parent, nil)...)
+			client, err := tlsbridge.NewUpstreamClient(nil, false, bridgeUpstreamOptions(tc.guard, parent, nil, 0)...)
 			if err != nil {
 				t.Fatalf("NewUpstreamClient: %v", err)
 			}
@@ -94,7 +94,7 @@ func TestLaptop_EnvProxyIgnoredWhenUnset(t *testing.T) {
 		_, _ = io.WriteString(w, "origin")
 	}))
 	t.Cleanup(origin.Close)
-	client, err := tlsbridge.NewUpstreamClient(nil, false, bridgeUpstreamOptions(nil, parent, nil)...)
+	client, err := tlsbridge.NewUpstreamClient(nil, false, bridgeUpstreamOptions(nil, parent, nil, 0)...)
 	if err != nil {
 		t.Fatalf("NewUpstreamClient: %v", err)
 	}

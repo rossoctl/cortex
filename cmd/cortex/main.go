@@ -1148,7 +1148,7 @@ func serve(args []string) int {
 	if perr != nil {
 		fatalf("listener.upstream_proxy: %v", perr)
 	}
-	upOpts := bridgeUpstreamOptions(egress, parent, self)
+	upOpts := bridgeUpstreamOptions(egress, parent, self, ctrlCfg.ResponseHeaderTimeout)
 	var bridge *tlsbridge.Engine
 	if cfg.TLSBridge != nil && cfg.TLSBridge.Mode == "enabled" {
 		// CA is normally the operator-mounted cert-manager Secret (tls.crt/tls.key

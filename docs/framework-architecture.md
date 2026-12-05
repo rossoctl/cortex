@@ -1105,8 +1105,10 @@ where the sandbox's egress is meant to be public-only, and list the private
 prefixes still needed in `permit_cidrs`.
 
 `permit_cidrs` covers prefixes within the refused space only. Link-local,
-unspecified, multicast and the AWS IPv6 metadata address (`fd00:ec2::254`)
-are **never** permitted, whatever the list says: `0.0.0.0` reaches loopback
+unspecified, multicast, broadcast, the cloud metadata addresses
+(`fd00:ec2::254`, `168.63.129.16`, `100.100.100.200` — the last inside the
+permit-able RFC 6598 CGNAT space) are **never** permitted, whatever the list
+says: `0.0.0.0` reaches loopback
 on every mainstream stack, `169.254.169.254` is the metadata service this
 guard exists among other things to protect — a permit of `0.0.0.0/0` does not
 open it — and `fd00:ec2::254` is that service's IPv6 form, which would

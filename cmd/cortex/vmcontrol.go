@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -109,7 +110,10 @@ func guardSettings(cc controlConfig) (permit []string, opts []egressguard.Option
 	}
 	permit = cc.PermitCIDRs
 	if cc.AllowAll {
-		permit = append(permit, allowAllPermits()...)
+		// All of v4 and v6: the guard's never-permitted tier (link-local,
+		// unspecified, multicast, the cloud metadata addresses, broadcast)
+		// still wins over any permit, so this is moca's allow-all rule.
+		permit = append(permit, "0.0.0.0/0", "::/0")
 	}
 	opts = []egressguard.Option{egressguard.WithDialTimeout(10 * time.Second)}
 	if cc.Resolver != "" {
@@ -142,53 +146,6 @@ func checkGuard(cc controlConfig, guardOn bool) error {
 		return fmt.Errorf("%s is set: listener.egress_guard.enabled must be true", envControlSock)
 	}
 	return nil
-}
-
-// allowAllExcluded are the IPv4 addresses moca refuses even in allow-all
-// mode: broadcast and two cloud metadata services.
-var allowAllExcluded = []netip.Addr{
-	netip.MustParseAddr("255.255.255.255"),
-	netip.MustParseAddr("168.63.129.16"),
-	netip.MustParseAddr("100.100.100.200"),
-}
-
-// allowAllPermits covers all of IPv4 except the excluded addresses, plus all
-// of IPv6. The guard's never-permitted tier (link-local, unspecified,
-// multicast, fd00:ec2::254) still wins over any permit, so this is moca's
-// allow-all rule with no new guard code.
-func allowAllPermits() []string {
-	var out []netip.Prefix
-	var walk func(p netip.Prefix)
-	walk = func(p netip.Prefix) {
-		holds := false
-		for _, x := range allowAllExcluded {
-			if p.Contains(x) {
-				holds = true
-				break
-			}
-		}
-		if !holds {
-			out = append(out, p)
-			return
-		}
-		if p.Bits() == 32 {
-			return // the excluded address itself
-		}
-		b := p.Bits()
-		low := netip.PrefixFrom(p.Addr(), b+1)
-		// p is masked, so setting bit b gives the upper half's base.
-		a := p.Addr().As4()
-		a[b/8] |= 0x80 >> (b % 8)
-		high := netip.PrefixFrom(netip.AddrFrom4(a), b+1)
-		walk(low)
-		walk(high)
-	}
-	walk(netip.MustParsePrefix("0.0.0.0/0"))
-	cidrs := make([]string, 0, len(out)+1)
-	for _, p := range out {
-		cidrs = append(cidrs, p.String())
-	}
-	return append(cidrs, "::/0")
 }
 
 // vmControlServer is the subset of the control server main needs — closing on
@@ -325,13 +282,17 @@ func positiveInt(getenv func(string) string, name string) (int, error) {
 }
 
 // positiveSeconds reads name as a positive integer of seconds; unset is def.
+// maxSeconds is the ceiling time.Duration can hold, so the multiply below
+// cannot wrap to a negative.
+const maxSeconds = math.MaxInt64 / int64(time.Second)
+
 func positiveSeconds(getenv func(string) string, name string, def time.Duration) (time.Duration, error) {
 	raw := strings.TrimSpace(getenv(name))
 	if raw == "" {
 		return def, nil
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
+	if err != nil || n <= 0 || int64(n) > maxSeconds {
 		return 0, fmt.Errorf("%s=%q: want a positive integer of seconds", name, raw)
 	}
 	return time.Duration(n) * time.Second, nil

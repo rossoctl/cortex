@@ -110,7 +110,10 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 	}
 	// moca-egress speaks HTTP/1.1 only. The wrapper writes the line from the
 	// answer's X-Moca-Egress-Error, so refused stays false here.
-	if r.ProtoMajor == 1 && r.ProtoMinor != 1 {
+	// Any protocol other than HTTP/1.1, HTTP/2 included: a bridged VM
+	// connection negotiates h2 with Terminate, and those decrypted requests
+	// reach here too.
+	if r.ProtoMajor != 1 || r.ProtoMinor != 1 {
 		w.Header().Set("Connection", "close")
 		httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
 		return pipeline.Caller{}, false
@@ -146,6 +149,14 @@ func stripGuestHeaders(r *http.Request) {
 // it), and every header the Connection header names (hop-by-hop by RFC 9110).
 // It runs on the guest's request and, through Response, on the upstream's
 // answer.
+//
+// The WebSocket pair is the exception (#1488, the forward proxy's own rule):
+// a Connection token of "upgrade" names the Upgrade header, and deleting it
+// would turn every VM WebSocket handshake into a plain request whose origin
+// answer is a 502 — the forward proxy keys its upgrade forwarding on the pair
+// (UpgradesToWebSocket), so the pair must still be there to be seen. Only a
+// websocket handshake keeps it; any other upgrade token is dropped like the
+// hop-by-hop header it names.
 func stripMocaHeaders(h http.Header) {
 	for name := range h {
 		ln := strings.ToLower(name)
@@ -153,9 +164,13 @@ func stripMocaHeaders(h http.Header) {
 			h.Del(name)
 		}
 	}
+	ws := forwardproxy.UpgradesToWebSocket(h)
 	for _, v := range h.Values("Connection") {
 		for _, tok := range strings.Split(v, ",") {
 			if t := strings.TrimSpace(tok); t != "" {
+				if ws && strings.EqualFold(t, "upgrade") {
+					continue
+				}
 				h.Del(textproto.CanonicalMIMEHeaderKey(t))
 			}
 		}

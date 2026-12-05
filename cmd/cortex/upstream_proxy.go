@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"time"
 
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
@@ -26,13 +27,14 @@ func upstreamParent(cfg *config.Config, getenv func(string) string) (*upstreampr
 // and the dial to the parent itself skips the guard. With neither, there is
 // no option for the guard: a nil DialContext is the transport's default dialer.
 // Every dial then goes through the own-listener check (self).
-func bridgeUpstreamOptions(egress *egressguard.Guard, parent *upstreamproxy.Parent, self *egressguard.Self) []tlsbridge.UpstreamOption {
+func bridgeUpstreamOptions(egress *egressguard.Guard, parent *upstreamproxy.Parent, self *egressguard.Self, headerTimeout time.Duration) []tlsbridge.UpstreamOption {
 	var guarded func(ctx context.Context, network, addr string) (net.Conn, error)
 	if egress != nil {
 		guarded = egress.DialContext
 	}
+	timeout := tlsbridge.WithResponseHeaderTimeout(headerTimeout)
 	if parent == nil {
-		return []tlsbridge.UpstreamOption{tlsbridge.WithDialContext(self.WrapDialContext(guarded))}
+		return []tlsbridge.UpstreamOption{tlsbridge.WithDialContext(self.WrapDialContext(guarded)), timeout}
 	}
-	return []tlsbridge.UpstreamOption{tlsbridge.WithProxy(parent.Proxy), tlsbridge.WithDialContext(self.WrapDialContext(parent.DialContext(guarded)))}
+	return []tlsbridge.UpstreamOption{tlsbridge.WithProxy(parent.Proxy), tlsbridge.WithDialContext(self.WrapDialContext(parent.DialContext(guarded))), timeout}
 }

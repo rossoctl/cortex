@@ -343,3 +343,74 @@ func TestIdleTimeoutDefault(t *testing.T) {
 		t.Fatalf("http.Server.IdleTimeout = %v, want 300s", got)
 	}
 }
+
+// TestStripMocaHeadersKeepsWebSocketPair: the WebSocket upgrade pair is the
+// one Connection-named header that must survive the strip — the forward proxy
+// keys its upgrade forwarding on it (UpgradesToWebSocket), so deleting it
+// turns a handshake into a plain request and the origin's 101 into a 502
+// (#2384 review). Any other Connection-named header still goes, on requests
+// and on answers.
+func TestStripMocaHeadersKeepsWebSocketPair(t *testing.T) {
+	h := http.Header{}
+	h.Set("Connection", "keep-alive, Upgrade, X-Drop")
+	h.Set("Upgrade", "websocket")
+	h.Set("X-Drop", "1")
+	h.Set("X-Keep", "1")
+	stripMocaHeaders(h)
+	if got := h.Get("Upgrade"); got != "websocket" {
+		t.Errorf("Upgrade = %q, want websocket", got)
+	}
+	if got := h.Get("X-Drop"); got != "" {
+		t.Errorf("X-Drop = %q, want stripped", got)
+	}
+	if got := h.Get("X-Keep"); got != "1" {
+		t.Errorf("X-Keep = %q, want 1", got)
+	}
+
+	// The 101 answer keeps its pair too: relayUpgradedWebSocket checks it
+	// after Response ran.
+	resp := http.Header{}
+	resp.Set("Connection", "Upgrade")
+	resp.Set("Upgrade", "websocket")
+	stripMocaHeaders(resp)
+	if got := resp.Get("Upgrade"); got != "websocket" {
+		t.Errorf("answer Upgrade = %q, want websocket", got)
+	}
+
+	// A non-websocket upgrade names no pair worth keeping: the header goes
+	// like any other Connection-named one, and the forward proxy's strip
+	// drops it upstream.
+	other := http.Header{}
+	other.Set("Connection", "Upgrade")
+	other.Set("Upgrade", "h2c")
+	stripMocaHeaders(other)
+	if got := other.Get("Upgrade"); got != "" {
+		t.Errorf("h2c Upgrade = %q, want stripped", got)
+	}
+}
+
+// TestAdmitRefusesHTTP2: a bridged VM connection negotiates h2 with
+// Terminate, and those decrypted requests reach Admit too. moca-egress speaks
+// HTTP/1.1 only, so they are refused 400 bad_request like HTTP/1.0 is.
+func TestAdmitRefusesHTTP2(t *testing.T) {
+	reg, _ := newVMStackWithLimits(t, Limits{MaxRequestsPerSession: 100})
+	registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg.mu.Lock()
+	b := reg.vms[vmKey{ConnKey(1), "vm-a"}]
+	reg.mu.Unlock()
+	if b == nil {
+		t.Fatal("no binding registered")
+	}
+	r := &http.Request{Method: http.MethodGet, ProtoMajor: 2, ProtoMinor: 0, Header: http.Header{}}
+	w := httptest.NewRecorder()
+	if _, ok := b.Admit(w, r, "example.com"); ok {
+		t.Error("Admit(h2) = true, want refused")
+	}
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", w.Code)
+	}
+	if got := w.Header().Get("X-Moca-Egress-Error"); got != CodeBadRequest {
+		t.Errorf("X-Moca-Egress-Error = %q, want %q", got, CodeBadRequest)
+	}
+	// The audit line is ServeHTTP's to emit; the HTTP/1.0 test above pins it.
+}

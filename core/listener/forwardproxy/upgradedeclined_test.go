@@ -306,8 +306,8 @@ func TestUpgradesToWebSocket_ReadsTheTokenList(t *testing.T) {
 			for _, v := range tc.values {
 				h.Add("Upgrade", v)
 			}
-			if got := upgradesToWebSocket(h); got != tc.want {
-				t.Errorf("upgradesToWebSocket(%q) = %v, want %v", tc.values, got, tc.want)
+			if got := UpgradesToWebSocket(h); got != tc.want {
+				t.Errorf("UpgradesToWebSocket(%q) = %v, want %v", tc.values, got, tc.want)
 			}
 		})
 	}
@@ -342,8 +342,8 @@ func TestUpgradesToWebSocket_RequiresTheConnectionToken(t *testing.T) {
 			for _, v := range tc.connection {
 				h.Add("Connection", v)
 			}
-			if got := upgradesToWebSocket(h); got != tc.want {
-				t.Errorf("upgradesToWebSocket(Connection=%q) = %v, want %v", tc.connection, got, tc.want)
+			if got := UpgradesToWebSocket(h); got != tc.want {
+				t.Errorf("UpgradesToWebSocket(Connection=%q) = %v, want %v", tc.connection, got, tc.want)
 			}
 		})
 	}

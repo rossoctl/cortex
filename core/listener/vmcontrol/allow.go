@@ -105,8 +105,10 @@ func parseAllowPort(p string) (uint16, error) {
 }
 
 // normalizeAllowHost is moca's NormalizeHost: brackets off, one trailing dot
-// off, ASCII only, then lower case. An IP literal becomes its unmapped form,
-// so "::ffff:10.0.0.1" and "10.0.0.1" are one host.
+// off, ASCII only, then lower case. An IP literal is re-spelled through
+// netip's canonical form ("0:0::1" becomes "::1") but NOT unmapped, matching
+// moca: a mapped "::ffff:10.0.0.1" and a plain "10.0.0.1" are two hosts, and
+// a list entry for one does not allow the other (#2384 review).
 func normalizeAllowHost(h string) (string, error) {
 	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
 		h = h[1 : len(h)-1]
@@ -124,7 +126,7 @@ func normalizeAllowHost(h string) (string, error) {
 	// Lower case only after the ASCII check, so U+212A cannot fold to "k".
 	h = strings.ToLower(h)
 	if a, err := netip.ParseAddr(h); err == nil {
-		h = a.Unmap().String()
+		h = a.String()
 	}
 	return h, nil
 }

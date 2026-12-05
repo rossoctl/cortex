@@ -384,3 +384,23 @@ func TestRefuse_EmptyCodeAndNoMutation(t *testing.T) {
 		t.Errorf("binding saw %q, caller code %q; want \"denied example.test\" and unchanged", got, a.Violation.Code)
 	}
 }
+
+// refuse reports the status the writer wrote, not the action's own: a
+// binding's Refusal may change the answer, and pctx.StatusCode must record
+// what the client saw (#2384 review).
+func TestRefuseReportsTheWrittenStatus(t *testing.T) {
+	b := &testBinding{refusal: func(a pipeline.Action, _ string) pipeline.Action {
+		a.Violation.Status = http.StatusForbidden
+		return a
+	}}
+	r, _ := http.NewRequest(http.MethodGet, "http://x/", nil)
+	r = r.WithContext(pipeline.WithBinding(r.Context(), b))
+	w := httptest.NewRecorder()
+	got := refuse(w, r, pipeline.DenyStatus(http.StatusUnavailableForLegalReasons, "legal", "blocked"), nil)
+	if got != http.StatusForbidden {
+		t.Errorf("refuse = %d, want 403", got)
+	}
+	if w.Code != http.StatusForbidden {
+		t.Errorf("written = %d, want 403", w.Code)
+	}
+}

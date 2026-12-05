@@ -22,12 +22,17 @@ var egressCodes = map[string]bool{
 	codeUpstreamUnreachable:              true,
 }
 
-// refuse writes the refusal a to w for r. pctx is non-nil only at a site that wrote a
-// plugin result with WriteRejectionForRequest, so that the MCP rewrite can run.
+// refuse writes the refusal a to w for r and returns the status it wrote —
+// which a binding's Refusal may have changed from a's own, so callers
+// recording pctx.StatusCode take it from here and not from rendering a
+// again. pctx is non-nil only at a site that wrote a plugin result with
+// WriteRejectionForRequest, so that the MCP rewrite can run; on that path the
+// written status can differ (a JSON-RPC frame goes out at 200) and the
+// return stays the violation's own.
 //
 // It is the only writer of the package's error answers. A request with a binding gets the
 // binding's shape, with no MCP rewrite. A request without one gets Cortex's shape.
-func refuse(w http.ResponseWriter, r *http.Request, a pipeline.Action, pctx *pipeline.Context) {
+func refuse(w http.ResponseWriter, r *http.Request, a pipeline.Action, pctx *pipeline.Context) int {
 	// Copy: plugins can share one Violation between requests.
 	v := *a.Violation
 	if v.Code == "" {
@@ -35,17 +40,21 @@ func refuse(w http.ResponseWriter, r *http.Request, a pipeline.Action, pctx *pip
 	}
 	a.Violation = &v
 	if b, ok := pipeline.BindingFrom(r.Context()); ok {
-		httpx.WriteRejection(w, b.Refusal(a, requestHost(r)))
-		return
+		shaped := b.Refusal(a, requestHost(r))
+		httpx.WriteRejection(w, shaped)
+		status, _, _ := shaped.Violation.Render()
+		return status
 	}
 	if egressCodes[v.Code] {
 		w.Header().Set(headerEgressError, v.Code)
 	}
 	if pctx != nil {
 		httpx.WriteRejectionForRequest(w, a, pctx)
-		return
+	} else {
+		httpx.WriteRejection(w, a)
 	}
-	httpx.WriteRejection(w, a)
+	status, _, _ := a.Violation.Render()
+	return status
 }
 
 // upstreamUnreachable is the 502 for an origin that the proxy could not reach.

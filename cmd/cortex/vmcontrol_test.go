@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +219,8 @@ func TestResolveControlConfigBadValues(t *testing.T) {
 		{"resp -1", controlEnv(envRespHeaderTimeout, "-1")},
 		{"resp 1.5", controlEnv(envRespHeaderTimeout, "1.5")},
 		{"resp abc", controlEnv(envRespHeaderTimeout, "abc")},
+		{"idle overflow", controlEnv(envIdleTimeout, "9223372037")},
+		{"resp overflow", controlEnv(envRespHeaderTimeout, "9223372038")},
 		{"resolver without port", controlEnv(envResolver, "10.0.0.1")},
 		{"resolver empty port", controlEnv(envResolver, ":")},
 		{"permit cidrs with a bad item", controlEnv(envPermitCIDRs, "10.0.0.0/8,bogus")},
@@ -294,47 +295,6 @@ func TestAllowStarAndMix(t *testing.T) {
 	}
 	if _, err := resolveControlConfig(controlEnv(envEgressAllow, "*,example.com")); err == nil || !strings.Contains(err.Error(), envEgressAllow) {
 		t.Errorf("mixed star: error %v, want one naming %s", err, envEgressAllow)
-	}
-}
-
-// allowAllPermits covers all of IPv4 except the three always-refused
-// addresses, and IPv6 entirely.
-func TestAllowAllPermits(t *testing.T) {
-	excluded := []netip.Addr{
-		netip.MustParseAddr("255.255.255.255"),
-		netip.MustParseAddr("168.63.129.16"),
-		netip.MustParseAddr("100.100.100.200"),
-	}
-	var permits []netip.Prefix
-	for _, s := range allowAllPermits() {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			t.Fatalf("allowAllPermits gave %q: %v", s, err)
-		}
-		permits = append(permits, p)
-	}
-	if len(permits) == 0 {
-		t.Fatal("no permits")
-	}
-	for _, p := range permits {
-		for _, x := range excluded {
-			if p.Contains(x) {
-				t.Errorf("permit %s holds %s", p, x)
-			}
-		}
-	}
-	for _, ok := range []string{"1.1.1.1", "10.0.0.1", "127.0.0.1"} {
-		a := netip.MustParseAddr(ok)
-		covered := false
-		for _, p := range permits {
-			if p.Contains(a) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			t.Errorf("%s is not covered by any permit", ok)
-		}
 	}
 }
 

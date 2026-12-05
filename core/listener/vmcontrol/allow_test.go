@@ -80,7 +80,9 @@ func TestAllowNormalizes(t *testing.T) {
 		{"[::1]:443", "tcp", true},
 		{"[0:0::1]:443", "tcp", true},
 		{"[::1]:80", "tcp", false},
-		{"10.0.0.1:443", "tcp", true},
+		// A mapped literal is its own host, moca's rule: the entry above
+		// allows the mapped form and not the plain v4 one.
+		{"10.0.0.1:443", "tcp", false},
 		{"[::ffff:10.0.0.1]", "https", true},
 	})
 }
