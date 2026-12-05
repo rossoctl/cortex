@@ -1,0 +1,185 @@
+package cli
+
+import (
+	"compress/gzip"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
+)
+
+// runExportContent is `cortex export-content`: one session's model calls WITH THEIR CONTENT, as
+// Inference-Perf wire JSONL, redacted by default (#1925). Its own command, beside the content-free
+// `cortex export`, which never gains a content flag (C4); the proxy serves it only to this
+// machine.
+func runExportContent(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("cortex export-content", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	out := fs.String("out", "", "write the export to this `file` (default: stdout)")
+	force := fs.Bool("force", false, "overwrite --out when the file already exists")
+	gzipOut := fs.Bool("gzip", false, "write the file gzip-compressed; requires --out ending in .gz")
+	sessions := &sessionIDs{}
+	fs.Var(sessions, "session", "export this `session`: required, repeatable and comma-separated")
+	since := fs.String("since", "", "export only calls newer than this far back, such as 168h or 7d")
+	raw := fs.Bool("raw", false, "export the content UNREDACTED (only this machine can ask for it)")
+	endpoint := fs.String("endpoint", "", "session API URL of the proxy (default: the Cortex installed on this machine)")
+	fs.Usage = func() {
+		fmt.Fprint(stderr, `cortex export-content — a session's model calls with their content
+
+Usage:
+  cortex export-content --session ID              one wire line per model call, to stdout
+  cortex export-content --session ID --out F      write to a file; --force overwrites
+  cortex export-content --session ID --gzip --out F.gz
+  cortex export-content --session ID --raw        unredacted (see below)
+
+Each line is one model call as Inference-Perf's wire format reads it: the forwarded
+request, the response as the upstream sent it (a stream stays a stream, event by event),
+its status, start time and duration, and a "cortex" object with the token split and the
+tool calls the response asked for.
+
+"cortex.seq" is the seq of the call's request record and "cortex.responseSeq" that of its
+response record, which the content-free export ("cortex export --with-tool-calls") gives
+the call's tool calls as callSeq: where that export has a tool call, it has the same session
+id, seq and callIndex as here. (It leaves out calls still open, and a session's calls past
+its limit.) A call with no response record (aborted, or failed before one was recorded) has
+no responseSeq.
+
+THE CONTENT IS REDACTED BY DEFAULT: API keys, private keys, tokens, passwords and other
+secrets are replaced with markers, and "cortex.redactions" counts them. Redaction is best
+effort: it finds secrets by format and by name, not every secret in free text. Images,
+audio and documents are not read. Treat an export as sensitive: it holds the prompts and
+the answers.
+
+The ids a client puts in its requests to name the person or the machine (Claude Code's
+metadata.user_id with its device and account, OpenAI's user field) are replaced with
+pseudonyms drawn for this export: the same within it, different in the next one. So are the
+user's name in home paths (any user), the local user and host names, and internal host
+names (IBM domains by default); email addresses become markers, except an agent's own
+vendor and no-reply ones. Your own display name is removed where it is written as a name
+(a first name that is also a word, such as Will or Mark, only beside your surname or in a
+path), in any script; in Chinese or Japanese text, only where it stands apart from the
+characters around it. The local user, host and display name are those of the account Cortex runs as: you,
+for "cortex service" and a Cortex you start yourself. If Cortex runs under another account
+(a container, sudo, a shared server), they are that account's, and yours are not matched.
+Cloud project and account ids in a call's path and model id (Vertex, Bedrock) become markers
+too.
+
+--raw exports the content as it was recorded, secrets included. It is for a file that
+never leaves this machine.
+
+A thinking block a redaction changed no longer matches its signature: such a call is marked
+in "cortex.redactedThinking", and a replay must drop those blocks before resending it.
+
+A session that asked not to be recorded exports nothing after its opt-out. A call recorded
+without its content is a line marked "cortex.capture": "missing".
+
+Flags:
+`)
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "cortex export-content: unexpected argument %q — write the export to a file with --out\n", fs.Arg(0))
+		return 2
+	}
+	if len(sessions.ids) == 0 {
+		fmt.Fprintln(stderr, "cortex export-content: name a session with --session; `cortex export` lists every session's events")
+		return 2
+	}
+	if *force && *out == "" {
+		fmt.Fprintln(stderr, "cortex export-content: --force is for --out")
+		return 2
+	}
+	gzNamed := *out != "" && strings.EqualFold(filepath.Ext(*out), ".gz")
+	if *gzipOut && (*out == "" || !gzNamed) {
+		fmt.Fprintln(stderr, "cortex export-content: --gzip writes a file ending in .gz, given with --out")
+		return 2
+	}
+	if !*gzipOut && gzNamed {
+		fmt.Fprintf(stderr, "cortex export-content: %s ends in .gz; add --gzip, or drop the suffix\n", *out)
+		return 2
+	}
+	if *raw {
+		fmt.Fprintln(stderr, "cortex export-content: --raw: the export is NOT redacted and holds every secret the session saw")
+	}
+	target := *endpoint
+	if target == "" {
+		target = localSessionEndpoint()
+	}
+	if target == "" {
+		fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+	defer cancel()
+	client := apiclient.New(target)
+	body, err := client.ContentExport(ctx, sessions.ids, *since, *raw)
+	if err != nil {
+		fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+		if errors.Is(err, apiclient.ErrNotFound) {
+			fmt.Fprintln(stderr, "  this proxy has no session archive, or predates /v1/content-export (`cortex update`)")
+		}
+		return 1
+	}
+	defer body.Close()
+	var dest io.Writer = stdout
+	where := "(stdout)"
+	if *out != "" {
+		if *force {
+			// Replaced, not truncated: a truncated file keeps its old mode (0644, say) and a
+			// symlink would be followed. Removed and created fresh, it is 0600 and the link's own.
+			if rerr := os.Remove(*out); rerr != nil && !os.IsNotExist(rerr) {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", rerr)
+				return 1
+			}
+		}
+		f, ferr := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // content: its owner's only
+		if ferr != nil {
+			if os.IsExist(ferr) {
+				fmt.Fprintf(stderr, "cortex export-content: %s already exists; --force overwrites it\n", *out)
+			} else {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", ferr)
+			}
+			return 1
+		}
+		defer f.Close()
+		dest, where = f, *out
+	}
+	var gz *gzip.Writer
+	if *gzipOut {
+		gz = gzip.NewWriter(dest)
+		dest = gz
+	}
+	counted := &lineCounter{w: dest}
+	if _, err := io.Copy(counted, body); err != nil {
+		fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+		if gz != nil {
+			_ = gz.Flush() // no trailer: the file reads as incomplete, as `cortex export` leaves it
+		}
+		fmt.Fprintf(stderr, "  the export failed part-way; %s holds every complete line before it\n", where)
+		return 1
+	}
+	if gz != nil {
+		if err := gz.Close(); err != nil {
+			fmt.Fprintf(stderr, "cortex export-content: %v\n  writing %s failed; it is incomplete\n", err, where)
+			return 1
+		}
+	}
+	if counted.lines == 0 {
+		fmt.Fprintf(stderr, "  no model calls to export for %s: none in the archive (within --since, if given), or the session asked not to be recorded\n",
+			strings.Join(sessions.ids, ", "))
+	}
+	fmt.Fprintf(stderr, "  %s lines, %s → %s\n", plainCount(counted.lines), byteSize(counted.bytes), where)
+	return 0
+}

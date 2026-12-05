@@ -320,7 +320,9 @@ has no spawn link: nothing on the wire names the call that started it.
   (`durationMs` − `ttfbMs` of the response row). A session with no such turn has
   no `liveTokens`. The envoy-sidecar (ext_proc) and the reverse proxy do not
   give `liveTokens`. `liveTokens` is calculated on each read. It is not part of
-  the cached timeline.
+  the cached timeline. `prompt` is the `index` of the prompt the call belongs
+  to (below). It is absent for a call before the first prompt, a
+  suggestion-mode call, and a session with no prompts.
 - A **prompt** groups the turns that one human instruction caused (#1922): the
   tool loop, the subagents it spawned and the retries, until the person types
   again. Claude Code only: a call whose client is Claude Code (or that was
