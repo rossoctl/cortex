@@ -488,18 +488,24 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// has answered w and nothing is dialed.
 	var tun Tunnel
 	if binding != nil {
-		rec := &interceptAnswer{ResponseWriter: w, status: http.StatusForbidden}
+		rec := &interceptAnswer{ResponseWriter: w}
 		var want bool
 		tun, want = binding.Intercept(rec, r, hostOnly(r.Host), portOf(r.Host), dialTarget)
 		if !want {
 			slog.Info("forward-proxy: CONNECT refused by the connection's binding",
 				"host", pipeline.SanitizeLogValue(r.Host))
 			// Recorded like the egress-guard refusal: open and close rows, no dial.
-			// The binding wrote its own answer (the interface contract), so the core
-			// writes nothing to w.
-			pctx.StatusCode = rec.status
+			// The binding wrote its own answer (the interface contract); one that
+			// returned false without writing is broken, and net/http would answer
+			// an implicit 200 — so the core writes the 403 the rows claim.
+			status := rec.status
+			if status == 0 {
+				status = refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, "intercept_refused",
+					"the connection's binding refused the CONNECT"), nil)
+			}
+			pctx.StatusCode = status
 			tl.open(pipeline.TunnelInterceptRefused)
-			tl.close(rec.status, nil, 0, 0)
+			tl.close(status, nil, 0, 0)
 			return
 		}
 	}
@@ -797,8 +803,8 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 
 // interceptAnswer records the status a binding's Intercept wrote, so the rows
 // recorded for a refused CONNECT carry the status the client actually got.
-// Default 403: a binding that returns false without writing is broken, and the
-// row still needs a status.
+// status stays 0 when the binding wrote nothing; the caller then answers 403
+// itself, because net/http would otherwise send an implicit 200.
 type interceptAnswer struct {
 	http.ResponseWriter
 	status int
