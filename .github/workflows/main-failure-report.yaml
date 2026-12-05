@@ -41,7 +41,9 @@ jobs:
           run_url="${{ github.event.workflow_run.html_url }}"
           # Match the title in jq, not with --search: the search index lags issue
           # creation, so two failures a minute apart would open two issues.
-          n=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --limit 100 \
+          # limit 400: the list is newest first, so a smaller limit loses the
+          # open report issue once the repo has that many open issues.
+          n=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --limit 400 \
             --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // ""')
           if [ -n "${n:-}" ]; then
             gh issue comment "$n" --repo "${GITHUB_REPOSITORY}" \
