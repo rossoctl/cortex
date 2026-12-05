@@ -600,7 +600,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			if upstream != nil {
 				_ = upstream.Close() // bridgeServe dials its own verified upstream
 			}
-			if s.bridgeServe(clientConn, authority, key, tl, dialFail != nil || verified) {
+			// A VM-bound CONNECT pins the decrypted leg to HTTP/1.1: the
+			// binding's Admit refuses anything else, and ALPN pinned to 1.1
+			// makes an h2-capable guest fall back rather than be refused.
+			if s.bridgeServe(clientConn, authority, key, tl, dialFail != nil || verified,
+				func() bool { _, ok := pipeline.BindingFrom(r.Context()); return ok }()) {
 				return
 			}
 			// fell open → re-dial for the tunnel. That tunnel is opaque, so it

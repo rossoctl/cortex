@@ -31,7 +31,7 @@ func TestResolveControlConfigIgnoresMocaEnv(t *testing.T) {
 	if allow, n, _ := egressAllower([]string{"a.test:443"}, cc); !allow.Allows("a.test:443", "tcp") || n != 1 {
 		t.Fatalf("egressAllower(config) = %v, %d; want the config list", allow, n)
 	}
-	if permit, opts := guardSettings(cc); permit != nil || opts != nil {
+	if permit, opts := guardSettings(cc, false); permit != nil || opts != nil {
 		t.Fatalf("guardSettings = %v, %v; want nil, nil", permit, opts)
 	}
 	if opts := forwardOptions(cc); opts != nil {

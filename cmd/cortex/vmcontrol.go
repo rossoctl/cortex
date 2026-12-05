@@ -103,13 +103,16 @@ func egressAllower(configured []string, cc controlConfig) (egressallow.Allower, 
 
 // guardSettings is what the driver adds to the egress guard: the permit list
 // and the options moca's settings ask for. Off or no socket gives nothing,
-// so the guard stays as the config alone built it.
-func guardSettings(cc controlConfig) (permit []string, opts []egressguard.Option) {
+// so the guard stays as the config alone built it. allowListConfigured is
+// listener.egress_allow_hosts naming entries: the config list wins over
+// MOCA_EGRESS_ALLOW (egressAllower's rule), so a "*" then adds no wildcard
+// permits — a configured name that resolves into private space stays refused.
+func guardSettings(cc controlConfig, allowListConfigured bool) (permit []string, opts []egressguard.Option) {
 	if cc.Socket == "" {
 		return nil, nil
 	}
 	permit = cc.PermitCIDRs
-	if cc.AllowAll {
+	if cc.AllowAll && !allowListConfigured {
 		// All of v4 and v6: the guard's never-permitted tier (link-local,
 		// unspecified, multicast, the cloud metadata addresses, broadcast)
 		// still wins over any permit, so this is moca's allow-all rule.

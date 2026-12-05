@@ -162,7 +162,7 @@ func (s *Server) logUpstreamUnverified(host string, err error) {
 // still owes — its open and a close — only if no request recorded a row. On the
 // false path the caller tunnels and records the close itself. skipProbe skips the
 // origin probe: see step 1. Under fail-closed bridgeServe never returns false.
-func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnelLog, skipProbe bool) bool {
+func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnelLog, skipProbe, http1Only bool) bool {
 	// 1) Verify upstream reachability + cert via the dedicated client, BEFORE forging.
 	//
 	//    Skipped when the pre-dial already failed: the probe would only re-confirm a
@@ -187,7 +187,7 @@ func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnel
 
 	// 2) Forge + terminate downstream. Fail-closed requires the SNI to name the
 	//    CONNECT host, so policy judged on that host is policy for the bytes inside.
-	tconn, err := s.TLSBridge.Term.Terminate(client, hostOnly(authority), s.failClosed())
+	tconn, err := s.TLSBridge.Term.Terminate(client, hostOnly(authority), s.failClosed(), http1Only)
 	if err != nil {
 		if errors.Is(err, tlsbridge.ErrSNIMismatch) {
 			s.refuseFailClosed(client, host, tl, pipeline.TunnelSNIMismatch,

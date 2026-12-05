@@ -55,7 +55,7 @@ func egressAllower(configured []string, _ controlConfig) (egressallow.Allower, i
 
 // guardSettings, forwardOptions and checkGuard add nothing: this build has
 // no driver settings.
-func guardSettings(controlConfig) ([]string, []egressguard.Option) { return nil, nil }
+func guardSettings(controlConfig, bool) ([]string, []egressguard.Option) { return nil, nil }
 
 func forwardOptions(controlConfig) []forwardproxy.Option { return nil }
 

@@ -647,7 +647,7 @@ func TestBridgeServe_HandshakeFailureRecordsItsClose(t *testing.T) {
 	s, store, authority := bridgeForRejectTest(t)
 	tl := s.newTunnelLog(&pipeline.Context{Direction: pipeline.Outbound, Host: authority}, false)
 
-	if !s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), tl, false) {
+	if !s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), tl, false, false) {
 		t.Fatal("bridgeServe returned false; the connection is dead post-forge")
 	}
 
