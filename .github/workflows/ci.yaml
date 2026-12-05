@@ -1,6 +1,6 @@
 # CI - Lint, test, and build for all modules
 #
-# Runs on PRs and pushes to main/release branches.
+# Runs on PRs, pushes to main/release branches, and nightly on main.
 # Covers the Go modules, Python tests, and repo scripts.
 #
 name: CI
@@ -18,6 +18,13 @@ on:
       # A release tag goes on the branch tip that a backport PR's merge made. The release
       # skill tags a commit only after CI passed on that exact commit.
       - "release-*"
+  # One full run a night on main. It bounds the drift window of the demo legs
+  # (a PR runs them only on scripts/readme-demo/ or docs/assets/), so a stale
+  # demo asset is found within a day of the change that caused it, not only
+  # when the next merge happens to run them. The `changes` job treats every
+  # non-PR event as "run all", so no job needs another `if`.
+  schedule:
+    - cron: "17 7 * * *"
 
 # Cancel a PR run that a newer push to the same PR replaced: its head is stale, and it would
 # otherwise hold one of the org's shared runner slots until it finished. Push, tag and dispatch runs
