@@ -344,6 +344,9 @@ func (s *Server) bridgedHandler(authority string, tl *tunnelLog, t Tunnel, upstr
 		if tl.binding != nil {
 			r = r.WithContext(pipeline.WithBinding(r.Context(), tl.binding))
 		}
+		if t != nil {
+			r = r.WithContext(withTunnel(r.Context(), t, upstream))
+		}
 		r.URL.Scheme = "https"
 		r.URL.Host = authority // host:port — preserves non-443 origins
 		s.serveOutbound(w, r, tl)

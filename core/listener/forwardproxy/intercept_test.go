@@ -473,6 +473,13 @@ func TestIntercept_TunnelVerifiesUpstreamBefore200(t *testing.T) {
 	if _, err := fmt.Fprintf(raw, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr(), ln.Addr()); err != nil {
 		t.Fatal(err)
 	}
+	// No 200 while the upstream handshake is held.
+	_ = raw.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the guest got its 200 before the upstream was verified")
+	}
+	_ = raw.SetReadDeadline(time.Time{})
+	close(release)
 	<-handshaked
 	if up == nil {
 		t.Fatal("the upstream handshake did not complete")
