@@ -381,7 +381,7 @@ func (r *Redactor) lineReplacements(payload string, ev event, st *SSEStats) []re
 	}
 	js := JSONStats{Redacted: Stats{}}
 	j := jsonScan{r: r, st: &js}
-	reps := j.replacements(rest, 0, "")
+	reps := j.replacements(rest, 0, nil)
 	st.merge(js)
 	return reps
 }
@@ -898,7 +898,7 @@ func countMarkers(text string, st Stats, sign int) {
 func (r *Redactor) jsonReplacements(doc string, cut, n, base int, st *SSEStats) []replacement {
 	js := JSONStats{Redacted: Stats{}}
 	j := jsonScan{r: r, st: &js}
-	reps := j.replacements(doc, 0, "")
+	reps := j.replacements(doc, 0, nil)
 	st.SkippedBinary += js.SkippedBinary
 	st.SkippedBinaryBytes += js.SkippedBinaryBytes
 	var out []replacement
