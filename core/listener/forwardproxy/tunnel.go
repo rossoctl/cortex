@@ -346,7 +346,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// lands in a log file.
 		slog.Info("forward-proxy: CONNECT destination refused by egress allow list",
 			"host", pipeline.SanitizeLogValue(host))
-		refuse(w, r, action, nil)
+		status := refuse(w, r, action, nil)
+		// The CONNECT's one audit outcome (#2089): this return never reaches a
+		// tunnel close, so the outcome is recorded here, beside the deny row.
+		recordOutcome(r, pipeline.RequestOutcome{Status: status, Tunnel: true})
 		return
 	}
 
@@ -403,7 +406,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// surfaces this as one failed tool call rather than a
 			// transport break. Falls through to plain HTTP-level
 			// rejection for non-MCP traffic.
-			refuse(w, r, action, pctx)
+			status := refuse(w, r, action, pctx)
+			// The CONNECT's one audit outcome (#2089): this return never
+			// reaches a tunnel close, so the outcome is recorded here.
+			recordOutcome(r, pipeline.RequestOutcome{Status: status, Tunnel: true})
 			return
 		}
 	}

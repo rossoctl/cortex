@@ -20,6 +20,10 @@ const (
 	DecisionConnCap      = "conn_cap"      // 429, the connection was never parsed
 	DecisionRequestCap   = "request_cap"   // 429, the request went no further
 	DecisionAuditDropped = "audit_dropped" // the async sink's own line: events lost to a full queue
+
+	// Decisions Record derives from the outcome and its tunnel note (#2089).
+	DecisionCredentialInjected = "credential_injected" // the tunnel's Outbound injected one
+	DecisionCredentialRevoked  = "credential_revoked"  // 401, an earlier injection was revoked
 )
 
 // viaName is the fixed value of Event.Via.
