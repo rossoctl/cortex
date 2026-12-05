@@ -437,6 +437,7 @@ func buildPrompts(t *Timeline, mains []promptCall) {
 		if n == 0 || side[i] {
 			continue
 		}
+		tu.Prompt = n
 		p := &ps[n-1]
 		if tu.Seq > p.LastSeq {
 			p.LastSeq = tu.Seq

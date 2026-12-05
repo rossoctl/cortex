@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/rossoctl/cortex/core/contentexport"
 	"github.com/rossoctl/cortex/core/cost/ledger"
 	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/listener/httpx"
@@ -66,6 +67,10 @@ type Server struct {
 	// one — handleUsage degrades to the ring's maximum rather than erroring, so an
 	// agentop cost view shows what is available there instead of failing.
 	ledger *ledger.Writer
+	// exportIdentity is the content export's identity config. The zero value, every
+	// deployment's, reads the user, the host and the lists from the environment; tests set it
+	// so the export does not read the machine's own.
+	exportIdentity contentexport.IdentityConfig
 	// archive serves history the store no longer holds. nil — every deployment but a laptop
 	// with the archive on — leaves every endpoint exactly as it was. See archive.go.
 	archive *archive.Archive
@@ -233,6 +238,8 @@ func New(addr string, store *session.Store, opts ...Option) *Server {
 	mux.HandleFunc("GET /v1/sessions/{id}/search", s.handleSearch)
 	mux.HandleFunc("GET /v1/events", s.handleStream)
 	mux.HandleFunc("GET /v1/export", s.handleExport)
+	// Content leaves only to this machine, whatever the bind (#1925 C3).
+	mux.Handle("GET /v1/content-export", contentExportLocal(http.HandlerFunc(s.handleContentExport)))
 	mux.HandleFunc("GET /v1/pipeline", s.handlePipeline)
 	mux.HandleFunc("GET /v1/plugins", s.handlePluginCatalog)
 	mux.HandleFunc("GET /v1/usage", s.handleUsage)

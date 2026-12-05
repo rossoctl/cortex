@@ -1,0 +1,660 @@
+package contentexport
+
+import (
+	"bytes"
+	"os"
+	"os/user"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/rossoctl/cortex/core/redact/content"
+)
+
+// IDENTITY REDACTION, FIRST SLICE (#1921 A2): what names the person or the machine in the
+// content, replaced in the export by default, after secret redaction:
+//   - a user's name in a home path, any user: C:\Users\<name>\, /home/<name>/, /Users/<name>/, in
+//     every spelling a body carries (one, two or four backslashes, "/", %5C and %2F);
+//   - the local OS user's name and the machine's host name, read at export time, wherever they
+//     appear: a name of 8 or more characters anywhere (it is that distinctive), a shorter one as a
+//     whole word; Windows' short form of the user's folder ("DANALE~1") too;
+//   - the words of the account's display name, where written capitalized as whole words: the
+//     person named in prose ("Dana decides");
+//   - email addresses, except an agent's own vendor and no-reply ones;
+//   - host names under internal suffixes (IdentityConfig.HostSuffixes; IBM's by default).
+//
+// A name and a host become pseudonyms of the export run ("user-3f9a0c7e", "host-…"), so paths
+// keep their shape and a reader can still tell two users or hosts apart within one export; an
+// email becomes [REDACTED:email]. Each replacement is letters, digits and "-[]:" only, never a
+// quote or a backslash, and a match that starts on a JSON escape's letter ("\nalice@…") keeps it:
+// the body stays valid JSON, and an SSE stream keeps its framing.
+//
+// NOT YET: other people's names in prose; a host given as an IP address; the cwd's project
+// names.
+
+// IdentityConfig tunes identity redaction. The zero value reads the user and host from the
+// environment and uses DefaultHostSuffixes.
+type IdentityConfig struct {
+	// Users and Hosts are the local names to replace; empty means read them from the environment.
+	Users, Hosts []string
+	// Names are the words of the person's display name, replaced where they appear capitalized as
+	// whole words ("Dana asked"); empty means the account's display name.
+	Names []string
+	// HostSuffixes are the domains whose hosts are internal; nil means DefaultHostSuffixes.
+	HostSuffixes []string
+}
+
+// DefaultHostSuffixes are the internal domains replaced by default.
+var DefaultHostSuffixes = []string{"ibm.com", "ibm.net", "ibmcloud.com"}
+
+// keptEmailDomains and keptEmailLocals are the addresses an agent's own prompts carry:
+// Claude's co-author line, a vendor's support address, git's no-reply addresses.
+var (
+	keptEmailDomains = []string{"anthropic.com", "openai.com", "users.noreply.github.com", "example.com", "example.org"}
+	keptEmailLocals  = []string{"noreply", "no-reply", "do-not-reply", "donotreply"}
+)
+
+// wordNames are first names that are also common English words: as a lone word they are far
+// more often the word ("Will this work?", "Mark the test as flaky", "Grace period"). KNOWN LIMIT:
+// a name not listed here that is also a word is still replaced wherever it stands capitalized.
+var wordNames = map[string]bool{"will": true, "mark": true, "bill": true, "grace": true, "rose": true,
+	"frank": true, "jack": true, "hope": true, "faith": true, "joy": true, "dawn": true, "june": true,
+	"april": true, "summer": true, "penny": true, "ruby": true, "amber": true, "iris": true, "lily": true,
+	"sandy": true, "chase": true, "grant": true, "hunter": true, "miles": true, "reed": true, "lane": true,
+	"page": true, "drew": true, "gene": true, "rich": true, "ray": true, "dash": true, "chip": true,
+	"wade": true, "victor": true, "pierce": true, "rob": true, "sue": true, "max": true, "guy": true,
+	"pat": true, "art": true, "bob": true, "dean": true, "heath": true, "glen": true, "carol": true,
+	"august": true, "rusty": true, "cliff": true, "cash": true, "sky": true, "may": true, "olive": true,
+	"crystal": true, "sterling": true, "forest": true, "stone": true, "brook": true, "eve": true}
+
+// identityTokens is every text the identity rules write in place of an identity: a marker, or a
+// user's or a host's pseudonym (userName, hostName).
+var identityTokens = regexp.MustCompile(`\[REDACTED:[a-z_]+\]|(?:user|host)-[0-9a-f]{8}`)
+
+// distinctFold counts the words of ws that differ in more than case.
+func distinctFold(ws []string) int {
+	seen := map[string]bool{}
+	for _, w := range ws {
+		seen[strings.ToLower(w)] = true
+	}
+	return len(seen)
+}
+
+// nameWord is one word of a display name: letters and their marks, with a hyphen or an
+// apostrophe inside kept, so "Jean-Luc", "Li-Wei" and "O'Neil" are one word each.
+var nameWord = regexp.MustCompile(`[\pL\pM]+(?:['’-][\pL\pM]+)*`)
+
+// commonUserNames are account names too generic to replace as words.
+var commonUserNames = map[string]bool{"root": true, "admin": true, "administrator": true, "user": true,
+	"users": true, "runner": true, "ubuntu": true, "guest": true, "default": true, "public": true, "shared": true}
+
+// containerAccounts are a container's or a dev box's account names, which are also ordinary words
+// ("node index.js", ".vscode/", "dev server", "app.py"): not replaced as words when they are the
+// local ACCOUNT's name; their home paths still are, by the home-path rule. Only for accounts: a
+// person named Dev or Jenkins is still matched by name.
+var containerAccounts = map[string]bool{"node": true, "vscode": true, "codespace": true, "codespaces": true,
+	"jovyan": true, "dev": true, "developer": true, "app": true, "ec2-user": true, "centos": true,
+	"debian": true, "fedora": true, "vagrant": true, "docker": true, "git": true, "www-data": true,
+	"nobody": true, "test": true, "build": true, "jenkins": true, "gitpod": true, "coder": true}
+
+type identity struct {
+	ps    *pseudonyms
+	users []string // the local user names, for word matches
+	names []string // the display name's words, matched as written
+	// fullName is the display name's words side by side ("Mark Levi", "Levi, Mark"), and
+	// pathNames a name word that is also a common word, as a path segment (wordNames).
+	fullName  *regexp.Regexp
+	pathNames []*regexp.Regexp
+	shorts    []*regexp.Regexp
+	hosts     []string
+	hostRe    *regexp.Regexp // hosts under HostSuffixes: at least one label before the suffix
+}
+
+// newIdentity builds the identity rules for one export.
+func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
+	id := &identity{ps: ps}
+	users := c.Users
+	if len(users) == 0 {
+		users = localUsers()
+	}
+	for _, u := range users {
+		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
+			id.users = append(id.users, u)
+			// Windows' 8.3 short name ("NICOLA~1") keeps ASCII only, so the pattern is built only
+			// when the first 6 bytes are ASCII: a cut inside a multi-byte letter ("Nicolás") is
+			// invalid UTF-8, which MustCompile would panic on. The user's other rules stay.
+			if len(u) > 6 && isASCII(u[:6]) {
+				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(u[:6])+`~[0-9]`))
+			}
+		}
+	}
+	names := c.Names
+	if len(names) == 0 && len(c.Users) == 0 {
+		if u, err := user.Current(); err == nil {
+			names = []string{u.Name}
+		}
+	}
+	// The name's words are its runs of letters, a hyphen or an apostrophe inside one kept
+	// (nameWord): a Windows display name is often "Levi, Dana", and the comma is no part of the
+	// surname, while "Jean-Luc" and "O'Neil" are one name each.
+	var words []string
+	for _, n := range names {
+		words = append(words, nameWord.FindAllString(n, -1)...)
+	}
+	var kept []string  // the name words matched at all
+	var short []string // capitalized words of 2 or 3 letters ("Amy", "Li"): only beside another
+	for _, n := range words {
+		// Four letters or more, and capitalized: "Dana", "Øystein", not "Al". A script without
+		// case (Hebrew, Arabic, Chinese, Japanese, Korean) has no capital to test and no lowercase
+		// word to mistake the name for, and its names are shorter ("王小明", "דנה"): two letters.
+		first, size := utf8.DecodeRuneInString(n)
+		cased := unicode.IsUpper(first) || unicode.IsLower(first) || unicode.IsTitle(first)
+		minLen := 4
+		if !cased {
+			minLen = 2
+		}
+		if cased && unicode.IsUpper(first) && utf8.RuneCountInString(n) >= 2 && utf8.RuneCountInString(n) < minLen {
+			// Too short to replace on its own ("Al", "May", "Bob"), but beside the rest of the
+			// name the other word is the context: "Amy Lee", "Tom Smith" (fullName).
+			short = append(short, n)
+			continue
+		}
+		if utf8.RuneCountInString(n) < minLen || cased && !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
+			continue
+		}
+		// As stored ("DANA", a directory often keeps capitals) and as written in prose; never in
+		// lowercase, which is the word ("page", "will").
+		forms := []string{n}
+		if p := n[:size] + strings.ToLower(n[size:]); p != n {
+			forms = append(forms, p)
+		}
+		kept = append(kept, forms...)
+		if wordNames[strings.ToLower(n)] {
+			// A name that is also a common word ("Will this work?", "Mark the test") is replaced
+			// only beside the rest of the name, or as a path segment between separators ("/Mark/",
+			// "\Mark" at a path's end), not as a whole value ("action":"Mark").
+			alt := regexp.QuoteMeta(forms[0])
+			if len(forms) > 1 {
+				alt = `(?:` + alt + `|` + regexp.QuoteMeta(forms[1]) + `)`
+			}
+			id.pathNames = append(id.pathNames, regexp.MustCompile(`([/\\])(`+alt+`)([/\\]|$)`))
+			continue
+		}
+		for _, w := range forms {
+			if !slices.Contains(id.names, w) {
+				id.names = append(id.names, w)
+			}
+		}
+	}
+	kept = append(kept, short...)
+	if distinctFold(kept) >= 2 {
+		// The full name, in its order or "Last, First", whatever each word is, as written (not
+		// lowercase: "this will page the on-call"), perhaps with a middle initial ("Mark J. Levi").
+		alts := make([]string, len(kept))
+		for i, w := range kept {
+			alts[i] = regexp.QuoteMeta(w)
+		}
+		alt := `(?:` + strings.Join(alts, "|") + `)`
+		// No \b: Go's \b knows ASCII words only, and finds no boundary between a quote and "Ø".
+		// replaceWholeMatches checks the boundaries by rune instead.
+		id.fullName = regexp.MustCompile(alt + `(?:,?[ \t]+(?:\p{Lu}\.?[ \t]+)?` + alt + `)+`)
+	}
+	hosts := c.Hosts
+	if len(hosts) == 0 {
+		hosts = localHosts()
+	}
+	for _, h := range hosts {
+		if len(h) >= 3 && !strings.EqualFold(h, "localhost") {
+			id.hosts = append(id.hosts, h)
+		}
+	}
+	suffixes := c.HostSuffixes
+	if suffixes == nil {
+		suffixes = DefaultHostSuffixes
+	}
+	// A suffix ("ibm.com") is a domain whose HOSTS are internal, so it needs a label in front.
+	id.hostRe = domainPattern(suffixes, `(?:\.`+hostLabel+`)*\.`)
+	return id
+}
+
+// hostLabel is one DNS label.
+const hostLabel = `[a-z0-9](?:[a-z0-9-]*[a-z0-9])?`
+
+// domainPattern matches a host ending in one of domains, after one label and then join (the
+// rest of the labels and the dot; join may allow none), or nil when there are no domains.
+func domainPattern(domains []string, join string) *regexp.Regexp {
+	var alts []string
+	for _, d := range domains {
+		if d = strings.Trim(d, "."); d != "" {
+			alts = append(alts, regexp.QuoteMeta(d))
+		}
+	}
+	if len(alts) == 0 {
+		return nil
+	}
+	// The optional-label form puts the label inside the group so the bare domain matches too:
+	// (?:label(?:\.label)*\.|)domain.
+	return regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+}
+
+// localUsers is the OS user's name: the account's (without its domain), and USERNAME and USER.
+func localUsers() []string {
+	var out []string
+	add := func(s string) {
+		if i := strings.LastIndexAny(s, `\/`); i >= 0 {
+			s = s[i+1:]
+		}
+		if s != "" && !containsFold(out, s) {
+			out = append(out, s)
+		}
+	}
+	if u, err := user.Current(); err == nil {
+		add(u.Username)
+		if u.HomeDir != "" {
+			add(u.HomeDir) // its last segment: the home folder's name
+		}
+	}
+	add(os.Getenv("USERNAME"))
+	add(os.Getenv("USER"))
+	return out
+}
+
+// localHosts is the machine's host name: os.Hostname and COMPUTERNAME, without a domain.
+func localHosts() []string {
+	var out []string
+	add := func(s string) {
+		if i := strings.IndexByte(s, '.'); i > 0 {
+			s = s[:i]
+		}
+		if s != "" && !containsFold(out, s) {
+			out = append(out, s)
+		}
+	}
+	if h, err := os.Hostname(); err == nil {
+		add(h)
+	}
+	add(os.Getenv("COMPUTERNAME"))
+	return out
+}
+
+func containsFold(list []string, s string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, s) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
+	// homeRe is a home folder's prefix in any spelling, then the user's folder name (group 2).
+	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))([^\\/%"'\s:*?<>|\x60]+)`)
+	// keptHomeFolders are the shared folders under a home root, not a user's.
+	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
+	// userPseudonym is a home folder the users rule has already replaced: homeRe keeps it.
+	userPseudonym = regexp.MustCompile(`^user-[0-9a-f]{8}$`)
+)
+
+// applyBody replaces the identities in a body and counts them by kind. The rules read TEXT, so
+// they are run where the text is, not on bytes that hold it escaped once or more:
+//   - a JSON body: on each string value, decoded, through the JSON walker the secret rules use
+//     (content.MapJSONStrings), which also walks JSON in a JSON string (a tool's input, a tool
+//     result) and encodes a changed value again. Object keys too (a path or a module path is a
+//     key as often as a value), kept unique;
+//   - an SSE stream: each "data:" line that is JSON, the same way (a streamed tool call's
+//     partial_json is decoded once, and read as text); every other line as raw text;
+//   - anything else: as raw text (apply).
+func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
+	if out, ok := id.applyJSON(b, counts); ok {
+		return out
+	}
+	if !bytes.Contains(b, []byte("data:")) {
+		return id.apply(b, counts)
+	}
+	// First each content block whole, its deltas joined (content.MapSSEBlocks): a value the
+	// stream cut across deltas is seen whole. Then every line on its own, for the rest of it.
+	b = content.MapSSEBlocks(b, func(text string, _ bool) (string, func()) {
+		got := map[string]int{} // counted only for a block that is kept: the line pass counts the rest
+		return id.applyText(text, got), func() {
+			for k, v := range got {
+				counts[k] += v
+			}
+		}
+	}, identityTokens)
+	lines := bytes.SplitAfter(b, []byte("\n"))
+	changed := false
+	for i, l := range lines {
+		body := bytes.TrimRight(l, "\r\n")
+		end := l[len(body):]
+		var out []byte
+		if rest, isData := bytes.CutPrefix(body, []byte("data:")); isData {
+			lead := len(rest) - len(bytes.TrimLeft(rest, " "))
+			if o, ok := id.applyJSON(rest[lead:], counts); ok {
+				out = append(append([]byte("data:"), rest[:lead]...), o...)
+			}
+		}
+		if out == nil {
+			out = id.apply(body, counts)
+		}
+		if !bytes.Equal(out, body) {
+			lines[i], changed = append(out, end...), true
+		}
+	}
+	if !changed {
+		return b
+	}
+	return bytes.Join(lines, nil)
+}
+
+// applyJSON is applyBody for a JSON document; ok is false when b is not one.
+func (id *identity) applyJSON(b []byte, counts map[string]int) ([]byte, bool) {
+	return content.MapJSONStrings(b, func(text, _ string) string {
+		return id.applyText(text, counts)
+	})
+}
+
+// apply replaces the identities in b, read as raw text whose double quotes open and close JSON
+// strings, and counts them by kind.
+// applyMeta replaces the identities in a line's request path or model id, which are not part of
+// a body: the cloud account and project ids written into them (cloudIDs), then the identity rules
+// as for any text. A Vertex path carries the GCP project (/v1/projects/<project>/locations/...),
+// a Bedrock model id or path an inference profile's ARN, with the AWS account in it.
+func (id *identity) applyMeta(s string, counts map[string]int) string {
+	for _, c := range cloudIDs {
+		s = c.re.ReplaceAllStringFunc(s, func(m string) string {
+			sm := c.re.FindStringSubmatch(m)
+			counts[c.kind]++
+			return sm[1] + "[REDACTED:" + c.kind + "]" + sm[3]
+		})
+	}
+	return id.applyText(s, counts)
+}
+
+// cloudIDs are the account and project ids a cloud API's path or model id holds: group 2 is
+// replaced. An ARN's ":" may be URL-encoded, as it is in a Bedrock path.
+var cloudIDs = []struct {
+	kind string
+	re   *regexp.Regexp
+}{
+	// A GCP project's id, or its number.
+	{"project", regexp.MustCompile(`(/projects/)([a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]{6,20})(/|$)`)},
+	{"account", regexp.MustCompile(`(?i)(arn(?::|%3A)aws[a-z-]*(?::|%3A)[a-z0-9-]+(?::|%3A)[a-z0-9-]*(?::|%3A))([0-9]{12})(:|%3A|$)`)},
+}
+
+func (id *identity) apply(b []byte, counts map[string]int) []byte {
+	s := id.applyText(string(b), counts)
+	if s == string(b) {
+		return b
+	}
+	return []byte(s)
+}
+
+// applyText replaces the identities in s.
+func (id *identity) applyText(s string, counts map[string]int) string {
+	s = replaceMatches(s, emailRe, func(m string) string {
+		at := strings.LastIndexByte(m, '@')
+		local, domain := strings.ToLower(m[:at]), strings.ToLower(m[at+1:])
+		// A domain whose last label is all digits is no mail domain: "r.git@v1.2" is a version
+		// pin, as in git+https://host/r.git@v1.2.
+		if tld := domain[strings.LastIndexByte(domain, '.')+1:]; strings.Trim(tld, "0123456789") == "" {
+			return m
+		}
+		for _, d := range keptEmailDomains {
+			if domain == d || strings.HasSuffix(domain, "."+d) {
+				return m
+			}
+		}
+		for _, l := range keptEmailLocals {
+			if local == l || strings.HasPrefix(local, l+"+") {
+				return m
+			}
+		}
+		counts["email"]++
+		return "[REDACTED:email]"
+	})
+	// The account's own names first: a home folder ends at a space, so "C:\Users\Jane Doe\" read by
+	// homeRe first left "Doe", and the users rule no longer saw the whole name (from the review).
+	for _, u := range id.users {
+		s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+	}
+	s = homeRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := homeRe.FindStringSubmatch(m)
+		if keptHomeFolders[strings.ToLower(g[2])] || userPseudonym.MatchString(g[2]) {
+			return m
+		}
+		counts["user"]++
+		return g[1] + id.userName(g[2])
+	})
+	if id.fullName != nil {
+		s = replaceWholeMatches(s, id.fullName, func(m string) string {
+			return nameWord.ReplaceAllStringFunc(m, func(w string) string { counts["user"]++; return id.userName(w) })
+		})
+	}
+	for _, n := range id.names {
+		s = replaceExactWord(s, n, func() string { counts["user"]++; return id.userName(n) })
+	}
+	for _, re := range id.pathNames {
+		s = re.ReplaceAllStringFunc(s, func(m string) string {
+			g := re.FindStringSubmatch(m)
+			counts["user"]++
+			return g[1] + id.userName(g[2]) + g[3]
+		})
+	}
+	for _, re := range id.shorts {
+		s = re.ReplaceAllStringFunc(s, func(m string) string { counts["user"]++; return id.userName(m) })
+	}
+	for _, h := range id.hosts {
+		s = replaceWord(s, h, false, func() string { counts["host"]++; return id.hostName(h) })
+	}
+	if id.hostRe != nil {
+		s = replaceHosts(s, id.hostRe, func(m string) string { counts["host"]++; return id.hostName(m) })
+	}
+	return s
+}
+
+// isASCII reports that s holds only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// userName and hostName take a fixed prefix of a fixed-width digest: of keeps a hex id's length, so
+// a short hex-looking name ("ed", "cafe") would give fewer than 8 digits.
+func (id *identity) userName(u string) string { return "user-" + id.ps.digest(strings.ToLower(u))[:8] }
+func (id *identity) hostName(h string) string { return "host-" + id.ps.digest(strings.ToLower(h))[:8] }
+
+// replaceMatches replaces each match of re through f. A match that starts on a JSON or shell
+// escape's letter ("\n" before "alice@…") keeps that letter: it is the escape's, not the match's.
+func replaceMatches(s string, re *regexp.Regexp, f func(string) string) string {
+	locs := re.FindAllStringIndex(s, -1)
+	if locs == nil {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, l := range locs {
+		start := l[0]
+		if escapeLetter(s, start) {
+			start++
+		}
+		if start >= l[1] {
+			continue
+		}
+		r := f(s[start:l[1]])
+		b.WriteString(s[last:start])
+		b.WriteString(r)
+		last = l[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// replaceHosts is replaceMatches for host names, where a match must be a whole host: not
+// followed by more of one ("lab.example.organic", "lab.example.org.evil.com" is another host),
+// and not preceded by a letter, digit, "-" or "." ("xlab.example.org"; an escape's letter before
+// it does not count).
+func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
+	locs := re.FindAllStringIndex(s, -1)
+	if locs == nil {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, l := range locs {
+		start, end := l[0], l[1]
+		if escapeLetter(s, start) {
+			start++
+		}
+		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) ||
+			end < len(s) && (isAlnum(s[end]) || s[end] == '-' || s[end] == '.' && end+1 < len(s) && isAlnum(s[end+1])) {
+			continue
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(f(s[start:end]))
+		last = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func hostChar(c byte) bool { return isAlnum(c) || c == '-' || c == '.' }
+
+// escapeLetter reports whether s[i] is the letter of an escape: "n", "r", "t", "b", "f" or "u"
+// after an odd run of backslashes.
+func escapeLetter(s string, i int) bool {
+	if i == 0 || strings.IndexByte("nrtbfu", s[i]) < 0 {
+		return false
+	}
+	n := 0
+	for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+		n++
+	}
+	return n%2 == 1
+}
+
+// replaceWord replaces each case-insensitive occurrence of w in s through f: anywhere when
+// anywhere is set, else only where no letter or digit adjoins it (an escape's letter before it
+// does not count: "\nbob").
+func replaceWord(s, w string, anywhere bool, f func() string) string {
+	lw, ls := asciiLower(w), asciiLower(s) // ASCII only, so ls keeps s's byte offsets
+	var b strings.Builder
+	last := 0
+	for from := 0; ; {
+		k := strings.Index(ls[from:], lw)
+		if k < 0 {
+			break
+		}
+		i, j := from+k, from+k+len(lw)
+		from = j
+		if !anywhere && (i > 0 && isAlnum(s[i-1]) && !escapeLetter(s, i-1) || j < len(s) && isAlnum(s[j])) {
+			continue
+		}
+		b.WriteString(s[last:i])
+		b.WriteString(f())
+		last = j
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// replaceExactWord replaces w where it is written exactly so, as a whole word (an escape's
+// letter before it does not count).
+func replaceExactWord(s, w string, f func() string) string {
+	var b strings.Builder
+	last := 0
+	for from := 0; ; {
+		k := strings.Index(s[from:], w)
+		if k < 0 {
+			break
+		}
+		i, j := from+k, from+k+len(w)
+		from = j
+		if i > 0 && isAlnum(s[i-1]) && !escapeLetter(s, i-1) || j < len(s) && isAlnum(s[j]) {
+			continue
+		}
+		b.WriteString(s[last:i])
+		b.WriteString(f())
+		last = j
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// replaceWholeMatches replaces re's matches in s with f's result where the match stands as a whole
+// word: no letter or digit, in any script, right before or after it.
+func replaceWholeMatches(s string, re *regexp.Regexp, f func(string) string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringIndex(s, -1) {
+		i, j := m[0], m[1]
+		if r, _ := utf8.DecodeLastRuneInString(s[:i]); i > 0 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			continue
+		}
+		if !wordEndAt(s, j) {
+			// The greedy match ran into a word ("Mark Page Mark" of "Mark Page Marketing"): take
+			// the longest shorter match from i that ends where a word does, as \b let it.
+			j = shorterWholeMatch(s, re, i, j)
+			if j < 0 {
+				continue
+			}
+		}
+		b.WriteString(s[last:i])
+		b.WriteString(f(s[i:j]))
+		last = j
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// wordEndAt reports that no letter or digit, in any script, follows s[:j].
+func wordEndAt(s string, j int) bool {
+	r, _ := utf8.DecodeRuneInString(s[j:])
+	return j >= len(s) || !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+// shorterWholeMatch is the end of the longest match of re that starts at i, ends before j and
+// ends where a word does, or -1. A match is a display name, so the search is short.
+func shorterWholeMatch(s string, re *regexp.Regexp, i, j int) int {
+	for k := j - 1; k > i; k-- {
+		if !wordEndAt(s, k) {
+			continue
+		}
+		if m := re.FindStringIndex(s[i:k]); m != nil && m[0] == 0 && m[1] == k-i {
+			return k
+		}
+	}
+	return -1
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
