@@ -195,8 +195,9 @@ func namePartLists(name string) [][]string {
 	return [][]string{parts}
 }
 
-// nameSeparators join a full name's parts: space, "-", ".", "_", the Hebrew maqaf, or nothing.
-var nameSeparators = []string{" ", "-", ".", "_", "־", ""}
+// nameSeparators join a full name's parts: space, "-", ".", "_", the Hebrew maqaf, a space as a
+// URL writes it ("+", "%20"), or nothing.
+var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", ""}
 
 // apostropheForms are a part with its apostrophes as ' or ’, or left out.
 func apostropheForms(p string) []string {

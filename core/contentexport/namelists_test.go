@@ -73,7 +73,9 @@ func TestNames_ALowercaseLoginInAnyCase(t *testing.T) {
 // had no boundary before it and stayed.
 func TestNames_AfterAURLEscape(t *testing.T) {
 	for in, want := range map[string]string{
-		"q=Dana%20Levi&x=1":    "q=[REDACTED:name]%20[REDACTED:name]&x=1",
+		"q=Dana%20Levi&x=1":    "q=[REDACTED:name]&x=1",
+		"q=dana+levi&x=1":      "q=[REDACTED:name]&x=1",
+		"q=dana%20levi":        "q=[REDACTED:name]",
 		"search?q=Dana%2BLevi": "search?q=[REDACTED:name]%2B[REDACTED:name]",
 		"cafe%C3%A9Levi stays": "cafe%C3%A9Levi stays",
 		"a%2FLevi%2Fb":         "a%2F[REDACTED:name]%2Fb",
@@ -274,11 +276,23 @@ func TestIdentity_ListedHostAlone(t *testing.T) {
 		"lab.example.organic":            false,
 		"xlab.example.org":               false,
 		"lab.example.org.evil.com":       false,
+		// From the review: a leading dot, a wildcard and a URL-escaped slash before it.
+		"NO_PROXY=localhost,.lab.example.org":   true,
+		"cert for *.lab.example.org":            true,
+		"domain=.lab.example.org; path=/":       true,
+		"url=https%3A%2F%2Flab.example.org%2Fx": true,
 	} {
 		counts := map[string]int{}
 		got := string(id.apply([]byte(in), counts))
 		if gone := !strings.Contains(strings.ToLower(got), "lab.example.org"); gone != wantGone {
 			t.Errorf("%q -> %q (hosts %d)", in, got, counts["host"])
+		}
+	}
+	// A match that starts on an escape's hex digits leaves them to the escape (from the review:
+	// "%2F%2Fwiki…" became "%2F%host-…").
+	for _, in := range []string{"url=https%3A%2F%2Fwiki.lab.example.org", "url=https%3A%2F%2Fw3.ibm.com"} {
+		if got := string(id.apply([]byte(in), map[string]int{})); !strings.HasPrefix(got, "url=https%3A%2F%2Fhost-") {
+			t.Errorf("%q -> %q: want the escape kept whole", in, got)
 		}
 	}
 	// A default suffix still needs a label: w3.ibm.com goes, the bare domain stays.
