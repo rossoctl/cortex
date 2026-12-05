@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -255,5 +256,36 @@ func TestEgress_StreamsFrames(t *testing.T) {
 	s, _ := bufio.NewReader(resp.Body).ReadString('\n')
 	if !strings.HasPrefix(s, "data: one") {
 		t.Fatalf("first frame = %q, want data: one", s)
+	}
+}
+
+// A request whose body breaks mid-stream (here: a garbage chunk line after a
+// valid one) is refused before the origin is dialed. The egress buffers the
+// inbound body before it proxies: a body read error then never reaches
+// net/http's writeLoop, which would close the upstream connection under a live
+// response and cut the stream (the praxis e2e cut-stream flake, the 2026-12-03
+// and 2026-12-05 CI runs).
+func TestEgress_UnreadableBodyRefusedBeforeDial(t *testing.T) {
+	rig := newEgressRig(t, egressTestToken, okOrigin)
+	host := strings.TrimPrefix(rig.egress.URL, "http://")
+	conn, err := net.Dial("tcp", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: %s\r\n%s: %s\r\n%s: %s\r\nTransfer-Encoding: chunked\r\n\r\n",
+		host, headerToken, egressTestToken, headerDest, rig.dest())
+	fmt.Fprintf(conn, "5\r\nhello\r\n")
+	fmt.Fprintf(conn, "not a chunk\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if n := rig.hits.Load(); n != 0 {
+		t.Errorf("the origin was hit %d time(s), want 0: a broken body must be refused before the dial", n)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", resp.StatusCode)
 	}
 }
