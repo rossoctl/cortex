@@ -551,7 +551,9 @@ func replaceMatches(s string, re *regexp.Regexp, f func(string) string) string {
 // replaceHosts is replaceMatches for host names, where a match must be a whole host: not
 // followed by more of one ("lab.example.organic", "lab.example.org.evil.com" is another host),
 // and not preceded by a letter, digit, "-" or "." ("xlab.example.org"; an escape's letter before
-// it does not count).
+// it does not count). A lone leading dot does not count either (".lab.example.org" in NO_PROXY, a
+// cookie domain, "*.lab.example.org"), nor a URL escape of a byte that is no host character
+// ("%2F%2Flab.example.org"), whose hex digits a match that starts on them leaves in place.
 func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 	locs := re.FindAllStringIndex(s, -1)
 	if locs == nil {
@@ -564,7 +566,10 @@ func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 		if escapeLetter(s, start) {
 			start++
 		}
-		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) ||
+		if start > 0 && s[start-1] == '%' && start+2 < end && isAlnum(s[start+2]) && escapedNonHost(s, start+2) {
+			start += 2 // "%2Fwiki.…": the 2F is the escape's
+		}
+		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) && !leadingDot(s, start) && !escapedNonHost(s, start) ||
 			end < len(s) && (isAlnum(s[end]) || s[end] == '-' || s[end] == '.' && end+1 < len(s) && isAlnum(s[end+1])) {
 			continue
 		}
@@ -580,6 +585,22 @@ func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 }
 
 func hostChar(c byte) bool { return isAlnum(c) || c == '-' || c == '.' }
+
+// leadingDot reports whether the byte before s[i] is a "." that follows no host character: a
+// label before it would have been part of the match.
+func leadingDot(s string, i int) bool {
+	return i > 0 && s[i-1] == '.' && (i == 1 || !hostChar(s[i-2]))
+}
+
+// escapedNonHost reports whether a URL escape ("%2F") of a byte that is no host character ends
+// right before s[i].
+func escapedNonHost(s string, i int) bool {
+	if i < 3 || s[i-3] != '%' || !isHexByte(s[i-2]) || !isHexByte(s[i-1]) {
+		return false
+	}
+	c := unhex(s[i-2])<<4 | unhex(s[i-1])
+	return c < 0x80 && !hostChar(c)
+}
 
 // escapeLetter reports whether s[i] is the letter of an escape: "n", "r", "t", "b", "f" or "u"
 // after an odd run of backslashes.
