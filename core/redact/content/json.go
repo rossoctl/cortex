@@ -31,7 +31,7 @@ import (
 //     which reads the raw body, still sees them apart.
 //   - A "value" string whose object names it in a sibling ({"name":"DB_PASSWORD","value":...}, a
 //     Kubernetes env entry or a HAR header; {"type":"password",...}; AWS's "Key"/"Value") takes
-//     that name as its key (pairKey), when the name is short (4 words, 64 bytes). A number
+//     each such name in turn as its key (pairKeys), when the name is short (4 words, 64 bytes). A number
 //     "value" is still read under "value" alone.
 //   - Images, audio and documents are not read. A string is skipped when it sits where binary
 //     data does (skipBinary, a binary data URI) or is 64 KiB or more, AND it is all base64 of a
@@ -180,8 +180,8 @@ type container struct {
 	strs  []literal
 	mixed bool
 	// labels are the object's short "name", "key" and "type" string values, and values its
-	// "value" strings, read when it closes with the first label that names a secret as their
-	// key (pairKey).
+	// "value" strings, read when it closes with each label that names a secret as their key in
+	// turn (pairKeys).
 	labels []string
 	values []literal
 	// names are the object's keys as written out, in MapJSONStrings, each with whether it is a
@@ -482,7 +482,7 @@ func (j *jsonScan) skipped(n int) {
 }
 
 // value redacts one string value, adding its replacement to repl when it changed. A scalar is
-// read under each of its keys in turn until one redacts it. A JSON document is parsed once, with
+// read under each of its keys in turn until one's rule redacts it (findUnder). A JSON document is parsed once, with
 // all of them as its outer keys (from the review: read under the first only, an array in a string
 // lost the sibling labels' other kinds).
 func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) []replacement {
@@ -505,12 +505,7 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 		}
 		return repl
 	}
-	var edits []Edit
-	for _, k := range l.keysOf() {
-		if edits = j.r.Find(text, j.context(k)); len(edits) > 0 {
-			break
-		}
-	}
+	edits := j.findUnder(text, j.contexts(l.keysOf()))
 	if len(edits) == 0 {
 		return repl
 	}
@@ -570,12 +565,7 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 	// No key: the array's key, when it names a secret, already makes each element a candidate.
 	joined := j.r.Find(line.String(), Context{})
 	for i, l := range top.strs {
-		var edits []Edit
-		for _, k := range l.keysOf() {
-			if edits = j.r.Find(texts[i], j.context(k)); len(edits) > 0 {
-				break
-			}
-		}
+		edits := j.findUnder(texts[i], j.contexts(l.keysOf()))
 		sg := segs[i]
 		for _, e := range joined {
 			// An edit may take the element's quotes with it: they are the line's, not its own.
@@ -729,16 +719,13 @@ func (j *jsonScan) number(num string, start int, keys []string, repl []replaceme
 	if j.mapFn != nil {
 		return repl
 	}
-	var edits []Edit
+	var ctxs []Context
 	for _, key := range keys {
-		k := j.key(key)
-		if k.minNum == 0 || len(num) < k.minNum {
-			continue
-		}
-		if edits = j.r.Find(num, Context{Key: key}); len(edits) > 0 {
-			break
+		if k := j.key(key); k.minNum > 0 && len(num) >= k.minNum {
+			ctxs = append(ctxs, Context{Key: key})
 		}
 	}
+	edits := j.findUnder(num, ctxs)
 	if len(edits) == 0 {
 		return repl
 	}
@@ -746,6 +733,63 @@ func (j *jsonScan) number(num string, start int, keys []string, repl []replaceme
 		j.st.Redacted[e.Cat]++
 	}
 	return append(repl, replacement{start, start + len(num), encodeJSONString(Apply(num, edits))})
+}
+
+// contexts returns the Contexts of a value read under keys.
+func (j *jsonScan) contexts(keys []string) []Context {
+	ctxs := make([]Context, len(keys))
+	for i, k := range keys {
+		ctxs[i] = j.context(k)
+	}
+	return ctxs
+}
+
+// findUnder returns the edits of text read under the first of ctxs whose key adds to what a
+// read without a key finds, or under the first when none does. So a pattern hit that needs no
+// key (a token pasted after a password) does not end the search before the label whose rule
+// takes the rest (from the review: a cookie label first kept a password a password label beside
+// it redacts). One more read than there are keys, and only when there is more than one.
+func (j *jsonScan) findUnder(text string, ctxs []Context) []Edit {
+	switch len(ctxs) {
+	case 0:
+		return nil
+	case 1:
+		return j.r.Find(text, ctxs[0])
+	}
+	bare := j.r.Find(text, Context{})
+	var first []Edit
+	for i, c := range ctxs {
+		e := j.r.Find(text, c)
+		if addsTo(e, bare) {
+			return e
+		}
+		if i == 0 {
+			first = e
+		}
+	}
+	return first
+}
+
+// addsTo reports whether edits holds one that bare does not. A set, not a scan: a value can hold
+// thousands of edits.
+func addsTo(edits, bare []Edit) bool {
+	if len(edits) > len(bare) {
+		return true
+	}
+	type span struct {
+		start, end int
+		cat        string
+	}
+	have := make(map[span]bool, len(bare))
+	for _, b := range bare {
+		have[span{b.Start, b.End, b.Cat}] = true
+	}
+	for _, e := range edits {
+		if !have[span{e.Start, e.End, e.Cat}] {
+			return true
+		}
+	}
+	return false
 }
 
 // skipKind is what the scanner does with a string value because of where it sits.

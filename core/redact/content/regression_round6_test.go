@@ -214,6 +214,32 @@ func TestRound6_NestedLabelledValuesDoNotMultiply(t *testing.T) {
 	}
 }
 
+// From the review of the outer keys: a token pasted after a password, beside a cookie label. The
+// token's rule needs no key, so its hit under the cookie label ended the search before the
+// password label, whose rule takes the whole value. Kept in either label order; main kept it only
+// with the cookie label first.
+func TestRound6_AKeylessHitDoesNotEndTheLabels(t *testing.T) {
+	pw := hntPassword() + "9!"
+	val := pw + " gh" + "p_" + mixed(36)
+	for _, ty := range []string{"Cookie", "cookie", "Set-Cookie"} {
+		for _, v := range []string{val, `[\"` + val + `\"]`, `[\"` + val + `\",\"other\"]`} {
+			for _, in := range []string{
+				`{"name":"password","type":"` + ty + `","value":"` + v + `"}`,
+				`{"type":"` + ty + `","name":"password","value":"` + v + `"}`,
+			} {
+				if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), pw) {
+					t.Errorf("%s: leaked: %s", in, out)
+				}
+			}
+		}
+	}
+	// The cookie's own rule still wins where it finds the pair it reads.
+	in := `{"name":"password","type":"Cookie","value":"sid=` + mixed(32) + `"}`
+	if out, _ := New().JSON([]byte(in)); strings.Contains(string(out), mixed(32)) {
+		t.Errorf("%s: leaked: %s", in, out)
+	}
+}
+
 // What the round-6 fixes must keep.
 func TestRound6_Kept(t *testing.T) {
 	checkCases(t, nil, []string{
