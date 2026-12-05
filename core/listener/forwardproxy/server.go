@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
@@ -526,6 +527,44 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		StartedAt: time.Now(),
 	}
 	setCaller(pctx, r)
+	// BytesUp for the request's outcome (#2089): counted as the body enters the
+	// pipeline, so the figure is the client's own bytes whether a plugin buffers
+	// or rewrites them, or nothing reads the body at all.
+	// http.NoBody stays unwrapped: the transport reads it as "no body" only in that
+	// exact type, and a wrapper around it turns an empty-body POST into chunked.
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = bodycount.Wrap(r.Body, &pctx.RequestBytes)
+	}
+	// The request's one audit outcome (#2089), recorded on every exit an
+	// admitted request can take — the misdirected and store-off paths included,
+	// which is why this is a defer and not a call at one return. Status is the
+	// exchange's, or the refusal's where pctx.StatusCode is still zero: refusal
+	// paths leave it zero on purpose, so the Finisher keeps reading the refusal
+	// as a denial.
+	var outboundNote any               // what the tunnel's Outbound returned, nil off a tunnel
+	var gotAddr atomic.Pointer[string] // the address the direct dial used; atomic: GotConn can fire on the dialing goroutine
+	defer func() {
+		_, _, onTunnel := tunnelFrom(r.Context())
+		status := pctx.StatusCode
+		if status == 0 {
+			status = refusalStatus(r)
+		}
+		addr := ""
+		if p := gotAddr.Load(); p != nil {
+			addr = *p
+		}
+		if onTunnel {
+			addr = tunnelAddrOf(r.Context())
+		}
+		recordOutcome(r, pipeline.RequestOutcome{
+			Status:      status,
+			Intercepted: onTunnel,
+			DialAddr:    addr,
+			BytesUp:     atomic.LoadInt64(&pctx.RequestBytes),
+			BytesDown:   atomic.LoadInt64(&pctx.ResponseBytes),
+			Note:        outboundNote,
+		})
+	}()
 	// Pin the calling agent HERE, at construction, from the headers as the CLIENT sent
 	// them. Same rule as the session identity below and for the same reason, one step
 	// earlier: pctx.Headers is a clone that plugins write to, and ClientInfo's memo fills
@@ -918,6 +957,18 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// the hop's). Taken before both arms so the hop path reports the same figure, and
 	// only here — resendIfAsked's second client.Do follows a whole upstream round trip.
 	pctx.UpstreamSentAt = time.Now()
+	if !hopped && !onTunnel {
+		// The address the outcome reports (#2089): read off the connection the
+		// exchange actually used — the resolved address, not the name the client
+		// sent. A resend re-enters client.Do on this same r; the first answer
+		// stands.
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+			GotConn: func(i httptrace.GotConnInfo) {
+				a := i.Conn.RemoteAddr().String()
+				gotAddr.CompareAndSwap(nil, &a)
+			},
+		}))
+	}
 	if hopped {
 		var answered bool
 		if resp, err, answered = s.hopDo(w, r, pctx, tl, pctx.OutboundSessionID); answered {
@@ -931,10 +982,11 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			// The tunnel's rules run LAST, after the pipeline and every plugin
 			// and recorder: the headers they saw are the guest's own, not the
 			// injected ones. ok false: the tunnel answered the guest itself and
-			// nothing is sent. The note return is dropped until #2089 wires it
-			// into Outcome.
+			// nothing is sent. The note rides the request's outcome (#2089).
 			rec := &interceptAnswer{ResponseWriter: w}
-			if _, ok := tun.Outbound(rec, r); !ok {
+			note, ok := tun.Outbound(rec, r)
+			outboundNote = note
+			if !ok {
 				// The 426 rule: a tunnel refusal (401 revoked, 400 path
 				// confusion, 503 lookup) is a policy answer, and the deferred
 				// RunFinish reads zero StatusCode as OutcomeError.

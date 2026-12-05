@@ -99,6 +99,10 @@ func (b *vmBinding) chargeRequest(w http.ResponseWriter, r *http.Request, host s
 
 var _ pipeline.Binding = (*vmBinding)(nil)
 
+// Record is a no-op placeholder until #2089's T4 builds moca's audit event
+// from the outcome. The interface needs it so the build stays green.
+func (b *vmBinding) Record(r *http.Request, o pipeline.RequestOutcome) {}
+
 // Admit is the VM's pipeline.Binding: the forward proxy calls it once per plain
 // request, CONNECT and decrypted request. It strips the guest's identity headers
 // and charges r, addressed to host, to the session's request cap. Over the cap it

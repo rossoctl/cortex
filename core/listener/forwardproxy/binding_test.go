@@ -44,6 +44,8 @@ type interceptArgs struct {
 	port           int
 }
 
+func (b *testBinding) Record(_ *http.Request, _ pipeline.RequestOutcome) {}
+
 func (b *testBinding) Admit(w http.ResponseWriter, _ *http.Request, _ string) (pipeline.Caller, bool) {
 	b.admits.Add(1)
 	if b.refuse {
