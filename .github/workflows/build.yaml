@@ -14,11 +14,24 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
-    # Docs edits can't break an image build, so docs-only PRs skip it.
+    # A PR build needs to run only when something the images consume as packaging
+    # changes: the Dockerfiles, the entry point, the init container, the profile-tag
+    # resolver, the module graphs (the download layer reads every replace target)
+    # and this workflow. Go source is excluded on purpose: ci.yaml builds the same
+    # binaries with the same profile tags, so a compile error is caught there, and
+    # the PR build would only repeat it inside docker. A merge to main still builds
+    # everything, and main-failure-report.yaml reports a red main run.
     # Footgun: a filtered-out run reports "Expected" forever if this workflow is
     # ever added to branch protection as a required check.
-    paths-ignore:
-      - "**.md"
+    paths:
+      - "cmd/cortex-envoy/Dockerfile*"
+      - "cmd/cortex-envoy/entrypoint.sh"
+      - "deploy/proxy-init/**"
+      - "scripts/profile-tags/**"
+      - "**/go.mod"
+      - "**/go.sum"
+      - "go.work"
+      - ".github/workflows/build.yaml"
   # Allow manual trigger
   workflow_dispatch:
 
