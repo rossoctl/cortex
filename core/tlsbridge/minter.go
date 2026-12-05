@@ -19,14 +19,22 @@ import (
 type MinterOpts struct {
 	CacheMax int           // max cached leaves (LRU); <=0 → 1024
 	LeafTTL  time.Duration // leaf validity AND cache TTL; <=0 → 24h
+	// ClampNotAfter caps the leaf's NotAfter at the issuer CA's, so the leaf
+	// never outlives the chain it rides on (bound tunnels).
+	ClampNotAfter bool
+	// RefuseInvalidIssuer makes minting with an issuer CA that is not valid
+	// now an error, instead of the one-line expiry warning.
+	RefuseInvalidIssuer bool
 }
 
 // Minter mints per-host leaf certs signed by a CASource, cached LRU+TTL by host.
 type Minter struct {
-	src     CASource
-	max     int
-	ttl     time.Duration
-	leafKey *ecdsa.PrivateKey // one key reused across leaves (cheaper; key is not the secret here)
+	src                 CASource
+	max                 int
+	ttl                 time.Duration
+	clampNA             bool
+	refuseInvalidIssuer bool
+	leafKey             *ecdsa.PrivateKey // one key reused across leaves (cheaper; key is not the secret here)
 
 	mu    sync.Mutex
 	ll    *list.List               // MRU front
@@ -92,7 +100,8 @@ func NewMinter(src CASource, o MinterOpts) *Minter {
 		panic(fmt.Errorf("tlsbridge: generate leaf key: %w", err))
 	}
 	return &Minter{
-		src: src, max: o.CacheMax, ttl: o.LeafTTL, leafKey: key,
+		src: src, max: o.CacheMax, ttl: o.LeafTTL, clampNA: o.ClampNotAfter,
+		refuseInvalidIssuer: o.RefuseInvalidIssuer, leafKey: key,
 		ll: list.New(), items: make(map[string]*list.Element),
 	}
 }
@@ -145,10 +154,21 @@ func (m *Minter) GetCertificateForHost(host string) (*tls.Certificate, error) {
 
 func (m *Minter) mint(host string) (*tls.Certificate, error) {
 	caCert, caKey := m.src.Issuer()
-	m.warnIfIssuerExpiring(caCert)
+	if m.refuseInvalidIssuer {
+		now := time.Now()
+		if caCert == nil || now.Before(caCert.NotBefore) || now.After(caCert.NotAfter) {
+			return nil, fmt.Errorf("tlsbridge: issuer CA is not valid now; cannot mint for %s", host)
+		}
+	} else {
+		m.warnIfIssuerExpiring(caCert)
+	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, fmt.Errorf("tlsbridge: serial for %s: %w", host, err)
+	}
+	notAfter := time.Now().Add(m.ttl + renewBefore)
+	if m.clampNA && caCert != nil && notAfter.After(caCert.NotAfter) {
+		notAfter = caCert.NotAfter
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
@@ -156,7 +176,7 @@ func (m *Minter) mint(host string) (*tls.Certificate, error) {
 		NotBefore:    time.Now().Add(-time.Minute),
 		// Leaf validity outlasts the cache deadline (now+ttl) by renewBefore so
 		// a cached leaf is always re-minted before it can serve past expiry.
-		NotAfter:    time.Now().Add(m.ttl + renewBefore),
+		NotAfter:    notAfter,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}

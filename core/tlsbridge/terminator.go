@@ -59,6 +59,59 @@ func (t *Terminator) Terminate(client net.Conn, host string, exactSNI, http1Only
 	return conn, nil
 }
 
+// GuestTLSOptions configures TerminateGuest for a bound tunnel's guest side.
+type GuestTLSOptions struct {
+	// Certificate mints or fetches the leaf for the name the handshake settled
+	// on: the SNI when present, else the CONNECT host (an IP literal).
+	Certificate func(host string) (*tls.Certificate, error)
+	NextProtos  []string
+	MinVersion  uint16
+}
+
+// TerminateGuest completes the server-side TLS handshake against the guest of a
+// bound tunnel. Unlike Terminate, the SNI rule is fixed: a non-empty SNI must
+// sameHost-match host, and an empty SNI is allowed only when host is an IP
+// literal — for a name there is no telling which host the guest means.
+// The handshake is bounded by handshakeTimeout; the deadline is cleared on success.
+func TerminateGuest(client net.Conn, host string, o GuestTLSOptions) (*tls.Conn, error) {
+	cfg := &tls.Config{
+		NextProtos: o.NextProtos,
+		MinVersion: o.MinVersion,
+		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			name := host
+			if chi.ServerName != "" {
+				if !sameHost(chi.ServerName, host) {
+					return nil, ErrSNIMismatch
+				}
+				name = chi.ServerName
+			} else if net.ParseIP(stripPort(host)) == nil {
+				return nil, ErrSNIMismatch
+			}
+			if o.Certificate == nil {
+				return nil, errors.New("tls-bridge: no certificate source for a guest tunnel")
+			}
+			return o.Certificate(name)
+		},
+	}
+	conn := tls.Server(client, cfg)
+	// Bound the handshake; clear the deadline on success so it does not leak
+	// into the served-connection (keep-alive) lifetime.
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err := conn.Handshake(); err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+// stripPort removes a ":port" suffix, if any, from an authority string.
+func stripPort(authority string) string {
+	if h, _, err := net.SplitHostPort(authority); err == nil {
+		return h
+	}
+	return authority
+}
+
 // sameHost compares two host names as DNS does: case-insensitively, with a
 // trailing dot ignored. The comparison is textual: an IP never matches a name.
 func sameHost(a, b string) bool {
