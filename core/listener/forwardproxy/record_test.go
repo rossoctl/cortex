@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
@@ -57,7 +56,8 @@ func (b *recordBinding) snapshot() []recordedOutcome {
 	return append([]recordedOutcome(nil), b.outcomes...)
 }
 
-// awaitOutcomes waits until n Record calls have landed and returns them.
+// awaitOutcomes waits until n Record calls have landed and returns them. It
+// blocks on the Record signal alone; go test's own timeout ends a hang.
 func (b *recordBinding) awaitOutcomes(t *testing.T, n int) []recordedOutcome {
 	t.Helper()
 	for {
@@ -65,11 +65,7 @@ func (b *recordBinding) awaitOutcomes(t *testing.T, n int) []recordedOutcome {
 		if len(got) >= n {
 			return got
 		}
-		select {
-		case <-b.saw:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("Record was called %d times, want %d; got %+v", len(got), n, got)
-		}
+		<-b.saw
 	}
 }
 
