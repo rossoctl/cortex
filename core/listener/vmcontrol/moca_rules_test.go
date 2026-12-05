@@ -2,6 +2,7 @@ package vmcontrol
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -413,4 +414,64 @@ func TestAdmitRefusesHTTP2(t *testing.T) {
 		t.Errorf("X-Moca-Egress-Error = %q, want %q", got, CodeBadRequest)
 	}
 	// The audit line is ServeHTTP's to emit; the HTTP/1.0 test above pins it.
+}
+
+// A plain (non-TLS, non-CONNECT) request to a port that holds a credential is
+// refused 403 plaintext_credential and nothing is dialed; a lookup error does
+// not refuse it — no credential, no rule (#2088 T7).
+func TestPlainRequestWithCredentialRefused(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer origin.Close()
+	host := strings.TrimPrefix(origin.URL, "http://")
+
+	reg, sink := newVMStackWithLimits(t, Limits{})
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	reg.mu.Lock()
+	b := reg.vms[vmKey{ConnKey(1), "vm-a"}]
+	reg.mu.Unlock()
+	if b == nil {
+		t.Fatal("vm-a not registered")
+	}
+
+	// A credential scoped to the plain port (80): the plain request is refused
+	// before any dial, so an unresolvable host proves it.
+	b.creds = fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
+		return []Credential{cred(80, "", Header{"Authorization", "Bearer x"})}, 30 * time.Second, nil
+	})
+	c := guest(t, addr)
+	fmt.Fprint(c, "GET http://no-such-host.test/x HTTP/1.1\r\nHost: no-such-host.test\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Moca-Egress-Error"); got != "plaintext_credential" {
+		t.Errorf("X-Moca-Egress-Error = %q, want plaintext_credential", got)
+	}
+	e := sink.awaitEvent("vm-a", "plaintext_credential")
+	if e.Status != http.StatusForbidden {
+		t.Errorf("audit status = %d, want 403", e.Status)
+	}
+
+	// A lookup error must not refuse the plain request: it passes through to
+	// the origin unchanged.
+	b.creds = fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
+		return nil, 0, fmt.Errorf("control plane down")
+	})
+	c2 := guest(t, addr)
+	defer func() { _ = c2.Close() }()
+	fmt.Fprintf(c2, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	resp2, err := http.ReadResponse(bufio.NewReader(c2), nil)
+	if err != nil {
+		t.Fatalf("read second response: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("lookup-error status = %d, want 200 (passed through)", resp2.StatusCode)
+	}
 }

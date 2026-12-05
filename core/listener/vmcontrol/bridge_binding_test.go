@@ -59,6 +59,16 @@ func registerBridgedVM(t *testing.T, reg *Registry, vmID, sid string, tun pipeli
 // Returns the stack plus the origin's authority, the root pool a guest needs
 // to trust the forged leaf, and the Tunnel its VMs intercept with.
 func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.Store, *sessionProbe, string, *x509.CertPool, *http.Header, pipeline.Tunnel) {
+	return newBridgedStackWithOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+}
+
+// newBridgedStackWithOrigin is newBridgedVMEgressStack over a caller-chosen
+// origin handler (#2088 T7: the response rules need an origin that answers
+// 101).
+func newBridgedStackWithOrigin(t *testing.T, originHandler http.HandlerFunc) (*Registry, *captureSink, *session.Store, *sessionProbe, string, *x509.CertPool, *http.Header, pipeline.Tunnel) {
 	t.Helper()
 	store := session.New(5*time.Minute, 100, 0)
 	t.Cleanup(store.Close)
@@ -76,8 +86,7 @@ func newBridgedVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.St
 			originSaw[k] = v
 		}
 		originMu.Unlock()
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		originHandler(w, r)
 	}))
 	t.Cleanup(origin.Close)
 	authority := strings.TrimPrefix(origin.URL, "https://")
@@ -150,6 +159,31 @@ func bridgedGuestGet(t *testing.T, vmAddr, authority string, roots *x509.CertPoo
 	}
 	b.WriteString("Connection: close\r\n\r\n")
 	if _, err := tc.Write([]byte(b.String())); err != nil {
+		t.Fatalf("write inner request: %v", err)
+	}
+	inner, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatalf("read inner response: %v", err)
+	}
+	return inner
+}
+
+// bridgedGuestRaw sends one raw request line set inside a VM's intercepted
+// tunnel and returns the inner response (#2088 T7: the request rules are about
+// the request-target and method as the guest spelled them).
+func bridgedGuestRaw(t *testing.T, vmAddr, authority string, roots *x509.CertPool, raw string) *http.Response {
+	t.Helper()
+	rawConn := guest(t, vmAddr)
+	resp := guestConnect(t, rawConn, authority)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := tls.Client(rawConn, &tls.Config{ServerName: hostOf(authority), RootCAs: roots})
+	if err := tc.Handshake(); err != nil {
+		t.Fatalf("TLS handshake over the tunnel: %v", err)
+	}
+	t.Cleanup(func() { _ = tc.Close() })
+	if _, err := tc.Write([]byte(raw)); err != nil {
 		t.Fatalf("write inner request: %v", err)
 	}
 	inner, err := http.ReadResponse(bufio.NewReader(tc), nil)
@@ -283,5 +317,98 @@ func TestBridgedVMHTTP2ClientFallsBackToHTTP11(t *testing.T) {
 	defer func() { _ = inner.Body.Close() }()
 	if inner.StatusCode != http.StatusOK {
 		t.Fatalf("inner status = %d, want 200", inner.StatusCode)
+	}
+}
+
+// The decrypted-request rules of an intercepted tunnel (#2088 T7): a request
+// that is not origin-form, and the TRACE/TRACK methods, are refused in moca's
+// shape; nothing is dialed.
+func TestTunnelRequestTargetRules(t *testing.T) {
+	reg, _, _, _, authority, roots, originSaw, tun := newBridgedVMEgressStack(t)
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
+
+	cases := []struct {
+		name   string
+		raw    string
+		status int
+	}{
+		{"absolute-form refused", "GET http://elsewhere.test/ HTTP/1.1\r\nHost: " + authority + "\r\nConnection: close\r\n\r\n", http.StatusBadRequest},
+		{"TRACE refused", "TRACE / HTTP/1.1\r\nHost: " + authority + "\r\nConnection: close\r\n\r\n", http.StatusMethodNotAllowed},
+		{"TRACK refused", "TRACK / HTTP/1.1\r\nHost: " + authority + "\r\nConnection: close\r\n\r\n", http.StatusMethodNotAllowed},
+	}
+	// shortcut: net/http answers "OPTIONS *" itself with 200 before any
+	// handler runs, so the asterisk form never reaches Admit to be refused.
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := bridgedGuestRaw(t, vmA, authority, roots, tc.raw)
+			defer func() { _ = inner.Body.Close() }()
+			if inner.StatusCode != tc.status {
+				t.Fatalf("inner status = %d, want %d", inner.StatusCode, tc.status)
+			}
+			if got := inner.Header.Get("X-Moca-Egress-Error"); got != "bad_request" {
+				t.Errorf("X-Moca-Egress-Error = %q, want bad_request", got)
+			}
+		})
+	}
+	// Nothing was dialed: the origin saw no request at all.
+	originSaw.Del("Accept-Encoding")
+	if len(*originSaw) != 0 {
+		t.Errorf("origin saw headers for a refused request: %v", originSaw)
+	}
+}
+
+// An intercepted connection never upgrades: the Upgrade pair is removed before
+// the core can key its WebSocket forwarding on it. The origin sees a plain
+// request and answers 200, not a 101 splice (#2088 T7).
+func TestTunnelUpgradePairRemoved(t *testing.T) {
+	reg, _, _, _, authority, roots, originSaw, tun := newBridgedVMEgressStack(t)
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
+
+	inner := bridgedGuestRaw(t, vmA, authority, roots,
+		"GET /ws HTTP/1.1\r\nHost: "+authority+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nConnection: close\r\n\r\n")
+	defer func() { _ = inner.Body.Close() }()
+	if inner.StatusCode != http.StatusOK {
+		t.Fatalf("inner status = %d, want 200 (no upgrade, no splice)", inner.StatusCode)
+	}
+	if got := originSaw.Get("Upgrade"); got != "" {
+		t.Errorf("origin saw Upgrade: %q", got)
+	}
+	for _, v := range originSaw.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				t.Errorf("origin saw Connection token upgrade in %q", v)
+			}
+		}
+	}
+}
+
+// An upstream 101 (or any 1xx) on an intercepted connection is a 502
+// upstream_unreachable in moca's shape: no WebSocket starts on a tunnel
+// (#2088 T7).
+func TestTunnel1xxRefused(t *testing.T) {
+	reg, _, _, _, authority, roots, _, tun := newBridgedStackWithOrigin(t, func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("origin does not support hijack")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("origin hijack: %v", err)
+			return
+		}
+		fmt.Fprint(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		_ = conn.Close()
+	})
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
+
+	inner := bridgedGuestRaw(t, vmA, authority, roots,
+		"GET /ws HTTP/1.1\r\nHost: "+authority+"\r\nConnection: close\r\n\r\n")
+	defer func() { _ = inner.Body.Close() }()
+	if inner.StatusCode != http.StatusBadGateway {
+		t.Fatalf("inner status = %d, want 502", inner.StatusCode)
+	}
+	if got := inner.Header.Get("X-Moca-Egress-Error"); got != "upstream_unreachable" {
+		t.Errorf("X-Moca-Egress-Error = %q, want upstream_unreachable", got)
 	}
 }

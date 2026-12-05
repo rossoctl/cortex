@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -126,7 +127,80 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 		httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
 		return pipeline.Caller{}, false
 	}
+	// The decrypted-request rules of #2088 T7. r.TLS is set only on a request
+	// the proxy itself decrypted — a plain VM request or a CONNECT carries no
+	// TLS state.
+	if r.TLS != nil {
+		// Origin-form only: the request-target as the guest spelled it
+		// (RequestURI) must start with a slash. r.URL's scheme and host are
+		// already the core's rewrite here, so they say nothing about the
+		// target's form.
+		if !strings.HasPrefix(r.RequestURI, "/") {
+			w.Header().Set("Connection", "close")
+			httpx.WriteRejection(w, mocaRefusal(http.StatusBadRequest, CodeBadRequest, host))
+			return pipeline.Caller{}, false
+		}
+		// No method that echoes the request back to the guest.
+		if r.Method == http.MethodTrace || strings.EqualFold(r.Method, "TRACK") {
+			w.Header().Set("Connection", "close")
+			httpx.WriteRejection(w, mocaRefusal(http.StatusMethodNotAllowed, CodeBadRequest, host))
+			return pipeline.Caller{}, false
+		}
+		// An intercepted connection never upgrades: the core must not start a
+		// WebSocket on one. Non-intercepted VM connections keep the deliberate
+		// forwarding (#1488).
+		if _, ok := forwardproxy.TunnelFrom(r.Context()); ok {
+			dropTunnelUpgrade(r.Header)
+		}
+	} else if r.Method != http.MethodConnect && b.creds != nil {
+		// A plain request to a port that holds a credential for this host
+		// would carry the credential's secret in the clear: refuse it, dial
+		// nothing. A lookup error does not refuse — no credential, no rule.
+		if creds, err := b.creds.Get(r.Context(), b.sid, host); err == nil {
+			if port := plainRequestPort(r); port != 0 {
+				for _, c := range creds {
+					if c.Port == port {
+						w.Header().Set("Connection", "close")
+						httpx.WriteRejection(w, mocaRefusal(http.StatusForbidden, CodePlaintextCredential, host))
+						return pipeline.Caller{}, false
+					}
+				}
+			}
+		}
+	}
 	return pipeline.Caller{SessionID: b.sid}, true
+}
+
+// dropTunnelUpgrade removes the Upgrade pair stripMocaHeaders kept: on an
+// intercepted connection the core must not key its WebSocket forwarding on it.
+func dropTunnelUpgrade(h http.Header) {
+	h.Del("Upgrade")
+	var keep []string
+	for _, v := range h.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if t := strings.TrimSpace(tok); t != "" && !strings.EqualFold(t, "upgrade") {
+				keep = append(keep, t)
+			}
+		}
+	}
+	h.Del("Connection")
+	for _, t := range keep {
+		h.Add("Connection", t)
+	}
+}
+
+// plainRequestPort is the port a plain (non-TLS, non-CONNECT) request is
+// addressed to, or 0 when it does not spell one that parses.
+func plainRequestPort(r *http.Request) int {
+	p := r.URL.Port()
+	if p == "" {
+		return 80
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // guestStrippedHeaders are the client-asserted identity headers a VM guest
@@ -188,8 +262,17 @@ func stripMocaHeaders(h http.Header) {
 // Response is the binding's hook on each upstream answer: it strips the
 // headers the guest must not see from the upstream's copy, X-Moca-Egress-Error
 // among them, so only the proxy's own refusals set that header.
-func (b *vmBinding) Response(_ *http.Request, resp *http.Response) *pipeline.Action {
+func (b *vmBinding) Response(r *http.Request, resp *http.Response) *pipeline.Action {
 	stripMocaHeaders(resp.Header)
+	// No upgrade answer on an intercepted connection: an upstream 1xx there is
+	// a 502, the core closes the body and writes this through Refusal (#2088
+	// T7). A 101 on a non-intercepted connection stays the core's own splice.
+	if _, ok := forwardproxy.TunnelFrom(r.Context()); ok {
+		if resp.StatusCode == http.StatusSwitchingProtocols || (resp.StatusCode >= 100 && resp.StatusCode < 200) {
+			a := mocaRefusal(http.StatusBadGateway, CodeUpstreamUnreachable, auditHost(r.Host))
+			return &a
+		}
+	}
 	return nil
 }
 

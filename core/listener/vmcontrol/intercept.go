@@ -20,6 +20,8 @@ const (
 	CodeCredentialUnavailable = "credential_unavailable"
 	CodeLeafUnavailable       = "leaf_unavailable"
 	CodeCredentialRevoked     = "credential_revoked"
+	CodePlaintextCredential   = "plaintext_credential"
+	CodeUpstreamUnreachable   = "upstream_unreachable"
 )
 
 // interceptTLS is the driver's TLS configuration for every intercepted
