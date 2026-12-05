@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rossoctl/cortex/core/redact/content"
 )
@@ -130,19 +132,26 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 	names := c.Names
 	if len(names) == 0 && len(c.Users) == 0 {
 		if u, err := user.Current(); err == nil {
-			names = strings.Fields(u.Name)
+			names = []string{u.Name}
 		}
 	}
-	var kept []string // the name words matched at all
+	// The name's words are its runs of letters: a Windows display name is often "Levi, Dana", and
+	// the comma is no part of the surname.
+	var words []string
 	for _, n := range names {
-		// Four letters or more, and capitalized: "Dana", not "Al".
-		if len(n) < 4 || n[0] < 'A' || n[0] > 'Z' || commonUserNames[strings.ToLower(n)] {
+		words = append(words, wordRun.FindAllString(n, -1)...)
+	}
+	var kept []string // the name words matched at all
+	for _, n := range words {
+		// Four letters or more, and capitalized, in any script: "Dana", "Øystein", not "Al".
+		first, size := utf8.DecodeRuneInString(n)
+		if utf8.RuneCountInString(n) < 4 || !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
 			continue
 		}
 		// As stored ("DANA", a directory often keeps capitals) and as written in prose; never in
 		// lowercase, which is the word ("page", "will").
 		forms := []string{n}
-		if p := n[:1] + asciiLower(n[1:]); p != n {
+		if p := n[:size] + strings.ToLower(n[size:]); p != n {
 			forms = append(forms, p)
 		}
 		kept = append(kept, forms...)
@@ -171,7 +180,9 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) *identity {
 			alts[i] = regexp.QuoteMeta(w)
 		}
 		alt := `(?:` + strings.Join(alts, "|") + `)`
-		id.fullName = regexp.MustCompile(`\b` + alt + `(?:,?[ \t]+(?:[A-Z]\.?[ \t]+)?` + alt + `)+\b`)
+		// No \b: Go's \b knows ASCII words only, and finds no boundary between a quote and "Ø".
+		// replaceWholeMatches checks the boundaries by rune instead.
+		id.fullName = regexp.MustCompile(alt + `(?:,?[ \t]+(?:\p{Lu}\.?[ \t]+)?` + alt + `)+`)
 	}
 	hosts := c.Hosts
 	if len(hosts) == 0 {
@@ -397,7 +408,7 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 		s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
 	}
 	if id.fullName != nil {
-		s = id.fullName.ReplaceAllStringFunc(s, func(m string) string {
+		s = replaceWholeMatches(s, id.fullName, func(m string) string {
 			return wordRun.ReplaceAllStringFunc(m, func(w string) string { counts["user"]++; return id.userName(w) })
 		})
 	}
@@ -555,6 +566,30 @@ func replaceExactWord(s, w string, f func() string) string {
 		}
 		b.WriteString(s[last:i])
 		b.WriteString(f())
+		last = j
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// replaceWholeMatches replaces re's matches in s with f's result where the match stands as a whole
+// word: no letter or digit, in any script, right before or after it.
+func replaceWholeMatches(s string, re *regexp.Regexp, f func(string) string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range re.FindAllStringIndex(s, -1) {
+		i, j := m[0], m[1]
+		if r, _ := utf8.DecodeLastRuneInString(s[:i]); i > 0 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			continue
+		}
+		if r, _ := utf8.DecodeRuneInString(s[j:]); j < len(s) && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			continue
+		}
+		b.WriteString(s[last:i])
+		b.WriteString(f(s[i:j]))
 		last = j
 	}
 	if last == 0 {
