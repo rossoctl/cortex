@@ -294,8 +294,6 @@ var (
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))([^\\/%"'\s:*?<>|\x60]+)`)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
-	// userPseudonym is a home folder the users rule has already replaced: homeRe keeps it.
-	userPseudonym = regexp.MustCompile(`^user-[0-9a-f]{8}$`)
 )
 
 // applyBody replaces the identities in a body and counts them by kind. The rules read TEXT, so
@@ -415,19 +413,34 @@ func (id *identity) applyText(s string, counts map[string]int) string {
 		counts["email"]++
 		return "[REDACTED:email]"
 	})
-	// The account's own names first: a home folder ends at a space, so "C:\Users\Jane Doe\" read by
-	// homeRe first left "Doe", and the users rule no longer saw the whole name (from the review).
+	// An account name with a space first: a home folder ends at the space, so "C:\Users\Jane Doe\"
+	// read by homeRe first left "Doe", and the users rule no longer saw the whole name (from the
+	// review). The others after homeRe, as before: read first, an account named "home" took the
+	// root of "/home/bob/" and homeRe no longer saw bob. homeRe keeps the pseudonyms of the first
+	// pass only, not every folder shaped like one.
+	var early map[string]bool
 	for _, u := range id.users {
-		s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+		if strings.IndexFunc(u, unicode.IsSpace) >= 0 {
+			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+			if early == nil {
+				early = map[string]bool{}
+			}
+			early[id.userName(u)] = true
+		}
 	}
 	s = homeRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := homeRe.FindStringSubmatch(m)
-		if keptHomeFolders[strings.ToLower(g[2])] || userPseudonym.MatchString(g[2]) {
+		if keptHomeFolders[strings.ToLower(g[2])] || early[g[2]] {
 			return m
 		}
 		counts["user"]++
 		return g[1] + id.userName(g[2])
 	})
+	for _, u := range id.users {
+		if strings.IndexFunc(u, unicode.IsSpace) < 0 {
+			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+		}
+	}
 	if id.fullName != nil {
 		s = replaceWholeMatches(s, id.fullName, func(m string) string {
 			return nameWord.ReplaceAllStringFunc(m, func(w string) string { counts["user"]++; return id.userName(w) })
