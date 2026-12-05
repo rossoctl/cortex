@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/cortex/core/listener/skiphost"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 
@@ -403,5 +404,69 @@ func TestInterceptLooksUpBySession(t *testing.T) {
 	}
 	if len(saw) != 2 || saw[0] != "sid-a" || saw[1] != "sid-b" {
 		t.Errorf("lookups = %v, want [sid-a sid-b]", saw)
+	}
+}
+
+// A skip-listed CONNECT the binding intercepts, whose guest then announces a
+// mismatched SNI, leaves exactly one audit event: the 421 the handshake
+// refusal records. The skipped close must not add a 200 beside it. Unregister
+// waits for the wrapper to finish, so the count it returns with is final
+// (round-3 review).
+func TestSkipHostsSNIMismatchAuditsOneEvent(t *testing.T) {
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(origin.Close)
+	authority := strings.TrimPrefix(origin.URL, "https://")
+	_, portStr, _ := net.SplitHostPort(authority)
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	itls, guestRoots := testInterceptTLS(t)
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots.AddCert(origin.Certificate())
+	itls.rootCAs = roots
+
+	cache := fakeCredCache(time.Now, func(_ context.Context, _, _ string) ([]Credential, time.Duration, error) {
+		return []Credential{cred(port, "/api", Header{"Authorization", "Bearer x"})}, 30 * time.Second, nil
+	})
+
+	reg, sink := newVMStackWithLimits(t, Limits{})
+	reg.fp.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	skip, err := skiphost.New([]string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("skiphost.New: %v", err)
+	}
+	reg.fp.SkipHosts = skip
+	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	armIntercept(reg, "vm-a", cache, itls)
+
+	c := guest(t, addr)
+	resp := guestConnect(t, c, authority)
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		_ = c.Close()
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+	tc := tls.Client(c, &tls.Config{ServerName: "other.test", RootCAs: guestRoots, NextProtos: []string{"http/1.1"}})
+	if err := tc.Handshake(); err == nil {
+		t.Fatal("a handshake with an SNI for another host succeeded")
+	}
+
+	e := sink.awaitEvent("vm-a", "misdirected_request")
+	if e.Status != http.StatusMisdirectedRequest {
+		t.Errorf("audit status = %d, want 421", e.Status)
+	}
+	if err := reg.Unregister(ConnKey(1), "vm-a"); err != nil {
+		t.Fatalf("unregister: %v", err)
+	}
+	if n := len(sink.forVM("vm-a")); n != 1 {
+		t.Errorf("vm-a has %d events, want 1", n)
 	}
 }

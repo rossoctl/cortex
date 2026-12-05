@@ -1174,11 +1174,13 @@ func (t *tunnelLog) close(status int, fail *pipeline.EventError, up, down int64)
 
 // recordSkippedOutcome is close's outcome half for a skip_hosts tunnel: the
 // status its close carries, the bytes it moved, and the dial target — with no
-// open or close row beside them.
+// open or close row beside them. Suppressed where closeLocked suppresses its
+// own: a tunnel whose decrypted requests carry the outcome (noRecord) records
+// none here, so an SNI-mismatch 421 beside a 200 cannot pair.
 func (t *tunnelLog) recordSkippedOutcome(status int, up, down int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed || t.r == nil {
+	if t.closed || t.r == nil || t.noRecord {
 		return
 	}
 	t.closed = true
