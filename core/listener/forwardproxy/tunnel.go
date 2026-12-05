@@ -828,7 +828,14 @@ func tunnelUpstreamClient(conn *tls.Conn, headerTimeout time.Duration) *http.Cli
 		used = true
 		return conn, nil
 	}
-	return &http.Client{Transport: tr}
+	// The server's own client answers a 3xx as-is (server.go); a decrypted
+	// request must not re-send its injected credentials on a redirected path.
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // interceptAnswer records the status a binding's Intercept wrote, so the rows
