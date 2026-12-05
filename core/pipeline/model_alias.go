@@ -149,6 +149,8 @@ const (
 	TunnelDestPrivate           = model.TunnelDestPrivate
 	TunnelSNIMismatch           = model.TunnelSNIMismatch
 	TunnelRefusedNonTLS         = model.TunnelRefusedNonTLS
+	TunnelInterceptRefused      = model.TunnelInterceptRefused
+	TunnelBindingOpaque         = model.TunnelBindingOpaque
 	ErrorKindUpgradeDeclined    = model.ErrorKindUpgradeDeclined
 	ErrorKindTurnInterrupted    = model.ErrorKindTurnInterrupted
 	ErrorKindDestinationPrivate = model.ErrorKindDestinationPrivate

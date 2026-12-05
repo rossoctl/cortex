@@ -264,14 +264,24 @@ func TestRefusal_BoundSitesUseTheBinding(t *testing.T) {
 		proxy := refusalProxy(t, markerBinding(), true, nil)
 		assertMarker(t, refusalGet(t, proxy, "http://"+loopbackOrigin(t)+"/x"), pipeline.ErrorKindDestinationPrivate, "127.0.0.1")
 	})
-	t.Run("upstream_unverified", func(t *testing.T) {
+	t.Run("bound unverified origin is opaque, not refused", func(t *testing.T) {
+		// fail_closed is the bridge's own rule, and a bound CONNECT never
+		// consults it (#2088): the binding asked for an opaque tunnel, so the
+		// guest gets its 200 and the agent's own TLS reaches the origin.
 		origin := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		t.Cleanup(origin.Close)
 		target := strings.TrimPrefix(origin.URL, "https://")
 		store := session.New(5*time.Minute, 100, 0)
 		t.Cleanup(store.Close)
 		proxy := serveBound(t, connectServer(t, store, failClosedEngine(t, portOf(target), nil, nil)), markerBinding())
-		assertMarker(t, connectVia(t, proxy, target), pipeline.ErrorKindUpstreamUnverified, "127.0.0.1")
+		resp := connectVia(t, proxy, target)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("status = %d, want 200: the binding's opaque choice must win over fail_closed", resp.StatusCode)
+		}
+		if got := resp.Header.Values("X-Test-Refusal"); len(got) != 0 {
+			t.Errorf("X-Test-Refusal = %q, want none: nothing was refused", got)
+		}
 	})
 	t.Run("upstream_unreachable plain", func(t *testing.T) {
 		proxy := refusalProxy(t, markerBinding(), false, nil)
@@ -322,13 +332,18 @@ func boundBridgedGet(t *testing.T, host string, plugins ...pipeline.Plugin) *htt
 	procs := newFakeProcs(freshProc(100, 1, exeClaude))
 	store := session.New(0, 0, 0)
 	t.Cleanup(store.Close)
-	sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(markerBinding())}, func(s *Server) {
+	b := markerBinding()
+	sc := newBridgeSceneWith(t, store, procs, []func(*http.Server){bindAll(b)}, func(s *Server) {
 		p, err := plugintesting.BuildPipeline(plugins)
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.OutboundPipeline = pipeline.NewHolder(p)
 	})
+	// A bound CONNECT is decrypted only through its binding's Tunnel (#2088).
+	b.intercept = func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+		return sc.boundTunnel(), true
+	}
 	raw, _, cresp := connectAs(t, procs, sc.proxyURL, sc.target, 100)
 	if cresp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d", cresp.StatusCode)

@@ -59,6 +59,16 @@ type bridgeScene struct {
 	// read. refusing holds only the origin's: a client that refuses the bridge's leaf but
 	// completes a tunnelled handshake to the real server.
 	trusting, refusing *x509.CertPool
+	// mint mints leaves from the scene's CA, for a test whose binding intercepts with
+	// its own Tunnel (#2088).
+	mint *tlsbridge.Minter
+}
+
+// boundTunnel is a Tunnel over the scene's own CA, for a test that binds a
+// connection and still wants its CONNECT decrypted: a guest that trusts the
+// bridge CA trusts the tunnel's leaf, and the scene's origin verifies upstream.
+func (sc *bridgeScene) boundTunnel() *fakeTunnel {
+	return &fakeTunnel{cert: sc.mint.GetCertificateForHost, roots: sc.trusting}
 }
 
 func newBridgeScene(t *testing.T, store *session.Store, procs *fakeProcs, configure ...func(*Server)) *bridgeScene {
@@ -83,9 +93,10 @@ func newBridgeSceneWith(t *testing.T, store *session.Store, procs *fakeProcs, ho
 		t.Fatalf("NewUpstreamClient: %v", err)
 	}
 	sc := &bridgeScene{target: strings.TrimPrefix(origin.URL, "https://")}
+	sc.mint = tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})
 	sc.engine = &tlsbridge.Engine{
 		Decision: mustBridgeDecision(t, portOf(sc.target)),
-		Term:     tlsbridge.NewTerminator(tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})),
+		Term:     tlsbridge.NewTerminator(sc.mint),
 		Skip:     tlsbridge.NewSkipSet(),
 		Programs: tlsbridge.NewProgramSkipSet(),
 		Upstream: up,
@@ -99,6 +110,10 @@ func newBridgeSceneWith(t *testing.T, store *session.Store, procs *fakeProcs, ho
 	sc.refusing.AddCert(origin.Certificate())
 	sc.proxyURL, sc.backendURL, _ = newProcessProxy(t, store, procs, func(s *Server) {
 		s.TLSBridge = sc.engine
+		// A bound tunnel's decrypted requests ride the proxy's own client until
+		// T3 gives each Tunnel its own connection (#2088), so that client must
+		// trust the origin.
+		s.Client = up
 		sc.server = s
 		for _, c := range configure {
 			c(s)
