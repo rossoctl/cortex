@@ -832,6 +832,17 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		reason := handshakeFailureReason(gerr)
 		if errors.Is(gerr, tlsbridge.ErrSNIMismatch) {
 			reason = pipeline.TunnelSNIMismatch
+			// The mismatched SNI is the connection's one audit line (#2089): the
+			// CONNECT was answered 200, so no decrypted request Records in its
+			// place. The line says what the handshake refused, not the 200.
+			recordOutcome(r, pipeline.RequestOutcome{
+				Status: http.StatusMisdirectedRequest,
+				Tunnel: true,
+				Code:   pipeline.ErrorKindMisdirectedRequest,
+			})
+			// That 421 is this tunnel's one outcome: the close below must not
+			// add a second one beside it.
+			tl.noRecord = true
 		}
 		tl.open(reason)
 		tl.close(http.StatusOK, &pipeline.EventError{Kind: "tls_handshake", Message: gerr.Error()}, 0, 0)
@@ -1057,7 +1068,8 @@ func clientPort(c net.Conn) string {
 // branch added later cannot be uncovered by forgetting to re-check a flag.
 //
 // skipped means the destination matched SkipHosts, where no plugin ran and there is
-// nothing to attribute an event to: neither row is recorded.
+// nothing to attribute a timeline row to: neither row is recorded. The audit outcome
+// still is, at the close — no wrapper writes a fallback line for this CONNECT.
 type tunnelLog struct {
 	s       *Server
 	pctx    *pipeline.Context
@@ -1162,11 +1174,13 @@ func (t *tunnelLog) close(status int, fail *pipeline.EventError, up, down int64)
 
 // recordSkippedOutcome is close's outcome half for a skip_hosts tunnel: the
 // status its close carries, the bytes it moved, and the dial target — with no
-// open or close row beside them.
+// open or close row beside them. Suppressed where closeLocked suppresses its
+// own: a tunnel whose decrypted requests carry the outcome (noRecord) records
+// none here, so an SNI-mismatch 421 beside a 200 cannot pair.
 func (t *tunnelLog) recordSkippedOutcome(status int, up, down int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed || t.r == nil {
+	if t.closed || t.r == nil || t.noRecord {
 		return
 	}
 	t.closed = true

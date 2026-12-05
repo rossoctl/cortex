@@ -162,12 +162,12 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
     conn is closed unanswered, and Unregister closes those in flight. The
     audit event is written by an answer goroutine once its conn is closed, so
     a slow sink holds answer slots and never the accept loop or Unregister; a
-    conn_cap line can follow Unregister. One event stands for up to 64
-    refusals (`coalesced`). While every answer slot is held, none reports,
-    so the next event carries more. An admission resets the count, and
-    refusals after a burst's last event are reported with the next one. moca
-    emits from its accept path into an async sink and coalesces per second;
-    the suite checks only that an event arrives.
+    conn_cap line can follow Unregister. One event stands for the refusals
+    in the second after it (`coalesced`), moca-egress's per-second
+    coalescing. While every answer slot is held, none reports,
+    so the next event carries more. An admission resets the window, and
+    refusals after a burst's last event are reported with the next one.
+    The suite checks only that an event arrives.
   - **Per-session requests** are one shared counter per sid, separate from
     the session-budget plugin, which counts inference calls. Every plain
     request, CONNECT and bridged (decrypted) request counts, the last through
