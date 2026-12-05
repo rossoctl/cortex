@@ -31,7 +31,7 @@ import (
 //     which reads the raw body, still sees them apart.
 //   - A "value" string whose object names it in a sibling ({"name":"DB_PASSWORD","value":...}, a
 //     Kubernetes env entry or a HAR header; {"type":"password",...}; AWS's "Key"/"Value") takes
-//     that name as its key (pairKey), when the name is short (4 words, 64 bytes). A number
+//     each such name in turn as its key (pairKeys), when the name is short (4 words, 64 bytes). A number
 //     "value" is still read under "value" alone.
 //   - Images, audio and documents are not read. A string is skipped when it sits where binary
 //     data does (skipBinary, a binary data URI) or is 64 KiB or more, AND it is all base64 of a
@@ -68,7 +68,7 @@ func (r *Redactor) JSON(b []byte) ([]byte, JSONStats) {
 		return out, st
 	}
 	j := jsonScan{r: r, st: &st}
-	out, changed := j.document(string(b), 0, "")
+	out, changed := j.document(string(b), 0, nil)
 	if !changed {
 		return b, st
 	}
@@ -91,7 +91,7 @@ func MapJSONStrings(b []byte, fn func(text, key string) string) (out []byte, ok 
 		return b, false
 	}
 	j := jsonScan{st: &JSONStats{Redacted: Stats{}}, mapFn: fn}
-	doc, changed := j.document(string(b), 0, "")
+	doc, changed := j.document(string(b), 0, nil)
 	if !changed {
 		return b, true
 	}
@@ -168,6 +168,8 @@ type container struct {
 	// key is the object key this container is the value of. An array's elements take it as
 	// theirs: in "tokens": ["...", "..."] each value is a token.
 	key string
+	// keys are an array's keys when it takes a document's outer keys (literal.keys).
+	keys []string
 	// typ is the object's "type" value, when it is a short string.
 	typ string
 	// deferred are the string values whose skip depends on typ, which may come after them:
@@ -178,8 +180,8 @@ type container struct {
 	strs  []literal
 	mixed bool
 	// labels are the object's short "name", "key" and "type" string values, and values its
-	// "value" strings, read when it closes with the first label that names a secret as their
-	// key (pairKey).
+	// "value" strings, read when it closes with each label that names a secret as their key in
+	// turn (pairKeys).
 	labels []string
 	values []literal
 	// names are the object's keys as written out, in MapJSONStrings, each with whether it is a
@@ -204,27 +206,88 @@ func isPairLabel(s string) bool {
 	return len(s) <= 64 && len(strings.Fields(s)) <= 4
 }
 
-// pairKey is the first of labels that names a secret, or "".
-func (j *jsonScan) pairKey(labels []string) string {
-	for _, l := range labels {
-		if j.key(l).named {
-			return l
-		}
+// pairKeys are the labels that name a secret, the one whose rule takes the most first, whatever
+// the labels' order: a cookie's name (its value is a list of pairs), then a password's (the widest
+// rule), then another secret word's (token, key), then one only namedSecret checks (a seed
+// phrase, a TOTP seed). Of equal ones, the first. A value is read under each in turn until one
+// finds a secret in it: a single cookie's value is one bare value, not pairs, and its sibling
+// names it ({"name":"auth_token","type":"cookie","value":...}), and a seed phrase under a "token"
+// sibling still gets the seed-phrase check. So the result does not depend on the labels' order.
+//
+// Only the first label of each kind is kept. A kind is everything a value's reading branches on:
+// a cookie's rule (it does not look at the name), or the tier, with namedSecret's check for the
+// name (namedSecretKind) and whether it names an application's own secret (ownedSecretName), which
+// keyedValue falls back to when the tier's own check fails. So "token" and "secret_recovery_phrase"
+// are two kinds, and two labels of one kind read a value the same way. Duplicate keys are valid
+// JSON, so without this an object of n labels and n values would cost n×n (from the bot review).
+// A scalar value is read at most 33 times: the cookie's kind, and 4 tiers × 4 checks × 2. A value
+// that is a JSON document is parsed once, with every key: only its values that take the outer key
+// (its top-level scalars and array elements) try each, so nesting adds to the cost, never
+// multiplies it.
+func (j *jsonScan) pairKeys(labels []string) []string {
+	type ranked struct {
+		label string
+		rank  int
 	}
-	return ""
+	var out []ranked
+	seen := map[int]bool{}
+	for _, l := range labels {
+		if !j.key(l).named {
+			continue
+		}
+		r, kind := 0, 0
+		switch t := nameTier(l); {
+		case isCookieName(l):
+			r, kind = 3, -1 // one kind: a cookie's rule does not look at the name
+		default:
+			switch t {
+			case tierPassword:
+				r = 2
+			case tierSecret, tierKey:
+				r = 1
+			}
+			kind = int(t)*8 + namedSecretKind(l)*2
+			if ownedSecretName(l) {
+				kind++
+			}
+		}
+		if seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		out = append(out, ranked{l, r})
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].rank > out[b].rank })
+	keys := make([]string, len(out))
+	for i, r := range out {
+		keys[i] = r.label
+	}
+	return keys
 }
 
-// literal is a string value in a document: doc[start:end], quotes included, and its key.
+// literal is a string value in a document: doc[start:end], quotes included, and its key. keys,
+// when set, are the keys it is read under in turn, until one redacts it (a sibling label's
+// candidates, or the outer keys of the document it sits in); key is then the first.
 type literal struct {
 	start, end int
 	key        string
+	keys       []string
+}
+
+// keysOf returns the keys l is read under.
+func (l literal) keysOf() []string {
+	if len(l.keys) > 0 {
+		return l.keys
+	}
+	return []string{l.key}
 }
 
 // document scans one valid JSON document and returns it with its secrets replaced, and whether
-// anything changed. outerKey is the key the document sits under, for JSON in a JSON string
-// ({"password":"[\"...\"]"}): its top-level values take it, as an array's elements take theirs.
-func (j *jsonScan) document(doc string, depth int, outerKey string) (string, bool) {
-	repl := j.replacements(doc, depth, outerKey)
+// anything changed. outerKeys are the keys the document sits under, for JSON in a JSON string
+// ({"password":"[\"...\"]"}): its top-level values take them, as an array's elements take
+// theirs. More than one when a sibling label names the value: each is tried in turn.
+func (j *jsonScan) document(doc string, depth int, outerKeys []string) (string, bool) {
+	repl := j.replacements(doc, depth, outerKeys)
 	if len(repl) == 0 {
 		return doc, false
 	}
@@ -243,16 +306,30 @@ func (j *jsonScan) document(doc string, depth int, outerKey string) (string, boo
 // replacements scans one valid JSON document and returns what document replaces in it, sorted by
 // start and not overlapping: each a string literal (or a number) and its encoded replacement.
 // The SSE layer maps them back onto the deltas a streamed tool call's JSON came in.
-func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replacement {
+func (j *jsonScan) replacements(doc string, depth int, outerKeys []string) []replacement {
 	var (
 		repl      []replacement
 		stack     []*container
 		key       string // the key of the value that comes next, in an object
 		expectKey bool
 	)
+	// valueKeys returns the keys the value that comes next is read under: none but valueKey's
+	// in an object, the outer keys at the top level and in the arrays that take them.
+	valueKeys := func() []string {
+		if len(stack) == 0 {
+			return outerKeys
+		}
+		if top := stack[len(stack)-1]; !top.obj {
+			return top.keys
+		}
+		return nil
+	}
 	valueKey := func() string {
 		if len(stack) == 0 {
-			return outerKey
+			if len(outerKeys) == 0 {
+				return ""
+			}
+			return outerKeys[0]
 		}
 		if top := stack[len(stack)-1]; top.obj {
 			return key
@@ -272,7 +349,7 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if len(stack) > 0 {
 				stack[len(stack)-1].mixed = true
 			}
-			stack = append(stack, &container{obj: c == '{', key: valueKey()})
+			stack = append(stack, &container{obj: c == '{', key: valueKey(), keys: valueKeys()})
 			expectKey = c == '{'
 			i++
 		case '}', ']':
@@ -288,10 +365,11 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if !top.obj {
 				repl = j.array(doc, top, depth, repl)
 			}
-			if k := j.pairKey(top.labels); len(top.values) > 0 {
+			if len(top.values) > 0 {
+				keys := j.pairKeys(top.labels)
 				for _, l := range top.values {
-					if k != "" {
-						l.key = k // the name its sibling gives it
+					if len(keys) > 0 {
+						l.key, l.keys = keys[0], keys // the names its siblings give it
 					}
 					repl = j.value(doc, l, depth, repl)
 				}
@@ -309,7 +387,7 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 				i = end
 				continue
 			}
-			l := literal{start: i, end: end, key: valueKey()}
+			l := literal{start: i, end: end, key: valueKey(), keys: valueKeys()}
 			i = end
 			if len(stack) == 0 {
 				repl = j.value(doc, l, depth, repl)
@@ -355,7 +433,11 @@ func (j *jsonScan) replacements(doc string, depth int, outerKey string) []replac
 			if c == '-' || c >= '0' && c <= '9' {
 				// A number under a secret-named key ("password": 12345678) is checked as text would
 				// be. A redacted one becomes a string: the marker is not a number.
-				repl = j.number(doc[start:i], start, valueKey(), repl)
+				keys := valueKeys()
+				if len(keys) == 0 {
+					keys = []string{valueKey()}
+				}
+				repl = j.number(doc[start:i], start, keys, repl)
 			}
 		}
 	}
@@ -399,7 +481,10 @@ func (j *jsonScan) skipped(n int) {
 	j.st.SkippedBinaryBytes += n
 }
 
-// value redacts one string value, adding its replacement to repl when it changed.
+// value redacts one string value, adding its replacement to repl when it changed. A scalar is
+// read under each of its keys in turn until one's rule redacts it (findUnder). A JSON document is parsed once, with
+// all of them as its outer keys (from the review: read under the first only, an array in a string
+// lost the sibling labels' other kinds).
 func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) []replacement {
 	raw := doc[l.start+1 : l.end-1]
 	if isBinaryDataURI(raw) || len(raw) >= minBinaryGuard && isBinaryBase64(raw) {
@@ -408,7 +493,7 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 	}
 	text := decodeJSONString(raw)
 	if depth < maxJSONDepth && looksLikeJSONContainer(text) && json.Valid([]byte(text)) {
-		inner, changed := j.document(text, depth+1, l.key)
+		inner, changed := j.document(text, depth+1, l.keysOf())
 		if changed {
 			repl = append(repl, replacement{l.start, l.end, encodeJSONString(inner)})
 		}
@@ -420,7 +505,7 @@ func (j *jsonScan) value(doc string, l literal, depth int, repl []replacement) [
 		}
 		return repl
 	}
-	edits := j.r.Find(text, j.context(l.key))
+	edits := j.findUnder(text, j.contexts(l.keysOf()))
 	if len(edits) == 0 {
 		return repl
 	}
@@ -480,7 +565,7 @@ func (j *jsonScan) array(doc string, top *container, depth int, repl []replaceme
 	// No key: the array's key, when it names a secret, already makes each element a candidate.
 	joined := j.r.Find(line.String(), Context{})
 	for i, l := range top.strs {
-		edits := j.r.Find(texts[i], j.context(l.key))
+		edits := j.findUnder(texts[i], j.contexts(l.keysOf()))
 		sg := segs[i]
 		for _, e := range joined {
 			// An edit may take the element's quotes with it: they are the line's, not its own.
@@ -630,15 +715,17 @@ func argvTexts(doc string, top *container) []string {
 // number redacts a number literal num at doc[start:] under key, when the key names a secret.
 // A number shorter than any secret under that key can be ("prompt_token_ids": [31337, ...]:
 // "token" is a secret name, but a 5-digit number under it is not one) is not looked at.
-func (j *jsonScan) number(num string, start int, key string, repl []replacement) []replacement {
+func (j *jsonScan) number(num string, start int, keys []string, repl []replacement) []replacement {
 	if j.mapFn != nil {
 		return repl
 	}
-	k := j.key(key)
-	if k.minNum == 0 || len(num) < k.minNum {
-		return repl
+	var ctxs []Context
+	for _, key := range keys {
+		if k := j.key(key); k.minNum > 0 && len(num) >= k.minNum {
+			ctxs = append(ctxs, Context{Key: key})
+		}
 	}
-	edits := j.r.Find(num, Context{Key: key})
+	edits := j.findUnder(num, ctxs)
 	if len(edits) == 0 {
 		return repl
 	}
@@ -646,6 +733,63 @@ func (j *jsonScan) number(num string, start int, key string, repl []replacement)
 		j.st.Redacted[e.Cat]++
 	}
 	return append(repl, replacement{start, start + len(num), encodeJSONString(Apply(num, edits))})
+}
+
+// contexts returns the Contexts of a value read under keys.
+func (j *jsonScan) contexts(keys []string) []Context {
+	ctxs := make([]Context, len(keys))
+	for i, k := range keys {
+		ctxs[i] = j.context(k)
+	}
+	return ctxs
+}
+
+// findUnder returns the edits of text read under the first of ctxs whose key adds to what a
+// read without a key finds, or under the first when none does. So a pattern hit that needs no
+// key (a token pasted after a password) does not end the search before the label whose rule
+// takes the rest (from the review: a cookie label first kept a password a password label beside
+// it redacts). One more read than there are keys, and only when there is more than one.
+func (j *jsonScan) findUnder(text string, ctxs []Context) []Edit {
+	switch len(ctxs) {
+	case 0:
+		return nil
+	case 1:
+		return j.r.Find(text, ctxs[0])
+	}
+	bare := j.r.Find(text, Context{})
+	var first []Edit
+	for i, c := range ctxs {
+		e := j.r.Find(text, c)
+		if addsTo(e, bare) {
+			return e
+		}
+		if i == 0 {
+			first = e
+		}
+	}
+	return first
+}
+
+// addsTo reports whether edits holds one that bare does not. A set, not a scan: a value can hold
+// thousands of edits.
+func addsTo(edits, bare []Edit) bool {
+	if len(edits) > len(bare) {
+		return true
+	}
+	type span struct {
+		start, end int
+		cat        string
+	}
+	have := make(map[span]bool, len(bare))
+	for _, b := range bare {
+		have[span{b.Start, b.End, b.Cat}] = true
+	}
+	for _, e := range edits {
+		if !have[span{e.Start, e.End, e.Cat}] {
+			return true
+		}
+	}
+	return false
 }
 
 // skipKind is what the scanner does with a string value because of where it sits.
