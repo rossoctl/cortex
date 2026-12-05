@@ -83,18 +83,16 @@ func NewEgressHandler(token string, upstream http.RoundTripper) http.Handler {
 		// live response and cut the stream (the praxis e2e cut-stream flake). The
 		// gateway caps the same body at its own limit, so this never buffers more
 		// than the gateway already accepted.
-		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				bodyread.LogError("egress", r, len(body), maxRequestBodySize, err)
-				status, fail := bodyread.Failure(r, maxRequestBodySize, err)
-				refuse(w, r, pipeline.DenyStatus(status, fail.Kind, fail.Message), nil)
-				return
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			bodyread.LogError("egress", r, len(body), maxRequestBodySize, err)
+			status, fail := bodyread.Failure(r, maxRequestBodySize, err)
+			refuse(w, r, pipeline.DenyStatus(status, fail.Kind, fail.Message), nil)
+			return
 		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
 		rp.ServeHTTP(w, r)
 	})
 }
