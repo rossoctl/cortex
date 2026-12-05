@@ -109,6 +109,13 @@ func TestRound6_EverySiblingLabelIsTried(t *testing.T) {
 		{`"name":"session_token"`, `"type":"Set-Cookie"`, tok, tok},
 		{`"name":"password"`, `"type":"Cookie"`, pw, pw},
 		{`"type":"seed_phrase"`, `"name":"token"`, phrase, "absurd abuse"},
+		// From the review of the per-kind bound: a secret word's label beside one that only
+		// namedSecret's fallback reads (a seed phrase's, an application's own secret's).
+		{`"name":"token"`, `"type":"secret_recovery_phrase"`, phrase, "absurd abuse"},
+		{`"name":"token"`, `"type":"Secret Recovery Phrase"`, phrase, "absurd abuse"},
+		{`"name":"api_token"`, `"type":"mnemonic_secret"`, phrase, "absurd abuse"},
+		{`"name":"token"`, `"key":"jwt_secret"`, "correct-horse-battery-staple-xq7", "battery-staple"},
+		{`"name":"auth_token"`, `"key":"SESSION_SECRET"`, "correct-horse-battery-staple-xq7", "battery-staple"},
 	} {
 		for _, in := range []string{
 			`{` + c.a + `,` + c.b + `,"value":"` + c.value + `"}`,

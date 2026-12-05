@@ -147,6 +147,13 @@ var wordSecretOwners = set("jwt", "session", "client", "cookie", "signing", "web
 	"shared", "consumer", "oauth", "auth", "nextauth", "hmac", "encryption", "api", "token", "csrf", "flask",
 	"django", "rails", "express", "master", "refresh", "access", "cron", "admin", "payload")
 
+// ownedSecretName reports that name is an application's own secret's: "secret" after one of
+// wordSecretOwners (JWT_SECRET, session_secret), the names wordMadeSecret reads words under.
+func ownedSecretName(name string) bool {
+	parts := splitName(name)
+	return len(parts) >= 2 && parts[len(parts)-1] == "secret" && wordSecretOwners[parts[len(parts)-2]]
+}
+
 // digestWords, as a secret name's last word, name a digest, an id or a version of the secret,
 // not the secret itself.
 var digestWords = set("hash", "hashes", "hashed", "sha", "sha1", "sha256", "sha384", "sha512", "md5", "checksum",
@@ -963,8 +970,7 @@ func mnemonicWords(v string) bool {
 // "secret", "existingSecret", "tlsSecret" or "vault_secret" names a Kubernetes or a vault
 // object ("my-release-postgresql", "ingress-nginx-tls-prod"), which reads the same.
 func wordMadeSecret(name, v string) bool {
-	parts := splitName(name)
-	if len(parts) < 2 || parts[len(parts)-1] != "secret" || !wordSecretOwners[parts[len(parts)-2]] || len(v) < 20 {
+	if !ownedSecretName(name) || len(v) < 20 {
 		return false
 	}
 	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '.' })
