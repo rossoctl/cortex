@@ -852,6 +852,16 @@ func (a *interceptAnswer) WriteHeader(code int) {
 	a.ResponseWriter.WriteHeader(code)
 }
 
+// Write records the implicit 200 net/http answers when a binding writes a body
+// without a WriteHeader: the answer is already on the wire, so the caller must
+// not write anything after it.
+func (a *interceptAnswer) Write(p []byte) (int, error) {
+	if a.status == 0 {
+		a.status = http.StatusOK
+	}
+	return a.ResponseWriter.Write(p)
+}
+
 // tunnelKey carries a bound tunnel and its one-connection upstream client on
 // the context of each request the tunnel decrypts. serveOutbound reads them
 // back (#2088).
@@ -869,16 +879,6 @@ func withTunnel(ctx context.Context, t Tunnel, client *http.Client) context.Cont
 func tunnelFrom(ctx context.Context) (Tunnel, *http.Client, bool) {
 	v, ok := ctx.Value(tunnelKey{}).(tunnelCtx)
 	return v.t, v.client, ok
-}
-
-// Write records the implicit 200 net/http answers when a binding writes a body
-// without a WriteHeader: the answer is already on the wire, so the caller must
-// not write anything after it.
-func (a *interceptAnswer) Write(p []byte) (int, error) {
-	if a.status == 0 {
-		a.status = http.StatusOK
-	}
-	return a.ResponseWriter.Write(p)
 }
 
 // TunnelFrom reports the intercepted tunnel the request arrived on, when it
