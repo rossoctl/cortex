@@ -78,6 +78,19 @@ func TestIdentity_ASpacedWindowsAccount(t *testing.T) {
 			t.Errorf("%s -> %s: want %s in the path and in prose", c.in, out, p)
 		}
 	}
+	// From the review of that fix: with every account name read before the home rule, an account
+	// named "home" took the root of "/home/bobsmith/" and the home rule no longer saw bobsmith;
+	// and a folder merely shaped like a pseudonym was kept as if it were one.
+	for _, c := range []struct{ user, in, leak string }{
+		{"home", `{"cwd":"/home/bobsmith/src"}`, "bobsmith"},
+		{"users", `{"cwd":"C:\\Users\\bobsmith\\src"}`, "bobsmith"},
+		{"nobodyhere", `{"cwd":"/home/user-deadbeef/src"}`, "deadbeef"},
+	} {
+		idn := identityFor(t, IdentityConfig{Users: []string{c.user}})
+		if out := string(idn.apply([]byte(c.in), map[string]int{})); strings.Contains(out, c.leak) {
+			t.Errorf("%s (user %q) -> %s: %q survived", c.in, c.user, out, c.leak)
+		}
+	}
 }
 
 // From the bot review: a user or host name that is all hex ("ed", "abc", "1234", "cafe") gave a
