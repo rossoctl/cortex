@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/tlsbridge"
@@ -28,9 +29,12 @@ import (
 // credServer is a fake credential control plane: an httptest TLS server that
 // records the last request and answers what the test armed.
 type credServer struct {
-	srv      *httptest.Server
-	caFile   string
-	token    string
+	srv    *httptest.Server
+	caFile string
+	token  string
+	// mu guards the fields below: the handler runs on its own goroutine,
+	// and one handler can still be running when the test reads or re-arms.
+	mu       sync.Mutex
 	gotReq   *http.Request
 	gotBody  map[string]string
 	gotToken string
@@ -45,12 +49,15 @@ func newCredServer(t *testing.T) *credServer {
 		if err != nil {
 			t.Errorf("read request: %v", err)
 		}
+		cs.mu.Lock()
 		cs.gotReq = r
 		cs.gotBody = map[string]string{}
 		_ = json.Unmarshal(body, &cs.gotBody)
 		cs.gotToken = r.Header.Get("Authorization")
-		if cs.reply != nil {
-			cs.reply(w, r)
+		reply := cs.reply
+		cs.mu.Unlock()
+		if reply != nil {
+			reply(w, r)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -93,7 +100,21 @@ func (cs *credServer) client(t *testing.T, mutate func(*CredentialSettings)) *Cr
 }
 
 func (cs *credServer) armOK(reply string) {
-	cs.reply = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, reply) }
+	cs.setReply(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, reply) })
+}
+
+// setReply arms the answer; the handler reads it under mu.
+func (cs *credServer) setReply(f func(w http.ResponseWriter, r *http.Request)) {
+	cs.mu.Lock()
+	cs.reply = f
+	cs.mu.Unlock()
+}
+
+// last returns the last request the server took.
+func (cs *credServer) last() (*http.Request, map[string]string, string) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.gotReq, cs.gotBody, cs.gotToken
 }
 
 const okReply = `{"subject":"sbj-1","ttlSeconds":42,"credentials":[
@@ -111,14 +132,15 @@ func TestCredLookupRequestShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cs.gotReq.Method != "POST" || cs.gotReq.URL.Path != "/v1/egress/credential" {
-		t.Errorf("request = %s %s, want POST /v1/egress/credential", cs.gotReq.Method, cs.gotReq.URL.Path)
+	gotReq, gotBody, gotToken := cs.last()
+	if gotReq.Method != "POST" || gotReq.URL.Path != "/v1/egress/credential" {
+		t.Errorf("request = %s %s, want POST /v1/egress/credential", gotReq.Method, gotReq.URL.Path)
 	}
-	if cs.gotBody["sandbox"] != "sess-1" || cs.gotBody["host"] != "api.test" {
-		t.Errorf("body = %v, want sandbox=sess-1 host=api.test", cs.gotBody)
+	if gotBody["sandbox"] != "sess-1" || gotBody["host"] != "api.test" {
+		t.Errorf("body = %v, want sandbox=sess-1 host=api.test", gotBody)
 	}
-	if cs.gotToken != "Bearer "+cs.token {
-		t.Errorf("authorization = %q, want the token file contents", cs.gotToken)
+	if gotToken != "Bearer "+cs.token {
+		t.Errorf("authorization = %q, want the token file contents", gotToken)
 	}
 	if ttl != 42*time.Second {
 		t.Errorf("ttl = %v, want 42s", ttl)
@@ -178,8 +200,8 @@ func TestCredClientTokenFileReadOnce(t *testing.T) {
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err != nil {
 		t.Fatalf("second lookup: %v", err)
 	}
-	if cs.gotToken != "Bearer "+cs.token {
-		t.Errorf("authorization = %q, want the first read", cs.gotToken)
+	if _, _, gotToken := cs.last(); gotToken != "Bearer "+cs.token {
+		t.Errorf("authorization = %q, want the first read", gotToken)
 	}
 
 	if _, err := NewCredClient(CredentialSettings{URL: "https://creds.test", TokenFile: filepath.Join(t.TempDir(), "missing")}); err == nil {
@@ -192,10 +214,10 @@ func TestCredClientTokenFileReadOnce(t *testing.T) {
 func TestCredLookupNotFound(t *testing.T) {
 	cs := newCredServer(t)
 	c := cs.client(t, nil)
-	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
+	cs.setReply(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"error":"no_credential"}`)
-	}
+	})
 	creds, _, err := c.Lookup(context.Background(), "s", "h.test")
 	var nf *NotFound
 	if !errors.As(err, &nf) || creds != nil {
@@ -208,39 +230,39 @@ func TestCredLookupNotFound(t *testing.T) {
 	for _, tc := range []struct{ in, want time.Duration }{
 		{1 * time.Second, 5 * time.Second}, {301 * time.Second, 300 * time.Second}, {77 * time.Second, 77 * time.Second},
 	} {
-		cs.reply = func(w http.ResponseWriter, _ *http.Request) {
+		cs.setReply(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprintf(w, `{"error":"no_credential","ttlSeconds":%d}`, int(tc.in/time.Second))
-		}
+		})
 		if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 			t.Fatal("want not-found")
 		} else if e, ok := err.(*NotFound); !ok || e.TTL != tc.want {
 			t.Errorf("ttlSeconds=%v: ttl = %v, want %v", tc.in, e.TTL, tc.want)
 		}
 	}
-	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
+	cs.setReply(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"error":"sandbox_not_found"}`)
-	}
+	})
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Fatal("want not-found")
 	} else if e, ok := err.(*NotFound); !ok || e.TTL != 5*time.Second {
 		t.Errorf("sandbox_not_found: ttl = %v, want 5s", e.TTL)
 	}
-	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
+	cs.setReply(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"error":"sandbox_not_found","ttlSeconds":9}`)
-	}
+	})
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Fatal("want not-found")
 	} else if e, ok := err.(*NotFound); !ok || e.TTL != 9*time.Second {
 		t.Errorf("sandbox_not_found ttlSeconds=9: ttl = %v", e.TTL)
 	}
 	for _, bad := range []string{`{"error":"other"}`, `not json`, ``} {
-		cs.reply = func(w http.ResponseWriter, _ *http.Request) {
+		cs.setReply(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, bad)
-		}
+		})
 		if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil || errors.As(err, &nf) {
 			t.Errorf("404 body %q: err = %v, want a plain error", bad, err)
 		}
@@ -297,13 +319,13 @@ func TestCredClientHardening(t *testing.T) {
 	}
 
 	// No redirects.
-	cs.reply = func(w http.ResponseWriter, r *http.Request) {
+	cs.setReply(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/egress/credential" {
 			http.Redirect(w, r, "/elsewhere", http.StatusFound)
 			return
 		}
 		_, _ = io.WriteString(w, okReply)
-	}
+	})
 	c = cs.client(t, nil)
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Error("redirect followed, want refused")
@@ -311,10 +333,10 @@ func TestCredClientHardening(t *testing.T) {
 	cs.armOK(okReply)
 
 	// A reply past 1 MiB is an error, not a parse of a truncated body.
-	cs.reply = func(w http.ResponseWriter, _ *http.Request) {
+	cs.setReply(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"padding":"%s"}`, strings.Repeat("x", 1<<20+64))
-	}
+	})
 	c = cs.client(t, nil)
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Error("oversized reply: want an error")
@@ -326,7 +348,7 @@ func TestCredClientHardening(t *testing.T) {
 	// a bounded client; the assertion is the error, not the elapsed time.
 	c = cs.client(t, func(s *CredentialSettings) { s.Timeout = 50 * time.Millisecond })
 	block := make(chan struct{})
-	cs.reply = func(_ http.ResponseWriter, _ *http.Request) { <-block }
+	cs.setReply(func(_ http.ResponseWriter, _ *http.Request) { <-block })
 	t.Cleanup(func() { close(block) })
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Error("slow server: want a timeout error")
@@ -347,7 +369,7 @@ func TestCredClientHardening(t *testing.T) {
 	}
 
 	// A non-200, non-404 status is an error.
-	cs.reply = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	cs.setReply(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
 	if _, _, err := c.Lookup(context.Background(), "s", "h.test"); err == nil {
 		t.Error("500: want an error")
 	}
