@@ -810,11 +810,13 @@ func TestIntercept_NonTLSFirstByteEndsConnection(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(origin.Certificate())
 	tun, _ := newTunnelFor(t, roots)
+	outcomes := make(chan pipeline.RequestOutcome, 4)
 	b := &testBinding{
 		c: pipeline.Caller{SessionID: "vm-1"},
 		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
 			return tun, true
 		},
+		record: func(o pipeline.RequestOutcome) { outcomes <- o },
 	}
 	proxyURL := interceptProxy(t, store, b, nil)
 	target := strings.TrimPrefix(origin.URL, "https://")
@@ -832,6 +834,13 @@ func TestIntercept_NonTLSFirstByteEndsConnection(t *testing.T) {
 	}, "a refused-non-tls tunnel row under vm-1")
 	if n := hits.Load(); n != 0 {
 		t.Errorf("the origin served %d requests, want none", n)
+	}
+	// The CONNECT's one outcome (#2089): the non-TLS close records it. Arming
+	// noRecord before the hijack dropped it (round-2 review); the read blocks
+	// until the close's record lands, and go test's -timeout ends a hang.
+	o := <-outcomes
+	if o.Status != http.StatusOK || !o.Tunnel {
+		t.Errorf("Record outcome = %+v, want {Status 200, Tunnel true}", o)
 	}
 }
 
