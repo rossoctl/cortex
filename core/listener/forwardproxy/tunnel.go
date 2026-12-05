@@ -3,7 +3,6 @@ package forwardproxy
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -797,9 +796,10 @@ func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipel
 		return
 	}
 	markBridged(tl)
-	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uconn), s.BridgedIdleTimeout)
-	// Until T3 gives the tunnel its own upstream client, the one handshaked
-	// connection lives on the tunnel context; close it when serving ends.
+	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl), s.BridgedIdleTimeout)
+	// The verify connection carries no request: until #2088 gives the tunnel its
+	// own upstream connection, a decrypted request rides one of the proxy's own
+	// clients (s.Client, or the bridge's when the request is bridge-marked).
 	_ = uconn.Close()
 	tl.finish()
 }
@@ -826,25 +826,6 @@ func (a *interceptAnswer) Write(p []byte) (int, error) {
 		a.status = http.StatusOK
 	}
 	return a.ResponseWriter.Write(p)
-}
-
-// tunnelKey carries a bound tunnel and its one handshaked upstream connection on
-// the context of each request the tunnel decrypts. T3's serveOutbound reads them
-// back (#2088).
-type tunnelKey struct{}
-
-type tunnelCtx struct {
-	t        Tunnel
-	upstream *tls.Conn
-}
-
-func withTunnel(ctx context.Context, t Tunnel, upstream *tls.Conn) context.Context {
-	return context.WithValue(ctx, tunnelKey{}, tunnelCtx{t: t, upstream: upstream})
-}
-
-func tunnelFrom(ctx context.Context) (Tunnel, *tls.Conn, bool) {
-	v, ok := ctx.Value(tunnelKey{}).(tunnelCtx)
-	return v.t, v.upstream, ok
 }
 
 // enableKeepalive turns on TCP keepalive with a 30s probe interval on
