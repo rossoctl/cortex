@@ -42,13 +42,13 @@ type vmBinding struct {
 	live    sync.WaitGroup // in-flight request wrappers
 }
 
-func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests, creds *CredCache, itls *interceptTLS) *vmBinding {
+func newVMBinding(fp *forwardproxy.Server, sink AuditSink, vmID, sid string, ln net.Listener, maxConns int, idle time.Duration, requests *sessionRequests, creds *CredCache, itls *interceptTLS, now func() time.Time) *vmBinding {
 	b := &vmBinding{
 		vmID: vmID, sid: sid,
 		inner: fp.Handler(), sink: sink,
 		requests: requests, creds: creds, itls: itls,
 	}
-	b.ln = newTrackedListener(ln, maxConns, idle, b.refuseConn)
+	b.ln = newTrackedListener(ln, maxConns, idle, b.refuseConn, now)
 	// ReadHeaderTimeout matches bootstrap's (also gosec G112). Together with
 	// IdleTimeout it frees the conn slot of a guest that drips headers or parks
 	// idle connections.
