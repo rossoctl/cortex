@@ -2,8 +2,10 @@ package forwardproxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,6 +57,9 @@ type fakeTunnel struct {
 	roots    *x509.CertPool
 	outbound atomic.Int32
 	refuse   func(w http.ResponseWriter, r *http.Request)
+	// inject, when set, is what Outbound sets on the request, standing in
+	// for a driver's credential headers.
+	inject map[string]string
 }
 
 func (f *fakeTunnel) TLS() pipeline.TunnelTLS {
@@ -70,6 +76,9 @@ func (f *fakeTunnel) Outbound(w http.ResponseWriter, r *http.Request) (any, bool
 	if f.refuse != nil {
 		f.refuse(w, r)
 		return nil, false
+	}
+	for name, value := range f.inject {
+		r.Header.Set(name, value)
 	}
 	return nil, true
 }
@@ -695,5 +704,98 @@ func TestIntercept_NonTLSFirstByteEndsConnection(t *testing.T) {
 	}, "a refused-non-tls tunnel row under vm-1")
 	if n := hits.Load(); n != 0 {
 		t.Errorf("the origin served %d requests, want none", n)
+	}
+}
+
+// headerSnoop is a plugin that keeps a copy of every request header set it
+// saw, standing in for every recorder.
+type headerSnoop struct {
+	mu  sync.Mutex
+	saw []http.Header
+}
+
+func (*headerSnoop) Name() string                              { return "header-probe" }
+func (*headerSnoop) Capabilities() pipeline.PluginCapabilities { return pipeline.PluginCapabilities{} }
+
+func (p *headerSnoop) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	p.mu.Lock()
+	p.saw = append(p.saw, pctx.Headers.Clone())
+	p.mu.Unlock()
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+func (*headerSnoop) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// A header the tunnel's Outbound sets must never reach a plugin or the session
+// store's rows: Outbound runs after the pipeline and every recorder, so the
+// injected credential stays between the tunnel and the upstream (review focus
+// 3 of plan #2088). The origin does see the header — that is the control that
+// pins the injection ran.
+func TestIntercept_OutboundHeaderNeverReachesAPluginOrTheRows(t *testing.T) {
+	const headerName = "X-Test-Cred"
+	const headerValue = "sekrit-cred-value"
+	var originSaw atomic.Value
+	origin := newInterceptOrigin(t, func(w http.ResponseWriter, r *http.Request) {
+		originSaw.Store(r.Header.Get(headerName))
+		_, _ = w.Write([]byte("ok"))
+	})
+	store := session.New(0, 0, 0)
+	defer store.Close()
+	tun, guestRoots := newTunnelFor(t, origin.roots)
+	tun.inject = map[string]string{headerName: headerValue}
+	b := &testBinding{
+		c: pipeline.Caller{SessionID: "vm-1"},
+		intercept: func(_ http.ResponseWriter, _ *http.Request, _ string, _ int, _ string) (pipeline.Tunnel, bool) {
+			return tun, true
+		},
+	}
+	probe := &headerSnoop{}
+	proxyURL := interceptProxy(t, store, b, func(s *Server) {
+		p, err := plugintesting.BuildPipeline([]pipeline.Plugin{probe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.OutboundPipeline = pipeline.NewHolder(p)
+	})
+
+	raw, _, resp := interceptConnect(t, proxyURL, strings.TrimPrefix(origin.url, "https://"))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := guestTLS(t, raw, guestRoots, "127.0.0.1")
+	r := guestGet(t, tc, origin.url+"/x")
+	body, _ := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if r.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("decrypted answer = %d %q, want 200 ok", r.StatusCode, body)
+	}
+
+	// Control: the header reached the origin, so the injection ran.
+	if got, _ := originSaw.Load().(string); got != headerValue {
+		t.Fatalf("the origin saw %q, want the injected %q: the injection never ran", got, headerValue)
+	}
+	// The plugin saw the request, but never the header.
+	probe.mu.Lock()
+	saw := slices.Clone(probe.saw)
+	probe.mu.Unlock()
+	if len(saw) == 0 {
+		t.Fatal("the plugin saw no request; the probe never ran")
+	}
+	for i, h := range saw {
+		if got := h.Get(headerName); got != "" {
+			t.Errorf("the plugin's copy of request %d holds %s: %q", i, headerName, got)
+		}
+	}
+	// No recorded row holds the header name or its value.
+	for _, e := range store.View("vm-1").Events {
+		row, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(row), headerName) || strings.Contains(string(row), headerValue) {
+			t.Errorf("a recorded row holds the injected header: %s", row)
+		}
 	}
 }
