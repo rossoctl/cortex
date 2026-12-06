@@ -120,14 +120,16 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 // one entry point for the choice (lifecycle.CompactionSource.For) rather than a Cortex port of the
 // proxy's compactionPointFor (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
 //
-// LEARNED (context-guru#1629). LearnStore is the plugin's store and Route names the provider and
-// the wire, so the library may use a point it learned from the client's own compactions.
-// finishEngine writes that point (lifecycle.Fin.Learn). The key is the library's own, so the read
-// and the write cannot differ.
+// LOCAL INSTALL ONLY (context-guru#1629). A local install has one user, so it learns and reads two
+// things. LearnStore is the plugin's store and Route names the provider and the wire, so the
+// library may use a point it learned from the client's own compactions. finishEngine writes that
+// point (lifecycle.Fin.Learn). The key is the library's own, so the read and the write cannot
+// differ. UserSettings is true and Settings holds the ClaudeReader (re-reads at most every 5
+// minutes).
 //
-// USER SETTINGS. UserSettings is true on a local install only, and Settings then holds the
-// ClaudeReader (re-reads at most every 5 minutes). A hosted Cortex has no access to the user's
-// settings file, so it keeps false. Bob's and Codex's settings are not read here.
+// A hosted Cortex does neither. Its one store per process is shared by every user, so a learned
+// point would mix their clients. It has no access to the user's settings file either. It keeps
+// the assumed point. Bob's and Codex's settings are not read here.
 func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
 	inf := pctx.Extensions.Inference
 	if inf == nil || inf.Model == "" {
@@ -139,14 +141,14 @@ func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Con
 }
 
 // compactionSource is the library's CompactionSource for this request: the operator's window
-// table, the plugin's store for learned points, and, on a local install only, the user's Claude
+// table and, on a local install only, the plugin's store for learned points and the user's Claude
 // Code settings.
 func (p *ContextGuru) compactionSource(pctx *pipeline.Context) lifecycle.CompactionSource {
 	provider, _ := dialectFor(pctx.Path)
-	src := lifecycle.CompactionSource{
-		Operator:   p.windows,
-		LearnStore: p.store,
-		Route:      lifecycle.LearnRoute(string(provider), pctx.Path),
+	src := lifecycle.CompactionSource{Operator: p.windows}
+	if p.localInstall {
+		src.LearnStore = p.store
+		src.Route = lifecycle.LearnRoute(string(provider), pctx.Path)
 	}
 	if p.localInstall && p.claudeReader != nil {
 		src.UserSettings = true
@@ -184,7 +186,7 @@ const cgLearnStateKey = "context-guru-learn"
 // this plugin received it.
 func (p *ContextGuru) noteLearn(pctx *pipeline.Context, body []byte) {
 	inf := pctx.Extensions.Inference
-	if inf == nil || inf.Model == "" {
+	if !p.localInstall || inf == nil || inf.Model == "" {
 		return
 	}
 	provider, _ := dialectFor(pctx.Path)
