@@ -391,3 +391,36 @@ func TestPingClientUsesTheEnvironmentProxyOffALocalInstall(t *testing.T) {
 		t.Fatal("ping client off a local install ignores HTTPS_PROXY; a mandatory egress proxy is bypassed")
 	}
 }
+
+// An upstream served under a base path (/anthropic/v1/messages): a library call sends its own
+// API path, and Do must put the held prefix before it (rossoctl/cortex#2409).
+func TestDoKeepsTheUpstreamBasePath(t *testing.T) {
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/anthropic/v1/messages" {
+			http.NotFound(w, r)
+			return
+		}
+		hits = append(hits, r.URL.Path)
+	}))
+	defer srv.Close()
+	d := newCortexDispatcher(newPingClient(true))
+	ref := d.holdAt("http", stripScheme(srv.URL), basePathOf("/anthropic/v1/messages"), http.Header{})
+	// A library call sends the bare API path; a ping sends the incoming path with its prefix.
+	for _, path := range []string{"/v1/messages", "/anthropic/v1/messages"} {
+		resp, err := d.Do(context.Background(), dispatch.Request{Ref: ref, Path: path, Body: []byte("{}")})
+		if err != nil || resp.Status != 200 {
+			t.Fatalf("Do(%s) = %d, %v; want 200", path, resp.Status, err)
+		}
+	}
+	if len(hits) != 2 {
+		t.Fatalf("route reached %d times, want 2", len(hits))
+	}
+	// No prefix: the URL stays as it was.
+	if got := joinBasePath(basePathOf("/v1/messages"), "/v1/messages"); got != "/v1/messages" {
+		t.Fatalf("no-prefix path = %q", got)
+	}
+	if basePathOf("/weird") != "" {
+		t.Fatal("unknown suffix must give no base path")
+	}
+}
