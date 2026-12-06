@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,7 +42,10 @@ type cortexDispatcher struct {
 
 type heldTarget struct {
 	scheme, host string
-	auth         []heldHeader
+	// basePath is the upstream's path prefix before the provider's API path ("/anthropic" for
+	// "/anthropic/v1/messages"), "" when there is none. Do puts it before a library path.
+	basePath string
+	auth     []heldHeader
 	// authBeta is the oauth-* subset of the request's own Anthropic-Beta header
 	// (tooldefer.AuthBetas), held alongside the credential so Do can set it on a call this
 	// dispatcher makes on that credential's behalf. cheapmodel.Anthropic's own headers
@@ -93,6 +97,11 @@ func newPingClient(local bool) *http.Client {
 // hold captures the upstream and the credential a finished request carried, masked, and returns
 // the Ref the keeper gives back to Do and Release.
 func (d *cortexDispatcher) hold(scheme, host string, reqHeaders http.Header) dispatch.Ref {
+	return d.holdAt(scheme, host, "", reqHeaders)
+}
+
+// holdAt is hold with the upstream's base path (see basePathOf).
+func (d *cortexDispatcher) holdAt(scheme, host, basePath string, reqHeaders http.Header) dispatch.Ref {
 	var auth []heldHeader
 	for _, name := range authHeaderNames {
 		for _, v := range reqHeaders.Values(name) {
@@ -109,7 +118,7 @@ func (d *cortexDispatcher) hold(scheme, host string, reqHeaders http.Header) dis
 	defer d.mu.Unlock()
 	d.next++
 	ref := dispatch.Ref("cortex:" + strconv.FormatUint(d.next, 10))
-	d.held[ref] = heldTarget{scheme: scheme, host: host, auth: auth, authBeta: authBeta}
+	d.held[ref] = heldTarget{scheme: scheme, host: host, basePath: basePath, auth: auth, authBeta: authBeta}
 	return ref
 }
 
@@ -153,7 +162,7 @@ func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 	// The body is a private copy that we wipe when the transport closes it: the core zeroizes
 	// req.Body once Do returns, and the transport may still be reading it then.
 	body := newWipeReader(req.Body)
-	hreq, err := http.NewRequestWithContext(ctx, method, h.scheme+"://"+h.host+req.Path, body)
+	hreq, err := http.NewRequestWithContext(ctx, method, h.scheme+"://"+h.host+joinBasePath(h.basePath, req.Path), body)
 	if err != nil {
 		body.Close()
 		return dispatch.Response{}, err
@@ -255,4 +264,25 @@ func newWipeReader(b []byte) *wipeReader {
 func (w *wipeReader) Close() error {
 	w.once.Do(func() { credZero(w.buf) })
 	return nil
+}
+
+// basePathOf is the incoming path minus the provider's API path: "/anthropic/v1/messages" gives
+// "/anthropic". It is "" when the path has no prefix or ends in no known API path, so an unknown
+// shape keeps the old URL (fail open).
+func basePathOf(path string) string {
+	for _, s := range inferencePaths {
+		if strings.HasSuffix(path, s) {
+			return strings.TrimSuffix(path, s)
+		}
+	}
+	return ""
+}
+
+// joinBasePath puts base before a library path. A path that already starts with base (a ping
+// replays the incoming path, prefix included) stays as it is.
+func joinBasePath(base, path string) string {
+	if base == "" || path == base || strings.HasPrefix(path, base+"/") {
+		return path
+	}
+	return base + path
 }
