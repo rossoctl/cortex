@@ -44,6 +44,7 @@ import (
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/components/offload"    // also registers the offload components
 	_ "github.com/rossoctl/context-guru/components/reformat" // register reformat components
@@ -316,6 +317,8 @@ type ContextGuru struct {
 	// decides where the session state is kept (attachStateDB) and whether the model calls bypass
 	// HTTPS_PROXY (localModelTransport).
 	localInstall bool
+	// claudeReader reads the user's Claude Code settings on a local install; nil elsewhere.
+	claudeReader *compactionpoint.ClaudeReader
 	rates        pricing.Resolver
 	// acct is the process's accountant host, nil when accounting is off. Keep-alive pings are
 	// accounted through it (ping.go).
@@ -524,6 +527,10 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	}
 	p.store = cfg.NewStore()
 	p.windows = buildWindows(p.cfg.ContextWindow, p.localInstall)
+	p.claudeReader = nil
+	if p.localInstall {
+		p.claudeReader = newClaudeReader()
+	}
 	// Per-process random value, not a constant: outbound headers are the
 	// agent's own request, and a caller who can set headers must not be able
 	// to switch context-guru off by setting them.

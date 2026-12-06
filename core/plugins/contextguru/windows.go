@@ -2,7 +2,9 @@ package contextguru
 
 import (
 	"context"
+	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -123,9 +125,9 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 // finishEngine writes that point (lifecycle.Fin.Learn). The key is the library's own, so the read
 // and the write cannot differ.
 //
-// UserSettings is false: Cortex does not read a client's own settings files (Claude Code's
-// settings.json, Bob's, Codex's config.toml) the way a local context-guru proxy install does, so
-// there is no Settings/BobWindow to pass either.
+// USER SETTINGS. UserSettings is true on a local install only, and Settings then holds the
+// ClaudeReader (re-reads at most every 5 minutes). A hosted Cortex has no access to the user's
+// settings file, so it keeps false. Bob's and Codex's settings are not read here.
 func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
 	inf := pctx.Extensions.Inference
 	if inf == nil || inf.Model == "" {
@@ -137,7 +139,8 @@ func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Con
 }
 
 // compactionSource is the library's CompactionSource for this request: the operator's window
-// table and the plugin's store for learned points.
+// table, the plugin's store for learned points, and, on a local install only, the user's Claude
+// Code settings.
 func (p *ContextGuru) compactionSource(pctx *pipeline.Context) lifecycle.CompactionSource {
 	provider, _ := dialectFor(pctx.Path)
 	src := lifecycle.CompactionSource{
@@ -145,7 +148,27 @@ func (p *ContextGuru) compactionSource(pctx *pipeline.Context) lifecycle.Compact
 		LearnStore: p.store,
 		Route:      lifecycle.LearnRoute(string(provider), pctx.Path),
 	}
+	if p.localInstall && p.claudeReader != nil {
+		src.UserSettings = true
+		src.Settings = compactionpoint.Settings{ClaudeReader: p.claudeReader}
+	}
 	return src
+}
+
+// newClaudeReader is the settings reader of a local install: the process env, the user's home and
+// os.Open. The library does the reading, the file order and the 5-minute gate. It reads the env of
+// the Cortex process, not of a Claude Code session.
+func newClaudeReader() *compactionpoint.ClaudeReader {
+	home, _ := os.UserHomeDir() // no home: the library reads env and managed files only
+	return &compactionpoint.ClaudeReader{Getenv: os.Getenv, Home: home, Open: osOpen}
+}
+
+func osOpen(path string) (fs.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // cgLearn holds, on pctx, what finishEngine needs to learn the client's compaction point: whether

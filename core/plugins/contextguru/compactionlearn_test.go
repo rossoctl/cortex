@@ -3,6 +3,8 @@ package contextguru
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/rossoctl/context-guru/compactionpoint"
@@ -63,5 +65,55 @@ func TestLearn_NoCompactionLearnsNothing(t *testing.T) {
 	}
 	if _, src := pointNow(p); src == string(compactionpoint.Learned) {
 		t.Fatalf("source = %q with no compaction seen, want a point that is not learned", src)
+	}
+}
+
+// claudeSettingsHome gives a home with a Claude Code settings file that pins a 1M window, and
+// keeps the test's env free of the client's own overrides.
+func claudeSettingsHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(home, ".claude", "settings.json")
+	if err := os.WriteFile(file, []byte(`{"autoCompactWindow": 1000000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	for _, k := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"} {
+		t.Setenv(k, "")
+	}
+}
+
+func configuredInstall(t *testing.T, local bool) *ContextGuru {
+	t.Helper()
+	p := New()
+	p.SetLocalInstall(local)
+	if err := p.Configure([]byte(`{` + offline + `}}`)); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	return p
+}
+
+// A local install reads the user's Claude Code settings: a 1M pin puts C near 967k.
+func TestSettings_ALocalInstallReadsTheClaudeSettings(t *testing.T) {
+	claudeSettingsHome(t)
+	point, src := pointNow(configuredInstall(t, true))
+	if src != string(compactionpoint.Configured) || point < 900_000 {
+		t.Fatalf("local: compactionPointFor = (%d, %q), want a configured point near 967000", point, src)
+	}
+}
+
+// A hosted install has no access to the user's file, so the same file changes nothing.
+func TestSettings_AHostedInstallDoesNotReadThem(t *testing.T) {
+	claudeSettingsHome(t)
+	p := configuredInstall(t, false)
+	if p.claudeReader != nil {
+		t.Fatal("a hosted install built a settings reader")
+	}
+	point, src := pointNow(p)
+	if src == string(compactionpoint.Configured) || point > 500_000 {
+		t.Fatalf("hosted: compactionPointFor = (%d, %q), want the assumed point near 367000", point, src)
 	}
 }
