@@ -306,14 +306,14 @@ func (c *Client) ContentLabels(ctx context.Context, sessions []string, since str
 }
 
 // ContentExportLabelsTrailer is the trailer a content export ends on: the labelled sessions and
-// whether the gateway check was on (ExportLabels).
+// which label checks were on (ExportLabels).
 const ContentExportLabelsTrailer = "Cortex-Export-Labels"
 
 // ExportLabels is the content export's label summary: each labelled session's labels, and
-// whether any approved gateway was listed. Truncated says Sessions holds only some of them;
-// TruncatedSessions counts the exported sessions whose oldest calls the export does not hold.
+// whether any marking and any client name was listed. Truncated says Sessions holds only some of
+// them; TruncatedSessions counts the exported sessions whose oldest calls the export does not
+// hold.
 type ExportLabels struct {
-	GatewayCheck      bool                `json:"gatewayCheck"`
 	MarkerCheck       bool                `json:"markerCheck"`
 	ClientCheck       bool                `json:"clientCheck"`
 	Labelled          int                 `json:"labelled"`

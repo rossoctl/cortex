@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,27 +18,25 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// THE LABELS. A line is labelled when its call went to a host outside the approved gateways, or
-// its content holds a confidentiality marking or a client's name; when an import wrote it (a
-// transcript read from disk, not traffic Cortex saw: imported); or when its session is longer
-// than the export reads, so its oldest calls are not in the export (truncated). A label says which
-// check matched and never what it matched, and nothing is left out because of one: whoever builds
-// a dataset from the export decides what a label means. A session is labelled when any of its
-// lines is (Stats.LabelledSessions).
+// THE LABELS. A line is labelled when its content holds a confidentiality marking or a client's
+// name; when an import wrote it (a transcript read from disk, not traffic Cortex saw: imported);
+// or when its session is longer than the export reads, so its oldest calls are not in the export
+// (truncated). A label says which check matched and never what it matched, and nothing is left
+// out because of one: whoever builds a dataset from the export decides what a label means. A
+// session is labelled when any of its lines is (Stats.LabelledSessions).
 //
-// Three lists, in the Cortex directory beside the redact lists and read at each export, one entry
+// No label judges where a call went: each line records its call's host (cortex.host), and
+// checking it against a list of approved gateways is left to whoever consumes the export.
+//
+// Two lists, in the Cortex directory beside the redact lists and read at each export, one entry
 // per line, "#" to the line's end a comment, in the same encodings (namelists.go):
-//   - export-gateways.txt: the approved gateways' hosts ("gateway.example.com", or a domain whose
-//     every host is approved). With no entry the check is off: no line is labelled for its
-//     host, and Stats.GatewayCheck is false;
 //   - export-markers.txt: confidentiality markings, as phrases ("Example Confidential");
 //   - export-clients.txt: client and customer names.
 //
 // As with the redact lists, no environment variable adds to them: Cortex reads them, not the
 // export command.
 //
-// No list has a default: which gateways are approved and which markings matter is the
-// deployment's choice, not this code's.
+// No list has a default: which markings matter is the deployment's choice, not this code's.
 //
 // THE CHECKS READ THE CONTENT AS RECORDED, before any redaction, so a name that the terms list
 // also redacts still labels its line; and a raw export is labelled as a redacted one is.
@@ -49,28 +46,25 @@ import (
 
 // The lists' file names in the Cortex directory.
 const (
-	gatewaysFile = "export-gateways.txt"
-	markersFile  = "export-markers.txt"
-	clientsFile  = "export-clients.txt"
+	markersFile = "export-markers.txt"
+	clientsFile = "export-clients.txt"
 )
 
 // The labels a line can carry, in cortex.labels.
 const (
-	LabelOutsideGateway = "outside-gateway"
-	LabelMarker         = "confidential-marker"
-	LabelClient         = "client-name"
-	LabelImported       = "imported"
-	LabelTruncated      = "truncated"
+	LabelMarker    = "confidential-marker"
+	LabelClient    = "client-name"
+	LabelImported  = "imported"
+	LabelTruncated = "truncated"
 )
 
 // LabelConfig adds entries to the label lists, beside the files'.
 type LabelConfig struct {
-	Gateways, Markers, Clients []string
+	Markers, Clients []string
 }
 
 // labeler holds one export's label checks.
 type labeler struct {
-	gateways         []string // the approved hosts and domains; nil turns the gateway check off
 	markers, clients *phraseMatcher
 }
 
@@ -83,10 +77,6 @@ func newLabeler(dir string, c LabelConfig) (*labeler, error) {
 		}
 		return listed(filepath.Join(dir, file))
 	}
-	gws, err := read(gatewaysFile)
-	if err != nil {
-		return nil, err
-	}
 	markers, err := read(markersFile)
 	if err != nil {
 		return nil, err
@@ -96,18 +86,6 @@ func newLabeler(dir string, c LabelConfig) (*labeler, error) {
 		return nil, err
 	}
 	l := &labeler{}
-	for _, g := range append(slices.Clone(c.Gateways), gws...) {
-		e := hostEntry(g)
-		if ip := net.ParseIP(strings.Trim(strings.TrimSpace(g), "[]")); ip != nil {
-			e = ip.String() // an address is matched whole, never as a suffix (gatewayEntry)
-		}
-		// A single label ("com", "*.com") would approve every host under a top-level domain.
-		if e == "" || !strings.Contains(e, ".") && !strings.Contains(e, ":") {
-			slog.Warn(fmt.Sprintf("contentexport: export-gateways entry %q is not a host name with a dot; it is ignored", g))
-			continue
-		}
-		l.gateways = append(l.gateways, e)
-	}
 	l.markers = newPhraseMatcher(append(slices.Clone(c.Markers), markers...), "export-markers")
 	l.clients = newPhraseMatcher(append(slices.Clone(c.Clients), clients...), "export-clients")
 	return l, nil
@@ -124,42 +102,6 @@ func listDir(c IdentityConfig) string {
 		return ""
 	}
 	return filepath.Join(home, ".cortex")
-}
-
-// gatewayChecked reports whether the gateway check is on.
-func (l *labeler) gatewayChecked() bool { return l != nil && len(l.gateways) > 0 }
-
-// gateway checks the host a call went to. approved is the gateways-list entry the host matched
-// (the entry, not the host: a host under a listed domain can name a project, and the redacted
-// export must not carry it), and "" otherwise; outside is true when the check is on and the host
-// is not approved. A call with no recorded host is outside: nothing shows it went to a gateway.
-// An address entry matches that address only; a name entry matches itself and the hosts under it.
-func (l *labeler) gateway(host string) (approved string, outside bool) {
-	if !l.gatewayChecked() {
-		return "", false
-	}
-	h := normalHost(host)
-	if h == "" {
-		return "", true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		h = ip.String()
-	}
-	for _, e := range l.gateways {
-		if h == e || net.ParseIP(e) == nil && net.ParseIP(h) == nil && strings.HasSuffix(h, "."+e) {
-			return e, false
-		}
-	}
-	return "", true
-}
-
-// normalHost is a host[:port] as a bare lower-case host: no port, no brackets, no trailing dot.
-func normalHost(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	return strings.TrimSuffix(strings.Trim(host, "[]"), ".")
 }
 
 // content adds to labels the labels body's content earns. Its JSON values are also checked

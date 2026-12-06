@@ -16,12 +16,14 @@ import (
 )
 
 // The content export ends on a trailer with its label summary: which checks were on, and each
-// labelled session's labels. s1's calls record no host, so with a gateway listed they are outside;
-// its request holds a listed client's name. With no lists every check is off and nothing is named.
+// labelled session's labels. s1's request holds a listed client's name. No call is labelled for
+// where it went, and the summary has no gateway check. With no lists every check is off and
+// nothing is named.
 func TestContentExport_LabelsTrailer(t *testing.T) {
 	type summary struct {
-		GatewayCheck, MarkerCheck, ClientCheck bool
-		Sessions                               map[string][]string
+		MarkerCheck, ClientCheck bool
+		Sessions                 map[string][]string
+		raw                      string
 	}
 	get := func(t *testing.T, dir string) summary {
 		t.Helper()
@@ -35,27 +37,28 @@ func TestContentExport_LabelsTrailer(t *testing.T) {
 			t.Fatal(err)
 		}
 		var s summary
-		if v := resp.Trailer.Get(labelsTrailer); json.Unmarshal([]byte(v), &s) != nil {
+		v := resp.Trailer.Get(labelsTrailer)
+		if json.Unmarshal([]byte(v), &s) != nil {
 			t.Fatalf("status %d, trailer %q", resp.StatusCode, v)
 		}
+		s.raw = v
 		return s
 	}
 	dir := t.TempDir()
 	for name, text := range map[string]string{
-		"export-gateways.txt": "gw.example.net\n",
-		"export-markers.txt":  "Example Confidential\n",
-		"export-clients.txt":  cePass + "\n",
+		"export-markers.txt": "Example Confidential\n",
+		"export-clients.txt": cePass + "\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s := get(t, dir)
-	if !s.GatewayCheck || !s.MarkerCheck || !s.ClientCheck ||
-		!slices.Equal(s.Sessions["s1"], []string{"client-name", "outside-gateway"}) || len(s.Sessions) != 1 {
+	if !s.MarkerCheck || !s.ClientCheck || bytes.Contains([]byte(s.raw), []byte("gateway")) ||
+		!slices.Equal(s.Sessions["s1"], []string{"client-name"}) || len(s.Sessions) != 1 {
 		t.Errorf("with lists: %+v", s)
 	}
-	if s := get(t, t.TempDir()); s.GatewayCheck || s.MarkerCheck || s.ClientCheck || s.Sessions != nil {
+	if s := get(t, t.TempDir()); s.MarkerCheck || s.ClientCheck || s.Sessions != nil {
 		t.Errorf("with no lists: %+v", s)
 	}
 }
@@ -118,9 +121,9 @@ func TestContentExport_SummaryCountsTruncatedSessions(t *testing.T) {
 }
 
 func TestContentExport_LabelsTrailerStaysSmall(t *testing.T) {
-	st := contentexport.Stats{GatewayCheck: true, MarkerCheck: true, ClientCheck: true, LabelledSessions: map[string][]string{}}
+	st := contentexport.Stats{MarkerCheck: true, ClientCheck: true, LabelledSessions: map[string][]string{}}
 	for i := range 500 {
-		st.LabelledSessions[fmt.Sprintf("0a7c2f4e-1b3d-4e5f-8a9b-%012d", i)] = []string{"client-name", "confidential-marker", "outside-gateway"}
+		st.LabelledSessions[fmt.Sprintf("0a7c2f4e-1b3d-4e5f-8a9b-%012d", i)] = []string{"client-name", "confidential-marker", "imported"}
 	}
 	v := labelsSummary(st)
 	var s struct {
@@ -146,7 +149,7 @@ func TestContentExport_LabelsTrailerStaysSmall(t *testing.T) {
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.Trailer.Get(labelsTrailer) != v {
 		t.Errorf("read: %v; trailer read back whole: %v", err, resp.Trailer.Get(labelsTrailer) == v)
 	}
-	if got := labelsSummary(contentexport.Stats{}); got != `{"gatewayCheck":false,"markerCheck":false,"clientCheck":false,"labelled":0}` {
+	if got := labelsSummary(contentexport.Stats{}); got != `{"markerCheck":false,"clientCheck":false,"labelled":0}` {
 		t.Errorf("empty summary %s", got)
 	}
 }

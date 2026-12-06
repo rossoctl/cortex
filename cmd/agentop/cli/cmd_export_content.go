@@ -98,14 +98,14 @@ redact-forges.txt ("ghe.corp.example"). Cortex reads them, not this command, so 
 lists, not this command's environment. A list that cannot be read stops the export.
 
 Nothing is left out but what the redaction replaces: every requested session is exported.
-A call is labelled instead, when it went to a host outside the approved gateways, or its
-content holds a confidentiality marking or a client's name; when it was imported from a
-transcript on disk ("cortex import"), not seen by Cortex ("imported"); or when its session is
-longer than the export reads, so the oldest calls are not in it ("truncated"). "cortex.labels"
-says which, never what matched. The lists are export-gateways.txt, export-markers.txt and
-export-clients.txt, in the same ~/.cortex folder of the account Cortex runs under. None has a
-default: with no entry a check is off, and the command says so when it ends, with the
-labelled sessions.
+A call is labelled instead, when its content holds a confidentiality marking or a client's
+name; when it was imported from a transcript on disk ("cortex import"), not seen by Cortex
+("imported"); or when its session is longer than the export reads, so the oldest calls are
+not in it ("truncated"). "cortex.labels" says which, never what matched. The lists are
+export-markers.txt and export-clients.txt, in the same ~/.cortex folder of the account Cortex
+runs under. Neither has a default: with no entry a check is off, and the command says so when
+it ends, with the labelled sessions. Each line also records the host its call went to
+("cortex.host", not redacted); which gateways to accept is for whoever reads the export.
 
 Personal instruction files that Claude Code attaches to a request itself (CLAUDE.md,
 MEMORY.md and memory files, in its system reminders) keep their header lines, but their
@@ -216,7 +216,7 @@ Flags:
 		}
 		pm := exportpick.New(groups, checksOff, *out).WithHint(clientHint)
 		if *since != "" {
-			pm = pm.WithWarnings("Only the calls of the last " + *since + " are exported (--since); the counts and labels are for those.")
+			pm = pm.WithWarnings(exportpick.SinceWarning(*since))
 		}
 		if *raw {
 			pm = pm.WithWarnings("UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine.")
@@ -360,14 +360,13 @@ var runPicker = func(m exportpick.Model) (exportpick.Model, error) {
 	return final.(exportpick.Model), nil
 }
 
-// printExportLabels says which exported sessions are labelled, and by what, and when the gateway
-// check was off. The labels are in the file too, on each line (cortex.labels).
+// printExportLabels says which exported sessions are labelled, and by what, and which content
+// checks were off. The labels are in the file too, on each line (cortex.labels).
 func printExportLabels(w io.Writer, l apiclient.ExportLabels) {
 	for _, c := range []struct {
 		on         bool
 		what, file string
 	}{
-		{l.GatewayCheck, "gateway check off: no approved gateway is listed", "export-gateways.txt"},
 		{l.MarkerCheck, "marking check off: no confidentiality marking is listed", "export-markers.txt"},
 		{l.ClientCheck, "client check off: no client is listed", "export-clients.txt"},
 	} {
@@ -383,7 +382,7 @@ func printExportLabels(w io.Writer, l apiclient.ExportLabels) {
 	}
 	n := max(l.Labelled, len(l.Sessions))
 	if n == 0 {
-		if l.GatewayCheck || l.MarkerCheck || l.ClientCheck {
+		if l.MarkerCheck || l.ClientCheck {
 			fmt.Fprintln(w, "  no session is labelled")
 		}
 		return

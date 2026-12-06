@@ -14,7 +14,7 @@ import (
 func TestPrintExportLabels_SanitizesIDsAndCountsOne(t *testing.T) {
 	var out bytes.Buffer
 	printExportLabels(&out, apiclient.ExportLabels{
-		ClientCheck: true, GatewayCheck: true, MarkerCheck: true, Labelled: 1,
+		ClientCheck: true, MarkerCheck: true, Labelled: 1,
 		Sessions: map[string][]string{"s\x1b[2Jx": {"client-name"}},
 	})
 	got := out.String()

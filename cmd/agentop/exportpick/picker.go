@@ -63,6 +63,12 @@ func ClientHint() string {
 	return "No client names set; add yours to export-clients.txt in the ~/.cortex folder of the account Cortex runs as (one per line; it stays on this machine)."
 }
 
+// SinceWarning is the review's warning for --since: the call counts and labels cover the window,
+// but a row's tokens and duration come from its whole session (from the review of #2402).
+func SinceWarning(since string) string {
+	return "Only the calls of the last " + since + " are exported (--since); the call counts and labels are for those, the tokens and durations for whole sessions."
+}
+
 // WithWarnings is m with lines the review shows above its question, such as that the export is
 // not redacted.
 func (m Model) WithWarnings(lines ...string) Model {
@@ -107,6 +113,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.reviewing {
 			switch msg.String() {
 			case "y", "Y":
+				if !m.reviewFits() {
+					return m, nil // nothing is confirmed that the screen could not show
+				}
 				m.confirmed = true
 				return m, tea.Quit
 			case "n", "N", "esc", "backspace":
@@ -353,16 +362,38 @@ func (m Model) chosenGroups() []chosenGroup {
 // It never grows past the screen, whose top bubbletea would drop. The warnings, the totals and
 // the question always show; the chosen sessions show one per line when they fit, else one line
 // per project, and when even those do not fit, as many projects as do and a line counting the
-// rest, so nothing chosen is left unsaid.
+// rest, so nothing chosen is left unsaid. A screen too short for that (reviewFits) shows no
+// review, only a line asking for a taller window, and y does nothing there.
 func (m Model) review() string {
+	head, foot, groups := m.reviewFrame()
+	if room := m.height - len(head) - len(foot); room >= 1 {
+		return strings.Join(slices.Concat(head, m.reviewBody(groups, room), foot), "\n")
+	}
+	lines := m.wrap("Make the window taller to review the export.", m.warn)
+	if len(lines)+2 <= m.height {
+		lines = append(lines, "")
+	}
+	lines = append(lines, fit("  "+m.bold.Render("n")+" go back   q quit without exporting", m.width))
+	return strings.Join(lines, "\n")
+}
+
+// reviewFits reports whether the review fits the screen with at least one line for what is
+// chosen.
+func (m Model) reviewFits() bool {
+	head, foot, _ := m.reviewFrame()
+	return m.height-len(head)-len(foot) >= 1
+}
+
+// reviewFrame is the review's lines above and below the chosen sessions, and those sessions by
+// project.
+func (m Model) reviewFrame() (head, foot []string, groups []chosenGroup) {
 	n, calls := m.totals()
-	groups := m.chosenGroups()
+	groups = m.chosenGroups()
 	labelled := 0
 	for _, g := range groups {
 		labelled += g.labelled
 	}
-	head := []string{fit("  "+m.bold.Render("Export these sessions?"), m.width), ""}
-	var foot []string
+	head = []string{fit("  "+m.bold.Render("Export these sessions?"), m.width), ""}
 	if len(m.warnings) > 0 {
 		foot = append(foot, "")
 		for _, w := range m.warnings {
@@ -370,7 +401,13 @@ func (m Model) review() string {
 		}
 	}
 	foot = append(foot, "")
-	foot = append(foot, m.wrap(fmt.Sprintf("%d sessions, %s model calls, to %s", n, Count(calls), Clean(m.out)), lipgloss.NewStyle())...)
+	// The subagent sessions folded into the chosen rows are exported too: counted apart, so the
+	// count matches the ids the export names.
+	sessions := fmt.Sprintf("%d sessions", n)
+	if sub := len(m.Chosen()) - n; sub > 0 {
+		sessions += fmt.Sprintf(" (+%d subagent)", sub)
+	}
+	foot = append(foot, m.wrap(fmt.Sprintf("%s, %s model calls, to %s", sessions, Count(calls), Clean(m.out)), lipgloss.NewStyle())...)
 	if labelled > 0 {
 		foot = append(foot, m.wrap(fmt.Sprintf("%d of them are labelled. The labels go into the file with them; a dataset may leave labelled sessions out.", labelled), m.warn)...)
 	}
@@ -378,8 +415,7 @@ func (m Model) review() string {
 		foot = append(foot, m.wrap(m.checks, m.faint)...)
 	}
 	foot = append(foot, "", fit("  "+m.bold.Render("y")+" export   "+m.bold.Render("n")+" go back   q quit without exporting", m.width))
-	body := m.reviewBody(groups, m.height-len(head)-len(foot))
-	return strings.Join(slices.Concat(head, body, foot), "\n")
+	return head, foot, groups
 }
 
 // reviewBody is the chosen sessions in at most room lines (one line when room is less).
