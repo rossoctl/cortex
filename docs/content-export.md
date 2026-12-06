@@ -92,9 +92,11 @@ the export.
   stderr.
 - **`--out` is checked before the screen opens**, so an existing file, a wrong suffix or a path
   that cannot be looked at is refused before you choose.
-- **The review fits the screen.** It lists the chosen sessions, or one line per project when
-  they do not fit, and when even those do not fit, as many projects as fit and a line counting
-  the rest. The warnings, the totals and the question always show.
+- **The review fits the screen and names every project.** It lists the chosen sessions, or one
+  line per project when they do not fit. When even those do not fit, it shows a page of
+  projects: `↑`/`↓`, `PgUp`/`PgDn`, `Home` and `End` scroll them, and a line says which are
+  shown. `y` exports only once every project has been on the screen. The warnings, the totals
+  and the question always show.
 - **The sessions are exported from the proxy they were listed from**, even if its
   configuration changes while the screen is open.
 

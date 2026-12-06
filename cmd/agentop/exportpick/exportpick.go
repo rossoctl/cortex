@@ -93,17 +93,18 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 		}
 	}
 	rows := map[string]*Session{}
-	keys := map[string]string{} // each row's project key, from its path as recorded
+	// Each row's project key, from its path as recorded, before ~ stands for the home folder: a
+	// folder recorded as ~/x is not the home's x (from the review of #2402).
+	keys := map[string]string{}
 	var order []string
 	for _, id := range ids {
 		if rootOf[id] != id {
 			continue
 		}
 		s := byID[id]
-		p := project(s, home)
-		rows[id] = &Session{ID: id, Project: Clean(p), Title: Clean(oneLine(s.Title)), Start: s.CreatedAt,
+		rows[id] = &Session{ID: id, Project: Clean(project(s, home)), Title: Clean(oneLine(s.Title)), Start: s.CreatedAt,
 			Duration: s.UpdatedAt.Sub(s.CreatedAt), Tokens: s.TotalTokens}
-		keys[id] = projectKey(p)
+		keys[id] = projectKey(project(s, ""))
 		order = append(order, id)
 	}
 	labelSets := map[string]map[string]bool{}
