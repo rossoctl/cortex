@@ -100,7 +100,7 @@ func claudeSettingsHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	for _, k := range []string{"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"} {
+	for _, k := range []string{compactionpoint.OffEnv, "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"} {
 		t.Setenv(k, "")
 	}
 	return home
@@ -113,14 +113,24 @@ func configuredInstall(t *testing.T, local bool) *ContextGuru {
 	if err := p.Configure([]byte(`{` + offline + `}}`)); err != nil {
 		t.Fatalf("configure: %v", err)
 	}
+	if local {
+		// Configure builds the production reader: the real home, the real env and the managed
+		// settings of the machine. Swap it for one that sees only an empty temp home.
+		p.claudeReader = hermeticReader(t.TempDir())
+	}
 	return p
+}
+
+// hermeticReader reads no env and only the files under home.
+func hermeticReader(home string) *compactionpoint.ClaudeReader {
+	return &compactionpoint.ClaudeReader{Getenv: func(string) string { return "" }, Home: home, Open: homeOnly(home)}
 }
 
 // A local install reads the user's Claude Code settings: a 1M pin puts C near 967k.
 func TestSettings_ALocalInstallReadsTheClaudeSettings(t *testing.T) {
 	home := claudeSettingsHome(t)
 	p := configuredInstall(t, true)
-	p.claudeReader = &compactionpoint.ClaudeReader{Getenv: os.Getenv, Home: home, Open: homeOnly(home)}
+	p.claudeReader = hermeticReader(home)
 	point, src := pointNow(p)
 	if src != string(compactionpoint.Configured) || point < 900_000 {
 		t.Fatalf("local: compactionPointFor = (%d, %q), want a configured point near 967000", point, src)
