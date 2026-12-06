@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/rossoctl/cortex/cmd/cortex/internal/vmcontrol"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
-	"github.com/rossoctl/cortex/core/listener/vmcontrol"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 

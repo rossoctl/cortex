@@ -661,8 +661,8 @@ jobs:
             else
               # A here-string, not a pipe, so the check holds under pipefail too.
               deps=$(go list -deps -tags "${TAGS}" .)
-              if grep -q core/listener/vmcontrol <<<"${deps}"; then
-                echo "profile ${profile} links core/listener/vmcontrol"; exit 1
+              if grep -q cmd/cortex/internal/vmcontrol <<<"${deps}"; then
+                echo "profile ${profile} links cmd/cortex/internal/vmcontrol"; exit 1
               fi
             fi
             go test -race -coverprofile=cover.out -tags "${TAGS}" ./...

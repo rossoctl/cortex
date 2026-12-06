@@ -113,7 +113,7 @@ var membership = map[PluginName][]ProfileName{
 // plugins. A driver serves one host's control protocol, so it belongs only in
 // the profile built for that host.
 var drivers = map[DriverName][]ProfileName{
-	// core/listener/vmcontrol and the MOCA_* settings in cmd/cortex.
+	// cmd/cortex/internal/vmcontrol and the MOCA_* settings in cmd/cortex.
 	"moca": {ProfileHostegress},
 }
 

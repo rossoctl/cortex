@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/rossoctl/cortex/cmd/cortex/internal/vmcontrol"
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
-	"github.com/rossoctl/cortex/core/listener/vmcontrol"
 )
 
 // startVMControl brings up the VM control channel: the control socket vmpool

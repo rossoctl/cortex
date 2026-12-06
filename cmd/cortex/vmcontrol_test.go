@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/cortex/cmd/cortex/internal/vmcontrol"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
-	"github.com/rossoctl/cortex/core/listener/vmcontrol"
 )
 
 func envMap(kv ...string) func(string) string {
