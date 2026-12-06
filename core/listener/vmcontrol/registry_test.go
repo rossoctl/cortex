@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -129,22 +130,27 @@ func newVMEgressStack(t *testing.T) (*Registry, *captureSink, *session.Store, *s
 		Client:           http.DefaultClient,
 		// Forged-header coverage needs the headers to matter when not trusted.
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader, session.SessionIDHeader},
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, Limits{}), sink, store, probe
 }
 
 // registerTCPVM binds a listener and hands it to the registry as a VM's
-// egress socket, returning the address its guests dial.
+// egress socket on control connection 1, returning the address its guests dial.
 func registerTCPVM(t *testing.T, reg *Registry, vm, sid string) string {
+	t.Helper()
+	return registerTCPVMOn(t, reg, ConnKey(1), vm, sid)
+}
+
+// registerTCPVMOn is registerTCPVM on the control connection owner.
+func registerTCPVMOn(t *testing.T, reg *Registry, owner ConnKey, vm, sid string) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	if err := reg.Register(vm, sid, nil, ln); err != nil {
+	if err := reg.Register(owner, vm, sid, nil, ln); err != nil {
 		t.Fatal(err)
 	}
 	return ln.Addr().String()
@@ -424,7 +430,7 @@ func TestRegistryUnregisterAbortsInflight(t *testing.T) {
 		t.Fatalf("vm-b CONNECT status %d", resp.StatusCode)
 	}
 
-	if err := reg.Unregister("vm-a"); err != nil {
+	if err := reg.Unregister(1, "vm-a"); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -475,7 +481,7 @@ func TestRegistryGrantRefusedUnderSingle(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 
-	err = reg.Register("vm-g", "sid-g", []byte("a-grant"), ln)
+	err = reg.Register(1, "vm-g", "sid-g", []byte("a-grant"), ln)
 	if err == nil {
 		t.Fatal("grant accepted under single tenancy")
 	}
@@ -489,13 +495,106 @@ func TestRegistryGrantRefusedUnderSingle(t *testing.T) {
 	// Nothing was bound: Unregister of the refused VM is a no-op, and the
 	// socket the refused fd served is closed (the server's contract for a
 	// refused Register; the Registry never adopted it).
-	if err := reg.Unregister("vm-g"); err != nil {
+	if err := reg.Unregister(1, "vm-g"); err != nil {
 		t.Errorf("unregister of refused vm: %v", err)
 	}
 
 	// The same vm_id registers cleanly once the grant is gone.
-	if err := reg.Register("vm-g", "sid-g", nil, ln); err != nil {
+	if err := reg.Register(1, "vm-g", "sid-g", nil, ln); err != nil {
 		t.Fatalf("clean register after refusal: %v", err)
+	}
+}
+
+// Bindings are keyed by (control connection, vm_id): two owners each bind
+// vm-3 under their own session, each listener files its rows under its own
+// session, and an Unregister of one owner's vm-3 leaves the other's serving.
+func TestRegistrySameVMOnTwoOwners(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(backend.Close)
+	for _, gone := range []ConnKey{1, 2} {
+		t.Run(fmt.Sprintf("unregister owner %d", gone), func(t *testing.T) {
+			reg, _, _, probe := newVMEgressStack(t)
+			addrs := map[ConnKey]string{
+				1: registerTCPVMOn(t, reg, 1, "vm-3", "s1"),
+				2: registerTCPVMOn(t, reg, 2, "vm-3", "s2"),
+			}
+			get := func(owner ConnKey) (int, error) {
+				c, err := net.Dial("tcp", addrs[owner])
+				if err != nil {
+					return 0, err
+				}
+				defer c.Close()
+				resp := guestGet(t, c, backend.URL+"/", nil)
+				_ = resp.Body.Close()
+				return resp.StatusCode, nil
+			}
+			for _, owner := range []ConnKey{1, 2} {
+				if code, err := get(owner); err != nil || code != http.StatusOK {
+					t.Fatalf("owner %d: %d %v", owner, code, err)
+				}
+			}
+			probe.mu.Lock()
+			ids := append([]string(nil), probe.ids...)
+			probe.mu.Unlock()
+			if len(ids) != 2 || ids[0] != "s1" || ids[1] != "s2" {
+				t.Fatalf("sessions %v, want [s1 s2]", ids)
+			}
+
+			if err := reg.Unregister(gone, "vm-3"); err != nil {
+				t.Fatal(err)
+			}
+			if c, err := net.Dial("tcp", addrs[gone]); err == nil {
+				_ = c.Close()
+				t.Errorf("owner %d's vm-3 still accepts after its Unregister", gone)
+			}
+			if code, err := get(3 - gone); err != nil || code != http.StatusOK {
+				t.Errorf("owner %d's vm-3 after owner %d's Unregister: %d %v", 3-gone, gone, code, err)
+			}
+		})
+	}
+}
+
+// The control server refuses a duplicate first; the Registry refuses it too,
+// and keeps the binding it has.
+func TestRegistryDuplicateKeyRefused(t *testing.T) {
+	reg, _, _, _ := newVMEgressStack(t)
+	addr := registerTCPVMOn(t, reg, 1, "vm-3", "s1")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var re *RefusalError
+	if err := reg.Register(1, "vm-3", "s2", nil, ln); !errors.As(err, &re) || re.Code != CodeDuplicateVM {
+		t.Fatalf("second Register on the same key = %v, want duplicate_vm", err)
+	}
+	if c, err := net.Dial("tcp", addr); err != nil {
+		t.Errorf("first binding refuses after the duplicate: %v", err)
+	} else {
+		_ = c.Close()
+	}
+}
+
+// The request count is per session, not per control connection: two owners
+// of one session share it.
+func TestRequestCapSharedAcrossOwners(t *testing.T) {
+	reg, sink := newCappedStack(t, Limits{MaxRequestsPerSession: 2})
+	a := registerTCPVMOn(t, reg, 1, "vm-3", "s")
+	b := registerTCPVMOn(t, reg, 2, "vm-3", "s")
+	origin, seen := countingOrigin(t)
+	for _, addr := range []string{a, b} {
+		resp := guestGet(t, guest(t, addr), origin.URL+"/", nil)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	wantRefusal(t, guestGet(t, guest(t, a), origin.URL+"/", nil), DecisionRequestCap, "127.0.0.1")
+	if e := eventOf(t, sink, "vm-3", DecisionRequestCap); e.SID != "s" {
+		t.Errorf("audit = %+v, want sid s", e)
+	}
+	if n := seen.Load(); n != 2 {
+		t.Errorf("upstream saw %d requests, want 2", n)
 	}
 }
 
@@ -569,7 +668,6 @@ func newVMEgressStackWithAllow(t *testing.T, entries ...string) (*Registry, *cap
 		Sessions:         store,
 		Client:           http.DefaultClient,
 		SessionIDHeaders: []string{session.ClaudeCodeSessionHeader, session.SessionIDHeader},
-		TrustedSessionID: SessionIDFromRequest,
 		EgressAllow:      allow,
 	}
 	sink := &captureSink{}
@@ -599,7 +697,7 @@ func awaitRows(store *session.Store, sid string, n int) {
 
 // TestRegistry_EgressDeniedRowLandsInTheVMSession: a VM request refused by the
 // egress allow list is refused BEFORE hydration, so nothing on that path used to
-// consult TrustedSessionID — the denied row went to ActiveSession() (possibly
+// consult the connection's identity — the denied row went to ActiveSession() (possibly
 // another VM's) or to `default`.
 //
 // That is the headline guarantee inverted on exactly the event you most want
@@ -739,7 +837,6 @@ func TestRegistry_TrustedSessionSurvivesSessionsDisabled(t *testing.T) {
 		OutboundPipeline: pipeline.NewHolder(p),
 		Sessions:         nil, // session.enabled: false
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	reg := NewRegistry(fp, &captureSink{}, Limits{})
 	addr := registerTCPVM(t, reg, "vm-c", "sid-c")
@@ -779,7 +876,6 @@ func TestVMBinding_AbortedWindowAnswers503(t *testing.T) {
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
 	}
 	sink := &captureSink{}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -787,7 +883,7 @@ func TestVMBinding_AbortedWindowAnswers503(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	b := newVMBinding(fp, sink, "vm-d", "sid-d", ln, 1, &sessionRequests{max: 1})
+	b := newVMBinding(fp, sink, "vm-d", "sid-d", ln, 1, DefaultIdleTimeout, &sessionRequests{max: 1}, nil, nil, nil)
 
 	// Enter the window: aborted set, connections not yet closed.
 	b.close()
@@ -808,5 +904,41 @@ func TestVMBinding_AbortedWindowAnswers503(t *testing.T) {
 	}
 	if evs[0].Decision != DecisionAborted {
 		t.Errorf("decision = %q, want %q", evs[0].Decision, DecisionAborted)
+	}
+}
+
+// TestVMBinding_RefusedOverCapWritesOneLine: the forward proxy runs Admit inside
+// ServeHTTP's inner handler, so a request refused over the cap has its
+// request_cap line from Admit and must not get a second terminal line from
+// ServeHTTP.
+func TestVMBinding_RefusedOverCapWritesOneLine(t *testing.T) {
+	p, err := pipeline.New([]pipeline.Plugin{&sessionProbe{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := &forwardproxy.Server{
+		OutboundPipeline: pipeline.NewHolder(p),
+		Client:           http.DefaultClient,
+	}
+	sink := &captureSink{}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	b := newVMBinding(fp, sink, "vm-e", "sid-e", ln, 1, DefaultIdleTimeout, &sessionRequests{max: 0}, nil, nil, nil)
+
+	rec := httptest.NewRecorder()
+	b.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://capped.example/x", nil))
+
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("status = %d, want 429", rec.Code)
+	}
+	evs := sink.forVM("vm-e")
+	if len(evs) != 1 {
+		t.Fatalf("audit lines = %+v, want exactly 1 — one terminal line per request", evs)
+	}
+	if evs[0].Decision != DecisionRequestCap {
+		t.Errorf("decision = %q, want %q", evs[0].Decision, DecisionRequestCap)
 	}
 }

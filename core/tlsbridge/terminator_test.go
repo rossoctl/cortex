@@ -26,7 +26,7 @@ func TestTerminator_AgentTrustingCAHandshakes(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() {
-		tconn, err := term.Terminate(c2, "api.example.com", false)
+		tconn, err := term.Terminate(c2, "api.example.com", false, false)
 		if err != nil {
 			errc <- err
 			return
@@ -76,7 +76,7 @@ func TestServeConn_HTTP11KeepAlive(t *testing.T) {
 
 	// Server side: terminate, then serve with keep-alive.
 	go func() {
-		tconn, err := term.Terminate(c2, "api.example.com", false)
+		tconn, err := term.Terminate(c2, "api.example.com", false, false)
 		if err != nil {
 			return
 		}
@@ -144,7 +144,7 @@ func TestServeConnIdle_ClosesIdleConn(t *testing.T) {
 			served := make(chan struct{})
 			go func() {
 				defer close(served)
-				if tconn, err := term.Terminate(c2, "api.example.com", false); err == nil {
+				if tconn, err := term.Terminate(c2, "api.example.com", false, false); err == nil {
 					if tc.header == 0 {
 						ServeConnIdle(tconn, ok, time.Millisecond)
 					} else {
@@ -215,7 +215,7 @@ func TestTerminator_ExactSNI(t *testing.T) {
 		c1, c2 := net.Pipe()
 		errc := make(chan error, 1)
 		go func() {
-			tconn, err := term.Terminate(c2, "api.example.com", true)
+			tconn, err := term.Terminate(c2, "api.example.com", true, false)
 			if err == nil {
 				_ = tconn.Close()
 			}
@@ -236,4 +236,91 @@ func TestTerminator_ExactSNI(t *testing.T) {
 			t.Errorf("SNI %q: client err %v, server err %v, want a handshake", tc.sni, cerr, serr)
 		}
 	}
+}
+
+// --- TerminateGuest (bound-tunnel guest termination) ---
+
+// TerminateGuest enforces the bound-tunnel SNI rule, stricter than Terminate's
+// exactSNI: an empty SNI is acceptable only when the CONNECT target is an IP
+// literal, because for a name there is no way to tell which host the guest
+// thinks it is reaching.
+func TestTerminateGuest_SNI(t *testing.T) {
+	src, _ := NewEphemeralSource()
+	m := NewMinter(src, MinterOpts{})
+	var minted atomic.Value // string: the name Certificate was called with
+	cert := func(host string) (*tls.Certificate, error) {
+		minted.Store(host)
+		return m.GetCertificateForHost(host)
+	}
+	for _, tc := range []struct {
+		name, host, sni string
+		refused         bool
+		wantName        string // the name the leaf was minted for, when not refused
+	}{
+		{"matching SNI", "api.example.com", "api.example.com", false, "api.example.com"},
+		{"SNI for another host", "api.example.com", "evil.test", true, ""},
+		{"empty SNI for a name", "api.example.com", "", true, ""},
+		{"empty SNI for an IP literal", "10.0.0.5", "", false, "10.0.0.5"},
+		{"empty SNI for an IP literal with port", "10.0.0.5:443", "", false, "10.0.0.5"},
+		// A Go client sends no SNI for an IP literal, so the port-stripping of the
+		// SNI rule needs a name: SNI "api.example.com" against host:port.
+		{"SNI naming the port-stripped host", "api.example.com:443", "api.example.com", false, "api.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c1, c2 := net.Pipe()
+			defer func() { _ = c1.Close() }()
+			errc := make(chan error, 1)
+			go func() {
+				tconn, err := TerminateGuest(c2, tc.host, GuestTLSOptions{
+					Certificate: cert, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12,
+				})
+				if err == nil {
+					_ = tconn.Close()
+				}
+				_ = c2.Close()
+				errc <- err
+			}()
+			client := tls.Client(c1, &tls.Config{ServerName: tc.sni, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+			cerr := client.Handshake()
+			_ = c1.Close()
+			serr := <-errc
+			if tc.refused {
+				if cerr == nil || !errors.Is(serr, ErrSNIMismatch) {
+					t.Errorf("client err %v, server err %v, want a refusal with ErrSNIMismatch", cerr, serr)
+				}
+				return
+			}
+			if cerr != nil || serr != nil {
+				t.Errorf("client err %v, server err %v, want a handshake", cerr, serr)
+			}
+			if got, _ := minted.Load().(string); got != tc.wantName {
+				t.Errorf("leaf minted for %q, want %q: a port must not reach the minted name", got, tc.wantName)
+			}
+		})
+	}
+}
+
+// MinVersion is honored: a guest that cannot reach it does not handshake.
+func TestTerminateGuest_MinVersion(t *testing.T) {
+	src, _ := NewEphemeralSource()
+	m := NewMinter(src, MinterOpts{})
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close() }()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := TerminateGuest(c2, "api.example.com", GuestTLSOptions{
+			Certificate: m.GetCertificateForHost, NextProtos: []string{"http/1.1"},
+			MinVersion: tls.VersionTLS13,
+		})
+		_ = c2.Close()
+		errc <- err
+	}()
+	client := tls.Client(c1, &tls.Config{
+		ServerName: "api.example.com", InsecureSkipVerify: true,
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+	})
+	if err := client.Handshake(); err == nil {
+		t.Error("a TLS 1.2-only guest handshaked against MinVersion TLS 1.3")
+	}
+	<-errc
 }

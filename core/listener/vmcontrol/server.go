@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,23 +25,38 @@ type Server struct {
 	allowed []int
 	h       Handler
 
-	// hmu serialises every bindings change together with the Handler call that
-	// matches it. Without it, dropConn could clear a VM's binding, release mu,
-	// and call Unregister after a redialled client had already re-registered
-	// that VM: the handler would then refuse the replay as a duplicate, or tear
-	// down the binding the new connection had just made. Lock order is hmu then
-	// mu; Handler calls happen under hmu, never under mu.
+	// hmu serialises every change to a connection's vms set together with the
+	// Handler call that matches it. A redialled client registers under a new
+	// ConnKey, so its bindings and the stale connection's never share a key,
+	// but the server still must not interleave a Handler call with its set
+	// change. Lock order is hmu then mu; Handler calls happen under hmu, never
+	// under mu.
 	hmu sync.Mutex
 
-	mu       sync.Mutex
-	closed   bool
-	conns    map[*serverConn]struct{}
-	bindings map[string]*serverConn // vmID -> owning connection
-	wg       sync.WaitGroup
+	lastKey atomic.Uint64 // the last ConnKey handed out
+
+	mu     sync.Mutex
+	closed bool
+	conns  map[*serverConn]struct{}
+	wg     sync.WaitGroup
+
+	// sinkCloser, when set, is closed by Close after every connection is
+	// dropped and its binding unregistered (#2089): the unregistrations emit
+	// audit events into the asynchronous sink, and its close flushes them.
+	sinkCloser interface{ Close() error }
 }
 
+// SetSinkCloser arranges for Close to also close c, after the handler has
+// unregistered every binding. The asynchronous audit sink's Close flushes the
+// events those unregistrations queued, so main's shutdown order — forward
+// proxy listeners first, then the control server — leaves no line behind.
+func (s *Server) SetSinkCloser(c interface{ Close() error }) { s.sinkCloser = c }
+
+// serverConn is one control connection. vms is its set of bound vm_ids: with
+// key, the (connection, vm_id) keys of its bindings.
 type serverConn struct {
 	c   *net.UnixConn
+	key ConnKey
 	vms map[string]struct{}
 }
 
@@ -69,8 +85,7 @@ func NewServer(path string, allowedUIDs []int, h Handler) (*Server, error) {
 	}
 	return &Server{
 		ln: ln, allowed: slices.Clone(allowedUIDs), h: h,
-		conns:    map[*serverConn]struct{}{},
-		bindings: map[string]*serverConn{},
+		conns: map[*serverConn]struct{}{},
 	}, nil
 }
 
@@ -120,7 +135,7 @@ func (s *Server) Serve() error {
 			return err
 		}
 		delay = 0
-		sc := &serverConn{c: c, vms: map[string]struct{}{}}
+		sc := &serverConn{c: c, key: ConnKey(s.lastKey.Add(1)), vms: map[string]struct{}{}}
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
@@ -135,7 +150,9 @@ func (s *Server) Serve() error {
 }
 
 // Close stops accepting, drops every connection and waits until each
-// connection's bindings have been handed to Handler.Unregister.
+// connection's bindings have been handed to Handler.Unregister, then closes
+// the sink closer SetSinkCloser armed, flushing the audit lines those
+// unregistrations queued.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
@@ -149,6 +166,11 @@ func (s *Server) Close() error {
 		_ = sc.c.Close()
 	}
 	s.wg.Wait()
+	if s.sinkCloser != nil {
+		if cerr := s.sinkCloser.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}
 	return err
 }
 
@@ -187,8 +209,10 @@ func (s *Server) handle(sc *serverConn, body []byte, fds []int) *ControlReply {
 		vm := req.Unregister.VmID
 		s.hmu.Lock()
 		defer s.hmu.Unlock()
-		s.release(vm)
-		if err := s.h.Unregister(vm); err != nil {
+		s.mu.Lock()
+		delete(sc.vms, vm)
+		s.mu.Unlock()
+		if err := s.h.Unregister(sc.key, vm); err != nil {
 			return handlerRefusal(err)
 		}
 		return &ControlReply{Ok: true}
@@ -213,49 +237,36 @@ func (s *Server) register(sc *serverConn, r *Register, fds []int) *ControlReply 
 		return refusal(CodeBadRequest, "empty vm_id")
 	}
 
+	if r.Sid == "" {
+		_ = ln.Close()
+		return refusal(CodeBadRequest, "empty sid")
+	}
+
 	s.hmu.Lock()
 	defer s.hmu.Unlock()
 	s.mu.Lock()
-	owner := s.bindings[vm]
-	if owner == sc {
+	if _, dup := sc.vms[vm]; dup {
 		s.mu.Unlock()
 		_ = ln.Close()
 		return refusal(CodeDuplicateVM, "vm already registered on this connection")
 	}
-	// A different connection owning vm is a client that redialled before we
-	// noticed its old connection die; the new registration supersedes the stale
-	// one.
-	s.bindings[vm] = sc
 	sc.vms[vm] = struct{}{}
 	s.mu.Unlock()
-	if owner != nil {
-		s.mu.Lock()
-		delete(owner.vms, vm)
-		s.mu.Unlock()
-		_ = s.h.Unregister(vm)
-	}
 
-	if err := s.h.Register(vm, r.Sid, r.Grant, ln); err != nil {
+	if err := s.h.Register(sc.key, vm, r.Sid, r.Grant, ln); err != nil {
 		_ = ln.Close()
-		s.release(vm)
+		s.mu.Lock()
+		delete(sc.vms, vm)
+		s.mu.Unlock()
 		return handlerRefusal(err)
 	}
 	return &ControlReply{Ok: true}
 }
 
-// release forgets vm's ownership record.
-func (s *Server) release(vm string) {
-	s.mu.Lock()
-	if o := s.bindings[vm]; o != nil {
-		delete(o.vms, vm)
-		delete(s.bindings, vm)
-	}
-	s.mu.Unlock()
-}
-
 // dropConn runs when a control connection ends: bindings are owned by the
 // connection that registered them, so a vmpool crash or restart cannot leave
-// the proxy serving VMs nobody manages.
+// the proxy serving VMs nobody manages. Other connections' bindings, of the
+// same vm_id included, stay.
 func (s *Server) dropConn(sc *serverConn) {
 	_ = sc.c.Close()
 	s.hmu.Lock()
@@ -264,15 +275,12 @@ func (s *Server) dropConn(sc *serverConn) {
 	delete(s.conns, sc)
 	owned := make([]string, 0, len(sc.vms))
 	for vm := range sc.vms {
-		if s.bindings[vm] == sc {
-			delete(s.bindings, vm)
-			owned = append(owned, vm)
-		}
+		owned = append(owned, vm)
 	}
 	sc.vms = nil
 	s.mu.Unlock()
 	for _, vm := range owned {
-		_ = s.h.Unregister(vm)
+		_ = s.h.Unregister(sc.key, vm)
 	}
 }
 

@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,31 @@ func TestPromptsSubagentCallsJoinTheirPrompt(t *testing.T) {
 	wantPrompts(t, tl, []float64{0}, []int64{0})
 	if p := tl.Prompts[0]; p.End == nil || !p.End.Equal(at(33)) {
 		t.Errorf("prompt = %+v, want its end at the main call after the subagent", p)
+	}
+}
+
+// Each turn carries the Index of its prompt: a tool loop's calls, a subagent's and a retry's
+// that of the prompt open when they started; a suggestion-mode call none.
+func TestPromptsTurnsCarryTheirPrompt(t *testing.T) {
+	var r rec
+	c := conv{user("survey the code")}
+	r.turn("", 0, 2, c, nil, "tool_use",
+		model.InferenceToolCall{ID: "spawn1", Name: "Agent", Arguments: `{"description":"Survey","prompt":"..."}`})
+	r.turn("a7f3", 1, 30, conv{user("...")}, nil, "end_turn")
+	c = c.with(assistant(""), toolResultMsg())
+	r.turn("", 32, 1, c, []model.InferenceToolResult{result("spawn1", "done\nagentId: a7f3")}, "end_turn")
+	r.turn("", 34, 1, c, []model.InferenceToolResult{result("spawn1", "done\nagentId: a7f3")}, "end_turn") // a retry
+	r.turn("", 40, 1, c.with(assistant("done"), user("[SUGGESTION MODE: Suggest what the user might type next]")), nil, "end_turn")
+	c = c.with(assistant("done"), user("now write it up"))
+	r.turn("", 60, 1, c, nil, "end_turn")
+	tl := Build("s", claudeCodeEvents(r.events), time.Time{})
+	wantPrompts(t, tl, []float64{0, 60}, []int64{0, 25000})
+	var got []int
+	for _, tu := range tl.Turns {
+		got = append(got, tu.Prompt)
+	}
+	if want := []int{1, 1, 1, 1, 0, 2}; !slices.Equal(got, want) {
+		t.Errorf("turns' prompts = %v, want %v", got, want)
 	}
 }
 

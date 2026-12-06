@@ -17,8 +17,9 @@ import (
 type UpstreamOption func(*upstreamOptions)
 
 type upstreamOptions struct {
-	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
-	proxy func(*http.Request) (*url.URL, error)
+	dial          func(ctx context.Context, network, addr string) (net.Conn, error)
+	proxy         func(*http.Request) (*url.URL, error)
+	headerTimeout time.Duration
 }
 
 // WithProxy sets the re-origination client's Transport.Proxy. cmd/cortex
@@ -34,6 +35,15 @@ func WithProxy(fn func(*http.Request) (*url.URL, error)) UpstreamOption {
 // bridge must not become the path around the SSRF guard.
 func WithDialContext(dial func(ctx context.Context, network, addr string) (net.Conn, error)) UpstreamOption {
 	return func(o *upstreamOptions) { o.dial = dial }
+}
+
+// WithResponseHeaderTimeout sets the re-origination client's
+// Transport.ResponseHeaderTimeout. Zero, the default, keeps no timeout — the
+// forward proxy's own server option of that name is what passes one here, so
+// MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S bounds bridged upstreams the same
+// second it bounds the plain forward-proxy server's upstreams.
+func WithResponseHeaderTimeout(d time.Duration) UpstreamOption {
+	return func(o *upstreamOptions) { o.headerTimeout = d }
 }
 
 // NewUpstreamClient builds the HTTP client the TLS bridge uses to re-originate
@@ -77,6 +87,7 @@ func NewUpstreamClient(extraRootsPEM []byte, insecure bool, opts ...UpstreamOpti
 			ExpectContinueTimeout: time.Second,
 			DialContext:           o.dial,
 			Proxy:                 o.proxy,
+			ResponseHeaderTimeout: o.headerTimeout,
 		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil

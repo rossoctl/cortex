@@ -388,13 +388,10 @@ AuthBridge supports per-host token exchange configuration via `routes.yaml`:
 
 ### Keycloak Sync
 
-Use `keycloak_sync.py` to reconcile routes.yaml with Keycloak configuration:
-
-```bash
-python scripts/keycloak_sync.py --config routes.yaml --agent-client "spiffe://..." --yes
-```
-
-This creates target clients, audience scopes, and assigns scopes to the agent.
+`keycloak_sync.py` reconciles `routes.yaml` with Keycloak: it creates the target
+clients and audience scopes, and assigns the scopes to the agent. It is in
+cortex-demos: see
+[Sync the routes into Keycloak](https://github.com/rossoctl/cortex-demos/blob/main/token-exchange-routes/README.md#sync-the-routes-into-keycloak).
 
 ## Build-tag plugin selection
 

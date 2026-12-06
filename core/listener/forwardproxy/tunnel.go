@@ -3,6 +3,8 @@ package forwardproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +19,6 @@ import (
 
 	"github.com/rossoctl/cortex/core/attribution"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
-	"github.com/rossoctl/cortex/core/listener/httpx"
 	"github.com/rossoctl/cortex/core/listener/internal/sessionevent"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
@@ -31,6 +32,9 @@ type dialFailMemo struct {
 	err error
 	at  time.Time
 }
+
+// Tunnel is the binding-owned intercepted connection of #2088.
+type Tunnel = pipeline.Tunnel
 
 // dialFailMemoTTL is how long a failed pre-dial is remembered, so a destination
 // that drops packets — where a dial burns the whole connectDialTimeout — is not
@@ -130,13 +134,14 @@ func refuseConnect(w http.ResponseWriter, r *http.Request, pctx *pipeline.Contex
 	// A policy answer, not a failed exchange. skip_hosts destinations are refused too (a bypass
 	// must not become an SSRF bypass), and tl's rows are no-ops for them, exactly as the dial
 	// failure's are.
-	httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
+	status := refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+		fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 	// The 426 rule again: a delivered 403 the Finisher reads as an allow, because the guard did
-	// what it was configured to.
-	pctx.StatusCode = http.StatusForbidden
+	// what it was configured to. status is what refuse wrote: a binding's
+	// Refusal may have changed it.
+	pctx.StatusCode = status
 	tl.open(pipeline.TunnelDestPrivate)
-	tl.close(http.StatusForbidden, &pipeline.EventError{
+	tl.close(status, &pipeline.EventError{
 		Kind:    pipeline.ErrorKindDestinationPrivate,
 		Message: ref.Error(),
 	}, 0, 0)
@@ -166,15 +171,13 @@ func (s *Server) tunnelOrDial(clientConn net.Conn, dialTarget string, parent *up
 	tl.close(http.StatusOK, nil, sent, received)
 }
 
-// misdirectedBody is the 421's body. Static: the Host it refuses is the client's own
-// input, and echoing it back would make the proxy a reflector.
-const misdirectedBody = "misdirected request: the Host header does not name this tunnel's destination\n"
-
 // refuseMisdirected answers a bridged request whose Host names another authority than
 // the tunnel's with 421 Misdirected Request (RFC 9110 §15.5.20), without running the
 // pipeline or contacting any upstream. The rows it records name the tunnel's authority
 // as the host, since that is where the request would have gone; the Host the client
-// sent goes in the error message only, and carries no path or query.
+// sent goes in the error message only, and carries no path or query. The reason is
+// static: the Host it refuses is the client's own input, and echoing it back would make
+// the proxy a reflector.
 func (s *Server) refuseMisdirected(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog) {
 	claimed := r.Host
 	if len(claimed) > 255 {
@@ -182,16 +185,15 @@ func (s *Server) refuseMisdirected(w http.ResponseWriter, r *http.Request, pctx 
 	}
 	slog.Warn("forward-proxy: refused a bridged request whose Host is not the tunnel's",
 		"tunnel", pipeline.SanitizeLogValue(r.URL.Host), "host", pipeline.SanitizeLogValue(claimed), "method", r.Method)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusMisdirectedRequest)
-	_, _ = io.WriteString(w, misdirectedBody)
+	refuse(w, r, pipeline.DenyStatus(http.StatusMisdirectedRequest, pipeline.ErrorKindMisdirectedRequest,
+		"misdirected request: the Host header does not name this tunnel's destination"), nil)
 
 	if s.Sessions == nil {
 		return
 	}
 	pctx.Host = r.URL.Host
 	chain := s.clientChain(r)
-	sid := s.attributeForRecording(pctx, s.trustedSessionOf(r), r.Header, chain, connProcOf(r.Context()))
+	sid := s.attributeForRecording(pctx, callerSessionID(r), r.Header, chain, connProcOf(r.Context()))
 	pctx.OutboundSessionID = sid
 	if chain != nil {
 		defer s.touch(sid, chain)
@@ -271,7 +273,33 @@ const connectDialTimeout = 10 * time.Second
 // trust path. CONNECT targets are opaque externals (LiteMaaS, Bedrock,
 // GitHub API, etc.) where the agent's existing TLS is the right answer.
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	// The connection's binding first: a refused CONNECT is not counted and dials nothing.
+	r, ok := s.admit(w, r, requestHost(r))
+	if !ok {
+		return
+	}
 	s.noteTunnel()
+	// The CONNECT's one audit outcome (#2089), the same shape as serveOutbound's
+	// defer: every exit an admitted CONNECT can take ends in exactly one Record.
+	// The tunnelLog takes the outcome over once it opens — it records at close,
+	// or its decrypted requests do instead (B4) — so this defer covers the exits
+	// before that: the egress-allow refusal, a pipeline Reject, the hijack check,
+	// a skip_hosts tunnel whose close records the outcome but no rows, and the
+	// failures that never open the tunnel. Status and code are the refusal's
+	// where one was stored; DialAddr stays empty until a dial target exists, and
+	// stays so on the exits that dial nothing.
+	var tl *tunnelLog
+	dialTarget := ""
+	defer func() {
+		if tl != nil && tl.ownsOutcome() {
+			return
+		}
+		recordOutcome(r, pipeline.RequestOutcome{
+			Status:   refusalStatus(r),
+			Tunnel:   true,
+			DialAddr: dialTarget,
+		})
+	}()
 	attribution.Strip(r.Header)
 	pctx := &pipeline.Context{
 		Direction: pipeline.Outbound,
@@ -282,6 +310,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		Headers:   r.Header.Clone(),
 		StartedAt: time.Now(),
 	}
+	setCaller(pctx, r)
 	// At construction, as in serveOutbound: the gate plugins run on this CONNECT before
 	// recordTunnelOpened builds its event, so the pin is what keeps the tunnel row
 	// attributed to the agent that opened it.
@@ -290,7 +319,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// The connection's own answer, resolved once for this CONNECT — the egress
 	// refusal below is recorded before hydration, so it needs the same trusted
 	// sid the hydrated path gets (see serveOutbound's, same reasoning).
-	trusted := s.trustedSessionOf(r)
+	trusted := callerSessionID(r)
 
 	// Egress allow list (#1483): when on, an off-list CONNECT target is refused
 	// here — before the SkipHosts match, so a skip entry cannot exempt an
@@ -299,9 +328,8 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// contacted: the refusal happens at a point Go's resolver has not run
 	// (it runs inside net.DialTimeout, which this return never reaches), which
 	// is the conformance contract's "no DNS, no connect" by construction. The
-	// named 403 is written with plain WriteRejection, never
-	// WriteRejectionForRequest: the egress boundary's answer is the contract,
-	// and the MCP JSON-RPC 200 rewrite would hide it behind a protocol frame.
+	// 403 gets no MCP rewrite: the egress boundary's refusal is the answer,
+	// and the JSON-RPC 200 rewrite would hide it behind a protocol frame.
 	if s.EgressAllow != nil && !s.EgressAllow.Allows(r.Host, "tcp") {
 		host := hostOnly(r.Host)
 		action := egressAllowRefusal(pctx, host)
@@ -318,7 +346,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// lands in a log file.
 		slog.Info("forward-proxy: CONNECT destination refused by egress allow list",
 			"host", pipeline.SanitizeLogValue(host))
-		httpx.WriteRejection(w, action)
+		refuse(w, r, action, nil)
 		return
 	}
 
@@ -375,7 +403,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			// surfaces this as one failed tool call rather than a
 			// transport break. Falls through to plain HTTP-level
 			// rejection for non-MCP traffic.
-			httpx.WriteRejectionForRequest(w, action, pctx)
+			refuse(w, r, action, pctx)
 			return
 		}
 	}
@@ -405,11 +433,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// Verify hijack capability BEFORE dialing upstream. If hijacking
 	// isn't supported the failure mode should be a 500 to the client,
 	// not a half-opened TCP connection to the upstream. The actual
-	// Hijack() call happens after dial succeeds — http.Error needs an
+	// Hijack() call happens after dial succeeds — refuse needs an
 	// un-hijacked ResponseWriter to deliver the dial-failure 502.
 	if _, ok := w.(http.Hijacker); !ok {
 		slog.Error("forward-proxy: ResponseWriter does not support hijacking", "host", pipeline.SanitizeLogValue(r.Host))
-		http.Error(w, `{"error":"connect not supported by listener"}`, http.StatusInternalServerError)
+		refuse(w, r, pipeline.DenyStatus(http.StatusInternalServerError, "connect_unsupported", "connect not supported by listener"), nil)
 		return
 	}
 
@@ -420,12 +448,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// discovered inside bridgeServe. The close is recorded when the tunnel ends, or at
 	// once when it never opened. Neither is recorded for a SkipHosts destination: no
 	// plugin ran, so there is nothing to attribute them to.
-	tl := s.newTunnelLog(pctx, skipped)
+	tl = s.newTunnelLog(pctx, skipped)
 	tl.conn = connProcOf(r.Context())
-	// Kept for AdoptBridgedRequest: the requests this tunnel decrypts are parsed
-	// fresh and inherit nothing from here, so a connection-derived identity has
-	// to be re-stamped from the CONNECT onto each of them.
-	tl.connect = r
+	tl.r = r
+	// The requests this tunnel decrypts are parsed fresh and inherit nothing from
+	// here, so each carries the CONNECT's binding and is admitted on its own.
+	tl.binding, _ = pipeline.BindingFrom(r.Context())
+	binding := tl.binding
 
 	// Plain TCP dial. See package-level comment on why mTLS doesn't
 	// apply here. r.Host on a CONNECT carries "host:port" already.
@@ -434,8 +463,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// off, else the address the guard checked — resolved once here, and reused
 	// verbatim by the bridge-fall-open re-dial below, so no second resolution
 	// can ever re-answer between check and connect (the DNS-rebinding window).
-	dialTarget := r.Host
-	bridgeable := s.bridgeable(r.Host)
+	dialTarget = r.Host
+	// A bound CONNECT never consults the bridge's own rules — not its dial memo
+	// (a binding's tunnel dials direct), not its verdicts (#2088).
+	bridgeable := binding == nil && s.bridgeable(r.Host)
 	var resolveErr error // a non-refusal CheckAddr failure: the name would not resolve
 	// A target behind the parent proxy is not checked here: its name may not
 	// resolve on this host, and the parent owns the check.
@@ -460,7 +491,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("forward-proxy: CONNECT destination resolution failed",
 					"host", pipeline.SanitizeLogValue(r.Host),
 					"error", pipeline.SanitizeControlRunes(cerr.Error()))
-				http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+				refuse(w, r, upstreamUnreachable(), nil)
 				tl.open(pipeline.TunnelDialFailed)
 				tl.close(http.StatusBadGateway, dialError(cerr), 0, 0)
 				return
@@ -472,6 +503,44 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// address" — moca's egress conformance reads it off the tunnel open row.
 		pctx.DialedAddr = checked
 	}
+	tl.dialAddr = dialTarget
+
+	// The binding's interception decision (#2088): after the address check, before
+	// the dial. A Tunnel takes tunnelServe; nil keeps the opaque path below, with
+	// every tls_bridge decision skipped for this CONNECT; false means the binding
+	// has answered w and nothing is dialed.
+	var tun Tunnel
+	if binding != nil {
+		rec := &interceptAnswer{ResponseWriter: w}
+		var want bool
+		tun, want = binding.Intercept(rec, r, hostOnly(r.Host), portOf(r.Host), dialTarget)
+		if !want {
+			slog.Info("forward-proxy: CONNECT refused by the connection's binding",
+				"host", pipeline.SanitizeLogValue(r.Host))
+			// Recorded like the egress-guard refusal: open and close rows, no dial.
+			// The binding wrote its own answer (the interface contract); one that
+			// returned false without writing is broken, and net/http would answer
+			// an implicit 200 — so the core writes the 403 the rows claim. A body
+			// without a WriteHeader already committed net/http's implicit 200, so
+			// the rows record that, and the core writes nothing after it.
+			status := rec.status
+			if status == 0 {
+				status = refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, "intercept_refused",
+					"the connection's binding refused the CONNECT"), nil)
+			}
+			pctx.StatusCode = status
+			tl.open(pipeline.TunnelInterceptRefused)
+			tl.close(status, nil, 0, 0)
+			return
+		}
+	}
+	if tun != nil {
+		// A resolve failure never reaches here: with a binding, bridgeable is
+		// false, so the address check answered it above.
+		s.tunnelServe(w, r, pctx, tl, tun, dialTarget)
+		return
+	}
+
 	var upstream net.Conn
 	var memoized bool
 	err := resolveErr
@@ -496,7 +565,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if !bridgeable {
 			slog.Warn("forward-proxy: CONNECT upstream dial failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
-			http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+			refuse(w, r, upstreamUnreachable(), nil)
 			// Recorded rather than dropped: an unreachable destination used to leave no
 			// trace in the timeline at all.
 			tl.open(pipeline.TunnelDialFailed)
@@ -515,7 +584,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// not verify is answered 502 upstream_unverified and no tunnel opens. A failed
 	// pre-dial skips this, as it skips bridgeServe's probe.
 	verified := false
-	if s.failClosed() && dialFail == nil && s.TLSBridge.Decision.Intercepts(hostOnly(r.Host), portOf(r.Host)) {
+	if binding == nil && s.failClosed() && dialFail == nil && s.TLSBridge.Decision.Intercepts(hostOnly(r.Host), portOf(r.Host)) {
 		if verr := s.verifyUpstream(r.Host); verr != nil {
 			if upstream != nil {
 				_ = upstream.Close()
@@ -523,7 +592,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			host := hostOnly(r.Host)
 			slog.Warn("tls-bridge refused (fail_closed)", "host", pipeline.SanitizeLogValue(host),
 				"reason", pipeline.TunnelOriginUnverified, "error", verr)
-			httpx.WriteRejection(w, pipeline.MocaRefusal(http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified, host))
+			refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified, "upstream certificate did not verify"), nil)
 			pctx.StatusCode = http.StatusBadGateway
 			tl.open(pipeline.TunnelOriginUnverified)
 			tl.close(http.StatusBadGateway, &pipeline.EventError{Kind: pipeline.ErrorKindUpstreamUnverified, Message: verr.Error()}, 0, 0)
@@ -570,8 +639,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reason := pipeline.TunnelBridgeDisabled
+	if binding != nil {
+		// A bound CONNECT the binding left opaque: its own choice, not the
+		// bridge's, and no peek at the first bytes either.
+		reason = pipeline.TunnelBindingOpaque
+	}
 
-	if s.TLSBridge != nil {
+	if s.TLSBridge != nil && binding == nil {
 		pc := &peekedConn{Conn: clientConn, r: bufio.NewReaderSize(clientConn, sniffBufSize)}
 		clientConn = pc // replay peeked bytes into whichever path runs
 		// A server-first protocol (SSH, SMTP) sends nothing until it reads the
@@ -599,7 +673,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			if upstream != nil {
 				_ = upstream.Close() // bridgeServe dials its own verified upstream
 			}
-			if s.bridgeServe(clientConn, authority, key, tl, dialFail != nil || verified) {
+			// A VM-bound CONNECT pins the decrypted leg to HTTP/1.1: the
+			// binding's Admit refuses anything else, and ALPN pinned to 1.1
+			// makes an h2-capable guest fall back rather than be refused.
+			if s.bridgeServe(clientConn, authority, key, tl, dialFail != nil || verified,
+				func() bool { _, ok := pipeline.BindingFrom(r.Context()); return ok }()) {
 				return
 			}
 			// fell open → re-dial for the tunnel. That tunnel is opaque, so it
@@ -635,6 +713,249 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	// Bidirectional copy until either side closes.
 	sent, received := tunnel(clientConn, upstream)
 	tl.close(http.StatusOK, nil, sent, received)
+}
+
+// tunnelServe runs the core's fixed rules for a Tunnel a binding asked for
+// (#2088): verify the upstream with a real TLS handshake before the guest gets
+// its 200, terminate the guest's TLS, and serve the decrypted requests on that
+// one upstream connection. A failure on either leg ends the connection — a
+// bound tunnel never falls back to an opaque tunnel, whatever
+// tls_bridge.fail_closed says. s.TLSBridge is never consulted and may be nil.
+func (s *Server) tunnelServe(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog, t Tunnel, dialTarget string) {
+	// The hijack check first, as handleConnect does: the refusals below need an
+	// un-hijacked ResponseWriter.
+	if _, ok := w.(http.Hijacker); !ok {
+		slog.Error("forward-proxy: ResponseWriter does not support hijacking", "host", pipeline.SanitizeLogValue(r.Host))
+		refuse(w, r, pipeline.DenyStatus(http.StatusInternalServerError, "connect_unsupported", "connect not supported by listener"), nil)
+		return
+	}
+	// A bound CONNECT goes direct: no parent proxy, no dial-fail memo.
+	// shortcut: an intercepted tunnel cannot ride a parent proxy; moca's host dials direct, pass the parent through when a bound host needs one
+	upstream, err, _ := s.dialUpstream(dialTarget, false, nil)
+	if err != nil {
+		var ref *egressguard.Refusal
+		if errors.As(err, &ref) {
+			refuseConnect(w, r, pctx, tl, ref, "own-listener check")
+			return
+		}
+		slog.Warn("forward-proxy: intercepted CONNECT upstream dial failed",
+			"host", pipeline.SanitizeLogValue(r.Host), "error", err)
+		refuse(w, r, upstreamUnreachable(), nil)
+		tl.open(pipeline.TunnelDialFailed)
+		tl.close(http.StatusBadGateway, dialError(err), 0, 0)
+		return
+	}
+
+	// Verify the upstream BEFORE the guest gets its 200: a TLS handshake with the
+	// tunnel's roots. No request is sent.
+	tc := t.TLS()
+	tlsCfg := &tls.Config{
+		ServerName: hostOnly(r.Host),
+		RootCAs:    tc.RootCAs,
+		NextProtos: tc.NextProtos,
+		MinVersion: tc.MinVersion,
+	}
+	uconn := tls.Client(upstream, tlsCfg)
+	_ = uconn.SetDeadline(time.Now().Add(connectDialTimeout))
+	if herr := uconn.Handshake(); herr != nil {
+		_ = upstream.Close()
+		slog.Warn("forward-proxy: intercepted CONNECT upstream did not verify",
+			"host", pipeline.SanitizeLogValue(r.Host),
+			"reason", pipeline.TunnelOriginUnverified, "error", herr)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, pipeline.ErrorKindUpstreamUnverified, "upstream certificate did not verify"), nil)
+		pctx.StatusCode = http.StatusBadGateway
+		tl.open(pipeline.TunnelOriginUnverified)
+		tl.close(http.StatusBadGateway, &pipeline.EventError{Kind: pipeline.ErrorKindUpstreamUnverified, Message: herr.Error()}, 0, 0)
+		return
+	}
+	_ = uconn.SetDeadline(time.Time{})
+	// redial replaces the tunnel's upstream connection when the origin drops
+	// it: the same guarded dial, verified with the same roots, so a fresh leg
+	// never runs behind the tunnel's rules.
+	redial := func() (*tls.Conn, error) {
+		c, derr, _ := s.dialUpstream(dialTarget, false, nil)
+		if derr != nil {
+			return nil, derr
+		}
+		uc := tls.Client(c, tlsCfg)
+		_ = uc.SetDeadline(time.Now().Add(connectDialTimeout))
+		if herr := uc.Handshake(); herr != nil {
+			_ = c.Close()
+			return nil, herr
+		}
+		_ = uc.SetDeadline(time.Time{})
+		return uc, nil
+	}
+
+	clientConn, brw, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		_ = upstream.Close()
+		slog.Error("forward-proxy: CONNECT hijack failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
+		return
+	}
+	enableKeepalive(upstream)
+	enableKeepalive(clientConn)
+	// net/http can read past the CONNECT head; replay those bytes before the socket.
+	if n := brw.Reader.Buffered(); n > 0 {
+		head, _ := brw.Reader.Peek(n)
+		clientConn = &peekedConn{Conn: clientConn, r: bufio.NewReader(io.MultiReader(bytes.NewReader(head), clientConn))}
+	}
+	// Same bytes as handleConnect's opaque tunnel.
+	if _, err := clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		_ = clientConn.Close()
+		_ = upstream.Close()
+		slog.Debug("forward-proxy: CONNECT 200 write failed", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
+		return
+	}
+
+	// The guest's first bytes must be a TLS ClientHello. A server-first protocol or
+	// plaintext ends the connection: no opaque fallback on a bound tunnel.
+	pc := &peekedConn{Conn: clientConn, r: bufio.NewReaderSize(clientConn, sniffBufSize)}
+	_ = pc.SetReadDeadline(time.Now().Add(connectSniffTimeout))
+	first, _ := pc.Peek(5)
+	_ = pc.SetReadDeadline(time.Time{})
+	if len(first) < 5 || first[0] != 0x16 {
+		_ = pc.Close()
+		_ = upstream.Close()
+		tl.open(pipeline.TunnelRefusedNonTLS)
+		tl.close(http.StatusOK, &pipeline.EventError{Kind: pipeline.ErrorKindNotTLS, Message: "not a TLS handshake"}, 0, 0)
+		return
+	}
+	gconn, gerr := tlsbridge.TerminateGuest(pc, hostOnly(r.Host), tlsbridge.GuestTLSOptions{
+		Certificate: tc.Certificate,
+		NextProtos:  tc.NextProtos,
+		MinVersion:  tc.MinVersion,
+	})
+	if gerr != nil {
+		_ = pc.Close() // the failed handshake killed the guest's connection
+		_ = upstream.Close()
+		reason := handshakeFailureReason(gerr)
+		if errors.Is(gerr, tlsbridge.ErrSNIMismatch) {
+			reason = pipeline.TunnelSNIMismatch
+			// The mismatched SNI is the connection's one audit line (#2089): the
+			// CONNECT was answered 200, so no decrypted request Records in its
+			// place. The line says what the handshake refused, not the 200.
+			recordOutcome(r, pipeline.RequestOutcome{
+				Status: http.StatusMisdirectedRequest,
+				Tunnel: true,
+				Code:   pipeline.ErrorKindMisdirectedRequest,
+			})
+			// That 421 is this tunnel's one outcome: the close below must not
+			// add a second one beside it.
+			tl.noRecord = true
+		}
+		tl.open(reason)
+		tl.close(http.StatusOK, &pipeline.EventError{Kind: "tls_handshake", Message: gerr.Error()}, 0, 0)
+		return
+	}
+	markBridged(tl)
+	// The tunnel's own outcome is its requests' from here on (#2089, B4): only
+	// they Record. Set only now, so a CONNECT that failed before this point —
+	// the dial, the origin's certificate, the guest's TLS — still records its
+	// own outcome, with no decrypted request to carry it.
+	tl.noRecord = true
+	uc := tunnelUpstreamClient(uconn, redial, s.tunnelHeaderTimeout)
+	tlsbridge.ServeConnIdle(gconn, s.bridgedHandler(r.Host, tl, t, uc, dialTarget), s.BridgedIdleTimeout)
+	// The guest side is done. The tunnel's upstream goes with it: a later
+	// decrypted request never rides a leg the tunnel's rules did not cover.
+	uc.CloseIdleConnections()
+	_ = uconn.Close()
+	tl.finish()
+}
+
+// tunnelUpstreamClient is the one-connection-at-a-time client of an
+// intercepted tunnel: every decrypted request of the connection rides the TLS
+// connection its CONNECT handshaked, so the tunnel's RootCAs stay the verify
+// on that leg (#2088). When the origin drops that connection, redial supplies
+// the next one — the same guarded dial, verified with the same roots.
+// headerTimeout is the server's own response-header ceiling for its
+// re-origination client; zero keeps it unset, as on the default client.
+func tunnelUpstreamClient(conn *tls.Conn, redial func() (*tls.Conn, error), headerTimeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		MaxConnsPerHost:       1,
+		MaxIdleConnsPerHost:   1,
+		ForceAttemptHTTP2:     false,
+		ResponseHeaderTimeout: headerTimeout,
+	}
+	var mu sync.Mutex
+	tr.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if conn != nil {
+			c := conn
+			conn = nil
+			return c, nil
+		}
+		return redial()
+	}
+	// The server's own client answers a 3xx as-is (server.go); a decrypted
+	// request must not re-send its injected credentials on a redirected path.
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// interceptAnswer records the status a binding's Intercept wrote, so the rows
+// recorded for a refused CONNECT carry the status the client actually got.
+// status stays 0 only when the binding wrote nothing at all; the caller then
+// answers 403 itself, because net/http would otherwise send an implicit 200.
+type interceptAnswer struct {
+	http.ResponseWriter
+	status int
+}
+
+func (a *interceptAnswer) WriteHeader(code int) {
+	a.status = code
+	a.ResponseWriter.WriteHeader(code)
+}
+
+// Write records the implicit 200 net/http answers when a binding writes a body
+// without a WriteHeader: the answer is already on the wire, so the caller must
+// not write anything after it.
+func (a *interceptAnswer) Write(p []byte) (int, error) {
+	if a.status == 0 {
+		a.status = http.StatusOK
+	}
+	return a.ResponseWriter.Write(p)
+}
+
+// tunnelKey carries a bound tunnel, its one-connection upstream client and the
+// address that connection was dialed to, on the context of each request the
+// tunnel decrypts. serveOutbound reads them back (#2088; the address since
+// #2089, for the request's outcome).
+type tunnelKey struct{}
+
+type tunnelCtx struct {
+	t      Tunnel
+	client *http.Client
+	addr   string
+}
+
+func withTunnel(ctx context.Context, t Tunnel, client *http.Client, addr string) context.Context {
+	return context.WithValue(ctx, tunnelKey{}, tunnelCtx{t: t, client: client, addr: addr})
+}
+
+func tunnelFrom(ctx context.Context) (Tunnel, *http.Client, bool) {
+	v, ok := ctx.Value(tunnelKey{}).(tunnelCtx)
+	return v.t, v.client, ok
+}
+
+// tunnelAddrOf is the address the tunnel's upstream connection was dialed to,
+// "" off a tunnel. The decrypted request's outcome reports it (#2089).
+func tunnelAddrOf(ctx context.Context) string {
+	v, _ := ctx.Value(tunnelKey{}).(tunnelCtx)
+	return v.addr
+}
+
+// TunnelFrom reports the intercepted tunnel the request arrived on, when it
+// arrived on one (#2088). A driver's Binding reads it to apply rules only to
+// its own intercepted connections.
+func TunnelFrom(ctx context.Context) (Tunnel, bool) {
+	t, _, ok := tunnelFrom(ctx)
+	return t, ok
 }
 
 // enableKeepalive turns on TCP keepalive with a 30s probe interval on
@@ -747,7 +1068,8 @@ func clientPort(c net.Conn) string {
 // branch added later cannot be uncovered by forgetting to re-check a flag.
 //
 // skipped means the destination matched SkipHosts, where no plugin ran and there is
-// nothing to attribute an event to: neither row is recorded.
+// nothing to attribute a timeline row to: neither row is recorded. The audit outcome
+// still is, at the close — no wrapper writes a fallback line for this CONNECT.
 type tunnelLog struct {
 	s       *Server
 	pctx    *pipeline.Context
@@ -755,14 +1077,23 @@ type tunnelLog struct {
 	// conn is the CONNECT's client process slot, handed to the requests a bridged tunnel
 	// decrypts; nil off the CONNECT path.
 	conn *attribution.Memo
-	// connect is the CONNECT request itself, kept for AdoptBridgedRequest so a
-	// listener that derived identity from the accepting connection can stamp it
-	// onto each decrypted request too. nil off the CONNECT path.
-	connect *http.Request
+	// binding is the CONNECT's connection binding, handed to each request the tunnel
+	// decrypts. nil off the CONNECT path and on a connection with no binding.
+	binding pipeline.Binding
 	// program is the client's program when the bridge rules named it, nil when they did
 	// not. bridgeServe records a handshake's failure against it when set and against the
 	// host when not, which is what the transparent listener and a nameless client get.
 	program *tlsbridge.Program
+
+	// r and dialAddr are the CONNECT's own request and dial target, kept so the
+	// close can hand the tunnel's outcome to the binding (#2089). r is nil off
+	// the CONNECT path.
+	r        *http.Request
+	dialAddr string
+	// noRecord marks an intercepted tunnel (tunnelServe): its CONNECT opened a
+	// Tunnel, so the tunnel itself records no outcome — only its decrypted
+	// requests do (issue #2089, B4).
+	noRecord bool
 
 	mu     sync.Mutex
 	opened bool
@@ -813,16 +1144,53 @@ func (t *tunnelLog) open(reason pipeline.TunnelReason) {
 	t.bucket = t.s.recordTunnelOpened(t.pctx, reason)
 }
 
+// ownsOutcome reports whether this tunnelLog has taken the CONNECT's audit
+// outcome off its caller's defer: it records the outcome at its close (open
+// recorded now, or deferred to a bridged tunnel's first decrypted request), or
+// suppresses it because only the decrypted requests record (#2089, B4). False
+// while the caller still owes the outcome itself — an exit before the tunnel
+// opened. A skipped tunnel reports false until its close records the outcome.
+func (t *tunnelLog) ownsOutcome() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.noRecord || t.opened || t.deferred || t.closed
+}
+
 // close records the tunnel's close row: the first call wins, and a close with no open
 // records nothing, since it would be a response pairing with no request. See
 // recordTunnelClosed for what each argument means.
 func (t *tunnelLog) close(status int, fail *pipeline.EventError, up, down int64) {
 	if t.skipped {
+		// No rows for a skip_hosts destination — no plugin ran, so there is
+		// nothing to attribute them to — but the binding is still owed its one
+		// outcome per admitted request (#2089). Exactly once, like the rows.
+		t.recordSkippedOutcome(status, up, down)
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.closeLocked(status, fail, up, down)
+}
+
+// recordSkippedOutcome is close's outcome half for a skip_hosts tunnel: the
+// status its close carries, the bytes it moved, and the dial target — with no
+// open or close row beside them. Suppressed where closeLocked suppresses its
+// own: a tunnel whose decrypted requests carry the outcome (noRecord) records
+// none here, so an SNI-mismatch 421 beside a 200 cannot pair.
+func (t *tunnelLog) recordSkippedOutcome(status int, up, down int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.r == nil || t.noRecord {
+		return
+	}
+	t.closed = true
+	recordOutcome(t.r, pipeline.RequestOutcome{
+		Status:    status,
+		Tunnel:    true,
+		DialAddr:  firstNonEmpty(t.pctx.DialedAddr, t.dialAddr),
+		BytesUp:   up,
+		BytesDown: down,
+	})
 }
 
 func (t *tunnelLog) closeLocked(status int, fail *pipeline.EventError, up, down int64) {
@@ -831,6 +1199,18 @@ func (t *tunnelLog) closeLocked(status int, fail *pipeline.EventError, up, down 
 	}
 	t.closed = true
 	t.s.recordTunnelClosed(t.pctx, t.bucket, t.reason, status, fail, up, down)
+	// The tunnel's one audit outcome (#2089), beside its rows: the checked
+	// address when the guard produced one, else the target that was dialed.
+	// Held under t.mu, which is safe because Record does not re-enter tunnelLog.
+	if t.r != nil && !t.noRecord {
+		recordOutcome(t.r, pipeline.RequestOutcome{
+			Status:    status,
+			Tunnel:    true,
+			DialAddr:  firstNonEmpty(t.pctx.DialedAddr, t.dialAddr),
+			BytesUp:   up,
+			BytesDown: down,
+		})
+	}
 }
 
 // admit counts a decrypted request the bridged tunnel is about to serve, and refuses it

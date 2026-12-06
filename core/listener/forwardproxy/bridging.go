@@ -100,7 +100,8 @@ func (s *Server) failClosed() bool { return s.TLSBridge != nil && s.TLSBridge.Fa
 
 // refuseFailClosed ends a connection fail-closed will neither bridge nor tunnel:
 // it records the open with reason and a close with status and kind, then closes
-// the client.
+// the client. It writes no answer: the client has its 200 already and the bytes
+// on the connection are TLS, so no HTTP answer can reach it.
 func (s *Server) refuseFailClosed(client net.Conn, host string, tl *tunnelLog, reason pipeline.TunnelReason, status int, kind string, err error) {
 	slog.Warn("tls-bridge refused (fail_closed)", "host", pipeline.SanitizeLogValue(host),
 		"reason", reason, "client", clientAddr(client), "error", err)
@@ -161,7 +162,7 @@ func (s *Server) logUpstreamUnverified(host string, err error) {
 // still owes — its open and a close — only if no request recorded a row. On the
 // false path the caller tunnels and records the close itself. skipProbe skips the
 // origin probe: see step 1. Under fail-closed bridgeServe never returns false.
-func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnelLog, skipProbe bool) bool {
+func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnelLog, skipProbe, http1Only bool) bool {
 	// 1) Verify upstream reachability + cert via the dedicated client, BEFORE forging.
 	//
 	//    Skipped when the pre-dial already failed: the probe would only re-confirm a
@@ -186,7 +187,7 @@ func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnel
 
 	// 2) Forge + terminate downstream. Fail-closed requires the SNI to name the
 	//    CONNECT host, so policy judged on that host is policy for the bytes inside.
-	tconn, err := s.TLSBridge.Term.Terminate(client, hostOnly(authority), s.failClosed())
+	tconn, err := s.TLSBridge.Term.Terminate(client, hostOnly(authority), s.failClosed(), http1Only)
 	if err != nil {
 		if errors.Is(err, tlsbridge.ErrSNIMismatch) {
 			s.refuseFailClosed(client, host, tl, pipeline.TunnelSNIMismatch,
@@ -305,7 +306,7 @@ func (s *Server) bridgeServe(client net.Conn, authority, host string, tl *tunnel
 	markBridged(tl)
 
 	// 3) Serve the decrypted conn through the UNCHANGED pipeline.
-	tlsbridge.ServeConnIdle(tconn, s.bridgedHandler(authority, tl), s.BridgedIdleTimeout)
+	tlsbridge.ServeConnIdle(tconn, s.bridgedHandler(authority, tl, nil, nil, ""), s.BridgedIdleTimeout)
 	// ServeConn returns once the connection has closed. A bridged tunnel's decrypted
 	// requests answer it and agentop folds the open into the first of them, so a close row
 	// there would render as an orphan response. With no recorded request at all there is
@@ -324,8 +325,12 @@ func (s *Server) bridgeable(authority string) bool {
 	return s.TLSBridge != nil && s.TLSBridge.Decision.HandlesPort(portOf(authority))
 }
 
-// bridgedHandler serves one bridged tunnel's decrypted requests through the pipeline.
-func (s *Server) bridgedHandler(authority string, tl *tunnelLog) http.Handler {
+// bridgedHandler serves one bridged tunnel's decrypted requests through the
+// pipeline. t, when non-nil, is the binding's Tunnel this CONNECT was
+// intercepted with, and upstream its one-connection client; both ride the
+// request context for serveOutbound (#2088), with tunnelAddr, the address that
+// connection was dialed to, for the request's audit outcome (#2089).
+func (s *Server) bridgedHandler(authority string, tl *tunnelLog, t Tunnel, upstream *http.Client, tunnelAddr string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !tl.admit() {
 			return
@@ -334,15 +339,14 @@ func (s *Server) bridgedHandler(authority string, tl *tunnelLog) http.Handler {
 		if tl.conn != nil {
 			r = r.WithContext(context.WithValue(r.Context(), connProcKey{}, tl.conn))
 		}
-		// Before anything reads identity off r. A decrypted request is a NEW
-		// request — the accepting listener's wrapper never saw it, so whatever
-		// it stamped on or stripped from the CONNECT has to be redone here, or
-		// the guest's own headers decide the session (#1569 review).
-		if s.AdoptBridgedRequest != nil && tl.connect != nil {
-			var ok bool
-			if r, ok = s.AdoptBridgedRequest(w, tl.connect, r); !ok {
-				return
-			}
+		// A decrypted request is a NEW request: the accepting listener's wrapper
+		// never saw it, so it carries the CONNECT's binding, and serveOutbound
+		// admits it on its own, or the guest's own headers decide the session.
+		if tl.binding != nil {
+			r = r.WithContext(pipeline.WithBinding(r.Context(), tl.binding))
+		}
+		if t != nil {
+			r = r.WithContext(withTunnel(r.Context(), t, upstream, tunnelAddr))
 		}
 		r.URL.Scheme = "https"
 		r.URL.Host = authority // host:port — preserves non-443 origins

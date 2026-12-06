@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The categories, each a marker's name.
@@ -158,19 +160,22 @@ var basicCredential = &anchored{
 	check: basicUserPass,
 }
 
-// basicUserPass reports whether v is base64 of "user:password": printable, with a colon that has
-// something after it.
+// basicUserPass reports whether v is base64 of "user:password", padded or not: UTF-8 text with no
+// control character (RFC 7617 allows UTF-8), with a colon that has something after it.
 func basicUserPass(v string) bool {
 	b, err := base64.StdEncoding.DecodeString(v)
+	if err != nil && !strings.Contains(v, "=") {
+		b, err = base64.RawStdEncoding.DecodeString(v)
+	}
 	if err != nil {
 		return false
 	}
 	i := bytes.IndexByte(b, ':')
-	if i < 0 || i == len(b)-1 {
+	if i < 0 || i == len(b)-1 || !utf8.Valid(b) {
 		return false
 	}
-	for _, c := range b {
-		if c < 0x20 || c > 0x7e {
+	for _, r := range string(b) {
+		if unicode.IsControl(r) {
 			return false
 		}
 	}

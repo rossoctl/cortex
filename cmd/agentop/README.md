@@ -1698,6 +1698,101 @@ cortex cost --json
 
 [Pricing](../../docs/pricing.md) tells how Cortex calculates a cost.
 
+### The viewer's panes as plain text (`cortex report`)
+
+`cortex report sessions` prints the sessions pane. `cortex report events --session ID`
+prints the events pane of one session. The output is plain text that you can save, diff
+or paste into an issue. A report needs no terminal and has no colour.
+
+A report reads the same session API calls that the viewer reads. It does not read an
+export file: an export has no cost, no saving, no plugin action and no title.
+
+A report cuts nothing. Ids, titles, hosts, plugin names and model names print whole, and
+each column is as wide as its widest cell. Each cell is the value that the `/` search of
+the pane finds. The viewer draws the same value cut to its column. Two cells show more
+than the pane does: SESSION is the full id, and UNITS adds the API-equivalent dollars.
+SESSION is the id on every row, a `pending:` bucket's too, where the pane shows the
+bucket's agent. So no two rows show the same SESSION, and each one works as `--session`.
+
+A sessions report is the table alone. An events report starts with one line that names
+the session and gives its lifetime cost, the COST cell of the session on the sessions
+pane. The line ends with the time at which the report read its data. A relative time
+such as `2h ago` in UPDATED is relative to when the report ran.
+
+`cortex report sessions` prints every session that the proxy holds, the archive
+included. Its flags:
+
+- `--agent <name>`: only the sessions of that agent, for example `claude-code`. `Other`
+  lists the sessions that name no agent. Case does not matter, so `Claude-Code` and `other`
+  work too. A retired spelling names the agent it became: `bob-shell` and `ibm-bob` list
+  the sessions of `bob`. The viewer's agent scope lists every session when none names an
+  agent. This flag does not: when no session belongs to the agent, the report prints
+  `No session belongs to <name>.`
+- `--columns <list>`: the columns to print, comma-separated, in that order. The default
+  is the columns that the viewer shows for the list. A column prints when you name it,
+  even one that the viewer leaves out, such as AGENT when the list holds one agent.
+  `SAVED` names SAVED~, and `CTX` names CTX(1M), whose parentheses a shell would read as
+  a pattern. `--columns list` names every column.
+- `--sort <column>[:asc|:desc]`: order the rows by that column, ascending by default. A
+  figure sorts as a number, and UPDATED sorts by time. Ties keep the order of the viewer.
+- `--endpoint <URL>`: ask this proxy, as for `cortex cost`.
+- `--skip-claude-metadata`: do not read the transcripts of Claude Code for titles, as for
+  `cortex observe`. Without it, the report waits for that read, which is about 0.7s on a
+  large `~/.claude`.
+
+`cortex report events` prints every event that the proxy holds for the session, not
+only the newest 2,000 that the viewer loads first. One row is one exchange. The tool rows
+of an exchange follow it. The rows of a subagent print together under its header row, as
+an open block does in the viewer.
+
+The calls that a process made before it named its session are kept in a `pending:`
+bucket. The report prints the calls of each bucket linked into the session among the
+session's own events, at their time, as the viewer does. Like the viewer, it reads the
+newest 500 calls of each bucket.
+
+The report reads the session a page at a time, from the newest. It prints what it read
+and says so on stderr when it could not read back to the start: the proxy gave no older
+page, so the line says how many events are left out; or the session restarted while the
+report read it, so its new events carry the numbers of the old ones. Events that arrive
+while the report reads are not counted as left out. Its flags:
+
+- `--session <ID>`: the full id, or the end of one, such as the 8 characters in the
+  SESSION column of the viewer. An end that matches two sessions is refused, and the
+  error lists them.
+- `--columns <list>`: the columns to print, comma-separated, in that order. The default
+  is the default set of the viewer. `--columns list` names every column.
+- `--sort <column>[:asc|:desc]`: order the rows by that column, ascending by default.
+  The rows then print flat, with no header rows, and a tool row stays under its
+  exchange. Ties keep their arrival order. `#` is the arrival order, so you cannot sort
+  on it.
+- `--no-tools`: print no tool rows. The report then does not ask for the timeline of the
+  session.
+- `--skip-summary`: print the table alone, without the first line.
+- `--endpoint` and `--skip-claude-metadata`, as for `report sessions`.
+
+A wrong flag, an unknown column or an ambiguous `--session` exits 2. A request that the
+proxy cannot answer, or a session that it does not hold, exits 1. A report with no rows
+exits 0.
+
+A report can contain text that comes from what was typed into the agent. Treat a report
+like a screenshot of the viewer:
+
+- A sessions report contains the title of each session.
+- The first line of an events report contains the title of the session. `--skip-summary`
+  leaves that line out.
+- The header row of a subagent block names the subagent by the task that it was given.
+  The report reads that task from `~/.cortex/session-metadata.json`, so
+  `--skip-claude-metadata` does not leave it out.
+
+The rows of an events report show no prompt, no completion and no tool command.
+
+```sh
+cortex report sessions > sessions.txt
+cortex report sessions --columns session,title,updated,cost --sort cost:desc
+cortex report events --session dfbc34d1 --sort cost:desc
+cortex report events --session dfbc34d1 --columns '#,time,method,tokens,cost' --no-tools
+```
+
 ### The pipeline that runs (`cortex pipeline get`)
 
 `cortex pipeline get` prints the active plugin pipeline as a table. The table

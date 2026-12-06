@@ -43,8 +43,8 @@ const valueChars = "[^\\s'\"`,;&(){}\\[\\]<>\\\\]"
 // body): they are outside the value, and kept. Group 6 is a value in braces, kept whole: ODBC's
 // "PWD={p@ss;word}". It holds no quote, so JSON's "password":{"value":...} is not one. A quoted
 // name may close a subscript ("]") before the assignment: os.environ["API_TOKEN"] = "x",
-// $config['db_password'] = 'x'.
-var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)(?:\\?["']\]?)?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
+// $config['db_password'] = 'x'. The name may end in one "@" word: DB_PASS_1@PRIMARY=x.
+var keywordPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_-]+)?)(?:\\?["']\]?)?[ \t]*(?::=|=>|[:=]|\x{FF1A})[ \t]*` +
 	`(?:\\"([^"\\\r\n]+)\\"|"` + jsonBreaks + `([^"\\\r\n]+)` + jsonBreaks + `"|'` + jsonBreaks + `([^'\\\r\n]+)` + jsonBreaks + `'|(` +
 	valueChars + `+)|(\{[^{}"'\\\r\n]+\}))`)
 
@@ -146,6 +146,13 @@ func nameTier(name string) tier {
 var wordSecretOwners = set("jwt", "session", "client", "cookie", "signing", "webhook", "app", "application",
 	"shared", "consumer", "oauth", "auth", "nextauth", "hmac", "encryption", "api", "token", "csrf", "flask",
 	"django", "rails", "express", "master", "refresh", "access", "cron", "admin", "payload")
+
+// ownedSecretName reports that name is an application's own secret's: "secret" after one of
+// wordSecretOwners (JWT_SECRET, session_secret), the names wordMadeSecret reads words under.
+func ownedSecretName(name string) bool {
+	parts := splitName(name)
+	return len(parts) >= 2 && parts[len(parts)-1] == "secret" && wordSecretOwners[parts[len(parts)-2]]
+}
 
 // digestWords, as a secret name's last word, name a digest, an id or a version of the secret,
 // not the secret itself.
@@ -261,6 +268,62 @@ func keywordStart(text string, p int) int {
 
 func isNameByte(c byte) bool { return isTokenByte(c) || c == '.' }
 
+// atWordEnd is the end of an "@" and a word after a name that ends at end, where an assignment
+// follows them, or end: DB_PASS_1@PRIMARY=..., a password for one of several hosts, is one name,
+// as JSON reads it as a key. The word has no dot, so an address (pass@example.com: ...) is not a
+// name. Nor is the eval metric (passMetricAt). keywordPattern and RedactCutKey's
+// assignmentAtEnd take the same "@" word.
+func atWordEnd(text string, end int) int {
+	if end >= len(text) || text[end] != '@' {
+		return end
+	}
+	e := end + 1
+	for e < len(text) && e-end <= 64 && isTokenByte(text[e]) {
+		e++
+	}
+	if e == end+1 || !assignmentAt(text, e) {
+		return end
+	}
+	s := end
+	for s > 0 && end-s < 64 && isNameByte(text[s-1]) {
+		s--
+	}
+	if passMetricAt(text[s:e], assignmentByte(text, e)) {
+		return end
+	}
+	return e
+}
+
+// passMetricAt reports whether name, "pass", an "@" and a word, assigned with op, is the eval
+// metric and not a password's name: pass@1, pass@k, pass@n whatever follows, and any "pass@word"
+// given with ":" (PASS@ONE: <model>, pass@sample: <run>). "PASS@PRIMARY=<pw>", an environment
+// line, is a password's.
+func passMetricAt(name string, op byte) bool {
+	w, ok := strings.CutPrefix(strings.ToLower(name), "pass@")
+	if !ok {
+		return false
+	}
+	return isDigits(w) || w == "k" || w == "n" || op != '='
+}
+
+// assignmentByte is the assignment's first byte after a name ending at i (as assignmentAt reads
+// it), or 0.
+func assignmentByte(text string, i int) byte {
+	if i < len(text) && text[i] == '\\' {
+		i++
+	}
+	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
+		i++
+	}
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') {
+		i++
+	}
+	if i < len(text) {
+		return text[i]
+	}
+	return 0
+}
+
 // rescanBudgetPer is how many times its own length a run of rescanned text may be scanned
 // again (findKeywords): enough for URLs nested 4 deep.
 const rescanBudgetPer = 4
@@ -291,6 +354,7 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		for end < len(text) && end-p < 128 && isNameByte(text[end]) {
 			end++
 		}
+		end = atWordEnd(text, end)
 		nameRunEnd = end
 		if !assignmentAt(text, end) {
 			continue
@@ -308,7 +372,9 @@ func findKeywords(text string, at []int, out []Edit) []Edit {
 		if m == nil {
 			// An assignment with nothing after it on its line: the value is on the next.
 			if vs, ve, ok := nextLineValue(text, s, end); ok {
-				if t := nameTier(text[s:end]); t != tierNone && secretShaped(t, text[vs:ve], valueBare) {
+				// A one-word value longer than any rule takes (base64 of a key, 4 KiB and more) is
+				// redacted whole under a secret's name, not kept.
+				if t := nameTier(text[s:end]); t != tierNone && (ve-vs > maxSecretLen || secretShaped(t, text[vs:ve], valueBare)) {
 					out = append(out, Edit{Start: vs, End: ve, Cat: t.cat()})
 					covered = ve
 				}
@@ -510,8 +576,10 @@ func nextLineValue(text string, s, nameEnd int) (int, int, bool) {
 	}
 	i = skipBlanks(text, i)
 	indented := true // the value must be indented deeper than the name's line
+	closer := ""     // a TOML multi-line string's delimiter, which may close on the value's line
 	switch {
 	case strings.HasPrefix(text[i:], `"""`), strings.HasPrefix(text[i:], "'''"):
+		closer = text[i : i+3]
 		i, indented = i+3, false
 	case i < len(text) && text[i] == '\\':
 		i, indented = i+1, false
@@ -532,11 +600,16 @@ func nextLineValue(text string, s, nameEnd int) (int, int, bool) {
 	if indented && vs-(i+1) <= lineIndent(text, s) {
 		return 0, 0, false
 	}
+	// The line is read to its end, so a long value is covered to its end: only the assignment
+	// that ends the line above reads it, so each line is read once.
 	ve := vs
-	for ve < len(text) && ve-vs < envLineMax && text[ve] != '\n' && text[ve] != '\r' {
+	for ve < len(text) && text[ve] != '\n' && text[ve] != '\r' {
 		ve++
 	}
 	v := strings.TrimRight(text[vs:ve], " \t")
+	if closer != "" {
+		v = strings.TrimSuffix(v, closer) // `password = """` then `pw"""`
+	}
 	// A line of code ("hashlib.sha256(raw).hexdigest()") is not a value either, nor an object's
 	// value a formatter wrapped onto its own line ("password:\n    process.env.DB_PASSWORD,").
 	if v == "" || strings.ContainsAny(v, " \t\"'`()") || strings.HasSuffix(v, ":") || v[0] == '#' ||
@@ -564,6 +637,9 @@ func lineIndent(text string, s int) int {
 
 // envLineMax bounds how far envValueEnd looks for the end of a line.
 const envLineMax = 1024
+
+// maxSecretLen is the longest value secretShaped takes as a secret.
+const maxSecretLen = 4096
 
 // envValueEnd is where an environment assignment's bare value ends: at the end of its line,
 // before an inline comment (" #") and trailing blanks, where the value pattern stopped at
@@ -600,9 +676,18 @@ func quotedValueAt(text string, i int) bool {
 	}
 	if i < len(text) && (text[i] == '"' || text[i] == '\'') {
 		i++
+		if i < len(text) && text[i] == ']' {
+			i++ // a subscript, as assignmentAt takes it: cfg["password"] = "..."
+		}
 	}
-	for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == ':' || text[i] == '=' || text[i] == '>') {
-		i++
+	for i < len(text) {
+		if strings.HasPrefix(text[i:], fullwidthColon) {
+			i += len(fullwidthColon)
+		} else if c := text[i]; c == ' ' || c == '\t' || c == ':' || c == '=' || c == '>' {
+			i++
+		} else {
+			break
+		}
 	}
 	return i < len(text) && (text[i] == '"' || text[i] == '\'' || text[i] == '\\')
 }
@@ -774,6 +859,11 @@ func keyedValue(text, key string) (Edit, bool) {
 	if t == tierNone {
 		return Edit{}, false
 	}
+	if len(v) > maxSecretLen && !strings.ContainsAny(v, " \t\r\n") {
+		// One word longer than any rule takes (base64 of a key, 4 KiB and more) under a secret's
+		// key: redacted whole, not kept.
+		return Edit{Start: start, End: start + len(v), Cat: t.cat()}, true
+	}
 	for _, scheme := range []string{"bearer ", "basic ", "token ", "digest ", "negotiate ", "ntlm "} {
 		if t != tierPassword && len(v) > len(scheme) && strings.EqualFold(v[:len(scheme)], scheme) {
 			// An explicit credential scheme: the token after it is the secret, whatever its
@@ -794,7 +884,7 @@ func keyedValue(text, key string) (Edit, bool) {
 
 // secretShaped reports whether v, assigned to a name of tier t, is a secret.
 func secretShaped(t tier, v string, mode valueMode) bool {
-	if len(v) > 4096 || strings.ContainsAny(v, "\r\n") || notASecret(v) {
+	if len(v) > maxSecretLen || strings.ContainsAny(v, "\r\n") || notASecret(v) {
 		return false
 	}
 	if uuidPattern.MatchString(v) {
@@ -837,7 +927,8 @@ func hexKey(v string) bool {
 	if h, ok := strings.CutPrefix(v, "0x"); ok {
 		v = h
 	}
-	return len(v) >= 32 && isHex(v)
+	// In any mix of cases: a key in hex is not a hash's lowercase output (isHex).
+	return len(v) >= 32 && strings.Trim(v, "0123456789abcdefABCDEF") == ""
 }
 
 // namedSecret checks the names that hold a secret without a secret word in them, each with its
@@ -857,17 +948,37 @@ func namedSecret(name, v string) (tier, bool) {
 	if len(v) > 4096 || notASecret(v) {
 		return tierNone, false
 	}
-	parts := splitName(name)
-	joined := strings.Join(parts, "")
-	switch {
-	case sessionCookieNames[name]:
+	switch namedSecretKind(name) {
+	case namedSession:
 		return tierSecret, tokenShaped(v) && !uuidPattern.MatchString(v)
-	case strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase"):
+	case namedMnemonic:
 		return tierSecret, mnemonicWords(v)
-	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
+	case namedOTPSeed:
 		return tierSecret, len(v) >= 16 && strings.Trim(strings.TrimRight(v, "="), "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
 	}
 	return tierSecret, wordMadeSecret(name, v)
+}
+
+// The checks namedSecret applies, by the name's kind.
+const (
+	namedWords    = iota // a name whose last word is "secret": wordMadeSecret
+	namedSession         // a session cookie's name
+	namedMnemonic        // a seed or recovery phrase
+	namedOTPSeed         // a one-time-password seed
+)
+
+// namedSecretKind is which of namedSecret's checks name gets.
+func namedSecretKind(name string) int {
+	joined := strings.Join(splitName(name), "")
+	switch {
+	case sessionCookieNames[name]:
+		return namedSession
+	case strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase"):
+		return namedMnemonic
+	case strings.HasSuffix(joined, "seed") && (strings.Contains(joined, "otp") || strings.Contains(joined, "mfa")):
+		return namedOTPSeed
+	}
+	return namedWords
 }
 
 var sessionCookieNames = set("sessionid", "PHPSESSID", "JSESSIONID", "sessid", "connect.sid")
@@ -886,11 +997,14 @@ func mnemonicName(name string) bool {
 	return strings.Contains(joined, "mnemonic") || strings.Contains(joined, "seedphrase") || strings.Contains(joined, "recoveryphrase")
 }
 
-// lineValueEnd is the end of a bare value's line from vs, its trailing blanks dropped, within
-// 256 bytes (a 24-word phrase is at most 215).
+// lineValueEnd is the end of a bare value's line from vs, before an inline comment (" #") and
+// trailing blanks, within 256 bytes (a 24-word phrase is at most 215).
 func lineValueEnd(text string, vs int) int {
 	e := vs
 	for e < len(text) && e-vs < 256 && text[e] != '\n' && text[e] != '\r' {
+		if text[e] == '#' && e > vs && (text[e-1] == ' ' || text[e-1] == '\t') {
+			break
+		}
 		e++
 	}
 	for e > vs && (text[e-1] == ' ' || text[e-1] == '\t') {
@@ -926,8 +1040,7 @@ func mnemonicWords(v string) bool {
 // "secret", "existingSecret", "tlsSecret" or "vault_secret" names a Kubernetes or a vault
 // object ("my-release-postgresql", "ingress-nginx-tls-prod"), which reads the same.
 func wordMadeSecret(name, v string) bool {
-	parts := splitName(name)
-	if len(parts) < 2 || parts[len(parts)-1] != "secret" || !wordSecretOwners[parts[len(parts)-2]] || len(v) < 20 {
+	if !ownedSecretName(name) || len(v) < 20 {
 		return false
 	}
 	words := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '.' })

@@ -1,7 +1,9 @@
 package forwardproxy
 
 import (
+	"context"
 	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/rossoctl/cortex/core/attribution"
@@ -47,20 +49,79 @@ func (s *Server) recordingSessionID(resolved string, clientHeaders http.Header, 
 	return s.attribute(clientHeaders, chain).RecordSession("", s.activeSession)
 }
 
-// trustedSessionOf is the listener's own answer to "which session is this request
-// on", from how the connection arrived (vmcontrol installs the hook; the socket
-// that accepted the connection names the VM). Empty when no hook is installed, or
-// when it does not recognise this request — a transparently redirected connection
-// has no request at all.
-//
-// Separate from hydrateSession so the pre-pipeline refusal paths can ask the same
-// question: those never reach hydration, and a refusal filed under a header- or
-// process-derived id defeats the point of deriving identity from the connection.
-func (s *Server) trustedSessionOf(r *http.Request) string {
-	if s.TrustedSessionID == nil || r == nil {
-		return ""
+type callerCtxKey struct{}
+
+// withCaller returns a copy of ctx that carries the Caller a binding admitted.
+func withCaller(ctx context.Context, c *pipeline.Caller) context.Context {
+	return context.WithValue(ctx, callerCtxKey{}, c)
+}
+
+// callerOf is the Caller the request's binding admitted, nil for a nil r or a
+// request with no binding.
+func callerOf(r *http.Request) *pipeline.Caller {
+	if r == nil {
+		return nil
 	}
-	return s.TrustedSessionID(r)
+	c, _ := r.Context().Value(callerCtxKey{}).(*pipeline.Caller)
+	return c
+}
+
+// callerSessionID is the listener's own answer to "which session is this request
+// on", from the connection's binding. "" when the request has no binding — a
+// transparently redirected connection has no request at all.
+//
+// The pre-pipeline refusal paths ask the same question: those never reach
+// hydration, and a refusal filed under a header- or process-derived id defeats the
+// point of deriving identity from the connection.
+func callerSessionID(r *http.Request) string {
+	if c := callerOf(r); c != nil {
+		return c.SessionID
+	}
+	return ""
+}
+
+// admit runs the connection's binding on r, addressed to host, at an entry point.
+// With no binding it returns r, true, or under RequireBinding answers 403 no_binding and
+// returns nil, false. When the binding refuses, it has answered w,
+// and admit returns nil, false. A Caller with no session is a broken binding: 500.
+func (s *Server) admit(w http.ResponseWriter, r *http.Request, host string) (*http.Request, bool) {
+	b, ok := pipeline.BindingFrom(r.Context())
+	if !ok {
+		if s.RequireBinding {
+			refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, "no_binding", "request has no connection binding"), nil)
+			return nil, false
+		}
+		return r, true
+	}
+	c, ok := b.Admit(w, r, host)
+	if !ok {
+		return nil, false
+	}
+	if c.SessionID == "" {
+		refuse(w, r, pipeline.DenyStatus(http.StatusInternalServerError, "binding_error", "binding returned no session"), nil)
+		return nil, false
+	}
+	return r.WithContext(withCaller(r.Context(), &c)), true
+}
+
+// setCaller copies the admitted Caller onto pctx, and its subject, when it names
+// one, onto pctx.Identity.
+func setCaller(pctx *pipeline.Context, r *http.Request) {
+	pctx.Caller = callerOf(r)
+	if pctx.Caller != nil && pctx.Caller.Subject != "" {
+		pctx.Identity = pipeline.SubjectIdentity(pctx.Caller.Subject)
+	}
+}
+
+// requestHost is the host r is addressed to, without its port.
+func requestHost(r *http.Request) string {
+	if h := r.URL.Hostname(); h != "" {
+		return h
+	}
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		return h
+	}
+	return r.Host
 }
 
 // attributeForRecording resolves a request that never reached hydration — refused before the
@@ -112,7 +173,7 @@ func (s *Server) tunnelSessionID(resolved string, clientHeaders http.Header, cha
 // hydrateSession resolves the plugin session for a request and, when there is one,
 // sets pctx.Session and how it was resolved. It returns the id for the caller's
 // local, which recording reads instead of pctx.
-// trusted is the connection's own answer (trustedSessionOf), resolved by the
+// trusted is the connection's own answer (callerSessionID), resolved by the
 // caller — which also keeps the r.Header read at the CALL SITE rather than in
 // here. The headers arrive as a parameter for the same reason trusted does:
 // the caller resolves both once per request, so the pre-hydration refusal

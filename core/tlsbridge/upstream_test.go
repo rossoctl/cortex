@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestUpstreamClient_InjectedRootVerifies(t *testing.T) {
@@ -54,5 +55,27 @@ func TestUpstreamClient_PoolsIdleConnectionsPerHost(t *testing.T) {
 	if tr.MaxIdleConnsPerHost < 100 {
 		t.Errorf("MaxIdleConnsPerHost = %d, want >= 100 (default of 2 churns connections on h1 upstreams)",
 			tr.MaxIdleConnsPerHost)
+	}
+}
+
+// WithResponseHeaderTimeout reaches the transport: the moca driver passes
+// MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S here so a bridged upstream that
+// stalls before its headers is bounded like the plain server's upstreams
+// (#2384 review).
+func TestWithResponseHeaderTimeout(t *testing.T) {
+	c, err := NewUpstreamClient(nil, false, WithResponseHeaderTimeout(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := c.Transport.(*http.Transport); tr.ResponseHeaderTimeout != 3*time.Second {
+		t.Errorf("ResponseHeaderTimeout = %v, want 3s", tr.ResponseHeaderTimeout)
+	}
+	// The default keeps none.
+	c, err = NewUpstreamClient(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := c.Transport.(*http.Transport); tr.ResponseHeaderTimeout != 0 {
+		t.Errorf("default ResponseHeaderTimeout = %v, want 0", tr.ResponseHeaderTimeout)
 	}
 }

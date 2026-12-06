@@ -9,14 +9,21 @@ import (
 )
 
 // Decision values recorded in Event.Decision: the ones a VM listener's own
-// wrapper emits. The rest of moca's set (destination_denied, credential_*, …)
-// and the fields left empty here are not emitted yet.
+// wrapper emits. A refusal's code (bad_request, destination_denied, …) is
+// taken from the answer's X-Moca-Egress-Error and lands in Decision too. The
+// rest of moca's set (credential_*, …) and the fields left empty here are not
+// emitted yet.
 const (
-	DecisionTunnel     = "tunnel"
-	DecisionForward    = "forward"
-	DecisionAborted    = "aborted"
-	DecisionConnCap    = "conn_cap"    // 429, the connection was never parsed
-	DecisionRequestCap = "request_cap" // 429, the request went no further
+	DecisionTunnel       = "tunnel"
+	DecisionForward      = "forward"
+	DecisionAborted      = "aborted"
+	DecisionConnCap      = "conn_cap"      // 429, the connection was never parsed
+	DecisionRequestCap   = "request_cap"   // 429, the request went no further
+	DecisionAuditDropped = "audit_dropped" // the async sink's own line: events lost to a full queue
+
+	// Decisions Record derives from the outcome and its tunnel note (#2089).
+	DecisionCredentialInjected = "credential_injected" // the tunnel's Outbound injected one
+	DecisionCredentialRevoked  = "credential_revoked"  // 401, an earlier injection was revoked
 )
 
 // viaName is the fixed value of Event.Via.
@@ -48,10 +55,11 @@ type Event struct {
 // AuditSink receives audit events.
 type AuditSink interface{ Emit(Event) }
 
-// jsonSink writes one JSON line per event, synchronously. moca wraps this in
-// an async sink because its stdout can stall journald; the seam that matters
-// here is the Event shape, and the async layer is #1482's to add where the
-// sink actually lands.
+// jsonSink writes one JSON line per event, synchronously. Wrap it in
+// NewAsyncSink before handing it to a Registry: on a moca host the stdout is
+// journald, which stalls, and a synchronous write would stall the proxy with
+// it. The async layer stamps Time at Emit and drops (with an audit_dropped
+// count) rather than block (#2089).
 type jsonSink struct {
 	mu  sync.Mutex
 	enc *json.Encoder

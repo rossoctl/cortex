@@ -101,8 +101,21 @@ func ServeConnIdle(tconn *tls.Conn, handler http.Handler, idle time.Duration) {
 
 // serveConn is ServeConnIdle with the HTTP/1.1 header bound set apart.
 func serveConn(tconn *tls.Conn, handler http.Handler, idle, header time.Duration) {
+	// The decrypted conn reaches net/http through the one-conn listener's
+	// wrapper, which it will not recognize as TLS, so it leaves each request's
+	// TLS nil. Set it from the conn a request was decrypted from: a handler
+	// down the chain must be able to tell a decrypted request from a plain one
+	// (#2088).
+	state := tconn.ConnectionState()
+	inner := handler
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			r.TLS = &state
+		}
+		inner.ServeHTTP(w, r)
+	})
 	srv := &http.Server{Handler: handler, IdleTimeout: idle, ReadHeaderTimeout: header}
-	if tconn.ConnectionState().NegotiatedProtocol == "h2" {
+	if state.NegotiatedProtocol == "h2" {
 		// http2.Server.ServeConn reads its own IdleTimeout, not BaseConfig's.
 		h2s := &http2.Server{IdleTimeout: idle}
 		h2s.ServeConn(tconn, &http2.ServeConnOpts{Handler: handler, BaseConfig: srv})

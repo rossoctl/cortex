@@ -17,8 +17,9 @@ import (
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
-// newCappedStack is newVMEgressStack with limits.
-func newCappedStack(t *testing.T, limits Limits) (*Registry, *captureSink) {
+// newCappedStack is newVMEgressStack with limits. Each configure edits the forward proxy
+// before the registry is built.
+func newCappedStack(t *testing.T, limits Limits, configure ...func(*forwardproxy.Server)) (*Registry, *captureSink) {
 	t.Helper()
 	p, err := pipeline.New([]pipeline.Plugin{&sessionProbe{}})
 	if err != nil {
@@ -27,7 +28,9 @@ func newCappedStack(t *testing.T, limits Limits) (*Registry, *captureSink) {
 	fp := &forwardproxy.Server{
 		OutboundPipeline: pipeline.NewHolder(p),
 		Client:           http.DefaultClient,
-		TrustedSessionID: SessionIDFromRequest,
+	}
+	for _, c := range configure {
+		c(fp)
 	}
 	sink := &captureSink{}
 	return NewRegistry(fp, sink, limits), sink
@@ -107,7 +110,7 @@ func TestConnCapIsPerVM(t *testing.T) {
 func TestConnCapSlotFreesOnClose(t *testing.T) {
 	inner := newPipeListener()
 	var refused int
-	l := newTrackedListener(inner, 1, func(c net.Conn, _ capRefusal) { refused++; _ = c.Close() })
+	l := newTrackedListener(inner, 1, 0, func(c net.Conn, _ capRefusal) { refused++; _ = c.Close() }, nil)
 
 	inner.dial()
 	held, _ := l.Accept()
@@ -131,7 +134,7 @@ func TestConnCapSlotFreesOnClose(t *testing.T) {
 // flight, and a slot frees when its answer ends. Refusals closed unanswered
 // count into the next event.
 func TestConnCapBoundsAnswers(t *testing.T) {
-	l := newTrackedListener(newPipeListener(), 1, nil)
+	l := newTrackedListener(newPipeListener(), 1, 0, nil, nil)
 	var answered []net.Conn
 	for i := 0; i < maxCapAnswersPerVM+2; i++ {
 		client, server := net.Pipe()
@@ -146,19 +149,23 @@ func TestConnCapBoundsAnswers(t *testing.T) {
 	for _, c := range answered {
 		l.answerCap(c, "vm-a", nil)
 	}
-	l.suppressed = capEventEvery - 1 // the next refusal reports
+	l.lastReport = l.now().Add(-capEventWindow) // the window has passed
 	_, server := net.Pipe()
-	if d := l.chargeCap(server); !d.answer || !d.report || d.coalesced != capEventEvery-1 {
+	if d := l.chargeCap(server); !d.answer || !d.report {
 		t.Errorf("refusal after the answers ended = %+v, want answered and reported", d)
 	}
 }
 
-// Audit is one event per capEventEvery answered refusals, each carrying how
-// many it stands for, and the first refusal after an admission is reported.
-func TestConnCapCoalescesEvents(t *testing.T) {
+// Audit is one conn_cap event per second at most, each carrying how many
+// refusals it stands for, and the first refusal after an admission is
+// reported. The window is driven by the listener's injected clock, not the
+// real one.
+func TestConnCapCoalescesByTime(t *testing.T) {
 	inner := newPipeListener()
 	var last capRefusal
-	l := newTrackedListener(inner, 1, func(c net.Conn, d capRefusal) { last = d; _ = c.Close() })
+	clock := time.Unix(0, 0)
+	l := newTrackedListener(inner, 1, 0, func(c net.Conn, d capRefusal) { last = d; _ = c.Close() }, nil)
+	l.now = func() time.Time { return clock }
 	refuse := func() capRefusal {
 		client, server := net.Pipe()
 		_ = client.Close()
@@ -167,19 +174,32 @@ func TestConnCapCoalescesEvents(t *testing.T) {
 		return d
 	}
 
-	var reported int
-	var coalesced uint64
-	for i := 0; i < 2*capEventEvery+2; i++ {
+	// A burst of five refusals within one second: one event. The four after
+	// the first are suppressed into the next one.
+	var reports []capRefusal
+	for i := 0; i < 5; i++ {
 		if d := refuse(); d.report {
-			reported++
-			coalesced += d.coalesced
+			reports = append(reports, d)
 		}
 	}
-	if reported != 3 || coalesced != 2*capEventEvery-2 {
-		t.Errorf("events = %d standing for %d more, want 3 standing for %d",
-			reported, coalesced, 2*capEventEvery-2)
+	if len(reports) != 1 {
+		t.Fatalf("burst within a second: %d events, want 1", len(reports))
 	}
 
+	// A refusal after the second has passed gets its own event, carrying the
+	// four suppressed refusals.
+	clock = clock.Add(capEventWindow)
+	for i := 0; i < 3; i++ {
+		if d := refuse(); d.report {
+			reports = append(reports, d)
+		}
+	}
+	if len(reports) != 2 || reports[1].coalesced != 4 {
+		t.Fatalf("refusal past the window: events = %+v, want a second standing for 4", reports)
+	}
+
+	// An admission resets the window, so the next refusal reports, carrying
+	// the two suppressed since the last event.
 	inner.dial()
 	if _, err := l.Accept(); err != nil {
 		t.Fatal(err)
@@ -187,16 +207,14 @@ func TestConnCapCoalescesEvents(t *testing.T) {
 	inner.dial()
 	inner.accepts <- nil
 	_, _ = l.Accept()
-	// The last refusal before the admission had no event yet, so this one
-	// carries it.
-	if !last.report || last.coalesced != 1 {
-		t.Errorf("first refusal after an admission = %+v, want reported, carrying 1", last)
+	if !last.report || last.coalesced != 2 {
+		t.Errorf("first refusal after an admission = %+v, want reported, carrying 2", last)
 	}
 }
 
 // answerCap writes the 429, closes the conn, runs report and frees its slot.
 func TestConnCapAnswerReportsAndCloses(t *testing.T) {
-	l := newTrackedListener(newPipeListener(), 0, nil)
+	l := newTrackedListener(newPipeListener(), 0, 0, nil, nil)
 	client, pipe := net.Pipe()
 	server := &closeRecorder{Conn: pipe}
 	read := make(chan *http.Response, 1)
@@ -225,7 +243,7 @@ func TestConnCapAnswerReportsAndCloses(t *testing.T) {
 func TestConnCapBlockedSink(t *testing.T) {
 	inner := newPipeListener()
 	sink := &gatedSink{gate: make(chan struct{}), events: make(chan Event, 1)}
-	b := newVMBinding(&forwardproxy.Server{}, sink, "vm-a", "sid-a", inner, 0, &sessionRequests{max: 1})
+	b := newVMBinding(&forwardproxy.Server{}, sink, "vm-a", "sid-a", inner, 0, DefaultIdleTimeout, &sessionRequests{max: 1}, nil, nil, nil)
 	inner.accepts = make(chan net.Conn, maxCapAnswersPerVM+2)
 	var clients []net.Conn
 	for i := 0; i < maxCapAnswersPerVM+1; i++ {
@@ -258,7 +276,7 @@ func TestConnCapBlockedSink(t *testing.T) {
 // closeAll ends the conn_cap answers in flight, even to a guest that never
 // reads.
 func TestConnCapAnswersEndWithTheListener(t *testing.T) {
-	l := newTrackedListener(newPipeListener(), 0, nil)
+	l := newTrackedListener(newPipeListener(), 0, 0, nil, nil)
 	client, pipe := net.Pipe()
 	defer client.Close()
 	server := noDeadlineConn{pipe} // so only closeAll can end the answer
@@ -305,9 +323,9 @@ func TestRequestCapIsPerSession(t *testing.T) {
 // A request decrypted inside a bridged tunnel counts like any other, so one
 // CONNECT cannot carry requests past the cap.
 func TestRequestCapCountsBridgedRequests(t *testing.T) {
-	reg, sink, _, _, authority, roots, originSaw := newBridgedVMEgressStack(t)
+	reg, sink, _, _, authority, roots, originSaw, tun := newBridgedVMEgressStack(t)
 	reg.limits.MaxRequestsPerSession = 2 // the CONNECT and one request inside it
-	vmA := registerTCPVM(t, reg, "vm-a", "sid-a")
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
 
 	raw := guest(t, vmA)
 	if resp := guestConnect(t, raw, authority); resp.StatusCode != http.StatusOK {
@@ -361,17 +379,17 @@ func TestRequestCapLivesWithTheSession(t *testing.T) {
 		t.Fatalf("first request: %d", got)
 	}
 	vmB := registerTCPVM(t, reg, "vm-b", "sid-s")
-	_ = reg.Unregister("vm-a")
+	_ = reg.Unregister(1, "vm-a")
 	if got := get(vmB); got != http.StatusTooManyRequests {
 		t.Errorf("vm-b after vm-a left: %d, want 429", got)
 	}
-	_ = reg.Unregister("vm-b")
+	_ = reg.Unregister(1, "vm-b")
 
 	now = now.Add(sessionIdle)
 	if got := get(registerTCPVM(t, reg, "vm-c", "sid-s")); got != http.StatusTooManyRequests {
 		t.Errorf("re-registered within sessionIdle: %d, want 429", got)
 	}
-	_ = reg.Unregister("vm-c")
+	_ = reg.Unregister(1, "vm-c")
 
 	now = now.Add(sessionIdle + time.Second)
 	if got := get(registerTCPVM(t, reg, "vm-d", "sid-s")); got != http.StatusOK {

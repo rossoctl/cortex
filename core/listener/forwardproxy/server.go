@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,6 +98,11 @@ type Server struct {
 	Shared           pipeline.SharedStore // process-scoped store; set by main, may be nil
 	Client           *http.Client
 
+	// tunnelHeaderTimeout is the ResponseHeaderTimeout of an intercepted
+	// tunnel's one-connection upstream client — the same setting the server's
+	// own client got from WithResponseHeaderTimeout. Zero keeps it unset.
+	tunnelHeaderTimeout time.Duration
+
 	// SkipHosts, when non-nil and matching the request Host, causes
 	// the listener to forward the request as a transparent proxy:
 	// no pipeline run, no session recording. Applies to both HTTP
@@ -108,16 +114,21 @@ type Server struct {
 
 	// EgressAllow, when non-nil, is the deny-by-default destination allow
 	// list (#1483, MOCA MI1 §8.5): an outbound destination not on the list
-	// is refused with 403 destination_denied naming the host, before the
-	// pipeline and before DNS resolution or any dial — the moca egress
-	// conformance contract's refusal shape (header X-Moca-Egress-Error,
-	// text/plain body "destination_denied: <host>\n"). Applied to CONNECT
+	// is refused with 403 destination_denied, before the pipeline and before
+	// DNS resolution or any dial. The refusal is Cortex's JSON shape with the
+	// header X-Cortex-Egress-Error: destination_denied, and on a connection
+	// with a binding it is the binding's shape (see refuse). Applied to CONNECT
 	// targets, absolute-form http:// hosts, and the target a plugin's
 	// redirect moved a request to. Checked BEFORE SkipHosts: when the list
 	// is on it is the outer boundary, and a skip_hosts entry for an off-list
 	// host must not turn a bypass into an egress bypass. nil keeps the
 	// listener's behavior unchanged; see config.ListenerConfig.EgressAllowHosts.
-	EgressAllow *egressallow.Matcher
+	EgressAllow egressallow.Allower
+
+	// RequireBinding refuses every request that has no connection binding with
+	// 403 no_binding, before anything is dialed. Off keeps unbound requests as
+	// they are.
+	RequireBinding bool
 
 	TLSBridge *tlsbridge.Engine // nil = disabled; set by caller after NewServer
 
@@ -201,32 +212,6 @@ type Server struct {
 	// attribution is on, once per client connection. nil records no project (#1815).
 	ProjectOf func(pid int32) string
 
-	// TrustedSessionID, when set, is the listener's own answer to "which
-	// session is this request on" — resolved from how the connection arrived
-	// (which per-VM socket accepted it, vmcontrol), not from anything the
-	// client sent. A non-empty answer wins over every header- and
-	// process-derived id, and the client's own session headers never override
-	// it. #1476 will generalise this into full connection-derived identity;
-	// this is deliberately the narrow seam it needs.
-	TrustedSessionID func(r *http.Request) string
-
-	// AdoptBridgedRequest, when set, re-applies a connection-derived identity
-	// to each request a TLS-bridged tunnel decrypts, given the CONNECT that
-	// opened it. It exists because a bridged request is NOT the CONNECT: the
-	// bytes are re-parsed into fresh *http.Requests inside tlsbridge.ServeConn's
-	// own http.Server, so neither the CONNECT's context nor any header the
-	// accepting listener stripped survives into them. A listener that derives
-	// identity from the connection (vmcontrol: which per-VM socket accepted it)
-	// must therefore be given a second chance to stamp it, or TrustedSessionID
-	// answers "" on the decrypted request and resolution falls through to the
-	// guest's own session headers — which is the whole seam inverted.
-	//
-	// connect is the CONNECT request as the listener's wrapper saw it, so a
-	// hook can read the identity it stamped there; r is the decrypted request
-	// to decorate. With ok true, adopted is non-nil and replaces r. ok false
-	// refuses r: the hook has answered it on w, and nothing else runs for it.
-	AdoptBridgedRequest func(w http.ResponseWriter, connect, r *http.Request) (adopted *http.Request, ok bool)
-
 	// bufferedFallbackOnce keeps the SSE-buffered-path notice to one line per
 	// process; the condition is a supported chain shape, not an error.
 	bufferedFallbackOnce sync.Once
@@ -302,6 +287,15 @@ type options struct {
 	self   *egressguard.Self
 	stamp  bool
 	parent *upstreamproxy.Parent
+
+	responseHeaderTimeout time.Duration
+}
+
+// WithResponseHeaderTimeout sets the transport's ResponseHeaderTimeout to d. An upstream
+// that sends no headers in time is answered 502 upstream_unreachable. Zero, the default,
+// sets no ceiling (see the note in NewServer).
+func WithResponseHeaderTimeout(d time.Duration) Option {
+	return func(o *options) { o.responseHeaderTimeout = d }
 }
 
 // WithSelf refuses every connection the proxy dials that reached this process's own
@@ -363,7 +357,8 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 		// inbound request context + the per-Read idle timer on
 		// streaming bodies are the bounds; an unrecoverably wedged
 		// upstream is closed when the client cancels the request.
-	}
+		// WithResponseHeaderTimeout sets one only when a caller asks.
+		ResponseHeaderTimeout: o.responseHeaderTimeout}
 
 	if mtls != nil {
 		if mtls.Source == nil {
@@ -395,6 +390,9 @@ func NewServer(outbound *pipeline.Holder, sessions *session.Store, mtls *MTLSOpt
 		Self:             o.self,
 		StampAttribution: o.stamp,
 		UpstreamProxy:    o.parent,
+		// The intercepted-tunnel client re-origination carries the same
+		// response-header ceiling the server's own client was given.
+		tunnelHeaderTimeout: o.responseHeaderTimeout,
 		Client: &http.Client{
 			// No Client.Timeout — Go applies that to the entire
 			// request lifecycle including body read, which kills
@@ -501,6 +499,12 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 // bridging: they are origin-form (the caller sets r.URL.Scheme/Host) and must
 // re-originate via the dedicated upstream client, never the mesh-mTLS s.Client.
 func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunnelLog) {
+	// The connection's binding first, before anything reads r: a refused request
+	// is not counted, and its guest headers never reach the strip below.
+	r, ok := s.admit(w, r, requestHost(r))
+	if !ok {
+		return
+	}
 	isBridge := tl != nil
 	if isBridge {
 		s.bridgedRequests.Add(1)
@@ -522,6 +526,45 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		Shared:    s.Shared,
 		StartedAt: time.Now(),
 	}
+	setCaller(pctx, r)
+	// BytesUp for the request's outcome (#2089): counted as the body enters the
+	// pipeline, so the figure is the client's own bytes whether a plugin buffers
+	// or rewrites them, or nothing reads the body at all.
+	// http.NoBody stays unwrapped: the transport reads it as "no body" only in that
+	// exact type, and a wrapper around it turns an empty-body POST into chunked.
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = bodycount.Wrap(r.Body, &pctx.RequestBytes)
+	}
+	// The request's one audit outcome (#2089), recorded on every exit an
+	// admitted request can take — the misdirected and store-off paths included,
+	// which is why this is a defer and not a call at one return. Status is the
+	// exchange's, or the refusal's where pctx.StatusCode is still zero: refusal
+	// paths leave it zero on purpose, so the Finisher keeps reading the refusal
+	// as a denial.
+	var outboundNote any               // what the tunnel's Outbound returned, nil off a tunnel
+	var gotAddr atomic.Pointer[string] // the address the direct dial used; atomic: GotConn can fire on the dialing goroutine
+	defer func() {
+		_, _, onTunnel := tunnelFrom(r.Context())
+		status := pctx.StatusCode
+		if status == 0 {
+			status = refusalStatus(r)
+		}
+		addr := ""
+		if p := gotAddr.Load(); p != nil {
+			addr = *p
+		}
+		if onTunnel {
+			addr = tunnelAddrOf(r.Context())
+		}
+		recordOutcome(r, pipeline.RequestOutcome{
+			Status:      status,
+			Intercepted: onTunnel,
+			DialAddr:    addr,
+			BytesUp:     atomic.LoadInt64(&pctx.RequestBytes),
+			BytesDown:   atomic.LoadInt64(&pctx.ResponseBytes),
+			Note:        outboundNote,
+		})
+	}()
 	// Pin the calling agent HERE, at construction, from the headers as the CLIENT sent
 	// them. Same rule as the session identity below and for the same reason, one step
 	// earlier: pctx.Headers is a clone that plugins write to, and ClientInfo's memo fills
@@ -543,7 +586,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// site is what makes "identity from the connection wins over every header- and
 	// process-derived id" true for refusals too, not just for requests that make
 	// it to the pipeline (#1569 review).
-	trusted := s.trustedSessionOf(r)
+	trusted := callerSessionID(r)
 
 	// A bridged request is dialed to the tunnel's authority, so policy must judge that
 	// host. The client chose both the CONNECT target and the Host header, and a Host
@@ -567,8 +610,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// bypass), before the pipeline, and before the transport resolves or dials
 	// anything. A bridged request is not re-judged here: its destination was
 	// gated at its CONNECT, and the misdirected check above pins its Host to
-	// that same authority. Plain WriteRejection for the same reason as there:
-	// the named 403 is the contract, not something to re-frame for MCP.
+	// that same authority. No MCP rewrite, for the same reason as there: the
+	// 403 is the answer, not something to re-frame as a JSON-RPC frame.
 	if !isBridge && s.EgressAllow != nil && r.URL.Host != "" && !s.EgressAllow.Allows(r.URL.Host, r.URL.Scheme) {
 		host := hostOnly(r.URL.Host)
 		action := egressAllowRefusal(pctx, host)
@@ -581,7 +624,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			"host", pipeline.SanitizeLogValue(host),
 			"method", pipeline.SanitizeLogValue(r.Method),
 			"path", pipeline.SanitizeLogValue(r.URL.Path))
-		httpx.WriteRejection(w, action)
+		refuse(w, r, action, nil)
 		return
 	}
 
@@ -644,8 +687,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			bodyread.LogError("forward-proxy", r, len(body), maxRequestBodySize, err)
-			status, msg := bodyread.Rejection(err)
-			http.Error(w, msg, status)
+			refuse(w, r, requestBodyRefusal(err), nil)
 			s.recordUnbufferedRequest(tl, pctx, r, chain, err)
 			return
 		}
@@ -691,7 +733,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		// the provider can refuse (pipeline.Context.Resendable). Not for a WebSocket upgrade,
 		// which never resends, and not with a hop: resendIfAsked sends again on the direct
 		// client, so the second attempt would skip the gateway.
-		if s.Hop == nil && !upgradesToWebSocket(r.Header) {
+		if s.Hop == nil && !UpgradesToWebSocket(r.Header) {
 			pctx.SetResendable()
 		}
 		action := s.OutboundPipeline.Run(r.Context(), pctx)
@@ -726,7 +768,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			// surfaces this as one failed tool call rather than a
 			// transport break. Falls through to plain HTTP-level
 			// rejection for non-MCP traffic.
-			httpx.WriteRejectionForRequest(w, action, pctx)
+			refuse(w, r, action, pctx)
 			return
 		}
 
@@ -735,7 +777,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		var refusal *pipeline.Action
 		if tr, refusal = startTranslation(pctx); refusal != nil {
 			s.recordOutboundRejectIn(tl, pctx, *refusal, s.recordingSessionID(sessionID, r.Header, chain))
-			httpx.WriteRejectionForRequest(w, *refusal, pctx)
+			refuse(w, r, *refusal, pctx)
 			return
 		}
 		if tr != nil && capture != nil {
@@ -752,7 +794,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// answer it below, with the socket carried or a 426.
 	answeredHere := wantsResponsesWebSocket(r) &&
 		(s.ResponsesWebSockets == config.ResponsesWebSocketsParse || s.ResponsesWebSockets == config.ResponsesWebSocketsDecline)
-	forwardUpgrade := upgradesToWebSocket(r.Header) && !answeredHere
+	forwardUpgrade := UpgradesToWebSocket(r.Header) && !answeredHere
 
 	// Before the request row is recorded, 20-odd lines below, and NOT down beside
 	// stripForUpstream where the strip itself happens — the row is appended first,
@@ -786,9 +828,14 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		}
 	}
 
+	// The intercepted tunnel a decrypted request arrived on, if any. Hoisted
+	// here because the hop decision below must know it: a tunneled request
+	// never hops — the gateway would replace the tunnel's own verified
+	// connection and skip its rules.
+	tun, tclient, onTunnel := tunnelFrom(r.Context())
 	// Hop branch point 2: the gateway records the rows of a request the hop sends.
 	// An origin-form request has no dial target; it stays on the direct path, where client.Do refuses it with a 502.
-	hopped := s.Hop != nil && !skipped && !forwardUpgrade && r.URL.Scheme != "" && r.URL.Host != ""
+	hopped := s.Hop != nil && !onTunnel && !skipped && !forwardUpgrade && r.URL.Scheme != "" && r.URL.Host != ""
 	if !skipped && s.Sessions != nil {
 		sid := s.recordingSessionID(sessionID, r.Header, chain)
 		// Pin this session so the paired response event records into the
@@ -886,12 +933,17 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		slog.Info("forward-proxy: destination refused by egress allow list (redirect re-check)",
 			"host", pipeline.SanitizeLogValue(host),
 			"requested", pipeline.SanitizeLogValue(pctx.Host))
-		httpx.WriteRejection(w, action)
+		refuse(w, r, action, nil)
 		return
 	}
 
 	client := s.Client
-	if isBridge && s.TLSBridge != nil {
+	// An intercepted tunnel's decrypted request rides the tunnel's own
+	// one-connection client — never s.Client, whose verify knows nothing of the
+	// tunnel's roots, and never the bridge's, which belongs to unbound bridges.
+	if onTunnel {
+		client = tclient
+	} else if isBridge && s.TLSBridge != nil {
 		// No upgrade-specific client, though this one negotiates h2: net/http
 		// pins a WebSocket upgrade to HTTP/1.1 on its own (Request.requiresHTTP1
 		// matches the Connection/Upgrade pair stripForUpstream just normalized
@@ -905,6 +957,18 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// the hop's). Taken before both arms so the hop path reports the same figure, and
 	// only here — resendIfAsked's second client.Do follows a whole upstream round trip.
 	pctx.UpstreamSentAt = time.Now()
+	if !hopped && !onTunnel {
+		// The address the outcome reports (#2089): read off the connection the
+		// exchange actually used — the resolved address, not the name the client
+		// sent. A resend re-enters client.Do on this same r; the first answer
+		// stands.
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+			GotConn: func(i httptrace.GotConnInfo) {
+				a := i.Conn.RemoteAddr().String()
+				gotAddr.CompareAndSwap(nil, &a)
+			},
+		}))
+	}
 	if hopped {
 		var answered bool
 		if resp, err, answered = s.hopDo(w, r, pctx, tl, pctx.OutboundSessionID); answered {
@@ -913,6 +977,22 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	} else {
 		if s.StampAttribution {
 			stampAttribution(r.Header, pctx)
+		}
+		if onTunnel {
+			// The tunnel's rules run LAST, after the pipeline and every plugin
+			// and recorder: the headers they saw are the guest's own, not the
+			// injected ones. ok false: the tunnel answered the guest itself and
+			// nothing is sent. The note rides the request's outcome (#2089).
+			rec := &interceptAnswer{ResponseWriter: w}
+			note, ok := tun.Outbound(rec, r)
+			outboundNote = note
+			if !ok {
+				// The 426 rule: a tunnel refusal (401 revoked, 400 path
+				// confusion, 503 lookup) is a policy answer, and the deferred
+				// RunFinish reads zero StatusCode as OutcomeError.
+				pctx.StatusCode = rec.status
+				return
+			}
 		}
 		resp, err = client.Do(r)
 	}
@@ -932,7 +1012,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	// the upgrade cannot rescue the upgrade; the client retries the handshake
 	// itself, with whatever credential it has now. Left as a request-keyed rule
 	// rather than made cleverer (#1549 review).
-	if err == nil && !skipped && !forwardUpgrade {
+	// Not after a hop: resendIfAsked sends on the direct client, which skips the gateway.
+	if err == nil && !skipped && !forwardUpgrade && !hopped {
 		resp, err = s.resendIfAsked(r, pctx, client, resp, tl, ownEncoding, capture, tr)
 	}
 	if err != nil {
@@ -947,16 +1028,15 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 				// forged into either would forge a log entry (#1539's CodeQL finding).
 				"host", pipeline.SanitizeLogValue(r.Host),
 				"method", pipeline.SanitizeControlRunes(r.Method), "addr", ref.Addr.String())
-			// The listener's standard rejection shape, code verbatim from the MOCA
-			// egress contract so the shared conformance suite matches.
-			httpx.WriteRejection(w, pipeline.DenyStatus(http.StatusForbidden, "destination_private",
-				fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)))
+			status := refuse(w, r, pipeline.DenyStatus(http.StatusForbidden, pipeline.ErrorKindDestinationPrivate,
+				fmt.Sprintf("refusing to reach private destination %s (%s)", ref.Host, ref.Addr)), nil)
 			// A delivered answer, not a failed exchange — the 426 rule: the Finisher
 			// reads non-zero StatusCode as an allow, and the guard did what it was
 			// configured to. usage keys off EventError.Kind, which stays set below.
-			pctx.StatusCode = http.StatusForbidden
+			// status is what refuse wrote: a binding's Refusal may have changed it.
+			pctx.StatusCode = status
 			if !skipped {
-				s.recordOutboundResponseEvent(pctx, http.StatusForbidden, &pipeline.EventError{
+				s.recordOutboundResponseEvent(pctx, status, &pipeline.EventError{
 					Kind:    pipeline.ErrorKindDestinationPrivate,
 					Message: ref.Error(),
 				})
@@ -973,7 +1053,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			// fail.Message, not err: err's text quotes the request URL, query and all.
 			slog.Warn("forward-proxy: upstream request failed", "host", pipeline.SanitizeLogValue(r.Host), "method", r.Method, "kind", fail.Kind, "error", fail.Message)
 		}
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, upstreamUnreachable(), nil)
 		// Without this the request event is the only trace, and a row with no
 		// status reads as a request still in flight (#1045). Same reason the
 		// CONNECT dial-failure path below records.
@@ -985,6 +1065,9 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 		if !skipped {
 			s.recordOutboundResponseEvent(pctx, status, fail)
 		}
+		return
+	}
+	if !s.bindingResponse(w, r, pctx, resp, skipped) {
 		return
 	}
 
@@ -1155,7 +1238,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 
 		respAction := s.OutboundPipeline.RunResponse(phaseCtx, pctx)
 		if respAction.Type == pipeline.Reject {
-			s.rejectResponse(w, pctx, respAction)
+			s.rejectResponse(w, r, pctx, respAction)
 			return
 		}
 
@@ -1170,7 +1253,7 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 			defer cancelFinal()
 			respFrameAction := s.OutboundPipeline.RunResponseFrame(finalCtx, pctx, pctx.ResponseBody, true)
 			if respFrameAction.Type == pipeline.Reject {
-				s.rejectResponse(w, pctx, respFrameAction)
+				s.rejectResponse(w, r, pctx, respFrameAction)
 				return
 			}
 		}
@@ -1357,6 +1440,29 @@ func stripForUpstream(r *http.Request, ownEncoding, keepUpgrade bool) {
 	}
 }
 
+// bindingResponse runs the binding's Response on resp. It reports false when the
+// binding refused it; the refusal is then written and recorded.
+func (s *Server) bindingResponse(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, resp *http.Response, skipped bool) bool {
+	b, ok := pipeline.BindingFrom(r.Context())
+	if !ok {
+		return true
+	}
+	a := b.Response(r, resp)
+	if a == nil {
+		return true
+	}
+	_ = resp.Body.Close()
+	// A delivered answer, as at the egress-guard refusal above. The status
+	// is the one the refusal writer wrote — a binding's Refusal may have
+	// changed it from the action's own.
+	status := refuse(w, r, *a, nil)
+	pctx.StatusCode = status
+	if !skipped {
+		s.recordOutboundResponseEvent(pctx, status, &pipeline.EventError{Kind: a.Violation.Code, Message: a.Violation.Reason})
+	}
+	return false
+}
+
 // resendIfAsked gives the outbound pipeline's Resenders a look at each refused answer,
 // at most pipeline.MaxResends times, and sends the request again when one asks. It
 // returns the answer to relay: resp itself, or the last send's.
@@ -1484,10 +1590,10 @@ func (s *Server) bufferResponseBody(w http.ResponseWriter, r *http.Request, resp
 		if r.Context().Err() == nil {
 			slog.Warn("forward-proxy: response body read error", "host", pipeline.SanitizeLogValue(r.Host), "kind", fail.Kind, "error", fail.Message)
 		}
-		http.Error(w, `{"error":"response body read error"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "upstream_body_unreadable", "response body read error"), nil)
 	} else {
 		slog.Warn("forward-proxy: response body too large", "host", pipeline.SanitizeLogValue(r.Host), "limit", maxBodySize)
-		http.Error(w, `{"error":"response body too large"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "upstream_body_too_large", "response body too large"), nil)
 		status, fail = http.StatusBadGateway, &pipeline.EventError{
 			Kind:    "proxy_error",
 			Message: fmt.Sprintf("response body over the %d-byte buffer limit", maxBodySize),

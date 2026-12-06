@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
-	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // Limits bounds what one VM, and one session, may consume.
@@ -28,6 +27,12 @@ type Limits struct {
 	// sessionIdle after its last one unregisters, so a VM registered again in
 	// that window continues it.
 	MaxRequestsPerSession int
+	// IdleTimeout is how long a VM's connection may sit idle — no byte in
+	// either direction — before it is closed and its conn slot freed. Every
+	// Read and Write on the connection resets the timer, so a tunnel that
+	// moves bytes stays open. The per-VM http.Server's IdleTimeout is the
+	// same value.
+	IdleTimeout time.Duration
 }
 
 // The default limits are moca-egress's, so a deployment moving from it keeps
@@ -35,7 +40,15 @@ type Limits struct {
 const (
 	DefaultMaxConnsPerVM         = 32
 	DefaultMaxRequestsPerSession = 10000
+	DefaultIdleTimeout           = 300 * time.Second
 )
+
+// IdleTimeout is the pre-#2370 fixed default, kept only so code outside this
+// repo that imports vmcontrol.IdleTimeout keeps compiling (core/ is consumed
+// outside this repo). It no longer drives anything here.
+//
+// Deprecated: use Limits.IdleTimeout with DefaultIdleTimeout.
+const IdleTimeout = 60 * time.Second
 
 // Bounds on answering connections over the cap. They are safety bounds, not
 // policy, so they are not configurable.
@@ -51,9 +64,10 @@ const (
 	capAnswerTimeout = time.Second
 )
 
-// capEventEvery is how many conn_cap refusals one audit event may stand for,
-// between admissions. moca-egress coalesces per second instead.
-const capEventEvery = 64
+// capEventWindow is how long one conn_cap audit event stands for the
+// refusals after it: at most one event per VM per window (moca-egress's
+// per-second coalescing).
+const capEventWindow = time.Second
 
 // sessionIdle is how long a session's request count outlives its last VM;
 // sweepEvery is how often Register looks for counts past it. Both are
@@ -64,19 +78,30 @@ const (
 )
 
 // Registry is the control channel's Handler: it binds each handed-over
-// listener to the forward proxy, one binding per VM, and tears bindings down
-// on Unregister. One forwardproxy.Server — one pipeline, one session store —
-// serves every VM; which listener accepted the connection is the identity
-// (#1477), carried into the pipeline through the request context.
+// listener to the forward proxy, one binding per (control connection, vm_id),
+// and tears bindings down on Unregister. One forwardproxy.Server — one
+// pipeline, one session store — serves every VM; which listener accepted the
+// connection is the identity (#1477), carried into the pipeline through the
+// request context.
 type Registry struct {
 	fp     *forwardproxy.Server
 	sink   AuditSink
 	limits Limits
+	// creds is the credential control plane client (#2088), set by
+	// SetCredentials before any VM registers; nil = credentials off.
+	creds *CredClient
+	// credCache wraps creds (#2088 T5); SetCredentials builds it with the
+	// client. Unregister drops a session's entries from it.
+	credCache *CredCache
+	// itls is the interception TLS pieces (#2088 T6): the leaf minter over
+	// moca's CA and the upstream roots. SetCredentials builds it; nil until
+	// then, which keeps every CONNECT an opaque tunnel.
+	itls *interceptTLS
 
 	now func() time.Time
 
 	mu        sync.Mutex
-	vms       map[string]*vmBinding
+	vms       map[vmKey]*vmBinding
 	sessions  map[string]*sessionRequests
 	lastSweep time.Time
 }
@@ -91,56 +116,92 @@ func NewRegistry(fp *forwardproxy.Server, sink AuditSink, limits Limits) *Regist
 	if limits.MaxRequestsPerSession <= 0 {
 		limits.MaxRequestsPerSession = DefaultMaxRequestsPerSession
 	}
+	if limits.IdleTimeout <= 0 {
+		limits.IdleTimeout = DefaultIdleTimeout
+	}
 	return &Registry{
 		fp: fp, sink: sink, limits: limits, now: time.Now,
-		vms: map[string]*vmBinding{}, sessions: map[string]*sessionRequests{},
+		vms: map[vmKey]*vmBinding{}, sessions: map[string]*sessionRequests{},
 	}
+}
+
+// SetCredentials arms the driver's credential lookup (#2088): the settings
+// reach the driver's construction path here. It validates them and reads the
+// token file and moca's CA pair once, so a broken setting — the URL without a
+// usable leaf CA among them — is a construction error and fails the boot.
+// Call it before Register; a zero URL means credentials stay off.
+func (r *Registry) SetCredentials(s CredentialSettings) error {
+	if s.URL == "" {
+		return nil
+	}
+	c, err := NewCredClient(s)
+	if err != nil {
+		return err
+	}
+	itls, err := newInterceptTLS(s)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.creds = c
+	r.credCache = NewCredCache(c)
+	r.itls = itls
+	return nil
+}
+
+// vmKey is one binding's key: the control connection that registered it, and
+// its vm_id.
+type vmKey struct {
+	owner ConnKey
+	vm    string
 }
 
 // Limits returns the limits in force, defaults applied.
 func (r *Registry) Limits() Limits { return r.limits }
 
-// Register binds vmID's listener. The Registry owns ln from here on.
+// Register binds owner's vmID listener. The Registry owns ln from here on.
+// A key that is already bound is refused with duplicate_vm and keeps its
+// binding.
 //
 // A non-empty grant is refused: this slice has no grants (tenancy is decided
 // once at boot, by MOCA_TENANCY in cmd/cortex), and refusing here rather than
 // ignoring the grant keeps a vmpool that thinks it sent one from running a VM
 // with weaker isolation than it configured.
-func (r *Registry) Register(vmID, sessionID string, grant []byte, ln net.Listener) error {
+func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte, ln net.Listener) error {
 	if len(grant) != 0 {
 		return &RefusalError{Code: CodeBadRequest, Message: "grants are not supported in this slice (MI1 S2)"}
 	}
+	k := vmKey{owner, vmID}
 	r.mu.Lock()
-	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.acquire(sessionID))
-	old := r.vms[vmID]
-	r.vms[vmID] = b
-	if old != nil {
-		r.release(old.sid)
+	if r.vms[k] != nil {
+		r.mu.Unlock()
+		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
 	}
+	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID), r.credCache, r.itls, r.now)
+	r.vms[k] = b
 	r.mu.Unlock()
-	// The control server already refuses a duplicate on the same connection
-	// and supersedes across connections; this covers a Register that reaches
-	// the Registry by any other path.
-	if old != nil {
-		old.close()
-	}
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close
 	return nil
 }
 
-// Unregister drops vmID's binding. An unknown vmID is not an error.
+// Unregister drops owner's vmID binding, and no other owner's. An unknown key
+// is not an error.
 //
 // By the time it returns, the listener refuses new dials, every live
 // connection — hijacked tunnels and conn_cap answers included, which
 // http.Server.Close would leave open — has been closed, and each in-flight
 // request's wrapper has emitted its aborted audit line. A conn_cap event for
 // a refusal already answered may still follow.
-func (r *Registry) Unregister(vmID string) error {
+func (r *Registry) Unregister(owner ConnKey, vmID string) error {
+	k := vmKey{owner, vmID}
 	r.mu.Lock()
-	b := r.vms[vmID]
-	delete(r.vms, vmID)
+	b := r.vms[k]
+	delete(r.vms, k)
 	if b != nil {
-		r.release(b.sid)
+		if r.release(b.sid) && r.credCache != nil {
+			r.credCache.DropSession(b.sid)
+		}
 	}
 	r.mu.Unlock()
 	if b != nil {
@@ -153,7 +214,7 @@ func (r *Registry) Unregister(vmID string) error {
 func (r *Registry) Close() {
 	r.mu.Lock()
 	vms := r.vms
-	r.vms = map[string]*vmBinding{}
+	r.vms = map[vmKey]*vmBinding{}
 	r.sessions = map[string]*sessionRequests{}
 	r.mu.Unlock()
 	for _, b := range vms {
@@ -183,16 +244,23 @@ func (r *Registry) acquire(sid string) *sessionRequests {
 }
 
 // release drops one registered VM's hold on sid's request count. With the
-// last one, the count starts its sessionIdle. Caller holds r.mu.
-func (r *Registry) release(sid string) {
-	if s := r.sessions[sid]; s != nil {
-		if s.vms--; s.vms == 0 {
-			s.idleSince = r.now()
-		}
+// last one, the count starts its sessionIdle, and it reports true so the
+// caller can drop the session's credential cache. Caller holds r.mu.
+func (r *Registry) release(sid string) bool {
+	s := r.sessions[sid]
+	if s == nil {
+		return false
 	}
+	if s.vms--; s.vms == 0 {
+		s.idleSince = r.now()
+		return true
+	}
+	return false
 }
 
 // sessionRequests is one session's request count, shared by its VMs' bindings.
+// Keyed by session, not by connection: two workers that register VMs of one
+// session share one count, because a session is one user's budget.
 type sessionRequests struct {
 	max  int64
 	used atomic.Int64
@@ -213,17 +281,23 @@ func (s *sessionRequests) charge() bool { return s.used.Add(1) <= s.max }
 type trackedListener struct {
 	inner    net.Listener
 	maxConns int
+	// idle closes an accepted connection that has moved no byte for idle; a
+	// zero value arms no timer. It bounds plain requests, bridged tunnels and
+	// opaque CONNECT tunnels alike, because every byte on either leg passes
+	// through the guest conn.
+	idle time.Duration
 	// refused takes each connection over the cap, with what to do about it.
 	refused func(net.Conn, capRefusal)
 
 	mu    sync.Mutex
 	conns map[*trackedConn]struct{} // nil once closed
-	// answering holds the conn_cap answers in flight. reported is set once a
-	// refusal has been reported since the last admission, and suppressed
-	// counts the refusals since the last report.
+	// answering holds the conn_cap answers in flight. lastReport is the
+	// clock time of the last conn_cap event (zero until the first), and
+	// suppressed counts the refusals since that event.
 	answering  map[net.Conn]struct{}
-	reported   bool
+	lastReport time.Time
 	suppressed uint64
+	now        func() time.Time
 }
 
 // capRefusal is how one connection over the cap is turned away.
@@ -233,10 +307,16 @@ type capRefusal struct {
 	coalesced uint64 // earlier refusals that event stands for
 }
 
-func newTrackedListener(inner net.Listener, maxConns int, refused func(net.Conn, capRefusal)) *trackedListener {
+// newTrackedListener builds a listener over inner. A nil now means
+// time.Now; tests inject a fake clock for the coalescing window.
+func newTrackedListener(inner net.Listener, maxConns int, idle time.Duration, refused func(net.Conn, capRefusal), now func() time.Time) *trackedListener {
+	if now == nil {
+		now = time.Now
+	}
 	return &trackedListener{
-		inner: inner, maxConns: maxConns, refused: refused,
+		inner: inner, maxConns: maxConns, idle: idle, refused: refused,
 		conns: map[*trackedConn]struct{}{}, answering: map[net.Conn]struct{}{},
+		now: now,
 	}
 }
 
@@ -258,8 +338,11 @@ func (l *trackedListener) Accept() (net.Conn, error) {
 			l.refused(c, d)
 			continue
 		}
-		l.reported = false
-		tc := &trackedConn{Conn: c, ln: l}
+		l.lastReport = time.Time{} // an admission ends the window: the next refusal reports
+		tc := &trackedConn{Conn: c, ln: l, idle: l.idle}
+		if l.idle > 0 {
+			tc.timer = time.AfterFunc(l.idle, func() { _ = c.Close() })
+		}
 		l.conns[tc] = struct{}{}
 		l.mu.Unlock()
 		return tc, nil
@@ -268,8 +351,9 @@ func (l *trackedListener) Accept() (net.Conn, error) {
 
 // chargeCap decides how c, over the cap, is turned away. Only an answered
 // refusal reports, so the audit write rides an answer slot: the first answered
-// refusal since the last admission, and every one after capEventEvery
-// refusals. An answer is tracked until answerCap ends it. Caller holds l.mu.
+// refusal since the last admission, and the first after capEventWindow has
+// passed since the last event. An answer is tracked until answerCap ends it.
+// Caller holds l.mu.
 func (l *trackedListener) chargeCap(c net.Conn) capRefusal {
 	if len(l.answering) >= maxCapAnswersPerVM {
 		l.suppressed++
@@ -277,12 +361,12 @@ func (l *trackedListener) chargeCap(c net.Conn) capRefusal {
 	}
 	l.answering[c] = struct{}{}
 	d := capRefusal{answer: true}
-	if l.reported && l.suppressed < capEventEvery-1 {
+	if !l.lastReport.IsZero() && l.now().Sub(l.lastReport) < capEventWindow {
 		l.suppressed++
 		return d
 	}
 	d.report, d.coalesced = true, l.suppressed
-	l.reported, l.suppressed = true, 0
+	l.lastReport, l.suppressed = l.now(), 0
 	return d
 }
 
@@ -296,7 +380,7 @@ func (l *trackedListener) answerCap(c net.Conn, vmID string, report func()) {
 		delete(l.answering, c)
 		l.mu.Unlock()
 	}()
-	status, h, body := pipeline.MocaRefusal(http.StatusTooManyRequests, DecisionConnCap, vmID).Violation.Render()
+	status, h, body := mocaRefusal(http.StatusTooManyRequests, DecisionConnCap, vmID).Violation.Render()
 	resp := &http.Response{
 		StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Header: h,
 		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body)), Close: true,
@@ -351,14 +435,38 @@ func (l *trackedListener) remove(c *trackedConn) {
 }
 
 // trackedConn is an accepted connection that removes itself from its listener
-// on Close.
+// on Close, and closes itself after idle with no byte moved.
 type trackedConn struct {
 	net.Conn
-	ln   *trackedListener
-	once sync.Once
+	ln    *trackedListener
+	idle  time.Duration
+	timer *time.Timer
+	once  sync.Once
+}
+
+func (c *trackedConn) Read(b []byte) (int, error) {
+	c.arm()
+	return c.Conn.Read(b)
+}
+
+func (c *trackedConn) Write(b []byte) (int, error) {
+	c.arm()
+	return c.Conn.Write(b)
+}
+
+// arm restarts the idle timer, called before each Read and Write.
+func (c *trackedConn) arm() {
+	if c.timer != nil {
+		c.timer.Reset(c.idle)
+	}
 }
 
 func (c *trackedConn) Close() error {
-	c.once.Do(func() { c.ln.remove(c) })
+	c.once.Do(func() {
+		c.ln.remove(c)
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+	})
 	return c.Conn.Close()
 }

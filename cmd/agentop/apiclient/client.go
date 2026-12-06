@@ -242,6 +242,25 @@ func (c *Client) Export(ctx context.Context, sessions []string, since string, wi
 	return c.getBody(ctx, path)
 }
 
+// ContentExport streams GET /v1/content-export: the named sessions' model calls with their
+// content, redacted unless raw (#1925). The proxy answers only a caller on its own machine.
+func (c *Client) ContentExport(ctx context.Context, sessions []string, since string, raw bool) (io.ReadCloser, error) {
+	q := url.Values{}
+	for _, id := range sessions {
+		if id != "" {
+			q.Add("session", id)
+		}
+	}
+	if since != "" {
+		q.Set("since", since)
+	}
+	q.Set("format", "wire")
+	if raw {
+		q.Set("redact", "none")
+	}
+	return c.getBody(ctx, "/v1/content-export?"+q.Encode())
+}
+
 // SummaryView is the projection every timeline fetch asks for. Must match
 // sessionapi's recognised `view` value.
 const SummaryView = "summary"
@@ -467,6 +486,17 @@ func (c *Client) getBody(ctx context.Context, path string) (body io.ReadCloser, 
 		// printed to a user and "bad request: apiclient: no detail" reads worse than the
 		// bare refusal it replaces.
 		return nil, noDetail{fmt.Errorf("%s: %w", path, ErrBadRequest)}
+	}
+	if resp.StatusCode >= 500 {
+		// The server's own words for a failure it names, such as a redact list it cannot read,
+		// read the same bounded and sanitised way as a 400's; a body that is not that shape
+		// gives the bare status.
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		if detail := badRequestDetail(msg); detail != "" {
+			return nil, fmt.Errorf("%s: status %d: %s", path, resp.StatusCode, detail)
+		}
+		return nil, fmt.Errorf("%s: unexpected status %d", path, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()

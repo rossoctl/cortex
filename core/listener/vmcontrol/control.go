@@ -39,13 +39,18 @@ const (
 	CodeHandlerError = "handler_error"
 )
 
-// Handler is the proxy's side of the channel.
+// ConnKey names one accepted control connection. The Server numbers them
+// from 1 in accept order.
+type ConnKey uint64
+
+// Handler is the proxy's side of the channel. owner is the control
+// connection that sent the request; bindings of different owners never touch.
 type Handler interface {
-	// Register binds vmID's listener. The handler owns ln only when it returns
-	// nil; on error the server closes it.
-	Register(vmID, sessionID string, grant []byte, ln net.Listener) error
-	// Unregister drops vmID's binding. An unknown vmID is not an error.
-	Unregister(vmID string) error
+	// Register binds owner's vmID listener. The handler owns ln only when it
+	// returns nil; on error the server closes it.
+	Register(owner ConnKey, vmID, sessionID string, grant []byte, ln net.Listener) error
+	// Unregister drops owner's vmID binding. An unknown key is not an error.
+	Unregister(owner ConnKey, vmID string) error
 }
 
 // RefusalError is a ControlReply{ok:false}. A Handler may return one to choose

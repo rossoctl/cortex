@@ -13,8 +13,8 @@ import (
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
-// declinedUpgradeBody is the 426's body. Static, like misdirectedBody: nothing the
-// client sent is echoed back.
+// declinedUpgradeBody is the 426's body. Static: nothing the client sent is echoed back.
+// Codex reads it, so a request without a binding gets these exact bytes.
 const declinedUpgradeBody = `{"detail":"WebSocket transport is not available through Cortex; use HTTPS"}` + "\n"
 
 // wantsResponsesWebSocket reports whether r asks to open a WebSocket on an OpenAI
@@ -30,7 +30,7 @@ const declinedUpgradeBody = `{"detail":"WebSocket transport is not available thr
 // origin makes of the upgrade.
 func wantsResponsesWebSocket(r *http.Request) bool {
 	return r.Method == http.MethodGet &&
-		upgradesToWebSocket(r.Header) &&
+		UpgradesToWebSocket(r.Header) &&
 		isOpenAIResponsesHost(r.URL.Host) &&
 		strings.HasSuffix(r.URL.Path, "/responses")
 }
@@ -57,7 +57,7 @@ func isOpenAIResponsesHost(authority string) bool {
 	return false
 }
 
-// upgradesToWebSocket reports whether h is a WebSocket upgrade REQUEST. RFC 9110
+// UpgradesToWebSocket reports whether h is a WebSocket upgrade REQUEST. RFC 9110
 // §7.8 makes Upgrade a comma-separated list, matched case-insensitively and in any
 // repeat of the header, so "websocket, h2c" asks for a WebSocket as surely as
 // "websocket" does. A token may carry a version ("websocket/13"); only the name
@@ -77,7 +77,7 @@ func isOpenAIResponsesHost(authority string) bool {
 // the client expected an ordinary HTTP response to into an opaque byte pipe whose
 // frames no plugin inspects. Measured end to end before this check existed
 // (TestForwardProxy_UpgradeWithoutConnectionTokenIsStripped) (#1549 review).
-func upgradesToWebSocket(h http.Header) bool {
+func UpgradesToWebSocket(h http.Header) bool {
 	if !headerListContainsToken(h, "Connection", "upgrade") {
 		return false
 	}
@@ -137,9 +137,11 @@ func headerListContainsToken(h http.Header, name, token string) bool {
 func (s *Server) declineResponsesWebSocket(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, tl *tunnelLog, sid string, chain []attribution.Proc) {
 	slog.Debug("forward-proxy: declined a WebSocket upgrade on a Responses path; the client falls back to HTTPS",
 		"host", pipeline.SanitizeLogValue(r.Host), "path", pipeline.SanitizeLogValue(r.URL.Path))
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUpgradeRequired)
-	_, _ = io.WriteString(w, declinedUpgradeBody)
+	refuse(w, r, pipeline.Action{Type: pipeline.Reject, Violation: &pipeline.Violation{
+		Status: http.StatusUpgradeRequired, Code: pipeline.ErrorKindUpgradeDeclined,
+		Reason: "WebSocket transport is not available through Cortex; use HTTPS",
+		Body:   []byte(declinedUpgradeBody), BodyType: "application/json",
+	}}, nil)
 	// A delivered answer, not a failed exchange: the deferred RunFinish reads zero as
 	// OutcomeError, and nothing went wrong here.
 	pctx.StatusCode = http.StatusUpgradeRequired
@@ -208,12 +210,12 @@ func (s *Server) relayUpgradedWebSocket(w http.ResponseWriter, r *http.Request, 
 	// client is the one that would have to detect that, after the proxy already
 	// committed its connection. Refuse before the hijack, while a 502 is still
 	// writable (#1549 review).
-	if !upgradesToWebSocket(resp.Header) {
+	if !UpgradesToWebSocket(resp.Header) {
 		got := pipeline.SanitizeLogValue(resp.Header.Get("Upgrade"))
 		slog.Error("forward-proxy: origin switched to another protocol than the WebSocket requested — not relaying",
 			"host", host, "upgrade", got)
 		_ = resp.Body.Close()
-		s.failUpgradedWebSocket(w, pctx, record,
+		s.failUpgradedWebSocket(w, r, pctx, record,
 			fmt.Sprintf("origin switched to %q, not the websocket requested", got))
 		return
 	}
@@ -225,7 +227,7 @@ func (s *Server) relayUpgradedWebSocket(w http.ResponseWriter, r *http.Request, 
 		// Not an io.ReadWriteCloser, but still an io.Closer: the Body contract
 		// guarantees that much, so the origin's end can be released.
 		_ = resp.Body.Close()
-		s.failUpgradedWebSocket(w, pctx, record, "101 switching protocols with a non-writable body")
+		s.failUpgradedWebSocket(w, r, pctx, record, "101 switching protocols with a non-writable body")
 		return
 	}
 	conn, brw, err := http.NewResponseController(w).Hijack()
@@ -233,7 +235,7 @@ func (s *Server) relayUpgradedWebSocket(w http.ResponseWriter, r *http.Request, 
 		// The host is fenced above; the hijack error is the runtime's own text.
 		slog.Error("forward-proxy: hijack failed relaying a WebSocket upgrade", "host", host, "error", err)
 		_ = backConn.Close()
-		s.failUpgradedWebSocket(w, pctx, record, fmt.Sprintf("hijack failed relaying the upgrade: %v", err))
+		s.failUpgradedWebSocket(w, r, pctx, record, fmt.Sprintf("hijack failed relaying the upgrade: %v", err))
 		return
 	}
 	// The origin's end closes when the client's request context is done — which
@@ -392,7 +394,7 @@ func (s *Server) recordSpliceFailure(pctx *pipeline.Context, record bool, cause 
 // failure row. The status stays off pctx (zero reads as OutcomeError to the
 // deferred RunFinish) for the same reason the client.Do error path in
 // serveOutbound keeps its 502 off it: nothing succeeded here.
-func (s *Server) failUpgradedWebSocket(w http.ResponseWriter, pctx *pipeline.Context, record bool, cause string) {
-	http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+func (s *Server) failUpgradedWebSocket(w http.ResponseWriter, r *http.Request, pctx *pipeline.Context, record bool, cause string) {
+	refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "websocket_relay_failed", "the origin's upgrade could not be relayed"), nil)
 	s.recordSpliceFailure(pctx, record, cause)
 }

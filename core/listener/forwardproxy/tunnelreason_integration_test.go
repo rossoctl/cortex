@@ -142,7 +142,7 @@ func TestClientRejectedCA_WarnsEvenAfterOtherTrafficBridged(t *testing.T) {
 
 	client := rejectingClient(t)
 	pctx := &pipeline.Context{Direction: pipeline.Outbound, Host: authority}
-	if handled := s.bridgeServe(client, authority, hostOnly(authority), s.newTunnelLog(pctx, false), false); !handled {
+	if handled := s.bridgeServe(client, authority, hostOnly(authority), s.newTunnelLog(pctx, false), false, false); !handled {
 		t.Fatal("bridgeServe returned false; the connection is dead post-forge and must be reported handled")
 	}
 
@@ -187,7 +187,7 @@ func TestClientRejectedCA_SkipsHostAfterwards(t *testing.T) {
 	if s.TLSBridge.Skip.Contains(host) {
 		t.Fatal("host skipped before any failure")
 	}
-	s.bridgeServe(rejectingClient(t), authority, host, discardTunnel(), false)
+	s.bridgeServe(rejectingClient(t), authority, host, discardTunnel(), false, false)
 	if !s.TLSBridge.Skip.Contains(host) {
 		t.Error("host not skipped after a rejected forge; the client's retry would fail again")
 	}
@@ -206,7 +206,7 @@ func TestClientHungUp_GetsNoRestartAdvice(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	pctx := &pipeline.Context{Direction: pipeline.Outbound, Host: authority}
-	s.bridgeServe(hangUpClient(t), authority, hostOnly(authority), s.newTunnelLog(pctx, false), false)
+	s.bridgeServe(hangUpClient(t), authority, hostOnly(authority), s.newTunnelLog(pctx, false), false, false)
 
 	got := logbuf.String()
 	if !strings.Contains(got, string(pipeline.TunnelClientHungUp)) {
@@ -393,7 +393,7 @@ func TestHangUpAlsoSeedsTheSkip(t *testing.T) {
 	host := hostOnly(authority)
 	pctx := &pipeline.Context{Direction: pipeline.Outbound, Host: authority}
 
-	s.bridgeServe(hangUpClient(t), authority, host, s.newTunnelLog(pctx, false), false)
+	s.bridgeServe(hangUpClient(t), authority, host, s.newTunnelLog(pctx, false), false, false)
 
 	// The first failure reports what actually happened, not a CA rejection.
 	opens, _ := tunnelRows(store, session.DefaultSessionID)
@@ -447,14 +447,14 @@ func TestOneStaleClientDoesNotSuppressAHealthyOne(t *testing.T) {
 	host := hostOnly(authority)
 
 	// 1. The stale client rejects our leaf; the host is skipped for everyone.
-	s.bridgeServe(rejectingClient(t), authority, host, discardTunnel(), false)
+	s.bridgeServe(rejectingClient(t), authority, host, discardTunnel(), false, false)
 	if !s.TLSBridge.Skip.Contains(host) {
 		t.Fatal("a rejected forge did not skip the host")
 	}
 
 	// 2. The healthy client bridges. bridgeServe serves the decrypted connection
 	//    until the client closes it.
-	s.bridgeServe(trustingClient(t, s.TLSBridge.CAPEM), authority, host, discardTunnel(), false)
+	s.bridgeServe(trustingClient(t, s.TLSBridge.CAPEM), authority, host, discardTunnel(), false, false)
 
 	// Cleared: the next connection from either client is intercepted again.
 	if s.TLSBridge.Skip.Contains(host) {
@@ -490,7 +490,7 @@ func TestClientRejectedCA_NamesTheCAItself(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), discardTunnel(), false)
+	s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), discardTunnel(), false, false)
 
 	got := logbuf.String()
 	if !strings.Contains(got, "ca_fingerprint=") {
@@ -565,7 +565,7 @@ func TestClientHungUp_GetsNoCAIdentity(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	s.bridgeServe(hangUpClient(t), authority, hostOnly(authority), discardTunnel(), false)
+	s.bridgeServe(hangUpClient(t), authority, hostOnly(authority), discardTunnel(), false, false)
 
 	if got := logbuf.String(); strings.Contains(got, "ca_fingerprint=") || strings.Contains(got, "ca_file=") {
 		t.Errorf("a hang-up was given CA identity it cannot justify:\n%s", got)
@@ -595,7 +595,7 @@ func TestUpstreamUnverified_WarnsOncePerHost(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		client, peer := net.Pipe()
 		pctx := &pipeline.Context{Direction: pipeline.Outbound, Host: authority}
-		if s.bridgeServe(client, authority, hostOnly(authority), s.newTunnelLog(pctx, false), false) {
+		if s.bridgeServe(client, authority, hostOnly(authority), s.newTunnelLog(pctx, false), false, false) {
 			t.Fatal("bridgeServe returned true for an unverifiable origin; it must decline so the caller tunnels")
 		}
 		_ = client.Close()

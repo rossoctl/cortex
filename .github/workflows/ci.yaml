@@ -1,6 +1,6 @@
 # CI - Lint, test, and build for all modules
 #
-# Runs on PRs and pushes to main/release branches.
+# Runs on PRs, pushes to main/release branches, and nightly on main.
 # Covers the Go modules, Python tests, and repo scripts.
 #
 name: CI
@@ -18,6 +18,13 @@ on:
       # A release tag goes on the branch tip that a backport PR's merge made. The release
       # skill tags a commit only after CI passed on that exact commit.
       - "release-*"
+  # One full run a night on main. It bounds the drift window of the demo legs
+  # (a PR runs them only on scripts/readme-demo/ or docs/assets/), so a stale
+  # demo asset is found within a day of the change that caused it, not only
+  # when the next merge happens to run them. The `changes` job treats every
+  # non-PR event as "run all", so no job needs another `if`.
+  schedule:
+    - cron: "17 7 * * *"
 
 # Cancel a PR run that a newer push to the same PR replaced: its head is stale, and it would
 # otherwise hold one of the org's shared runner slots until it finished. Push, tag and dispatch runs
@@ -70,13 +77,13 @@ jobs:
       laptop: ${{ steps.paths.outputs.laptop }}
       cpex: ${{ steps.paths.outputs.cpex }}
       readme: ${{ steps.paths.outputs.readme }}
-      sparc: ${{ steps.paths.outputs.sparc }}
       proxyinit: ${{ steps.paths.outputs.proxyinit }}
       installsh: ${{ steps.paths.outputs.installsh }}
       installps1: ${{ steps.paths.outputs.installps1 }}
       notes: ${{ steps.paths.outputs.notes }}
       promote: ${{ steps.paths.outputs.promote }}
       linkage: ${{ steps.paths.outputs.linkage }}
+      hostegressdriver: ${{ steps.paths.outputs.hostegressdriver }}
       central: ${{ steps.paths.outputs.central }}
       moca: ${{ steps.paths.outputs.moca }}
     steps:
@@ -117,14 +124,18 @@ jobs:
           want corecmd "^(core|cmd)/|${core_docs}"
           want laptop "^(core|cmd/cortex|cmd/agentop|scripts/profile-tags)/|${agentop_files}"
           want cpex '^(core|cmd/cortex|cmd/cortex-cpex|cmd/agentop|scripts/profile-tags)/|^scripts/fetch-cpex-ffi\.sh$|^docs/cpex-plugin\.md$'
-          want readme '^(core|cmd/agentop|scripts/readme-demo|docs/assets)/'
-          want sparc '^deploy/sparc-service/'
+          # The demo legs are three jobs and about seven minutes, so a PR runs them only
+          # when the demo's own inputs change. A core/ or cmd/agentop change that breaks
+          # the demo is caught by the push run to main, which main-failure-report.yaml
+          # turns into an issue.
+          want readme '^(scripts/readme-demo|docs/assets)/'
           want proxyinit '^deploy/proxy-init/'
           want installsh '^scripts/install(_test)?\.sh$|^\.github/workflows/release-binaries\.yaml$|^Makefile$'
           want installps1 '^scripts/install(_test)?\.ps1$'
           want notes '^scripts/release_notes'
           want promote '^scripts/release_promote|^\.github/workflows/release-'
           want linkage '^scripts/check-gateway-linkage'
+          want hostegressdriver '^scripts/check-hostegress-driver'
           want central '^deploy/central/'
           want moca '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags|scripts/moca-conformance)/'
           # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
@@ -747,40 +758,10 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install pytest==8.* python-keycloak==5.3.1 pyjwt==2.10.1 pyyaml==6.*
-          # tests/test_lineage_propagate_hook.py exercises the lineage kit's MCP
-          # context bridge against the SDK's real client transport. Keep mcp on
-          # the 1.x line: the bridge exists for 1.x and the module skips on 2.x,
-          # so a bump to mcp 2 would silently turn these tests into skips.
-          pip install mcp==1.28.1 httpx==0.28.1 anyio==4.15.1 opentelemetry-api==1.42.1
+          pip install pytest==8.* pyyaml==6.*
 
       - name: Run tests
         run: pytest tests/ -v -x --ignore=tests/e2e
-
-  # The SPARC reflection service ships as its own image; its suite lives
-  # beside it rather than under tests/. The live-model tests skip without
-  # credentials.
-  python-test-sparc:
-    name: Python Tests (sparc-service)
-    needs: changes
-    if: needs.changes.outputs.sparc == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: deploy/sparc-service
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install -e '.[dev]'
-
-      - name: Run tests
-        run: pytest -v
 
   # install.sh is a curl|sh entry point, so a regression there is a
   # stranger's first experience of Cortex. shellcheck in
@@ -872,6 +853,20 @@ jobs:
 
       - name: Run check-gateway-linkage.sh tests
         run: sh scripts/check-gateway-linkage_test.sh
+
+  # check-hostegress-driver.sh runs only at release time, so without this job a
+  # regression in it would show only on a release.
+  hostegress-driver-script:
+    name: check-hostegress-driver.sh tests
+    needs: changes
+    if: needs.changes.outputs.hostegressdriver == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Run check-hostegress-driver.sh tests
+        run: sh scripts/check-hostegress-driver_test.sh
 
   # moca's egress conformance suite against the hostegress build (.github/CLAUDE.md).
   moca-conformance:

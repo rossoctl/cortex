@@ -59,9 +59,25 @@ type bridgeScene struct {
 	// read. refusing holds only the origin's: a client that refuses the bridge's leaf but
 	// completes a tunnelled handshake to the real server.
 	trusting, refusing *x509.CertPool
+	// mint mints leaves from the scene's CA, for a test whose binding intercepts with
+	// its own Tunnel (#2088).
+	mint *tlsbridge.Minter
+}
+
+// boundTunnel is a Tunnel over the scene's own CA, for a test that binds a
+// connection and still wants its CONNECT decrypted: a guest that trusts the
+// bridge CA trusts the tunnel's leaf, and the scene's origin verifies upstream.
+func (sc *bridgeScene) boundTunnel() *fakeTunnel {
+	return &fakeTunnel{cert: sc.mint.GetCertificateForHost, roots: sc.trusting}
 }
 
 func newBridgeScene(t *testing.T, store *session.Store, procs *fakeProcs, configure ...func(*Server)) *bridgeScene {
+	t.Helper()
+	return newBridgeSceneWith(t, store, procs, nil, configure...)
+}
+
+// newBridgeSceneWith is newBridgeScene with hooks on the proxy's http.Server.
+func newBridgeSceneWith(t *testing.T, store *session.Store, procs *fakeProcs, hooks []func(*http.Server), configure ...func(*Server)) *bridgeScene {
 	t.Helper()
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("OK"))
@@ -77,9 +93,10 @@ func newBridgeScene(t *testing.T, store *session.Store, procs *fakeProcs, config
 		t.Fatalf("NewUpstreamClient: %v", err)
 	}
 	sc := &bridgeScene{target: strings.TrimPrefix(origin.URL, "https://")}
+	sc.mint = tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})
 	sc.engine = &tlsbridge.Engine{
 		Decision: mustBridgeDecision(t, portOf(sc.target)),
-		Term:     tlsbridge.NewTerminator(tlsbridge.NewMinter(src, tlsbridge.MinterOpts{})),
+		Term:     tlsbridge.NewTerminator(sc.mint),
 		Skip:     tlsbridge.NewSkipSet(),
 		Programs: tlsbridge.NewProgramSkipSet(),
 		Upstream: up,
@@ -93,11 +110,15 @@ func newBridgeScene(t *testing.T, store *session.Store, procs *fakeProcs, config
 	sc.refusing.AddCert(origin.Certificate())
 	sc.proxyURL, sc.backendURL, _ = newProcessProxy(t, store, procs, func(s *Server) {
 		s.TLSBridge = sc.engine
+		// A bound tunnel's decrypted requests ride the proxy's own client until
+		// T3 gives each Tunnel its own connection (#2088), so that client must
+		// trust the origin.
+		s.Client = up
 		sc.server = s
 		for _, c := range configure {
 			c(s)
 		}
-	})
+	}, hooks...)
 	return sc
 }
 
@@ -242,7 +263,7 @@ func TestBridgeProgram_AStaleProcessDoesNotStopItsProgram(t *testing.T) {
 	for range 2 {
 		tl := discardTunnel()
 		tl.program = &staleProg
-		sc.server.bridgeServe(rejectingClient(t), sc.target, hostOnly(sc.target), tl, false)
+		sc.server.bridgeServe(rejectingClient(t), sc.target, hostOnly(sc.target), tl, false, false)
 	}
 	if sc.engine.Programs.Contains(claude) {
 		t.Fatal("the stale process's refusals were recorded against its program, which a fresh claude shares")
@@ -270,7 +291,7 @@ func TestBridgeServe_RecordsANamedProgramsRefusalAgainstTheProgram(t *testing.T)
 	tl := discardTunnel()
 	tl.program = &prog
 
-	s.bridgeServe(rejectingClient(t), authority, host, tl, false)
+	s.bridgeServe(rejectingClient(t), authority, host, tl, false, false)
 	if !s.TLSBridge.Programs.Contains(prog.Key()) {
 		t.Error("the refusal was not recorded against the program")
 	}
@@ -290,7 +311,7 @@ func TestBridgeServe_RecordsAStaleProcesssRefusalAgainstTheProcess(t *testing.T)
 	tl := discardTunnel()
 	tl.program = &prog
 
-	s.bridgeServe(rejectingClient(t), authority, host, tl, false)
+	s.bridgeServe(rejectingClient(t), authority, host, tl, false, false)
 	if !s.TLSBridge.Programs.Contains(prog.ProcessKey()) {
 		t.Error("a process older than the CA did not have its refusal recorded against the process")
 	}
@@ -324,7 +345,7 @@ func TestBridgeServe_WithoutEvidenceOfStalenessRecordsAgainstTheProgram(t *testi
 			tl := discardTunnel()
 			tl.program = &prog
 
-			s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), tl, false)
+			s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), tl, false, false)
 			if !s.TLSBridge.Programs.Contains(prog.Key()) {
 				t.Error("the refusal was not recorded against the program")
 			}
@@ -349,7 +370,7 @@ func TestBridgeServe_RejectionLogNamesTheAgent(t *testing.T) {
 		logbuf.Reset()
 		tl := discardTunnel()
 		tl.program = &prog
-		s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), tl, false)
+		s.bridgeServe(rejectingClient(t), authority, hostOnly(authority), tl, false, false)
 		got := logbuf.String()
 		if !strings.Contains(got, "program="+exePython) {
 			t.Fatalf("the rejection line does not name the program:\n%s", got)
@@ -370,7 +391,7 @@ func TestBridgeServe_UnnamedTunnelRecordsAgainstTheHost(t *testing.T) {
 	s.TLSBridge.Programs = tlsbridge.NewProgramSkipSet()
 	host := hostOnly(authority)
 
-	s.bridgeServe(rejectingClient(t), authority, host, discardTunnel(), false)
+	s.bridgeServe(rejectingClient(t), authority, host, discardTunnel(), false, false)
 	if !s.TLSBridge.Skip.Contains(host) {
 		t.Error("an unnamed tunnel's refusal was not recorded against the host")
 	}
@@ -384,7 +405,7 @@ func TestBridgeServe_ProgramWithoutProgramMemoryFallsBackToTheHost(t *testing.T)
 	tl := discardTunnel()
 	tl.program = &tlsbridge.Program{Exe: exeHelm}
 
-	s.bridgeServe(rejectingClient(t), authority, host, tl, false)
+	s.bridgeServe(rejectingClient(t), authority, host, tl, false, false)
 	if !s.TLSBridge.Skip.Contains(host) {
 		t.Error("with no program memory the refusal was not recorded against the host")
 	}
@@ -403,7 +424,7 @@ func TestBridgeServe_ASuccessClearsTheProgramsEntry(t *testing.T) {
 	tl.program = &prog
 
 	// bridgeServe serves the decrypted connection until the client closes it.
-	s.bridgeServe(trustingClient(t, s.TLSBridge.CAPEM), authority, host, tl, false)
+	s.bridgeServe(trustingClient(t, s.TLSBridge.CAPEM), authority, host, tl, false, false)
 	if s.TLSBridge.Programs.Contains(prog.Key()) || s.TLSBridge.Programs.Contains(prog.ProcessKey()) {
 		t.Error("a completed handshake did not clear the program's entry and the process's")
 	}

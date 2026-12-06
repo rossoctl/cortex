@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -69,7 +70,6 @@ import (
 
 	// Only HTTP listeners are compiled in: no extproc
 	// (no gRPC, no envoy types).
-	"github.com/rossoctl/cortex/core/listener/egressallow"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
 	"github.com/rossoctl/cortex/core/listener/reverseproxy"
@@ -308,34 +308,6 @@ func startedFromLocalInstall(configPath string) bool {
 func ledgerDefaultOnValue(cfg *config.Config, configPath string) bool {
 	on, _ := ledgerDefaultOn(cfg, configPath)
 	return on
-}
-
-// envEgressAllow is the MOCA egress contract's delivery channel: the
-// conformance harness arms the target's allow list by setting it, with no
-// config file involved. The name is that contract's, used verbatim.
-const envEgressAllow = "MOCA_EGRESS_ALLOW"
-
-// resolveEgressAllow picks the egress allow list's source: the config
-// field when it names entries, else MOCA_EGRESS_ALLOW (comma-separated
-// host:port) when that is set, else nothing — the feature off. Config
-// wins over the env var so an operator who sets both gets one answer,
-// and getenv is a parameter so tests drive it without touching the
-// process environment.
-func resolveEgressAllow(configured []string, getenv func(string) string) []string {
-	if len(configured) > 0 {
-		return configured
-	}
-	raw := strings.TrimSpace(getenv(envEgressAllow))
-	if raw == "" {
-		return nil
-	}
-	var entries []string
-	for _, e := range strings.Split(raw, ",") {
-		if e = strings.TrimSpace(e); e != "" {
-			entries = append(entries, e)
-		}
-	}
-	return entries
 }
 
 // closeLedgerOnFatal hands the ledger's open minute back before a fatal exit. Set once, when the
@@ -650,6 +622,7 @@ func serve(args []string) int {
 			log.Fatal(err)
 		}
 		builtin, configName = b, "built-in host-egress"
+		builtinStart = true
 		slog.Info("no --config: using the built-in host-egress config")
 	}
 	loadConfig := func() (*config.Config, error) {
@@ -1120,6 +1093,14 @@ func serve(args []string) int {
 		slog.Info("mTLS disabled (no mtls block in config)")
 	}
 
+	// The MOCA SBX VM control channel (env-only, #1477): read here, before the
+	// egress guard below, because the driver's settings add to the guard —
+	// its resolver, its permit list — and a start-up error from them stops
+	// the boot before any listener binds.
+	ctrlCfg, ctrlErr := resolveControlConfig(os.Getenv)
+	if ctrlErr != nil {
+		fatalf("vm control: %v", ctrlErr)
+	}
 	// Egress guard (#1484): when listener.egress_guard arms it, every outbound
 	// dial the forward proxy makes — CONNECT tunnels, plain and bridged
 	// requests, transparent redirects, skip_hosts traffic included, because a
@@ -1130,8 +1111,10 @@ func serve(args []string) int {
 	// bridge must not become the path around the guard. Off unless configured
 	// (a sidecar's ordinary upstreams live in exactly the refused space).
 	var egress *egressguard.Guard
-	if cfg.Listener.EgressGuard != nil && cfg.Listener.EgressGuard.Enabled {
-		g, gerr := egressguard.New(cfg.Listener.EgressGuard.PermitCIDRs)
+	guardPermit, guardOpts := guardSettings(ctrlCfg, len(cfg.Listener.EgressAllowHosts) > 0)
+	guardOn := cfg.Listener.EgressGuard != nil && cfg.Listener.EgressGuard.Enabled
+	if guardOn {
+		g, gerr := egressguard.New(append(slices.Clone(cfg.Listener.EgressGuard.PermitCIDRs), guardPermit...), guardOpts...)
 		if gerr != nil {
 			fatalf("listener.egress_guard: %v", gerr)
 		}
@@ -1140,6 +1123,9 @@ func serve(args []string) int {
 		// here: the guard is only ever enforced through the forward proxy, and
 		// a reverse-only deployment must not boot announcing an enforcement no
 		// listener applies.
+	} else if err := checkGuard(ctrlCfg, guardOn); err != nil {
+		// The driver has guard settings, so the guard must be on for them.
+		fatalf("vm control: %v", err)
 	}
 
 	// TLS bridge: when enabled, the forward proxy terminates agent outbound
@@ -1162,7 +1148,7 @@ func serve(args []string) int {
 	if perr != nil {
 		fatalf("listener.upstream_proxy: %v", perr)
 	}
-	upOpts := bridgeUpstreamOptions(egress, parent, self)
+	upOpts := bridgeUpstreamOptions(egress, parent, self, ctrlCfg.ResponseHeaderTimeout)
 	var bridge *tlsbridge.Engine
 	if cfg.TLSBridge != nil && cfg.TLSBridge.Mode == "enabled" {
 		// CA is normally the operator-mounted cert-manager Secret (tls.crt/tls.key
@@ -1330,12 +1316,8 @@ func serve(args []string) int {
 	var transparentLn *net.TCPListener
 	// The MOCA SBX VM control channel (env-only, #1477): nil unless this is the
 	// hostegress build and MOCA_EGRESS_CONTROL_SOCK is set. Like transparentLn,
-	// closed on shutdown.
+	// closed on shutdown. ctrlCfg was read above the egress guard.
 	var vmCtrl vmControlServer
-	ctrlCfg, ctrlErr := resolveControlConfig(os.Getenv)
-	if ctrlErr != nil {
-		fatalf("vm control: %v", ctrlErr)
-	}
 	// Praxis mode: one read of the gateway token, for the hop, the egress listener and
 	// POST /v1/ingest. hopJoins stays nil when no forward proxy runs.
 	var gatewayToken string
@@ -1348,8 +1330,10 @@ func serve(args []string) int {
 		gatewayToken = t
 	}
 	if roles[config.RoleForward] {
-		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self),
-			forwardproxy.WithStampAttribution(cfg.Listener.StampAttribution), forwardproxy.WithUpstreamProxy(parent))
+		fpSrv, ferr := forwardproxy.NewServer(outboundH, sessions, fpMTLS, append([]forwardproxy.Option{
+			forwardproxy.WithEgressGuard(egress), forwardproxy.WithSelf(self),
+			forwardproxy.WithStampAttribution(cfg.Listener.StampAttribution), forwardproxy.WithUpstreamProxy(parent),
+		}, forwardOptions(ctrlCfg)...)...)
 		if ferr != nil {
 			fatalf("creating forward proxy: %v", ferr)
 		}
@@ -1373,17 +1357,17 @@ func serve(args []string) int {
 		// Egress allow list (#1483): deny-by-default destinations for the
 		// forward proxy — off-list CONNECT targets and absolute-form hosts
 		// are refused with 403 destination_denied before any resolve or
-		// dial. Config first; MOCA_EGRESS_ALLOW is the fallback channel
-		// because it is the one the MOCA conformance harness drives the
-		// target with. Both empty keeps egress exactly as it was.
-		if entries := resolveEgressAllow(cfg.Listener.EgressAllowHosts, os.Getenv); len(entries) > 0 {
-			allow, aerr := egressallow.New(entries)
-			if aerr != nil {
-				fatalf("listener.egress_allow_hosts: %v", aerr)
-			}
+		// dial. General code reads no environment for it: the moca driver
+		// supplies its list through ctrlCfg, and the config field wins.
+		// Both empty keeps egress exactly as it was.
+		allow, allowN, aerr := egressAllower(cfg.Listener.EgressAllowHosts, ctrlCfg)
+		if aerr != nil {
+			fatalf("listener.egress_allow_hosts: %v", aerr)
+		}
+		if allow != nil {
 			fpSrv.EgressAllow = allow
 			slog.Info("egress allow list on: off-list destinations refused with 403 destination_denied",
-				"entries", len(entries))
+				"entries", allowN)
 		}
 		fpSrv.TLSBridge = bridge
 		fpSrv.Shared = sharedStore
@@ -1453,13 +1437,11 @@ func serve(args []string) int {
 		// same forward proxy — one pipeline, one session store, identity from
 		// the connection — so it starts only where the forward role does.
 		//
-		// BEFORE the listeners below start serving. startVMControl assigns
-		// fpSrv.TrustedSessionID and fpSrv.AdoptBridgedRequest, which nothing
-		// locks; ServeHTTPServer hands its already-bound listener to a serving
-		// goroutine at once, so registering first would leave a window where a
-		// request reads those fields while this writes them — a data race, and
-		// one whose losing side resolves a VM's session from the guest's own
-		// headers. Both hooks are set before any request can reach them.
+		// BEFORE the listeners below start serving. startVMControl sets
+		// fpSrv.RequireBinding, which nothing locks; ServeHTTPServer hands its
+		// already-bound listener to a serving goroutine at once, so registering
+		// first would leave a window where a request reads that field while this
+		// writes it — a data race. The field is set before any request can reach it.
 		if ctrlCfg.Socket != "" {
 			vmCtrl = startVMControl(ctrlCfg, fpSrv)
 		}

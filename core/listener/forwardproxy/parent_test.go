@@ -2,10 +2,13 @@ package forwardproxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -56,7 +59,7 @@ func parentTree() *fakeProcs {
 }
 
 // parentScene starts the proxy over parentTree and sends the parent's first request on s1.
-func parentScene(t *testing.T, configure func(*Server)) (store *session.Store, procs *fakeProcs, fp *parentProjects, proxyURL, backendURL string) {
+func parentScene(t *testing.T, configure func(*Server), hooks ...func(*http.Server)) (store *session.Store, procs *fakeProcs, fp *parentProjects, proxyURL, backendURL string) {
 	t.Helper()
 	procs = parentTree()
 	store = session.New(0, 0, 0)
@@ -67,7 +70,7 @@ func parentScene(t *testing.T, configure func(*Server)) (store *session.Store, p
 		if configure != nil {
 			configure(s)
 		}
-	})
+	}, hooks...)
 	sendAs(t, procs.clientFor(proxyURL, 100), backendURL+"/v1/messages", procClaudeUA, session.ClaudeCodeSessionHeader, "s1")
 	return store, procs, fp, proxyURL, backendURL
 }
@@ -159,16 +162,20 @@ func TestParent_AToolOnTheParentSessionCarriesNone(t *testing.T) {
 }
 
 func TestParent_TrustedPathCarriesNone(t *testing.T) {
-	trusted := false
-	store, procs, fp, proxyURL, backendURL := parentScene(t, func(s *Server) {
-		s.TrustedSessionID = func(*http.Request) string {
-			if trusted {
-				return "vm-1"
+	// The parent's priming connection has no binding; the child's, opened after, has.
+	var trusted atomic.Bool
+	store, procs, fp, proxyURL, backendURL := parentScene(t, nil, func(hs *http.Server) {
+		plain := hs.ConnContext
+		bindAll(&testBinding{c: pipeline.Caller{SessionID: "vm-1"}})(hs)
+		bound := hs.ConnContext
+		hs.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+			if trusted.Load() {
+				return bound(ctx, c)
 			}
-			return ""
+			return plain(ctx, c)
 		}
 	})
-	trusted = true
+	trusted.Store(true)
 	sendAs(t, procs.clientFor(proxyURL, 400), backendURL+"/v1/messages", procClaudeUA, session.ClaudeCodeSessionHeader, "c1")
 	wantParent(t, rowsOf(t, store, "vm-1"), "", "")
 	if n := fp.count(400); n != 0 {

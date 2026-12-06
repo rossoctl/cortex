@@ -151,9 +151,24 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 		cancel()
 		status, fail := pipeline.ExchangeFailure(r.Context(), err)
 		slog.Warn("forward-proxy: WebSocket handshake with the origin failed", "host", pipeline.SanitizeLogValue(r.Host), "kind", fail.Kind, "error", fail.Message)
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, upstreamUnreachable(), nil)
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, status, fail)
 		return
+	}
+	// The binding's Response hook runs here rather than through
+	// bindingResponse: this path returns before serveOutbound's call, and a
+	// VM binding strips X-Moca-* and Proxy-* from what the guest sees, the
+	// 101 included. A refusal is answered before the hijack, so nothing is
+	// left half-spliced (#2384 review).
+	if b, ok := pipeline.BindingFrom(r.Context()); ok {
+		if a := b.Response(r, resp); a != nil {
+			_ = resp.Body.Close()
+			cancel()
+			status := refuse(w, r, *a, nil)
+			pctx.StatusCode = status
+			s.recordWebSocketRefusal(pctx, tl, sid, chain, status, nil)
+			return
+		}
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		// The origin refused the upgrade (401, 403, 426…): relay its answer as an
@@ -179,7 +194,7 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 	upConn, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "websocket_no_connection", "the origin's 101 carried no writable connection"), nil)
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, http.StatusBadGateway, &pipeline.EventError{Kind: "upstream_error", Message: "the origin's 101 carried no writable connection"})
 		return
 	}
@@ -187,7 +202,7 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 		// It accepted an extension nobody offered. Frames would arrive compressed and
 		// unreadable, so end the socket now rather than relay what cannot be parsed.
 		_ = upConn.Close()
-		http.Error(w, `{"error":"bad gateway"}`, http.StatusBadGateway)
+		refuse(w, r, pipeline.DenyStatus(http.StatusBadGateway, "websocket_extension_unexpected", "the origin negotiated a WebSocket extension that was not offered"), nil)
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, http.StatusBadGateway, &pipeline.EventError{Kind: "upstream_error", Message: "the origin negotiated a WebSocket extension that was not offered"})
 		return
 	}
@@ -828,6 +843,8 @@ func (ws *wsSocket) newTurnContext(body []byte) *pipeline.Context {
 		StartedAt:     time.Now(),
 		Session:       view,
 		SessionID:     sid,
+		Caller:        hs.Caller,
+		Identity:      hs.Identity,
 		SessionSource: hs.SessionSource,
 		SessionHeader: hs.SessionHeader,
 		ChainSession:  hs.ChainSession,

@@ -27,11 +27,11 @@ tags, `cpex` is `cortex` built with cgo and the `cpex` tag (see
 
 | Directory | Mode | Listeners | Plugins | Image (CI) |
 |---|---|---|---|---|
-| [`cortex/`](cortex/) | `proxy-sidecar` (default) | HTTP forward + reverse proxies | full, incl. parsers (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge` |
+| [`cortex/`](cortex/) | `proxy-sidecar` (default) | HTTP forward + reverse proxies | full, incl. parsers (see [`../scripts/profile-tags`](../scripts/profile-tags)) | not published since the operator was archived; `cmd/cortex/Dockerfile` builds it locally as `authbridge` |
 | [`cortex-envoy/`](cortex-envoy/) | `envoy-sidecar` | gRPC ext_proc on `:9090` (hooked into Envoy) | full | `ghcr.io/rossoctl/cortex/authbridge-envoy` |
 | `cortex-extproc` _(image of `cortex-envoy`; `cmd/cortex-envoy/Dockerfile.extproc`)_ | `envoy-sidecar` | gRPC ext_proc on `:9090` (a platform runs its own Envoy) | the `envoy` profile | `ghcr.io/rossoctl/cortex/cortex-extproc`. cortex-envoy alone, distroless static, no Envoy and no shell. The name follows the product, because no other repository selects it by name yet. `authbridge-envoy` does not change |
-| `authbridge-lite` _(build variant of `cortex`)_ | `proxy-sidecar` | HTTP forward + reverse proxies | lite — `cortex` built with the `lite` profile, a sidecar minimum (see [`../scripts/profile-tags`](../scripts/profile-tags)) | `ghcr.io/rossoctl/cortex/authbridge-lite` |
-| `authbridge-cpex` _(build variant of `cortex`; [`cortex-cpex/`](cortex-cpex/) holds its Dockerfile and FFI pins)_ | `proxy-sidecar` | HTTP forward + reverse proxies | the `cpex` profile: sidecar plugins + `cpex` (needs cgo; links `libcpex_ffi.a` from the CPEX release pinned in `CPEX_FFI_VERSION`) | `ghcr.io/rossoctl/cortex/authbridge-cpex` |
+| `authbridge-lite` _(build variant of `cortex`)_ | `proxy-sidecar` | HTTP forward + reverse proxies | lite — `cortex` built with the `lite` profile, a sidecar minimum (see [`../scripts/profile-tags`](../scripts/profile-tags)) | not published; build `cmd/cortex/Dockerfile` with the `lite` profile |
+| `authbridge-cpex` _(build variant of `cortex`; [`cortex-cpex/`](cortex-cpex/) holds its Dockerfile and FFI pins)_ | `proxy-sidecar` | HTTP forward + reverse proxies | the `cpex` profile: sidecar plugins + `cpex` (needs cgo; links `libcpex_ffi.a` from the CPEX release pinned in `CPEX_FFI_VERSION`) | not published; build `cmd/cortex-cpex/Dockerfile` locally |
 | [`agentop/`](agentop/) — the shim; [`agentop/cli/`](agentop/cli/) is the commands, linked into `cortex` | n/a | n/a | n/a | not published as an image; released as a binary by `release-binaries.yaml` |
 
 Each sidecar binary directory contains `main.go`, `go.mod`/`go.sum`,
@@ -67,16 +67,31 @@ ConfigMap contracts in
 The [hostegress build](#hostegress-build) also starts with no `--config` when
 `MOCA_EGRESS_CONTROL_SOCK` is set, and needs no `PATH` or `HOME`. It then
 requires `MOCA_EGRESS_CONTROL_UIDS` and, as moca's own egress proxy does,
-`MOCA_EGRESS_ALLOW`, whose entries here are `host:port`. It runs a built-in
+`MOCA_EGRESS_ALLOW`, in moca's grammar (`host[:port]`, `*.suffix`, or `*`
+alone for allow-all). `MOCA_EGRESS_ALLOW` is
+required whenever `MOCA_EGRESS_CONTROL_SOCK` is set, with or without
+`--config`. When both are set, `listener.egress_allow_hosts` wins, and keeps
+its strict `host:port` grammar. It runs a built-in
 config ([`cortex/hostegress.yaml`](cortex/hostegress.yaml)): the forward proxy
-with the egress guard on, no session store, no hot-reload, and every listener
-on a loopback port the kernel picks. Any local process can reach that forward
-proxy, beside the VM listeners. On `SIGTERM` it stops at once, as moca's
+with the egress guard on, no transparent listener, no session store, no
+hot-reload, and every listener on a loopback port the kernel picks. A local
+process can reach that TCP forward proxy on `127.0.0.1`, but it refuses every
+request with `403 no_binding`: only requests on the VM listeners have a
+binding. On `SIGTERM` it stops at once, as moca's
 egress proxy does: it closes every listener and open connection, then exits 0.
 The socket, the uids and the allow list have no defaults here, so whatever
-starts it sets each one explicitly. It warns at startup naming any other
-`MOCA_EGRESS_` variable that is set, such as moca's resolver or permitted
-CIDRs, since this config reads none of them.
+starts it sets each one explicitly. It also reads moca's
+`MOCA_EGRESS_IDLE_TIMEOUT_S` (default 300), `MOCA_EGRESS_RESPONSE_HEADER_TIMEOUT_S`
+(default: the idle value), `MOCA_EGRESS_RESOLVER` (`host:port`) and
+`MOCA_EGRESS_PERMIT_CIDRS` (comma list). The timeouts take positive integers
+only; zero is refused. A bad value is a startup error that names the variable;
+an error never prints a CIDR value. A credential setting without
+`MOCA_EGRESS_CREDENTIALS_URL` is a startup error; credentials themselves are
+#2088. With the socket set, `listener.egress_guard.enabled` must be true. It
+warns at startup naming any other `MOCA_EGRESS_` variable that is set, since
+this config reads none of them. The VM control channel's notes
+([`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md)) give the
+full rules.
 
 Every `cortex` build sends systemd `READY=1` once it serves, when
 `NOTIFY_SOCKET` is set, so it can run as a `Type=notify` unit. Under
@@ -172,11 +187,15 @@ proxy on a MOCA host. It is the one build that links the moca driver
 it carries `static-inject`. CI builds and tests it, and runs moca's egress
 conformance suite against it (see
 [`scripts/moca-conformance/`](../scripts/moca-conformance/));
-nothing publishes it yet.
+each release publishes it as `cortex-hostegress_<ver>_linux_amd64.tar.gz`
+and `cortex-hostegress_<ver>_linux_arm64.tar.gz` (the binary inside is
+`cortex`), for moca's KVM hosts. There is no darwin or windows file and no
+image.
 The channel runs on Unix only: a non-Unix `hostegress` build exits at startup
 when `MOCA_EGRESS_CONTROL_SOCK` is set. Every other `cortex` build ignores
 the VM control channel's variables (`MOCA_EGRESS_CONTROL_*`, `MOCA_TENANCY`,
-`MOCA_EGRESS_MAX_*`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
+`MOCA_EGRESS_MAX_*`, `MOCA_EGRESS_ALLOW`, the timeouts, `MOCA_EGRESS_RESOLVER`,
+`MOCA_EGRESS_PERMIT_CIDRS`), and warns at startup when `MOCA_EGRESS_CONTROL_SOCK` is
 set.
 
 ## cpex builds

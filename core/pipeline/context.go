@@ -216,6 +216,7 @@ type Context struct {
 
 	Agent    *AgentIdentity
 	Identity Identity // nil before an auth plugin runs
+	Caller   *Caller  // nil for a request with no connection binding
 
 	// Session is the session this request belongs to, and the identity a plugin
 	// should key any per-session state on (Redis counters, engine state,
@@ -303,6 +304,15 @@ type Context struct {
 	// Shared is the process-scoped store the listener injects. May be nil
 	// when no store is wired; plugins that require it must fail closed.
 	Shared SharedStore
+
+	// RequestBytes is how many request-body bytes the listener observed on the
+	// wire, the request-side twin of ResponseBytes. The forward proxy wraps the
+	// body as it enters the outbound pipeline (see bodycount), so the figure is
+	// the client's own bytes, not a plugin's rewrite. Zero means the listener
+	// counted nothing, not that the body was empty. Read at the end of the
+	// request, through Record, by the audit binding (#2089). Plugins do not
+	// write to it.
+	RequestBytes int64
 
 	// Response-phase fields (populated by listener before RunResponse).
 	// ResponseBody may be nil even during response phase if no plugin declared BodyAccess.
