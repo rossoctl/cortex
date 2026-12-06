@@ -31,6 +31,8 @@ type pseudonyms struct {
 	// idn redacts the identities in the content (identity.go) with this run's pseudonyms; nil
 	// for a raw export.
 	idn *identity
+	// lab labels the lines (labels.go), raw ones too.
+	lab *labeler
 	// toolNames are the tool names redacted so far in this run (toolnames.go).
 	toolNames map[string]namedTool
 }

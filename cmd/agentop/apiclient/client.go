@@ -261,6 +261,34 @@ func (c *Client) ContentExport(ctx context.Context, sessions []string, since str
 	return c.getBody(ctx, "/v1/content-export?"+q.Encode())
 }
 
+// ContentExportLabelsTrailer is the trailer a content export ends on: the labelled sessions and
+// whether the gateway check was on (ExportLabels).
+const ContentExportLabelsTrailer = "Cortex-Export-Labels"
+
+// ExportLabels is the content export's label summary: each labelled session's labels, and
+// whether any approved gateway was listed. Truncated says Sessions holds only some of them;
+// TruncatedSessions counts the exported sessions whose oldest calls the export does not hold.
+type ExportLabels struct {
+	GatewayCheck      bool                `json:"gatewayCheck"`
+	MarkerCheck       bool                `json:"markerCheck"`
+	ClientCheck       bool                `json:"clientCheck"`
+	Labelled          int                 `json:"labelled"`
+	TruncatedSessions int                 `json:"truncatedSessions,omitempty"`
+	Sessions          map[string][]string `json:"sessions,omitempty"`
+	Truncated         bool                `json:"truncated,omitempty"`
+}
+
+// ContentExportLabels reads the label summary off a content export body read to its end. ok is
+// false when the proxy sent none: one from before the labels, or an export cut short.
+func ContentExportLabels(body io.Reader) (ExportLabels, bool) {
+	var l ExportLabels
+	v := Trailer(body, ContentExportLabelsTrailer)
+	if v == "" || json.Unmarshal([]byte(v), &l) != nil {
+		return ExportLabels{}, false
+	}
+	return l, true
+}
+
 // SummaryView is the projection every timeline fetch asks for. Must match
 // sessionapi's recognised `view` value.
 const SummaryView = "summary"
@@ -502,7 +530,17 @@ func (c *Client) getBody(ctx context.Context, path string) (body io.ReadCloser, 
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%s: unexpected status %d", path, resp.StatusCode)
 	}
-	return bodyWithCancel{ReadCloser: resp.Body, cancel: cancel}, nil
+	return bodyWithCancel{ReadCloser: resp.Body, cancel: cancel, resp: resp}, nil
+}
+
+// Trailer is the trailer name of the response body came from, once body has been read to its
+// end, and "" before then, when there is none, or for a body that did not come from this client.
+func Trailer(body io.Reader, name string) string {
+	b, ok := body.(bodyWithCancel)
+	if !ok || b.resp == nil {
+		return ""
+	}
+	return b.resp.Trailer.Get(name)
 }
 
 // bodyWithCancel releases a request's deadline when the body is closed.
@@ -520,6 +558,7 @@ func (c *Client) getBody(ctx context.Context, path string) (body io.ReadCloser, 
 type bodyWithCancel struct {
 	io.ReadCloser
 	cancel context.CancelFunc
+	resp   *http.Response // for its trailer (Trailer)
 }
 
 func (b bodyWithCancel) Close() error {
