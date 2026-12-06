@@ -28,8 +28,7 @@ type ScanResult struct {
 // for choosing what to export before exporting it. f.Sessions names the sessions, every one the
 // archive holds when empty; an id the archive does not hold is an UnknownSessionsError. Since,
 // Labels and Identity.ListDir apply as in Write. A session's labels are those Write would give
-// its lines, joined, apart from outside-gateway: the scan checks no gateway, which is left to
-// whoever consumes the export.
+// its lines, joined.
 //
 // ctx ends the scan, within a session too: a client that gave up does not keep the archive being
 // read.

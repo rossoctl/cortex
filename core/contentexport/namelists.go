@@ -338,6 +338,10 @@ func alternation(words map[string]bool, ignoreCase bool) *regexp.Regexp {
 				add(lower)
 				add(upper)
 			}
+			if lower, upper := htmlEscaped(f); lower != f {
+				add(lower)
+				add(upper)
+			}
 		}
 	}
 	if len(ws) == 0 {
@@ -374,6 +378,19 @@ func jsonEscaped(s string) (lower, upper string) {
 		}
 	}
 	return lo.String(), up.String()
+}
+
+// htmlEscaped is s with "&", "<" and ">" written as JSON \u escapes, in lower- and upper-case
+// hex, as Go's encoding/json (and the clients built on it) writes them by default: AT\u0026T.
+// Such a writer keeps other characters as they are, so this is a form of its own beside
+// jsonEscaped's.
+func htmlEscaped(s string) (lower, upper string) {
+	if !strings.ContainsAny(s, "&<>") {
+		return s, s
+	}
+	lo := strings.NewReplacer("&", "\\u0026", "<", "\\u003c", ">", "\\u003e").Replace(s)
+	up := strings.NewReplacer("&", "\\u0026", "<", "\\u003C", ">", "\\u003E").Replace(s)
+	return lo, up
 }
 
 // escapedRuneBefore and escapedRuneAfter decode a JSON \u escape that ends at i or starts at j,

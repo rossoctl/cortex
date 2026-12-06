@@ -188,14 +188,13 @@ const maxTrailerBytes = 3000
 // the truncated label); truncated is about this summary, not about them.
 func labelsSummary(st contentexport.Stats) string {
 	sum := struct {
-		GatewayCheck      bool                `json:"gatewayCheck"`
 		MarkerCheck       bool                `json:"markerCheck"`
 		ClientCheck       bool                `json:"clientCheck"`
 		Labelled          int                 `json:"labelled"`
 		TruncatedSessions int                 `json:"truncatedSessions,omitempty"`
 		Sessions          map[string][]string `json:"sessions,omitempty"`
 		Truncated         bool                `json:"truncated,omitempty"`
-	}{GatewayCheck: st.GatewayCheck, MarkerCheck: st.MarkerCheck, ClientCheck: st.ClientCheck, Labelled: len(st.LabelledSessions),
+	}{MarkerCheck: st.MarkerCheck, ClientCheck: st.ClientCheck, Labelled: len(st.LabelledSessions),
 		TruncatedSessions: len(st.Truncated)}
 	sum.Truncated = len(st.LabelledSessions) > 0 // set until every session fits
 	b, _ := json.Marshal(sum)
