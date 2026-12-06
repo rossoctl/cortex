@@ -209,7 +209,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	}
 
 	// `r` names the highlighted session (rename.go). Sessions pane only: elsewhere r already
-	// means reset (events) or refresh (pickers).
+	// means reset (the column picker) or refresh (pickers).
 	// colPicker is the Events pane's and can be left set after a message drops to Sessions, so it
 	// does not gate this (as with `/`).
 	if msg.String() == "r" && m.pane == paneSessions && m.editState.phase == editPhaseDone {
@@ -870,8 +870,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 
 	case "pgup", "pgdown", "pgdn", "b", "f":
-		// Page the active pane. Sessions can hold up to session.max_events
-		// (500) rows, so one-row-at-a-time nav isn't enough. b/f (less/vim
+		// Page the active pane. A session can hold thousands of events,
+		// so one-row-at-a-time nav isn't enough. b/f (less/vim
 		// style) work on any keyboard; PgUp/PgDn map to fn+↑/fn+↓ on Mac
 		// laptops. Explicit here (rather than the table component's own
 		// binding) so all of them share a one-row overlap for context and the
@@ -958,7 +958,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 
 	case "S":
 		// Choose where the highlighted agent's new sessions go, or move the highlighted session.
-		// Capital, for the reason `A` and `P` are: lowercase `s` hides skip rows on every pane.
+		// Capital, for the reason `A` and `P` are: lowercase `s` sorts in the column picker.
 		// AGENTS rows are agents; SESSIONS rows are sessions, and a session move is the user's
 		// explicit instruction — the one thing that moves a running conversation.
 		switch m.pane {
@@ -1059,6 +1059,8 @@ func (m *model) goTop() {
 		m.setOpenAtOldest(true)
 	case panePipeline:
 		setCursorVisible(&m.pipelineTbl, 0)
+	case paneAgents:
+		setCursorVisible(&m.agentsTbl, 0)
 	case paneDetail:
 		m.detailCursorKey("g")
 	case panePluginDetail:
@@ -1078,6 +1080,8 @@ func (m *model) goBottom() {
 		m.setOpenAtOldest(false)
 	case panePipeline:
 		setCursorVisible(&m.pipelineTbl, len(m.pipelineTbl.Rows())-1)
+	case paneAgents:
+		setCursorVisible(&m.agentsTbl, len(m.agentsTbl.Rows())-1)
 	case paneDetail:
 		m.detailCursorKey("G")
 	case panePluginDetail:
@@ -1112,6 +1116,8 @@ func (m *model) pageActivePane(msg tea.KeyMsg) tea.Cmd {
 		page(&m.sessionsTbl)
 	case panePipeline:
 		page(&m.pipelineTbl)
+	case paneAgents:
+		page(&m.agentsTbl)
 	case paneDetail:
 		m.detailCursorKey(msg.String())
 	case panePluginDetail:

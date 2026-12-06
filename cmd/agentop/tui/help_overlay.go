@@ -68,7 +68,7 @@ var anywhereKeys = keyGroup{
 		{"?", "this help"},
 		{"/", "search what this pane shows (enter keeps, esc cancels)"},
 		{"n / N", "next / previous match"},
-		{"p", "pause / resume the stream"},
+		{"p", "pause / resume the stream, once connected"},
 		{"q · ctrl+c", "quit"},
 	},
 }
@@ -80,9 +80,9 @@ var anywhereKeys = keyGroup{
 // measured behaviour is why. While the overlay is up, handleKey sends everything
 // except ?/esc/q/g/G to helpVp.Update, and bubbles' viewport binds `b`/`f` to
 // PageUp/PageDown — so all three rows move the overlay on EVERY pane, usage
-// included. With it closed they move the pane instead, and there the coverage is
-// ragged: pageActivePane has no paneUsage case, goTop/goBottom cover neither usage
-// nor the two pickers, and on usage `b` is the breakdown cycle.
+// included, and so do `space`, `d` and `ctrl+u`. With it closed they move the pane
+// instead: the tables and the detail views take them all, usage takes none, and the
+// timeline takes only ↑↓ / jk.
 //
 // So listing them under ANYWHERE claimed a pane behaviour that does not hold
 // (the original bug), and gating a row off usage denied an overlay behaviour that
@@ -98,13 +98,13 @@ var helpNavKeys = keyGroup{
 	title: helpNavTitle,
 	bindings: []keyBinding{
 		{"↑↓ / jk", "scroll a line"},
-		{"b / f", "page"},
+		{"b / f · space", "page up / down, as pgup / pgdn"},
+		{"d / ctrl+u", "half a page down / up"},
 		{"g / G", "jump to the top / bottom"},
 	},
 	notes: []string{
-		"All three work on every pane, because they move this overlay rather than " +
-			"what is behind it. With it closed they move the pane's own list instead — " +
-			"except on the usage pane, which has no list: there they do nothing.",
+		"Here they move this help. With it closed they move the pane's list or text, " +
+			"but usage takes none of them and the timeline only ↑↓ / jk.",
 	},
 }
 
@@ -200,7 +200,7 @@ var jumpTargets = []jumpTarget{
 		desc: "charts over the events the proxy has seen — every session from the " +
 			"sessions table, the selected one from events"},
 	{key: "T", pane: paneTimeline,
-		desc: "the selected session's agents, tools and hosts on a time axis"},
+		desc: "a session's agents, tools and hosts on a time axis"},
 	{key: "P", pane: panePipeline,
 		desc: "the plugin chain this proxy runs, editable in $EDITOR, then the plugins it could run"},
 	{key: "A", pane: paneAgents,
@@ -212,7 +212,7 @@ var jumpTargets = []jumpTarget{
 // jumpsFrom returns the jump targets that actually work from p.
 //
 // THE KEYS DO NOT SHARE ONE ALLOWLIST, which is why this is a switch and not a
-// single membership test: `u` and `P` open only from the session views, `C` opens
+// single membership test: `u`, `P` and `T` open only from the session views, `A` opens
 // from anything past the pickers, and `$` follows the drawer's own host rule. The
 // old overlay papered over that by writing "(session views)" beside two keys and
 // "(not on usage)" beside a third, in a group that rendered identically on every
@@ -229,24 +229,15 @@ func jumpsFrom(p paneID) []jumpTarget {
 			continue
 		}
 		switch jt.key {
-		case "T":
-			// Only where a session is already chosen. On Sessions it opens the highlighted
-			// row, so whether it works depends on the table, not the pane; its footer says so.
-			switch p {
-			case paneEvents, paneDetail:
-			default:
-				continue
-			}
-		case "u", "P":
+		case "u", "P", "T":
+			// `T` on Sessions opens the highlighted row, so an empty table makes it do nothing.
 			switch p {
 			case paneSessions, paneEvents, paneDetail:
 			default:
 				continue
 			}
-		case "C", "A":
-			// Both need a connection and nothing else, so both are offered everywhere past
-			// the pickers. Sharing the arm rather than duplicating it: the rule is the same
-			// rule, and two copies would be two places to forget.
+		case "A":
+			// It needs a connection and nothing else, so it is offered everywhere past the pickers.
 			switch p {
 			case paneNamespaces, panePods:
 				continue
@@ -313,7 +304,7 @@ var paneKeys = map[paneID]keyGroup{
 			{"R", "stop recording this session, and erase it (asks first): its next calls are not recorded"},
 			{"r", "rename this session: a nickname kept on this machine only (empty clears it)"},
 			{"S", "move this session to another inference server"},
-			{"esc", "back to the agents picker, else pods picker"},
+			{"esc", "back to the agents or pods pane, if one opened this list"},
 		},
 	},
 	paneEvents: {
@@ -323,7 +314,7 @@ var paneKeys = map[paneID]keyGroup{
 			{"↑↓ / jk", "navigate"},
 			{"↵ / → / l", "event detail"},
 			{"/ then tab", "search each row's details: ↵, n and N find the next match"},
-			{"c", "column picker (checkboxes + descriptions)"},
+			{"c", "column picker: space shows or hides, r resets, ↵ closes"},
 			{"c then s", "sort by a column: desc → asc → chronological"},
 			{"⚒ rows", "tool calls. DURATION, for a tool: from the reply to the next request of the same agent"},
 			{"↵ on ▲ row", "load the page before the oldest event shown"},
@@ -335,7 +326,7 @@ var paneKeys = map[paneID]keyGroup{
 		title:   "EVENT DETAIL (this pane)",
 		purpose: "one exchange in full: its request, then its response",
 		bindings: []keyBinding{
-			{"↑↓", "move the cursor"},
+			{"↑↓ / jk", "move the cursor"},
 			{"↵", "open or close the fold at the cursor"},
 			{"tab", "jump to the other half: request or response"},
 			{"y", "yank the half the cursor is in to ~/.cortex/agentop-events"},
@@ -411,10 +402,11 @@ var paneKeys = map[paneID]keyGroup{
 		// the same narrowing `agentop cost --agent` uses, and the endpoint's limit now bounds WHICH
 		// views can honour it rather than whether any can.
 		notes: []string{
-			"Opens at 2 agents. Agent/project scopes sessions, usage pane, spend band. Other: unknowns.",
+			"Opens by itself at 2 or more agents. An agent or project scope narrows sessions, " +
+				"the usage pane and the spend band. Other: unrecognised agents, or no project.",
 			// Other under a project is where spend from before the upgrade lands, so a month
 			// view can be mostly Other.
-			"COST adds up; SESSIONS overlap; pre-upgrade spend is Other.",
+			"COST rows add up; SESSIONS rows overlap. Spend from before the upgrade is Other.",
 		},
 	},
 }

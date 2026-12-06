@@ -505,6 +505,7 @@ func TestHelpOverlayScrollKeys(t *testing.T) {
 		{"j", keyRune('j')},
 		{"pgdown", tea.KeyMsg{Type: tea.KeyPgDown}},
 		{"f", keyRune('f')},
+		{"space", tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}},
 		{"d", keyRune('d')},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

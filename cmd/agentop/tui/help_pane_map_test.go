@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/rossoctl/cortex/cmd/agentop/tui/table"
 	"github.com/rossoctl/cortex/core/session"
 )
 
@@ -191,7 +192,8 @@ func TestHelpBody_JumpSectionMatchesTheKeysThatActuallyWork(t *testing.T) {
 				m := &model{
 					pane:               p,
 					client:             deadClient(),
-					selectedSess:       "s1", // `u` needs one on events/detail.
+					selectedSess:       "s1",           // `u` needs one on events/detail.
+					sessionRowIDs:      []string{"s1"}, // `T` on sessions opens the highlighted row.
 					previousPane:       paneNone,
 					pipelineReturnPane: paneNone,
 				}
@@ -417,8 +419,8 @@ func TestHelpNavKeys_MoveTheOverlayOnEveryPane(t *testing.T) {
 	}
 }
 
-// And the exception the note names: with the overlay closed, usage is the one pane
-// where the nav keys move nothing. `b` no longer changes the breakdown there (`o` does).
+// And the exceptions the note names: with the overlay closed, usage takes none of the nav
+// keys and the timeline only ↑↓ / jk. `b` no longer changes the breakdown there (`o` does).
 func TestHelpNavKeys_NoteNamesTheOneExceptionCorrectly(t *testing.T) {
 	m := &model{pane: paneUsage, selectedSess: "s1"}
 	before := m.usage.group
@@ -447,6 +449,30 @@ func TestHelpNavKeys_NoteNamesTheOneExceptionCorrectly(t *testing.T) {
 	if s.sessionsTbl.Cursor() == 0 {
 		t.Error("`f` did not page the sessions table, so the nav note's " +
 			"\"moves the pane's own list\" is wrong outside usage too")
+	}
+
+	// The agents pane is a list too, and b/f/g/G used to do nothing there.
+	a := &model{pane: paneAgents}
+	a.agentsTbl = newAgentsTable()
+	a.agentsTbl.SetHeight(5)
+	rows := make([]table.Row, 20)
+	for i := range rows {
+		rows[i] = make(table.Row, len(a.agentsTbl.Columns()))
+	}
+	a.agentsTbl.SetRows(rows)
+	for _, step := range []struct {
+		key  rune
+		want func(int) bool
+	}{
+		{'f', func(c int) bool { return c > 0 }},
+		{'b', func(c int) bool { return c == 0 }},
+		{'G', func(c int) bool { return c == len(rows)-1 }},
+		{'g', func(c int) bool { return c == 0 }},
+	} {
+		a.handleKey(keyRune(step.key))
+		if c := a.agentsTbl.Cursor(); !step.want(c) {
+			t.Errorf("`%c` on the agents pane left the cursor at %d", step.key, c)
+		}
 	}
 }
 
