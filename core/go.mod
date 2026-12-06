@@ -13,7 +13,7 @@ require (
 	github.com/open-policy-agent/opa v1.23.0
 	github.com/rossoctl/accountant v0.18.0
 	github.com/rossoctl/accountant/metrics v0.18.0
-	github.com/rossoctl/context-guru v0.7.17
+	github.com/rossoctl/context-guru v0.7.18
 	github.com/spiffe/go-spiffe/v2 v2.10.0
 	github.com/tidwall/gjson v1.20.7
 	github.com/tidwall/sjson v1.2.11
