@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -125,36 +126,64 @@ func TestLabels_PhrasesMatchWholeWordsAcrossSpace(t *testing.T) {
 	}
 }
 
-// A match that runs into a longer word ("Example" and "Confidentiality", far apart) costs one try
-// per listed phrase, however much space stands between its words: the work is counted, not
-// timed. Trying the match's every shorter end was 50,000 tries for 50,000 spaces, each reading the
-// span again (from the reviews of #2405). The shorter phrase is still found.
-func TestLabels_ALongMatchCostsOneTryPerPhrase(t *testing.T) {
-	m := newPhraseMatcher([]string{"Example Confidential", "Globex Holdings"}, "test")
+// A match that runs into a longer word ("Example" and "Confidentiality", far apart) costs at most
+// one try per listed phrase that is a word-prefix of another, however much space stands between
+// its words: the work is counted, not timed. Trying the match's every shorter end was 50,000 tries
+// for 50,000 spaces, each reading the span again; trying every phrase made 300 clients sharing a
+// first word 300 passes (from the reviews of #2405). The shorter phrase is still found.
+func TestLabels_ALongMatchCostsOneTryPerPrefixPhrase(t *testing.T) {
 	tries := 0
 	onPhraseTried = func() { tries++ }
 	t.Cleanup(func() { onPhraseTried = nil })
-	// Any separator: spaces, a line break escaped in JSON, &nbsp; (clawgenti's probes).
-	for _, sep := range []string{" ", `\n`, "&nbsp;"} {
-		for _, n := range []int{10, 50_000} {
-			tries = 0
-			s := "Example" + strings.Repeat(sep, n) + "Confidentiality"
-			if m.has(s) {
-				t.Errorf("%d of %q: matched inside a longer word", n, sep)
-			}
-			if tries != 2 {
-				// Fatal: at 50,000 separators, a try per end would take minutes.
-				t.Fatalf("%d of %q: %d tries, want 2 (one per phrase listed)", n, sep, tries)
-			}
+	count := func(m *phraseMatcher, s string, want int, wantMatch bool) {
+		t.Helper()
+		tries = 0
+		if m.has(s) != wantMatch {
+			t.Errorf("%.30q...: matched %v, want %v", s, !wantMatch, wantMatch)
+		}
+		if tries != want {
+			// Fatal: at 50,000 separators, a try per end would take minutes.
+			t.Fatalf("%.30q... (%d bytes): %d tries, want %d", s, len(s), tries, want)
 		}
 	}
-	m = newPhraseMatcher([]string{"Acme", "Acme Inc"}, "test")
-	tries = 0
-	if !m.has("Acme" + strings.Repeat(" ", 100_000) + "Incorporated") {
-		t.Error("the shorter phrase was not found")
+	// No phrase is a prefix of another: no try. Any separator: spaces, a line break escaped in
+	// JSON, &nbsp; (clawgenti's probes).
+	m := newPhraseMatcher([]string{"Example Confidential", "Globex Holdings"}, "test")
+	for _, sep := range []string{" ", `\n`, "&nbsp;"} {
+		for _, n := range []int{10, 50_000} {
+			count(m, "Example"+strings.Repeat(sep, n)+"Confidentiality", 0, false)
+		}
 	}
-	if tries > 2 {
-		t.Errorf("%d tries for two phrases", tries)
+	// 300 clients sharing a first word: "Acme Foo1" is no word-prefix of "Acme Foo10".
+	var clients []string
+	for i := range 300 {
+		clients = append(clients, fmt.Sprintf("Acme Foo%d", i))
+	}
+	m = newPhraseMatcher(clients, "test")
+	for _, n := range []int{10, 50_000} {
+		count(m, "Acme"+strings.Repeat(" ", n)+"Foo1x", 0, false)
+	}
+	// "Acme" is a word-prefix of "Acme Inc": one try, and it is found when it ends a word.
+	m = newPhraseMatcher([]string{"Acme", "Acme Inc"}, "test")
+	for _, n := range []int{10, 50_000} {
+		count(m, "xAcme"+strings.Repeat(" ", n)+"Incx", 1, false)
+		count(m, "Acme"+strings.Repeat(" ", n)+"Incorporated", 1, true)
+	}
+}
+
+// Which phrases can end inside a longer one's match, at a word's end.
+func TestLabels_PrefixOfAnother(t *testing.T) {
+	all := map[string][]string{}
+	for _, p := range []string{"acme", "acme inc", "acme inc.", "foo1", "foo10", "hewlett", "hewlett-packard", "café", "cafés", "zed"} {
+		all[p] = strings.Fields(p)
+	}
+	for p, want := range map[string]bool{
+		"acme": true, "acme inc": true, "acme inc.": false, "foo1": false, "foo10": false,
+		"hewlett": true, "hewlett-packard": false, "café": false, "cafés": false, "zed": false,
+	} {
+		if got := prefixOfAnother(all[p], all); got != want {
+			t.Errorf("%q: %v, want %v", p, got, want)
+		}
 	}
 }
 

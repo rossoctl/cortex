@@ -304,6 +304,7 @@ var onPhraseTried func()
 func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	seen := map[string]bool{}
 	var anyCase, cased []string
+	wordsOf := map[string][]string{} // each phrase's words, case-folded, by its pattern
 	for _, p := range phrases {
 		words := strings.Fields(norm.NFKC.String(p))
 		n := utf8.RuneCountInString(strings.Join(words, " "))
@@ -320,6 +321,11 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 			continue
 		}
 		seen[alt] = true
+		folded := make([]string, len(words))
+		for i, w := range words {
+			folded[i] = strings.ToLower(w)
+		}
+		wordsOf[alt] = folded
 		if n < 3 {
 			cased = append(cased, alt)
 		} else {
@@ -330,9 +336,16 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	if m.anyCase == nil && m.cased == nil {
 		return nil
 	}
+	// Only a phrase that is a word-prefix of another listed one can end inside a longer match at
+	// the same start, so only those are tried there: usually none, and wholeMatch's fallback then
+	// costs nothing (from the review of #2405: 300 clients sharing a first word made every one a
+	// pass over a long match).
 	each := func(alts []string, flags string) []*regexp.Regexp {
 		var out []*regexp.Regexp
 		for _, alt := range alts {
+			if !prefixOfAnother(wordsOf[alt], wordsOf) {
+				continue
+			}
 			re := regexp.MustCompile(flags + `^(?:` + alt + `)`)
 			re.Longest()
 			out = append(out, re)
@@ -341,6 +354,34 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	}
 	m.anyCaseEach, m.casedEach = each(anyCase, "(?i)"), each(cased, "")
 	return m
+}
+
+// prefixOfAnother reports whether the phrase a (its words, case-folded) can end, at a word's end,
+// inside a longer match of another listed phrase from the same start: one with at least as many
+// words, whose words before a's last are a's, and whose word in that place starts with a's last
+// word ("Acme" and "Acme Inc"; "Acme Inc" and "Acme Inc."; "Hewlett" and "Hewlett-Packard"). When
+// that word goes on with an ASCII letter or digit ("Foo1" and "Foo10"), which every form of it
+// writes as itself, a's end there is never a word's end. Otherwise it errs on the side of yes.
+func prefixOfAnother(a []string, all map[string][]string) bool {
+	for _, b := range all {
+		if len(b) < len(a) || slices.Equal(a, b) {
+			continue
+		}
+		last := len(a) - 1
+		if !slices.Equal(a[:last], b[:last]) || !strings.HasPrefix(b[last], a[last]) {
+			continue
+		}
+		if rest := b[last][len(a[last]):]; rest != "" && isASCIIWordByte(rest[0]) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isASCIIWordByte reports whether c is an ASCII letter or digit.
+func isASCIIWordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 func alternationOf(alts []string, flags string) *regexp.Regexp {
