@@ -336,6 +336,8 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 		Forwarded:   pctx.StatusCode >= 200 && pctx.StatusCode < 300,
 		CacheRead:   cacheRead,
 	}
+	// Learning also runs under on_error: observe. That is fine: what it learns is the client's own
+	// compaction on a body that Cortex forwarded unchanged. It is not an effect of the discarded rewrite.
 	if learn != nil {
 		fin.Compaction, fin.Learn = learn.compaction, learn.key
 	}
