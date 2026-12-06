@@ -164,9 +164,9 @@ func manyProjects(n, p int, checks string, warnings ...string) Model {
 // unseen: projects that do not fit are counted on one line. 40 sessions over 20 projects with
 // both warnings and the checks line at 80x24 was 31 lines (from the review of #2402).
 func TestPicker_ReviewNeverPastTheScreen(t *testing.T) {
-	since := "Only the calls of the last 7d are exported (--since); the counts and labels are for those."
+	since := SinceWarning("7d")
 	raw := "UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine."
-	for _, size := range [][2]int{{80, 24}, {60, 20}, {100, 30}, {80, 16}, {120, 50}} {
+	for _, size := range [][2]int{{80, 24}, {60, 20}, {100, 30}, {80, 18}, {120, 50}} {
 		m := manyProjects(40, 20, "label checks off (no list in ~/.cortex): marking, client", since, raw)
 		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m = press(next.(Model), "enter")
@@ -185,6 +185,58 @@ func TestPicker_ReviewNeverPastTheScreen(t *testing.T) {
 		if shown+more != 20 {
 			t.Errorf("%dx%d: %d projects shown and %d counted, want 20:\n%s", size[0], size[1], shown, more, v)
 		}
+	}
+}
+
+// A screen too short for the review shows none: only a line asking for a taller window, within
+// the screen, and y exports nothing there. n still goes back. At 80x10, 80x12 and 40x14 the review
+// was 13 to 17 lines, its title and projects dropped off the top (from the review of #2402).
+func TestPicker_ShortScreenShowsNoReview(t *testing.T) {
+	raw := "UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine."
+	for _, size := range [][2]int{{80, 10}, {80, 12}, {40, 14}, {80, 3}} {
+		m := manyProjects(40, 20, "label checks off (no list in ~/.cortex): marking, client", SinceWarning("7d"), raw)
+		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m = press(next.(Model), "enter")
+		v := m.View()
+		words := strings.Join(strings.Fields(ansi.Strip(v)), " ")
+		if n := screenLines(v); n > size[1] || strings.Contains(v, "Export these sessions?") || !strings.Contains(words, "Make the window taller to review the export.") {
+			t.Errorf("%dx%d: %d lines:\n%s", size[0], size[1], n, v)
+		}
+		if press(m, "y").Confirmed() {
+			t.Errorf("%dx%d: y confirmed an export the screen did not show", size[0], size[1])
+		}
+		if back := press(m, "n"); back.reviewing {
+			t.Errorf("%dx%d: n did not go back", size[0], size[1])
+		}
+		next, _ = m.Update(tea.WindowSizeMsg{Width: size[0], Height: 40})
+		if v := next.(Model).View(); !strings.Contains(v, "Export these sessions?") {
+			t.Errorf("%dx%d: no review once the window is taller:\n%s", size[0], size[1], v)
+		}
+	}
+}
+
+// The review counts the subagent sessions its rows bring along apart, so its count matches the
+// ids the export names (from the review of #2402); with none, it says nothing of them.
+func TestPicker_ReviewCountsSubagents(t *testing.T) {
+	groups := []Group{{Project: "/p", Sessions: []Session{
+		{ID: "A", Calls: 2, Children: []string{"A1", "A2"}},
+		{ID: "B", Calls: 1, Children: []string{"B1"}},
+		{ID: "C", Calls: 1},
+	}}}
+	v := press(New(groups, "", "x"), " ", "enter").View()
+	if !strings.Contains(v, "3 sessions (+3 subagent), 4 model calls") {
+		t.Errorf("review:\n%s", v)
+	}
+	if v := press(New(groups, "", "x"), "G", " ", "enter").View(); !strings.Contains(v, "1 sessions, 1 model calls") || strings.Contains(v, "subagent") {
+		t.Errorf("review without subagents:\n%s", v)
+	}
+}
+
+// The --since warning says what the window covers: the call counts and labels, not the tokens and
+// duration, which are the whole session's (from the review of #2402).
+func TestSinceWarning_SaysWhatItCovers(t *testing.T) {
+	if w := SinceWarning("7d"); !strings.Contains(w, "last 7d") || !strings.Contains(w, "the tokens and durations for whole sessions") {
+		t.Errorf("warning %q", w)
 	}
 }
 

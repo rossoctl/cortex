@@ -11,52 +11,55 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
 
-// A host is approved when it is a listed gateway or under one, in any case, with or without its
-// port and a trailing dot; a look-alike, a listed name inside another domain, and a call with no
-// host are outside. With no gateway listed the check is off.
-func TestLabels_GatewayHosts(t *testing.T) {
-	l, err := newLabeler("", LabelConfig{Gateways: []string{"https://gw.example.net:8443/v1", "*.models.example.org",
-		"com", "*.org", "localhost", "10.0.0.5", "[2001:db8::7]"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The approved value is the entry that matched, never the host: a host under a listed domain
-	// can name a project. A single-label entry approves nothing, and an address only itself.
-	for host, want := range map[string]string{
-		"gw.example.net":          "gw.example.net",
-		"gw.example.net:443":      "gw.example.net",
-		"GW.Example.NET.":         "gw.example.net",
-		"eu.gw.example.net":       "gw.example.net",
-		"a.models.example.org:80": "models.example.org",
-		"models.example.org":      "models.example.org",
-		"10.0.0.5:4000":           "10.0.0.5",
-		"[2001:db8::7]:443":       "2001:db8::7",
-		"evilgw.example.net":      "",
-		"gw.example.net.evil.org": "",
-		"example.net":             "",
-		"attacker.com":            "",
-		"x.org":                   "",
-		"localhost":               "",
-		"110.0.0.5":               "",
-		"1.10.0.0.5":              "",
-		"":                        "",
-		"[::1]:8080":              "",
-	} {
-		approved, outside := l.gateway(host)
-		if approved != want || outside != (want == "") {
-			t.Errorf("%q: approved %q outside %v, want %q", host, approved, outside, want)
+// Each line records the host its call went to, as recorded and unredacted (in a redacted export
+// too, a host under an internal domain included), with its control characters replaced, so a
+// receiver can check it against its own gateways; nothing labels it. A call with no host, and an
+// imported call whatever its event says, carry no host key at all.
+func TestWrite_HostIsRecordedNotJudged(t *testing.T) {
+	dir := writeLists(t, map[string]string{"redact-hosts.txt": "corp.example\n"})
+	a := withArchive(t, func(s *session.Store) {
+		callAt(s, sessA, "a1", "proxy.corp.example:8443", `{"messages":[]}`, `{"content":[]}`)
+		callAt(s, sessA, "a2", "api.elsewhere.example", `{"messages":[]}`, `{"content":[]}`)
+		callAt(s, sessA, "a3", "", `{"messages":[]}`, `{"content":[]}`)
+		callAt(s, sessA, "a4", "x\x1b[2Jy.example", `{"messages":[]}`, `{"content":[]}`)
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		src := model.ImportedSource("claude-code")
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "i1",
+			HTTPPath: "/v1/messages", Host: "imported.example", Inference: inf, Source: src}, &pipeline.RequestCapture{Forwarded: []byte(`{}`)})
+	})
+	for _, raw := range []bool{false, true} {
+		var out bytes.Buffer
+		cfg := testConfig(t)
+		cfg.ListDir = dir
+		if _, err := Write(a, &out, Filter{Sessions: []string{sessA}, Raw: raw, Identity: cfg}); err != nil {
+			t.Fatal(err)
 		}
-	}
-	off, err := newLabeler("", LabelConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, outside := off.gateway("anything.example.com"); outside || off.gatewayChecked() {
-		t.Error("with no gateway listed, a host was labelled")
+		var hosts []string
+		var keys []bool
+		for _, ln := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
+			var l struct {
+				Cortex map[string]json.RawMessage `json:"cortex"`
+			}
+			if err := json.Unmarshal(ln, &l); err != nil {
+				t.Fatal(err)
+			}
+			h, ok := l.Cortex["host"]
+			var s string
+			_ = json.Unmarshal(h, &s)
+			hosts, keys = append(hosts, s), append(keys, ok)
+			if _, ok := l.Cortex["labels"]; ok && !bytes.Contains(ln, []byte(LabelImported)) {
+				t.Errorf("raw %v: a line labelled for its host: %s", raw, ln)
+			}
+		}
+		if len(hosts) != 5 || hosts[0] != "proxy.corp.example:8443" || hosts[1] != "api.elsewhere.example" ||
+			keys[2] || strings.ContainsRune(hosts[3], '\x1b') || !strings.HasSuffix(hosts[3], "y.example") || keys[4] {
+			t.Errorf("raw %v: hosts %q, present %v", raw, hosts, keys)
+		}
 	}
 }
 
@@ -122,6 +125,39 @@ func TestLabels_PhrasesMatchWholeWordsAcrossSpace(t *testing.T) {
 	}
 }
 
+// A match that runs into a longer word ("Example" and "Confidentiality", far apart) costs one try
+// per listed phrase, however much space stands between its words: the work is counted, not
+// timed. Trying the match's every shorter end was 50,000 tries for 50,000 spaces, each reading the
+// span again (from the reviews of #2405). The shorter phrase is still found.
+func TestLabels_ALongMatchCostsOneTryPerPhrase(t *testing.T) {
+	m := newPhraseMatcher([]string{"Example Confidential", "Globex Holdings"}, "test")
+	tries := 0
+	onPhraseTried = func() { tries++ }
+	t.Cleanup(func() { onPhraseTried = nil })
+	// Any separator: spaces, a line break escaped in JSON, &nbsp; (clawgenti's probes).
+	for _, sep := range []string{" ", `\n`, "&nbsp;"} {
+		for _, n := range []int{10, 50_000} {
+			tries = 0
+			s := "Example" + strings.Repeat(sep, n) + "Confidentiality"
+			if m.has(s) {
+				t.Errorf("%d of %q: matched inside a longer word", n, sep)
+			}
+			if tries != 2 {
+				// Fatal: at 50,000 separators, a try per end would take minutes.
+				t.Fatalf("%d of %q: %d tries, want 2 (one per phrase listed)", n, sep, tries)
+			}
+		}
+	}
+	m = newPhraseMatcher([]string{"Acme", "Acme Inc"}, "test")
+	tries = 0
+	if !m.has("Acme" + strings.Repeat(" ", 100_000) + "Incorporated") {
+		t.Error("the shorter phrase was not found")
+	}
+	if tries > 2 {
+		t.Errorf("%d tries for two phrases", tries)
+	}
+}
+
 // A streamed response is checked as its deltas joined: a phrase whose words, or a word whose
 // parts, arrive in separate events still labels the line.
 func TestLabels_StreamedPhraseAcrossDeltas(t *testing.T) {
@@ -181,13 +217,12 @@ func exportLines(t *testing.T, out []byte) []Line {
 	return lines
 }
 
-// Each line carries the labels its call earns, and the approved gateway's host; the stats give
-// each labelled session's labels. A marking in the response, a client's name that the terms list
-// also redacts, and a call outside the gateways each label their line, in a redacted export and
-// in a raw one; a clean call to a gateway is not labelled. The label never carries the match.
+// Each line carries the labels its call earns, and its host; the stats give each labelled
+// session's labels. A marking in the response and a client's name that the terms list also
+// redacts each label their line, in a redacted export and in a raw one; a clean call is not
+// labelled, wherever it went. The label never carries the match.
 func TestWrite_Labels(t *testing.T) {
 	dir := writeLists(t, map[string]string{
-		gatewaysFile:       "# approved\ngw.example.net\n",
 		markersFile:        "Example Confidential\n",
 		clientsFile:        "Globex Holdings\n",
 		"redact-terms.txt": "Globex Holdings\n",
@@ -210,15 +245,15 @@ func TestWrite_Labels(t *testing.T) {
 		if len(lines) != 4 {
 			t.Fatalf("raw %v: %d lines", raw, len(lines))
 		}
-		want := [][]string{nil, {LabelMarker}, {LabelClient}, {LabelOutsideGateway}}
-		gateways := []string{"gw.example.net", "gw.example.net", "gw.example.net", ""}
+		want := [][]string{nil, {LabelMarker}, {LabelClient}, nil}
+		hosts := []string{"eu.gw.example.net:443", "gw.example.net", "gw.example.net", "api.elsewhere.example"}
 		for i, l := range lines {
-			if !slices.Equal(l.Cortex.Labels, want[i]) || l.Cortex.Gateway != gateways[i] {
-				t.Errorf("raw %v, line %d: labels %v gateway %q, want %v %q", raw, i, l.Cortex.Labels, l.Cortex.Gateway, want[i], gateways[i])
+			if !slices.Equal(l.Cortex.Labels, want[i]) || l.Cortex.Host != hosts[i] {
+				t.Errorf("raw %v, line %d: labels %v host %q, want %v %q", raw, i, l.Cortex.Labels, l.Cortex.Host, want[i], hosts[i])
 			}
 		}
-		wantSessions := map[string][]string{sessA: {LabelMarker}, sessB: {LabelClient}, sessC: {LabelOutsideGateway}}
-		if !st.GatewayCheck || len(st.LabelledSessions) != 3 {
+		wantSessions := map[string][]string{sessA: {LabelMarker}, sessB: {LabelClient}}
+		if !st.MarkerCheck || !st.ClientCheck || len(st.LabelledSessions) != 2 {
 			t.Errorf("raw %v: stats %+v", raw, st)
 		}
 		for id, w := range wantSessions {
@@ -232,7 +267,7 @@ func TestWrite_Labels(t *testing.T) {
 	}
 }
 
-// With no lists the export labels nothing and says the gateway check is off.
+// With no lists the export labels nothing and says the checks are off; no line names a gateway.
 func TestWrite_NoListsLabelNothing(t *testing.T) {
 	a := withArchive(t, func(s *session.Store) {
 		callAt(s, sessA, "a1", "api.elsewhere.example", `{"messages":[{"role":"user","content":"Example Confidential"}]}`, `{"content":[]}`)
@@ -242,7 +277,7 @@ func TestWrite_NoListsLabelNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.GatewayCheck || st.LabelledSessions != nil || strings.Contains(out.String(), `"labels"`) || strings.Contains(out.String(), `"gateway"`) {
+	if st.MarkerCheck || st.ClientCheck || st.LabelledSessions != nil || strings.Contains(out.String(), `"labels"`) || strings.Contains(out.String(), `"gateway"`) {
 		t.Errorf("labelled with no lists: %+v: %s", st, out.String())
 	}
 }

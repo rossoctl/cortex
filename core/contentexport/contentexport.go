@@ -71,11 +71,11 @@ type Stats struct {
 	// Truncated lists the sessions longer than maxEvents: their oldest calls are not exported.
 	Truncated []string
 	// Labels counts the labelled lines by label (labels.go); LabelledSessions gives each labelled
-	// session's labels, sorted. GatewayCheck is false when no approved gateway is listed, and no
-	// line was checked for its host; MarkerCheck and ClientCheck when no marking, or no client, is.
-	Labels                                 map[string]int
-	LabelledSessions                       map[string][]string
-	GatewayCheck, MarkerCheck, ClientCheck bool
+	// session's labels, sorted. MarkerCheck and ClientCheck are false when no marking, or no
+	// client, is listed.
+	Labels                   map[string]int
+	LabelledSessions         map[string][]string
+	MarkerCheck, ClientCheck bool
 }
 
 // UnknownSessionsError names the requested ids the archive does not hold, and the ones it does.
@@ -126,7 +126,7 @@ func Write(a *archive.Archive, w io.Writer, f Filter) (Stats, error) {
 	if err != nil {
 		return st, err // a list that cannot be read: refused, not exported unlabelled
 	}
-	st.GatewayCheck, st.MarkerCheck, st.ClientCheck = lab.gatewayChecked(), lab.markers != nil, lab.clients != nil
+	st.MarkerCheck, st.ClientCheck = lab.markers != nil, lab.clients != nil
 	red, ps := content.New(), newPseudonyms() // one pseudonym key per export run
 	ps.lab = lab
 	if !f.Raw {
