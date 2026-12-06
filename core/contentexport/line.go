@@ -267,7 +267,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		if !f.Raw {
 			named := toolNamesIn(body, toolNamesOf(req, resp), red, ps, counts) // the tool names, as toolCalls has them
 			if stream {
-				out, ss := red.SSE(named)
+				out, ss := red.SSECut(named, r.Truncated || r.Incomplete)
 				respOut = out
 				addStats(counts, ss.Redacted)
 				thinking = ss.ThinkingRedacted
