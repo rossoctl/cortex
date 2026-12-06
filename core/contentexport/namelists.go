@@ -219,95 +219,196 @@ func apostropheForms(p string) []string {
 		strings.ReplaceAll(base, "'", "%27"), strings.ReplaceAll(base, "'", "%E2%80%99")}
 }
 
-// lastFirstForms are a name of 2 or 3 parts written "Last, First": its last part, a comma in
-// any of seps, then the rest joined as joinedForms joins them.
-func lastFirstForms(parts, seps []string) []string {
+// formTemplate is a set of a full name's forms: pieces in order, each the strings that may stand
+// there (a part in its apostrophe forms, or one separator). Its forms are every choice of one
+// string per piece. A part's apostrophes are all written alike ("d'o'r", never "d'o’r"), so a part
+// is one piece, not one per apostrophe.
+type formTemplate [][]string
+
+// lastFirstTemplates are a name of 2 or 3 parts written "Last, First": its last part, a comma in
+// any of seps, then the rest joined as joinedTemplates joins them.
+func lastFirstTemplates(parts, seps []string) []formTemplate {
 	if len(parts) < 2 || len(parts) > 3 {
 		return nil
 	}
-	rest := apostropheForms(parts[0])
+	rest := []formTemplate{{apostropheForms(parts[0])}}
 	if len(parts) == 3 {
-		rest = joinedForms(parts[:2])
+		rest = joinedTemplates(parts[:2])
 	}
-	var out []string
-	for _, last := range apostropheForms(parts[len(parts)-1]) {
-		for _, sep := range seps {
-			for _, r := range rest {
-				out = append(out, last+sep+r)
-			}
+	var out []formTemplate
+	for _, sep := range seps {
+		for _, r := range rest {
+			out = append(out, append(formTemplate{apostropheForms(parts[len(parts)-1]), {sep}}, r...))
 		}
 	}
 	return out
 }
 
-// joinedForms are a full name with every separator between its parts (mixed too) for up to 3
-// parts; a longer name gets one separator throughout. Each part in its apostrophe forms.
-func joinedForms(parts []string) []string {
-	var out []string
-	var rec func(i int, acc string)
-	rec = func(i int, acc string) {
+// joinedTemplates are a full name with every separator between its parts (mixed too) for up to 3
+// parts; a longer name gets one separator throughout. Each part in all its apostrophe forms (from
+// the review: only the first form was, so "anna maria rose oneil" kept a four-part O'Neil).
+func joinedTemplates(parts []string) []formTemplate {
+	var out []formTemplate
+	var rec func(i int, acc formTemplate)
+	rec = func(i int, acc formTemplate) {
 		if i == len(parts) {
-			out = append(out, acc)
+			out = append(out, slices.Clone(acc))
 			return
 		}
-		for _, f := range apostropheForms(parts[i]) {
-			if i == 0 {
-				rec(1, f)
-				continue
-			}
-			for _, sep := range nameSeparators {
-				rec(i+1, acc+sep+f)
-			}
+		for _, sep := range nameSeparators {
+			rec(i+1, append(acc, []string{sep}, apostropheForms(parts[i])))
 		}
 	}
+	first := formTemplate{apostropheForms(parts[0])}
 	if len(parts) <= 3 {
-		rec(0, "")
+		rec(1, first)
 		return out
 	}
-	// One separator throughout, each part still in every apostrophe form (from the review: only
-	// the first form was, so "anna maria rose oneil" kept a four-part O'Neil).
 	for _, sep := range nameSeparators {
-		var one func(i int, acc string)
-		one = func(i int, acc string) {
-			if i == len(parts) {
-				out = append(out, acc)
-				return
+		t := slices.Clone(first)
+		for _, p := range parts[1:] {
+			t = append(t, []string{sep}, apostropheForms(p))
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// count is how many forms t has, saturated just past maxEntryForms.
+func (t formTemplate) count() int {
+	n := 1
+	for _, alts := range t {
+		n = min(n*len(alts), maxEntryForms+1)
+	}
+	return n
+}
+
+// expand writes t's forms.
+func (t formTemplate) expand() []string {
+	out := []string{""}
+	for _, alts := range t {
+		next := make([]string, 0, len(out)*len(alts))
+		for _, acc := range out {
+			for _, a := range alts {
+				next = append(next, acc+a)
 			}
-			for _, f := range apostropheForms(parts[i]) {
-				if i == 0 {
-					one(1, f)
-				} else {
-					one(i+1, acc+sep+f)
+		}
+		out = next
+	}
+	return out
+}
+
+// markNorms are the normalizations markForms writes a word in: as it is, NFC and NFD.
+var markNorms = []func(string) string{func(s string) string { return s }, norm.NFC.String, norm.NFD.String}
+
+// groupable reports whether alternation may write t as one pattern of groups and still match
+// exactly the forms it would match written out one by one. Each form is written composed and
+// decomposed, so each piece's normalization must not reach into the next one's ("e" then a
+// combining accent); and the filters alternation puts on each form must not apply to any of
+// them: none under 3 characters, and none a generic account word.
+func (t formTemplate) groupable() bool {
+	for i, alts := range t {
+		for _, a := range alts {
+			if a == "" {
+				continue
+			}
+			for j := i + 1; j < len(t); j++ {
+				for _, b := range t[j] {
+					if b == "" {
+						continue
+					}
+					for _, n := range markNorms[1:] {
+						if n(a+b) != n(a)+n(b) {
+							return false
+						}
+					}
+				}
+				if !slices.Contains(t[j], "") {
+					break
 				}
 			}
 		}
-		one(0, "")
 	}
-	return out
+	for _, n := range markNorms {
+		short := 0
+		for _, alts := range t {
+			least := -1
+			for _, a := range alts {
+				if l := utf8.RuneCountInString(n(a)); least < 0 || l < least {
+					least = l
+				}
+			}
+			short += least
+		}
+		if short < 3 {
+			return false
+		}
+		for c := range commonUserNames {
+			if t.spells(c, func(s string) string { return strings.ToLower(n(s)) }) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
-// maxEntryForms bounds the forms joinedForms writes for one list entry. Each part with an
-// apostrophe multiplies them (three forms each), so an entry of many such parts ("O'Neil" twelve
-// times) would build millions of strings and one huge pattern (from the review). 2,000 keeps a
-// name of three parts, each with an apostrophe (1,728 forms); seven such parts (17,496) cost about
-// a second and 300 MB on every export (from the second review).
+// spells reports whether one of t's forms, each piece put through f, is w.
+func (t formTemplate) spells(w string, f func(string) string) bool {
+	at := map[int]bool{0: true}
+	for _, alts := range t {
+		next := map[int]bool{}
+		for p := range at {
+			for _, a := range alts {
+				if s := f(a); strings.HasPrefix(w[p:], s) {
+					next[p+len(s)] = true
+				}
+			}
+		}
+		at = next
+	}
+	return at[len(w)]
+}
+
+// maxEntryForms bounds the patterns one list entry adds (formCount). Written out, each part with
+// an apostrophe multiplied an entry's forms (five each), so an entry of many such parts ("O'Neil"
+// twelve times) built millions of strings and one huge pattern (from the reviews of #2413). A
+// groupable template is one pattern whatever its apostrophes, so only one that is not grouped
+// can reach the bound.
 const maxEntryForms = 2000
 
-// formCount is how many forms joinedForms writes for parts, counted without writing them, and
-// saturated just past maxEntryForms.
-func formCount(parts []string) int {
-	mul := func(a, b int) int { return min(a*b, maxEntryForms+1) }
-	n := 1
-	for _, p := range parts {
-		n = mul(n, len(apostropheForms(p)))
+// formCount is how many patterns an entry of parts adds, saturated just past maxEntryForms: one
+// per groupable template, and each form of one that is written out. Apostrophes no longer
+// multiply them, but a template that cannot be grouped still does. withLastFirst counts a name's
+// "Last, First" forms too.
+func formCount(parts []string, withLastFirst bool) int {
+	ts := joinedTemplates(parts)
+	if withLastFirst {
+		ts = append(ts, lastFirstTemplates(parts, urlCommaSeparators)...)
 	}
-	if len(parts) <= 3 {
-		for range len(parts) - 1 {
-			n = mul(n, len(nameSeparators))
+	n := 0
+	for _, t := range ts {
+		if t.groupable() {
+			n++
+		} else {
+			n += t.count()
 		}
-		return n
+		n = min(n, maxEntryForms+1)
 	}
-	return mul(n, len(nameSeparators))
+	return n
+}
+
+// addTemplates adds ts to a matcher's words: as one grouped pattern each where that matches the
+// same forms (groupable), otherwise written out.
+func addTemplates(ts []formTemplate, words map[string]bool, groups *[]formTemplate) {
+	for _, t := range ts {
+		if t.groupable() {
+			*groups = append(*groups, t)
+			continue
+		}
+		for _, f := range t.expand() {
+			words[f] = true
+		}
+	}
 }
 
 // checkFormCounts refuses a names or terms entry whose forms would pass maxEntryForms. The export
@@ -316,13 +417,13 @@ func formCount(parts []string) int {
 func checkFormCounts(names, terms []string) error {
 	for i, n := range names {
 		for _, parts := range namePartLists(n) {
-			if len(parts) >= 2 && formCount(parts) > maxEntryForms {
+			if len(parts) >= 2 && formCount(parts, len(parts) <= 4) > maxEntryForms {
 				return fmt.Errorf("%w: names entry %d (People first, then redact-names.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", ErrListEntry, i+1, len(parts), maxEntryForms)
 			}
 		}
 	}
 	for i, t := range terms {
-		if parts := termParts(strings.TrimSpace(t)); len(parts) >= 2 && formCount(parts) > maxEntryForms {
+		if parts := termParts(strings.TrimSpace(t)); len(parts) >= 2 && formCount(parts, false) > maxEntryForms {
 			return fmt.Errorf("%w: terms entry %d (Terms first, then redact-terms.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", ErrListEntry, i+1, len(parts), maxEntryForms)
 		}
 	}
@@ -355,6 +456,7 @@ func whole(re *regexp.Regexp) *regexp.Regexp {
 // for a name it only half trusts.
 func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 	anyCase, cased := map[string]bool{}, map[string]bool{}
+	var groups []formTemplate
 	for _, n := range names {
 		for _, parts := range namePartLists(n) {
 			if len(parts) == 0 {
@@ -362,18 +464,12 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 			}
 			if len(parts) > 4 {
 				warn(fmt.Sprintf("redact-names entry %q has %d parts; it is matched whole only", n, len(parts)))
-				for _, f := range joinedForms(parts) {
-					anyCase[f] = true
-				}
+				addTemplates(joinedTemplates(parts), anyCase, &groups)
 				continue
 			}
 			if len(parts) >= 2 {
-				for _, f := range joinedForms(parts) {
-					anyCase[f] = true
-				}
-				for _, f := range lastFirstForms(parts, urlCommaSeparators) {
-					anyCase[f] = true
-				}
+				addTemplates(joinedTemplates(parts), anyCase, &groups)
+				addTemplates(lastFirstTemplates(parts, urlCommaSeparators), anyCase, &groups)
 			}
 			// A one-word entry written in lowercase is a login or a handle ("jdoe"), not a name
 			// that is also a word: it is matched in any case, as written too (from the review:
@@ -401,7 +497,7 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 			}
 		}
 	}
-	m := &nameMatcher{anyCase: alternation(anyCase, true), cased: alternation(cased, false)}
+	m := &nameMatcher{anyCase: alternation(anyCase, groups, true), cased: alternation(cased, nil, false)}
 	if m.anyCase == nil && m.cased == nil {
 		return nil
 	}
@@ -417,13 +513,53 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 // Sorted lexicographically, not by length, and leftmost-longest: words that share a prefix sit
 // next to each other, where the regexp compiler merges them, so a long list stays one shared
 // prefix tree instead of a flat scan per word.
-func alternation(words map[string]bool, ignoreCase bool) *regexp.Regexp {
+//
+// groups are templates (groupable ones) written as one pattern each, a group per piece, in each
+// form alternation writes a word in: as it is, NFC and NFD, each as written, JSON-escaped and
+// HTML-escaped. The escapes and normalizations are of the whole form, so each pattern applies
+// one of them to every piece: it matches exactly the template's forms, written out one by one.
+func alternation(words map[string]bool, groups []formTemplate, ignoreCase bool) *regexp.Regexp {
 	var ws []string
 	seen := map[string]bool{}
 	add := func(f string) {
 		if !seen[f] {
 			seen[f] = true
 			ws = append(ws, regexp.QuoteMeta(f))
+		}
+	}
+	addPattern := func(p string) {
+		if !seen["\x00"+p] {
+			seen["\x00"+p] = true
+			ws = append(ws, p)
+		}
+	}
+	escapes := []func(string) string{
+		func(s string) string { return s },
+		func(s string) string { l, _ := jsonEscaped(s); return l },
+		func(s string) string { _, u := jsonEscaped(s); return u },
+		func(s string) string { l, _ := htmlEscaped(s); return l },
+		func(s string) string { _, u := htmlEscaped(s); return u },
+	}
+	for _, t := range groups {
+		for _, n := range markNorms {
+			for _, e := range escapes {
+				var b strings.Builder
+				for _, alts := range t {
+					qs := make([]string, 0, len(alts))
+					for _, a := range alts {
+						if q := regexp.QuoteMeta(e(n(a))); !slices.Contains(qs, q) {
+							qs = append(qs, q)
+						}
+					}
+					if len(qs) == 1 {
+						b.WriteString(qs[0])
+						continue
+					}
+					sort.Strings(qs)
+					b.WriteString("(?:" + strings.Join(qs, "|") + ")")
+				}
+				addPattern(b.String())
+			}
 		}
 	}
 	for w := range words {

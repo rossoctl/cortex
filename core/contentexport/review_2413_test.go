@@ -97,32 +97,42 @@ func TestNames_ANameInsideARejectedLongerOne(t *testing.T) {
 	}
 }
 
-// From the review of #2413: an entry whose apostrophe forms would pass maxEntryForms refuses the
-// export, naming its place in the list and not the entry; formCount counts what joinedForms writes.
+// From the reviews of #2413: an entry's apostrophes no longer multiply its patterns (a part is
+// one group of its forms), so long apostrophe names are matched; one whose forms must still be
+// written out past maxEntryForms refuses the export, naming its place in the list, not the entry.
 func TestIdentity_AnEntryWithTooManyFormsIsRefused(t *testing.T) {
-	for _, parts := range [][]string{{"a", "b"}, {"o'neil", "d'arcy"}, {"o'neil", "x", "d'arcy"}, {"a'b", "c'd", "e'f", "g'h"}, {"a", "b", "c", "d", "e"}} {
-		if got, want := formCount(parts), len(joinedForms(parts)); got != want {
-			t.Errorf("formCount(%v) = %d, joinedForms writes %d", parts, got, want)
-		}
+	cfg := func(c IdentityConfig) IdentityConfig {
+		c.Users, c.Hosts, c.ListDir = []string{"nobodyhere"}, []string{"nohost"}, t.TempDir()
+		return c
 	}
 	long := strings.TrimSpace(strings.Repeat("Quin'Lark ", 12))
-	seven := strings.TrimSpace(strings.Repeat("Qu'arLark ", 7))
 	for _, c := range []IdentityConfig{
-		{People: []string{"Dana Levi", long}},
+		{People: []string{"Dana Levi", long, "Rose O'Neil D'Arcy", "Ma'ya O'Neil D'Arcy", strings.TrimSpace(strings.Repeat("Qu'arLark ", 7))}},
 		{Terms: []string{long}},
-		{People: []string{seven}},
 	} {
-		c.Users, c.Hosts, c.ListDir = []string{"nobodyhere"}, []string{"nohost"}, t.TempDir()
-		_, err := newIdentity(newPseudonyms(), c)
+		id, err := newIdentity(newPseudonyms(), cfg(c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := "see " + strings.ToLower(strings.ReplaceAll(long, "'", "%27")) + " and ma’ya-o%E2%80%99neil-d'arcy"
+		if got := string(id.apply([]byte(in), map[string]int{})); strings.Contains(strings.ToLower(got), "lark") || len(c.People) > 0 && strings.Contains(got, "arcy") {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+	// Each three-part form is one pattern: 9 x 9 joined, 5 x 9 "Last, First".
+	if n := formCount([]string{"ma'ya", "o'neil", "d'arcy"}, true); n != 126 {
+		t.Errorf("three apostrophe parts: %d patterns, want 126", n)
+	}
+	// A part that starts with a combining mark joins the one before it when nothing separates
+	// them, so that form is written out, apostrophes and all: seven such parts are 5^7 forms.
+	odd := strings.TrimSpace(strings.Repeat("Qu'a ́Lark'a ", 4))
+	if n := formCount(splitName(odd), false); n != maxEntryForms+1 {
+		t.Errorf("an ungroupable entry: formCount %d, want it saturated at %d", n, maxEntryForms+1)
+	}
+	for _, c := range []IdentityConfig{{People: []string{"Dana Levi", odd}}, {Terms: []string{odd}}} {
+		_, err := newIdentity(newPseudonyms(), cfg(c))
 		if err == nil || strings.Contains(err.Error(), "Lark") {
 			t.Errorf("err = %v, want a refusal that does not name the entry", err)
 		}
-	}
-	// A name of three parts, each with an apostrophe, is inside the bound.
-	if _, err := newIdentity(newPseudonyms(), IdentityConfig{People: []string{"Rose O'Neil D'Arcy", "Ma'ya O'Neil D'Arcy"}, Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: t.TempDir()}); err != nil {
-		t.Error(err)
-	}
-	if n := formCount([]string{"ma'ya", "o'neil", "d'arcy"}); n != 1728 {
-		t.Errorf("three apostrophe parts: %d forms, want 1728", n)
 	}
 }
