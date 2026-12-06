@@ -34,6 +34,8 @@ type Line struct {
 	Headers   map[string]string `json:"headers"`
 	Wire      string            `json:"wire,omitempty"`
 	Cortex    Cortex            `json:"cortex"`
+
+	labels map[string]bool // what the label checks found (labels.go); written as Cortex.Labels
 }
 
 // Cortex is a line's Cortex fields, named as the content-free records name them (#1810).
@@ -76,6 +78,12 @@ type Cortex struct {
 	ResponseTruncated bool `json:"responseTruncated,omitempty"`
 	// Raw is true when the line was exported unredacted (C18).
 	Raw bool `json:"raw,omitempty"`
+	// Labels are the label checks this call failed (labels.go): "outside-gateway",
+	// "confidential-marker", "client-name". Never what matched. Absent when none did.
+	Labels []string `json:"labels,omitempty"`
+	// Gateway is the host the call went to when it is one of the approved gateways, unredacted, so
+	// a receiver can check it again. Absent when the gateway check is off or the host is outside.
+	Gateway string `json:"gateway,omitempty"`
 }
 
 // RedactedThinking says which thinking blocks a redaction changed: in the request, by their
@@ -124,6 +132,16 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 	}
 	if strings.HasSuffix(req.HTTPPath, "/messages") {
 		line.Wire = "anthropic"
+	}
+	// The labels, from the host the bytes went to and the content as recorded (labels.go).
+	line.labels = map[string]bool{}
+	if req.Imported() {
+		line.labels[LabelImported] = true // read from a transcript on disk, not traffic Cortex saw
+	}
+	if approved, outside := ps.lab.gateway(req.Host); outside {
+		line.labels[LabelOutsideGateway] = true
+	} else {
+		line.Cortex.Gateway = approved
 	}
 	// The path and the model id are redacted too: a key in a query string, a cloud project or
 	// account id, a user's name in a proxy's path (identity.applyMeta).
@@ -174,6 +192,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
+	ps.lab.content(body, false, line.labels)
 	counts := meta
 	reqOut := body
 	if !f.Raw {
@@ -241,6 +260,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		// a stream with no type, a wrong one, or a leading comment or BOM must still be
 		// reassembled, and the SSE layer redacts a body with no data: line as text.
 		stream := isEventStream(r) || !json.Valid(body)
+		ps.lab.content(body, stream, line.labels)
 		if !f.Raw {
 			named := toolNamesIn(body, toolNamesOf(req, resp), red, ps, counts) // the tool names, as toolCalls has them
 			if stream {

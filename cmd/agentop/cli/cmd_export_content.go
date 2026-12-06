@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
@@ -80,6 +82,16 @@ redact-hosts.txt ("corp.example.com"), redact-terms.txt (a GitHub login, a coden
 customer; each line is a term, "#" only at a line's start is a comment) and
 redact-forges.txt ("ghe.corp.example"). Cortex reads them, not this command, so edit the
 lists, not this command's environment. A list that cannot be read stops the export.
+
+Nothing is left out but what the redaction replaces: every requested session is exported.
+A call is labelled instead, when it went to a host outside the approved gateways, or its
+content holds a confidentiality marking or a client's name; when it was imported from a
+transcript on disk ("cortex import"), not seen by Cortex ("imported"); or when its session is
+longer than the export reads, so the oldest calls are not in it ("truncated"). "cortex.labels"
+says which, never what matched. The lists are export-gateways.txt, export-markers.txt and
+export-clients.txt, in the same ~/.cortex folder of the account Cortex runs under. None has a
+default: with no entry a check is off, and the command says so when it ends, with the
+labelled sessions.
 
 Personal instruction files that Claude Code attaches to a request itself (CLAUDE.md,
 MEMORY.md and memory files, in its system reminders) keep their header lines, but their
@@ -200,5 +212,48 @@ Flags:
 			strings.Join(sessions.ids, ", "))
 	}
 	fmt.Fprintf(stderr, "  %s lines, %s → %s\n", plainCount(counted.lines), byteSize(counted.bytes), where)
+	if labels, ok := apiclient.ContentExportLabels(body); ok {
+		printExportLabels(stderr, labels)
+	} else {
+		fmt.Fprintln(stderr, "  label summary unavailable (an older Cortex, or something on the way dropped it); each line's labels are in cortex.labels")
+	}
 	return 0
+}
+
+// printExportLabels says which exported sessions are labelled, and by what, and when the gateway
+// check was off. The labels are in the file too, on each line (cortex.labels).
+func printExportLabels(w io.Writer, l apiclient.ExportLabels) {
+	for _, c := range []struct {
+		on         bool
+		what, file string
+	}{
+		{l.GatewayCheck, "gateway check off: no approved gateway is listed", "export-gateways.txt"},
+		{l.MarkerCheck, "marking check off: no confidentiality marking is listed", "export-markers.txt"},
+		{l.ClientCheck, "client check off: no client is listed", "export-clients.txt"},
+	} {
+		if !c.on {
+			fmt.Fprintf(w, "  %s (%s in Cortex's ~/.cortex)\n", c.what, c.file)
+		}
+	}
+	switch {
+	case l.TruncatedSessions == 1:
+		fmt.Fprintln(w, "  1 session is longer than the export reads: its oldest calls are not in it (its lines are labelled truncated)")
+	case l.TruncatedSessions > 1:
+		fmt.Fprintf(w, "  %d sessions are longer than the export reads: their oldest calls are not in it (their lines are labelled truncated)\n", l.TruncatedSessions)
+	}
+	n := max(l.Labelled, len(l.Sessions))
+	if n == 0 {
+		if l.GatewayCheck || l.MarkerCheck || l.ClientCheck {
+			fmt.Fprintln(w, "  no session is labelled")
+		}
+		return
+	}
+	fmt.Fprintf(w, "  %d labelled sessions:\n", n)
+	ids := slices.Sorted(maps.Keys(l.Sessions))
+	for _, id := range ids {
+		fmt.Fprintf(w, "    %s  %s\n", id, strings.Join(l.Sessions[id], ", "))
+	}
+	if l.Truncated || n > len(ids) {
+		fmt.Fprintf(w, "    and %d more; every line's labels are in the file (cortex.labels)\n", n-len(ids))
+	}
 }
