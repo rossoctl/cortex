@@ -240,6 +240,8 @@ func New(addr string, store *session.Store, opts ...Option) *Server {
 	mux.HandleFunc("GET /v1/export", s.handleExport)
 	// Content leaves only to this machine, whatever the bind (#1925 C3).
 	mux.Handle("GET /v1/content-export", contentExportLocal(http.HandlerFunc(s.handleContentExport)))
+	// The export's labels, read from the content: this machine only, like the export.
+	mux.Handle("GET /v1/content-labels", contentExportLocal(http.HandlerFunc(s.handleContentLabels)))
 	mux.HandleFunc("GET /v1/pipeline", s.handlePipeline)
 	mux.HandleFunc("GET /v1/plugins", s.handlePluginCatalog)
 	mux.HandleFunc("GET /v1/usage", s.handleUsage)

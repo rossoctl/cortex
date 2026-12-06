@@ -114,6 +114,65 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(labelsTrailer, labelsSummary(st))
 }
 
+// handleContentLabels serves GET /v1/content-labels: each session's model calls and the labels
+// the content export would give them (contentexport.Scan), with no content, for choosing what to
+// export. `session=<id>` is repeatable; none means every session the archive holds. It reads
+// the content, so it answers only a caller on this machine, as the export does.
+func (s *Server) handleContentLabels(w http.ResponseWriter, r *http.Request) {
+	if s.archive == nil {
+		jsonError(w, `{"error":"session archive not enabled"}`, http.StatusNotFound)
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		jsonError(w, `{"error":"malformed query"}`, http.StatusBadRequest)
+		return
+	}
+	f := contentexport.Filter{Identity: s.exportIdentity}
+	for _, id := range q["session"] {
+		if id != "" {
+			f.Sessions = append(f.Sessions, id)
+		}
+	}
+	// since as the export takes it, so the calls and labels describe what an export with the
+	// same since would hold.
+	if raws := q["since"]; len(raws) > 0 {
+		if len(raws) > 1 {
+			jsonError(w, `{"error":"since must appear at most once"}`, http.StatusBadRequest)
+			return
+		}
+		if raws[0] != "" {
+			d, err := parseSince(raws[0])
+			if err != nil {
+				jsonError(w, `{"error":"since must be a duration or Nd, e.g. 168h or 7d"}`, http.StatusBadRequest)
+				return
+			}
+			f.Since = s.clock().Add(-d)
+		}
+	}
+	res, err := contentexport.Scan(r.Context(), s.archive, f)
+	if err != nil {
+		var unknown *contentexport.UnknownSessionsError
+		switch {
+		case errors.As(err, &unknown):
+			msg, _ := json.Marshal(err.Error())
+			jsonError(w, `{"error":`+string(msg)+`}`, http.StatusBadRequest)
+		case errors.Is(err, contentexport.ErrListFile):
+			msg, _ := json.Marshal(err.Error())
+			jsonError(w, `{"error":`+string(msg)+`}`, http.StatusInternalServerError)
+		case r.Context().Err() != nil:
+			return // the client is gone: nobody to answer
+		default:
+			jsonError(w, `{"error":"archive read failed"}`, http.StatusInternalServerError)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
 // labelsTrailer is the trailer the content export ends on: its label summary (labelsSummary).
 const labelsTrailer = "Cortex-Export-Labels"
 
