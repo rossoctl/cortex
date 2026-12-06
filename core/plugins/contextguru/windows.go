@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/rossoctl/context-guru/agent"
+	agentall "github.com/rossoctl/context-guru/agent/all"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/models"
@@ -116,18 +118,55 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 // one entry point for the choice (lifecycle.CompactionSource.For) rather than a Cortex port of the
 // proxy's compactionPointFor (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
 //
+// LEARNED (context-guru#1629). LearnStore is the plugin's store and Route names the provider and
+// the wire, so the library may use a point it learned from the client's own compactions.
+// finishEngine writes that point (lifecycle.Fin.Learn). The key is the library's own, so the read
+// and the write cannot differ.
+//
 // UserSettings is false: Cortex does not read a client's own settings files (Claude Code's
 // settings.json, Bob's, Codex's config.toml) the way a local context-guru proxy install does, so
-// there is no Settings/BobWindow to pass either. That leaves Operator (this plugin's own window
-// table) and the built-in bootstrap table as the only sources, same as before this field existed.
+// there is no Settings/BobWindow to pass either.
 func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
 	inf := pctx.Extensions.Inference
 	if inf == nil || inf.Model == "" {
 		return 0, ""
 	}
 	cl := agent.Identify(pctx.Headers)
-	cp := lifecycle.CompactionSource{Operator: p.windows}.For(ctx, cl, inf.Model, window)
+	cp := p.compactionSource(pctx).For(ctx, cl, inf.Model, window)
 	return cp.Tokens(window), string(cp.Source)
+}
+
+// compactionSource is the library's CompactionSource for this request: the operator's window
+// table and the plugin's store for learned points.
+func (p *ContextGuru) compactionSource(pctx *pipeline.Context) lifecycle.CompactionSource {
+	provider, _ := dialectFor(pctx.Path)
+	src := lifecycle.CompactionSource{
+		Operator:   p.windows,
+		LearnStore: p.store,
+		Route:      lifecycle.LearnRoute(string(provider), pctx.Path),
+	}
+	return src
+}
+
+// cgLearn holds, on pctx, what finishEngine needs to learn the client's compaction point: whether
+// this request is the client's own compaction, and the key under which the library stores it.
+type cgLearn struct {
+	compaction bool
+	key        compactionpoint.LearnKey
+}
+
+const cgLearnStateKey = "context-guru-learn"
+
+// noteLearn keeps the learn key and the compaction flag for finishEngine. body is the request as
+// this plugin received it.
+func (p *ContextGuru) noteLearn(pctx *pipeline.Context, body []byte) {
+	inf := pctx.Extensions.Inference
+	if inf == nil || inf.Model == "" {
+		return
+	}
+	provider, _ := dialectFor(pctx.Path)
+	key := compactionpoint.LearnKeyFor(agent.Identify(pctx.Headers), inf.Model, lifecycle.LearnRoute(string(provider), pctx.Path))
+	pipeline.SetState(pctx, cgLearnStateKey, &cgLearn{compaction: agentall.IsClientCompaction(pctx.Headers, body), key: key})
 }
 
 // resolverPricer adapts Cortex's own rate table (pricing.Resolver, the card cortexDispatcher.Price
@@ -259,7 +298,8 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 	if m := pipeline.GetState[cgMode](pctx, cgModeStateKey); m != nil {
 		mode = m.mode
 	}
-	lifecycle.Finish(lifecycle.Fin{
+	learn := pipeline.GetState[cgLearn](pctx, cgLearnStateKey)
+	fin := lifecycle.Fin{
 		Store:       p.store,
 		Mode:        mode,
 		Session:     th.session,
@@ -270,5 +310,9 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 		RatioBytes:  ratio.Bytes,
 		Forwarded:   pctx.StatusCode >= 200 && pctx.StatusCode < 300,
 		CacheRead:   cacheRead,
-	})
+	}
+	if learn != nil {
+		fin.Compaction, fin.Learn = learn.compaction, learn.key
+	}
+	lifecycle.Finish(fin)
 }

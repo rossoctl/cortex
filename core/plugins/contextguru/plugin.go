@@ -829,6 +829,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
 	startedAt := time.Now()
 	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
+	p.noteLearn(pctx, pctx.Body)
 	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
 	// Hand the same window facts to the accountant's RequestEnd hook, which prices this request on
 	// a separate pipeline pass with no access to them (cortex#2280 item 3).
