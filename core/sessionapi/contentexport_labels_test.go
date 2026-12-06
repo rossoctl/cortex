@@ -1,6 +1,7 @@
 package sessionapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,6 +57,44 @@ func TestContentExport_LabelsTrailer(t *testing.T) {
 	}
 	if s := get(t, t.TempDir()); s.GatewayCheck || s.MarkerCheck || s.ClientCheck || s.Sessions != nil {
 		t.Errorf("with no lists: %+v", s)
+	}
+}
+
+// GET /v1/content-labels gives each session's calls and labels with no content, for every
+// session when none is named; it is served only to this machine, like the export.
+func TestContentLabels_Route(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "export-clients.txt"), []byte(cePass+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := contentExportServerWithLists(t, dir)
+	code, body := getBody(t, ts.URL+"/v1/content-labels")
+	var res struct {
+		ClientCheck bool
+		Sessions    map[string]struct {
+			Calls  int
+			Labels []string
+		}
+	}
+	if code != http.StatusOK || json.Unmarshal(body, &res) != nil || !res.ClientCheck ||
+		res.Sessions["s1"].Calls != 4 || !slices.Equal(res.Sessions["s1"].Labels, []string{"client-name"}) {
+		t.Errorf("%d %s", code, body)
+	}
+	if bytes.Contains(body, []byte(cePass)) || bytes.Contains(body, []byte(ceKey)) {
+		t.Errorf("content in the answer: %s", body)
+	}
+	if code, _ := getBody(t, ts.URL+"/v1/content-labels?session=nope"); code != http.StatusBadRequest {
+		t.Errorf("unknown session: %d", code)
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/content-labels", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a forwarded request got %d", resp.StatusCode)
 	}
 }
 
