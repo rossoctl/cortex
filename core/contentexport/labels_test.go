@@ -125,6 +125,39 @@ func TestLabels_PhrasesMatchWholeWordsAcrossSpace(t *testing.T) {
 	}
 }
 
+// A match that runs into a longer word ("Example" and "Confidentiality", far apart) costs one try
+// per listed phrase, however much space stands between its words: the work is counted, not
+// timed. Trying the match's every shorter end was 50,000 tries for 50,000 spaces, each reading the
+// span again (from the reviews of #2405). The shorter phrase is still found.
+func TestLabels_ALongMatchCostsOneTryPerPhrase(t *testing.T) {
+	m := newPhraseMatcher([]string{"Example Confidential", "Globex Holdings"}, "test")
+	tries := 0
+	onPhraseTried = func() { tries++ }
+	t.Cleanup(func() { onPhraseTried = nil })
+	// Any separator: spaces, a line break escaped in JSON, &nbsp; (clawgenti's probes).
+	for _, sep := range []string{" ", `\n`, "&nbsp;"} {
+		for _, n := range []int{10, 50_000} {
+			tries = 0
+			s := "Example" + strings.Repeat(sep, n) + "Confidentiality"
+			if m.has(s) {
+				t.Errorf("%d of %q: matched inside a longer word", n, sep)
+			}
+			if tries != 2 {
+				// Fatal: at 50,000 separators, a try per end would take minutes.
+				t.Fatalf("%d of %q: %d tries, want 2 (one per phrase listed)", n, sep, tries)
+			}
+		}
+	}
+	m = newPhraseMatcher([]string{"Acme", "Acme Inc"}, "test")
+	tries = 0
+	if !m.has("Acme" + strings.Repeat(" ", 100_000) + "Incorporated") {
+		t.Error("the shorter phrase was not found")
+	}
+	if tries > 2 {
+		t.Errorf("%d tries for two phrases", tries)
+	}
+}
+
 // A streamed response is checked as its deltas joined: a phrase whose words, or a word whose
 // parts, arrive in separate events still labels the line.
 func TestLabels_StreamedPhraseAcrossDeltas(t *testing.T) {

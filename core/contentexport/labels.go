@@ -290,9 +290,14 @@ const phraseSep = `(?:[\s\p{Z}\v\f]|[-*_~]|\\+[nrtvf]|\\+u(?:00[aA]0|00[aA][dD]|
 // "HP" or "3M") only as written, since in any case they are ordinary text.
 type phraseMatcher struct {
 	anyCase, cased *regexp.Regexp
-	// The same, anchored at both ends: is a shorter span at a match's start a phrase too?
-	anyCaseWhole, casedWhole *regexp.Regexp
+	// Each phrase on its own, anchored at the start: where does it end, if it starts at a
+	// match's start? (wholeMatch)
+	anyCaseEach, casedEach []*regexp.Regexp
 }
+
+// onPhraseTried, when set (by a test), is called for each phrase wholeMatch tries at a match's
+// start: it counts the work a match that runs into a longer word costs.
+var onPhraseTried func()
 
 // newPhraseMatcher builds the matcher for phrases, or nil when there are none. A phrase of one
 // character is left out with a warning that does not name it: the list may be confidential.
@@ -325,13 +330,16 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	if m.anyCase == nil && m.cased == nil {
 		return nil
 	}
-	anchored := func(re *regexp.Regexp) *regexp.Regexp {
-		if re == nil {
-			return nil
+	each := func(alts []string, flags string) []*regexp.Regexp {
+		var out []*regexp.Regexp
+		for _, alt := range alts {
+			re := regexp.MustCompile(flags + `^(?:` + alt + `)`)
+			re.Longest()
+			out = append(out, re)
 		}
-		return regexp.MustCompile(`^(?:` + re.String() + `)$`)
+		return out
 	}
-	m.anyCaseWhole, m.casedWhole = anchored(m.anyCase), anchored(m.cased)
+	m.anyCaseEach, m.casedEach = each(anyCase, "(?i)"), each(cased, "")
 	return m
 }
 
@@ -378,13 +386,15 @@ func (m *phraseMatcher) has(s string) bool {
 	if m == nil {
 		return false
 	}
-	return wholeMatch(m.anyCase, m.anyCaseWhole, s) || wholeMatch(m.cased, m.casedWhole, s)
+	return wholeMatch(m.anyCase, m.anyCaseEach, s) || wholeMatch(m.cased, m.casedEach, s)
 }
 
 // wholeMatch reports whether re matches s somewhere as whole words. The longest match at a start
 // that does not end at a word's end may hold a shorter phrase that does ("Acme Incorporated" with
-// "Acme" and "Acme Inc" listed): whole, re anchored at both ends, says which spans are phrases.
-func wholeMatch(re, whole *regexp.Regexp, s string) bool {
+// "Acme" and "Acme Inc" listed): each phrase, anchored at that start, gives where it ends there.
+// That is one try per phrase, however long the match: a match's every shorter end, tried in turn,
+// was quadratic in a long run of space between its words (from the review of #2405).
+func wholeMatch(re *regexp.Regexp, each []*regexp.Regexp, s string) bool {
 	if re == nil {
 		return false
 	}
@@ -394,9 +404,15 @@ func wholeMatch(re, whole *regexp.Regexp, s string) bool {
 			return false
 		}
 		i, j := off+loc[0], off+loc[1]
-		for k := j; k > i; k-- {
-			if (k == len(s) || utf8.RuneStart(s[k])) && (k == j || whole.MatchString(s[i:k])) &&
-				nameBoundaryBefore(s, i, s[i:k]) && nameBoundaryAfter(s, k) {
+		if nameBoundaryBefore(s, i, s[i:j]) && nameBoundaryAfter(s, j) {
+			return true
+		}
+		for _, p := range each {
+			if onPhraseTried != nil {
+				onPhraseTried()
+			}
+			if e := p.FindStringIndex(s[i:j]); e != nil && i+e[1] < j &&
+				nameBoundaryBefore(s, i, s[i:i+e[1]]) && nameBoundaryAfter(s, i+e[1]) {
 				return true
 			}
 		}
