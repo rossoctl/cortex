@@ -60,6 +60,25 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 		// in JSON inside an OSC is replaced with an unquoted marker.
 		mapped = append(mapped, r.Find(shown, Context{})...)
 	}
+	// A C1 CSI (U+009B, parameters, a final byte) inside a key: a cleaner that drops the sequence
+	// shows the key whole, and one that drops only the control shows it with the parameters glued
+	// in ("ghp_" + 18 letters + "1m" + 18 more). Read both ways; these only add what they find, so
+	// a C1 CSI's final letter is never hidden from the other reads.
+	if hasC1(s) {
+		for _, whole := range []bool{true, false} {
+			p, at := skipC1CSI(s, whole)
+			if at == nil {
+				continue
+			}
+			for _, e := range r.Find(p, Context{}) {
+				end := len(s)
+				if e.End < len(p) {
+					end = at[e.End]
+				}
+				mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
+			}
+		}
+	}
 	if len(mapped) == 0 {
 		return nil
 	}
@@ -97,6 +116,37 @@ func shownViews(s string) []string {
 		}
 	}
 	return []string{string(blanked), string(glued)}
+}
+
+// skipC1CSI returns s without its C1 CSIs, whole (whole) or only their control (U+009B), and for
+// each byte of the result its offset in s; a nil map when there were none.
+func skipC1CSI(s string, whole bool) (string, []int) {
+	var out []byte
+	var at []int
+	skipped := false
+	for i := 0; i < len(s); {
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9b {
+			n := 2
+			if whole {
+				if k, _, _ := escapeAt(s[i:]); k > 0 {
+					n = k
+				}
+			}
+			skipped = true
+			i += n
+			continue
+		}
+		out = append(out, s[i])
+		at = append(at, i)
+		i++
+	}
+	if !skipped {
+		return s, nil
+	}
+	if at == nil {
+		at = []int{}
+	}
+	return string(out), at
 }
 
 func hasC1(s string) bool {
@@ -289,6 +339,17 @@ var keyPrefixAtStart = regexp.MustCompile(`^(?:` + keyPrefixes + `)`)
 // KeyPrefixAt reports whether a known provider key's prefix starts s: where a cleaner dropped a
 // rune just before it, a reader sees the key start there, glued to the word before.
 func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
+
+// SecretNameAt reports whether s starts with a secret's name, a word the keyword rules read as
+// one (password, PASSWD, api_key), of at most 64 bytes: where a cleaner dropped an escape whose
+// final byte is the word's first letter, the word is still a name to a reader.
+func SecretNameAt(s string) bool {
+	n := 0
+	for n < len(s) && n < 64 && (isLetter(s[n]) || s[n] == '_' || n > 0 && s[n] >= '0' && s[n] <= '9') {
+		n++
+	}
+	return n > 1 && nameTier(s[:n]) != tierNone
+}
 
 // assignmentAtEnd is a name, an assignment and the start of a value, at the end of a text:
 // "DB_PASSWORD=Sun" a clip cut short.
