@@ -44,13 +44,11 @@ func WriteList(w io.Writer, groups []Group) error {
 	return nil
 }
 
-// ChecksOff names the label checks that were off, for the picker's header and the list's end; ""
-// when all were on.
-func ChecksOff(gateway, marker, client bool) string {
+// ChecksOff names the content label checks that were off, for the picker's header and the
+// list's end; "" when both were on. The picker checks no gateway: that is left to whoever
+// consumes the export.
+func ChecksOff(marker, client bool) string {
 	var off []string
-	if !gateway {
-		off = append(off, "gateway")
-	}
 	if !marker {
 		off = append(off, "marking")
 	}

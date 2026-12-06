@@ -35,11 +35,11 @@ func fixture() ([]session.SessionSummary, apiclient.ContentLabels) {
 		{ID: "s-empty", CreatedAt: t0.Add(-2 * time.Hour), UpdatedAt: t0.Add(-2 * time.Hour), Projects: []string{"/opt/tools"}},
 		{ID: "default", CreatedAt: t0},
 	}
-	labels := apiclient.ContentLabels{GatewayCheck: true, Sessions: map[string]apiclient.SessionLabels{
+	labels := apiclient.ContentLabels{MarkerCheck: true, Sessions: map[string]apiclient.SessionLabels{
 		"s-main":  {Calls: 40},
 		"s-sub":   {Calls: 2, Labels: []string{"client-name"}},
 		"s-old":   {Calls: 12},
-		"s-tools": {Calls: 5, Labels: []string{"outside-gateway"}},
+		"s-tools": {Calls: 5, Labels: []string{"confidential-marker"}},
 		"s-empty": {Calls: 0},
 	}}
 	return sums, labels
@@ -96,7 +96,7 @@ func press(m Model, keys ...string) Model {
 
 func picker() Model {
 	sums, labels := fixture()
-	return New(Build(sums, labels, `C:\Users\Dana`), ChecksOff(true, false, false), "x.jsonl")
+	return New(Build(sums, labels, `C:\Users\Dana`), ChecksOff(true, false), "x.jsonl")
 }
 
 // Nothing is chosen at first, and enter with nothing chosen does not move to the review.
@@ -154,9 +154,23 @@ func TestPicker_ReviewThenConfirm(t *testing.T) {
 // A labelled session is marked in the list, with its labels.
 func TestPicker_ListMarksLabelled(t *testing.T) {
 	v := picker().View()
-	if !strings.Contains(v, "[client]") || !strings.Contains(v, "[gateway]") || !strings.Contains(v, "(+1 subagent)") ||
+	if !strings.Contains(v, "[client]") || !strings.Contains(v, "[marking]") || !strings.Contains(v, "(+1 subagent)") ||
 		!strings.Contains(v, "(no model calls)") || !strings.Contains(v, "0 chosen") {
 		t.Errorf("list:\n%s", v)
+	}
+}
+
+// The checks off are the content checks only: the picker checks no gateway, and never says so
+// as if one were off.
+func TestChecksOff_ContentChecksOnly(t *testing.T) {
+	if got := ChecksOff(false, false); got != "label checks off (no list in ~/.cortex): marking, client" {
+		t.Errorf("both off: %q", got)
+	}
+	if got := ChecksOff(true, true); got != "" {
+		t.Errorf("both on: %q", got)
+	}
+	if LabelText([]string{"confidential-marker", "client-name"}) != "marking,client" {
+		t.Errorf("labels %q", LabelText([]string{"confidential-marker", "client-name"}))
 	}
 }
 

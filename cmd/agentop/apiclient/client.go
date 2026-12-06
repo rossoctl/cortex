@@ -270,10 +270,9 @@ type SessionLabels struct {
 // ContentLabels is GET /v1/content-labels: which label checks are on, and each session's model
 // calls and labels, read from the content without exporting it.
 type ContentLabels struct {
-	GatewayCheck bool                     `json:"gatewayCheck"`
-	MarkerCheck  bool                     `json:"markerCheck"`
-	ClientCheck  bool                     `json:"clientCheck"`
-	Sessions     map[string]SessionLabels `json:"sessions"`
+	MarkerCheck bool                     `json:"markerCheck"`
+	ClientCheck bool                     `json:"clientCheck"`
+	Sessions    map[string]SessionLabels `json:"sessions"`
 }
 
 // ContentLabels fetches the labels of sessions (every archived one when sessions is empty), over

@@ -18,9 +18,8 @@ import (
 // content: every session when none is named, and an unknown one is an error.
 func TestScan_MatchesTheExportsLabels(t *testing.T) {
 	dir := writeLists(t, map[string]string{
-		gatewaysFile: "gw.example.net\n",
-		markersFile:  "Example Confidential\n",
-		clientsFile:  "Globex Holdings\n",
+		markersFile: "Example Confidential\n",
+		clientsFile: "Globex Holdings\n",
 	})
 	a := withArchive(t, func(s *session.Store) {
 		callAt(s, sessA, "a1", "gw.example.net", `{"messages":[]}`, `{"content":[]}`)
@@ -37,9 +36,9 @@ func TestScan_MatchesTheExportsLabels(t *testing.T) {
 	want := map[string]SessionLabels{
 		sessA: {Calls: 2, Labels: []string{LabelMarker}},
 		sessB: {Calls: 1, Labels: []string{LabelClient}},
-		sessC: {Calls: 1, Labels: []string{LabelOutsideGateway}},
+		sessC: {Calls: 1}, // the scan checks no gateway: elsewhere.example is no label
 	}
-	if !res.GatewayCheck || !res.MarkerCheck || !res.ClientCheck || len(res.Sessions) != 3 {
+	if !res.MarkerCheck || !res.ClientCheck || len(res.Sessions) != 3 {
 		t.Fatalf("scan %+v", res)
 	}
 	for id, w := range want {
@@ -75,6 +74,37 @@ func TestScan_MatchesTheExportsLabels(t *testing.T) {
 	cancel()
 	if _, err := Scan(ctx, a, Filter{Identity: cfg}); !errors.Is(err, context.Canceled) {
 		t.Errorf("a cancelled scan: %v", err)
+	}
+}
+
+// endsAfter is a context whose Err is nil for its first n calls and Canceled after: a client
+// that goes away while a session is being scanned.
+type endsAfter struct {
+	context.Context
+	n int
+}
+
+func (c *endsAfter) Err() error {
+	if c.n--; c.n < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A client that goes away during a session's scan ends it there, not at the next session: with
+// one large session, the scan would otherwise read it to its end (from the review of #2402).
+func TestScan_EndsWithinASession(t *testing.T) {
+	dir := writeLists(t, map[string]string{markersFile: "Example Confidential\n"})
+	a := withArchive(t, func(s *session.Store) {
+		callAt(s, sessA, "a1", "gw.example.net", `{"messages":[]}`, `{"content":[]}`)
+		callAt(s, sessA, "a2", "gw.example.net", `{"messages":[]}`, `{"content":[]}`)
+	})
+	cfg := testConfig(t)
+	cfg.ListDir = dir
+	// Scan checks ctx once before the session; it ends on the next check, inside the session.
+	ctx := &endsAfter{Context: context.Background(), n: 1}
+	if _, err := Scan(ctx, a, Filter{Sessions: []string{sessA}, Identity: cfg}); !errors.Is(err, context.Canceled) {
+		t.Errorf("a scan whose client went away mid-session: %v", err)
 	}
 }
 

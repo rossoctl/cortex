@@ -28,7 +28,7 @@ func chooseServer(t *testing.T) (*httptest.Server, func() []string) {
 				`{"id":"s1","createdAt":"2026-11-28T14:02:00Z","updatedAt":"2026-11-28T15:02:00Z","eventCount":4,"active":false,"title":"first","projects":["/src/a"]},` +
 				`{"id":"s2","createdAt":"2026-11-27T09:00:00Z","updatedAt":"2026-11-27T09:30:00Z","eventCount":2,"active":false,"title":"second","projects":["/src/b"]}]}`))
 		case "/v1/content-labels":
-			_, _ = w.Write([]byte(`{"gatewayCheck":true,"markerCheck":true,"clientCheck":false,"sessions":{"s1":{"calls":3,"labels":["confidential-marker"]},"s2":{"calls":1}}}`))
+			_, _ = w.Write([]byte(`{"markerCheck":true,"clientCheck":false,"sessions":{"s1":{"calls":3,"labels":["confidential-marker"]},"s2":{"calls":1}}}`))
 		case "/v1/content-export":
 			mu.Lock()
 			asked = r.URL.Query()["session"]
@@ -119,6 +119,73 @@ func TestExportContent_ChooseChecksOutFirst(t *testing.T) {
 		if code := runExportContent(append(args, "--endpoint", srv.URL), &stdout, &stderr); code == 0 || ran {
 			t.Errorf("%v: exit %d, picker ran %v: %s", args, code, ran, stderr.String())
 		}
+	}
+}
+
+// An --out that cannot even be looked at (here a name the system refuses) is refused before the
+// picker opens: only a file that is not there is free (from the review of #2402).
+func TestExportContent_ChooseRefusesAnOutItCannotInspect(t *testing.T) {
+	srv, _ := chooseServer(t)
+	oldTerm, oldRun := chooseOnTerminal, runPicker
+	t.Cleanup(func() { chooseOnTerminal, runPicker = oldTerm, oldRun })
+	chooseOnTerminal = func() bool { return true }
+	ran := false
+	runPicker = func(m exportpick.Model) (exportpick.Model, error) { ran = true; return m, nil }
+	bad := filepath.Join(t.TempDir(), "x\x00y.jsonl")
+	var stdout, stderr bytes.Buffer
+	if code := runExportContent([]string{"--choose", "--out", bad, "--endpoint", srv.URL}, &stdout, &stderr); code != 1 || ran {
+		t.Errorf("exit %d, picker ran %v: %s", code, ran, stderr.String())
+	}
+}
+
+// The sessions chosen from one proxy's list are exported from that proxy: the local proxy is
+// found once, even if its configuration changes while the picker is open (from the review of
+// #2402).
+func TestExportContent_ChooseExportsFromTheListedProxy(t *testing.T) {
+	listed, askedListed := chooseServer(t)
+	other, askedOther := chooseServer(t)
+	oldTerm, oldRun, oldEnd := chooseOnTerminal, runPicker, exportEndpoint
+	t.Cleanup(func() { chooseOnTerminal, runPicker, exportEndpoint = oldTerm, oldRun, oldEnd })
+	chooseOnTerminal = func() bool { return true }
+	calls := 0
+	exportEndpoint = func() string {
+		calls++
+		if calls == 1 {
+			return listed.URL
+		}
+		return other.URL // the configuration changed
+	}
+	runPicker = func(m exportpick.Model) (exportpick.Model, error) {
+		for _, k := range []tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeySpace, Runes: []rune(" ")}, {Type: tea.KeyEnter},
+			{Type: tea.KeyRunes, Runes: []rune("y")}} {
+			next, _ := m.Update(k)
+			m = next.(exportpick.Model)
+		}
+		return m, nil
+	}
+	var stdout, stderr bytes.Buffer
+	out := filepath.Join(t.TempDir(), "x.jsonl")
+	if code := runExportContent([]string{"--choose", "--out", out}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if got := askedListed(); len(got) != 1 || got[0] != "s1" || askedOther() != nil || calls != 1 {
+		t.Errorf("listed proxy exported %v, the other %v; endpoint found %d times", got, askedOther(), calls)
+	}
+}
+
+// The client hint names the ~/.cortex of the account Cortex runs as, never a path from this
+// command's home, which Cortex need not read (from the review of #2402).
+func TestExportContent_ClientHintNamesCortexsAccount(t *testing.T) {
+	srv, _ := chooseServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	var stdout, stderr bytes.Buffer
+	if code := runExportContent([]string{"--list", "--endpoint", srv.URL}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if e := stderr.String(); strings.Contains(e, home) || !strings.Contains(e, "the account Cortex runs as") {
+		t.Errorf("stderr:\n%s", e)
 	}
 }
 

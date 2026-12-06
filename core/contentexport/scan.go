@@ -19,19 +19,20 @@ type SessionLabels struct {
 
 // ScanResult is Scan's answer: each session's calls and labels, and which checks were on.
 type ScanResult struct {
-	GatewayCheck bool                     `json:"gatewayCheck"`
-	MarkerCheck  bool                     `json:"markerCheck"`
-	ClientCheck  bool                     `json:"clientCheck"`
-	Sessions     map[string]SessionLabels `json:"sessions"`
+	MarkerCheck bool                     `json:"markerCheck"`
+	ClientCheck bool                     `json:"clientCheck"`
+	Sessions    map[string]SessionLabels `json:"sessions"`
 }
 
-// Scan runs the label checks of an export (labels.go) over sessions, writing no content: for
-// choosing what to export before exporting it. f.Sessions names the sessions, every one the
+// Scan runs the content label checks of an export (labels.go) over sessions, writing no content:
+// for choosing what to export before exporting it. f.Sessions names the sessions, every one the
 // archive holds when empty; an id the archive does not hold is an UnknownSessionsError. Since,
 // Labels and Identity.ListDir apply as in Write. A session's labels are those Write would give
-// its lines, joined.
+// its lines, joined, apart from outside-gateway: the scan checks no gateway, which is left to
+// whoever consumes the export.
 //
-// ctx ends the scan between sessions: a client that gave up does not keep the archive being read.
+// ctx ends the scan, within a session too: a client that gave up does not keep the archive being
+// read.
 func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error) {
 	res := ScanResult{Sessions: map[string]SessionLabels{}}
 	known := map[string]bool{}
@@ -59,12 +60,12 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 	if err != nil {
 		return res, err
 	}
-	res.GatewayCheck, res.MarkerCheck, res.ClientCheck = lab.gatewayChecked(), lab.markers != nil, lab.clients != nil
+	res.MarkerCheck, res.ClientCheck = lab.markers != nil, lab.clients != nil
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		sl, err := scanSession(a, id, f, lab)
+		sl, err := scanSession(ctx, a, id, f, lab)
 		if err != nil {
 			return res, err
 		}
@@ -73,11 +74,15 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 	return res, nil
 }
 
-// scanSession labels one session's model calls as buildLine does, without building lines.
-func scanSession(a *archive.Archive, id string, f Filter, lab *labeler) (SessionLabels, error) {
+// scanSession labels one session's model calls as buildLine does, without building lines. It
+// stops with ctx's error when ctx ends: while reading the events, and before each capture read.
+func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, lab *labeler) (SessionLabels, error) {
 	var events []model.SessionEvent
 	truncated := false
 	err := a.Earlier(id, 0, func(e *model.SessionEvent) bool {
+		if ctx.Err() != nil {
+			return false
+		}
 		if !f.Since.IsZero() && e.At.Before(f.Since) {
 			return false
 		}
@@ -89,6 +94,9 @@ func scanSession(a *archive.Archive, id string, f Filter, lab *labeler) (Session
 		return true
 	})
 	if err != nil {
+		return SessionLabels{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return SessionLabels{}, err
 	}
 	slices.Reverse(events)
@@ -113,11 +121,11 @@ func scanSession(a *archive.Archive, id string, f Filter, lab *labeler) (Session
 		if truncated {
 			labels[LabelTruncated] = true
 		}
-		if _, outside := lab.gateway(req.Host); outside {
-			labels[LabelOutsideGateway] = true
-		}
 		if lab.markers == nil && lab.clients == nil {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return SessionLabels{}, err
 		}
 		capture, ok, err := a.Capture(id, req.Seq)
 		if err != nil || !ok || capture == nil {

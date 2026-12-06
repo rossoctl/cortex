@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/core/model"
@@ -104,10 +105,12 @@ func TestPicker_ChosenNamesEachIDOnce(t *testing.T) {
 	}
 }
 
-// With no client names set, the list says where to add them, on one line under its header.
+// With no client names set, the list says where to add them, under its header: in the ~/.cortex
+// of the account Cortex runs as, which need not be the picker's (from the review of #2402).
 func TestPicker_ClientHint(t *testing.T) {
-	m := New(nil, "", "x").WithHint(ClientHint(`C:\Users\x\.cortex\export-clients.txt`))
-	if v := m.View(); !strings.Contains(v, `No client names set; add yours to C:\Users\x\.cortex\export-clients.txt`) {
+	m := New(nil, "", "x").WithHint(ClientHint())
+	m.width = 200
+	if v := m.View(); !strings.Contains(v, "No client names set; add yours to export-clients.txt in the ~/.cortex folder of the account Cortex runs as") {
 		t.Errorf("view:\n%s", v)
 	}
 	if v := New(nil, "", "x").View(); strings.Contains(v, "client names") {
@@ -129,9 +132,126 @@ func TestPicker_LongReviewFitsAndWarns(t *testing.T) {
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	m = press(next.(Model), " ", "enter")
 	v := m.View()
-	if lines := strings.Count(v, "\n"); lines > 24 || !strings.Contains(v, "Export these sessions?") ||
+	if lines := screenLines(v); lines > 24 || !strings.Contains(v, "Export these sessions?") ||
 		!strings.Contains(v, "40 sessions") || !strings.Contains(v, "UNREDACTED") {
 		t.Errorf("%d lines:\n%s", lines, v)
+	}
+}
+
+// screenLines is how many lines bubbletea paints for a view: it splits on "\n", so a trailing
+// newline is one more (empty) line, and it keeps only the last height of them.
+func screenLines(v string) int { return len(strings.Split(v, "\n")) }
+
+// manyProjects is a picker over n sessions in p projects, every session chosen.
+func manyProjects(n, p int, checks string, warnings ...string) Model {
+	var sums []session.SessionSummary
+	var ids []string
+	for i := range n {
+		id := fmt.Sprintf("s%02d", i)
+		s := sum(id, "", t0.Add(time.Duration(i)*time.Minute))
+		s.Projects = []string{fmt.Sprintf("/src/project-%02d", i%p)}
+		sums = append(sums, s)
+		ids = append(ids, id)
+	}
+	m := New(Build(sums, labelsFor(ids...), ""), checks, "x.jsonl").WithWarnings(warnings...)
+	for _, id := range ids {
+		m.chosen[id] = true
+	}
+	return m
+}
+
+// The review never grows past the screen, whose top bubbletea would drop, so nothing chosen goes
+// unseen: projects that do not fit are counted on one line. 40 sessions over 20 projects with
+// both warnings and the checks line at 80x24 was 31 lines (from the review of #2402).
+func TestPicker_ReviewNeverPastTheScreen(t *testing.T) {
+	since := "Only the calls of the last 7d are exported (--since); the counts and labels are for those."
+	raw := "UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine."
+	for _, size := range [][2]int{{80, 24}, {60, 20}, {100, 30}, {80, 16}, {120, 50}} {
+		m := manyProjects(40, 20, "label checks off (no list in ~/.cortex): marking, client", since, raw)
+		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m = press(next.(Model), "enter")
+		v := m.View()
+		if n := screenLines(v); n > size[1] || !strings.Contains(v, "Export these sessions?") ||
+			!strings.Contains(v, "40 sessions, 40 model calls") || !strings.Contains(v, " export ") {
+			t.Errorf("%dx%d: %d lines:\n%s", size[0], size[1], n, v)
+			continue
+		}
+		// Every project is shown or counted.
+		shown := strings.Count(v, "/src/project-")
+		more := 0
+		if i := strings.Index(v, "… and "); i >= 0 {
+			_, _ = fmt.Sscanf(v[i+len("… and "):], "%d", &more)
+		}
+		if shown+more != 20 {
+			t.Errorf("%dx%d: %d projects shown and %d counted, want 20:\n%s", size[0], size[1], shown, more, v)
+		}
+	}
+}
+
+// The list keeps its header on the screen with the checks line, the hint and a note all shown:
+// the note line is kept, empty, when there is no note (from the review of #2402).
+func TestPicker_ListNeverPastTheScreen(t *testing.T) {
+	m := manyProjects(40, 1, "label checks off (no list in ~/.cortex): marking, client")
+	m.chosen = map[string]bool{}
+	m = m.WithHint(ClientHint())
+	for _, size := range [][2]int{{80, 24}, {60, 20}, {100, 12}} {
+		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		for _, keys := range [][]string{{}, {"enter"}, {"G", "enter"}} {
+			v := press(next.(Model), keys...).View()
+			if n := screenLines(v); n > size[1] || !strings.Contains(v, "Choose the sessions to export") {
+				t.Errorf("%dx%d after %v: %d lines:\n%s", size[0], size[1], keys, n, v)
+			}
+		}
+	}
+}
+
+// No line is wider than the screen, where bubbletea would cut it with no sign: the warnings wrap,
+// so "Keep it on this machine." is never lost, and the other lines end in "…" (from the review of
+// #2402).
+func TestPicker_LinesFitTheWidth(t *testing.T) {
+	raw := "UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine."
+	for _, w := range []int{60, 80} {
+		m := manyProjects(3, 1, "label checks off (no list in ~/.cortex): marking, client", raw).WithHint(ClientHint())
+		m.groups[0].Sessions[0].Labels = []string{"client-name"}
+		next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		m = next.(Model)
+		for name, v := range map[string]string{"list": m.View(), "review": press(m, "enter").View()} {
+			for _, l := range strings.Split(v, "\n") {
+				if ansi.StringWidth(l) > w {
+					t.Errorf("%s at %d columns: a line of %d: %q", name, w, ansi.StringWidth(l), l)
+				}
+			}
+			if name == "review" && !strings.Contains(strings.Join(strings.Fields(ansi.Strip(v)), " "), "Keep it on this machine.") {
+				t.Errorf("review at %d columns lost the warning's end:\n%s", w, v)
+			}
+		}
+	}
+}
+
+// The review shows where the export goes with its control characters replaced: --out is a file
+// name, and one can hold an escape sequence (from the review of #2402).
+func TestPicker_ReviewCleansTheOutputPath(t *testing.T) {
+	m := manyProjects(1, 1, "")
+	m.out = "x\x1b]52;c;aGk=\x07\x1b[2J.jsonl"
+	if v := press(m, "enter").View(); strings.ContainsAny(v, "\x1b\x07") || !strings.Contains(v, "to x?]52;c;aGk=??[2J.jsonl") {
+		t.Errorf("review:\n%q", v)
+	}
+}
+
+// Two folders that print alike once cleaned are two projects: choosing one project's header
+// chooses its sessions only (from the review of #2402).
+func TestBuild_ProjectsThatPrintAlikeStayApart(t *testing.T) {
+	old := foldPaths
+	t.Cleanup(func() { foldPaths = old })
+	foldPaths = false
+	a, b := sum("a", "", t0), sum("b", "", t0.Add(-time.Minute))
+	a.Projects, b.Projects = []string{"/src/a\nb"}, []string{"/src/a?b"}
+	groups := Build([]session.SessionSummary{a, b}, labelsFor("a", "b"), "")
+	if len(groups) != 2 || groups[0].Project != "/src/a?b" || groups[1].Project != "/src/a?b" {
+		t.Fatalf("groups %+v", groups)
+	}
+	if got := press(New(groups, "", "x"), " ").Chosen(); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("one project's header chose %v", got)
 	}
 }
 

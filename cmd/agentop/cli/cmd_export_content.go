@@ -170,16 +170,25 @@ Flags:
 			fmt.Fprintln(stderr, "cortex export-content: --choose needs a terminal; use --list, then --session")
 			return 2
 		}
-		if _, err := os.Lstat(*out); *choose && !*force && err == nil {
-			fmt.Fprintf(stderr, "cortex export-content: %s already exists; --force overwrites it\n", *out)
-			return 1
+		if *choose && !*force {
+			// Only a file that is not there is free: one that cannot be looked at (no permission,
+			// an I/O error, a name the system refuses) would fail after the person has chosen.
+			if _, err := os.Lstat(*out); err == nil {
+				fmt.Fprintf(stderr, "cortex export-content: %s already exists; --force overwrites it\n", *out)
+				return 1
+			} else if !os.IsNotExist(err) {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+				return 1
+			}
 		}
 	}
+	// The proxy is found once: the sessions chosen from one proxy's list are exported from that
+	// proxy, even if the configuration changes while the picker is open.
+	target := *endpoint
+	if target == "" && (*list || *choose) {
+		target = exportEndpoint()
+	}
 	if *list || *choose {
-		target := *endpoint
-		if target == "" {
-			target = localSessionEndpoint()
-		}
 		if target == "" {
 			fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
 			return 1
@@ -230,9 +239,8 @@ Flags:
 	if *raw {
 		fmt.Fprintln(stderr, "cortex export-content: --raw: the export is NOT redacted and holds every secret the session saw")
 	}
-	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = exportEndpoint()
 	}
 	if target == "" {
 		fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
@@ -325,14 +333,16 @@ func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups [
 	}
 	home, _ := os.UserHomeDir()
 	if !labels.ClientCheck {
-		path := "~/.cortex/export-clients.txt"
-		if home != "" {
-			path = filepath.Join(home, ".cortex", "export-clients.txt")
-		}
-		clientHint = exportpick.ClientHint(path)
+		// Cortex reads the list, from the ~/.cortex of the account it runs as, which need not be
+		// this command's: a path from this account's home would name a file Cortex never reads.
+		clientHint = exportpick.ClientHint()
 	}
-	return exportpick.Build(list.Sessions, labels, home), exportpick.ChecksOff(labels.GatewayCheck, labels.MarkerCheck, labels.ClientCheck), clientHint, nil
+	return exportpick.Build(list.Sessions, labels, home), exportpick.ChecksOff(labels.MarkerCheck, labels.ClientCheck), clientHint, nil
 }
+
+// exportEndpoint finds the local proxy when --endpoint is not given. A var so tests can watch
+// how often it is asked.
+var exportEndpoint = localSessionEndpoint
 
 // chooseOnTerminal reports whether --choose can draw its screen: stdin and stderr are terminals.
 // A var so tests can say yes.

@@ -74,7 +74,9 @@ cortex export-content --choose --out calls.jsonl
 The screen lists every session the archive holds, grouped by the folder it ran in, newest
 first. Each row has the session's start, its length, its model calls, its tokens and its first
 prompt. A labelled session is marked `!`, with its labels (see [Labels](#labels)), so you see
-them before you choose.
+them before you choose. The screen shows the content labels (a marking, a client name, an
+imported or truncated session). It does not check gateways: that is left to whoever consumes
+the export.
 
 - **Nothing is chosen at first.** `space` chooses the session under the cursor, or every
   session of a project on its row; again un-chooses. `enter` shows what will be exported, `y`
@@ -85,10 +87,16 @@ them before you choose.
 - **`--since` and `--raw` apply as without `--choose`.** With `--since`, the calls and labels
   shown are those of the window, and the review says so. With `--raw`, the review says the file
   will be unredacted.
-- **With no client names set, the screen says where to add yours**, in one line under its
-  header (see [Labels](#labels)). `--list` says it on stderr.
-- **`--out` is checked before the screen opens**, so an existing file or a wrong suffix is
-  refused before you choose.
+- **With no client names set, the screen says where to add yours**, under its header: the
+  `~/.cortex` folder of the account Cortex runs as (see [Labels](#labels)). `--list` says it on
+  stderr.
+- **`--out` is checked before the screen opens**, so an existing file, a wrong suffix or a path
+  that cannot be looked at is refused before you choose.
+- **The review fits the screen.** It lists the chosen sessions, or one line per project when
+  they do not fit, and when even those do not fit, as many projects as fit and a line counting
+  the rest. The warnings, the totals and the question always show.
+- **The sessions are exported from the proxy they were listed from**, even if its
+  configuration changes while the screen is open.
 
 The labels are read from the content of every session first, which can take a while on a large
 archive. `--list` prints the same rows as tab-separated text, with a header, for choosing the
@@ -386,9 +394,10 @@ does, so a cut export reaches a client as an error.
 `GET /v1/content-labels` gives the labels without the content, for choosing what to export. It
 answers only a caller on this machine, as the export does. `session=<id>` is repeatable, and
 with none it reads every session the archive holds. `since=<duration>` counts only the calls an
-export with the same `since` would hold. The answer is JSON: `gatewayCheck`,
-`markerCheck` and `clientCheck`, and `sessions`, each session's `calls` (its model calls) and
-`labels`. An id the archive does not hold is a 400.
+export with the same `since` would hold. The answer is JSON: `markerCheck` and `clientCheck`,
+and `sessions`, each session's `calls` (its model calls) and `labels`. An id the archive does
+not hold is a 400. It checks the content only, not the gateway a call went to: that is left to
+whoever consumes the export.
 
 ## See also
 

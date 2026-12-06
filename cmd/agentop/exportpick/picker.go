@@ -1,6 +1,7 @@
 package exportpick
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -48,16 +49,18 @@ func New(groups []Group, checksOff, out string) Model {
 	return m
 }
 
-// WithHint is m with one line shown under the list's header, such as where to add the client
-// names when none are set.
+// WithHint is m with a line shown under the list's header (wrapped to the width), such as where
+// to add the client names when none are set.
 func (m Model) WithHint(line string) Model {
 	m.hint = line
 	return m
 }
 
-// ClientHint is the hint for an empty client list at path: where the person adds their own.
-func ClientHint(path string) string {
-	return "No client names set; add yours to " + path + " (one per line; it stays on this machine)."
+// ClientHint is the hint for an empty client list: where the person adds their own. Cortex reads
+// the list from the ~/.cortex folder of the account it runs as, which need not be the account
+// that runs the picker, so the hint names that folder and no path from this account's home.
+func ClientHint() string {
+	return "No client names set; add yours to export-clients.txt in the ~/.cortex folder of the account Cortex runs as (one per line; it stays on this machine)."
 }
 
 // WithWarnings is m with lines the review shows above its question, such as that the export is
@@ -178,12 +181,23 @@ func (m *Model) toggle() {
 	}
 }
 
-// listHeight is how many rows fit between the header and the footer.
+// listHeight is how many rows fit with the rest of the list's view: the header, the checks and
+// hint lines when shown, a blank line above and below the rows, the note line (kept even when
+// empty, so a note does not push the header off) and the key help.
 func (m Model) listHeight() int {
-	if m.hint != "" {
-		return max(3, m.height-7)
+	fixed := 5 + len(m.hintLines())
+	if m.checks != "" {
+		fixed++
 	}
-	return max(3, m.height-6)
+	return max(3, m.height-fixed)
+}
+
+// hintLines is the hint as the list shows it, wrapped to the width; none when there is no hint.
+func (m Model) hintLines() []string {
+	if m.hint == "" {
+		return nil
+	}
+	return m.wrap(m.hint, m.warn)
 }
 
 func (m *Model) scroll() {
@@ -198,38 +212,39 @@ func (m *Model) scroll() {
 	}
 }
 
+// View is the list, or the review once enter is pressed. Its lines are joined with no newline
+// after the last: bubbletea paints a trailing empty line as one more line, and keeps only the
+// last height lines of a view, so a view one line too long loses its top.
 func (m Model) View() string {
 	if m.reviewing {
 		return m.review()
 	}
-	var b strings.Builder
 	chosen, calls := m.totals()
 	total := 0
 	for _, g := range m.groups {
 		total += len(g.Sessions)
 	}
-	fmt.Fprintf(&b, "  %s%s\n", m.bold.Render("Choose the sessions to export"),
-		m.faint.Render(fmt.Sprintf("   %d sessions, %d chosen (%s model calls)", total, chosen, Count(calls))))
+	lines := []string{fit("  "+m.bold.Render("Choose the sessions to export")+
+		m.faint.Render(fmt.Sprintf("   %d sessions, %d chosen (%s model calls)", total, chosen, Count(calls))), m.width)}
 	if m.checks != "" {
-		b.WriteString("  " + m.faint.Render(m.checks) + "\n")
+		lines = append(lines, fit("  "+m.faint.Render(m.checks), m.width))
 	}
-	if m.hint != "" {
-		b.WriteString(fit("  "+m.warn.Render(m.hint), m.width) + "\n")
-	}
-	b.WriteString("\n")
+	lines = append(lines, m.hintLines()...)
+	lines = append(lines, "")
 	if len(m.rows) == 0 {
-		b.WriteString("  The archive holds no session.\n")
+		lines = append(lines, "  The archive holds no session.")
 	}
 	end := min(len(m.rows), m.top+m.listHeight())
 	for i := m.top; i < end; i++ {
-		b.WriteString(m.line(i) + "\n")
+		lines = append(lines, m.line(i))
 	}
-	b.WriteString("\n")
+	note := ""
 	if m.note != "" {
-		b.WriteString("  " + m.warn.Render(m.note) + "\n")
+		note = fit("  "+m.warn.Render(m.note), m.width)
 	}
-	b.WriteString("  " + m.faint.Render("space choose   enter review   ↑↓ move   q quit without exporting   ! labelled") + "\n")
-	return b.String()
+	lines = append(lines, "", note,
+		fit("  "+m.faint.Render("space choose   enter review   ↑↓ move   q quit without exporting   ! labelled"), m.width))
+	return strings.Join(lines, "\n")
 }
 
 // line renders row i, fitted to the width.
@@ -307,83 +322,119 @@ func (m Model) totals() (sessions, calls int) {
 	return sessions, calls
 }
 
-func (m Model) review() string {
-	var b strings.Builder
-	n, calls := m.totals()
-	b.WriteString("  " + m.bold.Render("Export these sessions?") + "\n\n")
-	// Each session on its own line when they fit on the screen with the rest of the review; else
-	// one line per project, so the question and the warnings are never scrolled off.
-	perSession := n+m.chosenProjects()+10+len(m.warnings) <= m.height
-	labelled := 0
-	for _, g := range m.groups {
-		var rows []Session
-		for _, s := range g.Sessions {
-			if m.chosen[s.ID] {
-				rows = append(rows, s)
-			}
-		}
-		if len(rows) == 0 {
-			continue
-		}
-		name := g.Project
-		if name == "" {
-			name = "(no project recorded)"
-		}
-		gl, gc := 0, 0
-		for _, s := range rows {
-			gc += s.Calls
-			if len(s.Labels) > 0 {
-				gl++
-			}
-		}
-		labelled += gl
-		if !perSession {
-			l := ""
-			if gl > 0 {
-				l = "  " + m.warn.Render(fmt.Sprintf("! %d labelled", gl))
-			}
-			b.WriteString(fit(fmt.Sprintf("  %s  %d sessions, %s calls%s", m.bold.Render(name), len(rows), Count(gc), l), m.width) + "\n")
-			continue
-		}
-		b.WriteString("  " + m.bold.Render(name) + "\n")
-		for _, s := range rows {
-			l := ""
-			if len(s.Labels) > 0 {
-				l = "  " + m.warn.Render("! "+LabelText(s.Labels))
-			}
-			b.WriteString(fit(fmt.Sprintf("    %s  %s calls  %s%s", s.Start.Local().Format("Jan 02 15:04"), Count(s.Calls), s.Title, l), m.width) + "\n")
-		}
-	}
-	for _, w := range m.warnings {
-		b.WriteString("\n  " + m.warn.Render(w))
-	}
-	if len(m.warnings) > 0 {
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "\n  %d sessions, %s model calls, to %s\n", n, Count(calls), m.out)
-	if labelled > 0 {
-		b.WriteString("  " + m.warn.Render(fmt.Sprintf("%d of them are labelled.", labelled)) +
-			" The labels go into the file with them; a dataset may leave labelled sessions out.\n")
-	}
-	if m.checks != "" {
-		b.WriteString("  " + m.faint.Render(m.checks) + "\n")
-	}
-	b.WriteString("\n  " + m.bold.Render("y") + " export   " + m.bold.Render("n") + " go back   q quit without exporting\n")
-	return b.String()
+// chosenGroup is a project's chosen sessions, for the review.
+type chosenGroup struct {
+	name            string
+	rows            []Session
+	calls, labelled int
 }
 
-// chosenProjects is how many projects hold a chosen session.
-func (m Model) chosenProjects() int {
-	n := 0
+func (m Model) chosenGroups() []chosenGroup {
+	var out []chosenGroup
 	for _, g := range m.groups {
+		c := chosenGroup{name: cmp.Or(g.Project, "(no project recorded)")}
 		for _, s := range g.Sessions {
 			if m.chosen[s.ID] {
-				n++
-				break
+				c.rows = append(c.rows, s)
+				c.calls += s.Calls
+				if len(s.Labels) > 0 {
+					c.labelled++
+				}
 			}
 		}
+		if len(c.rows) > 0 {
+			out = append(out, c)
+		}
 	}
-	return n
+	return out
+}
+
+// review is the last screen before the export: what is chosen, the warnings, and the question.
+// It never grows past the screen, whose top bubbletea would drop. The warnings, the totals and
+// the question always show; the chosen sessions show one per line when they fit, else one line
+// per project, and when even those do not fit, as many projects as do and a line counting the
+// rest, so nothing chosen is left unsaid.
+func (m Model) review() string {
+	n, calls := m.totals()
+	groups := m.chosenGroups()
+	labelled := 0
+	for _, g := range groups {
+		labelled += g.labelled
+	}
+	head := []string{fit("  "+m.bold.Render("Export these sessions?"), m.width), ""}
+	var foot []string
+	if len(m.warnings) > 0 {
+		foot = append(foot, "")
+		for _, w := range m.warnings {
+			foot = append(foot, m.wrap(w, m.warn)...)
+		}
+	}
+	foot = append(foot, "")
+	foot = append(foot, m.wrap(fmt.Sprintf("%d sessions, %s model calls, to %s", n, Count(calls), Clean(m.out)), lipgloss.NewStyle())...)
+	if labelled > 0 {
+		foot = append(foot, m.wrap(fmt.Sprintf("%d of them are labelled. The labels go into the file with them; a dataset may leave labelled sessions out.", labelled), m.warn)...)
+	}
+	if m.checks != "" {
+		foot = append(foot, m.wrap(m.checks, m.faint)...)
+	}
+	foot = append(foot, "", fit("  "+m.bold.Render("y")+" export   "+m.bold.Render("n")+" go back   q quit without exporting", m.width))
+	body := m.reviewBody(groups, m.height-len(head)-len(foot))
+	return strings.Join(slices.Concat(head, body, foot), "\n")
+}
+
+// reviewBody is the chosen sessions in at most room lines (one line when room is less).
+func (m Model) reviewBody(groups []chosenGroup, room int) []string {
+	perSession := 0
+	for _, g := range groups {
+		perSession += 1 + len(g.rows)
+	}
+	var out []string
+	if perSession <= room {
+		for _, g := range groups {
+			out = append(out, fit("  "+m.bold.Render(g.name), m.width))
+			for _, s := range g.rows {
+				l := ""
+				if len(s.Labels) > 0 {
+					l = "  " + m.warn.Render("! "+LabelText(s.Labels))
+				}
+				out = append(out, fit(fmt.Sprintf("    %s  %s calls  %s%s", s.Start.Local().Format("Jan 02 15:04"), Count(s.Calls), s.Title, l), m.width))
+			}
+		}
+		return out
+	}
+	shown := len(groups)
+	if shown > room {
+		shown = max(0, room-1) // the last line counts the projects not shown
+	}
+	for _, g := range groups[:shown] {
+		l := ""
+		if g.labelled > 0 {
+			l = "  " + m.warn.Render(fmt.Sprintf("! %d labelled", g.labelled))
+		}
+		out = append(out, fit(fmt.Sprintf("  %s  %d sessions, %s calls%s", m.bold.Render(g.name), len(g.rows), Count(g.calls), l), m.width))
+	}
+	if rest := groups[shown:]; len(rest) > 0 {
+		s, c, l := 0, 0, 0
+		for _, g := range rest {
+			s, c, l = s+len(g.rows), c+g.calls, l+g.labelled
+		}
+		more := fmt.Sprintf("  … and %d more projects (%d sessions, %s calls", len(rest), s, Count(c))
+		if l > 0 {
+			more += fmt.Sprintf(", %d labelled", l)
+		}
+		out = append(out, fit(more+")", m.width))
+	}
+	return out
+}
+
+// wrap is plain text s in lines that fit the width, each indented by two spaces and rendered in
+// st: a warning cut at the edge of the screen would lose its end.
+func (m Model) wrap(s string, st lipgloss.Style) []string {
+	var out []string
+	for _, l := range strings.Split(ansi.Wrap(s, max(20, m.width-2), ""), "\n") {
+		out = append(out, "  "+st.Render(l))
+	}
+	return out
 }
 
 // fit cuts s to width columns, as the terminal shows them, keeping its colour codes whole.

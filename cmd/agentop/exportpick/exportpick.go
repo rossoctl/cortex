@@ -93,14 +93,17 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 		}
 	}
 	rows := map[string]*Session{}
+	keys := map[string]string{} // each row's project key, from its path as recorded
 	var order []string
 	for _, id := range ids {
 		if rootOf[id] != id {
 			continue
 		}
 		s := byID[id]
-		rows[id] = &Session{ID: id, Project: project(s, home), Title: Clean(oneLine(s.Title)), Start: s.CreatedAt,
+		p := project(s, home)
+		rows[id] = &Session{ID: id, Project: Clean(p), Title: Clean(oneLine(s.Title)), Start: s.CreatedAt,
 			Duration: s.UpdatedAt.Sub(s.CreatedAt), Tokens: s.TotalTokens}
+		keys[id] = projectKey(p)
 		order = append(order, id)
 	}
 	labelSets := map[string]map[string]bool{}
@@ -135,7 +138,7 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 		if r.Calls == 0 {
 			r.Blocked = "no model calls"
 		}
-		k := projectKey(r.Project)
+		k := keys[id]
 		g := groups[k]
 		if g == nil {
 			g = &Group{Project: r.Project}
@@ -154,7 +157,8 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 	return out
 }
 
-// project is a session's most recent project folder, the home folder as ~.
+// project is a session's most recent project folder, the home folder as ~, as recorded: two
+// folders that print alike once cleaned (a\nb and a?b) are still two projects. Clean it to show it.
 func project(s session.SessionSummary, home string) string {
 	if len(s.Projects) == 0 {
 		return ""
@@ -166,7 +170,7 @@ func project(s session.SessionSummary, home string) string {
 			p = "~" + p[len(h):]
 		}
 	}
-	return Clean(p)
+	return p
 }
 
 // foldPaths says paths compare without case and with either slash: Windows' rule. A var so tests
@@ -214,7 +218,7 @@ func sortedKeys(m map[string]bool) []string {
 }
 
 // shortLabels are the labels as a row shows them.
-var shortLabels = map[string]string{"outside-gateway": "gateway", "confidential-marker": "marking", "client-name": "client"}
+var shortLabels = map[string]string{"confidential-marker": "marking", "client-name": "client"}
 
 // LabelText is a row's labels, short, comma-separated.
 func LabelText(labels []string) string {
