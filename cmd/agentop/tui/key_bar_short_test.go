@@ -112,7 +112,7 @@ func TestHelpOverlay_ListsRemovedKeys(t *testing.T) {
 		panePods:         {{"↑↓ / jk", own}},
 		paneSessions:     {{"↑↓ / jk", own}, {"p", anywhere}, {"P", jump}},
 		paneEvents:       {{"↑↓ / jk", own}, {"p", anywhere}},
-		paneDetail:       {{"↑↓", own}},
+		paneDetail:       {{"↑↓ / jk", own}},
 		panePipeline:     {{"↑↓ / jk", own}},
 		panePluginDetail: {{"↑↓", own}},
 		paneTimeline:     {{"↑ ↓ / k j", own}},
