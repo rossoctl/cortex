@@ -301,13 +301,15 @@ func domainPattern(domains []string, join string) *regexp.Regexp {
 	if len(alts) == 0 {
 		return nil
 	}
-	// Longest first: the first alternative that matches wins, so a domain that another one starts
-	// with ("lab.example.org", "lab.example.org.uk") must not end the match before the longer one
-	// is tried.
-	slices.SortStableFunc(alts, func(a, b string) int { return len(b) - len(a) })
 	// The optional-label form puts the label inside the group so the bare domain matches too:
-	// (?:label(?:\.label)*\.|)domain.
-	return regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+	// (?:label(?:\.label)*\.|)domain. Leftmost-longest: a shorter listed domain must not end the
+	// match before a longer one, whether it starts the longer one ("lab.example.org" and
+	// "lab.example.org.uk") or sits after a label in it ("example.org" there). A longest match
+	// that fails replaceHosts' end check hides no valid shorter one: a domain ending inside it is
+	// followed by a label character, or by "." and one.
+	re := regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+	re.Longest()
+	return re
 }
 
 // localUsers is the OS user's name: the account's (without its domain), and USERNAME and USER.

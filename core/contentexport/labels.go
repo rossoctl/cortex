@@ -320,7 +320,6 @@ var onPhraseTried func()
 func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	seen := map[string]bool{}
 	var anyCase, cased []string
-	wordsOf := map[string][]string{} // each phrase's words, case-folded, by its pattern
 	for _, p := range phrases {
 		words := strings.Fields(norm.NFKC.String(p))
 		n := utf8.RuneCountInString(strings.Join(words, " "))
@@ -337,7 +336,6 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 			continue
 		}
 		seen[alt] = true
-		wordsOf[alt] = prefixWords(p)
 		if n < 3 {
 			cased = append(cased, alt)
 		} else {
@@ -348,16 +346,9 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	if m.anyCase == nil && m.cased == nil {
 		return nil
 	}
-	// Only a phrase that is a word-prefix of another listed one can end inside a longer match at
-	// the same start, so only those are tried there: usually none, and wholeMatch's fallback then
-	// costs nothing (from the review of #2405: 300 clients sharing a first word made every one a
-	// pass over a long match).
 	each := func(alts []string, flags string) []*regexp.Regexp {
 		var out []*regexp.Regexp
 		for _, alt := range alts {
-			if !prefixOfAnother(wordsOf[alt], wordsOf) {
-				continue
-			}
 			re := regexp.MustCompile(flags + `^(?:` + alt + `)`)
 			re.Longest()
 			out = append(out, re)
@@ -366,76 +357,6 @@ func newPhraseMatcher(phrases []string, list string) *phraseMatcher {
 	}
 	m.anyCaseEach, m.casedEach = each(anyCase, "(?i)"), each(cased, "")
 	return m
-}
-
-// prefixWords is a phrase's words as prefixOfAnother compares them: split where phraseSep may
-// stand between words (white space, a Unicode space, "-", "*", "_", "~"), so "Hewlett Packard" is
-// a word-prefix of "Hewlett-Packard Enterprise", and each folded as the matcher's (?i) folds it
-// (foldCase: "ΦΩΣ" and "φως" are one word). A phrase that holds markup ("<", "&") is one word
-// marked with markupWord: markup between its words is a separator too, so prefixOfAnother errs on
-// the side of trying it.
-func prefixWords(p string) []string {
-	p = norm.NFKC.String(p)
-	if strings.ContainsAny(p, "<&") {
-		return []string{markupWord}
-	}
-	words := strings.FieldsFunc(p, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.Is(unicode.Z, r) || strings.ContainsRune("-*_~", r)
-	})
-	for i, w := range words {
-		words[i] = foldCase(w)
-	}
-	return words
-}
-
-// markupWord stands for the words of a phrase that holds markup: no phrase's word is the NUL rune.
-const markupWord = "\x00"
-
-// foldCase maps each rune of s to the smallest rune of its simple case-folding orbit, the
-// equivalence Go's (?i) matches by: Σ, σ and ς fold to one rune, where strings.ToLower keeps ς
-// apart.
-func foldCase(s string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, s)
-}
-
-// prefixOfAnother reports whether the phrase a (its words, case-folded) can end, at a word's end,
-// inside a longer match of another listed phrase from the same start: one with at least as many
-// words, whose words before a's last are a's, and whose word in that place starts with a's last
-// word ("Acme" and "Acme Inc"; "Acme Inc" and "Acme Inc."; "Hewlett" and "Hewlett-Packard"). When
-// that word goes on with an ASCII letter or digit ("Foo1" and "Foo10"), which every form of it
-// writes as itself, a's end there is never a word's end. Otherwise it errs on the side of yes.
-func prefixOfAnother(a []string, all map[string][]string) bool {
-	if slices.Equal(a, []string{markupWord}) {
-		return len(all) > 1
-	}
-	for _, b := range all {
-		if slices.Equal(b, []string{markupWord}) {
-			return true // a may end inside it, at markup the split does not see
-		}
-		if len(b) < len(a) || slices.Equal(a, b) {
-			continue
-		}
-		last := len(a) - 1
-		if !slices.Equal(a[:last], b[:last]) || !strings.HasPrefix(b[last], a[last]) {
-			continue
-		}
-		if rest := b[last][len(a[last]):]; rest != "" && isASCIIWordByte(rest[0]) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-// isASCIIWordByte reports whether c is an ASCII letter or digit.
-func isASCIIWordByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 func alternationOf(alts []string, flags string) *regexp.Regexp {

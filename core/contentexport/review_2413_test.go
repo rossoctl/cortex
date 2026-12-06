@@ -1,14 +1,16 @@
 package contentexport
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// From the review of #2413: a phrase is a word-prefix of another when phraseSep can join their
-// words, not only white space ("Hewlett Packard" in "Hewlett-Packard Enterprise"), and in the case
-// folding the matcher uses (Σ, σ and ς are one letter).
-func TestLabels_PrefixAcrossSeparatorsAndCaseFolds(t *testing.T) {
+// From the reviews of #2413, where a filter on which phrases to try missed each of these: a
+// shorter listed phrase is found inside a longer one's failed match, whatever joins its words and
+// however its letters are cased, and an entry with no words is no panic.
+func TestLabels_AShorterPhraseInsideAFailedLongerOne(t *testing.T) {
 	for _, c := range []struct {
 		phrases []string
 		text    string
@@ -20,24 +22,49 @@ func TestLabels_PrefixAcrossSeparatorsAndCaseFolds(t *testing.T) {
 		{[]string{"Acme Inc", "Acme-Inc Ltd"}, "Acme-Inc Ltdx"},
 		{[]string{"ΦΩΣ", "φως Inc"}, "ΦΩΣ Incorporated"},
 		{[]string{"Acme Inc", "Acme<b>Inc</b> Group"}, "see Acme<b>Inc</b> Groupie"},
+		{[]string{"Acme", "Acme-"}, "see Acme-x"},
+		{[]string{"Acme Inc", `Acme\nInc Ltd`}, `Acme\nInc Ltdx`},
+		{[]string{"---", "Acme"}, "see Acme"},
+		{[]string{"Acme", "***"}, "see Acme"},
 	} {
 		if !newPhraseMatcher(c.phrases, "clients").has(c.text) {
-			t.Errorf("%v: %q has no client", c.phrases, c.text)
+			t.Errorf("%q: %q has no client", c.phrases, c.text)
 		}
 	}
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{
-		{"Hewlett Packard", "Hewlett-Packard Enterprise", true},
-		{"ΦΩΣ", "φως Inc", true},
-		{"Acme", "Acmeco Ltd", false},
-		{"Globex Corp", "Initech Corp", false},
+}
+
+// From the second review of #2413: a shorter listed host after a label inside a longer listed one
+// ("example.org" in "lab.example.org.uk") no longer hides it, in either list order.
+func TestIdentity_AListedHostInsideALongerOne(t *testing.T) {
+	for _, c := range []struct{ list, in, gone string }{
+		{"example.org\nlab.example.org.uk\n", "ssh lab.example.org.uk", "example"},
+		{"lab.example.org.uk\nexample.org\n", "ssh lab.example.org.uk", "example"},
+		{"example.org\nlab.example.org.uk\n", "ssh build.lab.example.org.uk", "example"},
+		{"corp.io\nx.corp.io.internal\n", "curl https://y.x.corp.io.internal/a", "corp"},
+		{"example.org\nlab.example.org.uk\n", "ssh lab.example.org", "example"},
+		{"corp.io\nx.corp.io.internal\n", "curl https://a.corp.io/a", "corp"},
 	} {
-		all := map[string][]string{"a": prefixWords(c.a), "b": prefixWords(c.b)}
-		if got := prefixOfAnother(prefixWords(c.a), all); got != c.want {
-			t.Errorf("prefixOfAnother(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, hostsFile), []byte(c.list), 0o600); err != nil {
+			t.Fatal(err)
 		}
+		id, err := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(id.apply([]byte(c.in), map[string]int{})); strings.Contains(got, c.gone) {
+			t.Errorf("%q, %q -> %q", c.list, c.in, got)
+		}
+	}
+	// A name that only starts with a listed host is another host, and is kept.
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, hostsFile), []byte("example.org\nlab.example.org.uk\n"), 0o600)
+	id, err := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in := "see lab.example.org.ukx"; string(id.apply([]byte(in), map[string]int{})) != in {
+		t.Errorf("%q was changed", in)
 	}
 }
 
@@ -79,9 +106,11 @@ func TestIdentity_AnEntryWithTooManyFormsIsRefused(t *testing.T) {
 		}
 	}
 	long := strings.TrimSpace(strings.Repeat("Quin'Lark ", 12))
+	seven := strings.TrimSpace(strings.Repeat("Qu'arLark ", 7))
 	for _, c := range []IdentityConfig{
 		{People: []string{"Dana Levi", long}},
 		{Terms: []string{long}},
+		{People: []string{seven}},
 	} {
 		c.Users, c.Hosts, c.ListDir = []string{"nobodyhere"}, []string{"nohost"}, t.TempDir()
 		_, err := newIdentity(newPseudonyms(), c)
@@ -89,8 +118,11 @@ func TestIdentity_AnEntryWithTooManyFormsIsRefused(t *testing.T) {
 			t.Errorf("err = %v, want a refusal that does not name the entry", err)
 		}
 	}
-	// A name of a few apostrophe parts is well inside the bound.
-	if _, err := newIdentity(newPseudonyms(), IdentityConfig{People: []string{"Rose O'Neil D'Arcy"}, Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: t.TempDir()}); err != nil {
+	// A name of three parts, each with an apostrophe, is inside the bound.
+	if _, err := newIdentity(newPseudonyms(), IdentityConfig{People: []string{"Rose O'Neil D'Arcy", "Ma'ya O'Neil D'Arcy"}, Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: t.TempDir()}); err != nil {
 		t.Error(err)
+	}
+	if n := formCount([]string{"ma'ya", "o'neil", "d'arcy"}); n != 1728 {
+		t.Errorf("three apostrophe parts: %d forms, want 1728", n)
 	}
 }

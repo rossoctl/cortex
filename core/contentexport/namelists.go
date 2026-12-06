@@ -256,8 +256,10 @@ func joinedForms(parts []string) []string {
 
 // maxEntryForms bounds the forms joinedForms writes for one list entry. Each part with an
 // apostrophe multiplies them (three forms each), so an entry of many such parts ("O'Neil" twelve
-// times) would build millions of strings and one huge pattern (from the review).
-const maxEntryForms = 20000
+// times) would build millions of strings and one huge pattern (from the review). 2,000 keeps a
+// name of three parts, each with an apostrophe (1,728 forms); seven such parts (17,496) cost about
+// a second and 300 MB on every export (from the second review).
+const maxEntryForms = 2000
 
 // formCount is how many forms joinedForms writes for parts, counted without writing them, and
 // saturated just past maxEntryForms.

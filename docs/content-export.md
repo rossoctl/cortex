@@ -369,6 +369,9 @@ when it was taken, and a session's calls past its limits. See
 - **A long session.** Cortex reads at most the newest 200,000 events of one session, so the
   oldest calls of a longer session are not exported. Its lines are labelled `truncated`, and
   `cortex export-content` says how many sessions were.
+- **Many listed clients or markings.** A listed phrase whose match runs into a longer word is
+  tried again with each listed phrase from its start, one pass over the match per phrase. With
+  hundreds of phrases and a long run of space inside a match, labelling that line is slower.
 - **Redaction is best effort**, as above. Read an export before you share it. These forms are
   known to keep an owner or a repository:
   - A repository name written again without its owner, such as a checkout's folder name, is
