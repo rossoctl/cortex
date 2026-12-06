@@ -119,7 +119,7 @@ func (h *credHolds) hold(pctx *pipeline.Context, now time.Time) dispatch.Ref {
 		e.lastUsed = now
 		return e.ref
 	}
-	ref := h.d.hold(pctx.Scheme, pctx.Host, pctx.Headers)
+	ref := h.d.holdAt(pctx.Scheme, pctx.Host, basePathOf(pctx.Path), pctx.Headers)
 	h.m[key] = &credHold{ref: ref, lastUsed: now}
 	return ref
 }
@@ -153,7 +153,7 @@ func (h *credHolds) releaseAll() {
 // credKey identifies an endpoint and credential without keeping the credential: a digest.
 func credKey(pctx *pipeline.Context) [32]byte {
 	var b strings.Builder
-	b.WriteString(pctx.Scheme + "\x00" + pctx.Host)
+	b.WriteString(pctx.Scheme + "\x00" + pctx.Host + "\x00" + basePathOf(pctx.Path))
 	for _, name := range authHeaderNames {
 		for _, v := range pctx.Headers.Values(name) {
 			b.WriteString("\x00" + name + "\x00" + v)
