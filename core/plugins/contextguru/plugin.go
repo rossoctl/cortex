@@ -1126,9 +1126,9 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 		return
 	}
 	hdr := pctx.Headers
-	scheme, host := pctx.Scheme, pctx.Host
+	scheme, host, base := pctx.Scheme, pctx.Host, basePathOf(pctx.Path)
 	disp := p.disp
-	r, ok := recordFor(pctx, sid, p.kaPol, func() dispatch.Ref { return disp.hold(scheme, host, hdr) },
+	r, ok := recordFor(pctx, sid, p.kaPol, func() dispatch.Ref { return disp.holdAt(scheme, host, base, hdr) },
 		p.pingEmitter(pctx, sid))
 	if !ok {
 		return
