@@ -144,6 +144,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		// The host is recorded, never judged: an imported call has none to give, whatever its
 		// event says, since Cortex never saw its traffic.
 		line.Cortex.Host = sessionexport.FromEvent(req, id).Host
+		ps.lab.host(line.Cortex.Host, line.labels) // a line without its content too
 	}
 	// The path and the model id are redacted too: a key in a query string, a cloud project or
 	// account id, a user's name in a proxy's path (identity.applyMeta).

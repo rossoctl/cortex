@@ -321,6 +321,10 @@ a host under an internal domain shows there as recorded, in a redacted export to
 export, the stand-in a body gives that same host (`host-` and 8 hex digits) can therefore be
 read as it. An imported call has no `cortex.host`, since Cortex never saw its traffic.
 
+- **The host is read too**, since it ships as recorded: a host that holds a listed marking or
+  client's name (`acme-prod.openai.azure.com`, with `Acme` listed) labels its call, whether or
+  not the body names it, and a call whose content was not captured too.
+
 Over HTTP, the export ends on a `Cortex-Export-Labels` trailer: JSON with `markerCheck`, `clientCheck`, `labelled` (how many sessions are labelled), `truncatedSessions`
 (how many sessions are longer than the export reads; absent when none), and `sessions`, the
 labels of as many of them as fit in about 3 KB, with `truncated` set when some are left out.
