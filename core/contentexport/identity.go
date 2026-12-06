@@ -390,10 +390,17 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
+// homeWord is one word of a home folder's name: no separator, quote, space or escape.
+const homeWord = `[^\\/%"'\s:*?<>|\x60]+`
+
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
-	// homeRe is a home folder's prefix in any spelling, then the user's folder name (group 2).
-	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))([^\\/%"'\s:*?<>|\x60]+)`)
+	// homeRe is a home folder's prefix in any spelling, then the user's folder name: group 2 and
+	// the separator after it (group 3) when the name holds a space ("Jane Doe", "Jane%20Doe", up to
+	// four words), else group 4. A spaced name counts only where a separator ends it, so prose
+	// after a path ("/home/bob and the rest") is not taken for the folder's name.
+	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
+		`(?:(` + homeWord + `(?:(?: |%20)` + homeWord + `){1,3})(\\|/|%5c|%2f)|(` + homeWord + `))`)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
 )
@@ -614,11 +621,16 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	}
 	s = homeRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := homeRe.FindStringSubmatch(m)
-		if keptHomeFolders[strings.ToLower(g[2])] || early[g[2]] {
+		name, sep := g[4], ""
+		if g[2] != "" {
+			// Decoded, so "Jane%20Doe" gets the pseudonym "Jane Doe" gets.
+			name, sep = strings.ReplaceAll(g[2], "%20", " "), g[3]
+		}
+		if keptHomeFolders[strings.ToLower(name)] || early[name] {
 			return m
 		}
 		counts["user"]++
-		return g[1] + id.userName(g[2])
+		return g[1] + id.userName(name) + sep
 	})
 	if id.people != nil {
 		s = id.people.replace(s, counts)

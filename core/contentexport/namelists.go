@@ -200,16 +200,44 @@ func namePartLists(name string) [][]string {
 }
 
 // nameSeparators join a full name's parts: space, "-", ".", "_", the Hebrew maqaf, a space as a
-// URL writes it ("+", "%20"), or nothing.
-var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", ""}
+// URL writes it ("+", "%20", and "%2520" encoded twice), or nothing.
+var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", "%2520", ""}
 
-// apostropheForms are a part with its apostrophes as ' or ’, or left out.
+// urlCommaSeparators join "Last, First" as a URL writes it ("levi%2C+dana"), matched in any
+// case. Not as text writes it: in any case, "a rose is green, Rose agreed" would hold "Rose
+// Green", and "Levi, Dana" is matched already, each part Capitalized on its own.
+var urlCommaSeparators = []string{",+", ",%20", "%2C", "%2C+", "%2C%20"}
+
+// apostropheForms are a part with its apostrophes as ' or ’, or left out, or URL-encoded
+// ("o%27neil", "o%E2%80%99neil").
 func apostropheForms(p string) []string {
 	if !strings.ContainsAny(p, "'’") {
 		return []string{p}
 	}
 	base := strings.ReplaceAll(p, "’", "'")
-	return []string{base, strings.ReplaceAll(base, "'", "’"), strings.ReplaceAll(base, "'", "")}
+	return []string{base, strings.ReplaceAll(base, "'", "’"), strings.ReplaceAll(base, "'", ""),
+		strings.ReplaceAll(base, "'", "%27"), strings.ReplaceAll(base, "'", "%E2%80%99")}
+}
+
+// lastFirstForms are a name of 2 or 3 parts written "Last, First": its last part, a comma in
+// any of seps, then the rest joined as joinedForms joins them.
+func lastFirstForms(parts, seps []string) []string {
+	if len(parts) < 2 || len(parts) > 3 {
+		return nil
+	}
+	rest := apostropheForms(parts[0])
+	if len(parts) == 3 {
+		rest = joinedForms(parts[:2])
+	}
+	var out []string
+	for _, last := range apostropheForms(parts[len(parts)-1]) {
+		for _, sep := range seps {
+			for _, r := range rest {
+				out = append(out, last+sep+r)
+			}
+		}
+	}
+	return out
 }
 
 // joinedForms are a full name with every separator between its parts (mixed too) for up to 3
@@ -341,6 +369,9 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 			}
 			if len(parts) >= 2 {
 				for _, f := range joinedForms(parts) {
+					anyCase[f] = true
+				}
+				for _, f := range lastFirstForms(parts, urlCommaSeparators) {
 					anyCase[f] = true
 				}
 			}
