@@ -2,11 +2,15 @@ package contextguru
 
 import (
 	"context"
+	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/rossoctl/context-guru/agent"
+	agentall "github.com/rossoctl/context-guru/agent/all"
+	"github.com/rossoctl/context-guru/compactionpoint"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/models"
@@ -116,18 +120,78 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 // one entry point for the choice (lifecycle.CompactionSource.For) rather than a Cortex port of the
 // proxy's compactionPointFor (cortex#2190 item 6; rossoctl/context-guru#1566 part 2).
 //
-// UserSettings is false: Cortex does not read a client's own settings files (Claude Code's
-// settings.json, Bob's, Codex's config.toml) the way a local context-guru proxy install does, so
-// there is no Settings/BobWindow to pass either. That leaves Operator (this plugin's own window
-// table) and the built-in bootstrap table as the only sources, same as before this field existed.
+// LOCAL INSTALL ONLY (context-guru#1629). A local install has one user, so it learns and reads two
+// things. LearnStore is the plugin's store and Route names the provider and the wire, so the
+// library may use a point it learned from the client's own compactions. finishEngine writes that
+// point (lifecycle.Fin.Learn). The key is the library's own, so the read and the write cannot
+// differ. UserSettings is true and Settings holds the ClaudeReader (re-reads at most every 5
+// minutes).
+//
+// A hosted Cortex does neither. Its one store per process is shared by every user, so a learned
+// point would mix their clients. It has no access to the user's settings file either. It keeps
+// the assumed point. Bob's and Codex's settings are not read here.
 func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
 	inf := pctx.Extensions.Inference
 	if inf == nil || inf.Model == "" {
 		return 0, ""
 	}
 	cl := agent.Identify(pctx.Headers)
-	cp := lifecycle.CompactionSource{Operator: p.windows}.For(ctx, cl, inf.Model, window)
+	cp := p.compactionSource(pctx).For(ctx, cl, inf.Model, window)
 	return cp.Tokens(window), string(cp.Source)
+}
+
+// compactionSource is the library's CompactionSource for this request: the operator's window
+// table and, on a local install only, the plugin's store for learned points and the user's Claude
+// Code settings.
+func (p *ContextGuru) compactionSource(pctx *pipeline.Context) lifecycle.CompactionSource {
+	provider, _ := dialectFor(pctx.Path)
+	src := lifecycle.CompactionSource{Operator: p.windows}
+	if p.localInstall {
+		src.LearnStore = p.store
+		src.Route = lifecycle.LearnRoute(string(provider), pctx.Path)
+	}
+	if p.localInstall && p.claudeReader != nil {
+		src.UserSettings = true
+		src.Settings = compactionpoint.Settings{ClaudeReader: p.claudeReader}
+	}
+	return src
+}
+
+// newClaudeReader is the settings reader of a local install: the process env, the user's home and
+// os.Open. The library does the reading, the file order and the 5-minute gate. It reads the env of
+// the Cortex process, not of a Claude Code session.
+func newClaudeReader() *compactionpoint.ClaudeReader {
+	home, _ := os.UserHomeDir() // no home: the library reads env and managed files only
+	return &compactionpoint.ClaudeReader{Getenv: os.Getenv, Home: home, Open: osOpen}
+}
+
+func osOpen(path string) (fs.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+// cgLearn holds, on pctx, what finishEngine needs to learn the client's compaction point: whether
+// this request is the client's own compaction, and the key under which the library stores it.
+type cgLearn struct {
+	compaction bool
+	key        compactionpoint.LearnKey
+}
+
+const cgLearnStateKey = "context-guru-learn"
+
+// noteLearn keeps the learn key and the compaction flag for finishEngine. body is the request as
+// this plugin received it.
+func (p *ContextGuru) noteLearn(pctx *pipeline.Context, body []byte) {
+	inf := pctx.Extensions.Inference
+	if !p.localInstall || inf == nil || inf.Model == "" {
+		return
+	}
+	provider, _ := dialectFor(pctx.Path)
+	key := compactionpoint.LearnKeyFor(agent.Identify(pctx.Headers), inf.Model, lifecycle.LearnRoute(string(provider), pctx.Path))
+	pipeline.SetState(pctx, cgLearnStateKey, &cgLearn{compaction: agentall.IsClientCompaction(pctx.Headers, body), key: key})
 }
 
 // resolverPricer adapts Cortex's own rate table (pricing.Resolver, the card cortexDispatcher.Price
@@ -259,7 +323,8 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 	if m := pipeline.GetState[cgMode](pctx, cgModeStateKey); m != nil {
 		mode = m.mode
 	}
-	lifecycle.Finish(lifecycle.Fin{
+	learn := pipeline.GetState[cgLearn](pctx, cgLearnStateKey)
+	fin := lifecycle.Fin{
 		Store:       p.store,
 		Mode:        mode,
 		Session:     th.session,
@@ -270,5 +335,11 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 		RatioBytes:  ratio.Bytes,
 		Forwarded:   pctx.StatusCode >= 200 && pctx.StatusCode < 300,
 		CacheRead:   cacheRead,
-	})
+	}
+	// Learning also runs under on_error: observe. That is fine: what it learns is the client's own
+	// compaction on a body that Cortex forwarded unchanged. It is not an effect of the discarded rewrite.
+	if learn != nil {
+		fin.Compaction, fin.Learn = learn.compaction, learn.key
+	}
+	lifecycle.Finish(fin)
 }
