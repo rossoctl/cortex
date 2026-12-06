@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -104,6 +105,18 @@ func distinctFold(ws []string) int {
 // apostrophe inside kept, so "Jean-Luc", "Li-Wei" and "O'Neil" are one word each.
 var nameWord = regexp.MustCompile(`[\pL\pM]+(?:['’-][\pL\pM]+)*`)
 
+// apostropheTwins is w, then w with each straight apostrophe made typographic or each typographic
+// one straight, when it holds either: "O'Neil", "O’Neil".
+func apostropheTwins(w string) []string {
+	switch {
+	case strings.Contains(w, "'"):
+		return []string{w, strings.ReplaceAll(w, "'", "’")}
+	case strings.Contains(w, "’"):
+		return []string{w, strings.ReplaceAll(w, "’", "'")}
+	}
+	return []string{w}
+}
+
 // loginWords are what a "login" or "username" field holds when it is a state or a placeholder,
 // not an account: {"type":"login","login":"success"}.
 var loginWords = map[string]bool{"success": true, "successful": true, "failed": true, "failure": true, "error": true,
@@ -185,8 +198,10 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 			// Windows' 8.3 short name ("NICOLA~1") keeps ASCII only, so the pattern is built only
 			// when the first 6 bytes are ASCII: a cut inside a multi-byte letter ("Nicolás") is
 			// invalid UTF-8, which MustCompile would panic on. The user's other rules stay.
-			if len(u) > 6 && isASCII(u[:6]) {
-				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(u[:6])+`~[0-9]`))
+			// Windows drops the spaces and dots first: "Jane Doe" is JANEDO~1, not "Jane D~1".
+			base := strings.NewReplacer(" ", "", ".", "").Replace(u)
+			if (len(u) > 6 || len(base) < len(u)) && len(base) >= 3 && isASCII(base[:min(6, len(base))]) {
+				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(base[:min(6, len(base))])+`~[0-9]`))
 			}
 		}
 	}
@@ -217,8 +232,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		}
 		if cased && unicode.IsUpper(first) && utf8.RuneCountInString(n) >= 2 && utf8.RuneCountInString(n) < minLen {
 			// Too short to replace on its own ("Al", "May", "Bob"), but beside the rest of the
-			// name the other word is the context: "Amy Lee", "Tom Smith" (fullName).
-			short = append(short, n)
+			// name the other word is the context: "Amy Lee", "Tom Smith" (fullName). As stored and
+			// as written in prose, as a longer word is: "AMY LEE" is written "Amy Lee".
+			short = append(short, apostropheTwins(n)...)
+			if p := n[:size] + strings.ToLower(n[size:]); p != n {
+				short = append(short, apostropheTwins(p)...)
+			}
 			continue
 		}
 		if utf8.RuneCountInString(n) < minLen || cased && !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
@@ -229,6 +248,10 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		forms := []string{n}
 		if p := n[:size] + strings.ToLower(n[size:]); p != n {
 			forms = append(forms, p)
+		}
+		// And with the other apostrophe: a name stored "O'Neil" is typed "O’Neil" too.
+		for _, f := range forms {
+			forms = append(forms, apostropheTwins(f)[1:]...)
 		}
 		kept = append(kept, forms...)
 		if wordNames[strings.ToLower(n)] {
@@ -571,6 +594,14 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 		counts["email"]++
 		return "[REDACTED:email]"
 	})
+	// Internal hosts before the names: an account named as an internal domain's label ("corp"
+	// under corp.example) would otherwise take it out of "lab.corp.example", and the host rule
+	// would no longer see the host, so "lab" stayed.
+	for _, p := range []*hostPattern{id.listRe, id.hostRe} {
+		if p != nil {
+			s = replaceHosts(s, p, func(m string) string { counts["host"]++; return id.hostName(m) })
+		}
+	}
 	// An account name with a space first: a home folder ends at the space, so "C:\Users\Jane Doe\"
 	// read by homeRe first left "Doe", and the users rule no longer saw the whole name (from the
 	// review). The others after homeRe, as before: read first, an account named "home" took the
@@ -623,13 +654,10 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	for _, re := range id.shorts {
 		s = re.ReplaceAllStringFunc(s, func(m string) string { counts["user"]++; return id.userName(m) })
 	}
+	// A host name of 8 or more characters is distinctive enough to replace inside a longer word
+	// ("prefixDESKTOP-K4F2TKRPsuffix"), as a user name of that length is.
 	for _, h := range id.hosts {
-		s = replaceWord(s, h, false, func() string { counts["host"]++; return id.hostName(h) })
-	}
-	for _, p := range []*hostPattern{id.listRe, id.hostRe} {
-		if p != nil {
-			s = replaceHosts(s, p, func(m string) string { counts["host"]++; return id.hostName(m) })
-		}
+		s = replaceWord(s, h, len(h) >= 8, func() string { counts["host"]++; return id.hostName(h) })
 	}
 	return s
 }
@@ -789,18 +817,43 @@ func escapeLetter(s string, i int) bool {
 // replaceWord replaces each case-insensitive occurrence of w in s through f: anywhere when
 // anywhere is set, else only where no letter or digit adjoins it (an escape's letter before it
 // does not count: "\nbob").
+//
+// A word with a letter beyond ASCII is matched with Unicode's case folding ("Élodie", "éLODIE").
+// The SSE stream's end, "[DONE]", is never replaced: an account named "done" must not break a
+// replay of the stream.
 func replaceWord(s, w string, anywhere bool, f func() string) string {
-	lw, ls := asciiLower(w), asciiLower(s) // ASCII only, so ls keeps s's byte offsets
+	var next func(from int) (int, int)
+	if isASCII(w) {
+		lw, ls := asciiLower(w), asciiLower(s) // ASCII only, so ls keeps s's byte offsets
+		next = func(from int) (int, int) {
+			k := strings.Index(ls[from:], lw)
+			if k < 0 {
+				return -1, -1
+			}
+			return from + k, from + k + len(lw)
+		}
+	} else {
+		re := foldedWord(w)
+		next = func(from int) (int, int) {
+			m := re.FindStringIndex(s[from:])
+			if m == nil {
+				return -1, -1
+			}
+			return from + m[0], from + m[1]
+		}
+	}
 	var b strings.Builder
 	last := 0
-	for from := 0; ; {
-		k := strings.Index(ls[from:], lw)
-		if k < 0 {
+	for from := 0; from <= len(s); {
+		i, j := next(from)
+		if i < 0 {
 			break
 		}
-		i, j := from+k, from+k+len(lw)
 		from = j
 		if !anywhere && (i > 0 && isAlnum(s[i-1]) && !escapeLetter(s, i-1) || j < len(s) && isAlnum(s[j])) {
+			continue
+		}
+		if i > 0 && s[i-1] == '[' && j < len(s) && s[j] == ']' && s[i:j] == "DONE" {
 			continue
 		}
 		b.WriteString(s[last:i])
@@ -812,6 +865,18 @@ func replaceWord(s, w string, anywhere bool, f func() string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// foldedWords caches foldedWord's patterns: replaceWord runs on every string of a body.
+var foldedWords sync.Map // string -> *regexp.Regexp
+
+// foldedWord is a case-insensitive pattern for w, with Unicode's case folding.
+func foldedWord(w string) *regexp.Regexp {
+	if re, ok := foldedWords.Load(w); ok {
+		return re.(*regexp.Regexp)
+	}
+	re, _ := foldedWords.LoadOrStore(w, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(w)))
+	return re.(*regexp.Regexp)
 }
 
 // replaceExactWord replaces w where it is written exactly so, as a whole word (an escape's
