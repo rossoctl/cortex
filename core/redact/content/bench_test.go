@@ -2,6 +2,7 @@ package content
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,11 @@ import (
 // 8n bytes on the same machine, as TestSearchDoc_RenderIsLinearInALongLine does (#2176). A
 // linear rule takes about 8 times as long at 8n; a quadratic one, 64. The bound, 24, is far from
 // both, so a loaded runner does not fail a linear rule and a quadratic one cannot pass. See
-// growth for how the two sizes are timed.
+// growth for how the two sizes are timed: by the thread's own CPU work, so the time a loaded
+// machine keeps the test waiting for a CPU does not count.
+//
+// THE CLOSEST CASE is "cookie lists", at about x16: it is linear (x14 for 16 times the input from
+// 64 KiB on), but its 8 KiB input, two lines, costs less per byte than the larger ones.
 //
 // n IS 8 KiB, not the 16 KiB it was, and not the 64 KiB it was before that: the ratio the test
 // checks is the same at any size, and each halving takes about 30s off this test under CI's
@@ -140,19 +145,28 @@ const (
 // in turn lets both see the same load, where timing one five times and then the other would let
 // a burst of load land on one size only (#2176). No retries: a ratio over the bound fails.
 //
+// THE RATIO IS OF THE THREAD'S OWN CPU WORK (threadWork), not of the wall clock: the time a
+// loaded machine keeps the test waiting for a CPU does not count, and that time is what failed a
+// linear rule on a busy laptop or runner. The test holds its thread while it measures, and the
+// redactor runs on the caller's goroutine only. The wall times are still returned, for the log.
+//
 // A CALL TOO QUICK FOR THE CLOCK is repeated: Windows' clock moves in steps of 0.5 ms to 15.6 ms,
 // so a 16 KiB input there times as 0s. Each sample runs its call as many times as make it last
-// sampleFor's time, and counts the time per call. The ratio is of times per call, so a call
-// repeated at one size and not the other compares the same thing.
+// sampleFor's time on the wall clock, and counts the work per call. The ratio is of work per
+// call, so a call repeated at one size and not the other compares the same thing.
 func growth(small, large func()) (ds, dl time.Duration, ratio float64) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	least := sampleFor(clockStep())
-	ns, ds := callsFor(small, least) // the first sample of each
-	nl, dl := callsFor(large, least)
+	ns, ds, ws := callsFor(small, least) // the first sample of each
+	nl, dl, wl := callsFor(large, least)
 	for range 4 {
-		ds = min(ds, perCall(small, ns))
-		dl = min(dl, perCall(large, nl))
+		d, w := perCall(small, ns)
+		ds, ws = min(ds, d), min(ws, w)
+		d, w = perCall(large, nl)
+		dl, wl = min(dl, d), min(wl, w)
 	}
-	return ds, dl, float64(dl) / float64(max(ds, time.Nanosecond))
+	return ds, dl, float64(wl) / float64(max(ws, 1))
 }
 
 // minSample is how long one timed sample lasts at least, on a fine clock.
@@ -198,23 +212,27 @@ func clockStep() time.Duration {
 }
 
 // callsFor is how many calls of f last least, 1 for a slow call and doubled until enough for a
-// quick one, and the time per call of the last try, which is a sample of n calls.
-func callsFor(f func(), least time.Duration) (n int, took time.Duration) {
+// quick one, and the time and work per call of the last try, which is a sample of n calls.
+func callsFor(f func(), least time.Duration) (n int, took time.Duration, work int64) {
 	for n = 1; ; n *= 2 {
-		if took = perCall(f, n); took*time.Duration(n) >= least || n >= 1<<20 {
-			return n, took
+		if took, work = perCall(f, n); took*time.Duration(n) >= least || n >= 1<<20 {
+			return n, took, work
 		}
 	}
 }
 
-// perCall runs f n times and returns the time per call.
-func perCall(f func(), n int) time.Duration {
-	start := time.Now()
+// perCall runs f n times and returns the wall time and the thread's work per call.
+func perCall(f func(), n int) (time.Duration, int64) {
+	start, w0 := time.Now(), threadWork()
 	for range n {
 		f()
 	}
-	return time.Since(start) / time.Duration(n) // timing: measures how the cost scales with the input size
+	w := threadWork() - w0
+	return time.Since(start) / time.Duration(n), w / int64(n) // timing: measures how the cost scales with the input size
 }
+
+// wallWork is the wall clock in nanoseconds, where no thread CPU clock can be read.
+func wallWork() int64 { return time.Now().UnixNano() }
 
 // Benchmarks: raw bodies redacted whole, as text. Each reports its throughput (MB/s).
 
