@@ -308,12 +308,15 @@ A listed client's name is labelled, not replaced: to also replace it in the expo
   matches, and a zero-width space or soft hyphen inside a word is ignored. A phrase of two
   characters, such as a client named `HP`, matches only as written. One of one character is
   ignored.
+- **JSON is also read decoded**, so a marking or a name written with escapes (`\u0026` for `&`,
+  an escaped accented capital, an escaped zero-width space) still matches.
 - **A streamed response is also read as its deltas joined**, so a phrase that the model sent
-  across events still matches.
+  across events still matches. Each choice, content block and tool call is joined on its own.
 - **The gateway is the host the call was sent to.** A call with no recorded host is outside. A
   name entry approves itself and the hosts under it, and an address entry only that address. An
   entry with no dot, such as `com`, is ignored with a warning. The entry that approved a call is
-  kept in `cortex.gateway`, so a receiver can check it again.
+  kept in `cortex.gateway`, so a receiver can check it again. It is not redacted: an entry that
+  is also in `redact-terms.txt` still shows there in a redacted export.
 - **Not read:** images, audio and documents (a marking inside a PDF or an image), text encoded
   some other way (base64), the request's path and query, and look-alike letters from another
   script. A call whose content was not captured is checked for its gateway only.

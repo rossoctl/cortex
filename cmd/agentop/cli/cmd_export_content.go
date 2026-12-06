@@ -388,10 +388,17 @@ func printExportLabels(w io.Writer, l apiclient.ExportLabels) {
 		}
 		return
 	}
-	fmt.Fprintf(w, "  %d labelled sessions:\n", n)
+	if n == 1 {
+		fmt.Fprintln(w, "  1 labelled session:")
+	} else {
+		fmt.Fprintf(w, "  %d labelled sessions:\n", n)
+	}
 	ids := slices.Sorted(maps.Keys(l.Sessions))
 	for _, id := range ids {
-		fmt.Fprintf(w, "    %s  %s\n", id, strings.Join(l.Sessions[id], ", "))
+		// A session id is the client's text, and an import takes it from a transcript as written:
+		// a control character in it is shown as U+FFFD here, never sent to the terminal. The file
+		// keeps it as it is.
+		fmt.Fprintf(w, "    %s  %s\n", sanitizeCell(id), strings.Join(l.Sessions[id], ", "))
 	}
 	if l.Truncated || n > len(ids) {
 		fmt.Fprintf(w, "    and %d more; every line's labels are in the file (cortex.labels)\n", n-len(ids))

@@ -390,7 +390,7 @@ func (id *identity) applyBody(b []byte, counts map[string]int) []byte {
 	// Two block passes. The first runs the JSON fields' rules on a tool call's arguments, whole,
 	// so a "username" or a "path_with_namespace" cut across deltas goes. A field rule replaces a
 	// whole value with markers, so the rest of the arguments is kept as written (an escape such
-	// as 京 included) and the result maps back to the deltas. The second runs the text rules,
+	// as \u4eac included) and the result maps back to the deltas. The second runs the text rules,
 	// as on every block.
 	b = content.MapSSEBlocks(b, func(text string, isJSON bool) (string, func()) {
 		if !isJSON {

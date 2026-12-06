@@ -78,11 +78,12 @@ type Cortex struct {
 	ResponseTruncated bool `json:"responseTruncated,omitempty"`
 	// Raw is true when the line was exported unredacted (C18).
 	Raw bool `json:"raw,omitempty"`
-	// Labels are the label checks this call failed (labels.go): "outside-gateway",
-	// "confidential-marker", "client-name". Never what matched. Absent when none did.
+	// Labels are the call's labels (labels.go): "outside-gateway", "confidential-marker",
+	// "client-name", "imported", "truncated". Never what matched. Absent when none applies.
 	Labels []string `json:"labels,omitempty"`
-	// Gateway is the host the call went to when it is one of the approved gateways, unredacted, so
-	// a receiver can check it again. Absent when the gateway check is off or the host is outside.
+	// Gateway is the gateways-list entry that approved the call's host: the entry, never the host
+	// (a host under a listed domain can name a project). It is not redacted, so a receiver can
+	// check it again. Absent when the gateway check is off or the host is outside.
 	Gateway string `json:"gateway,omitempty"`
 }
 
