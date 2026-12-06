@@ -37,6 +37,7 @@ holds the repo-level pieces; this file is the index.
 | Apply policy to agent traffic in praxis mode | [`praxis-policy.md`](praxis-policy.md) |
 | Measure traffic — tokens, latency, errors — **without content** | [`session-export.md`](session-export.md) |
 | Keep prompts, completions and tool results as files — **with content** | [`session-dump.md`](session-dump.md) |
+| Export a session's model calls with their content, redacted, to replay or benchmark | [`content-export.md`](content-export.md) |
 
 ## Reference
 
