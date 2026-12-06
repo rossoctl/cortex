@@ -149,15 +149,20 @@ func fillText(s string) (string, int) {
 
 // trailersStart is where the sections Claude Code adds after the last file begin in block, or
 // len(block). They are taken from the end, each only when its own one line is all that follows it
-// (beside the sections already taken), so a file's own heading of the same words is not one.
+// (beside the sections already taken), and each at most once: Claude Code adds one of each, so a
+// file's own heading of the same words, even as its last lines, is not one (from the review).
 func trailersStart(block string) int {
 	end := len(block)
+	taken := make([]bool, len(trailers))
 	for found := true; found; {
 		found = false
-		for _, t := range trailers {
+		for i, t := range trailers {
+			if taken[i] {
+				continue
+			}
 			k := strings.LastIndex(block[:end], t)
 			if k >= 0 && !strings.Contains(strings.TrimSpace(block[k+len(t):end]), "\n") {
-				end, found = k, true
+				end, found, taken[i] = k, true, true
 			}
 		}
 	}

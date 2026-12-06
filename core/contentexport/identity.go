@@ -169,9 +169,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 			return nil, err
 		}
 	}
-	id.terms = newTermMatcher(append(slices.Clone(c.Terms), listedTerms...), warnTerms)
-	id.people = newNameMatcher(append(slices.Clone(c.People), listedNames...),
-		func(msg string) { slog.Warn("contentexport: " + msg) })
+	terms, people := append(slices.Clone(c.Terms), listedTerms...), append(slices.Clone(c.People), listedNames...)
+	if err := checkFormCounts(people, terms); err != nil {
+		return nil, err
+	}
+	id.terms = newTermMatcher(terms, warnTerms)
+	id.people = newNameMatcher(people, func(msg string) { slog.Warn("contentexport: " + msg) })
 	users := c.Users
 	if len(users) == 0 {
 		users = localUsers()
