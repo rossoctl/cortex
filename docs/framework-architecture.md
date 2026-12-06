@@ -814,7 +814,7 @@ blocks.
 
 An identity source can tell the forward proxy who sent each request on a
 connection. Today the only source is the moca driver in
-[`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md). The source
+[`cmd/cortex/internal/vmcontrol`](../cmd/cortex/internal/vmcontrol/CLAUDE.md). The source
 attaches a `pipeline.Binding` to the request context of the connection with
 `pipeline.WithBinding`. Only a trusted identity source attaches a binding.
 

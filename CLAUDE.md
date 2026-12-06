@@ -90,7 +90,7 @@ Read the file before you change code in its directory:
 | File | Covers |
 |---|---|
 | [`core/plugins/CLAUDE.md`](core/plugins/CLAUDE.md) | Inbound JWT validation, outbound token exchange, route resolver, credential files |
-| [`core/listener/vmcontrol/CLAUDE.md`](core/listener/vmcontrol/CLAUDE.md) | The MOCA SBX VM control channel |
+| [`cmd/cortex/internal/vmcontrol/CLAUDE.md`](cmd/cortex/internal/vmcontrol/CLAUDE.md) | The MOCA SBX VM control channel |
 | [`deploy/proxy-init/CLAUDE.md`](deploy/proxy-init/CLAUDE.md) | `init-iptables.sh` |
 | [`.github/CLAUDE.md`](.github/CLAUDE.md) | CI workflows, container images, release binaries |
 
@@ -100,7 +100,7 @@ Read the file before you change code in its directory:
   behind `//go:build include_plugin_<name>`. A build with no `-tags` rejects every config.
   Tag sets come from [`scripts/profile-tags`](scripts/profile-tags/).
   A profile can also carry a driver, `include_driver_<name>`, for one host's control
-  protocol: `hostegress` alone carries `moca` ([`core/listener/vmcontrol`](core/listener/vmcontrol/CLAUDE.md)).
+  protocol: `hostegress` alone carries `moca` ([`cmd/cortex/internal/vmcontrol`](cmd/cortex/internal/vmcontrol/CLAUDE.md)).
 - **Plugin contracts** are in [`docs/plugin-reference.md`](docs/plugin-reference.md). Read it
   before you add or change a plugin: body capabilities (`WritesResponseBody` controls SSE
   streaming), `MetricsProvider` forwarding through `configuredPlugin`, and `IsAction`

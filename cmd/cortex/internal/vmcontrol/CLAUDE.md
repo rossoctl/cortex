@@ -1,6 +1,6 @@
-# core/listener/vmcontrol — agent notes
+# cmd/cortex/internal/vmcontrol — agent notes
 
-Loaded by Claude Code when you read a file in this directory. The repo-wide rules are in the root [`CLAUDE.md`](../../../CLAUDE.md).
+Loaded by Claude Code when you read a file in this directory. The repo-wide rules are in the root [`CLAUDE.md`](../../../../CLAUDE.md).
 
 ## MOCA SBX VM control channel
 
@@ -20,7 +20,7 @@ and ignores the variables below. To run `cmd/cortex`'s driver tests:
 from `cmd/cortex`. With `MOCA_EGRESS_CONTROL_SOCK`, `MOCA_EGRESS_CONTROL_UIDS`
 and `MOCA_EGRESS_ALLOW` set, that build needs no `--config`: it starts from
 `cmd/cortex/hostegress.yaml` (see
-[`cmd/README.md`](../../../cmd/README.md#configuration)). It warns at startup
+[`cmd/README.md`](../../../../cmd/README.md#configuration)). It warns at startup
 naming each `MOCA_EGRESS_` variable it finds set but does not read.
 
 **Environment (env-only for now — the conformance harness's channel; operator
@@ -77,7 +77,7 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
 
 - One `forwardproxy.Server` — one pipeline, one session store — serves every
   VM listener. Identity flows through one `pipeline.Binding` (see
-  [framework-architecture §8b](../../../docs/framework-architecture.md#8b-connection-identity-binding-and-caller)).
+  [framework-architecture §8b](../../../../docs/framework-architecture.md#8b-connection-identity-binding-and-caller)).
   The driver's `vmBinding` implements it. `vmBinding.ServeHTTP` attaches it
   to each request with `pipeline.WithBinding`. The forward proxy calls
   `Admit` once for each plain request, CONNECT and decrypted request. `Admit`

@@ -90,7 +90,7 @@ an error never prints a CIDR value. A credential setting without
 #2088. With the socket set, `listener.egress_guard.enabled` must be true. It
 warns at startup naming any other `MOCA_EGRESS_` variable that is set, since
 this config reads none of them. The VM control channel's notes
-([`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md)) give the
+([`cmd/cortex/internal/vmcontrol`](../cmd/cortex/internal/vmcontrol/CLAUDE.md)) give the
 full rules.
 
 Every `cortex` build sends systemd `READY=1` once it serves, when
@@ -183,7 +183,7 @@ local single-host setups typically pin them all to `127.0.0.1`. `cortex
 `hostegress` is `cortex` built with the `hostegress` profile: the shared egress
 proxy on a MOCA host. It is the one build that links the moca driver
 (`include_driver_moca`), the VM control channel that
-[`core/listener/vmcontrol`](../core/listener/vmcontrol/CLAUDE.md) describes, and
+[`cmd/cortex/internal/vmcontrol`](../cmd/cortex/internal/vmcontrol/CLAUDE.md) describes, and
 it carries `static-inject`. CI builds and tests it, and runs moca's egress
 conformance suite against it (see
 [`scripts/moca-conformance/`](../scripts/moca-conformance/));

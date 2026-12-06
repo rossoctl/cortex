@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/cmd/agentop/cli"
+	"github.com/rossoctl/cortex/cmd/cortex/internal/vmcontrol"
 	"github.com/rossoctl/cortex/core/listener/egressallow"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/listener/forwardproxy"
-	"github.com/rossoctl/cortex/core/listener/vmcontrol"
 )
 
 // The MOCA SBX VM control channel (#1477), configured env-only: the conformance
