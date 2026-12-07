@@ -148,22 +148,17 @@ func fillText(s string) (string, int) {
 }
 
 // trailersStart is where the sections Claude Code adds after the last file begin in block, or
-// len(block). They are taken from the end, each only when its own one line is all that follows it
-// (beside the sections already taken), and each at most once: Claude Code adds one of each, so a
-// file's own heading of the same words, even as its last lines, is not one (from the review).
+// len(block). They are taken from the end in the reverse of their order in trailers, the order
+// Claude Code writes them in, each only when its own one line is all that follows it (beside the
+// sections already taken), and each at most once: Claude Code adds one of each, so a file's own
+// heading of the same words is not one (from the review). A relevance-note line before the date
+// section is the file's: Claude Code writes the note after the date (from the review of #2413).
 func trailersStart(block string) int {
 	end := len(block)
-	taken := make([]bool, len(trailers))
-	for found := true; found; {
-		found = false
-		for i, t := range trailers {
-			if taken[i] {
-				continue
-			}
-			k := strings.LastIndex(block[:end], t)
-			if k >= 0 && !strings.Contains(strings.TrimSpace(block[k+len(t):end]), "\n") {
-				end, found, taken[i] = k, true, true
-			}
+	for i := len(trailers) - 1; i >= 0; i-- {
+		k := strings.LastIndex(block[:end], trailers[i])
+		if k >= 0 && !strings.Contains(strings.TrimSpace(block[k+len(trailers[i]):end]), "\n") {
+			end = k
 		}
 	}
 	return end

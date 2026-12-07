@@ -120,6 +120,32 @@ func TestContentExport_AnUnreadableListIsNamed(t *testing.T) {
 	}
 }
 
+// A list entry the export refuses (one with too many forms) is said, by its place in the list and
+// what to do, not as "archive read failed", and its text is not sent (from the review of #2413).
+func TestContentExport_ARefusedEntryIsSaid(t *testing.T) {
+	// Apostrophes in every part, and a part that starts with a combining mark: its forms cannot
+	// be grouped, so they pass the bound however they are counted.
+	entry := strings.TrimSpace(strings.Repeat("Qu'a "+string(rune(0x301))+"Lark'a ", 4))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "redact-names.txt"), []byte("Dana Levi\n"+entry+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts := contentExportServerWithLists(t, dir)
+	resp, err := http.Get(ts.URL + "/v1/content-export?session=s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct{ Error string }
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(body.Error, "names entry 2") ||
+		!strings.Contains(body.Error, "fewer parts") || strings.Contains(body.Error, "Lark") {
+		t.Errorf("status %d, error %q: want a 500 naming entry 2 and what to do, not the entry", resp.StatusCode, body.Error)
+	}
+}
+
 func mustJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
