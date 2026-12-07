@@ -8,9 +8,7 @@
 #
 # It does not rerun:
 # - a run where a job failed for a different reason. A real failure needs a fix.
-# - a run with no automatic rerun left (.github/scripts/ci_unacquired.sh holds the limit,
-#   which main-failure-report.yaml reads too, so it reports only when no rerun
-#   is coming).
+# - a run with no automatic rerun left (MAX_ATTEMPT in .github/scripts/ci_unacquired.sh).
 # - a PR run that a newer run of the same branch replaced. A rerun of the old run
 #   joins the PR's concurrency group in ci.yaml, and cancels the newer run.
 name: CI rerun unacquired jobs
@@ -65,11 +63,43 @@ jobs:
             fi
           fi
           verdict=$(sh .github/scripts/ci_unacquired.sh "$REPO" "$RUN_ID" "$ATTEMPT")
-          case "$verdict" in
-          rerun) ;;
-          exhausted) echo "Every failed job got no runner, and no automatic rerun is left."; exit 0 ;;
-          failed) echo "A job failed for a different reason. No rerun."; exit 0 ;;
-          *) echo "No failed job got no runner. No rerun."; exit 0 ;;
-          esac
+          [ "$verdict" = rerun ] || { echo "Verdict: $verdict. No rerun."; exit 0; }
           echo "Every failed job got no runner. Rerunning the failed jobs of run $RUN_ID."
           gh run rerun "$RUN_ID" -R "$REPO" --failed
+
+  # main-failure-report.yaml stays quiet on a rerun verdict and leaves the red
+  # main to this workflow, so a failed rerun of a main run is reported here. No
+  # checkout: a failed checkout is one of the failures it reports.
+  report:
+    name: Report a main run that was not rerun
+    needs: rerun
+    if: >-
+      (failure() || cancelled()) &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The report's group, so the two never open two issues.
+    concurrency:
+      group: main-failure-report
+      cancel-in-progress: false
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: Main branch CI failed
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      RERUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # The issue lookup follows main-failure-report.yaml's.
+      - name: Comment on or open the issue
+        run: |
+          set -euo pipefail
+          body="A run on main failed (CI): ${RUN_URL} The rerun workflow failed while handling it, so no automatic rerun is coming: ${RERUN_URL}"
+          n=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --limit 1000 \
+            --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // ""')
+          if [ -n "${n:-}" ]; then
+            gh issue comment "$n" --repo "${GITHUB_REPOSITORY}" --body "$body"
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" --body "$body"
+          fi
