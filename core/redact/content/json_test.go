@@ -513,8 +513,8 @@ func sameShape(a, b any, key string) bool {
 // BenchmarkJSONImage40MB measures the speed itself.
 func TestJSON_ImageBodyIsLinear(t *testing.T) {
 	small, large := []byte(randomImageJSON(2500<<10)), []byte(randomImageJSON(20000<<10))
-	ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) })
-	t.Logf("image body: %v at 2.5 MB, %v at 20 MB (x%.1f)", ds, dl, ratio)
+	ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) }, len(small), len(large), 8)
+	t.Logf("image body: %v at 2.5 MB, %v at 20 MB (x%.1f; raw x%.1f)", ds, dl, ratio, raw(ratio, len(small), len(large), 8))
 	if ratio > maxGrowth {
 		t.Errorf("image body: %v at 2.5 MB but %v at 20 MB, x%.1f for 8 times the input: not linear", ds, dl, ratio)
 	}

@@ -381,8 +381,8 @@ func TestForges_LinearOnNearURLs(t *testing.T) {
 	id := identityFor(t, nil, IdentityConfig{HostSuffixes: []string{}})
 	small := []byte(strings.Repeat("github.com:1", 16<<10/12))
 	large := []byte(strings.Repeat("github.com:1", 64<<10/12))
-	ws, wl, ratio := workGrowth(func() { id.apply(small, map[string]int{}) }, func() { id.apply(large, map[string]int{}) })
-	t.Logf("work %d at %d bytes, %d at %d (x%.1f)", ws, len(small), wl, len(large), ratio)
+	ws, wl, ratio := workGrowth(func() { id.apply(small, map[string]int{}) }, func() { id.apply(large, map[string]int{}) }, len(small), len(large), 4)
+	t.Logf("work %d at %d bytes, %d at %d (x%.1f for 4 times the input; raw x%.1f)", ws, len(small), wl, len(large), ratio, float64(wl)/float64(max(ws, 1)))
 	if ratio > 12 {
 		t.Errorf("4x the input took x%.1f the work (%d against %d): not linear", ratio, wl, ws)
 	}

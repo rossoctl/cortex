@@ -9,8 +9,10 @@ import (
 // call of each and large's over small's, as content's growth does (#2176): the work of the test's
 // own thread, held while it measures, so the time a loaded machine keeps it waiting for a CPU
 // does not count. A call too quick for the clock is repeated, as many times as make a sample last
-// 20 ms or 4 steps of the clock, whichever is longer.
-func workGrowth(small, large func()) (ws, wl int64, ratio float64) {
+// 20 ms or 4 steps of the clock, whichever is longer. The ratio is normalized to nominal times the
+// input, bl over bs bytes, as content's growth is: an input cut to whole pieces is judged on what
+// it really grew by.
+func workGrowth(small, large func(), bs, bl int, nominal float64) (ws, wl int64, ratio float64) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	least := max(20*time.Millisecond, 4*clockStep())
@@ -20,7 +22,7 @@ func workGrowth(small, large func()) (ws, wl int64, ratio float64) {
 		ws = min(ws, workPerCall(small, ns))
 		wl = min(wl, workPerCall(large, nl))
 	}
-	return ws, wl, float64(wl) / float64(max(ws, 1))
+	return ws, wl, float64(wl) / float64(max(ws, 1)) * nominal * float64(max(bs, 1)) / float64(max(bl, 1))
 }
 
 // workCalls is how many calls of f last least on the wall clock, doubled from 1, and the work per
