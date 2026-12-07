@@ -125,7 +125,9 @@ func shownViews(s string) []string {
 // skipEscapes returns s as a cleaner shows it that drops its escapes, and for each byte of the
 // result its offset in s; a nil map when there were none. With whole, every escape sequence
 // escapeAt reads goes whole, by ESC or by a C1 control, and any other C1 control alone. Without,
-// a C1 control goes alone, its parameters kept, and a 7-bit CSI or OSC whole.
+// a C1 control goes alone, its parameters kept, and a 7-bit CSI or OSC whole. Either way the
+// format characters and combining marks go too, as skipInvisible drops them: from the re-review
+// of #2425, a key split by a C1 escape and by a zero-width space was whole in neither read.
 func skipEscapes(s string, whole bool) (string, []int) {
 	var out []byte
 	var at []int
@@ -148,9 +150,17 @@ func skipEscapes(s string, whole bool) (string, []int) {
 			i += n
 			continue
 		}
-		out = append(out, s[i])
-		at = append(at, i)
-		i++
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			skipped = true
+			i += size
+			continue
+		}
+		for k := 0; k < size; k++ {
+			out = append(out, s[i+k])
+			at = append(at, i+k)
+		}
+		i += size
 	}
 	if !skipped {
 		return s, nil

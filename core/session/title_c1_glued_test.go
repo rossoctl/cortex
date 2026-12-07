@@ -19,6 +19,8 @@ func TestSanitizeTitle_LaterEscapeGaps(t *testing.T) {
 		{"ghp_" + half + "\u009b1m" + half[:9] + "\x1b[0m" + half[:9], half[:12]},
 		{"ghp_" + half + "\u009d0;t\u009c" + half, half[:12]},
 		{"ghp_" + half + "\u009d0;t\x07" + half, half[:12]},
+		// From the re-review of #2425: a C1 CSI and a zero-width space in one key.
+		{"fix ghp_" + half + "\u009b1m" + half[:9] + "​" + half[:9] + " now", half[:12]},
 	} {
 		if got := sanitizeTitle(c.in); strings.Contains(got, c.secret) {
 			t.Errorf("sanitizeTitle(%q) = %q, the secret stays", c.in, got)

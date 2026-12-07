@@ -42,8 +42,21 @@ func TestStringSkipping_AC1CSIInsideAKey(t *testing.T) {
 			t.Errorf("StringSkipping(%q) = %q, the key stays", in, got)
 		}
 	}
+	// From the re-review of #2425: a key split by a C1 escape and also by a format character or
+	// a combining mark. A cleaner that drops invisible characters shows each whole.
+	for _, in := range []string{
+		"ghp_" + half + "\u009b1m" + nine + "​" + nine,
+		"ghp_" + half + "\u009b1m" + nine + "­" + nine,
+		"ghp_" + half + "\u009b1m" + nine + "́" + nine,
+		"ghp_" + half + "\u009d0;t\u009c" + nine + "​" + nine,
+	} {
+		if got, _ := r.StringSkipping(in); strings.Contains(got, half[:12]) {
+			t.Errorf("StringSkipping(%q) = %q, the key stays", in, got)
+		}
+	}
 	// Text with a C1 CSI or string sequence and no key is kept.
 	for _, in := range []string{"fix \u009b1mthe store\u009b0m today", "\u009b1gHello world",
+		"fix \u009b1mcafé to​day", "\u009b1msoft­hyphen\u009b0m",
 		"title \u009d0;the store\u009c and \x1b[1mmore\x1b[0m", "\u0090q\u009cplain text \u009b0m"} {
 		if got, _ := r.StringSkipping(in); got != in {
 			t.Errorf("StringSkipping(%q) = %q, want it unchanged", in, got)
