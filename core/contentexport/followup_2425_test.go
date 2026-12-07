@@ -115,6 +115,22 @@ func TestIdentity_AHexAccountAfterAPseudonymPrefixIsReplaced(t *testing.T) {
 	}
 }
 
+// A name whose forms cannot be grouped is matched by its forms written out, never left out:
+// here the composed spelling that a grouped pattern missed (from the review of #2425), through
+// the export's rules.
+func TestNames_AnUngroupableNameIsStillMatched(t *testing.T) {
+	marks := string(rune(0x316)) + " " + string(rune(0x301))
+	idn := identityFor(t, nil, IdentityConfig{People: []string{"Dana " + marks}})
+	for _, in := range []string{
+		`{"t":"ask Dan` + string(rune(0xe1)) + string(rune(0x316)) + ` today"}`,
+		`{"t":"ask Dana` + string(rune(0x316)) + string(rune(0x301)) + ` today"}`,
+	} {
+		if got := string(idn.apply([]byte(in), map[string]int{})); strings.Contains(got, "Dan") {
+			t.Errorf("%+q -> %+q, the name stays", in, got)
+		}
+	}
+}
+
 // madeUpNames are n made-up three-part names; with apostrophe, the first and last parts have
 // one, so both the joined and the "Last, First" templates start with a part's apostrophe forms.
 func madeUpNames(n int, apostrophe bool) []string {

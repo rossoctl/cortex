@@ -346,6 +346,12 @@ func (t formTemplate) groupable() bool {
 			if a == "" {
 				continue
 			}
+			// A piece of combining marks alone ("̖") lets normalization reach through it
+			// to the pieces on both sides, which the pairs below never compare: NFC composes
+			// "Dana" + U+0316 + U+0301 into "Daná" + U+0316 (from the review of #2425).
+			if i > 0 && (norm.NFC.FirstBoundaryInString(a) < 0 || norm.NFD.FirstBoundaryInString(a) < 0) {
+				return false
+			}
 			for j := i + 1; j < len(t); j++ {
 				for _, b := range t[j] {
 					if b == "" {

@@ -139,6 +139,9 @@ var diffCorpus = []string{
 	"O'Neil D'Arcy Ma'ya Lo'ra", "Jean-Luc Picard", "Seán Ó'Briain", "José O'Neil", "D'o'r Levi",
 	"Levi, Dana", "O'Neil, Rose", "Dana Levi Cohen", "a b'c", "Al Bo", "Ro Ot", "Ad Min", "Qu'a ́Qu'a",
 	"Zoë D’Arcy-Smith", "ma'ya o'neil",
+	// From the review of #2425: parts that are combining marks alone. NFC composes the "a" with
+	// U+0301 across U+0316, a part away.
+	"Dana " + string(rune(0x316)) + " " + string(rune(0x301)),
 }
 
 func TestNames_GroupedPatternsMatchExactlyTheWrittenOutForms(t *testing.T) {
