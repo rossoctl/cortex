@@ -413,11 +413,11 @@ var (
 	// ("/home/bob and the rest") is not taken for the folder's name. From the review of #2425: a
 	// prompt's ">" right after the name ends it too ("PS C:\Users\John Smith>"), and a space may be
 	// escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON. Words joined by escaped
-	// or encoded spaces alone (group 4) need no separator after them: such a space is only ever
-	// inside a path ("cd /c/Users/John\ Smith"). Group 5 is a name of one word.
+	// or encoded spaces alone (group 4, any number of them) need no separator after them: such a
+	// space is only ever inside a path ("cd /c/Users/John\ Smith"). Group 5 is a name of one word.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
 		`(?:(` + homeWord + `(?:` + homeSpace + homeWord + `){1,3})(\\|/|%5c|%2f|>)` +
-		`|(` + homeWord + `(?:` + pathSpace + homeWord + `){1,3})|(` + homeWord + `))`)
+		`|(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
 	homeSpaces = regexp.MustCompile(homeSpace)
 	// pathTail is the rest of a name after a backslash that group 3 took for a separator, where
@@ -634,7 +634,7 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	var early map[string]bool
 	for _, u := range id.users {
 		if strings.IndexFunc(u, unicode.IsSpace) >= 0 {
-			s = replaceWord(s, u, len(u) >= 8, id.wrote, func() string { counts["user"]++; return id.userName(u) })
+			s = replaceSpacedWord(s, u, len(u) >= 8, id.wrote, func() string { counts["user"]++; return id.userName(u) })
 			if early == nil {
 				early = map[string]bool{}
 			}
@@ -716,9 +716,14 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		switch {
 		case m[4] >= 0: // spaced, its separator left for the next match
 			end = m[5]
-			// Elsewhere a backslash that begins an escaped space is in the name (from the
-			// re-review of #2425: "/c/Users/Ann\ Mary\ Lee" kept Lee).
-			if s[m[6]] == '\\' && !windows {
+			switch {
+			case windows: // a backslash ends the name, as below
+				if i := strings.IndexByte(s[m[4]:end], '\\'); i >= 0 {
+					end = m[4] + i
+				}
+			case s[m[6]] == '\\':
+				// Elsewhere a backslash that begins an escaped space is in the name (from the
+				// re-review of #2425: "/c/Users/Ann\ Mary\ Lee" kept Lee).
 				end += len(pathTail.FindString(s[end:]))
 			}
 			name = homeSpaces.ReplaceAllString(s[m[4]:end], " ")
@@ -992,6 +997,41 @@ func replaceWord(s, w string, anywhere bool, wrote func(string) bool, f func() s
 			return from + m[0], from + m[1]
 		}
 	}
+	return replaceFound(s, next, anywhere, wrote, f)
+}
+
+// replaceSpacedWord is replaceWord for a name of several words, each space in it written in any
+// spelling a home folder's name has ("Ann\ Mary Lee", "Ann%20Mary%20Lee"), so a configured
+// account is replaced whole however a path spells it (from the re-review of #2425).
+func replaceSpacedWord(s, w string, anywhere bool, wrote func(string) bool, f func() string) string {
+	re := spacedWord(w)
+	return replaceFound(s, func(from int) (int, int) {
+		m := re.FindStringIndex(s[from:])
+		if m == nil {
+			return -1, -1
+		}
+		return from + m[0], from + m[1]
+	}, anywhere, wrote, f)
+}
+
+// spacedWords caches spacedWord's patterns.
+var spacedWords sync.Map // string -> *regexp.Regexp
+
+// spacedWord is a case-insensitive pattern for w's words joined by homeSpace.
+func spacedWord(w string) *regexp.Regexp {
+	if re, ok := spacedWords.Load(w); ok {
+		return re.(*regexp.Regexp)
+	}
+	words := strings.Fields(w)
+	for i := range words {
+		words[i] = regexp.QuoteMeta(words[i])
+	}
+	re, _ := spacedWords.LoadOrStore(w, regexp.MustCompile(`(?i)`+strings.Join(words, homeSpace)))
+	return re.(*regexp.Regexp)
+}
+
+// replaceFound replaces each match next finds from an offset, by replaceWord's rules.
+func replaceFound(s string, next func(from int) (int, int), anywhere bool, wrote func(string) bool, f func() string) string {
 	var b strings.Builder
 	last := 0
 	for from := 0; from <= len(s); {
