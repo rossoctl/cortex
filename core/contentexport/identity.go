@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -104,6 +105,18 @@ func distinctFold(ws []string) int {
 // apostrophe inside kept, so "Jean-Luc", "Li-Wei" and "O'Neil" are one word each.
 var nameWord = regexp.MustCompile(`[\pL\pM]+(?:['’-][\pL\pM]+)*`)
 
+// apostropheTwins is w, then w with each straight apostrophe made typographic or each typographic
+// one straight, when it holds either: "O'Neil", "O’Neil".
+func apostropheTwins(w string) []string {
+	switch {
+	case strings.Contains(w, "'"):
+		return []string{w, strings.ReplaceAll(w, "'", "’")}
+	case strings.Contains(w, "’"):
+		return []string{w, strings.ReplaceAll(w, "’", "'")}
+	}
+	return []string{w}
+}
+
 // loginWords are what a "login" or "username" field holds when it is a state or a placeholder,
 // not an account: {"type":"login","login":"success"}.
 var loginWords = map[string]bool{"success": true, "successful": true, "failed": true, "failure": true, "error": true,
@@ -134,11 +147,11 @@ type identity struct {
 	pathNames []*regexp.Regexp
 	shorts    []*regexp.Regexp
 	hosts     []string
-	hostRe    *regexp.Regexp // hosts under HostSuffixes: at least one label before the suffix
-	listRe    *regexp.Regexp // the hosts list's: the listed host itself, or any host under it
-	people    *nameMatcher   // the names list's, and People
-	terms     *termMatcher   // the terms list's, and Terms
-	forges    *forges        // the hosts whose URLs carry an owner and a repo (forge.go)
+	hostRe    *hostPattern // hosts under HostSuffixes: at least one label before the suffix
+	listRe    *hostPattern // the hosts list's: the listed host itself, or any host under it
+	people    *nameMatcher // the names list's, and People
+	terms     *termMatcher // the terms list's, and Terms
+	forges    *forges      // the hosts whose URLs carry an owner and a repo (forge.go)
 }
 
 // newIdentity builds the identity rules for one export. It fails when a names or hosts list
@@ -185,8 +198,10 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 			// Windows' 8.3 short name ("NICOLA~1") keeps ASCII only, so the pattern is built only
 			// when the first 6 bytes are ASCII: a cut inside a multi-byte letter ("Nicolás") is
 			// invalid UTF-8, which MustCompile would panic on. The user's other rules stay.
-			if len(u) > 6 && isASCII(u[:6]) {
-				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(u[:6])+`~[0-9]`))
+			// Windows drops the spaces and dots first: "Jane Doe" is JANEDO~1, not "Jane D~1".
+			base := strings.NewReplacer(" ", "", ".", "").Replace(u)
+			if (len(u) > 6 || len(base) < len(u)) && len(base) >= 3 && isASCII(base[:min(6, len(base))]) {
+				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(base[:min(6, len(base))])+`~[0-9]`))
 			}
 		}
 	}
@@ -217,8 +232,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		}
 		if cased && unicode.IsUpper(first) && utf8.RuneCountInString(n) >= 2 && utf8.RuneCountInString(n) < minLen {
 			// Too short to replace on its own ("Al", "May", "Bob"), but beside the rest of the
-			// name the other word is the context: "Amy Lee", "Tom Smith" (fullName).
-			short = append(short, n)
+			// name the other word is the context: "Amy Lee", "Tom Smith" (fullName). As stored and
+			// as written in prose, as a longer word is: "AMY LEE" is written "Amy Lee".
+			short = append(short, apostropheTwins(n)...)
+			if p := n[:size] + strings.ToLower(n[size:]); p != n {
+				short = append(short, apostropheTwins(p)...)
+			}
 			continue
 		}
 		if utf8.RuneCountInString(n) < minLen || cased && !unicode.IsUpper(first) || commonUserNames[strings.ToLower(n)] {
@@ -229,6 +248,10 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		forms := []string{n}
 		if p := n[:size] + strings.ToLower(n[size:]); p != n {
 			forms = append(forms, p)
+		}
+		// And with the other apostrophe: a name stored "O'Neil" is typed "O’Neil" too.
+		for _, f := range forms {
+			forms = append(forms, apostropheTwins(f)[1:]...)
 		}
 		kept = append(kept, forms...)
 		if wordNames[strings.ToLower(n)] {
@@ -289,13 +312,21 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 // hostLabel is one DNS label.
 const hostLabel = `[a-z0-9](?:[a-z0-9-]*[a-z0-9])?`
 
+// hostPattern is a domainPattern: its leftmost-longest regexp, the same anchored at both ends, and
+// the domains, lowercase, for replaceHosts to try a shorter host when the longest fails.
+type hostPattern struct {
+	re, whole *regexp.Regexp
+	domains   []string
+}
+
 // domainPattern matches a host ending in one of domains, after one label and then join (the
 // rest of the labels and the dot; join may allow none), or nil when there are no domains.
-func domainPattern(domains []string, join string) *regexp.Regexp {
-	var alts []string
+func domainPattern(domains []string, join string) *hostPattern {
+	var alts, kept []string
 	for _, d := range domains {
 		if d = strings.Trim(d, "."); d != "" {
 			alts = append(alts, regexp.QuoteMeta(d))
+			kept = append(kept, strings.ToLower(d))
 		}
 	}
 	if len(alts) == 0 {
@@ -305,11 +336,14 @@ func domainPattern(domains []string, join string) *regexp.Regexp {
 	// (?:label(?:\.label)*\.|)domain. Leftmost-longest: a shorter listed domain must not end the
 	// match before a longer one, whether it starts the longer one ("lab.example.org" and
 	// "lab.example.org.uk") or sits after a label in it ("example.org" there). A longest match
-	// that fails replaceHosts' end check hides no valid shorter one: a domain ending inside it is
-	// followed by a label character, or by "." and one.
-	re := regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+	// can fail replaceHosts' end check where a shorter one inside it passes: a listed label may
+	// hold "_", which no label character follows ("lab.example.org._internal" listed, and
+	// "lab.example.org._internalx" holds "lab.example.org"), so replaceHosts tries those too.
+	p := `(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`
+	re := regexp.MustCompile(`(?i)` + p)
 	re.Longest()
-	return re
+	whole := regexp.MustCompile(`(?i)^(?:` + p + `)$`)
+	return &hostPattern{re: re, whole: whole, domains: kept}
 }
 
 // localUsers is the OS user's name: the account's (without its domain), and USERNAME and USER.
@@ -560,6 +594,14 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 		counts["email"]++
 		return "[REDACTED:email]"
 	})
+	// Internal hosts before the names: an account named as an internal domain's label ("corp"
+	// under corp.example) would otherwise take it out of "lab.corp.example", and the host rule
+	// would no longer see the host, so "lab" stayed.
+	for _, p := range []*hostPattern{id.listRe, id.hostRe} {
+		if p != nil {
+			s = replaceHosts(s, p, func(m string) string { counts["host"]++; return id.hostName(m) })
+		}
+	}
 	// An account name with a space first: a home folder ends at the space, so "C:\Users\Jane Doe\"
 	// read by homeRe first left "Doe", and the users rule no longer saw the whole name (from the
 	// review). The others after homeRe, as before: read first, an account named "home" took the
@@ -612,13 +654,10 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	for _, re := range id.shorts {
 		s = re.ReplaceAllStringFunc(s, func(m string) string { counts["user"]++; return id.userName(m) })
 	}
+	// A host name of 8 or more characters is distinctive enough to replace inside a longer word
+	// ("prefixDESKTOP-K4F2TKRPsuffix"), as a user name of that length is.
 	for _, h := range id.hosts {
-		s = replaceWord(s, h, false, func() string { counts["host"]++; return id.hostName(h) })
-	}
-	for _, re := range []*regexp.Regexp{id.listRe, id.hostRe} {
-		if re != nil {
-			s = replaceHosts(s, re, func(m string) string { counts["host"]++; return id.hostName(m) })
-		}
+		s = replaceWord(s, h, len(h) >= 8, func() string { counts["host"]++; return id.hostName(h) })
 	}
 	return s
 }
@@ -670,24 +709,34 @@ func replaceMatches(s string, re *regexp.Regexp, f func(string) string) string {
 // it does not count). A lone leading dot does not count either (".lab.example.org" in NO_PROXY, a
 // cookie domain, "*.lab.example.org"), nor a URL escape of a byte that is no host character
 // ("%2F%2Flab.example.org"), whose hex digits a match that starts on them leaves in place.
-func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
-	locs := re.FindAllStringIndex(s, -1)
-	if locs == nil {
-		return s
-	}
+//
+// A longest match that fails only the end check gives way to the longest shorter host at its
+// start that passes it, and the search goes on from that host's end.
+func replaceHosts(s string, p *hostPattern, f func(string) string) string {
 	var b strings.Builder
-	last := 0
-	for _, l := range locs {
-		start, end := l[0], l[1]
+	last, pos := 0, 0
+	for pos < len(s) {
+		l := p.re.FindStringIndex(s[pos:])
+		if l == nil {
+			break
+		}
+		m0, end := pos+l[0], pos+l[1]
+		pos = end
+		start := m0
 		if escapeLetter(s, start) {
 			start++
 		}
 		if start > 0 && s[start-1] == '%' && start+2 < end && isAlnum(s[start+2]) && escapedNonHost(s, start+2) {
 			start += 2 // "%2Fwiki.…": the 2F is the escape's
 		}
-		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) && !leadingDot(s, start) && !escapedNonHost(s, start) ||
-			end < len(s) && (isAlnum(s[end]) || s[end] == '-' || s[end] == '.' && end+1 < len(s) && isAlnum(s[end+1])) {
+		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) && !leadingDot(s, start) && !escapedNonHost(s, start) {
 			continue
+		}
+		if !hostEnds(s, end) {
+			if end = p.shorter(s, m0, start, end); end < 0 {
+				continue
+			}
+			pos = end
 		}
 		b.WriteString(s[last:start])
 		b.WriteString(f(s[start:end]))
@@ -698,6 +747,40 @@ func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// hostEnds reports whether a host may end at s[i]: not followed by a letter, digit or "-", nor by
+// "." and one of them ("lab.example.org.evil.com" is another host).
+func hostEnds(s string, i int) bool {
+	return i >= len(s) || !(isAlnum(s[i]) || s[i] == '-' || s[i] == '.' && i+1 < len(s) && isAlnum(s[i+1]))
+}
+
+// hostRetry, when set (by a test), is called for each shorter host shorter tries.
+var hostRetry func()
+
+// shorter is the end of the longest host the pattern matches at m0 that ends inside the match
+// m0..end and passes the end check, or -1. It tries only the ends where a listed domain ends and
+// a host may end, so a failed match costs at most one try per such domain end, not one per
+// earlier end: only a listed label's "_" makes such an end, and only within that domain.
+func (p *hostPattern) shorter(s string, m0, start, end int) int {
+	for e := end - 1; e > start; e-- {
+		if !hostEnds(s, e) {
+			continue
+		}
+		for _, d := range p.domains {
+			if e-len(d) < m0 || !strings.EqualFold(s[e-len(d):e], d) {
+				continue
+			}
+			if hostRetry != nil {
+				hostRetry()
+			}
+			if p.whole.MatchString(s[m0:e]) {
+				return e
+			}
+			break // the pattern is the same for every domain ending at e
+		}
+	}
+	return -1
 }
 
 func hostChar(c byte) bool { return isAlnum(c) || c == '-' || c == '.' }
@@ -734,18 +817,43 @@ func escapeLetter(s string, i int) bool {
 // replaceWord replaces each case-insensitive occurrence of w in s through f: anywhere when
 // anywhere is set, else only where no letter or digit adjoins it (an escape's letter before it
 // does not count: "\nbob").
+//
+// A word with a letter beyond ASCII is matched with Unicode's case folding ("Élodie", "éLODIE").
+// The SSE stream's end, "[DONE]", is never replaced: an account named "done" must not break a
+// replay of the stream.
 func replaceWord(s, w string, anywhere bool, f func() string) string {
-	lw, ls := asciiLower(w), asciiLower(s) // ASCII only, so ls keeps s's byte offsets
+	var next func(from int) (int, int)
+	if isASCII(w) {
+		lw, ls := asciiLower(w), asciiLower(s) // ASCII only, so ls keeps s's byte offsets
+		next = func(from int) (int, int) {
+			k := strings.Index(ls[from:], lw)
+			if k < 0 {
+				return -1, -1
+			}
+			return from + k, from + k + len(lw)
+		}
+	} else {
+		re := foldedWord(w)
+		next = func(from int) (int, int) {
+			m := re.FindStringIndex(s[from:])
+			if m == nil {
+				return -1, -1
+			}
+			return from + m[0], from + m[1]
+		}
+	}
 	var b strings.Builder
 	last := 0
-	for from := 0; ; {
-		k := strings.Index(ls[from:], lw)
-		if k < 0 {
+	for from := 0; from <= len(s); {
+		i, j := next(from)
+		if i < 0 {
 			break
 		}
-		i, j := from+k, from+k+len(lw)
 		from = j
 		if !anywhere && (i > 0 && isAlnum(s[i-1]) && !escapeLetter(s, i-1) || j < len(s) && isAlnum(s[j])) {
+			continue
+		}
+		if i > 0 && s[i-1] == '[' && j < len(s) && s[j] == ']' && s[i:j] == "DONE" {
 			continue
 		}
 		b.WriteString(s[last:i])
@@ -757,6 +865,18 @@ func replaceWord(s, w string, anywhere bool, f func() string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// foldedWords caches foldedWord's patterns: replaceWord runs on every string of a body.
+var foldedWords sync.Map // string -> *regexp.Regexp
+
+// foldedWord is a case-insensitive pattern for w, with Unicode's case folding.
+func foldedWord(w string) *regexp.Regexp {
+	if re, ok := foldedWords.Load(w); ok {
+		return re.(*regexp.Regexp)
+	}
+	re, _ := foldedWords.LoadOrStore(w, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(w)))
+	return re.(*regexp.Regexp)
 }
 
 // replaceExactWord replaces w where it is written exactly so, as a whole word (an escape's

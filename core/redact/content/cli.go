@@ -33,6 +33,12 @@ const argValue = `(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)'|(` + bareArgChar + `+))`
 // its three groups matched. A quoted password may hold spaces ('alice:one two3').
 const curlUser = `(?:'[^':\\\r\n]{1,64}:([^'\\\r\n]+)'|"[^":\\\r\n]{1,64}:([^"\\\r\n]+)"|[^:\s'"` + "`" + `\\]{1,64}:(` + bareArgChar + `+))`
 
+// ldapFlag opens an OpenLDAP tool's one-letter flag as getopt reads it: "-", then any of the
+// tools' flags that take no value (-x, -Z, -v, -n, -W, ...), so "-xa old" is -x and -a. The flag's
+// value may follow with no space ("-wPW"). Only those letters: "-Hldaps://h" is -H's value, not
+// an -s.
+const ldapFlag = `-[AnSvWxZMIQNCLtu]*`
+
 // cliPassword checks a password given as a flag's value: not another flag, not a lowercase word
 // (help text: "--password option"), and password-shaped. A quoted one may hold spaces.
 func cliPassword(v string) bool {
@@ -111,7 +117,7 @@ var cliRules = []*anchored{
 	},
 	{
 		cat: catPassword, triggers: []string{"ldap"}, anyGroup: true, span: 1024, before: true, segment: true,
-		re:    regexp.MustCompile(`^ldap(?:search|modify|add|delete|whoami|passwd|compare|modrdn|exop)[ \t](?:[^\n|;&]*?[ \t])?-w[ \t]+` + argValue),
+		re:    regexp.MustCompile(`^ldap(?:search|modify|add|delete|whoami|passwd|compare|modrdn|exop)[ \t](?:[^\n|;&]*?[ \t])?` + ldapFlag + `w[ \t]*` + argValue),
 		check: cliPassword,
 	},
 	{
@@ -119,12 +125,12 @@ var cliRules = []*anchored{
 		// tools' -s, a search scope. Two rules, not one: a rule matches once per command, and
 		// "-a old -s new" (changing your own password) holds both.
 		cat: catPassword, triggers: []string{"ldappasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
-		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?-a[ \t]+` + argValue),
+		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?` + ldapFlag + `a[ \t]*` + argValue),
 		check: cliPassword,
 	},
 	{
 		cat: catPassword, triggers: []string{"ldappasswd"}, anyGroup: true, span: 1024, before: true, segment: true,
-		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?-s[ \t]+` + argValue),
+		re:    regexp.MustCompile(`^ldappasswd[ \t](?:[^\n|;&]*?[ \t])?` + ldapFlag + `s[ \t]*` + argValue),
 		check: cliPassword,
 	},
 	{

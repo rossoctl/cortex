@@ -93,9 +93,9 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, `{"error":`+string(msg)+`}`, http.StatusBadRequest)
 			return
 		}
-		if errors.Is(err, contentexport.ErrListFile) && !cw.wrote {
-			// A redact list that cannot be read stops the export: said, with the file and why,
-			// so the person can fix it.
+		if listError(err) && !cw.wrote {
+			// A redact list that cannot be read, or an entry refused, stops the export: said, with
+			// the file or the entry's place and why, so the person can fix it.
 			msg, _ := json.Marshal(err.Error())
 			jsonError(w, `{"error":`+string(msg)+`}`, http.StatusInternalServerError)
 			return
@@ -112,6 +112,13 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 		slog.Info("sessionapi: content export: sessions withheld by their opt-out", "sessions", st.Withheld)
 	}
 	w.Header().Set(labelsTrailer, labelsSummary(st))
+}
+
+// listError reports whether err is the person's redact lists': a file that cannot be read, or an
+// entry refused. Its text names the file or the entry's place, never an entry (from the review of
+// #2413: a refused entry was answered "archive read failed").
+func listError(err error) bool {
+	return errors.Is(err, contentexport.ErrListFile) || errors.Is(err, contentexport.ErrListEntry)
 }
 
 // handleContentLabels serves GET /v1/content-labels: each session's model calls and the labels
