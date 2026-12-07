@@ -226,28 +226,62 @@ func apostropheForms(p string) []string {
 type formTemplate [][]string
 
 // lastFirstTemplates are a name of 2 or 3 parts written "Last, First": its last part, a comma in
-// any of seps, then the rest joined as joinedTemplates joins them.
+// any of seps, then the rest joined as joinedTemplates joins them. One template, every comma and
+// separator a piece's alternatives, where that is groupable (see oneOrEach).
 func lastFirstTemplates(parts, seps []string) []formTemplate {
 	if len(parts) < 2 || len(parts) > 3 {
 		return nil
 	}
+	last := apostropheForms(parts[len(parts)-1])
 	rest := []formTemplate{{apostropheForms(parts[0])}}
 	if len(parts) == 3 {
-		rest = joinedTemplates(parts[:2])
+		rest = joinedEach(parts[:2])
 	}
 	var out []formTemplate
 	for _, sep := range seps {
 		for _, r := range rest {
-			out = append(out, append(formTemplate{apostropheForms(parts[len(parts)-1]), {sep}}, r...))
+			out = append(out, append(formTemplate{last, {sep}}, r...))
 		}
 	}
-	return out
+	return oneOrEach(append(formTemplate{last, seps}, joinedOne(parts[:len(parts)-1])...), out)
 }
 
 // joinedTemplates are a full name with every separator between its parts (mixed too) for up to 3
 // parts; a longer name gets one separator throughout. Each part in all its apostrophe forms (from
-// the review: only the first form was, so "anna maria rose oneil" kept a four-part O'Neil).
+// the review: only the first form was, so "anna maria rose oneil" kept a four-part O'Neil). Up to
+// 3 parts, one template with every separator a piece's alternatives, where that is groupable.
 func joinedTemplates(parts []string) []formTemplate {
+	each := joinedEach(parts)
+	if len(parts) > 3 {
+		return each
+	}
+	return oneOrEach(joinedOne(parts), each)
+}
+
+// joinedOne is parts with every separator between each two: the forms of joinedEach's templates
+// for up to 3 parts, as one template.
+func joinedOne(parts []string) formTemplate {
+	t := formTemplate{apostropheForms(parts[0])}
+	for _, p := range parts[1:] {
+		t = append(t, nameSeparators, apostropheForms(p))
+	}
+	return t
+}
+
+// oneOrEach is one, when it is groupable, or each: the same forms, one template per choice of the
+// separators. One grouped template is a few patterns where each is dozens (from the review of
+// #2425: 100 listed three-part names with an apostrophe built a 4 MB pattern). The checks
+// groupable makes are each of a pair of pieces, a shortest form or a spelling, so one is
+// groupable exactly when every one of each is; otherwise each keeps grouping those it can.
+func oneOrEach(one formTemplate, each []formTemplate) []formTemplate {
+	if one.groupable() {
+		return []formTemplate{one}
+	}
+	return each
+}
+
+// joinedEach are joinedTemplates' templates, one per choice of the separators.
+func joinedEach(parts []string) []formTemplate {
 	var out []formTemplate
 	var rec func(i int, acc formTemplate)
 	rec = func(i int, acc formTemplate) {
@@ -376,10 +410,27 @@ func (t formTemplate) spells(w string, f func(string) string) bool {
 // can reach the bound.
 const maxEntryForms = 2000
 
+// byFirstPiece is t as one template per string of its first piece. The regexp compiler merges
+// alternatives only by a literal prefix they share, so a pattern that starts with a group stays
+// a branch of its own after the first letter, at every place in the text: 100 listed names with
+// an apostrophe in their first piece made the scan thousands of times the work (from the review
+// of #2425). Starting with a literal, the patterns join the prefix tree. Each is a subset of t,
+// so it is groupable when t is, and together they match t's forms.
+func (t formTemplate) byFirstPiece() []formTemplate {
+	if len(t) == 0 || len(t[0]) < 2 {
+		return []formTemplate{t}
+	}
+	out := make([]formTemplate, 0, len(t[0]))
+	for _, a := range t[0] {
+		out = append(out, append(formTemplate{{a}}, t[1:]...))
+	}
+	return out
+}
+
 // formCount is how many patterns an entry of parts adds, saturated just past maxEntryForms: one
-// per groupable template, and each form of one that is written out. Apostrophes no longer
-// multiply them, but a template that cannot be grouped still does. withLastFirst counts a name's
-// "Last, First" forms too.
+// per string of a groupable template's first piece, and each form of one that is written out.
+// Apostrophes elsewhere no longer multiply them, but a template that cannot be grouped still
+// does. withLastFirst counts a name's "Last, First" forms too.
 func formCount(parts []string, withLastFirst bool) int {
 	ts := joinedTemplates(parts)
 	if withLastFirst {
@@ -388,7 +439,7 @@ func formCount(parts []string, withLastFirst bool) int {
 	n := 0
 	for _, t := range ts {
 		if t.groupable() {
-			n++
+			n += len(t.byFirstPiece())
 		} else {
 			n += t.count()
 		}
@@ -397,12 +448,12 @@ func formCount(parts []string, withLastFirst bool) int {
 	return n
 }
 
-// addTemplates adds ts to a matcher's words: as one grouped pattern each where that matches the
-// same forms (groupable), otherwise written out.
+// addTemplates adds ts to a matcher's words: as grouped patterns, each starting with a literal
+// (byFirstPiece), where that matches the same forms (groupable), otherwise written out.
 func addTemplates(ts []formTemplate, words map[string]bool, groups *[]formTemplate) {
 	for _, t := range ts {
 		if t.groupable() {
-			*groups = append(*groups, t)
+			*groups = append(*groups, t.byFirstPiece()...)
 			continue
 		}
 		for _, f := range t.expand() {

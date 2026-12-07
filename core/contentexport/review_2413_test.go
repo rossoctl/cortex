@@ -119,9 +119,10 @@ func TestIdentity_AnEntryWithTooManyFormsIsRefused(t *testing.T) {
 			t.Errorf("%q -> %q", in, got)
 		}
 	}
-	// Each three-part form is one pattern: 9 x 9 joined, 5 x 9 "Last, First".
-	if n := formCount([]string{"ma'ya", "o'neil", "d'arcy"}, true); n != 126 {
-		t.Errorf("three apostrophe parts: %d patterns, want 126", n)
+	// The joined forms are one template and the "Last, First" forms another, each one pattern per
+	// apostrophe form of its first part (from the review of #2425): 5 + 5.
+	if n := formCount([]string{"ma'ya", "o'neil", "d'arcy"}, true); n != 10 {
+		t.Errorf("three apostrophe parts: %d patterns, want 10", n)
 	}
 	// A part that starts with a combining mark joins the one before it when nothing separates
 	// them, so that form is written out, apostrophes and all: seven such parts are 5^7 forms.
