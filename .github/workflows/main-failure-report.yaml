@@ -6,20 +6,17 @@ name: Main failure report
 # (a push or the nightly schedule) into an issue, so a break that slipped past a
 # PR lands in an inbox. It opens one issue and comments on it for every later
 # failure while it stays open; close the issue once main is green again.
+#
+# A CI run that only lacked runners is not reported while ci-rerun-unacquired.yaml
+# will rerun it; that workflow reports a rerun that fails.
+# .github/scripts/ci_unacquired.sh classifies the run for both.
 
 on:
   workflow_run:
     workflows: [CI, Build-Publish]
     types: [completed]
 
-permissions:
-  issues: write
-
-concurrency:
-  # One report at a time: a PR merge can fail both CI and Build-Publish, and the
-  # second report must find the issue the first one opened.
-  group: main-failure-report
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
   report:
@@ -32,15 +29,56 @@ jobs:
       github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # One report at a time: a PR merge can fail both CI and Build-Publish, and the
+    # second report must find the issue the first one opened. On the job, so the
+    # skipped runs of every other CI completion do not queue in the group.
+    concurrency:
+      group: main-failure-report
+      cancel-in-progress: false
+    permissions:
+      issues: write
+      # Classify the run: its jobs, and each failed job's annotations.
+      actions: read
+      checks: read
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
       TITLE: Main branch CI failed
     steps:
+      # The default branch's copy: a workflow_run job checks out the default branch.
+      - if: github.event.workflow_run.name == 'CI'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: .github/scripts/ci_unacquired.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Only CI is rerun. An unread run, a failed checkout included, is reported.
+      - name: Classify the run
+        id: classify
+        if: github.event.workflow_run.name == 'CI'
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          verdict=$(sh .github/scripts/ci_unacquired.sh "${GITHUB_REPOSITORY}" "$RUN_ID" "$ATTEMPT") || verdict=unread
+          echo "Verdict: $verdict"
+          echo "verdict=$verdict" >>"$GITHUB_OUTPUT"
+
       - name: Comment on or open the issue
+        if: steps.classify.outputs.verdict != 'rerun'
+        env:
+          VERDICT: ${{ steps.classify.outputs.verdict }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          wf: ${{ github.event.workflow_run.name }}
+          run_url: ${{ github.event.workflow_run.html_url }}
         run: |
           set -euo pipefail
-          wf="${{ github.event.workflow_run.name }}"
-          run_url="${{ github.event.workflow_run.html_url }}"
+          why=""
+          if [ "${VERDICT}" = exhausted ]; then
+            why=" Every failed job got no runner in attempt ${ATTEMPT}, and no automatic rerun is left."
+          fi
           # Match the title in jq, not with --search: the search index lags issue
           # creation, so two failures a minute apart would open two issues.
           # limit 1000: the list is newest first, so a smaller limit loses the
@@ -49,10 +87,10 @@ jobs:
             --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // ""')
           if [ -n "${n:-}" ]; then
             gh issue comment "$n" --repo "${GITHUB_REPOSITORY}" \
-              --body "Failed again (${wf}): ${run_url}"
+              --body "Failed again (${wf}): ${run_url}${why}"
           else
             gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" \
-              --body "A run on main failed (${wf}): ${run_url}
+              --body "A run on main failed (${wf}): ${run_url}${why}
 
           Nobody watches a red main otherwise. See the run log for the cause,
           then close this issue once main is green again."

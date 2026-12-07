@@ -84,6 +84,7 @@ jobs:
       promote: ${{ steps.paths.outputs.promote }}
       linkage: ${{ steps.paths.outputs.linkage }}
       hostegressdriver: ${{ steps.paths.outputs.hostegressdriver }}
+      ciunacquired: ${{ steps.paths.outputs.ciunacquired }}
       central: ${{ steps.paths.outputs.central }}
       moca: ${{ steps.paths.outputs.moca }}
     steps:
@@ -136,6 +137,7 @@ jobs:
           want promote '^scripts/release_promote|^\.github/workflows/release-'
           want linkage '^scripts/check-gateway-linkage'
           want hostegressdriver '^scripts/check-hostegress-driver'
+          want ciunacquired '^\.github/scripts/ci_unacquired|^\.github/workflows/(ci-rerun-unacquired|main-failure-report)\.yaml$'
           want central '^deploy/central/'
           want moca '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags|scripts/moca-conformance)/'
           # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
@@ -867,6 +869,21 @@ jobs:
 
       - name: Run check-hostegress-driver.sh tests
         run: sh scripts/check-hostegress-driver_test.sh
+
+  # ci_unacquired.sh decides both whether a failed run is rerun and whether main's
+  # failure is reported, and runs only after a failure, so a regression would show
+  # as a silent red main.
+  ci-unacquired-script:
+    name: ci_unacquired.sh tests
+    needs: changes
+    if: needs.changes.outputs.ciunacquired == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Run ci_unacquired.sh tests
+        run: sh .github/scripts/ci_unacquired_test.sh
 
   # moca's egress conformance suite against the hostegress build (.github/CLAUDE.md).
   moca-conformance:
