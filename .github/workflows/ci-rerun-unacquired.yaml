@@ -73,8 +73,10 @@ jobs:
   report:
     name: Report a main run that was not rerun
     needs: rerun
+    # A rerun job that got no runner ends cancelled, which failure() misses.
     if: >-
-      (failure() || cancelled()) &&
+      always() &&
+      (needs.rerun.result == 'failure' || needs.rerun.result == 'cancelled') &&
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
       github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
