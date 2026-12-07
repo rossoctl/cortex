@@ -419,6 +419,9 @@ var (
 		`|(` + homeWord + `(?:` + pathSpace + homeWord + `){1,3})|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
 	homeSpaces = regexp.MustCompile(homeSpace)
+	// pathTail is the rest of a name after a backslash that group 3 took for a separator, where
+	// it begins an escaped space instead: in "/c/Users/Ann\ Mary\ Lee", group 2 is "Ann\ Mary".
+	pathTail = regexp.MustCompile(`^(?:` + pathSpace + homeWord + `)+`)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
 )
@@ -705,15 +708,23 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		}
 		var name string
 		end := m[1]
+		// Under a Windows root a backslash is a separator, so "C:\Users\bob\ then more" is bob's
+		// folder, then prose.
+		prefix := strings.ToLower(s[m[2]:m[3]])
+		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c")
 		switch {
 		case m[4] >= 0: // spaced, its separator left for the next match
-			name, end = homeSpaces.ReplaceAllString(s[m[4]:m[5]], " "), m[5]
+			end = m[5]
+			// Elsewhere a backslash that begins an escaped space is in the name (from the
+			// re-review of #2425: "/c/Users/Ann\ Mary\ Lee" kept Lee).
+			if s[m[6]] == '\\' && !windows {
+				end += len(pathTail.FindString(s[end:]))
+			}
+			name = homeSpaces.ReplaceAllString(s[m[4]:end], " ")
 		case m[8] >= 0: // joined by escaped or encoded spaces alone
 			w := s[m[8]:m[9]]
 			end = m[9]
-			// Under a Windows root a backslash is a separator, so "C:\Users\bob\ then more"
-			// is bob's folder, then prose.
-			if prefix := strings.ToLower(s[m[2]:m[3]]); strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c") {
+			if windows {
 				if i := strings.IndexByte(w, '\\'); i >= 0 {
 					w, end = w[:i], m[8]+i
 				}

@@ -172,6 +172,24 @@ func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
 			t.Errorf("%s -> %s, want %s", c.in, got, c.want)
 		}
 	}
+	// From the re-review of #2425: three and four words, where the backslash of a later escaped
+	// space was taken for a separator.
+	for _, words := range []string{"Ann Mary Lee", "Ann Mary Lee Ko"} {
+		plain := string(idn.apply([]byte(`{"p":"C:/Users/`+words+`/x"}`), map[string]int{}))
+		want := strings.TrimSuffix(strings.TrimPrefix(plain, `{"p":"C:/Users/`), `/x"}`)
+		shell := strings.ReplaceAll(words, " ", `\ `)
+		for _, c := range []struct{ in, want string }{
+			{`cd /c/Users/` + shell, `cd /c/Users/` + want},
+			{`cd /c/Users/` + shell + ` && make`, `cd /c/Users/` + want + ` && make`},
+			{`cd /c/Users/` + strings.Replace(shell, `\ `, " ", 1), `cd /c/Users/` + want},
+			{`{"t":"cd /c/Users/` + strings.ReplaceAll(words, " ", `\\ `) + `"}`, `{"t":"cd /c/Users/` + want + `"}`},
+			{`{"t":"{\"c\":\"cd /home/` + strings.ReplaceAll(words, " ", `\\\\ `) + `\"}"}`, `{"t":"{\"c\":\"cd /home/` + want + `\"}"}`},
+		} {
+			if got := string(idn.apply([]byte(c.in), map[string]int{})); got != c.want {
+				t.Errorf("%s -> %s, want %s", c.in, got, c.want)
+			}
+		}
+	}
 	// A shell's ";" ends a one-word name too.
 	if got, want := string(idn.apply([]byte(`cd /home/bob; ls`), map[string]int{})), `cd /home/`+idn.userName("bob")+`; ls`; got != want {
 		t.Errorf("%s, want %s", got, want)
