@@ -56,6 +56,10 @@ const (
 // wraps it names the file and the cause.
 var ErrListFile = errors.New("contentexport: a redact list cannot be read")
 
+// ErrListEntry is a list entry the export refuses, such as one with too many forms. The error
+// that wraps it names the entry's place in its list and what to do, never the entry itself.
+var ErrListEntry = errors.New("contentexport: a redact list entry is refused")
+
 // readListFile returns a list file's lines, or none when it is missing.
 func readListFile(path string) ([]string, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // the user's own list
@@ -285,13 +289,13 @@ func checkFormCounts(names, terms []string) error {
 	for i, n := range names {
 		for _, parts := range namePartLists(n) {
 			if len(parts) >= 2 && formCount(parts) > maxEntryForms {
-				return fmt.Errorf("names entry %d (People first, then redact-names.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", i+1, len(parts), maxEntryForms)
+				return fmt.Errorf("%w: names entry %d (People first, then redact-names.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", ErrListEntry, i+1, len(parts), maxEntryForms)
 			}
 		}
 	}
 	for i, t := range terms {
 		if parts := termParts(strings.TrimSpace(t)); len(parts) >= 2 && formCount(parts) > maxEntryForms {
-			return fmt.Errorf("terms entry %d (Terms first, then redact-terms.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", i+1, len(parts), maxEntryForms)
+			return fmt.Errorf("%w: terms entry %d (Terms first, then redact-terms.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", ErrListEntry, i+1, len(parts), maxEntryForms)
 		}
 	}
 	return nil
