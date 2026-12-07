@@ -131,6 +131,25 @@ func TestNames_AnUngroupableNameIsStillMatched(t *testing.T) {
 	}
 }
 
+// From the re-review of #2425: the separator that ends a spaced home folder's name can start the
+// next one. Consumed with the name, it hid "/home/bob" right after "/home/Ann Mary".
+func TestIdentity_HomeFoldersBackToBack(t *testing.T) {
+	cfg := IdentityConfig{Users: []string{"alicej"}}
+	for _, in := range []string{
+		`{"t":"/home/Ann Mary/home/bob"}`,
+		`{"t":"C:\\Users\\John Smith\\Users\\bob\\x"}`,
+		`{"t":"/home/Ann%20Mary/home/bob/src"}`,
+	} {
+		if got := applyOne(t, cfg, in); strings.Contains(got, "bob") || strings.Contains(got, "Mary") || strings.Contains(got, "Smith") {
+			t.Errorf("%s -> %s, a name stays", in, got)
+		}
+	}
+	// The second folder's root and separators stay as written.
+	if got := applyOne(t, cfg, `{"t":"/home/Ann Mary/home/bob/src"}`); !regexp.MustCompile(`^\{"t":"/home/user-[0-9a-f]{8}/home/user-[0-9a-f]{8}/src"\}$`).MatchString(got) {
+		t.Errorf("got %s", got)
+	}
+}
+
 // madeUpNames are n made-up three-part names; with apostrophe, the first and last parts have
 // one, so both the joined and the "Last, First" templates start with a part's apostrophe forms.
 func madeUpNames(n int, apostrophe bool) []string {

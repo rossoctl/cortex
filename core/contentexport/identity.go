@@ -630,19 +630,7 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 			early[id.userName(u)] = true
 		}
 	}
-	s = homeRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := homeRe.FindStringSubmatch(m)
-		name, sep := g[4], ""
-		if g[2] != "" {
-			// Decoded, so "Jane%20Doe" and "Jane\ Doe" get the pseudonym "Jane Doe" gets.
-			name, sep = homeSpaces.ReplaceAllString(g[2], " "), g[3]
-		}
-		if keptHomeFolders[strings.ToLower(name)] || early[name] {
-			return m
-		}
-		counts["user"]++
-		return g[1] + id.userName(name) + sep
-	})
+	s = id.replaceHomes(s, early, counts)
 	if id.people != nil {
 		s = id.people.replace(s, counts)
 	}
@@ -688,6 +676,48 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
+// shared folders and those early names a pseudonym already replaced. The scan resumes where the
+// name ends, so the separator after a spaced name can start the next home folder (from the
+// review of #2425: "/home/Ann Mary/home/bob" kept bob). Each spelling of a name is decoded, so
+// "Jane%20Doe" and "Jane\ Doe" get the pseudonym "Jane Doe" gets.
+func (id *identity) replaceHomes(s string, early map[string]bool, counts map[string]int) string {
+	var b strings.Builder
+	last := 0
+	for pos := 0; pos < len(s); {
+		m := homeRe.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += pos
+			}
+		}
+		var name string
+		end := m[1]
+		switch {
+		case m[4] >= 0: // spaced, its separator left for the next match
+			name, end = homeSpaces.ReplaceAllString(s[m[4]:m[5]], " "), m[5]
+		default:
+			name, end = s[m[8]:m[9]], m[9]
+		}
+		pos = end
+		if keptHomeFolders[strings.ToLower(name)] || early[name] {
+			continue
+		}
+		counts["user"]++
+		b.WriteString(s[last:m[3]])
+		b.WriteString(id.userName(name))
+		last = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // userName and hostName take a fixed prefix of a fixed-width digest: of keeps a hex id's length, so
