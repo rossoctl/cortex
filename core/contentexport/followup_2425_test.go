@@ -82,7 +82,7 @@ func TestIdentity_ASpacedHomeFolderInAPromptOrEscaped(t *testing.T) {
 	for _, c := range []struct{ in, kept string }{
 		{`{"t":"C:\\Users\\bob is home > out.txt"}`, " is home > out.txt"},
 		{`{"t":"cd C:\\Users\\bob && dir > x"}`, " && dir > x"},
-		{`{"t":"see /home/bob\\ and the rest"}`, `\\ and the rest`},
+		{`{"t":"see /home/bob\\  and the rest"}`, `\\  and the rest`},
 		{`{"t":"look in /home/bob and the rest"}`, " and the rest"},
 	} {
 		got := applyOne(t, cfg, c.in)
@@ -147,6 +147,38 @@ func TestIdentity_HomeFoldersBackToBack(t *testing.T) {
 	// The second folder's root and separators stay as written.
 	if got := applyOne(t, cfg, `{"t":"/home/Ann Mary/home/bob/src"}`); !regexp.MustCompile(`^\{"t":"/home/user-[0-9a-f]{8}/home/user-[0-9a-f]{8}/src"\}$`).MatchString(got) {
 		t.Errorf("got %s", got)
+	}
+}
+
+// From the re-review of #2425: words joined by escaped or encoded spaces alone are a home folder's
+// name with no separator after them, as a shell writes "cd /c/Users/John\ Smith", and get the
+// pseudonym the plain spelling gets. Under a Windows root a backslash is a separator, so the prose
+// after "C:\Users\bob\ " stays.
+func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
+	idn := identityFor(t, nil, IdentityConfig{Users: []string{"alicej"}})
+	plain := string(idn.apply([]byte(`{"p":"C:/Users/John Smith/x"}`), map[string]int{}))
+	pseudonym := strings.TrimSuffix(strings.TrimPrefix(plain, `{"p":"C:/Users/`), `/x"}`)
+	if strings.Contains(pseudonym, "Smith") || pseudonym == plain {
+		t.Fatalf("the plain spelling: %s", plain)
+	}
+	for _, c := range []struct{ in, want string }{
+		{`cd /c/Users/John\ Smith`, `cd /c/Users/` + pseudonym},
+		{`cd /c/Users/John\ Smith; ls`, `cd /c/Users/` + pseudonym + `; ls`},
+		{`$ cd /Users/John\ Smith && git status`, `$ cd /Users/` + pseudonym + ` && git status`},
+		{`{"t":"cd /c/Users/John\\ Smith"}`, `{"t":"cd /c/Users/` + pseudonym + `"}`},
+		{`{"t":"open file:///Users/John%20Smith"}`, `{"t":"open file:///Users/` + pseudonym + `"}`},
+	} {
+		if got := string(idn.apply([]byte(c.in), map[string]int{})); got != c.want {
+			t.Errorf("%s -> %s, want %s", c.in, got, c.want)
+		}
+	}
+	// A shell's ";" ends a one-word name too.
+	if got, want := string(idn.apply([]byte(`cd /home/bob; ls`), map[string]int{})), `cd /home/`+idn.userName("bob")+`; ls`; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	got := string(idn.apply([]byte(`{"t":"C:\\Users\\bob\\ then more"}`), map[string]int{}))
+	if want := `{"t":"C:\\Users\\` + idn.userName("bob") + `\\ then more"}`; got != want {
+		t.Errorf("a Windows root: %s, want %s", got, want)
 	}
 }
 

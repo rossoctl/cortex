@@ -393,23 +393,30 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// homeWord is one word of a home folder's name: no separator, quote, space or escape.
-const homeWord = `[^\\/%"'\s:*?<>|\x60]+`
+// homeWord is one word of a home folder's name: no separator, quote, space or escape, nor the ";"
+// a shell ends a command with ("cd /home/bob; ls").
+const homeWord = `[^\\/%"'\s:;*?<>|\x60]+`
 
 // homeSpace is a space in a home folder's name: as written, URL-encoded, or escaped by a shell's
 // backslash, which JSON writes as two and JSON in JSON as four (as a separator may be).
 const homeSpace = `(?: |%20|\\{1,4} )`
 
+// pathSpace is a homeSpace no prose writes: URL-encoded or escaped.
+const pathSpace = `(?:%20|\\{1,4} )`
+
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 	// homeRe is a home folder's prefix in any spelling, then the user's folder name: group 2 and
 	// the separator after it (group 3) when the name holds a space ("Jane Doe", "Jane%20Doe", up to
-	// four words), else group 4. A spaced name counts only where a separator ends it, so prose
-	// after a path ("/home/bob and the rest") is not taken for the folder's name. From the review
-	// of #2425: a prompt's ">" right after the name ends it too ("PS C:\Users\John Smith>"), and a
-	// space may be escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON.
+	// four words). A spaced name counts only where a separator ends it, so prose after a path
+	// ("/home/bob and the rest") is not taken for the folder's name. From the review of #2425: a
+	// prompt's ">" right after the name ends it too ("PS C:\Users\John Smith>"), and a space may be
+	// escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON. Words joined by escaped
+	// or encoded spaces alone (group 4) need no separator after them: such a space is only ever
+	// inside a path ("cd /c/Users/John\ Smith"). Group 5 is a name of one word.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
-		`(?:(` + homeWord + `(?:` + homeSpace + homeWord + `){1,3})(\\|/|%5c|%2f|>)|(` + homeWord + `))`)
+		`(?:(` + homeWord + `(?:` + homeSpace + homeWord + `){1,3})(\\|/|%5c|%2f|>)` +
+		`|(` + homeWord + `(?:` + pathSpace + homeWord + `){1,3})|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
 	homeSpaces = regexp.MustCompile(homeSpace)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
@@ -701,8 +708,19 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		switch {
 		case m[4] >= 0: // spaced, its separator left for the next match
 			name, end = homeSpaces.ReplaceAllString(s[m[4]:m[5]], " "), m[5]
+		case m[8] >= 0: // joined by escaped or encoded spaces alone
+			w := s[m[8]:m[9]]
+			end = m[9]
+			// Under a Windows root a backslash is a separator, so "C:\Users\bob\ then more"
+			// is bob's folder, then prose.
+			if prefix := strings.ToLower(s[m[2]:m[3]]); strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c") {
+				if i := strings.IndexByte(w, '\\'); i >= 0 {
+					w, end = w[:i], m[8]+i
+				}
+			}
+			name = homeSpaces.ReplaceAllString(w, " ")
 		default:
-			name, end = s[m[8]:m[9]], m[9]
+			name, end = s[m[10]:m[11]], m[11]
 		}
 		pos = end
 		if keptHomeFolders[strings.ToLower(name)] || early[name] {
