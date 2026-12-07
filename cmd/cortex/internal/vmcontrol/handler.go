@@ -99,8 +99,10 @@ func (b *vmBinding) chargeRequest(w http.ResponseWriter, r *http.Request, host s
 func (b *vmBinding) refuseRequest(w http.ResponseWriter, r *http.Request, host string, status int, code string) {
 	w.Header().Set("Connection", "close")
 	httpx.WriteRejection(w, mocaRefusal(status, code, host))
-	if sw, ok := w.(*statusWriter); ok {
-		sw.refused = true // Admit refused the request and emitted its line
+	if sw := lineOf(r); sw != nil {
+		b.mu.Lock()
+		sw.lined = true // Admit refused the request and emits its line below
+		b.mu.Unlock()
 	}
 	e := b.event(r, status)
 	e.Host, e.Decision = auditHost(host), code
@@ -119,8 +121,13 @@ var _ pipeline.Binding = (*vmBinding)(nil)
 // chargeRequest refused never reaches it, because the driver wrote that
 // request's line itself.
 func (b *vmBinding) Record(r *http.Request, o pipeline.RequestOutcome) {
+	// Read aborted and set the mark under one lock, so the wrapper sees either
+	// this line or none: an Unregister landing after it adds no aborted line.
 	b.mu.Lock()
 	aborted := b.aborted
+	if sw := lineOf(r); sw != nil && !aborted {
+		sw.lined = true
+	}
 	b.mu.Unlock()
 	if aborted {
 		return // the wrapper writes the request's one aborted line
@@ -169,6 +176,17 @@ func (b *vmBinding) Record(r *http.Request, o pipeline.RequestOutcome) {
 	b.sink.Emit(e)
 }
 
+// lineKey carries the wrapper's statusWriter on its request, where lineOf
+// finds it. A tunnel's decrypted requests are served on contexts of their
+// own, so a mark is always its own request's.
+type lineKey struct{}
+
+// lineOf is the wrapper's statusWriter for r, or nil off the wrapper.
+func lineOf(r *http.Request) *statusWriter {
+	sw, _ := r.Context().Value(lineKey{}).(*statusWriter)
+	return sw
+}
+
 // interceptCodeKey carries an Intercept refusal's code on the CONNECT's
 // request, where Record reads it back.
 type interceptCodeKey struct{}
@@ -200,11 +218,9 @@ func (b *vmBinding) Admit(w http.ResponseWriter, r *http.Request, host string) (
 	if !b.chargeRequest(w, r, host) {
 		return pipeline.Caller{}, false
 	}
-	// moca-egress speaks HTTP/1.1 only. The wrapper writes the line from the
-	// answer's X-Moca-Egress-Error, so refused stays false here.
-	// Any protocol other than HTTP/1.1, HTTP/2 included: a bridged VM
-	// connection negotiates h2 with Terminate, and those decrypted requests
-	// reach here too.
+	// moca-egress speaks HTTP/1.1 only. Any protocol other than HTTP/1.1,
+	// HTTP/2 included: a bridged VM connection negotiates h2 with Terminate,
+	// and those decrypted requests reach here too.
 	if r.ProtoMajor != 1 || r.ProtoMinor != 1 {
 		b.refuseRequest(w, r, host, http.StatusBadRequest, CodeBadRequest)
 		return pipeline.Caller{}, false
@@ -426,17 +442,18 @@ func (b *vmBinding) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Unlock()
 	defer b.live.Done()
 
-	r = r.WithContext(pipeline.WithBinding(r.Context(), b))
 	sw := newStatusWriter(w)
+	r = r.WithContext(context.WithValue(pipeline.WithBinding(r.Context(), b), lineKey{}, sw))
 	b.inner.ServeHTTP(sw, r)
 	// The request's terminal line is the core's Record call (#2089); the
 	// wrapper's own line is the aborted one — a request Unregister cut down
 	// mid-flight has its Record dropped as aborted, so this is its one line.
-	// A request Admit refused (sw.refused) already wrote its own.
+	// A request whose line is out already (sw.lined) gets no second one, even
+	// when Unregister lands after it.
 	b.mu.Lock()
-	aborted := b.aborted
+	owed := b.aborted && !sw.lined
 	b.mu.Unlock()
-	if aborted && !sw.refused {
+	if owed {
 		b.abortedLine(sw, r)
 	}
 }
@@ -480,8 +497,8 @@ func (b *vmBinding) close() {
 // through it — and Flush, so streaming responses keep streaming.
 type statusWriter struct {
 	http.ResponseWriter
-	status  int
-	refused bool // Admit refused the request and emitted its line
+	status int
+	lined  bool // the request's terminal line is emitted; guarded by the binding's mu
 }
 
 func newStatusWriter(w http.ResponseWriter) *statusWriter {

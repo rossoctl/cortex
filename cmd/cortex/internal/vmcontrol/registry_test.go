@@ -942,3 +942,27 @@ func TestVMBinding_RefusedOverCapWritesOneLine(t *testing.T) {
 		t.Errorf("decision = %q, want %q", evs[0].Decision, DecisionRequestCap)
 	}
 }
+
+// TestVMBinding_RecordedThenAbortedWritesOneLine: a request whose Record line
+// is emitted keeps it as its one line when Unregister lands before its handler
+// returns, as an SNI-mismatched CONNECT does with its 421.
+func TestVMBinding_RecordedThenAbortedWritesOneLine(t *testing.T) {
+	sink := &captureSink{}
+	b := &vmBinding{vmID: "vm-f", sid: "sid-f", sink: sink}
+	b.inner = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b.Record(r, pipeline.RequestOutcome{Status: http.StatusMisdirectedRequest, Tunnel: true, Code: pipeline.ErrorKindMisdirectedRequest})
+		b.mu.Lock()
+		b.aborted = true // Unregister's first step
+		b.mu.Unlock()
+	})
+
+	b.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodConnect, "other.test:443", nil))
+
+	evs := sink.forVM("vm-f")
+	if len(evs) != 1 {
+		t.Fatalf("audit lines = %+v, want exactly 1 — one terminal line per request", evs)
+	}
+	if evs[0].Decision != pipeline.ErrorKindMisdirectedRequest {
+		t.Errorf("decision = %q, want %q", evs[0].Decision, pipeline.ErrorKindMisdirectedRequest)
+	}
+}

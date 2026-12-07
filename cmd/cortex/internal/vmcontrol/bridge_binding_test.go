@@ -286,6 +286,40 @@ func TestBridgedRequestKeepsTheVMBinding(t *testing.T) {
 	}
 }
 
+// TestBridgedTunnelKeepsItsAbortedLine: a decrypted request's line is its
+// own, so a tunnel Unregister cuts down after one still gets its CONNECT's
+// aborted line.
+func TestBridgedTunnelKeepsItsAbortedLine(t *testing.T) {
+	reg, sink, _, _, authority, roots, _, tun := newBridgedVMEgressStack(t)
+	vmA := registerBridgedVM(t, reg, "vm-a", "sid-a", tun)
+	raw := guest(t, vmA)
+	if resp := guestConnect(t, raw, authority); resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+	}
+	tc := tls.Client(raw, &tls.Config{ServerName: hostOf(authority), RootCAs: roots})
+	t.Cleanup(func() { _ = tc.Close() })
+	// Kept alive, so the tunnel is still open when Unregister runs.
+	if _, err := fmt.Fprintf(tc, "GET /bridged HTTP/1.1\r\nHost: %s\r\n\r\n", authority); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+	if err != nil {
+		t.Fatalf("read inner response: %v", err)
+	}
+	_ = resp.Body.Close()
+	sink.awaitEvent("vm-a", DecisionForward) // the decrypted request's line
+
+	if err := reg.Unregister(1, "vm-a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range sink.forVM("vm-a") {
+		if e.Method == http.MethodConnect && e.Decision == DecisionAborted {
+			return
+		}
+	}
+	t.Errorf("vm-a audit = %+v, want an aborted CONNECT", sink.forVM("vm-a"))
+}
+
 // TestBridgedVMHTTP2ClientFallsBackToHTTP11: an h2-capable guest on a
 // bridged VM tunnel must fall back to HTTP/1.1, not be refused. moca's
 // intercept path offers only http/1.1 in ALPN, so the fallback is the
