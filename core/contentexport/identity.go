@@ -393,9 +393,10 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// homeWord is one word of a home folder's name: no separator, quote, space or escape, nor the ";"
-// a shell ends a command with ("cd /home/bob; ls").
-const homeWord = `[^\\/%"'\s:;*?<>|\x60]+`
+// homeWord is one word of a home folder's name: no separator, quote, space or escape. A ";" is
+// in the word only before another of its letters: a shell ends a command with one ("cd /home/bob;
+// ls"), and a folder may hold one ("/home/bob;smith/src", from the review of #2425).
+const homeWord = `(?:[^\\/%"'\s:;*?<>|\x60]|;[^\\/%"'\s:;*?<>|\x60])+`
 
 // homeSpace is a space in a home folder's name: as written, URL-encoded, or escaped by a shell's
 // backslash, which JSON writes as two and JSON in JSON as four (as a separator may be).
