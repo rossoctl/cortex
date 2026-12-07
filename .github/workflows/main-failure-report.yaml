@@ -10,7 +10,7 @@ name: Main failure report
 # A CI run whose every failed job got no runner is not reported while
 # ci-rerun-unacquired.yaml will rerun it: the rerun reports if it fails. When no
 # rerun is left, the report says the jobs got no runner. Both workflows classify
-# the run with scripts/ci_unacquired.sh. A rerun workflow that fails to rerun
+# the run with .github/scripts/ci_unacquired.sh. A rerun workflow that fails to rerun
 # is not reported here; its own run shows red in the Actions tab.
 
 on:
@@ -54,7 +54,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          sparse-checkout: scripts/ci_unacquired.sh
+          sparse-checkout: .github/scripts/ci_unacquired.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -67,7 +67,7 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          verdict=$(sh scripts/ci_unacquired.sh "${GITHUB_REPOSITORY}" "$RUN_ID" "$ATTEMPT") || verdict=unread
+          verdict=$(sh .github/scripts/ci_unacquired.sh "${GITHUB_REPOSITORY}" "$RUN_ID" "$ATTEMPT") || verdict=unread
           echo "Verdict: $verdict"
           echo "verdict=$verdict" >>"$GITHUB_OUTPUT"
 

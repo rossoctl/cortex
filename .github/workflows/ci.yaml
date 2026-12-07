@@ -137,7 +137,7 @@ jobs:
           want promote '^scripts/release_promote|^\.github/workflows/release-'
           want linkage '^scripts/check-gateway-linkage'
           want hostegressdriver '^scripts/check-hostegress-driver'
-          want ciunacquired '^scripts/ci_unacquired|^\.github/workflows/(ci-rerun-unacquired|main-failure-report)\.yaml$'
+          want ciunacquired '^\.github/scripts/ci_unacquired|^\.github/workflows/(ci-rerun-unacquired|main-failure-report)\.yaml$'
           want central '^deploy/central/'
           want moca '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags|scripts/moca-conformance)/'
           # The cmd/* matrix: each binary whose module, or core, changed. agentop also runs
@@ -883,7 +883,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - name: Run ci_unacquired.sh tests
-        run: sh scripts/ci_unacquired_test.sh
+        run: sh .github/scripts/ci_unacquired_test.sh
 
   # moca's egress conformance suite against the hostegress build (.github/CLAUDE.md).
   moca-conformance:

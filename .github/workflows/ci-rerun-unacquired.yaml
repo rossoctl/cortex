@@ -8,7 +8,7 @@
 #
 # It does not rerun:
 # - a run where a job failed for a different reason. A real failure needs a fix.
-# - a run with no automatic rerun left (scripts/ci_unacquired.sh holds the limit,
+# - a run with no automatic rerun left (.github/scripts/ci_unacquired.sh holds the limit,
 #   which main-failure-report.yaml reads too, so it reports only when no rerun
 #   is coming).
 # - a PR run that a newer run of the same branch replaced. A rerun of the old run
@@ -41,7 +41,7 @@ jobs:
       # the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          sparse-checkout: scripts/ci_unacquired.sh
+          sparse-checkout: .github/scripts/ci_unacquired.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -64,7 +64,7 @@ jobs:
               exit 0
             fi
           fi
-          verdict=$(sh scripts/ci_unacquired.sh "$REPO" "$RUN_ID" "$ATTEMPT")
+          verdict=$(sh .github/scripts/ci_unacquired.sh "$REPO" "$RUN_ID" "$ATTEMPT")
           case "$verdict" in
           rerun) ;;
           exhausted) echo "Every failed job got no runner, and no automatic rerun is left."; exit 0 ;;
