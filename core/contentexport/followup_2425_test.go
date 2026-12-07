@@ -92,6 +92,29 @@ func TestIdentity_ASpacedHomeFolderInAPromptOrEscaped(t *testing.T) {
 	}
 }
 
+// From the review of #2425: only the pseudonyms the export wrote are kept from an account's
+// rule. An account whose name is 8 hex digits, written after "user-" or "host-" in the trace, is
+// still replaced, and an account named "host" still keeps the host pseudonyms.
+func TestIdentity_AHexAccountAfterAPseudonymPrefixIsReplaced(t *testing.T) {
+	in := `{"t":"user-deadbeef and host-deadbeef"}`
+	if got := applyOne(t, IdentityConfig{Users: []string{"deadbeef"}}, in); strings.Contains(got, "deadbeef") {
+		t.Errorf("%s -> %s, the account stays", in, got)
+	}
+	// A listed host or account that has a pseudonym's shape is replaced too.
+	for _, c := range []IdentityConfig{{Hosts: []string{"host-deadbeef"}}, {Users: []string{"user-deadbeef"}}} {
+		in := `{"t":"ssh host-deadbeef as user-deadbeef"}`
+		got := applyOne(t, c, in)
+		if strings.Contains(got, "host-deadbeef") && len(c.Hosts) > 0 || strings.Contains(got, "user-deadbeef") && len(c.Users) > 0 {
+			t.Errorf("%+v: %s -> %s, the listed name stays", c, in, got)
+		}
+	}
+	idn := identityFor(t, nil, IdentityConfig{Users: []string{"host"}, HostSuffixes: []string{"corp.example"}})
+	got := string(idn.apply([]byte(`{"t":"ssh lab.corp.example"}`), map[string]int{}))
+	if want := `{"t":"ssh ` + idn.hostName("lab.corp.example") + `"}`; got != want {
+		t.Errorf("an account named host: %s, want %s", got, want)
+	}
+}
+
 // madeUpNames are n made-up three-part names; with apostrophe, the first and last parts have
 // one, so both the joined and the "Last, First" templates start with a part's apostrophe forms.
 func madeUpNames(n int, apostrophe bool) []string {

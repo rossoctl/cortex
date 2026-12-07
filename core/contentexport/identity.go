@@ -152,6 +152,9 @@ type identity struct {
 	people    *nameMatcher // the names list's, and People
 	terms     *termMatcher // the terms list's, and Terms
 	forges    *forges      // the hosts whose URLs carry an owner and a repo (forge.go)
+	// issued are the host and user pseudonyms this export has written ("host-1a2b3c4d"), which
+	// an account's name must not rewrite (inPseudonym). Bodies may be read concurrently.
+	issued sync.Map // string -> struct{}
 }
 
 // newIdentity builds the identity rules for one export. It fails when a names or hosts list
@@ -620,7 +623,7 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	var early map[string]bool
 	for _, u := range id.users {
 		if strings.IndexFunc(u, unicode.IsSpace) >= 0 {
-			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+			s = replaceWord(s, u, len(u) >= 8, id.wrote, func() string { counts["user"]++; return id.userName(u) })
 			if early == nil {
 				early = map[string]bool{}
 			}
@@ -648,7 +651,7 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	}
 	for _, u := range id.users {
 		if strings.IndexFunc(u, unicode.IsSpace) < 0 {
-			s = replaceWord(s, u, len(u) >= 8, func() string { counts["user"]++; return id.userName(u) })
+			s = replaceWord(s, u, len(u) >= 8, id.wrote, func() string { counts["user"]++; return id.userName(u) })
 		}
 	}
 	if id.fullName != nil {
@@ -672,7 +675,7 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	// A host name of 8 or more characters is distinctive enough to replace inside a longer word
 	// ("prefixDESKTOP-K4F2TKRPsuffix"), as a user name of that length is.
 	for _, h := range id.hosts {
-		s = replaceWord(s, h, len(h) >= 8, func() string { counts["host"]++; return id.hostName(h) })
+		s = replaceWord(s, h, len(h) >= 8, id.wrote, func() string { counts["host"]++; return id.hostName(h) })
 	}
 	return s
 }
@@ -689,8 +692,25 @@ func isASCII(s string) bool {
 
 // userName and hostName take a fixed prefix of a fixed-width digest: of keeps a hex id's length, so
 // a short hex-looking name ("ed", "cafe") would give fewer than 8 digits.
-func (id *identity) userName(u string) string { return "user-" + id.ps.digest(strings.ToLower(u))[:8] }
-func (id *identity) hostName(h string) string { return "host-" + id.ps.digest(strings.ToLower(h))[:8] }
+func (id *identity) userName(u string) string {
+	return id.issue("user-" + id.ps.digest(strings.ToLower(u))[:8])
+}
+
+func (id *identity) hostName(h string) string {
+	return id.issue("host-" + id.ps.digest(strings.ToLower(h))[:8])
+}
+
+// issue records p as a pseudonym this export wrote, and returns it.
+func (id *identity) issue(p string) string {
+	id.issued.Store(p, struct{}{})
+	return p
+}
+
+// wrote reports whether p is a pseudonym this export wrote.
+func (id *identity) wrote(p string) bool {
+	_, ok := id.issued.Load(p)
+	return ok
+}
 
 // replaceMatches replaces each match of re through f. A match that starts on a JSON or shell
 // escape's letter ("\n" before "alice@…") keeps that letter: it is the escape's, not the match's.
@@ -857,16 +877,18 @@ func shortNamePattern(u string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)` + p)
 }
 
-// inPseudonym reports whether s[i:j] lies inside a host or user pseudonym ("host-1a2b3c4d"): an
-// account named "host" or "user" must not rewrite one (from the review of #2423: with the host
-// rules first, an account named "host" turned every host into "user-…-1a2b3c4d").
-func inPseudonym(s string, i, j int) bool {
+// inPseudonym reports whether s[i:j] lies inside a host or user pseudonym ("host-1a2b3c4d") the
+// export wrote (wrote): an account named "host" or "user" must not rewrite one (from the review
+// of #2423: with the host rules first, an account named "host" turned every host into
+// "user-…-1a2b3c4d"). Only one it wrote: an account whose name is 8 hex digits ("deadbeef"),
+// written "user-deadbeef" in the trace, is still replaced (from the review of #2425).
+func inPseudonym(s string, i, j int, wrote func(string) bool) bool {
 	const n = len("host-") + 8
 	for k := max(0, j-n); k <= i; k++ {
 		if k+n > len(s) || !(strings.HasPrefix(s[k:], "host-") || strings.HasPrefix(s[k:], "user-")) {
 			continue
 		}
-		if isLowerHex(s[k+5:k+n]) && (k == 0 || !isAlnum(s[k-1])) && (k+n == len(s) || !isAlnum(s[k+n])) {
+		if isLowerHex(s[k+5:k+n]) && (k == 0 || !isAlnum(s[k-1])) && (k+n == len(s) || !isAlnum(s[k+n])) && wrote(s[k:k+n]) {
 			return true
 		}
 	}
@@ -888,8 +910,8 @@ func isLowerHex(s string) bool {
 //
 // A word with a letter beyond ASCII is matched with Unicode's case folding ("Élodie", "éLODIE").
 // The SSE stream's end, "[DONE]", is never replaced: an account named "done" must not break a
-// replay of the stream. Nor is a host or user pseudonym the export wrote (inPseudonym).
-func replaceWord(s, w string, anywhere bool, f func() string) string {
+// replay of the stream. Nor is a host or user pseudonym the export wrote (inPseudonym, wrote).
+func replaceWord(s, w string, anywhere bool, wrote func(string) bool, f func() string) string {
 	var next func(from int) (int, int)
 	if isASCII(w) {
 		lw, ls := asciiLower(w), asciiLower(s) // ASCII only, so ls keeps s's byte offsets
@@ -924,7 +946,7 @@ func replaceWord(s, w string, anywhere bool, f func() string) string {
 		if i > 0 && s[i-1] == '[' && j < len(s) && s[j] == ']' && s[i:j] == "DONE" {
 			continue
 		}
-		if inPseudonym(s, i, j) {
+		if inPseudonym(s, i, j, wrote) {
 			continue
 		}
 		b.WriteString(s[last:i])
