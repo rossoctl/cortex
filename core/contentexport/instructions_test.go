@@ -73,6 +73,39 @@ func TestFillInstructions_ClaudeMdAndMemoryReads(t *testing.T) {
 	}
 }
 
+// From the review: a memory file read for the agent before a "Contents of" block in the same text
+// is filled too, not skipped as if inside the block.
+func TestFillText_AReadBeforeAContentsBlock(t *testing.T) {
+	in := "Called the Read tool with the following input: {\"file_path\":\"/h/x/memory/MEMORY.md\"}\n" +
+		"Result of calling the Read tool:\nmemory line one\n</system-reminder>\n" +
+		"Contents of /h/x/CLAUDE.md (project instructions):\n\nproject line one\n</system-reminder>"
+	out, n := fillText(in)
+	if n != 2 || strings.Contains(out, "memory line") || strings.Contains(out, "project line") {
+		t.Errorf("n %d: %q", n, out)
+	}
+}
+
+// From the review: a file's own "# currentDate" heading, or the relevance note's words, do not end
+// its filling; the date section Claude Code adds after the last file stays as it was sent.
+func TestFillText_AFileWithTheTrailersHeadings(t *testing.T) {
+	in := "Contents of /h/x/CLAUDE.md (project instructions):\n\nline one\n# currentDate\nToday's date is my birthday\n" +
+		"      IMPORTANT: this context may or may not be relevant, I wrote\nafter the headings\n" +
+		"\n# currentDate\nToday's date is 2026-11-25.\n</system-reminder>"
+	out, n := fillText(in)
+	if n != 1 || strings.Contains(out, "after the headings") || strings.Contains(out, "my birthday") || strings.Contains(out, "I wrote") {
+		t.Errorf("the file was not filled whole: %q", out)
+	}
+	if !strings.HasSuffix(out, "\n# currentDate\nToday's date is 2026-11-25.\n</system-reminder>") {
+		t.Errorf("the date section changed: %q", out)
+	}
+	// Both sections, as Claude Code adds them, stay.
+	tail := "\n# currentDate\nToday's date is 2026-11-25.\n\n      IMPORTANT: this context may or may not be relevant to your tasks.\n"
+	out, _ = fillText("Contents of /h/x/CLAUDE.md (project instructions):\n\nproject line\n" + tail + "</system-reminder>")
+	if strings.Contains(out, "project line") || !strings.HasSuffix(out, tail+"</system-reminder>") {
+		t.Errorf("with both sections: %q", out)
+	}
+}
+
 // Through the export: filled by default and counted; the raw export keeps the files.
 func TestWrite_InstructionsFilledByDefault(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"messages": []any{map[string]any{"role": "user", "content": claudeMdReminder}}})

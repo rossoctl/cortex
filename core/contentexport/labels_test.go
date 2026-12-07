@@ -2,6 +2,7 @@ package contentexport
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,7 +19,7 @@ import (
 
 // Each line records the host its call went to, as recorded and unredacted (in a redacted export
 // too, a host under an internal domain included), with its control characters replaced, so a
-// receiver can check it against its own gateways; nothing labels it. A call with no host, and an
+// receiver can check it against its own gateways; no gateway check labels it. A call with no host, and an
 // imported call whatever its event says, carry no host key at all.
 func TestWrite_HostIsRecordedNotJudged(t *testing.T) {
 	dir := writeLists(t, map[string]string{"redact-hosts.txt": "corp.example\n"})
@@ -60,6 +61,54 @@ func TestWrite_HostIsRecordedNotJudged(t *testing.T) {
 			keys[2] || strings.ContainsRune(hosts[3], '\x1b') || !strings.HasSuffix(hosts[3], "y.example") || keys[4] {
 			t.Errorf("raw %v: hosts %q, present %v", raw, hosts, keys)
 		}
+	}
+}
+
+// cortex.host is not redacted, so a client's name in it labels the line, whether or not the body
+// names the client, in a redacted export and a raw one, and Scan says so too; an imported call's
+// host labels nothing, since it records none (from the review of #2405).
+func TestWrite_AHostNamingAClientLabelsItsLine(t *testing.T) {
+	dir := writeLists(t, map[string]string{clientsFile: "Acme\n"})
+	a := withArchive(t, func(s *session.Store) {
+		callAt(s, sessA, "a1", "acme-prod.openai.azure.com", `{"messages":[]}`, `{"content":[]}`)
+		callAt(s, sessB, "b1", "api.elsewhere.example", `{"messages":[]}`, `{"content":[]}`)
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		s.AppendCapture(sessC, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "c1",
+			HTTPPath: "/v1/messages", Host: "acme.example", Inference: inf, Source: model.ImportedSource("claude-code")},
+			&pipeline.RequestCapture{Forwarded: []byte(`{}`)})
+	})
+	for _, raw := range []bool{false, true} {
+		var out bytes.Buffer
+		cfg := testConfig(t)
+		cfg.ListDir = dir
+		if _, err := Write(a, &out, Filter{Sessions: []string{sessA, sessB, sessC}, Raw: raw, Identity: cfg}); err != nil {
+			t.Fatal(err)
+		}
+		lines := exportLines(t, out.Bytes())
+		want := [][]string{{LabelClient}, nil, {LabelImported}}
+		if len(lines) != 3 {
+			t.Fatalf("raw %v: %d lines", raw, len(lines))
+		}
+		for i, l := range lines {
+			if !slices.Equal(l.Cortex.Labels, want[i]) {
+				t.Errorf("raw %v, line %d (%q): labels %v, want %v", raw, i, l.Cortex.Host, l.Cortex.Labels, want[i])
+			}
+		}
+	}
+	cfg := testConfig(t)
+	cfg.ListDir = dir
+	res, err := Scan(context.Background(), a, Filter{Identity: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Sessions[sessA].Labels; !slices.Equal(got, []string{LabelClient}) {
+		t.Errorf("Scan: %s labels %v", sessA, got)
+	}
+	if got := res.Sessions[sessB].Labels; got != nil {
+		t.Errorf("Scan: %s labels %v", sessB, got)
+	}
+	if got := res.Sessions[sessC].Labels; !slices.Equal(got, []string{LabelImported}) {
+		t.Errorf("Scan: %s labels %v", sessC, got)
 	}
 }
 
