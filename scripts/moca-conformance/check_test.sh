@@ -63,6 +63,10 @@ printf 'PASS conn_ok\n' >"${TMP}/passed"
 run_check "" 1 "${TMP}/passed"
 expect exit_without_failure_fails 1 "do not match"
 
+# The list CI runs when every case must pass: comments only.
+run_check "# header" 0 "${TMP}/passed"
+expect empty_list_all_pass 0
+
 run_check "$(printf 'cred_inject\naudit_query\n')" 0
 expect exit0_with_failures_fails 1 "do not match"
 
