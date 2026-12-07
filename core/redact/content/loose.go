@@ -63,10 +63,12 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 	// A C1 CSI (U+009B, parameters, a final byte) inside a key: a cleaner that drops the sequence
 	// shows the key whole, and one that drops only the control shows it with the parameters glued
 	// in ("ghp_" + 18 letters + "1m" + 18 more). Read both ways; these only add what they find, so
-	// a C1 CSI's final letter is never hidden from the other reads.
+	// a C1 CSI's final letter is never hidden from the other reads. Each way drops the 7-bit
+	// escapes too, and a C1 string sequence (OSC, DCS, SOS, PM, APC) whole: a key split by a C1
+	// CSI and an "ESC [", or by a C1 OSC, is whole on a screen as well (from the review of #2425).
 	if hasC1(s) {
 		for _, whole := range []bool{true, false} {
-			p, at := skipC1CSI(s, whole)
+			p, at := skipEscapes(s, whole)
 			if at == nil {
 				continue
 			}
@@ -118,20 +120,28 @@ func shownViews(s string) []string {
 	return []string{string(blanked), string(glued)}
 }
 
-// skipC1CSI returns s without its C1 CSIs, whole (whole) or only their control (U+009B), and for
-// each byte of the result its offset in s; a nil map when there were none.
-func skipC1CSI(s string, whole bool) (string, []int) {
+// skipEscapes returns s as a cleaner shows it that drops its escapes, and for each byte of the
+// result its offset in s; a nil map when there were none. With whole, every escape sequence
+// escapeAt reads goes whole, by ESC or by a C1 control, and any other C1 control alone. Without,
+// a C1 control goes alone, its parameters kept, and a 7-bit CSI or OSC whole.
+func skipEscapes(s string, whole bool) (string, []int) {
 	var out []byte
 	var at []int
 	skipped := false
 	for i := 0; i < len(s); {
-		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9b {
-			n := 2
-			if whole {
-				if k, _, _ := escapeAt(s[i:]); k > 0 {
-					n = k
-				}
+		n := 0
+		c1 := s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f
+		switch {
+		case whole:
+			if n, _, _ = escapeAt(s[i:]); n == 0 && c1 {
+				n = 2
 			}
+		case c1:
+			n = 2
+		default:
+			n = ansiLen(s[i:])
+		}
+		if n > 0 {
 			skipped = true
 			i += n
 			continue
