@@ -195,13 +195,8 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 	for _, u := range users {
 		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
 			id.users = append(id.users, u)
-			// Windows' 8.3 short name ("NICOLA~1") keeps ASCII only, so the pattern is built only
-			// when the first 6 bytes are ASCII: a cut inside a multi-byte letter ("Nicolás") is
-			// invalid UTF-8, which MustCompile would panic on. The user's other rules stay.
-			// Windows drops the spaces and dots first: "Jane Doe" is JANEDO~1, not "Jane D~1".
-			base := strings.NewReplacer(" ", "", ".", "").Replace(u)
-			if (len(u) > 6 || len(base) < len(u)) && len(base) >= 3 && isASCII(base[:min(6, len(base))]) {
-				id.shorts = append(id.shorts, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(base[:min(6, len(base))])+`~[0-9]`))
+			if re := shortNamePattern(u); re != nil {
+				id.shorts = append(id.shorts, re)
 			}
 		}
 	}
@@ -814,13 +809,66 @@ func escapeLetter(s string, i int) bool {
 	return n%2 == 1
 }
 
+// shortNamePattern matches Windows' 8.3 short name of the account folder u, or is nil when
+// Windows writes none or the pattern would not be distinctive. Windows drops the spaces, keeps
+// the last dot as the extension's start and drops the others, cuts the base to 6 and the
+// extension to 3, and adds ~N: "Jane Doe" is JANEDO~1, "john.smith" is JOHN~1.SMI (from the
+// review of #2423: the extension was dropped, so it was matched as JOHNSM~1, which Windows never
+// writes). A dotted name that is already 8.3 ("jane.doe") gets no short name. The short name
+// keeps ASCII only, so the pattern is built only when its pieces are ASCII: a cut inside a
+// multi-byte letter ("Nicolás") is invalid UTF-8, which MustCompile would panic on. The user's
+// other rules stay.
+func shortNamePattern(u string) *regexp.Regexp {
+	strip := strings.NewReplacer(" ", "", ".", "")
+	base, ext := strip.Replace(u), ""
+	needed := len(u) > 6 || len(base) < len(u)
+	if k := strings.LastIndexByte(u, '.'); k > 0 {
+		base, ext = strip.Replace(u[:k]), strip.Replace(u[k+1:])
+		needed = len(base) > 8 || len(ext) > 3 || len(ext) == 0 || len(base)+len(ext)+1 < len(u)
+	}
+	b, e := base[:min(6, len(base))], ext[:min(3, len(ext))]
+	if !needed || len(b)+len(e) < 3 || len(b) == 0 || !isASCII(b) || !isASCII(e) {
+		return nil
+	}
+	p := regexp.QuoteMeta(b) + `~[0-9]`
+	if e != "" {
+		p += `\.` + regexp.QuoteMeta(e)
+	}
+	return regexp.MustCompile(`(?i)` + p)
+}
+
+// inPseudonym reports whether s[i:j] lies inside a host or user pseudonym ("host-1a2b3c4d"): an
+// account named "host" or "user" must not rewrite one (from the review of #2423: with the host
+// rules first, an account named "host" turned every host into "user-…-1a2b3c4d").
+func inPseudonym(s string, i, j int) bool {
+	const n = len("host-") + 8
+	for k := max(0, j-n); k <= i; k++ {
+		if k+n > len(s) || !(strings.HasPrefix(s[k:], "host-") || strings.HasPrefix(s[k:], "user-")) {
+			continue
+		}
+		if isLowerHex(s[k+5:k+n]) && (k == 0 || !isAlnum(s[k-1])) && (k+n == len(s) || !isAlnum(s[k+n])) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !('0' <= s[i] && s[i] <= '9' || 'a' <= s[i] && s[i] <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // replaceWord replaces each case-insensitive occurrence of w in s through f: anywhere when
 // anywhere is set, else only where no letter or digit adjoins it (an escape's letter before it
 // does not count: "\nbob").
 //
 // A word with a letter beyond ASCII is matched with Unicode's case folding ("Élodie", "éLODIE").
 // The SSE stream's end, "[DONE]", is never replaced: an account named "done" must not break a
-// replay of the stream.
+// replay of the stream. Nor is a host or user pseudonym the export wrote (inPseudonym).
 func replaceWord(s, w string, anywhere bool, f func() string) string {
 	var next func(from int) (int, int)
 	if isASCII(w) {
@@ -854,6 +902,9 @@ func replaceWord(s, w string, anywhere bool, f func() string) string {
 			continue
 		}
 		if i > 0 && s[i-1] == '[' && j < len(s) && s[j] == ']' && s[i:j] == "DONE" {
+			continue
+		}
+		if inPseudonym(s, i, j) {
 			continue
 		}
 		b.WriteString(s[last:i])
