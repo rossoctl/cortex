@@ -134,11 +134,11 @@ type identity struct {
 	pathNames []*regexp.Regexp
 	shorts    []*regexp.Regexp
 	hosts     []string
-	hostRe    *regexp.Regexp // hosts under HostSuffixes: at least one label before the suffix
-	listRe    *regexp.Regexp // the hosts list's: the listed host itself, or any host under it
-	people    *nameMatcher   // the names list's, and People
-	terms     *termMatcher   // the terms list's, and Terms
-	forges    *forges        // the hosts whose URLs carry an owner and a repo (forge.go)
+	hostRe    *hostPattern // hosts under HostSuffixes: at least one label before the suffix
+	listRe    *hostPattern // the hosts list's: the listed host itself, or any host under it
+	people    *nameMatcher // the names list's, and People
+	terms     *termMatcher // the terms list's, and Terms
+	forges    *forges      // the hosts whose URLs carry an owner and a repo (forge.go)
 }
 
 // newIdentity builds the identity rules for one export. It fails when a names or hosts list
@@ -289,13 +289,21 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 // hostLabel is one DNS label.
 const hostLabel = `[a-z0-9](?:[a-z0-9-]*[a-z0-9])?`
 
+// hostPattern is a domainPattern: its leftmost-longest regexp, the same anchored at both ends, and
+// the domains, lowercase, for replaceHosts to try a shorter host when the longest fails.
+type hostPattern struct {
+	re, whole *regexp.Regexp
+	domains   []string
+}
+
 // domainPattern matches a host ending in one of domains, after one label and then join (the
 // rest of the labels and the dot; join may allow none), or nil when there are no domains.
-func domainPattern(domains []string, join string) *regexp.Regexp {
-	var alts []string
+func domainPattern(domains []string, join string) *hostPattern {
+	var alts, kept []string
 	for _, d := range domains {
 		if d = strings.Trim(d, "."); d != "" {
 			alts = append(alts, regexp.QuoteMeta(d))
+			kept = append(kept, strings.ToLower(d))
 		}
 	}
 	if len(alts) == 0 {
@@ -305,11 +313,14 @@ func domainPattern(domains []string, join string) *regexp.Regexp {
 	// (?:label(?:\.label)*\.|)domain. Leftmost-longest: a shorter listed domain must not end the
 	// match before a longer one, whether it starts the longer one ("lab.example.org" and
 	// "lab.example.org.uk") or sits after a label in it ("example.org" there). A longest match
-	// that fails replaceHosts' end check hides no valid shorter one: a domain ending inside it is
-	// followed by a label character, or by "." and one.
-	re := regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+	// can fail replaceHosts' end check where a shorter one inside it passes: a listed label may
+	// hold "_", which no label character follows ("lab.example.org._internal" listed, and
+	// "lab.example.org._internalx" holds "lab.example.org"), so replaceHosts tries those too.
+	p := `(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`
+	re := regexp.MustCompile(`(?i)` + p)
 	re.Longest()
-	return re
+	whole := regexp.MustCompile(`(?i)^(?:` + p + `)$`)
+	return &hostPattern{re: re, whole: whole, domains: kept}
 }
 
 // localUsers is the OS user's name: the account's (without its domain), and USERNAME and USER.
@@ -615,9 +626,9 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	for _, h := range id.hosts {
 		s = replaceWord(s, h, false, func() string { counts["host"]++; return id.hostName(h) })
 	}
-	for _, re := range []*regexp.Regexp{id.listRe, id.hostRe} {
-		if re != nil {
-			s = replaceHosts(s, re, func(m string) string { counts["host"]++; return id.hostName(m) })
+	for _, p := range []*hostPattern{id.listRe, id.hostRe} {
+		if p != nil {
+			s = replaceHosts(s, p, func(m string) string { counts["host"]++; return id.hostName(m) })
 		}
 	}
 	return s
@@ -670,24 +681,34 @@ func replaceMatches(s string, re *regexp.Regexp, f func(string) string) string {
 // it does not count). A lone leading dot does not count either (".lab.example.org" in NO_PROXY, a
 // cookie domain, "*.lab.example.org"), nor a URL escape of a byte that is no host character
 // ("%2F%2Flab.example.org"), whose hex digits a match that starts on them leaves in place.
-func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
-	locs := re.FindAllStringIndex(s, -1)
-	if locs == nil {
-		return s
-	}
+//
+// A longest match that fails only the end check gives way to the longest shorter host at its
+// start that passes it, and the search goes on from that host's end.
+func replaceHosts(s string, p *hostPattern, f func(string) string) string {
 	var b strings.Builder
-	last := 0
-	for _, l := range locs {
-		start, end := l[0], l[1]
+	last, pos := 0, 0
+	for pos < len(s) {
+		l := p.re.FindStringIndex(s[pos:])
+		if l == nil {
+			break
+		}
+		m0, end := pos+l[0], pos+l[1]
+		pos = end
+		start := m0
 		if escapeLetter(s, start) {
 			start++
 		}
 		if start > 0 && s[start-1] == '%' && start+2 < end && isAlnum(s[start+2]) && escapedNonHost(s, start+2) {
 			start += 2 // "%2Fwiki.…": the 2F is the escape's
 		}
-		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) && !leadingDot(s, start) && !escapedNonHost(s, start) ||
-			end < len(s) && (isAlnum(s[end]) || s[end] == '-' || s[end] == '.' && end+1 < len(s) && isAlnum(s[end+1])) {
+		if start >= end || start > 0 && hostChar(s[start-1]) && !escapeLetter(s, start-1) && !leadingDot(s, start) && !escapedNonHost(s, start) {
 			continue
+		}
+		if !hostEnds(s, end) {
+			if end = p.shorter(s, m0, start, end); end < 0 {
+				continue
+			}
+			pos = end
 		}
 		b.WriteString(s[last:start])
 		b.WriteString(f(s[start:end]))
@@ -698,6 +719,40 @@ func replaceHosts(s string, re *regexp.Regexp, f func(string) string) string {
 	}
 	b.WriteString(s[last:])
 	return b.String()
+}
+
+// hostEnds reports whether a host may end at s[i]: not followed by a letter, digit or "-", nor by
+// "." and one of them ("lab.example.org.evil.com" is another host).
+func hostEnds(s string, i int) bool {
+	return i >= len(s) || !(isAlnum(s[i]) || s[i] == '-' || s[i] == '.' && i+1 < len(s) && isAlnum(s[i+1]))
+}
+
+// hostRetry, when set (by a test), is called for each shorter host shorter tries.
+var hostRetry func()
+
+// shorter is the end of the longest host the pattern matches at m0 that ends inside the match
+// m0..end and passes the end check, or -1. It tries only the ends where a listed domain ends and
+// a host may end, so a failed match costs at most one try per such domain end, not one per
+// earlier end: only a listed label's "_" makes such an end, and only within that domain.
+func (p *hostPattern) shorter(s string, m0, start, end int) int {
+	for e := end - 1; e > start; e-- {
+		if !hostEnds(s, e) {
+			continue
+		}
+		for _, d := range p.domains {
+			if e-len(d) < m0 || !strings.EqualFold(s[e-len(d):e], d) {
+				continue
+			}
+			if hostRetry != nil {
+				hostRetry()
+			}
+			if p.whole.MatchString(s[m0:e]) {
+				return e
+			}
+			break // the pattern is the same for every domain ending at e
+		}
+	}
+	return -1
 }
 
 func hostChar(c byte) bool { return isAlnum(c) || c == '-' || c == '.' }
