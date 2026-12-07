@@ -50,7 +50,7 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 			if e.End < len(probe) {
 				end = at[e.End]
 			}
-			mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
+			mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat, Quote: e.Quote})
 		}
 	} else {
 		mapped = r.Find(s, Context{})
@@ -77,7 +77,9 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 				if e.End < len(p) {
 					end = at[e.End]
 				}
-				mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
+				// The Quote too: a bare JSON value's marker must be a string (from the review of
+				// #2425: {"pass" + C1 CSI + "word":4839…} became invalid JSON).
+				mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat, Quote: e.Quote})
 			}
 		}
 	}

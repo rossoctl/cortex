@@ -1,6 +1,7 @@
 package content
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -10,13 +11,17 @@ import (
 func TestStringSkipping_AC1CSIInsideAKey(t *testing.T) {
 	half := strings.Repeat("G", 18)
 	r := New()
-	for _, in := range []string{
-		"ghp_" + half + "\u009b1m" + half,
-		"token ghp_" + half + "\u009b31;1m" + half + " done",
-		"ghp_" + half[:8] + "\u009b" + half[:8] + strings.Repeat("H", 20),
+	tail := strings.Repeat("H", 20)
+	for _, c := range []struct{ in, secret string }{
+		{"ghp_" + half + "\u009b1m" + half, half[:12]},
+		{"token ghp_" + half + "\u009b31;1m" + half + " done", half[:12]},
+		// A bare control before a letter: the whole read takes the letter for the CSI's final
+		// byte, so only the control-only read sees this key (from the review of #2425: the check
+		// looked for 12 G's, which this key never had).
+		{"ghp_" + half[:8] + "\u009b" + half[:8] + tail, tail},
 	} {
-		if got, _ := r.StringSkipping(in); strings.Contains(got, half[:12]) {
-			t.Errorf("StringSkipping(%q) = %q, the key stays", in, got)
+		if got, _ := r.StringSkipping(c.in); strings.Contains(got, c.secret) {
+			t.Errorf("StringSkipping(%q) = %q, the key stays", c.in, got)
 		}
 	}
 	// From the review of #2425: a C1 CSI beside a 7-bit one, and a C1 string sequence to its ST or
@@ -42,6 +47,24 @@ func TestStringSkipping_AC1CSIInsideAKey(t *testing.T) {
 		"title \u009d0;the store\u009c and \x1b[1mmore\x1b[0m", "\u0090q\u009cplain text \u009b0m"} {
 		if got, _ := r.StringSkipping(in); got != in {
 			t.Errorf("StringSkipping(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+// From the review of #2425: a bare JSON value under a password's name split by an escape, C1
+// or 7-bit, is replaced by a quoted marker, so the JSON stays valid. The reads without the
+// escapes kept the edit's place but not its Quote. (A raw ESC is no valid JSON itself, so that
+// case checks the quotes; the C1 one, which JSON allows, checks the whole document.)
+func TestStringSkipping_ABareJSONValueStaysQuoted(t *testing.T) {
+	r := New()
+	for _, esc := range []string{"\u009b1m", "\x1b[1m"} {
+		in := `{"pass` + esc + `word":4839172650184729}`
+		got, _ := r.StringSkipping(in)
+		if strings.Contains(got, "4839172650184729") || !strings.HasSuffix(got, `":"[REDACTED:password]"}`) {
+			t.Errorf("StringSkipping(%q) = %q, want the value replaced by a quoted marker", in, got)
+		}
+		if esc[0] != 0x1b && !json.Valid([]byte(got)) {
+			t.Errorf("StringSkipping(%q) = %q, not valid JSON", in, got)
 		}
 	}
 }
