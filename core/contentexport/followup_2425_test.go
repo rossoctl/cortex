@@ -56,6 +56,42 @@ func scanWork(t *testing.T, re *regexp.Regexp, text string) int {
 	return work
 }
 
+// From the review of #2425: a spaced home folder in a prompt, ended by ">", and with its space
+// escaped as a shell or JSON writes it, is replaced whole, with the pseudonym every spelling
+// gets. Prose stays as written: a ">" after a space does not end a name, nor does an escaped
+// space without a word after it.
+func TestIdentity_ASpacedHomeFolderInAPromptOrEscaped(t *testing.T) {
+	cfg := IdentityConfig{Users: []string{"alicej"}, Hosts: []string{"devbox1"}}
+	idn := identityFor(t, nil, cfg)
+	plain := string(idn.apply([]byte(`{"p":"C:/Users/John Smith/x"}`), map[string]int{}))
+	pseudonym := strings.TrimSuffix(strings.TrimPrefix(plain, `{"p":"C:/Users/`), `/x"}`)
+	if strings.Contains(pseudonym, "Smith") || pseudonym == plain {
+		t.Fatalf("the plain spelling: %s", plain)
+	}
+	for _, c := range []struct{ in, want string }{
+		{`{"t":"PS C:\\Users\\John Smith> dir"}`, `{"t":"PS C:\\Users\\` + pseudonym + `> dir"}`},
+		{`{"t":"C:\\Users\\John Smith>git status"}`, `{"t":"C:\\Users\\` + pseudonym + `>git status"}`},
+		{`cd /c/Users/John\ Smith/x`, `cd /c/Users/` + pseudonym + `/x`},
+		{`{"t":"cd /c/Users/John\\ Smith/x"}`, `{"t":"cd /c/Users/` + pseudonym + `/x"}`},
+		{`{"t":"{\"c\":\"cd /c/Users/John\\\\ Smith/x\"}"}`, `{"t":"{\"c\":\"cd /c/Users/` + pseudonym + `/x\"}"}`},
+	} {
+		if got := string(idn.apply([]byte(c.in), map[string]int{})); got != c.want {
+			t.Errorf("%s -> %s, want %s", c.in, got, c.want)
+		}
+	}
+	for _, c := range []struct{ in, kept string }{
+		{`{"t":"C:\\Users\\bob is home > out.txt"}`, " is home > out.txt"},
+		{`{"t":"cd C:\\Users\\bob && dir > x"}`, " && dir > x"},
+		{`{"t":"see /home/bob\\ and the rest"}`, `\\ and the rest`},
+		{`{"t":"look in /home/bob and the rest"}`, " and the rest"},
+	} {
+		got := applyOne(t, cfg, c.in)
+		if strings.Contains(got, "bob") || !strings.Contains(got, c.kept) {
+			t.Errorf("%s -> %s, want bob replaced and %q kept", c.in, got, c.kept)
+		}
+	}
+}
+
 // madeUpNames are n made-up three-part names; with apostrophe, the first and last parts have
 // one, so both the joined and the "Last, First" templates start with a part's apostrophe forms.
 func madeUpNames(n int, apostrophe bool) []string {

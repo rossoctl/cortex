@@ -393,14 +393,22 @@ func containsFold(list []string, s string) bool {
 // homeWord is one word of a home folder's name: no separator, quote, space or escape.
 const homeWord = `[^\\/%"'\s:*?<>|\x60]+`
 
+// homeSpace is a space in a home folder's name: as written, URL-encoded, or escaped by a shell's
+// backslash, which JSON writes as two and JSON in JSON as four (as a separator may be).
+const homeSpace = `(?: |%20|\\{1,4} )`
+
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 	// homeRe is a home folder's prefix in any spelling, then the user's folder name: group 2 and
 	// the separator after it (group 3) when the name holds a space ("Jane Doe", "Jane%20Doe", up to
 	// four words), else group 4. A spaced name counts only where a separator ends it, so prose
-	// after a path ("/home/bob and the rest") is not taken for the folder's name.
+	// after a path ("/home/bob and the rest") is not taken for the folder's name. From the review
+	// of #2425: a prompt's ">" right after the name ends it too ("PS C:\Users\John Smith>"), and a
+	// space may be escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
-		`(?:(` + homeWord + `(?:(?: |%20)` + homeWord + `){1,3})(\\|/|%5c|%2f)|(` + homeWord + `))`)
+		`(?:(` + homeWord + `(?:` + homeSpace + homeWord + `){1,3})(\\|/|%5c|%2f|>)|(` + homeWord + `))`)
+	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
+	homeSpaces = regexp.MustCompile(homeSpace)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
 )
@@ -623,8 +631,8 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 		g := homeRe.FindStringSubmatch(m)
 		name, sep := g[4], ""
 		if g[2] != "" {
-			// Decoded, so "Jane%20Doe" gets the pseudonym "Jane Doe" gets.
-			name, sep = strings.ReplaceAll(g[2], "%20", " "), g[3]
+			// Decoded, so "Jane%20Doe" and "Jane\ Doe" get the pseudonym "Jane Doe" gets.
+			name, sep = homeSpaces.ReplaceAllString(g[2], " "), g[3]
 		}
 		if keptHomeFolders[strings.ToLower(name)] || early[name] {
 			return m
