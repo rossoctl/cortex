@@ -1,8 +1,5 @@
-# Cases of moca's egress conformance suite that the hostegress build fails
-# today, one per line, each with the issue that makes it pass. check.sh fails
-# the job on a failing case missing from this list and on a listed case that
-# passes, so a fix removes its lines in the same change.
-
-# net/http answers its Host header, which carries userinfo, 400 before the
-# proxy sees the request (rossoctl/moca#1108).
-audit_query_removed # rossoctl/moca#1108
+# Cases of moca's egress conformance suite that the hostegress build is
+# known to fail, one per line, each with the issue that makes it pass. An
+# empty list means every case must pass. check.sh fails the job on a failing
+# case missing from this list and on a listed case that passes, so a fix
+# removes its lines in the same change.
