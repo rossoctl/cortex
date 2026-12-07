@@ -321,6 +321,10 @@ a host under an internal domain shows there as recorded, in a redacted export to
 export, the stand-in a body gives that same host (`host-` and 8 hex digits) can therefore be
 read as it. An imported call has no `cortex.host`, since Cortex never saw its traffic.
 
+- **The host is read too**, since it ships as recorded: a host that holds a listed marking or
+  client's name (`acme-prod.openai.azure.com`, with `Acme` listed) labels its call, whether or
+  not the body names it, and a call whose content was not captured too.
+
 Over HTTP, the export ends on a `Cortex-Export-Labels` trailer: JSON with `markerCheck`, `clientCheck`, `labelled` (how many sessions are labelled), `truncatedSessions`
 (how many sessions are longer than the export reads; absent when none), and `sessions`, the
 labels of as many of them as fit in about 3 KB, with `truncated` set when some are left out.
@@ -365,6 +369,9 @@ when it was taken, and a session's calls past its limits. See
 - **A long session.** Cortex reads at most the newest 200,000 events of one session, so the
   oldest calls of a longer session are not exported. Its lines are labelled `truncated`, and
   `cortex export-content` says how many sessions were.
+- **Many listed clients or markings.** A listed phrase whose match runs into a longer word is
+  tried again with each listed phrase from its start, one pass over the match per phrase. With
+  hundreds of phrases and a long run of space inside a match, labelling that line is slower.
 - **Redaction is best effort**, as above. Read an export before you share it. These forms are
   known to keep an owner or a repository:
   - A repository name written again without its owner, such as a checkout's folder name, is

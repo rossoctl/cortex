@@ -141,6 +141,22 @@ func (l *labeler) content(body []byte, stream bool, labels map[string]bool) {
 	}
 }
 
+// host adds to labels the labels the call's recorded host earns: cortex.host is not redacted, so a
+// client's name in it ("acme-prod.openai.azure.com", with Acme listed) ships as it is, and labels
+// the line, whether or not the body names the client (from the review of #2405).
+func (l *labeler) host(h string, labels map[string]bool) {
+	if l == nil || h == "" {
+		return
+	}
+	s := foldText(h)
+	if !labels[LabelMarker] && l.markers.has(s) {
+		labels[LabelMarker] = true
+	}
+	if !labels[LabelClient] && l.clients.has(s) {
+		labels[LabelClient] = true
+	}
+}
+
 // deltaKeys are the keys whose string values are a stream's text: text and thinking deltas, tool
 // input (Anthropic's partial_json, OpenAI's arguments), and OpenAI's content, refusal and
 // reasoning.

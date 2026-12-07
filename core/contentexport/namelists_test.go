@@ -86,6 +86,46 @@ func TestNames_AfterAURLEscape(t *testing.T) {
 	}
 }
 
+// From the review: a name of four parts is matched without its apostrophe too, and in any case.
+func TestNames_FourPartsInEveryApostropheForm(t *testing.T) {
+	for _, in := range []string{"anna maria rose oneil", "Anna Maria Rose O'Neil", "anna.maria.rose.o’neil"} {
+		if got, _ := replaceNames(t, []string{"Anna Maria Rose O'Neil"}, in); got != "[REDACTED:name]" {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+}
+
+// From the review: when the longest listed name at a place runs into a longer word, a shorter
+// listed name there that ends at a boundary is still replaced.
+func TestNames_AShorterNameWhenTheLongestRunsOn(t *testing.T) {
+	names := []string{"Dana Levi", "Dana Levi Cohen"}
+	for in, want := range map[string]string{
+		"dana levi cohenberg":      "[REDACTED:name] cohenberg",
+		"dana levi cohen and more": "[REDACTED:name] and more",
+		"dana levin stays":         "dana levin stays",
+	} {
+		if got, _ := replaceNames(t, names, in); got != want {
+			t.Errorf("%q\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// From the review: a listed host that another listed host starts with no longer hides the longer
+// one, whichever comes first in the list.
+func TestIdentity_ListedHostThatStartsAnother(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, hostsFile), []byte("lab.example.org\nlab.example.org.uk\n"), 0o600)
+	id, err := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"nobodyhere"}, Hosts: []string{"nohost"}, ListDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{"ssh lab.example.org.uk", "ssh build.lab.example.org.uk", "ssh lab.example.org"} {
+		if got := string(id.apply([]byte(in), map[string]int{})); strings.Contains(got, "example") {
+			t.Errorf("%q -> %q", in, got)
+		}
+	}
+}
+
 // From the review: the lists are Cortex's own files, read by the process that runs the export.
 // No environment variable adds to them: one set on the export command never reached Cortex.
 func TestLists_OnlyTheFilesAreRead(t *testing.T) {

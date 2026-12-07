@@ -8,6 +8,7 @@ import (
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/session/archive"
 	"github.com/rossoctl/cortex/core/session/toolpair"
+	"github.com/rossoctl/cortex/core/sessionexport"
 )
 
 // SessionLabels is what Scan found in one session: its model calls, and the labels any of them
@@ -125,6 +126,10 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 		}
 		if err := ctx.Err(); err != nil {
 			return SessionLabels{}, err
+		}
+		if !req.Imported() {
+			// The recorded host, as Write labels it: before the content, which may be missing.
+			lab.host(sessionexport.FromEvent(req, id).Host, labels)
 		}
 		capture, ok, err := a.Capture(id, req.Seq)
 		if err != nil || !ok || capture == nil {

@@ -169,9 +169,12 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 			return nil, err
 		}
 	}
-	id.terms = newTermMatcher(append(slices.Clone(c.Terms), listedTerms...), warnTerms)
-	id.people = newNameMatcher(append(slices.Clone(c.People), listedNames...),
-		func(msg string) { slog.Warn("contentexport: " + msg) })
+	terms, people := append(slices.Clone(c.Terms), listedTerms...), append(slices.Clone(c.People), listedNames...)
+	if err := checkFormCounts(people, terms); err != nil {
+		return nil, err
+	}
+	id.terms = newTermMatcher(terms, warnTerms)
+	id.people = newNameMatcher(people, func(msg string) { slog.Warn("contentexport: " + msg) })
 	users := c.Users
 	if len(users) == 0 {
 		users = localUsers()
@@ -299,8 +302,14 @@ func domainPattern(domains []string, join string) *regexp.Regexp {
 		return nil
 	}
 	// The optional-label form puts the label inside the group so the bare domain matches too:
-	// (?:label(?:\.label)*\.|)domain.
-	return regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+	// (?:label(?:\.label)*\.|)domain. Leftmost-longest: a shorter listed domain must not end the
+	// match before a longer one, whether it starts the longer one ("lab.example.org" and
+	// "lab.example.org.uk") or sits after a label in it ("example.org" there). A longest match
+	// that fails replaceHosts' end check hides no valid shorter one: a domain ending inside it is
+	// followed by a label character, or by "." and one.
+	re := regexp.MustCompile(`(?i)(?:` + hostLabel + join + `)(?:` + strings.Join(alts, "|") + `)`)
+	re.Longest()
+	return re
 }
 
 // localUsers is the OS user's name: the account's (without its domain), and USERNAME and USER.

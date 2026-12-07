@@ -232,17 +232,69 @@ func joinedForms(parts []string) []string {
 		rec(0, "")
 		return out
 	}
+	// One separator throughout, each part still in every apostrophe form (from the review: only
+	// the first form was, so "anna maria rose oneil" kept a four-part O'Neil).
 	for _, sep := range nameSeparators {
-		var b strings.Builder
-		for i, p := range parts {
-			if i > 0 {
-				b.WriteString(sep)
+		var one func(i int, acc string)
+		one = func(i int, acc string) {
+			if i == len(parts) {
+				out = append(out, acc)
+				return
 			}
-			b.WriteString(apostropheForms(p)[0])
+			for _, f := range apostropheForms(parts[i]) {
+				if i == 0 {
+					one(1, f)
+				} else {
+					one(i+1, acc+sep+f)
+				}
+			}
 		}
-		out = append(out, b.String())
+		one(0, "")
 	}
 	return out
+}
+
+// maxEntryForms bounds the forms joinedForms writes for one list entry. Each part with an
+// apostrophe multiplies them (three forms each), so an entry of many such parts ("O'Neil" twelve
+// times) would build millions of strings and one huge pattern (from the review). 2,000 keeps a
+// name of three parts, each with an apostrophe (1,728 forms); seven such parts (17,496) cost about
+// a second and 300 MB on every export (from the second review).
+const maxEntryForms = 2000
+
+// formCount is how many forms joinedForms writes for parts, counted without writing them, and
+// saturated just past maxEntryForms.
+func formCount(parts []string) int {
+	mul := func(a, b int) int { return min(a*b, maxEntryForms+1) }
+	n := 1
+	for _, p := range parts {
+		n = mul(n, len(apostropheForms(p)))
+	}
+	if len(parts) <= 3 {
+		for range len(parts) - 1 {
+			n = mul(n, len(nameSeparators))
+		}
+		return n
+	}
+	return mul(n, len(nameSeparators))
+}
+
+// checkFormCounts refuses a names or terms entry whose forms would pass maxEntryForms. The export
+// refuses rather than go out with that entry unmatched, and the error gives the entry's place in
+// its list, not the entry: the list may be confidential.
+func checkFormCounts(names, terms []string) error {
+	for i, n := range names {
+		for _, parts := range namePartLists(n) {
+			if len(parts) >= 2 && formCount(parts) > maxEntryForms {
+				return fmt.Errorf("names entry %d (People first, then redact-names.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", i+1, len(parts), maxEntryForms)
+			}
+		}
+	}
+	for i, t := range terms {
+		if parts := termParts(strings.TrimSpace(t)); len(parts) >= 2 && formCount(parts) > maxEntryForms {
+			return fmt.Errorf("terms entry %d (Terms first, then redact-terms.txt) has %d parts with apostrophes enough to need over %d forms; write it with fewer parts", i+1, len(parts), maxEntryForms)
+		}
+	}
+	return nil
 }
 
 // markForms are a word composed (NFC) and decomposed (NFD), so a list and a trace that encode
@@ -255,6 +307,16 @@ func markForms(w string) []string {
 type nameMatcher struct {
 	anyCase *regexp.Regexp // full names, matched in any case
 	cased   *regexp.Regexp // single parts, Capitalized or UPPER, matched as written
+	// The same, anchored at both ends: is a shorter span at a match's start a name too (replace)?
+	anyCaseWhole, casedWhole *regexp.Regexp
+}
+
+// whole is re anchored at both ends, or nil.
+func whole(re *regexp.Regexp) *regexp.Regexp {
+	if re == nil {
+		return nil
+	}
+	return regexp.MustCompile(`^(?:` + re.String() + `)$`)
 }
 
 // newNameMatcher builds the matcher for names, or nil when there are none. warn gets a note
@@ -308,6 +370,7 @@ func newNameMatcher(names []string, warn func(string)) *nameMatcher {
 	if m.anyCase == nil && m.cased == nil {
 		return nil
 	}
+	m.anyCaseWhole, m.casedWhole = whole(m.anyCase), whole(m.cased)
 	return m
 }
 
@@ -437,20 +500,47 @@ func (m *nameMatcher) replace(s string, counts map[string]int) string {
 			continue
 		}
 		cased := re == m.cased
-		locs := re.FindAllStringIndex(s, -1)
-		if locs == nil {
-			continue
+		whole := m.anyCaseWhole
+		if cased {
+			whole = m.casedWhole
+		}
+		ok := func(i, j int) bool {
+			return nameBoundaryBefore(s, i, s[i:j]) && nameBoundaryAfter(s, j) &&
+				!(cased && (contractionAfter(s, j) || underscoreBeside(s, i, j)))
 		}
 		var b strings.Builder
 		last := 0
-		for _, l := range locs {
-			if !nameBoundaryBefore(s, l[0], s[l[0]:l[1]]) || !nameBoundaryAfter(s, l[1]) ||
-				cased && (contractionAfter(s, l[1]) || underscoreBeside(s, l[0], l[1])) {
-				continue
+		// One match at a time, not FindAllStringIndex: a match rejected here must not hide a name
+		// that starts inside it (from the review: with "Anna Maria Rose O'Neil" and "Maria Rose"
+		// listed, "anna maria rose oneilson" kept "maria rose"). After a rejection the search goes
+		// on one rune after the match's start; after a name, at the name's end.
+		for off := 0; off < len(s); {
+			loc := re.FindStringIndex(s[off:])
+			if loc == nil {
+				break
 			}
+			l := []int{off + loc[0], off + loc[1]}
+			end := l[1]
+			if !ok(l[0], end) {
+				// The longest name here does not end at a boundary; a shorter one may (from the
+				// review: with "Dana Levi Cohen" listed too, "dana levi cohenberg" kept "dana levi").
+				end = -1
+				for k := l[1] - 1; k > l[0]; k-- {
+					if nameBoundaryAfter(s, k) && whole.MatchString(s[l[0]:k]) && ok(l[0], k) {
+						end = k
+						break
+					}
+				}
+				if end < 0 {
+					_, size := utf8.DecodeRuneInString(s[l[0]:])
+					off = l[0] + max(size, 1)
+					continue
+				}
+			}
+			off = end
 			b.WriteString(s[last:l[0]])
 			b.WriteString("[REDACTED:name]")
-			last = l[1]
+			last = end
 			counts["name"]++
 		}
 		if last > 0 {
