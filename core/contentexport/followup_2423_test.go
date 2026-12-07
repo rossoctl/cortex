@@ -42,11 +42,9 @@ func TestShortName_KeepsTheExtension(t *testing.T) {
 			t.Errorf("%q is 8.3 already, got %s", u, re)
 		}
 	}
-	// Through the export's rules: the whole short name goes, the extension too.
-	id, err := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"john.smith"}, Hosts: []string{"nohost"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Through the export's rules: the whole short name goes, the extension too. The lists are a
+	// test folder's, never the real ~/.cortex (identityFor).
+	id := identityFor(t, nil, IdentityConfig{Users: []string{"john.smith"}})
 	if got := string(id.apply([]byte(`dir C:\Users\JOHN~1.SMI\AppData`), map[string]int{})); strings.Contains(got, "JOHN") || strings.Contains(got, "SMI") {
 		t.Errorf("got %q", got)
 	}
@@ -56,10 +54,7 @@ func TestShortName_KeepsTheExtension(t *testing.T) {
 // "host" must not rewrite the host pseudonyms they wrote ("user" is a common name, never an
 // account rule). The word on its own is still the account's.
 func TestIdentity_AnAccountNamedHostKeepsTheHostPseudonyms(t *testing.T) {
-	id, err := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"host"}, Hosts: []string{"nohost"}, HostSuffixes: []string{"corp.example"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := identityFor(t, nil, IdentityConfig{Users: []string{"host"}, HostSuffixes: []string{"corp.example"}})
 	counts := map[string]int{}
 	got := string(id.apply([]byte("ssh lab.corp.example; host said hi"), counts))
 	if !regexp.MustCompile(`^ssh host-[0-9a-f]{8}; user-[0-9a-f]{8} said hi$`).MatchString(got) || counts["host"] != 1 || counts["user"] != 1 {
