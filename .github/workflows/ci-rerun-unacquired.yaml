@@ -1,16 +1,16 @@
 # CI rerun for jobs that got no runner
 #
 # When GitHub has no free hosted runner (macos-latest arm64 is the usual case), it
-# fails the job after about 15 minutes in the queue with the annotation "The job
-# was not acquired by Runner of type hosted even after multiple attempts". No
-# workflow setting makes GitHub wait longer, and timeout-minutes starts only when a
-# runner takes the job. This workflow runs after each failed CI run. When every
-# failed job in it got no runner, it reruns the failed jobs.
+# fails the job after about 15 minutes in the queue. No workflow setting makes
+# GitHub wait longer, and timeout-minutes starts only when a runner takes the job.
+# This workflow runs after each failed CI run. When every failed job in it got no
+# runner, it reruns the failed jobs.
 #
 # It does not rerun:
 # - a run where a job failed for a different reason. A real failure needs a fix.
-# - a run at attempt 4 or higher. 3 automatic reruns are sufficient for a short
-#   capacity gap, and GitHub allows only 50 attempts for each run.
+# - a run with no automatic rerun left (scripts/ci_unacquired.sh holds the limit,
+#   which main-failure-report.yaml reads too, so it reports only when no rerun
+#   is coming).
 # - a PR run that a newer run of the same branch replaced. A rerun of the old run
 #   joins the PR's concurrency group in ci.yaml, and cancels the newer run.
 name: CI rerun unacquired jobs
@@ -27,9 +27,7 @@ permissions: {}
 jobs:
   rerun:
     name: Rerun jobs that got no runner
-    if: >-
-      github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt < 4
+    if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -37,8 +35,16 @@ jobs:
       actions: write
       # Read the annotations of each failed job.
       checks: read
+      contents: read
     steps:
-      # No checkout: the run executes no code from the PR.
+      # The default branch's copy, never a PR's: a workflow_run job checks out
+      # the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: scripts/ci_unacquired.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Rerun when every failed job got no runner
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,21 +64,12 @@ jobs:
               exit 0
             fi
           fi
-          failed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
-          unacquired=0
-          for job in $failed; do
-            if gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' \
-                | grep -q 'not acquired by Runner'; then
-              unacquired=$((unacquired + 1))
-            else
-              echo "Job $job failed for a different reason. No rerun."
-              exit 0
-            fi
-          done
-          if [ "$unacquired" -eq 0 ]; then
-            echo "No failed job got no runner. No rerun."
-            exit 0
-          fi
-          echo "$unacquired job(s) got no runner. Rerunning the failed jobs of run $RUN_ID."
+          verdict=$(sh scripts/ci_unacquired.sh "$REPO" "$RUN_ID" "$ATTEMPT")
+          case "$verdict" in
+          rerun) ;;
+          exhausted) echo "Every failed job got no runner, and no automatic rerun is left."; exit 0 ;;
+          failed) echo "A job failed for a different reason. No rerun."; exit 0 ;;
+          *) echo "No failed job got no runner. No rerun."; exit 0 ;;
+          esac
+          echo "Every failed job got no runner. Rerunning the failed jobs of run $RUN_ID."
           gh run rerun "$RUN_ID" -R "$REPO" --failed
