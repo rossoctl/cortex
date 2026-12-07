@@ -380,6 +380,12 @@ when it was taken, and a session's calls past its limits. See
     owner and repository.
   - In raw text that is not JSON, a Windows path after an odd number of double quotes keeps
     its owner and repository.
+- **An instruction file that ends like Claude Code's own sections.** Claude Code may add a date
+  section (`# currentDate` and `Today's date is …`) and a relevance note (`IMPORTANT: this
+  context may or may not be relevant …`) after the last file, and these are kept. A file's own
+  last lines written in exactly one of those forms cannot be told apart from them, and are kept
+  too: a date section when the block has no real one, and a relevance note that ends the block
+  when it has no real one.
 - **Only this machine can ask.** The proxy serves the content export to a caller on this
   machine only, and not through another proxy.
 

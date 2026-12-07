@@ -47,6 +47,25 @@ func TestIdentity_AShorterHostInsideAFailedLongerOne(t *testing.T) {
 	}
 }
 
+// From the review of #2413: Claude Code writes the relevance note after the date, so a file's own
+// relevance-note line before the real date section is the file's, and is filled. The real
+// sections, in Claude Code's order, are still kept, one or both.
+func TestFillText_TrailersAreTakenInClaudeCodesOrder(t *testing.T) {
+	const head = "Contents of /h/x/CLAUDE.md (project instructions):\n\nsecret one\n"
+	const date = "\n# currentDate\nToday's date is 2026-11-25.\n"
+	const note = "\n      IMPORTANT: this context may or may not be relevant to your tasks.\n"
+	out, _ := fillText(head + "      IMPORTANT: this context may or may not be relevant SECRETB\n" + date + "</system-reminder>")
+	if strings.Contains(out, "SECRETB") || !strings.HasSuffix(out, date+"</system-reminder>") {
+		t.Errorf("a file's relevance line before the date:\n%q", out)
+	}
+	for _, tail := range []string{date + note, date, note} {
+		out, _ := fillText(head + tail + "</system-reminder>")
+		if strings.Contains(out, "secret one") || !strings.HasSuffix(out, tail+"</system-reminder>") {
+			t.Errorf("trailers %q:\n%q", tail, out)
+		}
+	}
+}
+
 // The shorter host is looked for only where a listed domain ends: a failed match with a long run
 // of "._x" in a listed label costs one try per such end, not one per earlier end.
 func TestIdentity_AFailedHostMatchTriesOnlyListedEnds(t *testing.T) {
