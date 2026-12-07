@@ -34,6 +34,8 @@ type Line struct {
 	Headers   map[string]string `json:"headers"`
 	Wire      string            `json:"wire,omitempty"`
 	Cortex    Cortex            `json:"cortex"`
+
+	labels map[string]bool // what the label checks found (labels.go); written as Cortex.Labels
 }
 
 // Cortex is a line's Cortex fields, named as the content-free records name them (#1810).
@@ -76,6 +78,15 @@ type Cortex struct {
 	ResponseTruncated bool `json:"responseTruncated,omitempty"`
 	// Raw is true when the line was exported unredacted (C18).
 	Raw bool `json:"raw,omitempty"`
+	// Labels are the call's labels (labels.go): "confidential-marker", "client-name", "imported",
+	// "truncated". Never what matched. Absent when none applies.
+	Labels []string `json:"labels,omitempty"`
+	// Host is where the call's bytes went, as recorded, as the content-free export's host is
+	// (sessionexport.Record.Host): control characters out, length capped, and NOT REDACTED, in a
+	// redacted export too, so a receiver can check it against its own list of gateways. Within
+	// one export, a body's pseudonym for that same host can therefore be read as it. Absent when
+	// the call has none, and for an imported call, whose traffic Cortex never saw.
+	Host string `json:"host,omitempty"`
 }
 
 // RedactedThinking says which thinking blocks a redaction changed: in the request, by their
@@ -124,6 +135,15 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 	}
 	if strings.HasSuffix(req.HTTPPath, "/messages") {
 		line.Wire = "anthropic"
+	}
+	// The labels, from the content as recorded (labels.go).
+	line.labels = map[string]bool{}
+	if req.Imported() {
+		line.labels[LabelImported] = true // read from a transcript on disk, not traffic Cortex saw
+	} else {
+		// The host is recorded, never judged: an imported call has none to give, whatever its
+		// event says, since Cortex never saw its traffic.
+		line.Cortex.Host = sessionexport.FromEvent(req, id).Host
 	}
 	// The path and the model id are redacted too: a key in a query string, a cloud project or
 	// account id, a user's name in a proxy's path (identity.applyMeta).
@@ -174,6 +194,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
+	ps.lab.content(body, false, line.labels)
 	counts := meta
 	reqOut := body
 	if !f.Raw {
@@ -241,6 +262,7 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 		// a stream with no type, a wrong one, or a leading comment or BOM must still be
 		// reassembled, and the SSE layer redacts a body with no data: line as text.
 		stream := isEventStream(r) || !json.Valid(body)
+		ps.lab.content(body, stream, line.labels)
 		if !f.Raw {
 			named := toolNamesIn(body, toolNamesOf(req, resp), red, ps, counts) // the tool names, as toolCalls has them
 			if stream {

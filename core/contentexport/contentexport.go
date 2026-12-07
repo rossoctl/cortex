@@ -49,6 +49,9 @@ type Filter struct {
 	// Identity tunes identity redaction (identity.go); the zero value is the default. A raw
 	// export does none.
 	Identity IdentityConfig
+	// Labels adds entries to the label lists (labels.go), which are read from Identity.ListDir.
+	// A raw export is labelled too.
+	Labels LabelConfig
 }
 
 // Stats is what Write exported.
@@ -67,6 +70,12 @@ type Stats struct {
 	ThinkingRedacted                  int
 	// Truncated lists the sessions longer than maxEvents: their oldest calls are not exported.
 	Truncated []string
+	// Labels counts the labelled lines by label (labels.go); LabelledSessions gives each labelled
+	// session's labels, sorted. MarkerCheck and ClientCheck are false when no marking, or no
+	// client, is listed.
+	Labels                   map[string]int
+	LabelledSessions         map[string][]string
+	MarkerCheck, ClientCheck bool
 }
 
 // UnknownSessionsError names the requested ids the archive does not hold, and the ones it does.
@@ -85,8 +94,9 @@ func (e *UnknownSessionsError) Error() string {
 var ErrNoSessions = errors.New("contentexport: name at least one session")
 
 // maxEvents bounds the events of one session held at once (C29, bounded memory): the pairing
-// needs a session's events together. The newest are kept, as the content-free export does.
-const maxEvents = 200_000
+// needs a session's events together. The newest are kept, as the content-free export does, and
+// the lines of a longer session are labelled truncated. A variable only so a test can lower it.
+var maxEvents = 200_000
 
 // Write exports the named sessions' model calls to w, one wire line each, in order of time then
 // seq (C23), redacted unless f.Raw. It returns what it wrote. An error before the first line
@@ -112,7 +122,13 @@ func Write(a *archive.Archive, w io.Writer, f Filter) (Stats, error) {
 		slices.Sort(missing)
 		return st, &UnknownSessionsError{Requested: missing, Known: known}
 	}
+	lab, err := newLabeler(listDir(f.Identity), f.Labels)
+	if err != nil {
+		return st, err // a list that cannot be read: refused, not exported unlabelled
+	}
+	st.MarkerCheck, st.ClientCheck = lab.markers != nil, lab.clients != nil
 	red, ps := content.New(), newPseudonyms() // one pseudonym key per export run
+	ps.lab = lab
 	if !f.Raw {
 		idn, err := newIdentity(ps, f.Identity)
 		if err != nil {
@@ -187,6 +203,15 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 	}
 	responses := responsesByRequest(events, paired.Turns)
 	n := 0
+	sessionLabels := map[string]bool{}
+	defer func() {
+		if len(sessionLabels) > 0 {
+			if st.LabelledSessions == nil {
+				st.LabelledSessions = map[string][]string{}
+			}
+			st.LabelledSessions[id] = sortedLabels(sessionLabels)
+		}
+	}()
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	for i := range events {
@@ -199,6 +224,18 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 			return n, err
 		}
 		line.Cortex.Prompt = prompts[req.Seq]
+		if truncated {
+			// The session's oldest calls are not in the export (maxEvents): said on every line.
+			line.labels[LabelTruncated] = true
+		}
+		line.Cortex.Labels = sortedLabels(line.labels)
+		for _, l := range line.Cortex.Labels {
+			if st.Labels == nil {
+				st.Labels = map[string]int{}
+			}
+			st.Labels[l]++
+			sessionLabels[l] = true
+		}
 		if err := enc.Encode(line); err != nil {
 			return n, err
 		}

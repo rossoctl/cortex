@@ -7,11 +7,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/term"
+
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
+	"github.com/rossoctl/cortex/cmd/agentop/exportpick"
 )
 
 // runExportContent is `cortex export-content`: one session's model calls WITH THEIR CONTENT, as
@@ -29,6 +35,8 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	since := fs.String("since", "", "export only calls newer than this far back, such as 168h or 7d")
 	raw := fs.Bool("raw", false, "export the content UNREDACTED (only this machine can ask for it)")
 	endpoint := fs.String("endpoint", "", "session API URL of the proxy (default: the Cortex installed on this machine)")
+	list := fs.Bool("list", false, "list the sessions you can export, with their project, calls, tokens and labels, and exit")
+	choose := fs.Bool("choose", false, "choose the sessions on a screen, then export them to --out")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `cortex export-content — a session's model calls with their content
 
@@ -37,6 +45,14 @@ Usage:
   cortex export-content --session ID --out F      write to a file; --force overwrites
   cortex export-content --session ID --gzip --out F.gz
   cortex export-content --session ID --raw        unredacted (see below)
+  cortex export-content --choose --out F          choose the sessions on a screen, then export
+  cortex export-content --list                    the sessions you can export, one per line
+
+--choose lists the sessions the archive holds, grouped by the folder they ran in, each with
+its date, length, model calls, tokens and labels (! marks a labelled one). Nothing is chosen
+at first: space chooses a session, or every session of a project; enter shows what will be
+exported, and y exports it. A subagent's session goes with the session that started it. --list
+prints the same rows as tab-separated text, for choosing the ids by hand.
 
 Each line is one model call as Inference-Perf's wire format reads it: the forwarded
 request, the response as the upstream sent it (a stream stays a stream, event by event),
@@ -56,9 +72,10 @@ effort: it finds secrets by format and by name, not every secret in free text. I
 audio and documents are not read. Treat an export as sensitive: it holds the prompts and
 the answers.
 
-The ids a client puts in its requests to name the person or the machine (Claude Code's
-metadata.user_id with its device and account, OpenAI's user field) are replaced with
-pseudonyms drawn for this export: the same within it, different in the next one. So are the
+The ids a client puts in its requests to name the person or the machine (the device id in
+Claude Code's metadata.user_id, whose account and email are emptied; OpenAI's user field)
+are replaced with pseudonyms drawn for this export: the same within it, different in the
+next one. So are the
 user's name in home paths (any user), the local user and host names, and internal host
 names (IBM domains by default); email addresses become markers, except an agent's own
 vendor and no-reply ones. Your own display name is removed where it is written as a name
@@ -67,13 +84,28 @@ path), in any script; in Chinese or Japanese text, only where it stands apart fr
 characters around it. The local user, host and display name are those of the account Cortex runs as: you,
 for "cortex service" and a Cortex you start yourself. If Cortex runs under another account
 (a container, sudo, a shared server), your user and host names are not matched; put your
-name and login in that account's redact-names.txt. Cloud project and account ids in a call's
-path and model id (Vertex, Bedrock) become markers too.
-Other people's names and more internal domains come from two lists in the ~/.cortex folder of
-the account Cortex runs under, one entry per line, UTF-8 (or UTF-16 with a byte-order mark):
-redact-names.txt ("Dana Levi", "Levi, Dana", a login such as "jdoe") and redact-hosts.txt
-("corp.example.com"). Cortex reads them, not this command, so edit the lists, not this
-command's environment. A list that cannot be read stops the export.
+login in that account's redact-terms.txt and your name in its redact-names.txt. Cloud
+project and account ids in a call's path and model id (Vertex, Bedrock) become markers too.
+Owners and repositories on code forges (GitHub, GitLab, Bitbucket, and a GitHub Enterprise
+host under an internal domain) become markers in URLs, git remotes and gh commands, except
+GitHub's own pages and an agent vendor's repositories. Other people's names, more internal
+domains, extra terms and more forge hosts come from four lists in the ~/.cortex folder of
+the account Cortex runs under, one entry per line, UTF-8 (or UTF-16 with a byte-order
+mark): redact-names.txt ("Dana Levi", "Levi, Dana", a login such as "jdoe"),
+redact-hosts.txt ("corp.example.com"), redact-terms.txt (a GitHub login, a codename, a
+customer; each line is a term, "#" only at a line's start is a comment) and
+redact-forges.txt ("ghe.corp.example"). Cortex reads them, not this command, so edit the
+lists, not this command's environment. A list that cannot be read stops the export.
+
+Nothing is left out but what the redaction replaces: every requested session is exported.
+A call is labelled instead, when its content holds a confidentiality marking or a client's
+name; when it was imported from a transcript on disk ("cortex import"), not seen by Cortex
+("imported"); or when its session is longer than the export reads, so the oldest calls are
+not in it ("truncated"). "cortex.labels" says which, never what matched. The lists are
+export-markers.txt and export-clients.txt, in the same ~/.cortex folder of the account Cortex
+runs under. Neither has a default: with no entry a check is off, and the command says so when
+it ends, with the labelled sessions. Each line also records the host its call went to
+("cortex.host", not redacted); which gateways to accept is for whoever reads the export.
 
 Personal instruction files that Claude Code attaches to a request itself (CLAUDE.md,
 MEMORY.md and memory files, in its system reminders) keep their header lines, but their
@@ -89,6 +121,9 @@ in "cortex.redactedThinking", and a replay must drop those blocks before resendi
 A session that asked not to be recorded exports nothing after its opt-out. A call recorded
 without its content is a line marked "cortex.capture": "missing".
 
+Every key of a line, what the redaction covers, and how to join this export with
+"cortex export" are in Cortex's docs/content-export.md.
+
 Flags:
 `)
 		fs.PrintDefaults()
@@ -103,10 +138,7 @@ Flags:
 		fmt.Fprintf(stderr, "cortex export-content: unexpected argument %q — write the export to a file with --out\n", fs.Arg(0))
 		return 2
 	}
-	if len(sessions.ids) == 0 {
-		fmt.Fprintln(stderr, "cortex export-content: name a session with --session; `cortex export` lists every session's events")
-		return 2
-	}
+	// The output flags are checked first, so --choose never asks for a choice it cannot write.
 	if *force && *out == "" {
 		fmt.Fprintln(stderr, "cortex export-content: --force is for --out")
 		return 2
@@ -120,12 +152,95 @@ Flags:
 		fmt.Fprintf(stderr, "cortex export-content: %s ends in .gz; add --gzip, or drop the suffix\n", *out)
 		return 2
 	}
+	if *list || *choose {
+		switch {
+		case *list && *choose:
+			fmt.Fprintln(stderr, "cortex export-content: --list and --choose are two ways to pick; use one")
+			return 2
+		case len(sessions.ids) > 0:
+			fmt.Fprintln(stderr, "cortex export-content: --list and --choose pick the sessions themselves; drop --session")
+			return 2
+		case *list && (*out != "" || *gzipOut || *force || *raw):
+			fmt.Fprintln(stderr, "cortex export-content: --list writes no export; drop --out, --gzip, --force and --raw")
+			return 2
+		case *choose && *out == "":
+			fmt.Fprintln(stderr, "cortex export-content: --choose writes to a file; give it with --out")
+			return 2
+		case *choose && !chooseOnTerminal():
+			fmt.Fprintln(stderr, "cortex export-content: --choose needs a terminal; use --list, then --session")
+			return 2
+		}
+		if *choose && !*force {
+			// Only a file that is not there is free: one that cannot be looked at (no permission,
+			// an I/O error, a name the system refuses) would fail after the person has chosen.
+			if _, err := os.Lstat(*out); err == nil {
+				fmt.Fprintf(stderr, "cortex export-content: %s already exists; --force overwrites it\n", *out)
+				return 1
+			} else if !os.IsNotExist(err) {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+				return 1
+			}
+		}
+	}
+	// The proxy is found once: the sessions chosen from one proxy's list are exported from that
+	// proxy, even if the configuration changes while the picker is open.
+	target := *endpoint
+	if target == "" && (*list || *choose) {
+		target = exportEndpoint()
+	}
+	if *list || *choose {
+		if target == "" {
+			fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
+			return 1
+		}
+		groups, checksOff, clientHint, err := exportGroups(apiclient.New(target), *since, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+			if errors.Is(err, apiclient.ErrNotFound) {
+				fmt.Fprintln(stderr, "  this proxy has no session archive, or predates /v1/content-labels (`cortex update`)")
+			}
+			return 1
+		}
+		if *list {
+			if err := exportpick.WriteList(stdout, groups); err != nil {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+				return 1
+			}
+			if checksOff != "" {
+				fmt.Fprintln(stderr, "  "+checksOff)
+			}
+			if clientHint != "" {
+				fmt.Fprintln(stderr, "  "+clientHint)
+			}
+			return 0
+		}
+		pm := exportpick.New(groups, checksOff, *out).WithHint(clientHint)
+		if *since != "" {
+			pm = pm.WithWarnings(exportpick.SinceWarning(*since))
+		}
+		if *raw {
+			pm = pm.WithWarnings("UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine.")
+		}
+		picked, err := runPicker(pm)
+		if err != nil {
+			fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+			return 1
+		}
+		if !picked.Confirmed() {
+			fmt.Fprintln(stderr, "  nothing exported")
+			return 0
+		}
+		sessions.ids = picked.Chosen()
+	}
+	if len(sessions.ids) == 0 {
+		fmt.Fprintln(stderr, "cortex export-content: name a session with --session, or pick them with --choose or --list")
+		return 2
+	}
 	if *raw {
 		fmt.Fprintln(stderr, "cortex export-content: --raw: the export is NOT redacted and holds every secret the session saw")
 	}
-	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = exportEndpoint()
 	}
 	if target == "" {
 		fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
@@ -191,5 +306,100 @@ Flags:
 			strings.Join(sessions.ids, ", "))
 	}
 	fmt.Fprintf(stderr, "  %s lines, %s → %s\n", plainCount(counted.lines), byteSize(counted.bytes), where)
+	if labels, ok := apiclient.ContentExportLabels(body); ok {
+		printExportLabels(stderr, labels)
+	} else {
+		fmt.Fprintln(stderr, "  label summary unavailable (an older Cortex, or something on the way dropped it); each line's labels are in cortex.labels")
+	}
 	return 0
+}
+
+// exportGroups fetches the sessions the archive holds and their labels, for --list and --choose.
+// The labels are read from the content, which takes a while on a large archive, so it says so.
+//
+// clientHint is "" when client names are set, and otherwise where to add them: each person keeps
+// their own list, on their own machine.
+func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups []exportpick.Group, checksOff, clientHint string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+	defer cancel()
+	list, err := c.ListSessionsArchived(ctx)
+	if err != nil {
+		return nil, "", "", err
+	}
+	fmt.Fprintln(stderr, "  checking each session's labels…")
+	labels, err := c.ContentLabels(ctx, nil, since)
+	if err != nil {
+		return nil, "", "", err
+	}
+	home, _ := os.UserHomeDir()
+	if !labels.ClientCheck {
+		// Cortex reads the list, from the ~/.cortex of the account it runs as, which need not be
+		// this command's: a path from this account's home would name a file Cortex never reads.
+		clientHint = exportpick.ClientHint()
+	}
+	return exportpick.Build(list.Sessions, labels, home), exportpick.ChecksOff(labels.MarkerCheck, labels.ClientCheck), clientHint, nil
+}
+
+// exportEndpoint finds the local proxy when --endpoint is not given. A var so tests can watch
+// how often it is asked.
+var exportEndpoint = localSessionEndpoint
+
+// chooseOnTerminal reports whether --choose can draw its screen: stdin and stderr are terminals.
+// A var so tests can say yes.
+var chooseOnTerminal = func() bool {
+	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd())
+}
+
+// runPicker runs the picker on the terminal, drawn on stderr, and returns it as it ended. A var
+// so tests can drive it without a terminal.
+var runPicker = func(m exportpick.Model) (exportpick.Model, error) {
+	final, err := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithAltScreen()).Run()
+	if err != nil {
+		return m, err
+	}
+	return final.(exportpick.Model), nil
+}
+
+// printExportLabels says which exported sessions are labelled, and by what, and which content
+// checks were off. The labels are in the file too, on each line (cortex.labels).
+func printExportLabels(w io.Writer, l apiclient.ExportLabels) {
+	for _, c := range []struct {
+		on         bool
+		what, file string
+	}{
+		{l.MarkerCheck, "marking check off: no confidentiality marking is listed", "export-markers.txt"},
+		{l.ClientCheck, "client check off: no client is listed", "export-clients.txt"},
+	} {
+		if !c.on {
+			fmt.Fprintf(w, "  %s (%s in Cortex's ~/.cortex)\n", c.what, c.file)
+		}
+	}
+	switch {
+	case l.TruncatedSessions == 1:
+		fmt.Fprintln(w, "  1 session is longer than the export reads: its oldest calls are not in it (its lines are labelled truncated)")
+	case l.TruncatedSessions > 1:
+		fmt.Fprintf(w, "  %d sessions are longer than the export reads: their oldest calls are not in it (their lines are labelled truncated)\n", l.TruncatedSessions)
+	}
+	n := max(l.Labelled, len(l.Sessions))
+	if n == 0 {
+		if l.MarkerCheck || l.ClientCheck {
+			fmt.Fprintln(w, "  no session is labelled")
+		}
+		return
+	}
+	if n == 1 {
+		fmt.Fprintln(w, "  1 labelled session:")
+	} else {
+		fmt.Fprintf(w, "  %d labelled sessions:\n", n)
+	}
+	ids := slices.Sorted(maps.Keys(l.Sessions))
+	for _, id := range ids {
+		// A session id is the client's text, and an import takes it from a transcript as written:
+		// a control character in it is shown as U+FFFD here, never sent to the terminal. The file
+		// keeps it as it is.
+		fmt.Fprintf(w, "    %s  %s\n", sanitizeCell(id), strings.Join(l.Sessions[id], ", "))
+	}
+	if l.Truncated || n > len(ids) {
+		fmt.Fprintf(w, "    and %d more; every line's labels are in the file (cortex.labels)\n", n-len(ids))
+	}
 }

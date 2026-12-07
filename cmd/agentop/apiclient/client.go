@@ -261,6 +261,78 @@ func (c *Client) ContentExport(ctx context.Context, sessions []string, since str
 	return c.getBody(ctx, "/v1/content-export?"+q.Encode())
 }
 
+// SessionLabels is one session's model calls and labels, from GET /v1/content-labels.
+type SessionLabels struct {
+	Calls  int      `json:"calls"`
+	Labels []string `json:"labels,omitempty"`
+}
+
+// ContentLabels is GET /v1/content-labels: which label checks are on, and each session's model
+// calls and labels, read from the content without exporting it.
+type ContentLabels struct {
+	MarkerCheck bool                     `json:"markerCheck"`
+	ClientCheck bool                     `json:"clientCheck"`
+	Sessions    map[string]SessionLabels `json:"sessions"`
+}
+
+// ContentLabels fetches the labels of sessions (every archived one when sessions is empty), over
+// the calls within since ("" for all), as an export with the same since would hold them. It
+// reads the archive's content, so it can take a while on a large one; the proxy answers only a
+// caller on its own machine. A proxy from before the route is ErrNotFound.
+func (c *Client) ContentLabels(ctx context.Context, sessions []string, since string) (ContentLabels, error) {
+	q := url.Values{}
+	for _, id := range sessions {
+		if id != "" {
+			q.Add("session", id)
+		}
+	}
+	if since != "" {
+		q.Set("since", since)
+	}
+	path := "/v1/content-labels"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	body, err := c.getBody(ctx, path)
+	if err != nil {
+		return ContentLabels{}, err
+	}
+	defer body.Close()
+	var out ContentLabels
+	if err := json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&out); err != nil {
+		return ContentLabels{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return out, nil
+}
+
+// ContentExportLabelsTrailer is the trailer a content export ends on: the labelled sessions and
+// which label checks were on (ExportLabels).
+const ContentExportLabelsTrailer = "Cortex-Export-Labels"
+
+// ExportLabels is the content export's label summary: each labelled session's labels, and
+// whether any marking and any client name was listed. Truncated says Sessions holds only some of
+// them; TruncatedSessions counts the exported sessions whose oldest calls the export does not
+// hold.
+type ExportLabels struct {
+	MarkerCheck       bool                `json:"markerCheck"`
+	ClientCheck       bool                `json:"clientCheck"`
+	Labelled          int                 `json:"labelled"`
+	TruncatedSessions int                 `json:"truncatedSessions,omitempty"`
+	Sessions          map[string][]string `json:"sessions,omitempty"`
+	Truncated         bool                `json:"truncated,omitempty"`
+}
+
+// ContentExportLabels reads the label summary off a content export body read to its end. ok is
+// false when the proxy sent none: one from before the labels, or an export cut short.
+func ContentExportLabels(body io.Reader) (ExportLabels, bool) {
+	var l ExportLabels
+	v := Trailer(body, ContentExportLabelsTrailer)
+	if v == "" || json.Unmarshal([]byte(v), &l) != nil {
+		return ExportLabels{}, false
+	}
+	return l, true
+}
+
 // SummaryView is the projection every timeline fetch asks for. Must match
 // sessionapi's recognised `view` value.
 const SummaryView = "summary"
@@ -502,7 +574,17 @@ func (c *Client) getBody(ctx context.Context, path string) (body io.ReadCloser, 
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%s: unexpected status %d", path, resp.StatusCode)
 	}
-	return bodyWithCancel{ReadCloser: resp.Body, cancel: cancel}, nil
+	return bodyWithCancel{ReadCloser: resp.Body, cancel: cancel, resp: resp}, nil
+}
+
+// Trailer is the trailer name of the response body came from, once body has been read to its
+// end, and "" before then, when there is none, or for a body that did not come from this client.
+func Trailer(body io.Reader, name string) string {
+	b, ok := body.(bodyWithCancel)
+	if !ok || b.resp == nil {
+		return ""
+	}
+	return b.resp.Trailer.Get(name)
 }
 
 // bodyWithCancel releases a request's deadline when the body is closed.
@@ -520,6 +602,7 @@ func (c *Client) getBody(ctx context.Context, path string) (body io.ReadCloser, 
 type bodyWithCancel struct {
 	io.ReadCloser
 	cancel context.CancelFunc
+	resp   *http.Response // for its trailer (Trailer)
 }
 
 func (b bodyWithCancel) Close() error {

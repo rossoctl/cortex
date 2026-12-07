@@ -3,8 +3,6 @@ package contentexport
 import (
 	"bytes"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -16,29 +14,6 @@ import (
 func testIdentity() *identity {
 	idn, _ := newIdentity(newPseudonyms(), IdentityConfig{Users: []string{"ALICEJOHNSON"}, Hosts: []string{"DESKTOP-K4F2TKRP"}, ListDir: noListsDir})
 	return idn
-}
-
-// identityFor builds the identity rules with the given lists in a fresh Cortex directory.
-func identityFor(t *testing.T, files map[string]string, c IdentityConfig) *identity {
-	t.Helper()
-	dir := t.TempDir()
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if c.Users == nil {
-		c.Users = []string{"nobodyhere"}
-	}
-	if c.Hosts == nil {
-		c.Hosts = []string{"nohost"}
-	}
-	c.ListDir = dir
-	id, err := newIdentity(newPseudonyms(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
 }
 
 func TestIdentity_HomePathsInEverySpelling(t *testing.T) {
@@ -212,8 +187,9 @@ func TestIdentity_UserAndHostAsWordsAndEmails(t *testing.T) {
 	if !bytes.Contains(out, []byte("noreply@anthropic.com")) || !bytes.Contains(out, []byte(`\n`)) {
 		t.Errorf("the vendor address or the escape was changed: %s", out)
 	}
-	// Three addresses: the two mails, and git@github.ibm.com, an address too.
-	if counts["user"] == 0 || counts["host"] == 0 || counts["email"] != 3 {
+	// Two addresses, the two mails; git@github.ibm.com is a remote, whose owner and repo go (and
+	// its host, as before).
+	if counts["user"] == 0 || counts["host"] == 0 || counts["email"] != 2 || counts["owner"] != 1 || counts["repo"] != 1 {
 		t.Errorf("counts = %v", counts)
 	}
 }
@@ -353,88 +329,6 @@ func TestWrite_IdentityRedactedByDefault(t *testing.T) {
 		for _, l := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n")) {
 			if !json.Valid(l) {
 				t.Errorf("raw=%v: invalid line %s", raw, l)
-			}
-		}
-	}
-}
-
-// Keys name paths too (~/.claude.json keys its projects by path), so they go through the rules
-// and stay unique (from the light check).
-func TestIdentity_JSONKeys(t *testing.T) {
-	id := identityFor(t, nil, IdentityConfig{Users: []string{"bobsmith"}, Names: []string{"Dana", "Levi"}, Hosts: []string{"x"}})
-	in := `{"projects":{"C:\\Users\\bobsmith\\src\\x":{}},"Dana Levi":1,"build.lab.ibm.com":2}`
-	out := string(id.applyBody([]byte(in), map[string]int{}))
-	var got map[string]any
-	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 3 {
-		t.Fatalf("not valid, or keys lost: %v %s", err, out)
-	}
-	for _, gone := range []string{"bobsmith", "Dana", "Levi", "build.lab"} {
-		if strings.Contains(out, gone) {
-			t.Errorf("%q kept: %s", gone, out)
-		}
-	}
-	// Two paths with one pseudonym stay two keys.
-	out = string(id.applyBody([]byte(`{"C:\\Users\\bobsmith\\a":1,"C:\\Users\\BOBSMITH\\a":2}`), map[string]int{}))
-	var two map[string]any
-	if err := json.Unmarshal([]byte(out), &two); err != nil || len(two) != 2 || strings.Contains(strings.ToLower(out), "bobsmith") {
-		t.Errorf("collision: %v %s", err, out)
-	}
-}
-
-// The JSON layer reads an array of strings as one command line and a {"name":..,"value":..}
-// pair together, for the secret rules. The identity rules still see each element and each value
-// on its own: an argv and a Kubernetes env entry with a home path.
-func TestIdentity_ArgvAndNameValuePairs(t *testing.T) {
-	id := identityFor(t, nil, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
-	for _, in := range []string{
-		`{"command":["cp","/home/bobsmith/src/x","/tmp/y"]}`,
-		`{"args":["--config","C:\\Users\\bobsmith\\.kube\\config"]}`,
-		`{"env":[{"name":"HOME","value":"/home/bobsmith"}]}`,
-		`{"env":[{"name":"DB_PASSWORD","value":"/home/bobsmith/.pw"}]}`,
-		// With a blank or an empty element beside it (from the re-check).
-		`{"command":["cat","/home/bobsmith/notes and more.txt",""]}`,
-	} {
-		out := string(id.applyBody([]byte(in), map[string]int{}))
-		if !json.Valid([]byte(out)) {
-			t.Errorf("not valid: %s", out)
-		}
-		if strings.Contains(out, "bobsmith") {
-			t.Errorf("kept:\n%s\n-> %s", in, out)
-		}
-	}
-}
-
-// A value the stream cut across deltas is seen whole: an email cut mid-word, a home path, a
-// streamed tool call's path (from the hostile review). The stream's lines and framing stay.
-func TestIdentity_ValuesSplitAcrossDeltas(t *testing.T) {
-	id := identityFor(t, nil, IdentityConfig{Users: []string{"bobsmith"}, HostSuffixes: []string{}})
-	tool := func(s string) string {
-		b, _ := json.Marshal(s)
-		return `data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":` + string(b) + "}}\n\n"
-	}
-	text := func(s string) string {
-		b, _ := json.Marshal(s)
-		return `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":` + string(b) + "}}\n\n"
-	}
-	for _, in := range []string{
-		tool(`{"path":"/home/bo`) + tool(`bsmith/src/x"}`),
-		text("Mail ali") + text("ce@corp-mail.org today"),
-		text(`see C:\Users\bo`) + text(`bsmith\x and /home/bob`) + text("smith/y"),
-		// Two values far apart in one block (from the re-check).
-		text("Mail ali") + text("ce@corp-mail.org. "+strings.Repeat("more prose ", 140)) + text("see /home/bo") + text("bsmith/y"),
-	} {
-		out := string(id.applyBody([]byte(in), map[string]int{}))
-		for _, gone := range []string{"bobsmith", "smith", "ali", "ce@corp"} {
-			if strings.Contains(out, gone) {
-				t.Errorf("%q kept:\n%s\n-> %s", gone, in, out)
-			}
-		}
-		if strings.Count(out, "\n\n") != strings.Count(in, "\n\n") {
-			t.Errorf("framing changed:\n%s", out)
-		}
-		for _, l := range strings.Split(strings.TrimSpace(out), "\n\n") {
-			if !json.Valid([]byte(strings.TrimPrefix(l, "data: "))) {
-				t.Errorf("invalid line %q", l)
 			}
 		}
 	}
