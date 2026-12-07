@@ -943,26 +943,42 @@ func TestVMBinding_RefusedOverCapWritesOneLine(t *testing.T) {
 	}
 }
 
-// TestVMBinding_RecordedThenAbortedWritesOneLine: a request whose Record line
-// is emitted keeps it as its one line when Unregister lands before its handler
-// returns, as an SNI-mismatched CONNECT does with its 421.
-func TestVMBinding_RecordedThenAbortedWritesOneLine(t *testing.T) {
-	sink := &captureSink{}
-	b := &vmBinding{vmID: "vm-f", sid: "sid-f", sink: sink}
-	b.inner = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		b.Record(r, pipeline.RequestOutcome{Status: http.StatusMisdirectedRequest, Tunnel: true, Code: pipeline.ErrorKindMisdirectedRequest})
-		b.mu.Lock()
-		b.aborted = true // Unregister's first step
-		b.mu.Unlock()
-	})
+// TestVMBinding_LineThenAbortedWritesOneLine: a request whose line is emitted,
+// by Record or by a refusal, keeps it as its one line when Unregister lands
+// before its handler returns, as an SNI-mismatched CONNECT does with its 421.
+func TestVMBinding_LineThenAbortedWritesOneLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, target, want string
+		line                       func(*vmBinding, http.ResponseWriter, *http.Request)
+	}{
+		{"record", http.MethodConnect, "other.test:443", pipeline.ErrorKindMisdirectedRequest,
+			func(b *vmBinding, _ http.ResponseWriter, r *http.Request) {
+				b.Record(r, pipeline.RequestOutcome{Status: http.StatusMisdirectedRequest, Tunnel: true, Code: pipeline.ErrorKindMisdirectedRequest})
+			}},
+		{"refusal", http.MethodGet, "http://capped.example/x", DecisionRequestCap,
+			func(b *vmBinding, w http.ResponseWriter, r *http.Request) {
+				b.refuseRequest(w, r, "capped.example", http.StatusTooManyRequests, DecisionRequestCap)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &captureSink{}
+			b := &vmBinding{vmID: "vm-f", sid: "sid-f", sink: sink}
+			b.inner = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tc.line(b, w, r)
+				b.mu.Lock()
+				b.aborted = true // Unregister's first step
+				b.mu.Unlock()
+			})
 
-	b.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodConnect, "other.test:443", nil))
+			b.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tc.method, tc.target, nil))
 
-	evs := sink.forVM("vm-f")
-	if len(evs) != 1 {
-		t.Fatalf("audit lines = %+v, want exactly 1 — one terminal line per request", evs)
-	}
-	if evs[0].Decision != pipeline.ErrorKindMisdirectedRequest {
-		t.Errorf("decision = %q, want %q", evs[0].Decision, pipeline.ErrorKindMisdirectedRequest)
+			evs := sink.forVM("vm-f")
+			if len(evs) != 1 {
+				t.Fatalf("audit lines = %+v, want exactly 1 — one terminal line per request", evs)
+			}
+			if evs[0].Decision != tc.want {
+				t.Errorf("decision = %q, want %q", evs[0].Decision, tc.want)
+			}
+		})
 	}
 }
