@@ -139,7 +139,9 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
   **aborted window** — after Unregister set the flag, before it closed the
   conns — is answered `503` with `Connection: close` and emits its own
   `aborted` line, rather than returning silently and letting `net/http` send
-  an empty `200` the guest would read as success.
+  an empty `200` the guest would read as success. A request whose line is
+  already out (a refusal, or its `Record`) gets no `aborted` line beside it,
+  even when Unregister lands before its handler returns.
 - **A temporary accept error on the control socket is retried**, 5ms doubling
   to 1s, as `net/http`'s own accept loop does. Only a permanent error comes
   back from `Serve` — and it must, because `startVMControl` hands that to
@@ -175,7 +177,7 @@ Linux / `LOCAL_PEERCRED` on darwin, fail-closed on other unixes).
     <host>` (a bridged refusal names the tunnel's host), `Connection: close`,
     nothing upstream. The refusal records no session-store row; its audit
     event is the record. A refused over-cap request writes one `request_cap`
-    line, and no second terminal line (`statusWriter.refused`). The count is
+    line, and no second terminal line (`statusWriter.lined`). The count is
     per session, not per control connection: two connections that register
     VMs of one session share one count. The count lives while the session has a VM and for
     an hour after its last one unregisters (moca's `sessionIdle`), so a
