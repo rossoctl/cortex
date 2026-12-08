@@ -195,7 +195,7 @@ func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 	// A ";" inside a folder's name is in it (from the re-review of #2425).
-	for _, in := range []string{`{"cwd":"/home/bob;smith/src"}`, `cd /home/bob;smith`} {
+	for _, in := range []string{`{"cwd":"/home/bob;smith/src"}`, `cd /home/bob;smith`, `{"cwd":"/home/bob;;smith/src"}`} {
 		if got := string(idn.apply([]byte(in), map[string]int{})); strings.Contains(got, "smith") {
 			t.Errorf("%s -> %s, the name stays", in, got)
 		}
