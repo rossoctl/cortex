@@ -1094,11 +1094,24 @@ func (c *Context) BodyMutated() bool { return c.bodyMutated }
 // "Upgrade: HTTP/2.0, websocket" — and which element the origin would have picked
 // is not ours to guess, so this stays a statement about what the client asked for
 // rather than a prediction about what it would have got.
+//
+// The list can also arrive as repeated field lines, which RFC 9110 §5.3 makes the
+// same value as one line joined by commas, so every line is read and joined that
+// way; an empty line adds nothing. h.Get keeps the first line only, while the
+// forward proxy's UpgradesToWebSocket reads them all — so with h.Get, a request
+// sending "Upgrade: h2c" and "Upgrade: websocket" on two lines was declined as a
+// WebSocket while its row said only "h2c" was not forwarded.
 func (c *Context) RecordStrippedUpgrade(h http.Header) {
-	v := strings.TrimSpace(h.Get("Upgrade"))
-	if v == "" {
+	var lines []string
+	for _, line := range h.Values("Upgrade") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
 		return
 	}
+	v := strings.Join(lines, ", ")
 	c.UpgradeStripped = capUA(SanitizeControlRunes(strings.ReplaceAll(v, "\t", " ")))
 }
 
