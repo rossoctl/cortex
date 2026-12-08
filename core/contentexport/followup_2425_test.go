@@ -206,6 +206,31 @@ func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
 	}
 }
 
+// From the re-review of #2425: a configured account is still matched as written when its spaces
+// are a run, a tab or a no-break space, in text and in a home folder. An account of spaces alone
+// is left out, and its pattern is never empty: an empty one held the scan in place.
+func TestIdentity_AConfiguredNameAsWritten(t *testing.T) {
+	for _, u := range []string{"Ann  Mary", "Ann\tMary", "Ann Mary"} {
+		idn := identityFor(t, nil, IdentityConfig{Users: []string{u}})
+		for _, in := range []string{"hi " + u + " there", "/home/" + u + "/x"} {
+			got := string(idn.apply([]byte(in), map[string]int{}))
+			if strings.Contains(got, "Mary") || !strings.Contains(got, idn.userName(u)) {
+				t.Errorf("account %q: %q -> %q, want it replaced whole", u, in, got)
+			}
+		}
+	}
+	idn := identityFor(t, nil, IdentityConfig{Users: []string{"   ", "alicej"}})
+	if in, got := `{"t":"a -   - b"}`, string(idn.apply([]byte(`{"t":"a -   - b"}`), map[string]int{})); got != in {
+		t.Errorf("an account of spaces: %q -> %q, want it unchanged", in, got)
+	}
+	// Checked on the pattern, not by running the scan: an empty pattern never ends it.
+	for _, u := range []string{"   ", "\t", "Ann Mary"} {
+		if spacedWord(u).MatchString("") {
+			t.Errorf("spacedWord(%q) matches the empty string", u)
+		}
+	}
+}
+
 // madeUpNames are n made-up three-part names; with apostrophe, the first and last parts have
 // one, so both the joined and the "Last, First" templates start with a part's apostrophe forms.
 func madeUpNames(n int, apostrophe bool) []string {

@@ -196,7 +196,8 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		users = localUsers()
 	}
 	for _, u := range users {
-		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
+		// An account of spaces alone names no one (and would match every run of spaces).
+		if len(u) >= 3 && strings.TrimSpace(u) != "" && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
 			id.users = append(id.users, u)
 			if re := shortNamePattern(u); re != nil {
 				id.shorts = append(id.shorts, re)
@@ -1017,16 +1018,21 @@ func replaceSpacedWord(s, w string, anywhere bool, wrote func(string) bool, f fu
 // spacedWords caches spacedWord's patterns.
 var spacedWords sync.Map // string -> *regexp.Regexp
 
-// spacedWord is a case-insensitive pattern for w's words joined by homeSpace.
+// spacedWord is a case-insensitive pattern for w as written, or for its words joined by homeSpace.
+// Written as configured, a run of spaces, a tab or a no-break space still matches (from the
+// re-review of #2425: "Ann  Mary" was matched only with one space).
 func spacedWord(w string) *regexp.Regexp {
 	if re, ok := spacedWords.Load(w); ok {
 		return re.(*regexp.Regexp)
 	}
-	words := strings.Fields(w)
-	for i := range words {
-		words[i] = regexp.QuoteMeta(words[i])
+	pattern := regexp.QuoteMeta(w)
+	if words := strings.Fields(w); len(words) > 0 {
+		for i := range words {
+			words[i] = regexp.QuoteMeta(words[i])
+		}
+		pattern += `|` + strings.Join(words, homeSpace)
 	}
-	re, _ := spacedWords.LoadOrStore(w, regexp.MustCompile(`(?i)`+strings.Join(words, homeSpace)))
+	re, _ := spacedWords.LoadOrStore(w, regexp.MustCompile(`(?i)(?:`+pattern+`)`))
 	return re.(*regexp.Regexp)
 }
 
