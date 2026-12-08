@@ -32,7 +32,8 @@ func TestMapJSONStrings_ManyKeysToOneMarkerIsLinear(t *testing.T) {
 	if strings.Count(string(out), `"[REDACTED:email]#`) != 1999 || !strings.Contains(string(out), `"[REDACTED:email]#2000"`) {
 		t.Fatalf("keys not unique: %.200s", out)
 	}
-	ds, dl, ratio := growth(func() { MapJSONStrings(small, mark) }, func() { MapJSONStrings(large, mark) })
+	ds, dl, ratio := growth(func() { MapJSONStrings(small, mark) }, func() { MapJSONStrings(large, mark) }, len(small), len(large), 8)
+	t.Logf("%v at %d bytes, %v at %d (x%.1f; raw x%.1f)", ds, len(small), dl, len(large), ratio, raw(ratio, len(small), len(large), 8))
 	if ratio > maxGrowth {
 		t.Errorf("8x the keys took %.1fx the time (%v -> %v): not linear", ratio, ds, dl)
 	}

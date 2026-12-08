@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // From the hostile review of e9fcb141, one probe per item: the owner and repo go in every
@@ -375,23 +374,17 @@ func TestForges_ProbesThroughApplyBody(t *testing.T) {
 	}
 }
 
-// A hostile run of near-URLs costs time in proportion to its length: 4x the input takes well
-// under 16x the time (a quadratic would).
+// A hostile run of near-URLs costs work in proportion to its length: 4x the input takes well
+// under 16x the work (a quadratic would). The work is the thread's CPU work (workGrowth), so a
+// loaded machine's waits do not count.
 func TestForges_LinearOnNearURLs(t *testing.T) {
 	id := identityFor(t, nil, IdentityConfig{HostSuffixes: []string{}})
-	timeOf := func(n int) time.Duration {
-		in := []byte(strings.Repeat("github.com:1", n))
-		best := time.Duration(1<<63 - 1)
-		for range 3 {
-			start := time.Now()
-			id.apply(in, map[string]int{})
-			best = min(best, time.Since(start)) // timing: measures how the cost scales
-		}
-		return best
-	}
-	small, large := timeOf(16<<10/12), timeOf(64<<10/12)
-	if large > 12*small+50*time.Millisecond {
-		t.Errorf("4x the input took %v against %v: not linear", large, small)
+	small := []byte(strings.Repeat("github.com:1", 16<<10/12))
+	large := []byte(strings.Repeat("github.com:1", 64<<10/12))
+	ws, wl, ratio := workGrowth(func() { id.apply(small, map[string]int{}) }, func() { id.apply(large, map[string]int{}) }, len(small), len(large), 4)
+	t.Logf("work %d at %d bytes, %d at %d (x%.1f for 4 times the input; raw x%.1f)", ws, len(small), wl, len(large), ratio, float64(wl)/float64(max(ws, 1)))
+	if ratio > 12 {
+		t.Errorf("4x the input took x%.1f the work (%d against %d): not linear", ratio, wl, ws)
 	}
 }
 
