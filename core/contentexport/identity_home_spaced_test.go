@@ -21,15 +21,18 @@ func TestIdentity_AHomeFolderWithASpace(t *testing.T) {
 			t.Errorf("%s -> %s, %q stays", c.in, got, c.gone)
 		}
 	}
-	// Not listed: encoded or escaped spaces still join a name; a plain space ends it, as on main.
+	// Not listed: escaped spaces still join a name; a plain or encoded space ends it, as on main.
 	other := IdentityConfig{Users: []string{"alicej"}, Hosts: []string{"devbox1"}}
-	for _, in := range []string{`{"u":"file:///Users/Kim%20Ode/x"}`, `{"t":"cd /c/Users/Kim\\ Ode"}`} {
-		if got := applyOne(t, other, in); strings.Contains(got, "Ode") {
-			t.Errorf("%s -> %s, Ode stays", in, got)
-		}
+	if in, got := `{"t":"cd /c/Users/Kim\\ Ode"}`, applyOne(t, other, `{"t":"cd /c/Users/Kim\\ Ode"}`); strings.Contains(got, "Ode") {
+		t.Errorf("%s -> %s, Ode stays", in, got)
 	}
-	if got := applyOne(t, other, `{"p":"/home/Kim Ode/src"}`); strings.Contains(got, "Kim") || !strings.HasSuffix(got, ` Ode/src"}`) {
-		t.Errorf("a plain space, not listed: %s, want main's reading", got)
+	for _, c := range []struct{ in, rest string }{
+		{`{"p":"/home/Kim Ode/src"}`, ` Ode/src"}`},
+		{`{"u":"file:///Users/Kim%20Ode/x"}`, `%20Ode/x"}`},
+	} {
+		if got := applyOne(t, other, c.in); strings.Contains(got, "Kim") || !strings.HasSuffix(got, c.rest) {
+			t.Errorf("not listed: %s -> %s, want main's reading", c.in, got)
+		}
 	}
 	// The same name in either spelling gets one pseudonym (in one export: each has its own).
 	idn := identityFor(t, nil, cfg)

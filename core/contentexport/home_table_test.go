@@ -114,7 +114,7 @@ func TestIdentity_HomeFolderSpellings(t *testing.T) {
 					plain := false
 					for i, w := range words[1:] {
 						j := join(i)
-						plain = plain || j == " "
+						plain = plain || j == " " || j == "%20" // a URL writes %20 between any words
 						name += j + w
 					}
 					for en, e := range endings(r) {

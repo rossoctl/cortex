@@ -158,7 +158,8 @@ func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
 		{`cd /c/Users/John\ Smith; ls`, `cd /c/Users/` + pseudonym + `; ls`},
 		{`$ cd /Users/John\ Smith && git status`, `$ cd /Users/` + pseudonym + ` && git status`},
 		{`{"t":"cd /c/Users/John\\ Smith"}`, `{"t":"cd /c/Users/` + pseudonym + `"}`},
-		{`{"t":"open file:///Users/John%20Smith"}`, `{"t":"open file:///Users/` + pseudonym + `"}`},
+		// Not "%20": a URL writes it between any words, so it ends an unlisted name, as on main.
+		{`{"t":"open file:///Users/John%20Smith"}`, `{"t":"open file:///Users/` + idn.userName("John") + `%20Smith"}`},
 	} {
 		if got := string(idn.apply([]byte(c.in), map[string]int{})); got != c.want {
 			t.Errorf("%s -> %s, want %s", c.in, got, c.want)

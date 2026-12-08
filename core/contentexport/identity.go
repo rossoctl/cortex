@@ -375,12 +375,26 @@ func localUsers() []string {
 			add(strings.TrimRight(u.HomeDir, `\/`)) // its last segment: the home folder's name
 		}
 	}
-	if h, err := userHomeDir(); err == nil && h != "" {
+	// The profile folder only where it is a user's home folder: right under a Users or home
+	// folder. HOME may be any folder ("/tmp", "/workspace", "/opt/app-root/src" in a container),
+	// whose name is an ordinary word.
+	if h, err := userHomeDir(); err == nil && underHomeRoot(h) {
 		add(strings.TrimRight(h, `\/`))
 	}
 	add(os.Getenv("USERNAME"))
 	add(os.Getenv("USER"))
 	return out
+}
+
+// underHomeRoot reports whether path is a folder right under a "Users" or "home" folder
+// ("C:\Users\jsmith.CORP", "/home/zqx"), either separator, any case.
+func underHomeRoot(path string) bool {
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) < 2 {
+		return false
+	}
+	parent := strings.ToLower(parts[len(parts)-2])
+	return parent == "users" || parent == "home"
 }
 
 // localHosts is the machine's host name: os.Hostname and COMPUTERNAME, without a domain.
@@ -420,20 +434,21 @@ const homeWord = `(?:[^\\/%"'\s:;*?<>|\x60]|;+[^\\/%"'\s:;*?<>|\x60])+`
 // backslash, which JSON writes as two and JSON in JSON as four (as a separator may be).
 const homeSpace = `(?: |%20|\\{1,4} )`
 
-// pathSpace is a homeSpace no prose writes: URL-encoded or escaped.
-const pathSpace = `(?:%20|\\{1,4} )`
+// pathSpace is a homeSpace only a path writes: a shell's escaped space. Not "%20": a URL writes
+// it between any words ("?q=ls%20%2Fhome%2Fzed%20src"), as prose writes a plain space.
+const pathSpace = `\\{1,4} `
 
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 	// homeRe is a home folder's prefix in any spelling, then the user's folder name. Its words
-	// joined by escaped or URL-encoded spaces (group 2, any number) are one name: such a space is
-	// only ever inside a path ("cd /c/Users/John\ Smith", "file:///Users/Jane%20Doe"), escaped once
-	// in a shell, twice in JSON. Group 3 is a name of one word. A plain space ends the name, as on
-	// main: "/home/zed src/x" and "/home/John Smith/x" look alike, and reading across the space
-	// took commands and prose into the name (from the reviews of #2425). A listed account with a
-	// plain space is replaced whole before this rule (replaceSpacedWord), and Users defaults to
-	// the machine's accounts and their home folders' names (localUsers), so the local user's
-	// "C:\Users\John Smith" is.
+	// joined by escaped spaces (group 2, any number) are one name: such a space is only ever
+	// inside a path ("cd /c/Users/John\ Smith"), escaped once in a shell, twice in JSON. Group 3
+	// is a name of one word. A plain or URL-encoded space ends the name, as on main:
+	// "/home/zed src/x" and "/home/John Smith/x" look alike, and reading across the space took
+	// commands, prose and queries into the name (from the reviews of #2425). A listed account
+	// with a space is replaced whole before this rule (replaceSpacedWord: its words joined by a
+	// space, "%20" or an escaped space), and Users defaults to the machine's accounts and their
+	// home folders' names (localUsers), so the local user's "C:\Users\John Smith" is.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
 		`(?:(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
@@ -723,9 +738,9 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		var name string
 		end := m[1]
 		// Under a Windows root a backslash is a separator, so "C:\Users\bob\ then more" is bob's
-		// folder, then prose.
+		// folder, then prose. A drive letter makes a root Windows's too ("C:/Users/zed\ foo").
 		prefix := strings.ToLower(s[m[2]:m[3]])
-		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c")
+		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c") || strings.Contains(prefix, ":") || strings.Contains(prefix, "%3a")
 		if m[4] >= 0 { // joined by escaped or encoded spaces
 			w := s[m[4]:m[5]]
 			end = m[5]

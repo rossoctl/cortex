@@ -22,6 +22,12 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		{`{"t":"echo /home/`, ` done\tok"}`},
 		{`{"t":"see \"/home/`, ` now\" ok"}`},
 		{`{"t":"{\"u\":\"/home/`, ` docs\\nmore\"}"}`},
+		// A URL writes %20 between any words (from the second review of #2425's follow-up).
+		{`{"u":"https://example.com/search?q=ls%20%2Fhome%2F`, `%20src%2Fmain.go"}`},
+		{`{"u":"https://example.com/s?q=cat%20/home/`, `%20notes%20today"}`},
+		{`{"u":"file:///home/`, `%20notes.txt"}`},
+		// A drive letter makes a root Windows's, where a backslash is a separator.
+		{`{"t":"C:/Users/`, `\\ foo"}`},
 	} {
 		in := c.before + "zed" + c.after
 		got := string(idn.apply([]byte(in), map[string]int{}))
@@ -37,7 +43,7 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 }
 
 // A listed account with a space is replaced whole wherever a path or a prompt writes it, and
-// words joined only by escaped or encoded spaces are one name even unlisted.
+// words joined only by escaped spaces are one name even unlisted.
 func TestIdentity_ASpacedHomeFolderIsReplacedWhole(t *testing.T) {
 	idn := identityFor(t, nil, IdentityConfig{Users: []string{"John Smith"}})
 	for _, in := range []string{
@@ -50,7 +56,7 @@ func TestIdentity_ASpacedHomeFolderIsReplacedWhole(t *testing.T) {
 			t.Errorf("%s -> %s, Smith stays", in, got)
 		}
 	}
-	for _, in := range []string{`{"t":"cd /home/Ann\\ Mary\\ Lee"}`, `{"t":"/home/Ann%20Mary/x"}`} {
+	for _, in := range []string{`{"t":"cd /home/Ann\\ Mary\\ Lee"}`, `{"t":"/home/Ann\\\\ Mary/x"}`} {
 		if got := string(idn.apply([]byte(in), map[string]int{})); strings.Contains(got, "Mary") {
 			t.Errorf("%s -> %s, Mary stays", in, got)
 		}
@@ -81,6 +87,17 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 			t.Errorf("localUsers() = %q, want %q in it", got, want)
 		}
 	}
+	// A HOME that is not a user's folder is no account: its name is an ordinary word.
+	for _, h := range []string{"/tmp", "/workspace", "/opt/app-root/src", `C:\build`} {
+		userHomeDir = func() (string, error) { return h, nil }
+		got := localUsers()
+		for _, w := range []string{"tmp", "workspace", "src", "build"} {
+			if containsFold(got, w) {
+				t.Errorf("HOME %s: localUsers() = %q, holds %q", h, got, w)
+			}
+		}
+	}
+	userHomeDir = func() (string, error) { return `C:\Users\jqzx.CORPX\`, nil }
 	// Users left empty, so the export reads the machine's (made-up here) accounts.
 	idn, err := newIdentity(newPseudonyms(), IdentityConfig{Hosts: []string{"nohost"}, ListDir: t.TempDir()})
 	if err != nil {
