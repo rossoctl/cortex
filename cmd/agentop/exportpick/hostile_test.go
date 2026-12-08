@@ -3,6 +3,7 @@ package exportpick
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -160,31 +161,79 @@ func manyProjects(n, p int, checks string, warnings ...string) Model {
 	return m
 }
 
-// The review never grows past the screen, whose top bubbletea would drop, so nothing chosen goes
-// unseen: projects that do not fit are counted on one line. 40 sessions over 20 projects with
-// both warnings and the checks line at 80x24 was 31 lines (from the review of #2402).
+// projectsOn is the /src/project-NN names a view shows.
+func projectsOn(v string) []string { return projectName.FindAllString(ansi.Strip(v), -1) }
+
+var projectName = regexp.MustCompile(`/src/project-\d\d`)
+
+// The review never grows past the screen, whose top bubbletea would drop, and names every project
+// to be exported: those that do not fit are paged, ↑↓ scrolls them, and y exports only once each
+// has been on the screen. 40 sessions over 20 projects with both warnings and the checks line at
+// 80x24 was 31 lines; then a line counted the projects that did not fit and named none of them
+// (from the review of #2402).
 func TestPicker_ReviewNeverPastTheScreen(t *testing.T) {
 	since := SinceWarning("7d")
 	raw := "UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine."
+	paged := 0
 	for _, size := range [][2]int{{80, 24}, {60, 20}, {100, 30}, {80, 18}, {120, 50}} {
 		m := manyProjects(40, 20, "label checks off (no list in ~/.cortex): marking, client", since, raw)
 		next, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m = press(next.(Model), "enter")
-		v := m.View()
-		if n := screenLines(v); n > size[1] || !strings.Contains(v, "Export these sessions?") ||
-			!strings.Contains(v, "40 sessions, 40 model calls") || !strings.Contains(v, " export ") {
-			t.Errorf("%dx%d: %d lines:\n%s", size[0], size[1], n, v)
+		seen := map[string]bool{}
+		for range 40 {
+			v := m.View()
+			if n := screenLines(v); n > size[1] || !strings.Contains(v, "Export these sessions?") ||
+				!strings.Contains(v, "40 sessions, 40 model calls") || !strings.Contains(v, " export ") {
+				t.Fatalf("%dx%d: %d lines:\n%s", size[0], size[1], n, v)
+			}
+			for _, p := range projectsOn(v) {
+				seen[p] = true
+			}
+			if len(seen) == 20 {
+				break
+			}
+			if press(m, "y").Confirmed() {
+				t.Fatalf("%dx%d: y exported with %d of 20 projects shown:\n%s", size[0], size[1], len(seen), v)
+			}
+			if !strings.Contains(ansi.Strip(v), " of 20 ") {
+				t.Fatalf("%dx%d: projects left off with no line saying so:\n%s", size[0], size[1], v)
+			}
+			m = press(m, "down")
+		}
+		if len(seen) != 20 {
+			t.Errorf("%dx%d: scrolling showed %d of 20 projects", size[0], size[1], len(seen))
 			continue
 		}
-		// Every project is shown or counted.
-		shown := strings.Count(v, "/src/project-")
-		more := 0
-		if i := strings.Index(v, "… and "); i >= 0 {
-			_, _ = fmt.Sscanf(v[i+len("… and "):], "%d", &more)
+		if m.reviewTop > 0 {
+			paged++
 		}
-		if shown+more != 20 {
-			t.Errorf("%dx%d: %d projects shown and %d counted, want 20:\n%s", size[0], size[1], shown, more, v)
+		if !press(m, "y").Confirmed() {
+			t.Errorf("%dx%d: y did not export once every project was shown:\n%s", size[0], size[1], m.View())
 		}
+	}
+	if paged == 0 {
+		t.Error("no size paged the projects: the test checks nothing")
+	}
+}
+
+// Jumping to the last page does not count the pages it passed as shown: y still asks to scroll,
+// and ↑ back through them lets it export.
+func TestPicker_ReviewJumpCountsOnlyTheLastPage(t *testing.T) {
+	m := manyProjects(40, 20, "", "UNREDACTED (--raw): test")
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 18})
+	m = press(next.(Model), "enter", "end")
+	// The newest project is listed first, so the last page holds project-00 and not project-19.
+	if v := m.View(); !slices.Contains(projectsOn(v), "/src/project-00") || slices.Contains(projectsOn(v), "/src/project-19") {
+		t.Fatalf("end did not show the last page:\n%s", v)
+	}
+	if r := press(m, "y"); r.Confirmed() || !strings.Contains(r.View(), "see every project") {
+		t.Fatalf("y exported after a jump past the middle:\n%s", r.View())
+	}
+	for range 20 {
+		m = press(m, "up")
+	}
+	if !press(m, "y").Confirmed() {
+		t.Errorf("y did not export after ↑ through every page:\n%s", m.View())
 	}
 }
 
@@ -343,5 +392,22 @@ func TestBuild_WindowsPathsGroup(t *testing.T) {
 	d.Projects = []string{"/home/Dan/x"}
 	if g := Build([]session.SessionSummary{d}, labelsFor("d"), "/home/dan"); g[0].Project != "/home/Dan/x" {
 		t.Errorf("another user's home shown as ~: %q", g[0].Project)
+	}
+}
+
+// Projects are grouped by the folder as recorded, before ~ stands for the home folder: /home/dan/x
+// and a folder recorded as ~/x are two projects, though both show as ~/x (from the review of
+// #2402). The same folder, recorded twice, is still one.
+func TestBuild_HomeAndATildeFolderAreTwoProjects(t *testing.T) {
+	// The folded rule, which holds on every host: on Windows filepath.Clean writes /home/dan with
+	// backslashes, which the unfolded rule never matches.
+	old := foldPaths
+	t.Cleanup(func() { foldPaths = old })
+	foldPaths = true
+	a, b, c := sum("a", "", t0), sum("b", "", t0.Add(-time.Minute)), sum("c", "", t0.Add(-2*time.Minute))
+	a.Projects, b.Projects, c.Projects = []string{"/home/dan/x"}, []string{"~/x"}, []string{"/home/dan/x"}
+	g := Build([]session.SessionSummary{a, b, c}, labelsFor("a", "b", "c"), "/home/dan")
+	if len(g) != 2 || g[0].Project != "~/x" || g[1].Project != "~/x" || len(g[0].Sessions) != 2 || len(g[1].Sessions) != 1 {
+		t.Errorf("%+v", g)
 	}
 }
