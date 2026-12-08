@@ -34,6 +34,10 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		{`{"t":"a\n//srv/Users/`, `\\ foo"}`},
 		{`{"t":"path=//srv/Users/`, `\\ foo"}`},
 		{`{"t":"[//srv/share/Users/`, `\\ foo]"}`},
+		// From the fifth review: a drive letter or a share further back.
+		{`{"t":"D:/backup/Users/`, `\\ foo"}`},
+		{`{"t":"x C:/Windows.old/Users/`, `\\ foo"}`},
+		{`{"t":"//h/a/b/c/d/Users/`, `\\ foo"}`},
 		// A shell word after an escaped space at a folder's end is not in its name.
 		{`{"t":"cd /home/`, `\\ && make"}`},
 		{`{"t":"cp /home/`, `\\ $HOME"}`},
@@ -136,6 +140,13 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 		in := `{"t":"the tmp and workspace src files"}`
 		if got := string(idn.apply([]byte(in), map[string]int{})); got != in {
 			t.Errorf("HomeDir %s: %s -> %s", h, in, got)
+		}
+	}
+	// A listed account of that name is still matched, as on main (from the fifth review).
+	for _, u := range []string{"tmp", "workspace", "src"} {
+		in := `{"t":"cd ` + u + ` && make"}`
+		if got := applyOne(t, IdentityConfig{Users: []string{u}}, in); strings.Contains(got, " "+u+" ") {
+			t.Errorf("Users %s: %s -> %s", u, in, got)
 		}
 	}
 	currentUser = func() (*user.User, error) {
