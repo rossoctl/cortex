@@ -154,7 +154,9 @@ func TestCheckProvenanceMissingAsset(t *testing.T) {
 		t.Error("trusted root loaded with no bundle to check")
 		return nil, errors.New("not here")
 	}
-	wantErrContains(t, checkProvenance(context.Background(), provenanceFixtureName, digest, "v0.9.5"), "download failed: "+provenanceAsset+": 404")
+	err := checkProvenance(context.Background(), provenanceFixtureName, digest, "v0.9.5")
+	wantErrContains(t, err, "download failed: "+provenanceAsset+": 404")
+	wantErrContains(t, err, "install.sh one-liner and --ref=v0.9.5")
 }
 
 // The bundle download has a size limit of 1 MiB. A fixed size, so a changed limit fails.

@@ -140,7 +140,8 @@ func verifyBundles(name string, bundles []json.RawMessage, digest []byte, want p
 func checkProvenance(ctx context.Context, name string, digest []byte, tag string) error {
 	var b bytes.Buffer
 	if _, err := download(ctx, tag, provenanceAsset, maxProvenanceBytes, &b); err != nil {
-		return err
+		// The hint is conditional: download's error does not say if the asset is missing or the network failed.
+		return fmt.Errorf("%w (a release built before #2442 has no %s: install it with the install.sh one-liner and --ref=%s)", err, provenanceAsset, tag)
 	}
 	load := provenanceTrustedMaterial
 	if provenanceInMemory(ctx) {
