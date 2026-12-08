@@ -1,13 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -17,8 +16,13 @@ import (
 	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
 )
 
-// attestationsAPI is the GitHub attestations endpoint; the key is "sha256:<hex>".
-var attestationsAPI = "https://api.github.com/repos/rossoctl/cortex/attestations/"
+// provenanceAsset is the release asset that holds the one attestation bundle for every
+// tarball of the release. It comes from the release download host, as the tarballs do:
+// the attestation API allowed 60 requests an hour per IP address without a token (#2442).
+const provenanceAsset = "provenance.sigstore.json"
+
+// maxProvenanceBytes limits the bundle download. A release's bundle is about 15 KB.
+const maxProvenanceBytes = 1 << 20
 
 // provenanceTrustedMaterial loads the Sigstore public-good trusted root (TUF, cached under
 // ~/.sigstore).
@@ -94,64 +98,6 @@ func releaseProvenance(tag string) provenanceWant {
 	}
 }
 
-// fetchAttestations returns the inline bundles for the sha256 digest; name is only for messages.
-func fetchAttestations(ctx context.Context, name string, digest []byte) ([]json.RawMessage, error) {
-	url := attestationsAPI + "sha256:" + hex.EncodeToString(digest)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("could not reach the GitHub attestation API (%s): %w", url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("no attestation for %s", name)
-	}
-	if resp.StatusCode != http.StatusOK {
-		hint := ""
-		switch {
-		case resp.StatusCode == http.StatusUnauthorized && token != "":
-			hint = " (GitHub refused GH_TOKEN or GITHUB_TOKEN: refresh it, or unset it)"
-		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
-			hint = " (a rate limit? set GH_TOKEN to raise it)"
-		}
-		return nil, fmt.Errorf("GitHub attestation API answered %s for %s%s", resp.Status, name, hint)
-	}
-	var body struct {
-		Attestations []struct {
-			Bundle json.RawMessage `json:"bundle"`
-		} `json:"attestations"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("GitHub attestation API answer for %s: %w", name, err)
-	}
-	if len(body.Attestations) == 0 {
-		return nil, fmt.Errorf("no attestation for %s", name)
-	}
-	bundles := make([]json.RawMessage, 0, len(body.Attestations))
-	for _, a := range body.Attestations {
-		// shortcut: a bundle_url-only entry is skipped (snappy blob, new dependency); upgrade when GitHub stops inlining bundles.
-		if len(a.Bundle) != 0 && string(a.Bundle) != "null" {
-			bundles = append(bundles, a.Bundle)
-		}
-	}
-	if len(bundles) == 0 {
-		return nil, fmt.Errorf("attestation for %s has no inline bundle", name)
-	}
-	return bundles, nil
-}
-
 // verifyBundles is nil when at least one bundle passes the policy for digest.
 func verifyBundles(name string, bundles []json.RawMessage, digest []byte, want provenanceWant, tm root.TrustedMaterial) error {
 	if len(bundles) == 0 {
@@ -189,10 +135,11 @@ func verifyBundles(name string, bundles []json.RawMessage, digest []byte, want p
 }
 
 // checkProvenance accepts the release tarball name with this sha256 digest only when
-// GitHub holds an attestation for it from the release workflow run of tag.
+// the release's provenance asset attests it from the release workflow run of tag. A
+// release without the asset fails: there is no fallback to the attestation API.
 func checkProvenance(ctx context.Context, name string, digest []byte, tag string) error {
-	bundles, err := fetchAttestations(ctx, name, digest)
-	if err != nil {
+	var b bytes.Buffer
+	if _, err := download(ctx, tag, provenanceAsset, maxProvenanceBytes, &b); err != nil {
 		return err
 	}
 	load := provenanceTrustedMaterial
@@ -203,5 +150,5 @@ func checkProvenance(ctx context.Context, name string, digest []byte, tag string
 	if err != nil {
 		return fmt.Errorf("could not load the Sigstore trusted root: %w", err)
 	}
-	return verifyBundles(name, bundles, digest, releaseProvenance(tag), tm)
+	return verifyBundles(name, []json.RawMessage{b.Bytes()}, digest, releaseProvenance(tag), tm)
 }
