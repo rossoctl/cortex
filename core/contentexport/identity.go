@@ -196,7 +196,8 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		users = localUsers()
 	}
 	for _, u := range users {
-		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
+		// An account of spaces alone names no one (and would match every run of spaces).
+		if len(u) >= 3 && strings.TrimSpace(u) != "" && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
 			id.users = append(id.users, u)
 			if re := shortNamePattern(u); re != nil {
 				id.shorts = append(id.shorts, re)
@@ -393,10 +394,37 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
+// homeWord is one word of a home folder's name: no separator, quote, space or escape. A run of ";"
+// is in the word only before another of its letters: a shell ends a command with one ("cd
+// /home/bob; ls"), and a folder may hold some ("/home/bob;smith/src", "/home/bob;;smith/src",
+// from the reviews of #2425).
+const homeWord = `(?:[^\\/%"'\s:;*?<>|\x60]|;+[^\\/%"'\s:;*?<>|\x60])+`
+
+// homeSpace is a space in a home folder's name: as written, URL-encoded, or escaped by a shell's
+// backslash, which JSON writes as two and JSON in JSON as four (as a separator may be).
+const homeSpace = `(?: |%20|\\{1,4} )`
+
+// pathSpace is a homeSpace no prose writes: URL-encoded or escaped.
+const pathSpace = `(?:%20|\\{1,4} )`
+
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
-	// homeRe is a home folder's prefix in any spelling, then the user's folder name (group 2).
-	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))([^\\/%"'\s:*?<>|\x60]+)`)
+	// homeRe is a home folder's prefix in any spelling, then the user's folder name: group 2 and
+	// the separator after it (group 3) when the name holds a space ("Jane Doe", "Jane%20Doe", up to
+	// four words). A spaced name counts only where a separator ends it, so prose after a path
+	// ("/home/bob and the rest") is not taken for the folder's name. From the review of #2425: a
+	// prompt's ">" right after the name ends it too ("PS C:\Users\John Smith>"), and a space may be
+	// escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON. Words joined by escaped
+	// or encoded spaces alone (group 4, any number of them) need no separator after them: such a
+	// space is only ever inside a path ("cd /c/Users/John\ Smith"). Group 5 is a name of one word.
+	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
+		`(?:(` + homeWord + `(?:` + homeSpace + homeWord + `){1,3})(\\|/|%5c|%2f|>)` +
+		`|(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
+	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
+	homeSpaces = regexp.MustCompile(homeSpace)
+	// pathTail is the rest of a name after a backslash that group 3 took for a separator, where
+	// it begins an escaped space instead: in "/c/Users/Ann\ Mary\ Lee", group 2 is "Ann\ Mary".
+	pathTail = regexp.MustCompile(`^(?:` + pathSpace + homeWord + `)+`)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
 )
@@ -608,21 +636,14 @@ func (id *identity) applyText(s string, quoted bool, counts map[string]int) stri
 	var early map[string]bool
 	for _, u := range id.users {
 		if strings.IndexFunc(u, unicode.IsSpace) >= 0 {
-			s = replaceWord(s, u, len(u) >= 8, id.wrote, func() string { counts["user"]++; return id.userName(u) })
+			s = replaceSpacedWord(s, u, len(u) >= 8, id.wrote, func() string { counts["user"]++; return id.userName(u) })
 			if early == nil {
 				early = map[string]bool{}
 			}
 			early[id.userName(u)] = true
 		}
 	}
-	s = homeRe.ReplaceAllStringFunc(s, func(m string) string {
-		g := homeRe.FindStringSubmatch(m)
-		if keptHomeFolders[strings.ToLower(g[2])] || early[g[2]] {
-			return m
-		}
-		counts["user"]++
-		return g[1] + id.userName(g[2])
-	})
+	s = id.replaceHomes(s, early, counts)
 	if id.people != nil {
 		s = id.people.replace(s, counts)
 	}
@@ -668,6 +689,72 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
+// shared folders and those early names a pseudonym already replaced. The scan resumes where the
+// name ends, so the separator after a spaced name can start the next home folder (from the
+// review of #2425: "/home/Ann Mary/home/bob" kept bob). Each spelling of a name is decoded, so
+// "Jane%20Doe" and "Jane\ Doe" get the pseudonym "Jane Doe" gets.
+func (id *identity) replaceHomes(s string, early map[string]bool, counts map[string]int) string {
+	var b strings.Builder
+	last := 0
+	for pos := 0; pos < len(s); {
+		m := homeRe.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += pos
+			}
+		}
+		var name string
+		end := m[1]
+		// Under a Windows root a backslash is a separator, so "C:\Users\bob\ then more" is bob's
+		// folder, then prose.
+		prefix := strings.ToLower(s[m[2]:m[3]])
+		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c")
+		switch {
+		case m[4] >= 0: // spaced, its separator left for the next match
+			end = m[5]
+			switch {
+			case windows: // a backslash ends the name, as below
+				if i := strings.IndexByte(s[m[4]:end], '\\'); i >= 0 {
+					end = m[4] + i
+				}
+			case s[m[6]] == '\\':
+				// Elsewhere a backslash that begins an escaped space is in the name (from the
+				// re-review of #2425: "/c/Users/Ann\ Mary\ Lee" kept Lee).
+				end += len(pathTail.FindString(s[end:]))
+			}
+			name = homeSpaces.ReplaceAllString(s[m[4]:end], " ")
+		case m[8] >= 0: // joined by escaped or encoded spaces alone
+			w := s[m[8]:m[9]]
+			end = m[9]
+			if windows {
+				if i := strings.IndexByte(w, '\\'); i >= 0 {
+					w, end = w[:i], m[8]+i
+				}
+			}
+			name = homeSpaces.ReplaceAllString(w, " ")
+		default:
+			name, end = s[m[10]:m[11]], m[11]
+		}
+		pos = end
+		if keptHomeFolders[strings.ToLower(name)] || early[name] {
+			continue
+		}
+		counts["user"]++
+		b.WriteString(s[last:m[3]])
+		b.WriteString(id.userName(name))
+		last = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // userName and hostName take a fixed prefix of a fixed-width digest: of keeps a hex id's length, so
@@ -912,6 +999,46 @@ func replaceWord(s, w string, anywhere bool, wrote func(string) bool, f func() s
 			return from + m[0], from + m[1]
 		}
 	}
+	return replaceFound(s, next, anywhere, wrote, f)
+}
+
+// replaceSpacedWord is replaceWord for a name of several words, each space in it written in any
+// spelling a home folder's name has ("Ann\ Mary Lee", "Ann%20Mary%20Lee"), so a configured
+// account is replaced whole however a path spells it (from the re-review of #2425).
+func replaceSpacedWord(s, w string, anywhere bool, wrote func(string) bool, f func() string) string {
+	re := spacedWord(w)
+	return replaceFound(s, func(from int) (int, int) {
+		m := re.FindStringIndex(s[from:])
+		if m == nil {
+			return -1, -1
+		}
+		return from + m[0], from + m[1]
+	}, anywhere, wrote, f)
+}
+
+// spacedWords caches spacedWord's patterns.
+var spacedWords sync.Map // string -> *regexp.Regexp
+
+// spacedWord is a case-insensitive pattern for w as written, or for its words joined by homeSpace.
+// Written as configured, a run of spaces, a tab or a no-break space still matches (from the
+// re-review of #2425: "Ann  Mary" was matched only with one space).
+func spacedWord(w string) *regexp.Regexp {
+	if re, ok := spacedWords.Load(w); ok {
+		return re.(*regexp.Regexp)
+	}
+	pattern := regexp.QuoteMeta(w)
+	if words := strings.Fields(w); len(words) > 0 {
+		for i := range words {
+			words[i] = regexp.QuoteMeta(words[i])
+		}
+		pattern += `|` + strings.Join(words, homeSpace)
+	}
+	re, _ := spacedWords.LoadOrStore(w, regexp.MustCompile(`(?i)(?:`+pattern+`)`))
+	return re.(*regexp.Regexp)
+}
+
+// replaceFound replaces each match next finds from an offset, by replaceWord's rules.
+func replaceFound(s string, next func(from int) (int, int), anywhere bool, wrote func(string) bool, f func() string) string {
 	var b strings.Builder
 	last := 0
 	for from := 0; from <= len(s); {
