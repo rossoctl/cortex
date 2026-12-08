@@ -270,17 +270,22 @@ func TestManualUpdateWritesStatus(t *testing.T) {
 			t.Errorf("status %+v", s)
 		}
 	})
+	// The terminal shows a manual failure, so the status keeps the automatic update's last result.
 	t.Run("failed", func(t *testing.T) {
 		sc := newDoctorScene(t)
 		sc.installed(t)
 		latestIs(t, "v9.9.10")
 		autoScene(t, time.Time{}, errors.New("installer broke"))
+		was := updatestatus.Status{Result: updatestatus.ResultWaiting, Latest: "v9.9.10"}
+		if err := writeUpdateStatus(filepath.Join(sc.home, ".cortex"), was); err != nil {
+			t.Fatal(err)
+		}
 		var out, errb bytes.Buffer
 		if code := runUpdate([]string{"--yes"}, &out, &errb); code != 1 {
 			t.Fatalf("exit %d, want 1", code)
 		}
-		if s := readStatus(t, sc); s.Result != updatestatus.ResultFailed || !strings.Contains(s.Error, "installer broke") {
-			t.Errorf("status %+v", s)
+		if s := readStatus(t, sc); s.Result != was.Result || s.Error != "" {
+			t.Errorf("status %+v, want the automatic update's %+v kept", s, was)
 		}
 	})
 }
