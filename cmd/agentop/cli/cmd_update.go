@@ -157,8 +157,9 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
+	// A failure here writes no status: the terminal shows it, and the title bar and
+	// doctor report only the automatic update's failures.
 	if err := cpexConfigBlocks(env); err != nil {
-		status(updatestatus.ResultFailed, err)
 		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
 		return 1
 	}
@@ -167,7 +168,6 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &exit) && exit.ExitCode() == exitDeclined {
 			return exitDeclined // not a failure, so the status stays as it was
 		}
-		status(updatestatus.ResultFailed, err)
 		if errors.As(err, &exit) {
 			return exit.ExitCode()
 		}

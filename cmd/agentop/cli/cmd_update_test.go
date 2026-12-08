@@ -443,7 +443,8 @@ func TestUpdateLeavesAProjectRoutingAlone(t *testing.T) {
 
 // A failed download must not run an empty script, which sh would answer with 0.
 func TestUpdateFailsWhenTheDownloadFails(t *testing.T) {
-	newDoctorScene(t).installed(t)
+	sc := newDoctorScene(t)
+	sc.installed(t)
 	latestIs(t, "v9.9.10")
 	fakeInstaller(t, true)
 	var out, errb bytes.Buffer
@@ -458,6 +459,10 @@ func TestUpdateFailsWhenTheDownloadFails(t *testing.T) {
 		var out, errb bytes.Buffer
 		if code := runUpdate([]string{"--ref=v9.9.10"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "download failed: checksums.txt") {
 			t.Errorf("exit %d stderr %q, want 1 and the failed download named", code, errb.String())
+		}
+		// The terminal showed the failure, so the title bar must not show it as well.
+		if _, err := os.Stat(filepath.Join(sc.home, ".cortex", updatestatus.FileName)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a failed manual update wrote the status file (stat: %v)", err)
 		}
 	})
 }
