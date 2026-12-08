@@ -126,7 +126,7 @@ var loginWords = map[string]bool{"success": true, "successful": true, "failed": 
 
 // commonUserNames are account names too generic to replace as words.
 var commonUserNames = map[string]bool{"root": true, "admin": true, "administrator": true, "user": true,
-	"users": true, "home": true, "runner": true, "ubuntu": true, "guest": true, "default": true, "public": true, "shared": true}
+	"users": true, "runner": true, "ubuntu": true, "guest": true, "default": true, "public": true, "shared": true}
 
 // containerAccounts are a container's or a dev box's account names, which are also ordinary words
 // ("node index.js", ".vscode/", "dev server", "app.py"): not replaced as words when they are the
@@ -198,9 +198,11 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 	for _, u := range users {
 		// An account is read without the spaces around it: padded, it took the spaced path, where
 		// " users" matched a home root's "Users" and "bob " hid the match at the same spot (from
-		// the review of #2425). An account of spaces alone is then empty and left out.
+		// the review of #2425). An account of spaces alone is then empty and left out. An account
+		// named "home" is a home root's own word, so it is not matched either; only as an account,
+		// since a person or a term may be called Home.
 		u = strings.TrimSpace(u)
-		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
+		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] && !strings.EqualFold(u, "home") {
 			id.users = append(id.users, u)
 			if re := shortNamePattern(u); re != nil {
 				id.shorts = append(id.shorts, re)
@@ -369,15 +371,16 @@ func localUsers() []string {
 			out = append(out, s)
 		}
 	}
+	// The account's home folder and the profile folder count only where they are a user's home
+	// folder (underHomeRoot). In a container either may be any folder ("/tmp", "/workspace",
+	// "/opt/app-root/src"), whose name is an ordinary word; the account's own name is still
+	// added.
 	if u, err := currentUser(); err == nil {
 		add(u.Username)
-		if u.HomeDir != "" {
+		if underHomeRoot(u.HomeDir) {
 			add(strings.TrimRight(u.HomeDir, `\/`)) // its last segment: the home folder's name
 		}
 	}
-	// The profile folder only where it is a user's home folder: right under a Users or home
-	// folder. HOME may be any folder ("/tmp", "/workspace", "/opt/app-root/src" in a container),
-	// whose name is an ordinary word.
 	if h, err := userHomeDir(); err == nil && underHomeRoot(h) {
 		add(strings.TrimRight(h, `\/`))
 	}
@@ -386,15 +389,19 @@ func localUsers() []string {
 	return out
 }
 
-// underHomeRoot reports whether path is a folder right under a "Users" or "home" folder
-// ("C:\Users\jsmith.CORP", "/home/zqx"), either separator, any case.
+// underHomeRoot reports whether path is a user's home folder: right under a "Users" folder
+// ("C:\Users\jsmith.CORP", "/Users/zqx", "/mnt/c/Users/zqx"), or under "/home" or "/var/home" at
+// the root ("/home/zqx"), either separator, any case. Not "/srv/home/data".
 func underHomeRoot(path string) bool {
 	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
 	if len(parts) < 2 {
 		return false
 	}
 	parent := strings.ToLower(parts[len(parts)-2])
-	return parent == "users" || parent == "home"
+	if parent == "users" {
+		return true
+	}
+	return parent == "home" && (len(parts) == 2 || len(parts) == 3 && strings.EqualFold(parts[0], "var"))
 }
 
 // localHosts is the machine's host name: os.Hostname and COMPUTERNAME, without a domain.
@@ -719,6 +726,14 @@ func isASCII(s string) bool {
 	return true
 }
 
+// uncBefore reports whether the path that reaches s[i] is a Windows share written with forward
+// slashes ("//srv/Users/zed"): its token, back to a space or a quote, starts with "//" and has no
+// scheme ("file:///Users" does not count).
+func uncBefore(s string, i int) bool {
+	start := strings.LastIndexAny(s[:i], " \t\n\"'`(") + 1
+	return strings.HasPrefix(s[start:i], "//")
+}
+
 // replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
 // shared folders and those early names a pseudonym already replaced. Each spelling of a name is
 // decoded, so "Jane%20Doe" and "Jane\ Doe" get the pseudonym a listed "Jane Doe" gets.
@@ -740,7 +755,8 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		// Under a Windows root a backslash is a separator, so "C:\Users\bob\ then more" is bob's
 		// folder, then prose. A drive letter makes a root Windows's too ("C:/Users/zed\ foo").
 		prefix := strings.ToLower(s[m[2]:m[3]])
-		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c") || strings.Contains(prefix, ":") || strings.Contains(prefix, "%3a")
+		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c") || strings.Contains(prefix, ":") || strings.Contains(prefix, "%3a") ||
+			uncBefore(s, m[2])
 		if m[4] >= 0 { // joined by escaped or encoded spaces
 			w := s[m[4]:m[5]]
 			end = m[5]

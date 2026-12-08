@@ -26,8 +26,10 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		{`{"u":"https://example.com/search?q=ls%20%2Fhome%2F`, `%20src%2Fmain.go"}`},
 		{`{"u":"https://example.com/s?q=cat%20/home/`, `%20notes%20today"}`},
 		{`{"u":"file:///home/`, `%20notes.txt"}`},
-		// A drive letter makes a root Windows's, where a backslash is a separator.
+		// A drive letter makes a root Windows's, where a backslash is a separator, and so does a
+		// share written with forward slashes.
 		{`{"t":"C:/Users/`, `\\ foo"}`},
+		{`{"t":"see //srv/Users/`, `\\ foo"}`},
 	} {
 		in := c.before + "zed" + c.after
 		got := string(idn.apply([]byte(in), map[string]int{}))
@@ -87,15 +89,29 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 			t.Errorf("localUsers() = %q, want %q in it", got, want)
 		}
 	}
-	// A HOME that is not a user's folder is no account: its name is an ordinary word.
-	for _, h := range []string{"/tmp", "/workspace", "/opt/app-root/src", `C:\build`} {
+	// A HOME or an account's home folder that is not a user's folder is no account: its name is
+	// an ordinary word. The account's own name still is.
+	for _, h := range []string{"/tmp", "/workspace", "/opt/app-root/src", `C:\build`, "/srv/home/data"} {
 		userHomeDir = func() (string, error) { return h, nil }
+		currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: h}, nil }
 		got := localUsers()
-		for _, w := range []string{"tmp", "workspace", "src", "build"} {
+		for _, w := range []string{"tmp", "workspace", "src", "build", "data"} {
 			if containsFold(got, w) {
 				t.Errorf("HOME %s: localUsers() = %q, holds %q", h, got, w)
 			}
 		}
+		if !containsFold(got, "qzdef") {
+			t.Errorf("HOME %s: localUsers() = %q, lost the account", h, got)
+		}
+	}
+	for _, h := range []string{"/home/qzv", "/var/home/qzv", "/Users/qzv", "/mnt/c/Users/qzv"} {
+		userHomeDir = func() (string, error) { return h, nil }
+		if got := localUsers(); !containsFold(got, "qzv") {
+			t.Errorf("HOME %s: localUsers() = %q, want qzv", h, got)
+		}
+	}
+	currentUser = func() (*user.User, error) {
+		return &user.User{Username: `CORPX\jqzx`, Name: "Jon Quill", HomeDir: `C:\Users\Jon Quill`}, nil
 	}
 	userHomeDir = func() (string, error) { return `C:\Users\jqzx.CORPX\`, nil }
 	// Users left empty, so the export reads the machine's (made-up here) accounts.
@@ -113,6 +129,27 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 		if strings.Contains(out, "Quill") || strings.Contains(out, "jqzx") {
 			t.Errorf("%s -> %s, the local user stays", in, out)
 		}
+	}
+}
+
+// From the third review of #2425's follow-up: "home" is never an account, but a listed name,
+// person or term spelled Home is still matched. Made-up names.
+func TestIdentity_HomeIsMatchedWhereListedAsANameOrTerm(t *testing.T) {
+	for _, c := range []struct {
+		cfg IdentityConfig
+		in  string
+	}{
+		{IdentityConfig{Users: []string{"alicej"}, Names: []string{"Dana Home"}}, `{"t":"ask Dana Home today"}`},
+		{IdentityConfig{Users: []string{"alicej"}, People: []string{"Dana Home"}}, `{"t":"ask Dana Home today"}`},
+		{IdentityConfig{Users: []string{"alicej"}, Terms: []string{"Home"}}, `{"t":"the Home project"}`},
+	} {
+		if got := applyOne(t, c.cfg, c.in); strings.Contains(got, "Home") {
+			t.Errorf("%+v: %s -> %s, Home stays", c.cfg, c.in, got)
+		}
+	}
+	// As an account it is a root's name, never replaced.
+	if got := applyOne(t, IdentityConfig{Users: []string{"home"}}, `{"t":"cd /home/zed"}`); !strings.Contains(got, "/home/") {
+		t.Errorf("Users home: %s", got)
 	}
 }
 
