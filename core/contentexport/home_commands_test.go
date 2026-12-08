@@ -38,6 +38,13 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		{`{"t":"D:/backup/Users/`, `\\ foo"}`},
 		{`{"t":"x C:/Windows.old/Users/`, `\\ foo"}`},
 		{`{"t":"//h/a/b/c/d/Users/`, `\\ foo"}`},
+		// From the sixth review: any drive letter or share before the root, however reached.
+		{`{"t":"line\nD:/backup/Users/`, `\\ foo"}`},
+		{`{"t":"D:/My Files/Users/`, `\\ foo"}`},
+		{`{"t":"D:/données/Users/`, `\\ foo"}`},
+		{`{"t":"C:/PROGRA~1/x/Users/`, `\\ foo"}`},
+		{`{"t":"C:\\work/Users/`, `\\ foo"}`},
+		{`{"t":"D:/a/b/c/d/e/f/g/h/i/Users/`, `\\ foo"}`},
 		// A shell word after an escaped space at a folder's end is not in its name.
 		{`{"t":"cd /home/`, `\\ && make"}`},
 		{`{"t":"cp /home/`, `\\ $HOME"}`},
@@ -70,7 +77,9 @@ func TestIdentity_ASpacedHomeFolderIsReplacedWhole(t *testing.T) {
 			t.Errorf("%s -> %s, Smith stays", in, got)
 		}
 	}
-	for _, in := range []string{`{"t":"cd /home/Ann\\ Mary\\ Lee"}`, `{"t":"/home/Ann\\\\ Mary/x"}`} {
+	for _, in := range []string{`{"t":"cd /home/Ann\\ Mary\\ Lee"}`, `{"t":"/home/Ann\\\\ Mary/x"}`,
+		// A scheme's slashes are no share, and its letters before ":/" no drive.
+		`{"t":"file:///Users/Ann\\ Mary/x"}`, `{"t":"see https://h/Users/Ann\\ Mary/x"}`, `{"t":"open file:/x/home/Ann\\ Mary"}`} {
 		if got := string(idn.apply([]byte(in), map[string]int{})); strings.Contains(got, "Mary") {
 			t.Errorf("%s -> %s, Mary stays", in, got)
 		}
@@ -140,6 +149,13 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 		in := `{"t":"the tmp and workspace src files"}`
 		if got := string(idn.apply([]byte(in), map[string]int{})); got != in {
 			t.Errorf("HomeDir %s: %s -> %s", h, in, got)
+		}
+	}
+	// The machine's own account of that name still is one (from the sixth review).
+	for _, u := range []string{"tmp", "workspace", "src"} {
+		currentUser = func() (*user.User, error) { return &user.User{Username: u, HomeDir: "/home/" + u}, nil }
+		if got := localUsers(); !containsFold(got, u) {
+			t.Errorf("account %s: localUsers() = %q", u, got)
 		}
 	}
 	// A listed account of that name is still matched, as on main (from the fifth review).

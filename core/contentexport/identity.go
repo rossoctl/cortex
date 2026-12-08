@@ -137,9 +137,9 @@ var containerAccounts = map[string]bool{"node": true, "vscode": true, "codespace
 	"debian": true, "fedora": true, "vagrant": true, "docker": true, "git": true, "www-data": true,
 	"nobody": true, "test": true, "build": true, "jenkins": true, "gitpod": true, "coder": true}
 
-// containerHomes are a container's home folder names, which localUsers reads as its account's
-// ("/tmp", "/workspace", "/opt/app-root/src"): not matched as words when they come from the
-// machine. A listed account of that name still is, as on main.
+// containerHomes are a container's home folder names ("/tmp", "/workspace", "/opt/app-root/src"):
+// localUsers does not read such a home folder as a name. An account of that name, listed or the
+// machine's own, still is one, as on main.
 var containerHomes = map[string]bool{"tmp": true, "workspace": true, "src": true}
 
 type identity struct {
@@ -207,8 +207,7 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		// named "home" is a home root's own word, so it is not matched either; only as an account,
 		// since a person or a term may be called Home.
 		u = strings.TrimSpace(u)
-		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] && !strings.EqualFold(u, "home") &&
-			(len(c.Users) > 0 || !containerHomes[strings.ToLower(u)]) {
+		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] && !strings.EqualFold(u, "home") {
 			id.users = append(id.users, u)
 			if re := shortNamePattern(u); re != nil {
 				id.shorts = append(id.shorts, re)
@@ -379,12 +378,14 @@ func localUsers() []string {
 	}
 	// The account's home folder counts wherever it is, as on main: a profile may sit outside a
 	// Users folder ("D:\Profiles\jsmith.CORP", "/export/home/jsmith"). A container's
-	// ("/tmp", "/workspace", "/opt/app-root/src") is one of containerHomes, never matched as a
-	// word. The profile folder (HOME), new here, counts only where it is a user's home folder
+	// ("/tmp", "/workspace", "/opt/app-root/src") is one of containerHomes, not read as a name. The profile folder (HOME), new here, counts only where it is a user's home folder
 	// (underHomeRoot): in a container it may be any folder.
 	if u, err := currentUser(); err == nil {
 		add(u.Username)
-		add(strings.TrimRight(u.HomeDir, `\/`)) // its last segment: the home folder's name
+		hd := strings.TrimRight(u.HomeDir, `\/`)
+		if i := strings.LastIndexAny(hd, `\/`); !containerHomes[strings.ToLower(hd[i+1:])] {
+			add(hd) // its last segment: the home folder's name
+		}
 	}
 	if h, err := userHomeDir(); err == nil && underHomeRoot(h) {
 		add(strings.TrimRight(h, `\/`))
@@ -736,38 +737,33 @@ func isASCII(s string) bool {
 	return true
 }
 
-// windowsBefore reports whether the path that reaches s[i] is a Windows one written with forward
-// slashes: a share ("//srv/Users/zed", "//srv/share/Users/zed"), where no scheme's ":" or third
-// "/" comes before the "//" ("file:///Users", "https://h/Users" do not count), or a drive letter
-// that starts a word ("D:/backup/Users/zed"; not "host:/data/Users"). Up to eight folders may
-// come before the root. It reads back at most 255 bytes, so a text of many home roots costs no
-// more.
+// windowsBefore reports whether a Windows path may reach s[i]: a drive letter then a slash
+// ("D:/backup/Users/zed", "C:\work/Users/zed", "D:/My Files/Users/zed") or a share's "//"
+// ("//srv/share/Users/zed"; not a scheme's: "file:///Users", "https://h/Users") anywhere in the
+// windowsLookBack bytes before it. It errs toward Windows on purpose: under a Windows root an
+// unlisted name is cut at its first backslash, which is main's reading, so a wrong yes is never
+// worse than main, and a listed account is matched whole either way (from the sixth review of
+// #2425's follow-up, after a walk back folder by folder missed spaces, "~", non-ASCII folders,
+// mixed separators, escapes and depth).
 func windowsBefore(s string, i int) bool {
-	j := i
-	for seg := 0; seg < 8; seg++ {
-		k := j
-		for j > 0 && i-j < 255 && isHostByte(s[j-1]) {
-			j--
+	lo := max(0, i-windowsLookBack)
+	for k := i - 1; k > lo; k-- {
+		switch {
+		case s[k-1] == ':' && (s[k] == '/' || s[k] == '\\') && k >= 2 && isLetter(s[k-2]) &&
+			(k < 3 || !isLetter(s[k-3]) || k >= 4 && s[k-4] == '\\'):
+			return true // a drive letter: "D:/", "C:\", "\nD:/"; not a scheme's "file:/"
+		case s[k-1] == '/' && s[k] == '/' && k+1 < i && s[k+1] != '/' && (k < 2 || s[k-2] != ':' && s[k-2] != '/'):
+			return true // a share's "//", not a scheme's "://" or "///"
 		}
-		if j >= 2 && s[j-1] == ':' && isLetter(s[j-2]) && (j == 2 || !isHostByte(s[j-3])) {
-			return j < i // "D:" then a folder
-		}
-		if j == k || j < 1 || s[j-1] != '/' {
-			return false
-		}
-		if j >= 2 && s[j-2] == '/' {
-			return j == 2 || s[j-3] != ':' && s[j-3] != '/'
-		}
-		j-- // a folder's "/": read the one before it
 	}
 	return false
 }
 
-func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+// windowsLookBack is how far windowsBefore reads back from a home root, so a text of many roots
+// costs no more than one.
+const windowsLookBack = 255
 
-func isHostByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '$'
-}
+func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 // replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
 // shared folders and those early names a pseudonym already replaced. Each spelling of a name is
