@@ -388,7 +388,10 @@ func localUsers() []string {
 		}
 	}
 	if h, err := userHomeDir(); err == nil && underHomeRoot(h) {
-		add(strings.TrimRight(h, `\/`))
+		h = strings.TrimRight(h, `\/`)
+		if i := strings.LastIndexAny(h, `\/`); !containerHomes[strings.ToLower(h[i+1:])] {
+			add(h)
+		}
 	}
 	add(os.Getenv("USERNAME"))
 	add(os.Getenv("USER"))
@@ -454,7 +457,10 @@ const pathSpace = `\\{1,4} `
 // pathWord is a homeWord after an escaped space: it starts with a letter or a digit, so a shell
 // word after a folder that ends in an escaped space ("cd /home/zed\ && make", "\ -av", "\ $HOME")
 // is not taken into the name (from the fourth review of #2425's follow-up).
-const pathWord = `[\p{L}\p{N}](?:[^\\/%"'\s:;*?<>|\x60]|;+[^\\/%"'\s:;*?<>|\x60])*`
+//
+// A word may start with digits only when more of it follows ("2nd", "2024"): a lone "2" is a
+// shell's file descriptor ("\ 2>&1", from the seventh review).
+const pathWord = `(?:\p{L}|\p{N}+[^\\/%"'\s:;*?<>|\x60&])(?:[^\\/%"'\s:;*?<>|\x60]|;+[^\\/%"'\s:;*?<>|\x60])*`
 
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
@@ -748,12 +754,28 @@ func isASCII(s string) bool {
 func windowsBefore(s string, i int) bool {
 	lo := max(0, i-windowsLookBack)
 	for k := i - 1; k > lo; k-- {
+		if s[k] == '\\' {
+			// A run of backslashes is a Windows separator ("\work/", "..\backup/", "\\srv\share/"),
+			// unless a space follows it, a shell's escaped space, or a JSON escape's letter does
+			// (`\"`, `\n`, `\t`, `\r`, `\u`), as in JSON in JSON (from the seventh review of #2425's
+			// follow-up).
+			r := k
+			for k > lo && s[k-1] == '\\' {
+				k--
+			}
+			if r+1 < i && !strings.ContainsRune(` "ntru`, rune(s[r+1])) {
+				return true
+			}
+			continue
+		}
 		switch {
 		case s[k-1] == ':' && (s[k] == '/' || s[k] == '\\') && k >= 2 && isLetter(s[k-2]) &&
 			(k < 3 || !isLetter(s[k-3]) || k >= 4 && s[k-4] == '\\'):
 			return true // a drive letter: "D:/", "C:\", "\nD:/"; not a scheme's "file:/"
 		case s[k-1] == '/' && s[k] == '/' && k+1 < i && s[k+1] != '/' && (k < 2 || s[k-2] != ':' && s[k-2] != '/'):
 			return true // a share's "//", not a scheme's "://" or "///"
+		case s[k] == '%' && k+2 < i && s[k+1] == '5' && (s[k+2] == 'c' || s[k+2] == 'C'):
+			return true // an encoded backslash, "C:%5Cdata/"
 		}
 	}
 	return false
@@ -794,6 +816,13 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 			if windows {
 				if i := strings.IndexByte(w, '\\'); i >= 0 {
 					w, end = w[:i], m[4]+i
+				}
+			} else if end < len(s) && s[end] == ':' {
+				// The last word is a drive letter or a scheme ("/home/zed\ C:\Users\bob"): it
+				// starts the next path, so the name ends at the escaped space before it.
+				if sp := homeSpaces.FindAllStringIndex(w, -1); len(sp) > 0 {
+					cut := sp[len(sp)-1][0]
+					w, end = w[:cut], m[4]+cut
 				}
 			}
 			name = homeSpaces.ReplaceAllString(w, " ")

@@ -45,6 +45,13 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		{`{"t":"C:/PROGRA~1/x/Users/`, `\\ foo"}`},
 		{`{"t":"C:\\work/Users/`, `\\ foo"}`},
 		{`{"t":"D:/a/b/c/d/e/f/g/h/i/Users/`, `\\ foo"}`},
+		// From the seventh review: a backslash before the root, a lone digit, a drive letter.
+		{`{"t":"C:%5Cdata/Users/`, `\\ notes"}`},
+		{`{"t":"\\\\srv\\share/Users/`, `\\ notes"}`},
+		{`{"t":"cd \\work/Users/`, `\\ notes"}`},
+		{`{"t":"..\\backup/Users/`, `\\ notes"}`},
+		{`{"t":"ls /home/`, `\\ 2>&1"}`},
+		{`{"t":"cp /home/`, `\\ C:/x"}`},
 		// A shell word after an escaped space at a folder's end is not in its name.
 		{`{"t":"cd /home/`, `\\ && make"}`},
 		{`{"t":"cp /home/`, `\\ $HOME"}`},
@@ -151,6 +158,13 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 			t.Errorf("HomeDir %s: %s -> %s", h, in, got)
 		}
 	}
+	// Nor through HOME (from the seventh review).
+	currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: "/home/src"}, nil }
+	userHomeDir = func() (string, error) { return "/home/src", nil }
+	if got := localUsers(); containsFold(got, "src") {
+		t.Errorf("HOME /home/src: localUsers() = %q", got)
+	}
+	userHomeDir = func() (string, error) { return "/tmp", nil }
 	// The machine's own account of that name still is one (from the sixth review).
 	for _, u := range []string{"tmp", "workspace", "src"} {
 		currentUser = func() (*user.User, error) { return &user.User{Username: u, HomeDir: "/home/" + u}, nil }
