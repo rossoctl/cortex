@@ -1155,7 +1155,10 @@ func serve(args []string) int {
 		// under ca_dir). For standalone/demo use, generate_ca mints and persists a
 		// self-signed CA into ca_dir when those files are absent (default false, so
 		// in-cluster a missing Secret still fails loudly).
-		src, generated, cerr := tlsbridge.EnsureFileSource(cfg.TLSBridge.CADir, cfg.TLSBridge.GenerateCA)
+		//
+		// Portable mode instead signs with the CA built into the binary (#2377): see
+		// portableCASource.
+		src, generated, cerr := bridgeCASource(cfg.TLSBridge.CADir, cfg.TLSBridge.GenerateCA)
 		if cerr != nil {
 			fatalf("tls-bridge CA init failed: %v", cerr)
 		}
@@ -1497,7 +1500,8 @@ func serve(args []string) int {
 	}
 	var statOpts []observe.Option
 	if bridge != nil {
-		statOpts = append(statOpts, observe.WithTLSBridgeUnread(bridge.UnreadHandler()))
+		statOpts = append(statOpts, observe.WithTLSBridgeUnread(bridge.UnreadHandler()),
+			observe.WithTLSBridgeCA(bridge.CAPEM))
 	}
 	// pprof exposes the process's internals (allocation stack traces, argv,
 	// caller-started CPU/trace profiling), so it rides the same loopback-only
