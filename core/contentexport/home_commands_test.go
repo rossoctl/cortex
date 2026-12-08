@@ -52,6 +52,10 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		{`{"t":"..\\backup/Users/`, `\\ notes"}`},
 		{`{"t":"ls /home/`, `\\ 2>&1"}`},
 		{`{"t":"cp /home/`, `\\ C:/x"}`},
+		// From the eighth review: punctuation or a number after an escaped space is not a word.
+		{`{"t":"(see /home/`, `\\ 2), then"}`},
+		{`{"t":"cd /home/`, `\\ 10>&1"}`},
+		{`{"t":"cd /home/`, `\\ 2024"}`},
 		// A shell word after an escaped space at a folder's end is not in its name.
 		{`{"t":"cd /home/`, `\\ && make"}`},
 		{`{"t":"cp /home/`, `\\ $HOME"}`},
@@ -61,6 +65,25 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		got := string(idn.apply([]byte(in), map[string]int{}))
 		if want := c.before + idn.userName("zed") + c.after; got != want {
 			t.Errorf("%s -> %s, want %s", in, got, want)
+		}
+	}
+	// A joined name ends at punctuation, in every view, and keeps one pseudonym (from the eighth
+	// review).
+	am := idn.userName("Ann Mary")
+	for _, c := range []struct{ in, want string }{
+		{`{"t":"cd /home/Ann\\ Mary&& make"}`, `{"t":"cd /home/` + am + `&& make"}`},
+		{`{"t":"cd /home/Ann\\ Mary&& make"}`, `{"t":"cd /home/` + am + `&& make"}`},
+		{`{"t":"/home/Ann\\ Mary;ls"}`, `{"t":"/home/` + am + `;ls"}`},
+		{`{"t":"see /home/Ann\\ Mary: done"}`, `{"t":"see /home/` + am + `: done"}`},
+	} {
+		if got := string(idn.apply([]byte(c.in), map[string]int{})); got != c.want {
+			t.Errorf("%s -> %s, want %s", c.in, got, c.want)
+		}
+	}
+	// A Windows sign at the text's first byte counts.
+	for _, s := range []string{`\data/Users/zed\ foo`, `%5Cdata/Users/zed\ foo`} {
+		if got := idn.replaceHomes(s, map[string]bool{}, map[string]int{}); !strings.HasSuffix(got, idn.userName("zed")+`\ foo`) {
+			t.Errorf("%s -> %s, want zed's folder and then \\ foo", s, got)
 		}
 	}
 	// One user, one pseudonym, however many times the folder is named.
@@ -157,6 +180,11 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 		if got := string(idn.apply([]byte(in), map[string]int{})); got != in {
 			t.Errorf("HomeDir %s: %s -> %s", h, in, got)
 		}
+	}
+	// A HomeDir with a trailing slash names no folder, as on main (from the eighth review).
+	currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: "/data/"}, nil }
+	if got := localUsers(); containsFold(got, "data") {
+		t.Errorf("HomeDir /data/: localUsers() = %q", got)
 	}
 	// Nor through HOME (from the seventh review).
 	currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: "/home/src"}, nil }

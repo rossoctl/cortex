@@ -382,7 +382,8 @@ func localUsers() []string {
 	// (underHomeRoot): in a container it may be any folder.
 	if u, err := currentUser(); err == nil {
 		add(u.Username)
-		hd := strings.TrimRight(u.HomeDir, `\/`)
+		// As main reads it, untrimmed: "/data/" names no folder (from the eighth review).
+		hd := u.HomeDir
 		if i := strings.LastIndexAny(hd, `\/`); !containerHomes[strings.ToLower(hd[i+1:])] {
 			add(hd) // its last segment: the home folder's name
 		}
@@ -458,9 +459,11 @@ const pathSpace = `\\{1,4} `
 // word after a folder that ends in an escaped space ("cd /home/zed\ && make", "\ -av", "\ $HOME")
 // is not taken into the name (from the fourth review of #2425's follow-up).
 //
-// A word may start with digits only when more of it follows ("2nd", "2024"): a lone "2" is a
-// shell's file descriptor ("\ 2>&1", from the seventh review).
-const pathWord = `(?:\p{L}|\p{N}+[^\\/%"'\s:;*?<>|\x60&])(?:[^\\/%"'\s:;*?<>|\x60]|;+[^\\/%"'\s:;*?<>|\x60])*`
+// NARROWER THAN homeWord ON PURPOSE (from the seventh and eighth reviews): only letters, digits,
+// ".", "-" and "_", at least one letter, ending in a letter or a digit ("Smith", "3rd",
+// "O.Brien-Lee"). A word that is not is left out, as main leaves it: a file descriptor ("2>&1",
+// "10>&1"), punctuation after the name ("Lab\ 2), then", "Mary&& make", "Mary;ls"), a bare number.
+const pathWord = `\p{N}*\p{L}(?:[\p{L}\p{N}._-]*[\p{L}\p{N}])?`
 
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
@@ -753,7 +756,7 @@ func isASCII(s string) bool {
 // mixed separators, escapes and depth).
 func windowsBefore(s string, i int) bool {
 	lo := max(0, i-windowsLookBack)
-	for k := i - 1; k > lo; k-- {
+	for k := i - 1; k >= lo; k-- { // the windowsLookBack bytes s[lo:i], byte 0 of the text too
 		if s[k] == '\\' {
 			// A run of backslashes is a Windows separator ("\work/", "..\backup/", "\\srv\share/"),
 			// unless a space follows it, a shell's escaped space, or a JSON escape's letter does
@@ -769,13 +772,15 @@ func windowsBefore(s string, i int) bool {
 			continue
 		}
 		switch {
+		case s[k] == '%' && k+2 < i && s[k+1] == '5' && (s[k+2] == 'c' || s[k+2] == 'C'):
+			return true // an encoded backslash, "C:%5Cdata/"
+		case k < 1:
+			// The pairs below need the byte before.
 		case s[k-1] == ':' && (s[k] == '/' || s[k] == '\\') && k >= 2 && isLetter(s[k-2]) &&
 			(k < 3 || !isLetter(s[k-3]) || k >= 4 && s[k-4] == '\\'):
 			return true // a drive letter: "D:/", "C:\", "\nD:/"; not a scheme's "file:/"
 		case s[k-1] == '/' && s[k] == '/' && k+1 < i && s[k+1] != '/' && (k < 2 || s[k-2] != ':' && s[k-2] != '/'):
 			return true // a share's "//", not a scheme's "://" or "///"
-		case s[k] == '%' && k+2 < i && s[k+1] == '5' && (s[k+2] == 'c' || s[k+2] == 'C'):
-			return true // an encoded backslash, "C:%5Cdata/"
 		}
 	}
 	return false
@@ -818,9 +823,10 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 					w, end = w[:i], m[4]+i
 				}
 			} else if end < len(s) && s[end] == ':' {
-				// The last word is a drive letter or a scheme ("/home/zed\ C:\Users\bob"): it
-				// starts the next path, so the name ends at the escaped space before it.
-				if sp := homeSpaces.FindAllStringIndex(w, -1); len(sp) > 0 {
+				// A last word of one letter before ":" is a drive letter ("/home/zed\ C:\Users\bob"):
+				// it starts the next path, so the name ends at the escaped space before it. A longer
+				// word is the name's own ("PATH=/home/Ann\ Mary:/usr/bin").
+				if sp := homeSpaces.FindAllStringIndex(w, -1); len(sp) > 0 && len(w)-sp[len(sp)-1][1] == 1 {
 					cut := sp[len(sp)-1][0]
 					w, end = w[:cut], m[4]+cut
 				}
