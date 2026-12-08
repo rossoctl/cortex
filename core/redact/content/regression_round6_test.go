@@ -76,7 +76,8 @@ func TestRound6_LongNextLineValuesAreLinear(t *testing.T) {
 		return strings.Repeat("password:\n  "+mixed(5000)+"\ntoken:\npassword:\n", n)
 	}
 	small, large := in(16), in(128)
-	ds, dl, ratio := growth(func() { New().String(small) }, func() { New().String(large) })
+	ds, dl, ratio := growth(func() { New().String(small) }, func() { New().String(large) }, len(small), len(large), 8)
+	t.Logf("%v at %d bytes, %v at %d (x%.1f; raw x%.1f)", ds, len(small), dl, len(large), ratio, raw(ratio, len(small), len(large), 8))
 	if ratio > maxGrowth {
 		t.Errorf("%v at %d bytes but %v at %d, x%.1f for 8 times the input: not linear", ds, len(small), dl, len(large), ratio)
 	}
@@ -176,7 +177,8 @@ func TestRound6_ManySiblingLabelsAreLinear(t *testing.T) {
 	}
 	for _, distinct := range []bool{true, false} {
 		small, large := object(125, distinct), object(1000, distinct)
-		ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) })
+		ds, dl, ratio := growth(func() { New().JSON(small) }, func() { New().JSON(large) }, len(small), len(large), 8)
+		t.Logf("distinct=%v: %v at %d bytes, %v at %d (x%.1f; raw x%.1f)", distinct, ds, len(small), dl, len(large), ratio, raw(ratio, len(small), len(large), 8))
 		// timing: a generous bound on a cost that grew with the square of the labels before
 		if ratio > 24 {
 			t.Errorf("distinct=%v: %v at 125 labels but %v at 1000, x%.1f for 8 times the input: not linear", distinct, ds, dl, ratio)
@@ -207,7 +209,9 @@ func TestRound6_NestedLabelledValuesDoNotMultiply(t *testing.T) {
 		return []byte(doc)
 	}
 	one, three := wrap(1), wrap(3)
-	ds, dl, ratio := growth(func() { New().JSON(one) }, func() { New().JSON(three) })
+	// Depths, not sizes of one input: the work's own ratio (1, 1, 1).
+	ds, dl, ratio := growth(func() { New().JSON(one) }, func() { New().JSON(three) }, 1, 1, 1)
+	t.Logf("%v one level deep, %v three levels deep (x%.1f)", ds, dl, ratio)
 	// timing: a generous bound on a cost that grew by the label count per level before the fix
 	if ratio > 40 {
 		t.Errorf("%v one level deep but %v three levels deep, x%.1f: nesting multiplies the reads", ds, dl, ratio)

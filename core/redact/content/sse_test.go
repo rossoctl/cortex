@@ -642,15 +642,16 @@ func TestSSE_CutOffAfterAKey(t *testing.T) {
 }
 
 // sseGrowth fails t when redacting large, a stream about 8 times small, takes more than
-// maxGrowth times as long (#2176). The streams it is given were halved once for CI time: the
-// ratio is unchanged, but a rescan whose added cost is small next to the linear base needs
-// twice the weight to reach the bound, so it is caught a few commits later than before.
+// maxGrowth times as long for 8 times the input (#2176; growth normalizes the ratio to the
+// streams' real sizes). The streams it is given were halved once for CI time: the ratio is
+// unchanged, but a rescan whose added cost is small next to the linear base needs twice the
+// weight to reach the bound, so it is caught a few commits later than before.
 func sseGrowth(t *testing.T, small, large []byte) {
 	t.Helper()
-	ds, dl, ratio := growth(func() { New().SSE(small) }, func() { New().SSE(large) })
-	t.Logf("%v at %d bytes, %v at %d (x%.1f)", ds, len(small), dl, len(large), ratio)
+	ds, dl, ratio := growth(func() { New().SSE(small) }, func() { New().SSE(large) }, len(small), len(large), 8)
+	t.Logf("%v at %d bytes, %v at %d (x%.1f for 8 times the input; raw x%.1f)", ds, len(small), dl, len(large), ratio, raw(ratio, len(small), len(large), 8))
 	if ratio > maxGrowth {
-		t.Errorf("x%.1f for %.1f times the input: not linear", ratio, float64(len(large))/float64(len(small)))
+		t.Errorf("x%.1f for 8 times the input (really %.1f times): not linear", ratio, float64(len(large))/float64(len(small)))
 	}
 }
 

@@ -107,9 +107,10 @@ func TestHighlight_IsLinearInTheLine(t *testing.T) {
 		}
 		return in
 	}
-	// A call too quick for the clock is repeated: Windows' clock moves in steps of about 0.5 ms,
-	// near the small line's time there. Each sample runs Highlight as many times as make it last
-	// 20 ms and counts the time per call. The ratio is of times per call, so it is the same either way.
+	// A call too quick for the clock is repeated: Windows' clock moves in steps of 0.5 ms to
+	// 15.6 ms, near the small line's time there. Each sample runs Highlight as many times as make
+	// it last least and counts the time per call. The ratio is of times per call, so it is the
+	// same either way.
 	highlight := func(in input, n int) time.Duration {
 		start := time.Now()
 		for range n {
@@ -119,9 +120,12 @@ func TestHighlight_IsLinearInTheLine(t *testing.T) {
 		}
 		return time.Since(start) / time.Duration(n) // timing: measures how the cost scales
 	}
+	// 20 ms, or 4 steps of the clock when those are longer (Windows' 15.6 ms; see sampleFor in
+	// core/redact/content's bench_test.go): a sample of one or two steps can read 0s.
+	least := max(20*time.Millisecond, 4*clockStep())
 	calls := func(in input) (n int, took time.Duration) {
 		for n = 1; ; n *= 2 {
-			if took = highlight(in, n); took*time.Duration(n) >= 20*time.Millisecond || n >= 1<<16 {
+			if took = highlight(in, n); took*time.Duration(n) >= least || n >= 1<<16 {
 				return n, took
 			}
 		}
@@ -138,6 +142,20 @@ func TestHighlight_IsLinearInTheLine(t *testing.T) {
 	if growth > 24 {
 		t.Errorf("8x the line took %.1fx the time (%v → %v): Highlight is not linear", growth, small, large)
 	}
+}
+
+// clockStep is the longest of three steps of time.Now: how far it jumps when it moves.
+func clockStep() time.Duration {
+	var step time.Duration
+	for range 3 {
+		t0 := time.Now()
+		t1 := time.Now()
+		for t1.Equal(t0) {
+			t1 = time.Now()
+		}
+		step = max(step, t1.Sub(t0))
+	}
+	return step
 }
 
 // TestHighlight_SuppressesColorsInsideARangeAndRestoresThemAfter: a color that starts inside
