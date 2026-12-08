@@ -1210,3 +1210,34 @@ func TestPortableInvokedPath_ARelativePATHEntry(t *testing.T) {
 		t.Errorf("the refusal for a link with no known path = %q, want one with no `rm`", why)
 	}
 }
+
+// TestPortableReleaseTags_ReadsAListLargerThanAMebibyte. A page of 100 releases was 1.7 MB
+// by v0.11.0-rc.1, each carrying its notes and assets, and the list was read through a
+// 1 MiB limit: the JSON ended mid-document and `--list` failed with "unexpected EOF".
+func TestPortableReleaseTags_ReadsAListLargerThanAMebibyte(t *testing.T) {
+	notes := strings.Repeat("release notes ", 2000) // about 28 KB a release
+	var rels []map[string]any
+	for i := 60; i > 0; i-- {
+		rels = append(rels, map[string]any{"tag_name": fmt.Sprintf("v0.%d.0", i), "body": notes})
+	}
+	body, err := json.Marshal(rels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) <= 1<<20 {
+		t.Fatalf("the fixture is %d bytes; it must exceed 1 MiB to test this", len(body))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+	t.Cleanup(srv.Close)
+	prev := portableReleasesAPI
+	t.Cleanup(func() { portableReleasesAPI = prev })
+	portableReleasesAPI = srv.URL
+
+	tags, err := portableReleaseTags(context.Background())
+	if err != nil {
+		t.Fatalf("portableReleaseTags on a %d-byte list: %v", len(body), err)
+	}
+	if len(tags) != 60 || tags[0] != "v0.60.0" {
+		t.Errorf("got %d tags starting %q, want 60 starting v0.60.0", len(tags), tags[0])
+	}
+}
