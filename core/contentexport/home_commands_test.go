@@ -30,6 +30,14 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 		// share written with forward slashes.
 		{`{"t":"C:/Users/`, `\\ foo"}`},
 		{`{"t":"see //srv/Users/`, `\\ foo"}`},
+		// From the fourth review: the share needs no space before it, and may be deeper.
+		{`{"t":"a\n//srv/Users/`, `\\ foo"}`},
+		{`{"t":"path=//srv/Users/`, `\\ foo"}`},
+		{`{"t":"[//srv/share/Users/`, `\\ foo]"}`},
+		// A shell word after an escaped space at a folder's end is not in its name.
+		{`{"t":"cd /home/`, `\\ && make"}`},
+		{`{"t":"cp /home/`, `\\ $HOME"}`},
+		{`{"t":"rsync /home/`, `\\ -av"}`},
 	} {
 		in := c.before + "zed" + c.after
 		got := string(idn.apply([]byte(in), map[string]int{}))
@@ -89,11 +97,11 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 			t.Errorf("localUsers() = %q, want %q in it", got, want)
 		}
 	}
-	// A HOME or an account's home folder that is not a user's folder is no account: its name is
-	// an ordinary word. The account's own name still is.
+	// A HOME that is not a user's folder is no account: its name is an ordinary word. The
+	// account's own name still is.
 	for _, h := range []string{"/tmp", "/workspace", "/opt/app-root/src", `C:\build`, "/srv/home/data"} {
 		userHomeDir = func() (string, error) { return h, nil }
-		currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: h}, nil }
+		currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: "/home/qzdef"}, nil }
 		got := localUsers()
 		for _, w := range []string{"tmp", "workspace", "src", "build", "data"} {
 			if containsFold(got, w) {
@@ -108,6 +116,26 @@ func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
 		userHomeDir = func() (string, error) { return h, nil }
 		if got := localUsers(); !containsFold(got, "qzv") {
 			t.Errorf("HOME %s: localUsers() = %q, want qzv", h, got)
+		}
+	}
+	// The account's own home folder counts wherever it is, as on main (from the fourth review of
+	// #2425's follow-up), but a container's is never matched as a word.
+	userHomeDir = func() (string, error) { return "/tmp", nil }
+	for _, h := range []string{`D:\Profiles\qx9.CORPX`, "/export/home/qx9.CORPX"} {
+		currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: h}, nil }
+		if got := localUsers(); !containsFold(got, "qx9.CORPX") {
+			t.Errorf("HomeDir %s: localUsers() = %q, want qx9.CORPX", h, got)
+		}
+	}
+	for _, h := range []string{"/tmp", "/workspace", "/opt/app-root/src"} {
+		currentUser = func() (*user.User, error) { return &user.User{Username: "qzdef", HomeDir: h}, nil }
+		idn, err := newIdentity(newPseudonyms(), IdentityConfig{Hosts: []string{"nohost"}, ListDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := `{"t":"the tmp and workspace src files"}`
+		if got := string(idn.apply([]byte(in), map[string]int{})); got != in {
+			t.Errorf("HomeDir %s: %s -> %s", h, in, got)
 		}
 	}
 	currentUser = func() (*user.User, error) {

@@ -135,7 +135,10 @@ var commonUserNames = map[string]bool{"root": true, "admin": true, "administrato
 var containerAccounts = map[string]bool{"node": true, "vscode": true, "codespace": true, "codespaces": true,
 	"jovyan": true, "dev": true, "developer": true, "app": true, "ec2-user": true, "centos": true,
 	"debian": true, "fedora": true, "vagrant": true, "docker": true, "git": true, "www-data": true,
-	"nobody": true, "test": true, "build": true, "jenkins": true, "gitpod": true, "coder": true}
+	"nobody": true, "test": true, "build": true, "jenkins": true, "gitpod": true, "coder": true,
+	// A container's home folder, which localUsers reads as its account's ("/tmp", "/workspace",
+	// "/opt/app-root/src").
+	"tmp": true, "workspace": true, "src": true}
 
 type identity struct {
 	ps    *pseudonyms
@@ -371,15 +374,14 @@ func localUsers() []string {
 			out = append(out, s)
 		}
 	}
-	// The account's home folder and the profile folder count only where they are a user's home
-	// folder (underHomeRoot). In a container either may be any folder ("/tmp", "/workspace",
-	// "/opt/app-root/src"), whose name is an ordinary word; the account's own name is still
-	// added.
+	// The account's home folder counts wherever it is, as on main: a profile may sit outside a
+	// Users folder ("D:\Profiles\jsmith.CORP", "/export/home/jsmith"). A container's
+	// ("/tmp", "/workspace", "/opt/app-root/src") is one of containerAccounts, never matched as a
+	// word. The profile folder (HOME), new here, counts only where it is a user's home folder
+	// (underHomeRoot): in a container it may be any folder.
 	if u, err := currentUser(); err == nil {
 		add(u.Username)
-		if underHomeRoot(u.HomeDir) {
-			add(strings.TrimRight(u.HomeDir, `\/`)) // its last segment: the home folder's name
-		}
+		add(strings.TrimRight(u.HomeDir, `\/`)) // its last segment: the home folder's name
 	}
 	if h, err := userHomeDir(); err == nil && underHomeRoot(h) {
 		add(strings.TrimRight(h, `\/`))
@@ -445,6 +447,11 @@ const homeSpace = `(?: |%20|\\{1,4} )`
 // it between any words ("?q=ls%20%2Fhome%2Fzed%20src"), as prose writes a plain space.
 const pathSpace = `\\{1,4} `
 
+// pathWord is a homeWord after an escaped space: it starts with a letter or a digit, so a shell
+// word after a folder that ends in an escaped space ("cd /home/zed\ && make", "\ -av", "\ $HOME")
+// is not taken into the name (from the fourth review of #2425's follow-up).
+const pathWord = `[\p{L}\p{N}](?:[^\\/%"'\s:;*?<>|\x60]|;+[^\\/%"'\s:;*?<>|\x60])*`
+
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 	// homeRe is a home folder's prefix in any spelling, then the user's folder name. Its words
@@ -457,7 +464,7 @@ var (
 	// space, "%20" or an escaped space), and Users defaults to the machine's accounts and their
 	// home folders' names (localUsers), so the local user's "C:\Users\John Smith" is.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
-		`(?:(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
+		`(?:(` + homeWord + `(?:` + pathSpace + pathWord + `)+)|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
 	homeSpaces = regexp.MustCompile(homeSpace)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
@@ -727,11 +734,30 @@ func isASCII(s string) bool {
 }
 
 // uncBefore reports whether the path that reaches s[i] is a Windows share written with forward
-// slashes ("//srv/Users/zed"): its token, back to a space or a quote, starts with "//" and has no
-// scheme ("file:///Users" does not count).
+// slashes ("//srv/Users/zed", "//srv/share/Users/zed"): right before s[i] are a host name and at
+// most three more folders after "//", and no scheme's ":" or third "/" comes before the "//"
+// ("file:///Users", "https://h/Users" do not count). It reads back at most 255 bytes, so a text of
+// many home roots costs no more.
 func uncBefore(s string, i int) bool {
-	start := strings.LastIndexAny(s[:i], " \t\n\"'`(") + 1
-	return strings.HasPrefix(s[start:i], "//")
+	j := i
+	for seg := 0; seg < 4; seg++ {
+		k := j
+		for j > 0 && i-j < 255 && isHostByte(s[j-1]) {
+			j--
+		}
+		if j == k || j < 1 || s[j-1] != '/' {
+			return false
+		}
+		if j >= 2 && s[j-2] == '/' {
+			return j == 2 || s[j-3] != ':' && s[j-3] != '/'
+		}
+		j-- // a folder's "/": read the one before it
+	}
+	return false
+}
+
+func isHostByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '$'
 }
 
 // replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
