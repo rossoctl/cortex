@@ -247,6 +247,7 @@ var errNoRunningCortex = errors.New("no Cortex is running on this machine")
 type runningConfigFields struct {
 	Listener struct {
 		ForwardProxyAddr string `json:"forward_proxy_addr"`
+		SessionAPIAddr   string `json:"session_api_addr"`
 	} `json:"listener"`
 	// A pointer, so that a /config without tls_bridge gives a nil TLSBridge.
 	TLSBridge *struct {
@@ -285,6 +286,12 @@ type runningConfigFields struct {
 // checking that ca_dir is where agentop expects Cortex's own to be would be the
 // cheapest first step.
 func runningConfig(base string) (*config.Config, error) {
+	return runningConfigWithin(base, runningConfigTimeout)
+}
+
+// runningConfigWithin is runningConfig with its own bound, for a probe that must not
+// hang a command's start.
+func runningConfigWithin(base string, timeout time.Duration) (*config.Config, error) {
 	u, perr := url.Parse(base)
 	if perr != nil || u.Host == "" {
 		return nil, fmt.Errorf("%q is not a URL like %s", base, defaultCortexStatsURL)
@@ -293,7 +300,7 @@ func runningConfig(base string) (*config.Config, error) {
 	// slash — and the documented default has one — yields exactly one "/config".
 	cfgURL := u.JoinPath("config").String()
 
-	c := &http.Client{Timeout: runningConfigTimeout}
+	c := &http.Client{Timeout: timeout}
 	resp, err := c.Get(cfgURL) //nolint:noctx // bounded by Timeout
 	if err != nil {
 		return nil, fmt.Errorf("%w (nothing answered at %s)", errNoRunningCortex, cfgURL)
@@ -313,7 +320,10 @@ func runningConfig(base string) (*config.Config, error) {
 	if uerr := json.Unmarshal(body, &got); uerr != nil {
 		return nil, fmt.Errorf("%s did not return a Cortex config: %w", cfgURL, uerr)
 	}
-	cfg := config.Config{Listener: config.ListenerConfig{ForwardProxyAddr: got.Listener.ForwardProxyAddr}}
+	cfg := config.Config{Listener: config.ListenerConfig{
+		ForwardProxyAddr: got.Listener.ForwardProxyAddr,
+		SessionAPIAddr:   got.Listener.SessionAPIAddr,
+	}}
 	if got.TLSBridge != nil {
 		cfg.TLSBridge = &config.TLSBridgeConfig{Mode: got.TLSBridge.Mode, CADir: got.TLSBridge.CADir}
 	}

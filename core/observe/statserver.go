@@ -2,7 +2,10 @@ package observe
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net"
@@ -42,6 +45,7 @@ type statServerOpts struct {
 	reloadStatus    http.Handler
 	pricingTable    http.Handler
 	tlsBridgeUnread http.Handler
+	tlsBridgeCA     []byte
 	pprof           bool
 	loopbackOnly    bool
 	extraName       string
@@ -70,6 +74,40 @@ func WithPricingTable(h http.Handler) Option {
 // why. Omit when no bridge runs.
 func WithTLSBridgeUnread(h http.Handler) Option {
 	return func(o *statServerOpts) { o.tlsBridgeUnread = h }
+}
+
+// TLSBridgeCAPath is where WithTLSBridgeCA serves the bridge CA's certificate, and
+// TLSBridgeCAFingerprintPath its fingerprint: the SHA-256 of the certificate's DER, in
+// lowercase hex (CAFingerprint). A client that has a CA of its own compares fingerprints
+// first, so it learns whether its CA is the one in force without fetching this one.
+const (
+	TLSBridgeCAPath            = "/tls-bridge/ca.crt"
+	TLSBridgeCAFingerprintPath = "/tls-bridge/ca.sha256"
+)
+
+// CAFingerprint is the fingerprint TLSBridgeCAFingerprintPath serves for pemBytes: the
+// SHA-256 of the first certificate's DER, lowercase hex. "" when pemBytes holds no
+// certificate.
+func CAFingerprint(pemBytes []byte) string {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return ""
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:])
+}
+
+// WithTLSBridgeCA serves the TLS bridge's CA certificate, PEM, at TLSBridgeCAPath, and
+// its fingerprint at TLSBridgeCAFingerprintPath. It is
+// the certificate only, never the key: the same bytes as ca.crt in tls_bridge.ca_dir,
+// which every client of the bridge is handed to trust.
+//
+// It exists for a client that can reach the proxy but cannot read that file: an agent in
+// a sandbox confined to one directory, with the proxy's ca_dir outside it. `cortex exec`
+// reads the certificate from here then, rather than asking the user to copy a file.
+// Omit when no bridge runs, and the endpoint does not exist.
+func WithTLSBridgeCA(pem []byte) Option {
+	return func(o *statServerOpts) { o.tlsBridgeCA = pem }
 }
 
 // WithPprof mounts Go's net/http/pprof handlers under /debug/pprof/. Off unless
@@ -125,6 +163,28 @@ func NewStatServer(addr string, configProvider ConfigProvider, statsProvider Sta
 	}
 	if o.tlsBridgeUnread != nil {
 		mux.Handle("/tls-bridge/unread", o.tlsBridgeUnread)
+	}
+	if len(o.tlsBridgeCA) > 0 {
+		ca := o.tlsBridgeCA
+		mux.HandleFunc(TLSBridgeCAPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-pem-file")
+			_, _ = w.Write(ca)
+		})
+		fp := CAFingerprint(ca) + "\n"
+		mux.HandleFunc(TLSBridgeCAFingerprintPath, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(fp))
+		})
 	}
 	if o.pprof {
 		// /debug/pprof/block and /mutex stay empty without these: the handlers
@@ -251,6 +311,7 @@ const statServerIndex = `<!DOCTYPE html>
     <li><a href="/reload/status">Config reload status</a></li>
     <li><a href="/pricing/table">Pricing table</a> (add <code>?host=&lt;gateway&gt;</code> for the rates that endpoint is actually charged)</li>
     <li><a href="/tls-bridge/unread">Programs the TLS bridge is not reading</a></li>
+    <li><a href="/tls-bridge/ca.crt">The TLS bridge's CA certificate</a></li>
     {{pprof}}
     </ul>
   </body>
