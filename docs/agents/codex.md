@@ -561,17 +561,19 @@ lsof -nP -a -p "$(pgrep -f 'codex app-server --listen')" -iTCP -sTCP:ESTABLISHED
 
 `cortex uninstall` unroutes Codex before it stops the proxy, the way `disable` does: it
 removes Cortex's values, leaves and names a variable you changed since `enable`, deletes
-the record, stops Codex's auto-updater, and restarts a running app-server. When the file
-has nothing of Cortex's left, because you changed every variable, it stops the updater and
-restarts the app-server only if they still have Cortex's proxy. An app-server that is
-already off Cortex's proxy is not restarted, so its turns are not interrupted. If the
-updater was stopped beside it, Codex starts a new one only when that app-server next
-restarts, so auto-updates pause until then. It does this for the file enable's record names, wherever `--env`
-or a `CODEX_HOME` put it, and for the default file when one of its proxy lines is the
-proxy `enable` would write now. When it cannot change a file, for example when a
-variable is defined twice, the step fails with the lines to remove by hand, and
-`--purge` keeps `~/.cortex`, since Codex's `SSL_CERT_FILE` still names the CA bundle
-there.
+the record, stops Codex's auto-updater, and restarts a running app-server. Uninstall does
+this for the file `enable`'s record names, wherever `--env` or a `CODEX_HOME` put it, and
+for the default file when one of its proxy lines is the proxy `enable` would write now.
+
+When a file has nothing of Cortex's left, because you changed every variable, uninstall
+stops the updater and restarts the app-server only if they still have Cortex's proxy. An
+app-server that is already off Cortex's proxy is not restarted, so its turns are not
+interrupted. If the updater was stopped beside it, Codex starts a new one only when that
+app-server next restarts, so auto-updates pause until then.
+
+When uninstall cannot change a file, for example when a variable is defined twice, the step
+fails with the lines to remove by hand, and `--purge` keeps `~/.cortex`, since Codex's
+`SSL_CERT_FILE` still names the CA bundle there.
 
 `cortex uninstall` in v0.9.5 and earlier skipped Codex. If you uninstalled with one of
 those, Codex still points at a proxy that is gone: undo it by hand, as below.
