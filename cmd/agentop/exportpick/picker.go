@@ -23,6 +23,11 @@ type Model struct {
 	top       int // the first row on screen
 	chosen    map[string]bool
 	reviewing bool
+	// reviewTop is the first project line on a paged review's screen, and reviewSeen which of the
+	// projects have been on it: y exports only once every project has been shown.
+	reviewTop  int
+	reviewSeen []bool
+
 	confirmed bool
 	note      string   // a one-line notice under the list, cleared by the next key
 	checks    string   // which label checks are off, for the header
@@ -107,22 +112,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.scroll()
+		if m.reviewing {
+			m.markSeen()
+		}
 		return m, nil
 	case tea.KeyMsg:
 		m.note = ""
 		if m.reviewing {
+			_, window, _ := m.reviewPage()
 			switch msg.String() {
 			case "y", "Y":
 				if !m.reviewFits() {
 					return m, nil // nothing is confirmed that the screen could not show
 				}
+				if !m.reviewAllSeen() {
+					m.note = "Scroll (↑↓) to see every project before you export."
+					return m, nil
+				}
 				m.confirmed = true
 				return m, tea.Quit
 			case "n", "N", "esc", "backspace":
 				m.reviewing = false
+				return m, nil
 			case "ctrl+c", "q":
 				return m, tea.Quit
+			case "up", "k":
+				m.reviewTop--
+			case "down", "j":
+				m.reviewTop++
+			case "pgup", "b":
+				m.reviewTop -= window
+			case "pgdown", " ", "f":
+				m.reviewTop += window
+			case "home", "g":
+				m.reviewTop = 0
+			case "end", "G":
+				m.reviewTop = len(m.chosenGroups())
 			}
+			m.markSeen()
 			return m, nil
 		}
 		switch msg.String() {
@@ -146,7 +173,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if len(m.Chosen()) == 0 {
 				m.note = "Nothing is chosen yet: press space on a session or a project."
 			} else {
-				m.reviewing = true
+				m.reviewing, m.reviewTop, m.reviewSeen = true, 0, nil
+				m.markSeen()
 			}
 		}
 		m.scroll()
@@ -361,13 +389,15 @@ func (m Model) chosenGroups() []chosenGroup {
 // review is the last screen before the export: what is chosen, the warnings, and the question.
 // It never grows past the screen, whose top bubbletea would drop. The warnings, the totals and
 // the question always show; the chosen sessions show one per line when they fit, else one line
-// per project, and when even those do not fit, as many projects as do and a line counting the
-// rest, so nothing chosen is left unsaid. A screen too short for that (reviewFits) shows no
-// review, only a line asking for a taller window, and y does nothing there.
+// per project, and when even those do not fit, a page of projects that ↑↓ scrolls, with a line
+// saying which of them are shown. Every project is named, and y exports only once each has been
+// on the screen (from the review of #2402: a line counting the rest named none of them). A screen
+// too short for that (reviewFits) shows no review, only a line asking for a taller window, and y
+// does nothing there.
 func (m Model) review() string {
 	head, foot, groups := m.reviewFrame()
-	if room := m.height - len(head) - len(foot); room >= 1 {
-		return strings.Join(slices.Concat(head, m.reviewBody(groups, room), foot), "\n")
+	if m.reviewFits() {
+		return strings.Join(slices.Concat(head, m.reviewBody(groups, m.height-len(head)-len(foot)), foot), "\n")
 	}
 	lines := m.wrap("Make the window taller to review the export.", m.warn)
 	if len(lines)+2 <= m.height {
@@ -378,10 +408,59 @@ func (m Model) review() string {
 }
 
 // reviewFits reports whether the review fits the screen with at least one line for what is
-// chosen.
+// chosen, and two when its projects are paged: one of them and the line saying which.
 func (m Model) reviewFits() bool {
-	head, foot, _ := m.reviewFrame()
-	return m.height-len(head)-len(foot) >= 1
+	room, _, paged := m.reviewPage()
+	return room >= 1 && (!paged || room >= 2)
+}
+
+// reviewPage is the review's room for what is chosen, how many project lines a page shows, and
+// whether the projects are paged: neither a line per session nor a line per project fits.
+func (m Model) reviewPage() (room, window int, paged bool) {
+	head, foot, groups := m.reviewFrame()
+	room = m.height - len(head) - len(foot)
+	perSession := 0
+	for _, g := range groups {
+		perSession += 1 + len(g.rows)
+	}
+	if perSession <= room || len(groups) <= room {
+		return room, len(groups), false
+	}
+	return room, max(1, room-1), true
+}
+
+// pageTop is the first project line on the page: reviewTop, kept within the projects.
+func (m Model) pageTop(n, window int) int {
+	return max(0, min(m.reviewTop, n-window))
+}
+
+// markSeen keeps reviewTop within the projects and marks the projects now shown as seen. A jump
+// (end, a page down) marks only the page it lands on, not the ones it passed.
+func (m *Model) markSeen() {
+	n := len(m.chosenGroups())
+	_, window, paged := m.reviewPage()
+	top, end := 0, n
+	if paged {
+		m.reviewTop = m.pageTop(n, window)
+		top, end = m.reviewTop, m.reviewTop+window
+	} else {
+		m.reviewTop = 0
+	}
+	if !m.reviewFits() {
+		return
+	}
+	seen := make([]bool, n) // a copy: an earlier Model keeps what it had seen
+	copy(seen, m.reviewSeen)
+	for i := top; i < end; i++ {
+		seen[i] = true
+	}
+	m.reviewSeen = seen
+}
+
+// reviewAllSeen reports whether every chosen project has been on the review's screen.
+func (m Model) reviewAllSeen() bool {
+	n := len(m.chosenGroups())
+	return len(m.reviewSeen) >= n && !slices.Contains(m.reviewSeen[:n], false)
 }
 
 // reviewFrame is the review's lines above and below the chosen sessions, and those sessions by
@@ -414,6 +493,9 @@ func (m Model) reviewFrame() (head, foot []string, groups []chosenGroup) {
 	if m.checks != "" {
 		foot = append(foot, m.wrap(m.checks, m.faint)...)
 	}
+	if m.note != "" {
+		foot = append(foot, m.wrap(m.note, m.warn)...)
+	}
 	foot = append(foot, "", fit("  "+m.bold.Render("y")+" export   "+m.bold.Render("n")+" go back   q quit without exporting", m.width))
 	return head, foot, groups
 }
@@ -438,27 +520,26 @@ func (m Model) reviewBody(groups []chosenGroup, room int) []string {
 		}
 		return out
 	}
-	shown := len(groups)
-	if shown > room {
-		shown = max(0, room-1) // the last line counts the projects not shown
+	top, end := 0, len(groups)
+	paged := len(groups) > room
+	if paged {
+		window := max(1, room-1) // the last line says which projects are shown
+		top = m.pageTop(len(groups), window)
+		end = top + window
 	}
-	for _, g := range groups[:shown] {
+	for _, g := range groups[top:end] {
 		l := ""
 		if g.labelled > 0 {
 			l = "  " + m.warn.Render(fmt.Sprintf("! %d labelled", g.labelled))
 		}
 		out = append(out, fit(fmt.Sprintf("  %s  %d sessions, %s calls%s", m.bold.Render(g.name), len(g.rows), Count(g.calls), l), m.width))
 	}
-	if rest := groups[shown:]; len(rest) > 0 {
-		s, c, l := 0, 0, 0
-		for _, g := range rest {
-			s, c, l = s+len(g.rows), c+g.calls, l+g.labelled
+	if paged && room >= 2 {
+		page := fmt.Sprintf("  projects %d-%d of %d   ↑↓ scroll", top+1, end, len(groups))
+		if !m.reviewAllSeen() {
+			page += "   (see them all before y)"
 		}
-		more := fmt.Sprintf("  … and %d more projects (%d sessions, %s calls", len(rest), s, Count(c))
-		if l > 0 {
-			more += fmt.Sprintf(", %d labelled", l)
-		}
-		out = append(out, fit(more+")", m.width))
+		out = append(out, fit(m.faint.Render(page), m.width))
 	}
 	return out
 }
