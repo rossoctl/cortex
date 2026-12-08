@@ -126,7 +126,7 @@ var loginWords = map[string]bool{"success": true, "successful": true, "failed": 
 
 // commonUserNames are account names too generic to replace as words.
 var commonUserNames = map[string]bool{"root": true, "admin": true, "administrator": true, "user": true,
-	"users": true, "runner": true, "ubuntu": true, "guest": true, "default": true, "public": true, "shared": true}
+	"users": true, "home": true, "runner": true, "ubuntu": true, "guest": true, "default": true, "public": true, "shared": true}
 
 // containerAccounts are a container's or a dev box's account names, which are also ordinary words
 // ("node index.js", ".vscode/", "dev server", "app.py"): not replaced as words when they are the
@@ -196,8 +196,11 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 		users = localUsers()
 	}
 	for _, u := range users {
-		// An account of spaces alone names no one (and would match every run of spaces).
-		if len(u) >= 3 && strings.TrimSpace(u) != "" && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
+		// An account is read without the spaces around it: padded, it took the spaced path, where
+		// " users" matched a home root's "Users" and "bob " hid the match at the same spot (from
+		// the review of #2425). An account of spaces alone is then empty and left out.
+		u = strings.TrimSpace(u)
+		if len(u) >= 3 && !commonUserNames[strings.ToLower(u)] && !containerAccounts[strings.ToLower(u)] {
 			id.users = append(id.users, u)
 			if re := shortNamePattern(u); re != nil {
 				id.shorts = append(id.shorts, re)
@@ -407,6 +410,13 @@ const homeSpace = `(?: |%20|\\{1,4} )`
 // pathSpace is a homeSpace no prose writes: URL-encoded or escaped.
 const pathSpace = `(?:%20|\\{1,4} )`
 
+// plainWord is a word after a plain space in a home folder's name: a letter, then letters, marks,
+// digits, ".", "_" or "-". A shell's words are not names ("&&", "2>&1", "PATH=", "-C", "$HOME"), so
+// a command after a single-word home folder is not taken into its name (from the review of #2425:
+// "cd /home/zed && make 2>&1" lost "&& make 2", and "export HOME=/home/zed PATH=/usr/bin" lost
+// "PATH=").
+const plainWord = `\p{L}[\p{L}\p{M}\p{N}._-]*`
+
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 	// homeRe is a home folder's prefix in any spelling, then the user's folder name: group 2 and
@@ -417,8 +427,9 @@ var (
 	// escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON. Words joined by escaped
 	// or encoded spaces alone (group 4, any number of them) need no separator after them: such a
 	// space is only ever inside a path ("cd /c/Users/John\ Smith"). Group 5 is a name of one word.
+	// After a plain space, only a plainWord continues the name.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
-		`(?:(` + homeWord + `(?:` + homeSpace + homeWord + `){1,3})(\\|/|%5c|%2f|>)` +
+		`(?:(` + homeWord + `(?:` + pathSpace + homeWord + `| ` + plainWord + `){1,3})(\\|/|%5c|%2f|>)` +
 		`|(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
 	homeSpaces = regexp.MustCompile(homeSpace)
@@ -691,6 +702,33 @@ func isASCII(s string) bool {
 	return true
 }
 
+// jsonEscape is a JSON \uXXXX escape, its backslash doubled once or more where JSON holds JSON.
+var jsonEscape = regexp.MustCompile(`^\\{1,4}u([0-9a-fA-F]{4})`)
+
+// cutAtPlainSpace reports whether the separator a spaced name's match ended at (sep, onward) does
+// not end a name after a plain space: a ">" outside a Windows root, or a JSON escape (Go writes ">"
+// as ">", whose backslash looked like a separator) that is not a ">" under a Windows root.
+func cutAtPlainSpace(sep string, windows bool) bool {
+	if sep[0] == '>' {
+		return !windows
+	}
+	m := jsonEscape.FindStringSubmatch(sep)
+	if m == nil {
+		return false
+	}
+	return !windows || !strings.EqualFold(m[1], "003e")
+}
+
+// plainSpace is the offset of w's first space that no backslash escapes, or -1.
+func plainSpace(w string) int {
+	for i := 0; i < len(w); i++ {
+		if w[i] == ' ' && (i == 0 || w[i-1] != '\\') {
+			return i
+		}
+	}
+	return -1
+}
+
 // replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
 // shared folders and those early names a pseudonym already replaced. The scan resumes where the
 // name ends, so the separator after a spaced name can start the next home folder (from the
@@ -716,6 +754,13 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		prefix := strings.ToLower(s[m[2]:m[3]])
 		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c")
 		switch {
+		case m[4] >= 0 && plainSpace(s[m[4]:m[5]]) >= 0 && cutAtPlainSpace(s[m[6]:], windows):
+			// After a plain space, a ">" ends a name only in a Windows prompt ("PS C:\Users\John
+			// Smith>"). Elsewhere it is a shell's redirect after the name ("ls /home/zed foo>bar"):
+			// the name ends at its first plain space. So does a JSON escape's backslash, which
+			// only looked like a separator.
+			end = m[4] + plainSpace(s[m[4]:m[5]])
+			name = homeSpaces.ReplaceAllString(s[m[4]:end], " ")
 		case m[4] >= 0: // spaced, its separator left for the next match
 			end = m[5]
 			switch {

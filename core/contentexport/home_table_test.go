@@ -52,12 +52,23 @@ func TestIdentity_HomeFolderSpellings(t *testing.T) {
 			"separator": {r.sep + "src", true},
 			// Under a Windows root, "\ " is a separator and a space, not an escaped space.
 			"separator-then-prose": {r.sep + " then more", true},
-			"prompt":               {"> dir", true},
-			"second-root":          {r.second + r.sep + "x", true},
-			"semicolon":            {"; ls", false},
-			"and-and":              {" && make", false},
-			"quote":                {`" next`, false},
-			"newline":              {"\n next", false},
+			// A ">" ends a name in a Windows prompt; elsewhere it may be a redirect.
+			"prompt":      {"> dir", r.windows},
+			"second-root": {r.second + r.sep + "x", true},
+			"semicolon":   {"; ls", false},
+			"and-and":     {" && make", false},
+			"quote":       {`" next`, false},
+			"newline":     {"\n next", false},
+			// Commands after the name, as a shell writes them (from the review of #2425): none
+			// of them is taken into the name, and each is kept as written.
+			"cmd-and-redirect": {" && make 2>&1", false},
+			"cmd-assign":       {" PATH=/usr/bin", false},
+			"cmd-redirect":     {" foo>bar", false},
+			"cmd-pipe":         {" | grep x", false},
+			"cmd-stderr":       {" 2>/dev/null", false},
+			"cmd-flag":         {" -C src", false},
+			"cmd-var":          {" $HOME/x", false},
+			"cmd-or":           {" || true", false},
 		}
 	}
 	// depth 0 is the text as a shell writes it; 1 is that text in a JSON string, its backslashes
@@ -107,7 +118,11 @@ func TestIdentity_HomeFolderSpellings(t *testing.T) {
 						name += j + w
 					}
 					for en, e := range endings(r) {
-						if r.url && (en == "prompt" || en == "semicolon") {
+						if r.url && (en == "prompt" || en == "semicolon" || strings.HasPrefix(en, "cmd-")) {
+							continue
+						}
+						// Under a Windows root, "foo>bar" is a prompt's shape: "C:\Users\Zed foo>".
+						if r.windows && en == "cmd-redirect" {
 							continue
 						}
 						in := "cd " + r.prefix + name + e.tail
