@@ -200,10 +200,11 @@ with some of them (`updateFlags` in
 For a release tag (the newest release, or `--ref=vX`), `cortex update` does not run
 `install.sh`. It downloads and checks the tarballs itself, and checks the
 build-provenance attestation of each one (see *Re-running the installer is safe* in
-[`laptop-service.md`](laptop-service.md)). It gets each bundle from
-`https://api.github.com/repos/rossoctl/cortex/attestations/sha256:<digest>` with no
-login. It sends `GH_TOKEN` or `GITHUB_TOKEN` when one is set, for the rate limit. It
-gets the Sigstore trusted root from `https://tuf-repo-cdn.sigstore.dev`, with a
+[`laptop-service.md`](laptop-service.md)). It gets the bundle from the release asset
+`provenance.sigstore.json`, on the same download host as the tarballs. One bundle
+attests every tarball of the release. It does not call the GitHub API, so the API's
+per-IP rate limit does not apply. A release without that asset (one built before #2442)
+fails the check. It gets the Sigstore trusted root from `https://tuf-repo-cdn.sigstore.dev`, with a
 30-second limit on each request, and caches it under `~/.sigstore/root`. Then
 it runs `<stage>/agentop setup --from <stage>` with the `hand_off` set: `--claude-code`,
 `--yes`, `--no-service`, `--install-only`, `--no-modify-path`, `--praxis`, plus
