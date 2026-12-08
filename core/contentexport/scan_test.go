@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
 )
@@ -105,6 +106,41 @@ func TestScan_EndsWithinASession(t *testing.T) {
 	ctx := &endsAfter{Context: context.Background(), n: 1}
 	if _, err := Scan(ctx, a, Filter{Sessions: []string{sessA}, Identity: cfg}); !errors.Is(err, context.Canceled) {
 		t.Errorf("a scan whose client went away mid-session: %v", err)
+	}
+}
+
+// A client that goes away while a call's captures are read ends the scan there: after the
+// request's capture, the response's (read apart) is not read, and after the last capture the scan
+// does not return as whole (from the review of #2402). The reader ends the client at its k-th read.
+func TestScan_EndsAfterACaptureRead(t *testing.T) {
+	dir := writeLists(t, map[string]string{markersFile: "Example Confidential\n"})
+	a := withArchive(t, func(s *session.Store) {
+		callAt(s, sessA, "a1", "gw.example.net", `{"messages":[]}`, `{"content":[]}`)
+	})
+	cfg := testConfig(t)
+	cfg.ListDir = dir
+	f := Filter{Sessions: []string{sessA}, Identity: cfg}
+	lab, err := newLabeler(listDir(f.Identity), f.Labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := 0; k <= 2; k++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		reads := 0
+		read := func(id string, seq uint64) (*model.RequestCapture, bool, error) {
+			if reads++; reads == k {
+				cancel()
+			}
+			return a.Capture(id, seq)
+		}
+		_, err := scanSession(ctx, a, sessA, f, lab, read)
+		cancel()
+		switch {
+		case k == 0 && (err != nil || reads != 2):
+			t.Fatalf("a scan not ended: %v after %d reads (want the request's and the response's)", err, reads)
+		case k > 0 && (!errors.Is(err, context.Canceled) || reads != k):
+			t.Errorf("ended at read %d: %v after %d reads", k, err, reads)
+		}
 	}
 }
 

@@ -65,7 +65,7 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		sl, err := scanSession(ctx, a, id, f, lab)
+		sl, err := scanSession(ctx, a, id, f, lab, a.Capture)
 		if err != nil {
 			return res, err
 		}
@@ -75,8 +75,10 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 }
 
 // scanSession labels one session's model calls as buildLine does, without building lines. It
-// stops with ctx's error when ctx ends: while reading the events, and before each capture read.
-func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, lab *labeler) (SessionLabels, error) {
+// stops with ctx's error when ctx ends: while reading the events, before each capture read, and
+// before it returns. It reads the captures with capture (a.Capture; a test counts the reads).
+func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, lab *labeler,
+	capture func(id string, seq uint64) (*model.RequestCapture, bool, error)) (SessionLabels, error) {
 	var events []model.SessionEvent
 	truncated := false
 	err := a.Earlier(id, 0, func(e *model.SessionEvent) bool {
@@ -131,22 +133,25 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 			// The recorded host, as Write labels it: before the content, which may be missing.
 			lab.host(sessionexport.FromEvent(req, id).Host, labels)
 		}
-		capture, ok, err := a.Capture(id, req.Seq)
-		if err != nil || !ok || capture == nil {
+		rq, ok, err := capture(id, req.Seq)
+		if err != nil || !ok || rq == nil {
 			continue // no content to check: Write marks such a line missing
 		}
-		body := capture.Forwarded
+		body := rq.Forwarded
 		if len(body) == 0 {
-			body = capture.Original
+			body = rq.Original
 		}
-		b, decoded := decodedBody(&model.ResponseCapture{Header: capture.Header, Body: body})
+		b, decoded := decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body})
 		if !decoded {
 			continue // Write withholds such a call whole ("undecodable"), its response too
 		}
 		lab.content(b, false, labels)
-		r := capture.Response
+		if err := ctx.Err(); err != nil {
+			return SessionLabels{}, err // before the response's capture, read apart
+		}
+		r := rq.Response
 		if resp := responses[req.Seq]; resp != nil {
-			if rc, ok, err := a.Capture(id, resp.Seq); err == nil && ok && rc != nil && rc.Response != nil {
+			if rc, ok, err := capture(id, resp.Seq); err == nil && ok && rc != nil && rc.Response != nil {
 				r = rc.Response
 			}
 		}
@@ -155,6 +160,9 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 				lab.content(b, isEventStream(r) || !json.Valid(b), labels)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return SessionLabels{}, err // a scan cut short after its last capture read is not a whole one
 	}
 	out.Labels = sortedLabels(labels)
 	return out, nil
