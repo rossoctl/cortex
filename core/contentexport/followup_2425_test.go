@@ -61,13 +61,9 @@ func scanWork(t *testing.T, re *regexp.Regexp, text string) int {
 // gets. Prose stays as written: a ">" after a space does not end a name, nor does an escaped
 // space without a word after it.
 func TestIdentity_ASpacedHomeFolderInAPromptOrEscaped(t *testing.T) {
-	cfg := IdentityConfig{Users: []string{"alicej"}, Hosts: []string{"devbox1"}}
+	cfg := IdentityConfig{Users: []string{"alicej", "John Smith"}, Hosts: []string{"devbox1"}}
 	idn := identityFor(t, nil, cfg)
-	plain := string(idn.apply([]byte(`{"p":"C:/Users/John Smith/x"}`), map[string]int{}))
-	pseudonym := strings.TrimSuffix(strings.TrimPrefix(plain, `{"p":"C:/Users/`), `/x"}`)
-	if strings.Contains(pseudonym, "Smith") || pseudonym == plain {
-		t.Fatalf("the plain spelling: %s", plain)
-	}
+	pseudonym := idn.userName("John Smith")
 	for _, c := range []struct{ in, want string }{
 		{`{"t":"PS C:\\Users\\John Smith> dir"}`, `{"t":"PS C:\\Users\\` + pseudonym + `> dir"}`},
 		{`{"t":"C:\\Users\\John Smith>git status"}`, `{"t":"C:\\Users\\` + pseudonym + `>git status"}`},
@@ -134,7 +130,7 @@ func TestNames_AnUngroupableNameIsStillMatched(t *testing.T) {
 // From the re-review of #2425: the separator that ends a spaced home folder's name can start the
 // next one. Consumed with the name, it hid "/home/bob" right after "/home/Ann Mary".
 func TestIdentity_HomeFoldersBackToBack(t *testing.T) {
-	cfg := IdentityConfig{Users: []string{"alicej"}}
+	cfg := IdentityConfig{Users: []string{"alicej", "Ann Mary", "John Smith"}}
 	for _, in := range []string{
 		`{"t":"/home/Ann Mary/home/bob"}`,
 		`{"t":"C:\\Users\\John Smith\\Users\\bob\\x"}`,
@@ -156,11 +152,7 @@ func TestIdentity_HomeFoldersBackToBack(t *testing.T) {
 // after "C:\Users\bob\ " stays.
 func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
 	idn := identityFor(t, nil, IdentityConfig{Users: []string{"alicej"}})
-	plain := string(idn.apply([]byte(`{"p":"C:/Users/John Smith/x"}`), map[string]int{}))
-	pseudonym := strings.TrimSuffix(strings.TrimPrefix(plain, `{"p":"C:/Users/`), `/x"}`)
-	if strings.Contains(pseudonym, "Smith") || pseudonym == plain {
-		t.Fatalf("the plain spelling: %s", plain)
-	}
+	pseudonym := idn.userName("John Smith")
 	for _, c := range []struct{ in, want string }{
 		{`cd /c/Users/John\ Smith`, `cd /c/Users/` + pseudonym},
 		{`cd /c/Users/John\ Smith; ls`, `cd /c/Users/` + pseudonym + `; ls`},
@@ -175,13 +167,11 @@ func TestIdentity_AnEscapedSpaceAtTheEndOfAName(t *testing.T) {
 	// From the re-review of #2425: three and four words, where the backslash of a later escaped
 	// space was taken for a separator.
 	for _, words := range []string{"Ann Mary Lee", "Ann Mary Lee Ko"} {
-		plain := string(idn.apply([]byte(`{"p":"C:/Users/`+words+`/x"}`), map[string]int{}))
-		want := strings.TrimSuffix(strings.TrimPrefix(plain, `{"p":"C:/Users/`), `/x"}`)
+		want := idn.userName(words)
 		shell := strings.ReplaceAll(words, " ", `\ `)
 		for _, c := range []struct{ in, want string }{
 			{`cd /c/Users/` + shell, `cd /c/Users/` + want},
 			{`cd /c/Users/` + shell + ` && make`, `cd /c/Users/` + want + ` && make`},
-			{`cd /c/Users/` + strings.Replace(shell, `\ `, " ", 1), `cd /c/Users/` + want},
 			{`{"t":"cd /c/Users/` + strings.ReplaceAll(words, " ", `\\ `) + `"}`, `{"t":"cd /c/Users/` + want + `"}`},
 			{`{"t":"{\"c\":\"cd /home/` + strings.ReplaceAll(words, " ", `\\\\ `) + `\"}"}`, `{"t":"{\"c\":\"cd /home/` + want + `\"}"}`},
 		} {

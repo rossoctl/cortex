@@ -1,18 +1,27 @@
 package contentexport
 
 import (
+	"os/user"
 	"strings"
 	"testing"
 )
 
-// From the review of #2425: a command after a single-word home folder is not taken into the
-// folder's name. Only the user's folder name is replaced, as on main, and the command is kept.
+// From the reviews of #2425: a command or prose after a single-word home folder is not taken
+// into the folder's name. Only the user's folder name is replaced, as on main, and the rest is
+// kept as written.
 func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
-	idn := identityFor(t, nil, IdentityConfig{})
+	idn := identityFor(t, nil, IdentityConfig{Users: []string{"alicej"}})
 	for _, c := range []struct{ before, after string }{
 		{`{"command":"cd /home/`, ` && make 2>&1"}`},
 		{`{"command":"export HOME=/home/`, ` PATH=/usr/bin"}`},
 		{`{"command":"ls /home/`, ` foo>bar"}`},
+		{`{"command":"ls /home/`, ` src/main.go"}`},
+		{`{"command":"grep foo /home/`, ` lib/"}`},
+		{`{"command":"dir C:\\Users\\`, ` foo\\bar"}`},
+		{`{"t":"Saved to /home/`, ` today.\nNext"}`},
+		{`{"t":"echo /home/`, ` done\tok"}`},
+		{`{"t":"see \"/home/`, ` now\" ok"}`},
+		{`{"t":"{\"u\":\"/home/`, ` docs\\nmore\"}"}`},
 	} {
 		in := c.before + "zed" + c.after
 		got := string(idn.apply([]byte(in), map[string]int{}))
@@ -20,15 +29,72 @@ func TestIdentity_ACommandAfterAHomeFolderIsKept(t *testing.T) {
 			t.Errorf("%s -> %s, want %s", in, got, want)
 		}
 	}
-	// A spaced name is still read whole where a separator or a Windows prompt ends it.
-	for _, c := range []struct{ in, name, rest string }{
-		{`{"t":"PS C:\\Users\\John Smith> dir"}`, "John Smith", `> dir"}`},
-		{`{"t":"cd /home/Ann%20Mary>log"}`, "Ann Mary", `>log"}`},
-		{`{"t":"cd /home/Ann Mary/src && make"}`, "Ann Mary", `/src && make"}`},
+	// One user, one pseudonym, however many times the folder is named.
+	in := `{"command":"cp /home/zed/a /home/zed b/c"}`
+	if got, want := string(idn.apply([]byte(in), map[string]int{})), `{"command":"cp /home/`+idn.userName("zed")+`/a /home/`+idn.userName("zed")+` b/c"}`; got != want {
+		t.Errorf("%s -> %s, want %s", in, got, want)
+	}
+}
+
+// A listed account with a space is replaced whole wherever a path or a prompt writes it, and
+// words joined only by escaped or encoded spaces are one name even unlisted.
+func TestIdentity_ASpacedHomeFolderIsReplacedWhole(t *testing.T) {
+	idn := identityFor(t, nil, IdentityConfig{Users: []string{"John Smith"}})
+	for _, in := range []string{
+		`{"t":"PS C:\\Users\\John Smith> dir"}`,
+		`{"t":"cd /c/Users/John Smith/src && make"}`,
+		`{"t":"cd /c/Users/John\\ Smith"}`,
+		`{"t":"file:///Users/John%20Smith/x"}`,
 	} {
-		got := string(idn.apply([]byte(c.in), map[string]int{}))
-		if !strings.Contains(got, idn.userName(c.name)+c.rest) {
-			t.Errorf("%s -> %s, want %q's pseudonym then %s", c.in, got, c.name, c.rest)
+		if got := string(idn.apply([]byte(in), map[string]int{})); strings.Contains(got, "Smith") {
+			t.Errorf("%s -> %s, Smith stays", in, got)
+		}
+	}
+	for _, in := range []string{`{"t":"cd /home/Ann\\ Mary\\ Lee"}`, `{"t":"/home/Ann%20Mary/x"}`} {
+		if got := string(idn.apply([]byte(in), map[string]int{})); strings.Contains(got, "Mary") {
+			t.Errorf("%s -> %s, Mary stays", in, got)
+		}
+	}
+	// The shared folders are kept.
+	for _, in := range []string{`{"t":"C:\\Users\\All Users\\x"}`, `{"t":"C:\\Users\\Default User\\x"}`} {
+		if got := string(idn.apply([]byte(in), map[string]int{})); got != in {
+			t.Errorf("%s -> %s, a shared folder", in, got)
+		}
+	}
+}
+
+// From the review of #2425's follow-up: on Windows the profile folder's name may differ from the
+// account's (account jsmith, folder "C:\Users\Jon Quill"). The folder's name is the machine's
+// own, so it is read whole in every spelling, as a listed account is. Made-up account and folder.
+func TestIdentity_TheLocalProfileFolderIsALocalUser(t *testing.T) {
+	cu, hd := currentUser, userHomeDir
+	t.Cleanup(func() { currentUser, userHomeDir = cu, hd })
+	currentUser = func() (*user.User, error) {
+		return &user.User{Username: `CORPX\jqzx`, Name: "Jon Quill", HomeDir: `C:\Users\Jon Quill`}, nil
+	}
+	userHomeDir = func() (string, error) { return `C:\Users\jqzx.CORPX\`, nil }
+	t.Setenv("USERNAME", "jqzx")
+	t.Setenv("USER", "")
+	got := localUsers()
+	for _, want := range []string{"jqzx", "Jon Quill", "jqzx.CORPX"} {
+		if !containsFold(got, want) {
+			t.Errorf("localUsers() = %q, want %q in it", got, want)
+		}
+	}
+	// Users left empty, so the export reads the machine's (made-up here) accounts.
+	idn, err := newIdentity(newPseudonyms(), IdentityConfig{Hosts: []string{"nohost"}, ListDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{
+		`{"t":"cd C:\\Users\\Jon Quill\\src"}`,
+		`{"t":"ls /c/Users/Jon Quill/src"}`,
+		`{"t":"ls /mnt/c/Users/Jon\\ Quill/src"}`,
+		`{"t":"see C:\\Users\\jqzx.CORPX\\x"}`,
+	} {
+		out := string(idn.apply([]byte(in), map[string]int{}))
+		if strings.Contains(out, "Quill") || strings.Contains(out, "jqzx") {
+			t.Errorf("%s -> %s, the local user stays", in, out)
 		}
 	}
 }

@@ -126,9 +126,9 @@ func TestIdentity_HomeFolderSpellings(t *testing.T) {
 							continue
 						}
 						in := "cd " + r.prefix + name + e.tail
-						// A plain-spaced name needs a separator, and an unconfigured one of more
-						// than four words is beyond the rule's reach: only its first word is known.
-						whole := configured || !plain || e.sep && n <= 4
+						// A plain space ends an unconfigured name, as on main: "/home/zed src/x"
+						// and "/home/John Smith/x" look alike. A configured one is read whole.
+						whole := configured || !plain
 						for depth := 0; depth <= 2; depth++ {
 							rows++
 							got := unwrap(t, string(idn.apply([]byte(wrap(in, depth)), map[string]int{})), depth)

@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// A home folder whose name holds a space is replaced whole: another account's, in "%20" spelling,
-// and the shared folders with a space are kept.
+// A home folder whose name holds a space is replaced whole: a listed account's in any spelling,
+// and another's where its spaces are encoded or escaped. The shared folders with a space are kept.
 func TestIdentity_AHomeFolderWithASpace(t *testing.T) {
-	cfg := IdentityConfig{Users: []string{"alicej"}, Hosts: []string{"devbox1"}}
+	cfg := IdentityConfig{Users: []string{"alicej", "John Smith", "Jane Doe", "Ann Mary Lee"}, Hosts: []string{"devbox1"}}
 	for _, c := range []struct{ in, gone string }{
 		{`{"p":"C:\\Users\\John Smith\\work\\a.go"}`, "Smith"},
 		{`{"p":"C:/Users/John Smith/work"}`, "Smith"},
@@ -20,6 +20,16 @@ func TestIdentity_AHomeFolderWithASpace(t *testing.T) {
 		if strings.Contains(got, c.gone) {
 			t.Errorf("%s -> %s, %q stays", c.in, got, c.gone)
 		}
+	}
+	// Not listed: encoded or escaped spaces still join a name; a plain space ends it, as on main.
+	other := IdentityConfig{Users: []string{"alicej"}, Hosts: []string{"devbox1"}}
+	for _, in := range []string{`{"u":"file:///Users/Kim%20Ode/x"}`, `{"t":"cd /c/Users/Kim\\ Ode"}`} {
+		if got := applyOne(t, other, in); strings.Contains(got, "Ode") {
+			t.Errorf("%s -> %s, Ode stays", in, got)
+		}
+	}
+	if got := applyOne(t, other, `{"p":"/home/Kim Ode/src"}`); strings.Contains(got, "Kim") || !strings.HasSuffix(got, ` Ode/src"}`) {
+		t.Errorf("a plain space, not listed: %s, want main's reading", got)
 	}
 	// The same name in either spelling gets one pseudonym (in one export: each has its own).
 	idn := identityFor(t, nil, cfg)

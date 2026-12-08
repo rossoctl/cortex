@@ -209,7 +209,7 @@ func newIdentity(ps *pseudonyms, c IdentityConfig) (*identity, error) {
 	}
 	names := c.Names
 	if len(names) == 0 && len(c.Users) == 0 {
-		if u, err := user.Current(); err == nil {
+		if u, err := currentUser(); err == nil {
 			names = []string{u.Name}
 		}
 	}
@@ -348,7 +348,17 @@ func domainPattern(domains []string, join string) *hostPattern {
 	return &hostPattern{re: re, whole: whole, domains: kept}
 }
 
-// localUsers is the OS user's name: the account's (without its domain), and USERNAME and USER.
+// currentUser and userHomeDir are the OS lookups localUsers makes, replaced in tests.
+var (
+	currentUser = user.Current
+	userHomeDir = os.UserHomeDir
+)
+
+// localUsers is the OS user's name: the account's (without its domain), its home folder's name,
+// the profile folder's name (USERPROFILE on Windows, HOME elsewhere), and USERNAME and USER. On
+// Windows the profile folder's name may differ from the account's: account jsmith, folder
+// "C:\Users\John Smith", or "jsmith.CORP" after a domain join or a renamed account. A folder
+// name with a space is then replaced whole in every spelling, as a listed account is.
 func localUsers() []string {
 	var out []string
 	add := func(s string) {
@@ -359,11 +369,14 @@ func localUsers() []string {
 			out = append(out, s)
 		}
 	}
-	if u, err := user.Current(); err == nil {
+	if u, err := currentUser(); err == nil {
 		add(u.Username)
 		if u.HomeDir != "" {
-			add(u.HomeDir) // its last segment: the home folder's name
+			add(strings.TrimRight(u.HomeDir, `\/`)) // its last segment: the home folder's name
 		}
+	}
+	if h, err := userHomeDir(); err == nil && h != "" {
+		add(strings.TrimRight(h, `\/`))
 	}
 	add(os.Getenv("USERNAME"))
 	add(os.Getenv("USER"))
@@ -410,32 +423,21 @@ const homeSpace = `(?: |%20|\\{1,4} )`
 // pathSpace is a homeSpace no prose writes: URL-encoded or escaped.
 const pathSpace = `(?:%20|\\{1,4} )`
 
-// plainWord is a word after a plain space in a home folder's name: a letter, then letters, marks,
-// digits, ".", "_" or "-". A shell's words are not names ("&&", "2>&1", "PATH=", "-C", "$HOME"), so
-// a command after a single-word home folder is not taken into its name (from the review of #2425:
-// "cd /home/zed && make 2>&1" lost "&& make 2", and "export HOME=/home/zed PATH=/usr/bin" lost
-// "PATH=").
-const plainWord = `\p{L}[\p{L}\p{M}\p{N}._-]*`
-
 var (
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
-	// homeRe is a home folder's prefix in any spelling, then the user's folder name: group 2 and
-	// the separator after it (group 3) when the name holds a space ("Jane Doe", "Jane%20Doe", up to
-	// four words). A spaced name counts only where a separator ends it, so prose after a path
-	// ("/home/bob and the rest") is not taken for the folder's name. From the review of #2425: a
-	// prompt's ">" right after the name ends it too ("PS C:\Users\John Smith>"), and a space may be
-	// escaped, once in a shell ("/c/Users/John\ Smith/") or twice in JSON. Words joined by escaped
-	// or encoded spaces alone (group 4, any number of them) need no separator after them: such a
-	// space is only ever inside a path ("cd /c/Users/John\ Smith"). Group 5 is a name of one word.
-	// After a plain space, only a plainWord continues the name.
+	// homeRe is a home folder's prefix in any spelling, then the user's folder name. Its words
+	// joined by escaped or URL-encoded spaces (group 2, any number) are one name: such a space is
+	// only ever inside a path ("cd /c/Users/John\ Smith", "file:///Users/Jane%20Doe"), escaped once
+	// in a shell, twice in JSON. Group 3 is a name of one word. A plain space ends the name, as on
+	// main: "/home/zed src/x" and "/home/John Smith/x" look alike, and reading across the space
+	// took commands and prose into the name (from the reviews of #2425). A listed account with a
+	// plain space is replaced whole before this rule (replaceSpacedWord), and Users defaults to
+	// the machine's accounts and their home folders' names (localUsers), so the local user's
+	// "C:\Users\John Smith" is.
 	homeRe = regexp.MustCompile(`(?i)((?:[a-z]:|%3a)?(?:\\{1,4}|/|%5c|%2f)(?:users|home)(?:\\{1,4}|/|%5c|%2f))` +
-		`(?:(` + homeWord + `(?:` + pathSpace + homeWord + `| ` + plainWord + `){1,3})(\\|/|%5c|%2f|>)` +
-		`|(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
+		`(?:(` + homeWord + `(?:` + pathSpace + homeWord + `)+)|(` + homeWord + `))`)
 	// homeSpaces reads a spaced name's spaces as spaces, so every spelling gets one pseudonym.
 	homeSpaces = regexp.MustCompile(homeSpace)
-	// pathTail is the rest of a name after a backslash that group 3 took for a separator, where
-	// it begins an escaped space instead: in "/c/Users/Ann\ Mary\ Lee", group 2 is "Ann\ Mary".
-	pathTail = regexp.MustCompile(`^(?:` + pathSpace + homeWord + `)+`)
 	// keptHomeFolders are the shared folders under a home root, not a user's.
 	keptHomeFolders = map[string]bool{"public": true, "default": true, "all users": true, "shared": true, "default user": true}
 )
@@ -702,38 +704,9 @@ func isASCII(s string) bool {
 	return true
 }
 
-// jsonEscape is a JSON \uXXXX escape, its backslash doubled once or more where JSON holds JSON.
-var jsonEscape = regexp.MustCompile(`^\\{1,4}u([0-9a-fA-F]{4})`)
-
-// cutAtPlainSpace reports whether the separator a spaced name's match ended at (sep, onward) does
-// not end a name after a plain space: a ">" outside a Windows root, or a JSON escape (Go writes ">"
-// as ">", whose backslash looked like a separator) that is not a ">" under a Windows root.
-func cutAtPlainSpace(sep string, windows bool) bool {
-	if sep[0] == '>' {
-		return !windows
-	}
-	m := jsonEscape.FindStringSubmatch(sep)
-	if m == nil {
-		return false
-	}
-	return !windows || !strings.EqualFold(m[1], "003e")
-}
-
-// plainSpace is the offset of w's first space that no backslash escapes, or -1.
-func plainSpace(w string) int {
-	for i := 0; i < len(w); i++ {
-		if w[i] == ' ' && (i == 0 || w[i-1] != '\\') {
-			return i
-		}
-	}
-	return -1
-}
-
 // replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
-// shared folders and those early names a pseudonym already replaced. The scan resumes where the
-// name ends, so the separator after a spaced name can start the next home folder (from the
-// review of #2425: "/home/Ann Mary/home/bob" kept bob). Each spelling of a name is decoded, so
-// "Jane%20Doe" and "Jane\ Doe" get the pseudonym "Jane Doe" gets.
+// shared folders and those early names a pseudonym already replaced. Each spelling of a name is
+// decoded, so "Jane%20Doe" and "Jane\ Doe" get the pseudonym a listed "Jane Doe" gets.
 func (id *identity) replaceHomes(s string, early map[string]bool, counts map[string]int) string {
 	var b strings.Builder
 	last := 0
@@ -753,41 +726,22 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 		// folder, then prose.
 		prefix := strings.ToLower(s[m[2]:m[3]])
 		windows := strings.Contains(prefix, `\`) || strings.Contains(prefix, "%5c")
-		switch {
-		case m[4] >= 0 && plainSpace(s[m[4]:m[5]]) >= 0 && cutAtPlainSpace(s[m[6]:], windows):
-			// After a plain space, a ">" ends a name only in a Windows prompt ("PS C:\Users\John
-			// Smith>"). Elsewhere it is a shell's redirect after the name ("ls /home/zed foo>bar"):
-			// the name ends at its first plain space. So does a JSON escape's backslash, which
-			// only looked like a separator.
-			end = m[4] + plainSpace(s[m[4]:m[5]])
-			name = homeSpaces.ReplaceAllString(s[m[4]:end], " ")
-		case m[4] >= 0: // spaced, its separator left for the next match
+		if m[4] >= 0 { // joined by escaped or encoded spaces
+			w := s[m[4]:m[5]]
 			end = m[5]
-			switch {
-			case windows: // a backslash ends the name, as below
-				if i := strings.IndexByte(s[m[4]:end], '\\'); i >= 0 {
-					end = m[4] + i
-				}
-			case s[m[6]] == '\\':
-				// Elsewhere a backslash that begins an escaped space is in the name (from the
-				// re-review of #2425: "/c/Users/Ann\ Mary\ Lee" kept Lee).
-				end += len(pathTail.FindString(s[end:]))
-			}
-			name = homeSpaces.ReplaceAllString(s[m[4]:end], " ")
-		case m[8] >= 0: // joined by escaped or encoded spaces alone
-			w := s[m[8]:m[9]]
-			end = m[9]
 			if windows {
 				if i := strings.IndexByte(w, '\\'); i >= 0 {
-					w, end = w[:i], m[8]+i
+					w, end = w[:i], m[4]+i
 				}
 			}
 			name = homeSpaces.ReplaceAllString(w, " ")
-		default:
-			name, end = s[m[10]:m[11]], m[11]
+		} else {
+			name, end = s[m[6]:m[7]], m[7]
 		}
 		pos = end
-		if keptHomeFolders[strings.ToLower(name)] || early[name] {
+		// "All Users" is a shared folder; its first word alone is no user's.
+		if keptHomeFolders[strings.ToLower(name)] || early[name] ||
+			strings.EqualFold(name, "all") && len(s) >= end+6 && strings.EqualFold(s[end:end+6], " users") {
 			continue
 		}
 		counts["user"]++
@@ -1064,9 +1018,11 @@ func replaceSpacedWord(s, w string, anywhere bool, wrote func(string) bool, f fu
 // spacedWords caches spacedWord's patterns.
 var spacedWords sync.Map // string -> *regexp.Regexp
 
-// spacedWord is a case-insensitive pattern for w as written, or for its words joined by homeSpace.
-// Written as configured, a run of spaces, a tab or a no-break space still matches (from the
-// re-review of #2425: "Ann  Mary" was matched only with one space).
+// spacedWord is a case-insensitive pattern for w exactly as written, or for its words joined by
+// one homeSpace each (a space, "%20" or an escaped space). So a name configured with a run of
+// spaces, a tab or a no-break space matches text that writes it the same way (from the re-review
+// of #2425: "Ann  Mary" was matched only with one space), but a tab or a no-break space in the
+// text does not match a name configured with a plain space.
 func spacedWord(w string) *regexp.Regexp {
 	if re, ok := spacedWords.Load(w); ok {
 		return re.(*regexp.Regexp)
