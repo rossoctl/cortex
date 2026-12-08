@@ -247,7 +247,14 @@ const utf8BOM = "\xef\xbb\xbf"
 
 // SSE returns the event stream b with every secret in it replaced, and what was found. When
 // nothing changed it returns b itself.
-func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) {
+func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) { return r.SSECut(b, false) }
+
+// SSECut is SSE for a stream the caller knows was cut (a capture at its size cap, a stream that
+// broke, which the capture records), when truncated is set. A body that ends without a line end
+// is read as cut either way; one cut on an event's boundary ends with one, "\n\n", and only the
+// caller can tell. In a cut stream each block's end is read as a clipped text's: a key cut short
+// there is replaced too.
+func (r *Redactor) SSECut(b []byte, truncated bool) ([]byte, SSEStats) {
 	st := SSEStats{Redacted: Stats{}}
 	body := string(b)
 	var (
@@ -339,7 +346,7 @@ func (r *Redactor) SSE(b []byte) ([]byte, SSEStats) {
 	}
 	// A body with no line end at its end was cut (a capture at its size cap, a stream that broke):
 	// a block may stop mid-secret, whichever line the cut fell in.
-	truncated := !strings.HasSuffix(body, "\n") && !strings.HasSuffix(body, "\r")
+	truncated = truncated || !strings.HasSuffix(body, "\n") && !strings.HasSuffix(body, "\r")
 	splices = append(splices, r.redactBlocks(pieces, truncated, &st)...)
 	if len(splices) == 0 {
 		return b, st
