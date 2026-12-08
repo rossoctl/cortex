@@ -56,6 +56,7 @@ type termMatcher struct {
 
 func newTermMatcher(terms []string, warn func(string)) *termMatcher {
 	words := map[string]bool{}
+	var groups []formTemplate
 	for _, t := range terms {
 		t = strings.TrimSpace(t)
 		switch low := strings.ToLower(t); {
@@ -72,14 +73,12 @@ func newTermMatcher(terms []string, warn func(string)) *termMatcher {
 			continue
 		}
 		if parts := termParts(t); len(parts) >= 2 {
-			for _, f := range joinedForms(parts) {
-				words[f] = true
-			}
+			addTemplates(joinedTemplates(parts), words, &groups)
 		} else {
 			words[t] = true
 		}
 	}
-	re := alternation(words, true)
+	re := alternation(words, groups, true)
 	if re == nil {
 		return nil
 	}

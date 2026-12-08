@@ -960,8 +960,11 @@ func squeezeSpace(s string, n, scan int) (out string, cut bool) {
 		if k := content.ANSILen(s[i:]); k > 0 {
 			// Except a CSI whose final byte starts a key: "ESC[1g" + "hp_...". Dropped as the run's
 			// second one, it would take the key's first letter with it, and the rules would never
-			// see the prefix.
-			if !(lastCtl && lastSeq) || content.KeyPrefixAt(s[i+k-1:]) {
+			// see the prefix. Nor one whose final letter starts a secret's name with the word glued
+			// to it ("ESC[1p" + "assword:"). Keeping it cannot fill the window, as the letter
+			// after it ends the run. Not any letter: "ESC[1p" + "ESC[31m" + "assword" must still
+			// lose its "ESC[31m", so the "p" joins the word.
+			if !(lastCtl && lastSeq) || content.KeyPrefixAt(s[i+k-1:]) || content.SecretNameAt(s[i+k-1:]) {
 				flush()
 				if b.Len()+k > n {
 					return b.String(), true
