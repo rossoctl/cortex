@@ -50,7 +50,7 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 			if e.End < len(probe) {
 				end = at[e.End]
 			}
-			mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat})
+			mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat, Quote: e.Quote})
 		}
 	} else {
 		mapped = r.Find(s, Context{})
@@ -59,6 +59,29 @@ func (r *Redactor) FindSkipping(s string) []Edit {
 		// Byte for byte, so its edits are edits of s, whole: a Quote must stay, or a bare value
 		// in JSON inside an OSC is replaced with an unquoted marker.
 		mapped = append(mapped, r.Find(shown, Context{})...)
+	}
+	// A C1 CSI (U+009B, parameters, a final byte) inside a key: a cleaner that drops the sequence
+	// shows the key whole, and one that drops only the control shows it with the parameters glued
+	// in ("ghp_" + 18 letters + "1m" + 18 more). Read both ways; these only add what they find, so
+	// a C1 CSI's final letter is never hidden from the other reads. Each way drops the 7-bit
+	// escapes too, and a C1 string sequence (OSC, DCS, SOS, PM, APC) whole: a key split by a C1
+	// CSI and an "ESC [", or by a C1 OSC, is whole on a screen as well (from the review of #2425).
+	if hasC1(s) {
+		for _, whole := range []bool{true, false} {
+			p, at := skipEscapes(s, whole)
+			if at == nil {
+				continue
+			}
+			for _, e := range r.Find(p, Context{}) {
+				end := len(s)
+				if e.End < len(p) {
+					end = at[e.End]
+				}
+				// The Quote too: a bare JSON value's marker must be a string (from the review of
+				// #2425: {"pass" + C1 CSI + "word":4839…} became invalid JSON).
+				mapped = append(mapped, Edit{Start: at[e.Start], End: end, Cat: e.Cat, Quote: e.Quote})
+			}
+		}
 	}
 	if len(mapped) == 0 {
 		return nil
@@ -97,6 +120,55 @@ func shownViews(s string) []string {
 		}
 	}
 	return []string{string(blanked), string(glued)}
+}
+
+// skipEscapes returns s as a cleaner shows it that drops its escapes, and for each byte of the
+// result its offset in s; a nil map when there were none. With whole, every escape sequence
+// escapeAt reads goes whole, by ESC or by a C1 control, and any other C1 control alone. Without,
+// a C1 control goes alone, its parameters kept, and a 7-bit CSI or OSC whole. Either way the
+// format characters and combining marks go too, as skipInvisible drops them: from the re-review
+// of #2425, a key split by a C1 escape and by a zero-width space was whole in neither read.
+func skipEscapes(s string, whole bool) (string, []int) {
+	var out []byte
+	var at []int
+	skipped := false
+	for i := 0; i < len(s); {
+		n := 0
+		c1 := s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f
+		switch {
+		case whole:
+			if n, _, _ = escapeAt(s[i:]); n == 0 && c1 {
+				n = 2
+			}
+		case c1:
+			n = 2
+		default:
+			n = ansiLen(s[i:])
+		}
+		if n > 0 {
+			skipped = true
+			i += n
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+			skipped = true
+			i += size
+			continue
+		}
+		for k := 0; k < size; k++ {
+			out = append(out, s[i+k])
+			at = append(at, i+k)
+		}
+		i += size
+	}
+	if !skipped {
+		return s, nil
+	}
+	if at == nil {
+		at = []int{}
+	}
+	return string(out), at
 }
 
 func hasC1(s string) bool {
@@ -289,6 +361,17 @@ var keyPrefixAtStart = regexp.MustCompile(`^(?:` + keyPrefixes + `)`)
 // KeyPrefixAt reports whether a known provider key's prefix starts s: where a cleaner dropped a
 // rune just before it, a reader sees the key start there, glued to the word before.
 func KeyPrefixAt(s string) bool { return keyPrefixAtStart.MatchString(s) }
+
+// SecretNameAt reports whether s starts with a secret's name, a word the keyword rules read as
+// one (password, PASSWD, api_key), of at most 64 bytes: where a cleaner dropped an escape whose
+// final byte is the word's first letter, the word is still a name to a reader.
+func SecretNameAt(s string) bool {
+	n := 0
+	for n < len(s) && n < 64 && (isLetter(s[n]) || s[n] == '_' || n > 0 && s[n] >= '0' && s[n] <= '9') {
+		n++
+	}
+	return n > 1 && nameTier(s[:n]) != tierNone
+}
 
 // assignmentAtEnd is a name, an assignment and the start of a value, at the end of a text:
 // "DB_PASSWORD=Sun" a clip cut short.
