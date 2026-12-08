@@ -380,6 +380,7 @@ jobs:
       - name: Attest build provenance
         # Same condition as the publish step: a dry run attests nothing.
         if: github.event_name == 'push'
+        id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: |
@@ -398,10 +399,16 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
           # TAG comes from the version job — one derivation, not two.
           [ -n "${TAG:-}" ] || { echo "TAG not set by the version job" >&2; exit 1; }
+          # The one bundle that attests every archive. `cortex update` reads it from the
+          # release download host: the attestation API allows 60 requests an hour per IP
+          # address without a token (#2442). Not in checksums.txt: the bundle is signed.
+          [ -s "${BUNDLE:-}" ] || { echo "the attest step wrote no bundle" >&2; exit 1; }
+          cp "${BUNDLE}" dist/provenance.sigstore.json
           # This decides who gets the release. A prerelease never takes GitHub's
           # "Latest" badge, and Latest is what the plain one-liner installs, so a
           # flagged release reaches only someone who names it with --ref. `main` belongs
@@ -530,7 +537,7 @@ jobs:
               gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" \
                 -f sha="${GITHUB_SHA}" -F force=true >/dev/null
             fi
-            gh release upload "${TAG}" dist/*.tar.gz dist/*.zip dist/checksums.txt --clobber
+            gh release upload "${TAG}" dist/*.tar.gz dist/*.zip dist/checksums.txt dist/provenance.sigstore.json --clobber
             # --clobber replaces same-named assets but never deletes others, so every
             # name this build stops producing lingers on the rolling release: frozen at
             # its last build, and missing from checksums.txt, so nothing can verify it.
@@ -574,7 +581,7 @@ jobs:
             # built. Usually the same on a main push, but it is exactly the drift the
             # PATCH above exists to prevent — and it made the FIRST publish create the
             # tag at the wrong commit, so the two paths disagreed.
-            gh release create "${TAG}" dist/*.tar.gz dist/*.zip dist/checksums.txt \
+            gh release create "${TAG}" dist/*.tar.gz dist/*.zip dist/checksums.txt dist/provenance.sigstore.json \
               --target "${GITHUB_SHA}" \
               --title "${TAG}" --notes "${notes}" ${prerelease} ${staged}
           fi

@@ -356,20 +356,18 @@ func TestUpdateChecksumMismatchChangesNothing(t *testing.T) {
 	assertEmptyDir(t, os.Getenv("TMPDIR"))
 }
 
-func TestUpdateUnreachableAttestationAPIFailsClosed(t *testing.T) {
+// A release with no provenance asset is not installed.
+func TestUpdateMissingProvenanceAssetFailsClosed(t *testing.T) {
 	sc := newDoctorScene(t)
 	sc.installed(t)
 	setupArgs, _, _ := fakeStagedRelease(t, "v9.9.10", false)
 	provenanceCheckFn = checkProvenance // fakeStagedRelease's cleanup restores it
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	savedAPI, savedTM := attestationsAPI, provenanceTrustedMaterial
-	attestationsAPI = srv.URL + "/"
+	savedTM := provenanceTrustedMaterial
 	provenanceTrustedMaterial = func() (root.TrustedMaterial, error) {
-		t.Error("trusted root loaded before the attestation API answered")
+		t.Error("trusted root loaded before the provenance asset arrived")
 		return nil, errors.New("not here")
 	}
-	t.Cleanup(func() { attestationsAPI, provenanceTrustedMaterial = savedAPI, savedTM })
+	t.Cleanup(func() { provenanceTrustedMaterial = savedTM })
 	binDir := filepath.Join(sc.home, ".local", "bin")
 	before := hashDir(t, binDir)
 	env, err := newSetupEnv(setupOptions{})
@@ -377,8 +375,8 @@ func TestUpdateUnreachableAttestationAPIFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if err := installRelease(env, "v9.9.10", nil, &out, &errb); err == nil || !strings.Contains(err.Error(), "attestation API") {
-		t.Errorf("err %v, want the attestation API named", err)
+	if err := installRelease(env, "v9.9.10", nil, &out, &errb); err == nil || !strings.Contains(err.Error(), provenanceAsset) {
+		t.Errorf("err %v, want the provenance asset named", err)
 	}
 	if _, err := os.Stat(setupArgs); !os.IsNotExist(err) {
 		t.Errorf("staged setup ran (stat %v)", err)

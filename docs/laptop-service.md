@@ -291,13 +291,14 @@ prints `Already at vX.` and downloads nothing. For a release tag (the newest rel
 `--ref=vX`) it does not run `install.sh`. The installed `cortex` downloads `checksums.txt`
 and the tarballs from `https://github.com/rossoctl/cortex/releases/download/<tag>/`,
 checks the SHA-256 of each tarball, checks the build-provenance attestation of each
-tarball, extracts them into a temporary stage, and runs
+tarball against the release's `provenance.sigstore.json`, extracts them into a temporary stage, and runs
 `<stage>/agentop setup --from <stage>`. The attestation must come from
 `https://github.com/rossoctl/cortex/.github/workflows/release-binaries.yaml@refs/tags/<tag>`
 with issuer `https://token.actions.githubusercontent.com`, and must have a
 transparency-log entry that is checked against the Sigstore public-good trusted root. A
 missing, invalid or unreachable attestation stops the update, and the update changes
-nothing. You can check a tarball yourself with
+nothing. A release built before #2442 has no `provenance.sigstore.json`, so
+`cortex update` cannot install it; use the one-liner with `--ref`. You can check a tarball yourself with
 `gh attestation verify <tarball> --repo rossoctl/cortex`. For `--ref=main` (any ref that
 does not start with `v`) `cortex update` runs the one-liner with the flags that keep the
 install as it is (`cortex update --help` lists them). The one-liner and a first install
