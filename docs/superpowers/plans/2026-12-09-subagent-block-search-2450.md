@@ -81,7 +81,7 @@
   - `func (m *model) blockOpen(id string, subtask bool) bool` — `subagentOpen[id]` when set, else `subtask`.
   - A hook for T4 in the header branch: a local `hidden := 0` that the text rule fills; T4 adds the details-mode branch (D4) at the same place.
 
-- [ ] **Step 1: Write the failing tests** in `events_blocks_test.go` (fixture `blockEvents()`, `newBlockModel`; every row's Host is `"ete"`):
+- [ ] **Step 1: Write the failing tests** in `events_blocks_test.go` (fixture `blockEvents()`, `newBlockModel(t, ...)`; every row's Host is `"ete"`):
   - `TestBlocks_EnterTogglesDuringTextSearch`: `m.search = map[paneID]string{paneEvents: "ete"}`, rebuild; rows == 4. Cursor 1, `toggleSubagentBlock()` → rows == 5 and `Rows()[1][0]` has `"▾─"`. Again → rows == 4 and `"▸─"`.
   - Rename `TestBlocks_SearchExpandsCollapsedBlocks` to `TestBlocks_SearchKeepsTheLayout`: with `"ete"` live, rows == 4 (was 6).
   - `TestBlocks_HiddenMatchMarksTheHeader`: `"ete"` live; header at 1 text ends with `" · 1 match"`; `slices.Contains(m.eventsTbl.Matches(), 1)`; cursor 0, step `n` with `m.searchStep(paneEvents, true)` → cursor 1.
@@ -114,7 +114,7 @@
 - Produces: `eventRow.header string` (the subagent id, set only on a header's entry); `eventKey.block string`. `pinKeyOf(er)` returns `eventKey{block: er.header}` when `er.header != ""`. `findByKey(rows, k)` with `k.block != ""` returns the index of the row with `header == k.block`, else -1 (D6).
 
 - [ ] **Step 1: Write the failing tests:**
-  - `TestBlocks_HeaderPinSurvivesRowsAbove`: `newBlockModel(blockEvents())`; cursor 3 (a2's header); `m.selectedEventKey = m.selectedPinKey()`; prepend one main-conversation request event (RequestID `"m0"`, earlier `At`) to `m.events["s"]`; rebuild; `m.headerRows[m.eventsTbl.Cursor()].id == "a2"`. Fails today because the header key is zero.
+  - `TestBlocks_HeaderPinSurvivesRowsAbove`: `newBlockModel(t, blockEvents())`; cursor 3 (a2's header); `m.selectedEventKey = m.selectedPinKey()`; prepend one main-conversation request event (RequestID `"m0"`, earlier `At`) to `m.events["s"]`; rebuild; `m.headerRows[m.eventsTbl.Cursor()].id == "a2"`. Fails today because the header key is zero.
   - `TestBlocks_HeaderPinUnderASortClamps` (Review Focus 4): pin a header as above, then `m.sortCol = colDuration`, rebuild; no panic, `m.selectedEventKey == (eventKey{})`.
 - [ ] **Step 2: Run** `cd cmd/agentop && GOWORK=off go test ./tui/ -run TestBlocks_HeaderPin` — FAIL.
 - [ ] **Step 3: Implement** the fields and the two branches; set `eventRow{header: b.id}` for the header entry.
@@ -162,7 +162,7 @@
 **Depends on:** none
 
 **Files:**
-- Modify: `cmd/agentop/README.md:589-590`
+- Modify: `cmd/agentop/README.md:590-591`
 
 - [ ] **Step 1:** Replace the sentence "A search opens every block, so a match inside a collapsed one is findable." with text that says: a search does not open or close a block; `Enter` toggles a block at all times; a closed block that holds matches shows the count on its header (`· N matches`), and `n`/`N` stop on that header; `Enter` opens it, and then `n` goes on to the matches inside. Say that this applies to the text search and to the details search. Write it in ASD-STE100 Simplified Technical English.
 - [ ] **Step 2: Commit** `git commit -s`: `docs: Describe how a search treats closed subagent blocks`.
@@ -190,3 +190,8 @@ From the worktree root:
 ## For a human after review
 
 None. This change has no step outside the repository.
+
+## Plan review notes
+
+- Gate check on the unchanged base: `go vet ./...` and `gofmt -l .` in `cmd/agentop`, and `go vet ./...` in `cmd/cortex`, all pass. No change to the gate.
+- T3 and T4 both edit the header branch of `buildEventsRows` in `events_pane.go` (T3: the header `visibleRows` entry; T4: the details-mode `hidden` count). Neither uses the other's code, so neither depends on the other. Expect a small merge in that branch.
