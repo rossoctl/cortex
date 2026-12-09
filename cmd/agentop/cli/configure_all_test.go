@@ -286,3 +286,63 @@ func TestWiredAgentsNote(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+// Bob's status row cannot see the bob shell block, so wiredAgents also reads the
+// rc file that $SHELL picks.
+func TestWiredAgents_BobShellBlockInRC(t *testing.T) {
+	saved := configureFindOpenCode
+	configureFindOpenCode = func() (string, error) { return "", errors.New("no opencode in this test") }
+	t.Cleanup(func() { configureFindOpenCode = saved })
+	for _, v := range []string{bobShellEnvVar, piShellEnvVar} {
+		t.Setenv(v, "")
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(piAgentDirEnv, "")
+	for _, tc := range []struct {
+		name, rc string
+		want     bool
+	}{
+		{"marker", "export A=1\n" + bobShellMarkerStart + "\nexport B=2\n", true},
+		{"no marker", "export A=1\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testhome.Set(t, home)
+			t.Setenv("SHELL", "/bin/zsh")
+			writeHomeFile(t, filepath.Join(home, ".zshrc"), tc.rc)
+			for _, fn := range configureStatusFuncs() {
+				if r := fn(home); r.Agent == "bob" && (r.State == configureOn || r.State == configurePartial) {
+					t.Fatalf("fixture: bob's status row is %v, want not enabled", r.State)
+				}
+			}
+			if got := slices.Contains(wiredAgents(home), "bob"); got != tc.want {
+				t.Errorf("wiredAgents has bob = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A record that does not parse holds agents to wire again: neither action may
+// run an agent or write over it.
+func TestConfigureAll_CorruptRecord(t *testing.T) {
+	for _, action := range []string{"disable", "enable"} {
+		t.Run(action, func(t *testing.T) {
+			home, calls := allScene(t, []string{"claude-code", "codex"}, nil)
+			path := filepath.Join(home, ".cortex", AgentsDisabledFile)
+			const bad = `{"agents": ["claude-code",`
+			writeHomeFile(t, path, bad)
+			code, out, errs := runAll(action)
+			if code != 1 {
+				t.Errorf("exit %d, want 1\n%s%s", code, out, errs)
+			}
+			if len(calls) != 0 {
+				t.Errorf("agents ran: %v", calls)
+			}
+			if b := readFile(t, path); b != bad {
+				t.Errorf("record changed to %q", b)
+			}
+		})
+	}
+}
