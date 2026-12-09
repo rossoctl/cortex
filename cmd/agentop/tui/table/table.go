@@ -453,19 +453,31 @@ func (m *Model) fullCell(r, i int) string {
 }
 
 func (m *Model) rowMatches(r int) bool {
-	if r < len(m.full) && (m.full[r].NoMatch || m.full[r].Marked) {
-		return m.full[r].Marked
+	var sr SearchRow
+	if r < len(m.full) {
+		sr = m.full[r]
 	}
-	for i := range m.rows[r] {
-		if find.Contains(m.fullCell(r, i), m.query) {
+	return RowMatches(m.rows[r], sr, m.query)
+}
+
+// RowMatches is the table's match rule for one row. NoMatch or Marked in sr decides alone.
+// Otherwise the row matches when a cell holds q, read from sr.Cells where that entry is not
+// empty, or when a value in sr.Dropped holds q. A zero sr means the cells as drawn.
+func RowMatches(row Row, sr SearchRow, q string) bool {
+	if sr.NoMatch || sr.Marked {
+		return sr.Marked
+	}
+	for i, cell := range row {
+		if i < len(sr.Cells) && sr.Cells[i] != "" {
+			cell = sr.Cells[i]
+		}
+		if find.Contains(cell, q) {
 			return true
 		}
 	}
-	if r < len(m.full) {
-		for _, v := range m.full[r].Dropped {
-			if find.Contains(v, m.query) {
-				return true
-			}
+	for _, v := range sr.Dropped {
+		if find.Contains(v, q) {
+			return true
 		}
 	}
 	return false
