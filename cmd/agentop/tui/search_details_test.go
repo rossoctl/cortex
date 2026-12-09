@@ -154,13 +154,19 @@ func (f *fakeSearch) client(t *testing.T) *apiclient.Client {
 // the search prompt production builds.
 func searchModel(t *testing.T, n int, f *fakeSearch) *model {
 	t.Helper()
-	resetSettingsForTest(t)
 	events := eventSeq(n, "e")
 	for i := range events {
 		events[i].Seq = uint64(i + 1)
 	}
+	return searchModelOf(t, events, f)
+}
+
+// searchModelOf is searchModel with the given events. f.last defaults to the newest seq.
+func searchModelOf(t *testing.T, events []pipeline.SessionEvent, f *fakeSearch) *model {
+	t.Helper()
+	resetSettingsForTest(t)
 	if f.last == nil {
-		f.last = map[string]uint64{"s": uint64(n)}
+		f.last = map[string]uint64{"s": events[len(events)-1].Seq}
 	}
 	m := newEventsPaneModel(events)
 	m.ctx, m.client, m.serverProjects = context.Background(), f.client(t), true
@@ -786,5 +792,97 @@ func TestDetailSearch_TheTableMarksTheRowsNVisits(t *testing.T) {
 	typeKeys(m, "e3")
 	if got := m.eventsTbl.Matches(); !slices.Equal(got, []int{3}) {
 		t.Errorf("box off: table matches %v, want the column match [3]", got)
+	}
+}
+
+// blockSearchModel is the blockEvents() fixture at seqs 10 to 15, against f. a1's response is
+// seq 12. Every block starts closed: m1, header a1, m2, header a2.
+func blockSearchModel(t *testing.T, f *fakeSearch) *model {
+	t.Helper()
+	events := blockEvents()
+	for i := range events {
+		events[i].Seq = uint64(10 + i)
+	}
+	return searchModelOf(t, events, f)
+}
+
+// a1Request is the event key of a1's merged row.
+func a1Request(m *model) eventKey { return keyOf(&m.events["s"][1]) }
+
+func TestDetailSearch_EnterTogglesABlock(t *testing.T) {
+	m := blockSearchModel(t, &fakeSearch{answer: map[string][]uint64{"s": {12}}})
+	detailsQuery(m, "needle")
+	runAll(m, enter(m))
+	setCursorVisible(&m.eventsTbl, 1)
+	m.toggleSubagentBlock()
+	if n := len(m.eventsTbl.Rows()); n != 5 {
+		t.Fatalf("open: rows = %d, want 5", n)
+	}
+	m.toggleSubagentBlock()
+	if n := len(m.eventsTbl.Rows()); n != 4 {
+		t.Fatalf("closed: rows = %d, want 4", n)
+	}
+}
+
+func TestDetailSearch_HitInAClosedBlockMarksTheHeader(t *testing.T) {
+	m := blockSearchModel(t, &fakeSearch{answer: map[string][]uint64{"s": {12}}})
+	detailsQuery(m, "needle")
+	runAll(m, enter(m))
+	if !m.detailMarks()[1].Marked {
+		t.Error("the a1 header is not marked")
+	}
+	if h := m.eventsTbl.Rows()[1][0]; !strings.HasSuffix(h, " · 1 match") {
+		t.Errorf("a1 header = %q, want the count", h)
+	}
+	if got := m.detailMatchRows(); !slices.Equal(got, []int{1}) {
+		t.Errorf("detailMatchRows = %v, want [1]", got)
+	}
+}
+
+// Review Focus 5: when the operator opens the block, the stop moves from the header to the row.
+func TestDetailSearch_OpenBlockStopsOnTheMember(t *testing.T) {
+	m := blockSearchModel(t, &fakeSearch{answer: map[string][]uint64{"s": {12}}})
+	detailsQuery(m, "needle")
+	runAll(m, enter(m))
+	setCursorVisible(&m.eventsTbl, 1)
+	m.toggleSubagentBlock()
+	if got := m.detailMatchRows(); !slices.Equal(got, []int{2}) {
+		t.Errorf("detailMatchRows = %v, want [2]", got)
+	}
+	if h := m.eventsTbl.Rows()[1][0]; strings.Contains(h, "match") {
+		t.Errorf("open a1 header = %q, want no count", h)
+	}
+}
+
+func TestDetailSearch_NewRowInAClosedBlock(t *testing.T) {
+	m := blockSearchModel(t, &fakeSearch{answer: map[string][]uint64{"s": {12}}})
+	detailsQuery(m, "needle")
+	runAll(m, enter(m))
+	add := m.events["s"][1]
+	add.RequestID, add.Seq = "a1x", 16
+	m.events["s"] = append(m.events["s"], add)
+	m.rebuildEventsTable()
+	if got := m.detailNewRows(); !slices.Contains(got, 1) {
+		t.Errorf("detailNewRows = %v, want the a1 header (1)", got)
+	}
+	if m.detailSearchStale() {
+		t.Error("a new row made the answer stale")
+	}
+	m.events["s"][len(m.events["s"])-1].Seq = 5
+	m.rebuildEventsTable()
+	if !m.detailSearchStale() {
+		t.Error("a hidden row older than the answer did not make it stale")
+	}
+}
+
+func TestDetailSearch_SentRowsIncludeHiddenMembers(t *testing.T) {
+	m := blockSearchModel(t, &fakeSearch{answer: map[string][]uint64{"s": {12}}})
+	m.search = map[paneID]string{paneEvents: "needle"}
+	msg, ok := m.sendDetailSearch(true, false)().(detailSearchMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("answer = %+v", msg)
+	}
+	if !msg.hits[a1Request(m)] {
+		t.Errorf("hits = %v, want a1's row as a hit", msg.hits)
 	}
 }

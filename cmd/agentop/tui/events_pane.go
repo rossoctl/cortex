@@ -608,6 +608,14 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 						rows, m.visibleRows, full = rows[:n0], m.visibleRows[:n0], full[:n0]
 					}
 				}
+				// The details rule (D4) counts the members that the answer for q matched.
+				if d := m.detailSearch; q != "" && !open && m.searchDetails && d != nil && d.state == searchReady && d.query == q {
+					for _, r := range b.members {
+						if d.hits[keyOf(r.event)] {
+							hidden++
+						}
+					}
+				}
 				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open, hidden)
 				rows = append(rows, table.Row{text})
 				m.visibleRows = append(m.visibleRows, eventRow{header: b.id})
