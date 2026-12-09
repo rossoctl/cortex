@@ -1054,6 +1054,7 @@ func (m *model) goTop() {
 	case paneEvents:
 		setCursorVisible(&m.eventsTbl, 0)
 		m.selectedEventKey = m.selectedPinKey()
+		m.revealSeq, m.revealSess = 0, ""
 		// `g` is an explicit "take me to the oldest end", so it also becomes where
 		// the next session opens — see EventSettings.OpenAtOldest.
 		m.setOpenAtOldest(true)
@@ -1075,6 +1076,7 @@ func (m *model) goBottom() {
 	case paneEvents:
 		setCursorVisible(&m.eventsTbl, len(m.eventsTbl.Rows())-1)
 		m.selectedEventKey = m.selectedPinKey()
+		m.revealSeq, m.revealSess = 0, ""
 		// The mirror of `g` above: back to the tail, and that is where the next
 		// session opens.
 		m.setOpenAtOldest(false)
@@ -1112,6 +1114,7 @@ func (m *model) pageActivePane(msg tea.KeyMsg) tea.Cmd {
 	case paneEvents:
 		page(&m.eventsTbl)
 		m.selectedEventKey = m.selectedPinKey()
+		m.revealSeq, m.revealSess = 0, ""
 	case paneSessions:
 		page(&m.sessionsTbl)
 	case panePipeline:

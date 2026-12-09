@@ -169,13 +169,14 @@ func (m *model) abandonIfTentative(id string, st *pagingState) {
 	}
 }
 
-// applyOlderPage stitches a fetched page onto the front of the timeline.
-func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
+// applyOlderPage stitches a fetched page onto the front of the timeline, and reports whether it
+// did.
+func (m *model) applyOlderPage(msg olderPageLoadedMsg) bool {
 	st := m.paging[msg.id]
 	if st == nil {
 		// The operator returned to the tail, or left the session, while this was in
 		// flight. Dropping it is correct: the state it would extend is gone.
-		return
+		return false
 	}
 	// A response from a superseded request. Reachable: [t] tears the state down while a
 	// page is still in flight, the tail snapshot lands, and a fresh [↵ on ▲] builds new state —
@@ -183,7 +184,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	// single-event page the timestamp guard below cannot catch that (one event's first and
 	// last timestamps are equal), so the generation is what makes it impossible.
 	if msg.gen != st.wantGen {
-		return
+		return false
 	}
 	st.loading = false
 	st.serverOldest = msg.serverOldest
@@ -192,7 +193,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 		m.refuse("at the beginning of the session")
 		delete(m.olderNotFetched, msg.id)
 		m.abandonIfTentative(msg.id, st)
-		return
+		return false
 	}
 
 	held := m.events[msg.id]
@@ -205,7 +206,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	// session's events would also undo the release.
 	if len(held) == 0 {
 		delete(m.paging, msg.id)
-		return
+		return false
 	}
 
 	// The page must actually be older than what is held, and the test for that is the
@@ -224,7 +225,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	if own := ownOldest(held, msg.id); own != nil && msg.events[len(msg.events)-1].At.After(own.At) {
 		m.refuse("session restarted — [G] for the tail")
 		m.abandonIfTentative(msg.id, st)
-		return
+		return false
 	}
 
 	// A fresh slice, oldest first: appending to the held events would put the older page
@@ -292,6 +293,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	if m.flash == loadingOlder {
 		m.setFlash("")
 	}
+	return true
 }
 
 // returnToTail is [t]: refetch the newest page, which replaces the paged window and resumes
@@ -306,6 +308,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 // snapshot carries everything the server had when it built the response, and anything later
 // is lost either way) and keeps a failure honest and retryable.
 func (m *model) returnToTail() tea.Cmd {
+	m.revealSeq, m.revealSess = 0, ""
 	id := m.selectedSess
 	st := m.paging[id]
 	if id == "" || st == nil || st.returning {
@@ -314,6 +317,32 @@ func (m *model) returnToTail() tea.Cmd {
 	st.returning = true
 	m.setFlash("returning to the live tail…")
 	return m.snapshotCmd(id)
+}
+
+// revealOrPageBack lands a pending Timeline reveal on its event. An event older than the held
+// events loads the page before them, and that page lands here again, so the reveal walks back
+// until it finds the event or reaches the oldest event the proxy holds.
+func (m *model) revealOrPageBack(id string) tea.Cmd {
+	if m.revealSess != id || m.revealPendingSeq() {
+		return nil
+	}
+	target := m.revealSeq
+	m.revealSeq, m.revealSess = 0, ""
+	own := ownOldest(m.events[id], id)
+	// Seq 0 is a proxy that predates Seq: loadOlderPage refuses it with its own message.
+	if own == nil || (own.Seq != 0 && target >= own.Seq) {
+		m.refuse("that event is not shown in this view")
+		return nil
+	}
+	if st := m.paging[id]; m.olderNotFetched[id] == 0 || (st != nil && st.serverOldest > target) {
+		m.refuse("that event is no longer held by the proxy")
+		return nil
+	}
+	cmd := m.loadOlderPage() // nil when it refused; its own message stays
+	if cmd != nil {
+		m.revealSeq, m.revealSess = target, id
+	}
+	return cmd
 }
 
 // tailReturnFailed re-arms [t] after its snapshot failed, leaving the paged window and its

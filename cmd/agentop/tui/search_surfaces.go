@@ -122,6 +122,7 @@ func (s eventsSurface) lineOf(sp searchSpot) int {
 func (s eventsSurface) reveal(i int) {
 	setCursorVisible(&s.m.eventsTbl, i)
 	s.m.selectedEventKey = s.m.selectedPinKey()
+	s.m.revealSeq, s.m.revealSess = 0, ""
 }
 
 // restore puts a following cursor back on the newest row, so it goes on following.
