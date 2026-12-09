@@ -27,7 +27,7 @@ import (
 // EnvVar requests portable mode from the environment, as an alternative to --portable.
 //
 // Spelled CORTEX_PORTABLE rather than AUTHBRIDGE_PORTABLE: the AUTHBRIDGE_* names are
-// frozen because users may already have them set (CLAUDE.md), and this is a new one.
+// frozen because users may already have them set (AGENTS.md), and this is a new one.
 const EnvVar = "CORTEX_PORTABLE"
 
 // FlagName is --portable, on cortex serve's flag set and accepted as the first word

@@ -1,4 +1,4 @@
-# CLAUDE.md - Cortex
+# AGENTS.md - Cortex
 
 **cortex** gives agent workloads zero-trust token management with no application code
 changes: SPIFFE/SPIRE workload identity, inbound JWT validation, and outbound OAuth 2.0
@@ -10,21 +10,25 @@ Start with [`core/README.md`](core/README.md) (packages), [`cmd/README.md`](cmd/
 (binaries, modes, ports), [`docs/README.md`](docs/README.md) (reference index) and
 [`CONTRIBUTING.md`](CONTRIBUTING.md) (build, test, lint, PR titles).
 
+This file is the guide for every coding agent in this repo. Claude Code reads it through
+[`CLAUDE.md`](CLAUDE.md), which imports it. Edit this file, not that one.
+
 ## Work in your own git worktree
 
-Several Claude Code sessions run against this repo at once. A shared working tree lets one
+Several agent sessions run against this repo at once. A shared working tree lets one
 session's `git checkout` rewrite another's files. If this session did not start in its own
 worktree, run this from the top-level checkout before you start:
 
 ```sh
 git fetch https://github.com/rossoctl/cortex.git main:refs/base/<topic>
 git worktree add .claude/worktrees/<topic> -b <branch> refs/base/<topic>
-git diff --no-index CLAUDE.md .claude/worktrees/<topic>/CLAUDE.md
+git diff --no-index AGENTS.md .claude/worktrees/<topic>/AGENTS.md
 ```
 
-- Put the worktree under `.claude/worktrees/`. The session then loads only one copy of
-  this file: the top-level copy. Where the `diff` shows a difference, follow the worktree's
-  lines.
+- Put the worktree under `.claude/worktrees/`: it is gitignored, and the teardown below
+  expects it. Claude Code then loads only one copy of this file: the top-level copy. Other
+  agents can load the top-level copy, the worktree's, or both. Where the `diff` shows a
+  difference, follow the worktree's lines.
 - Fetch into `refs/base/<topic>`. Do not branch from `FETCH_HEAD`, because other sessions
   overwrite it. Do not use `refs/worktree/`, because git reserves that namespace.
 - Stay in the worktree. Do not change the top-level checkout.
@@ -44,9 +48,11 @@ to change. Coordinate before you run any of them.
 ## Commits and PRs
 
 - Sign off every commit (`git commit -s`). CI fails a PR without `Signed-off-by`.
-- End commit messages and PR bodies with
-  `Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>`. Never add
-  `Co-Authored-By`, `Made-with` or `Generated with Claude Code` lines.
+- End commit messages and PR bodies with an `Assisted-By:` line that names the agent,
+  such as `Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>`. Never add
+  `Co-Authored-By`, `Made-with` or `Generated with …` lines. Write the line yourself: the
+  `commit-msg` hook rewrites only Claude, Cursor and Anthropic `Co-Authored-By` lines, and
+  it turns each one into the Claude line.
 - PR title: `<Prefix>: <Subject starting with uppercase>`. Prefixes are in
   [CONTRIBUTING.md](CONTRIBUTING.md#pr-title-convention).
 
@@ -84,8 +90,9 @@ them:**
 
 ## Nested CLAUDE.md files
 
-They load when you read a file in their directory, but not when you only `grep` there.
-Read the file before you change code in its directory:
+Claude Code loads one of these when it reads a file in its directory, but not when it only
+greps there. Other agents may not load them at all. Read the file before you change code
+in its directory:
 
 | File | Covers |
 |---|---|

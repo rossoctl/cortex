@@ -22,7 +22,7 @@ component, and it is still the correct word inside artifact identifiers — the 
 the `cortex*` binaries that import this module ship in, the `authbridge-proxy` container
 the operator runs them as, the `x-authbridge-*` headers they set, the `AUTHBRIDGE_*` env
 vars they read. None of those can be renamed from here. So in prose, say Cortex for the product and AuthBridge for the
-sidecar. The full frozen list is in [CLAUDE.md](../CLAUDE.md#naming-cortex-is-the-product-authbridge-is-the-sidecar).
+sidecar. The full frozen list is in [AGENTS.md](../AGENTS.md#naming-cortex-is-the-product-authbridge-is-the-sidecar).
 
 **It is not protocol-free.** An earlier version of this file claimed no gRPC and no
 Envoy dependency; that stopped being true when the listeners moved in. `listener/extproc`
