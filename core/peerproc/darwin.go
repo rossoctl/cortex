@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"time"
 	"unsafe"
 
@@ -243,12 +244,32 @@ func procInfo(pid int32) (Proc, error) {
 		return Proc{}, ErrNotFound
 	}
 	tv := kp.Proc.P_starttime
+	exe, errno := exePath(pid)
+	if exe == "" && exeLookupRefused(errno, pid, int(kp.Eproc.Ucred.Uid)) {
+		noteExeRefused(pid, errno, exeRefusedAdvice)
+	}
 	return Proc{
 		PID:   pid,
 		PPID:  kp.Eproc.Ppid,
 		Start: time.Unix(tv.Sec, int64(tv.Usec)*1000),
-		Exe:   exePath(pid),
+		Exe:   exe,
 	}, nil
+}
+
+// exeRefusedAdvice is the seatbelt rule that lets a sandboxed proxy read other processes'
+// executable paths. It grants proc_pidinfo's per-process calls, not memory, signals or
+// files.
+const exeRefusedAdvice = "(allow process-info-pidinfo (target others)) in the sandbox profile this process runs under"
+
+// exeLookupRefused reports whether a failed proc_pidpath for pid, owned by uid, is a
+// refusal by a sandbox rather than a lookup that had nothing to find. ESRCH is a process
+// that exited between kinfo_proc and this call. Another user's process can be refused for
+// its ownership, which is not news. This process's own lookup is never refused by
+// (target others), so it says nothing either way. Any other error on a live process of
+// this user is a refusal: a seatbelt denial is EPERM, and an errno this does not foresee
+// is better reported than hidden.
+func exeLookupRefused(errno unix.Errno, pid int32, uid int) bool {
+	return errno != 0 && errno != unix.ESRCH && pid != int32(os.Getpid()) && uid == os.Getuid()
 }
 
 // The proc_info call and flavor that read the path of a process's executable.
@@ -258,19 +279,20 @@ const (
 	procPIDPathInfoMaxSize = 4096 // PROC_PIDPATHINFO_MAXSIZE
 )
 
-// exePath is the path of the file the process is executing, as the kernel records it.
-// "" when the kernel does not give one, as for a process that has exited.
-func exePath(pid int32) string {
+// exePath is the path of the file the process is executing, as the kernel records it,
+// and the errno when the kernel gives none: ESRCH for a process that has exited, EPERM for
+// a lookup a sandbox refused.
+func exePath(pid int32) (string, unix.Errno) {
 	buf := make([]byte, procPIDPathInfoMaxSize)
 	_, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, procInfoCallPIDInfo, uintptr(pid), procPIDPathInfo, 0,
 		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if errno != 0 {
-		return ""
+		return "", errno
 	}
 	if i := bytes.IndexByte(buf, 0); i >= 0 {
 		buf = buf[:i]
 	}
-	return string(buf)
+	return string(buf), 0
 }
 
 func environ(pid int32) ([]string, error) {
