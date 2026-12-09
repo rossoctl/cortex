@@ -244,6 +244,16 @@ CA. `hosts` is the host memory behind `skip-cached`: the hosts passed through fo
 whose program cannot be named. On macOS, `osTrustsCA` is whether macOS trusted Cortex's CA
 when it last checked.
 
+`naming` appears when something stops Cortex naming its clients' programs, which a sandbox
+around the proxy causes. `exe-path-refused` means the proxy may not read other processes'
+executable paths, so it can name no client's program: on macOS, allow it with
+`(allow process-info-pidinfo (target others))` in the profile the proxy runs under, or, under
+nono, `"security": {"process_info_mode": "allow_all"}`. `exe-unreadable` means the proxy can
+name a client's program but cannot read the file, so it cannot tell whether it is a Go
+program that trusts only macOS. In both cases such a Go program fails its first connection
+to each intercepted host instead of being passed through. Cortex logs one warning when it
+first happens, and `cortex doctor` shows both.
+
 ### Developer tooling is not intercepted at all
 
 `gh`, `go`, `pip` and `npm` work out of the box, without trusting anything. The

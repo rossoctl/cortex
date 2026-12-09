@@ -1427,6 +1427,9 @@ func serve(args []string) int {
 						return err == nil && len(ps) > 0 && ps[0].Start.UnixNano() == start
 					}
 				}
+				// This process names its clients' programs, so a refused lookup is worth a
+				// warning here, unlike in the CLI commands that share peerproc.
+				peerproc.WarnExeRefusals()
 				if bridge != nil {
 					// A sandbox can let the self-test pass and still refuse every client's
 					// executable path, since the self-test looks up only this process (#2448).

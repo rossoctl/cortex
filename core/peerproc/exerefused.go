@@ -3,6 +3,7 @@ package peerproc
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +30,17 @@ var exeRefused struct {
 	set bool
 }
 
+// warnExeRefused is whether noteExeRefused logs the first refusal. Off by default:
+// procInfo serves CLI commands as well as the proxy (cortex exec's ownership check, the
+// opencode probe in configure status), and there a WARN about client programs and the
+// bridge CA means nothing. The proxy turns it on with WarnExeRefusals.
+var warnExeRefused atomic.Bool
+
+// WarnExeRefusals makes the first refused executable lookup log a warning, for a process
+// that names its clients' programs: the proxy. Every process records the refusal either
+// way, for ExeRefused.
+func WarnExeRefusals() { warnExeRefused.Store(true) }
+
 // ExeRefused reports the first refused executable lookup since this process started,
 // and false when there has been none.
 func ExeRefused() (ExeRefusal, bool) {
@@ -48,7 +60,7 @@ func noteExeRefused(pid int32, err error, advice string) {
 		exeRefused.set = true
 	}
 	exeRefused.mu.Unlock()
-	if first {
+	if first && warnExeRefused.Load() {
 		slog.Warn("process lookup: the kernel refused the executable path of another process of this user, "+
 			"so client programs cannot be named; a sandbox around this process is the likely cause. "+
 			"A Go program on macOS whose keychain does not trust the bridge CA then fails its first "+
@@ -57,9 +69,10 @@ func noteExeRefused(pid int32, err error, advice string) {
 	}
 }
 
-// resetExeRefused forgets a recorded refusal, for tests.
+// resetExeRefused forgets a recorded refusal and turns the warning off, for tests.
 func resetExeRefused() {
 	exeRefused.mu.Lock()
 	defer exeRefused.mu.Unlock()
 	exeRefused.r, exeRefused.set = ExeRefusal{}, false
+	warnExeRefused.Store(false)
 }
