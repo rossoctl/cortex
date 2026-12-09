@@ -42,13 +42,33 @@ and settings.
 
 ## Edit the profiles
 
-Both agent profiles read Claude Code from npm's default global location,
-`/usr/local/lib/node_modules/@anthropic-ai/claude-code`. If yours is somewhere else, change
-the `read` entry. `realpath "$(command -v claude)"` shows the file inside it. If
-`command -v claude` is not in `/usr/local/bin` or `/opt/homebrew/bin`, which nono can
-already read, add its directory to `read` too.
+The agent profiles must be able to read Claude Code, and where it is depends on how you
+installed it. To see yours, run `realpath "$(command -v claude)"`, and for an npm install,
+`npm config get prefix`.
 
-Nothing else needs to change. The profiles name no user's paths.
+| How Claude Code is installed | Where it is | `nono-claude-cortex-portable.json` | `nono-extends-claude-cortex-portable.json` |
+|---|---|---|---|
+| npm, with Node from nodejs.org or Intel Homebrew (prefix `/usr/local`) | `/usr/local/lib/node_modules/@anthropic-ai/claude-code` | nothing to change: its `read` entry is this path | nothing to change |
+| npm, with Homebrew Node on Apple silicon (prefix `/opt/homebrew`) | `/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code` | nothing to change: nono's `homebrew_macos` group reads `/opt/homebrew` | nothing to change |
+| npm, with your own prefix (`npm config set prefix`), for example `/usr/local/npm-global` | `<prefix>/lib/node_modules/@anthropic-ai/claude-code`, linked from `<prefix>/bin/claude` | put `<prefix>/bin` and `<prefix>/lib/node_modules/@anthropic-ai/claude-code` in `read` | the same |
+| Claude Code's native installer | `~/.local/share/claude/versions/...`, linked from `~/.local/bin/claude` | put `/Users/YOU/.local/bin` and `/Users/YOU/.local/share/claude` in `read`, with your home's absolute path | nothing to change: the `nolabs-ai/claude` package reads both |
+
+For example, with the prefix `/usr/local/npm-global`:
+
+```json
+"read": [
+  "/usr/local/npm-global/bin",
+  "/usr/local/npm-global/lib/node_modules/@anthropic-ai/claude-code"
+]
+```
+
+Both directories are needed: nono resolves `claude` through the `bin` link before it runs
+it, and the package directory holds the program and the files beside it.
+
+The profiles name no user's paths, and nothing else needs to change. The native installer
+with the restrictive profile is the one case where a path in your home directory goes into
+`read`: the profile excludes nono's `user_tools` group, which would grant all of
+`~/.local`, so grant just those two directories.
 
 ## Run it
 
