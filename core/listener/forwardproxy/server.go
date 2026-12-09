@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/attribution"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/internal/headerlist"
 	"github.com/rossoctl/cortex/core/listener/egressallow"
 	"github.com/rossoctl/cortex/core/listener/egressguard"
 	"github.com/rossoctl/cortex/core/listener/httpx"
@@ -1365,12 +1365,8 @@ func copyResponseHeaders(w http.ResponseWriter, resp *http.Response) {
 	// because a response can demote a normally end-to-end header to hop-by-hop by
 	// naming it ("Connection: X-Hop-Extra" makes X-Hop-Extra per-connection).
 	named := map[string]bool{}
-	for _, v := range resp.Header.Values("Connection") {
-		for _, name := range strings.Split(v, ",") {
-			if name = strings.TrimSpace(name); name != "" {
-				named[http.CanonicalHeaderKey(name)] = true
-			}
-		}
+	for _, name := range headerlist.Elements(resp.Header, "Connection") {
+		named[http.CanonicalHeaderKey(name)] = true
 	}
 	for key, values := range resp.Header {
 		if hopByHopHeaders[http.CanonicalHeaderKey(key)] || named[http.CanonicalHeaderKey(key)] {
