@@ -422,7 +422,8 @@ the recorded agents again and also works while Cortex is down.
 - After 60 seconds with no healthy run, the supervisor sends an OS notification. It sends
   it again every 15 minutes while Cortex stays down. It sends none while
   `~/.cortex/agents-disabled.json` exists. `cortex configure <agent> enable` removes
-  that agent from the file, and removes the file with its last agent.
+  that agent from the file when it leaves the agent fully wired. The file goes with its
+  last agent.
 - On macOS the notification comes from `osascript`, so it shows as Script Editor. To keep
   it on screen, set System Settings > Notifications > Script Editor to Alerts. On Linux
   the notification comes from `notify-send`.

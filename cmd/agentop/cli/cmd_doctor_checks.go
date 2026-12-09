@@ -323,7 +323,10 @@ func checkUpdates(env *setupEnv, ui *checklist.UI) (failed bool) {
 func checkEscape(env *setupEnv, ui *checklist.UI) {
 	health := resolveHealthURL(env.configPath())
 	if health == "" {
-		return
+		if _, err := config.Load(env.configPath()); err == nil {
+			return // the config turns the health listener off
+		}
+		health = builtinHealthURL
 	}
 	if ok, _ := probe(health); ok {
 		return

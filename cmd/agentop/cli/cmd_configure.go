@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 )
 
 const configureUsage = `cortex configure — point a coding agent at Cortex
@@ -93,16 +94,17 @@ for a usage error.
 // It parses no flags of its own: everything after the agent name is handed through
 // untouched, so `--yes` / `--settings` / `--config` reach claude-code's own flag set
 // and behave identically under both spellings.
-func runConfigure(args []string, stdout, stderr io.Writer) (code int) {
+func runConfigure(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, configureUsage)
 		return 2
 	}
 	agent := args[0]
 	if configureAgentRun[agent] != nil && len(args) > 1 && args[1] == "enable" {
+		// Not on the exit code: a shell-only Bob exits 1 but is wired again.
 		defer func() {
-			if code == 0 {
-				forgetDisabledAgent(agent, stderr)
+			if home, err := os.UserHomeDir(); err == nil {
+				forgetDisabledAgent(home, agent, stderr)
 			}
 		}()
 	}

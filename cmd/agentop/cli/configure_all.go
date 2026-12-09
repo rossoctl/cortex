@@ -64,8 +64,9 @@ func wiredAgents(home string) []configureStatus {
 
 // bobWiredState is Bob's state from its files only: the editor settings and the
 // bob shell block in the rc file. Bob's status row also counts CORTEX_BOBSHELL,
-// which a parent shell can pass down with no block in the rc file. A shell-only
-// Bob (no editor settings) is fully wired when the rc file holds the block.
+// which a parent shell can pass down with no block in the rc file. Bob is fully
+// wired when the rc file holds the block and the editor half is on or unknown (for
+// example, no editor settings file).
 func bobWiredState(home string) configureState {
 	ide, inRC := bobEditorState(home).State, bobShellInRC(home)
 	switch {
@@ -75,6 +76,13 @@ func bobWiredState(home string) configureState {
 		return configurePartial
 	}
 	return configureOff
+}
+
+// fullyWired reports whether wiredAgents gives agent as configureOn.
+func fullyWired(home, agent string) bool {
+	return slices.ContainsFunc(configureWired(home), func(r configureStatus) bool {
+		return r.Agent == agent && r.State == configureOn
+	})
 }
 
 func agentNames(rows []configureStatus) []string {
@@ -130,17 +138,16 @@ func writeAgentsRecord(path string, agents []string) error {
 }
 
 // forgetDisabledAgent removes agent from the record that "all disable" wrote,
-// because the user wired it again. The supervisor sends no notification while
-// the record exists. The record goes when it is empty. A record that does not
-// parse stays as it is.
-func forgetDisabledAgent(agent string, stderr io.Writer) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+// when the agent is fully wired again. The supervisor sends no notification
+// while the record exists. The record goes when it is empty. A record that does
+// not parse stays as it is.
+func forgetDisabledAgent(home, agent string, stderr io.Writer) {
+	if home == "" {
 		return
 	}
 	path := filepath.Join(home, ".cortex", AgentsDisabledFile)
 	record, err := readAgentsRecord(path)
-	if err != nil || !slices.Contains(record, agent) {
+	if err != nil || !slices.Contains(record, agent) || !fullyWired(home, agent) {
 		return
 	}
 	record = slices.DeleteFunc(record, func(a string) bool { return a == agent })
@@ -238,10 +245,8 @@ func configureAllEnable(home, recordPath string, record []string, stdout, stderr
 		if run([]string{"enable", "--yes"}, stdout, stderr) != 0 {
 			code = 1
 			// A shell-only Bob fails on its editor half but writes its shell half.
-			// Only an agent that is fully wired again leaves the record.
-			if !slices.ContainsFunc(configureWired(home), func(r configureStatus) bool {
-				return r.Agent == a && r.State == configureOn
-			}) {
+			// An agent that wiredAgents gives as configureOn leaves the record.
+			if !fullyWired(home, a) {
 				failed = append(failed, a)
 			}
 		}

@@ -505,6 +505,20 @@ func TestCheckEscape_PrintsCauseFromDownFile(t *testing.T) {
 	wantLines(t, 0, 0, out, markLine("!", "escape"), cause, escapeFix)
 }
 
+// A config that does not load is the most common down case. Doctor then probes
+// the built-in health address and still prints the cause from the down file.
+func TestCheckEscape_ConfigDoesNotLoad(t *testing.T) {
+	env, _ := escapeScene(t, closedAddr(t), "linux")
+	writeHomeFile(t, env.configPath(), "listener: [\n")
+	saved := builtinHealthURL
+	t.Cleanup(func() { builtinHealthURL = saved })
+	builtinHealthURL = "http://" + closedAddr(t) + "/healthz"
+	cause := "Cortex cannot start: config error in ~/.cortex/config.yaml: line 1"
+	writeHomeFile(t, filepath.Join(env.cortexDir, ProxyDownFile), cause+"\n")
+	out := runCheckEscape(env)
+	wantLines(t, 0, 0, out, markLine("!", "escape"), cause, escapeFix)
+}
+
 func TestCheckEscape_NoDownFile(t *testing.T) {
 	env, health := escapeScene(t, closedAddr(t), "linux")
 	out := runCheckEscape(env)

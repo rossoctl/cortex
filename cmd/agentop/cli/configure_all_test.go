@@ -219,22 +219,31 @@ func TestConfigureAll_EnableKeepsPartlyWiredFailure(t *testing.T) {
 	}
 }
 
-// A per-agent enable takes that agent out of the record, so that the supervisor
-// notifies again. A failed enable and a disable leave the record as it is. The
-// record goes with its last agent.
+// A per-agent enable takes that agent out of the record when it leaves the agent
+// fully wired, so that the supervisor notifies again. The exit code does not
+// decide: a shell-only Bob exits 1 but is wired again, and "enable --help" exits
+// 0 but wires nothing. A disable leaves the record as it is. The record goes
+// with its last agent.
 func TestConfigure_AgentEnableForgetsItInRecord(t *testing.T) {
-	home, _ := allScene(t, nil, map[string]int{"pi": 1})
-	writeAllRecord(t, home, "codex", "opencode", "pi")
+	home, _ := allScene(t, []string{"codex", "bob", "opencode"}, map[string]int{"bob": 1, "pi": 1})
+	writeAllRecord(t, home, "bob", "codex", "opencode", "pi")
 	for _, c := range []struct {
 		agent, action string
 		code          int
-	}{{"codex", "enable", 0}, {"pi", "enable", 1}, {"opencode", "disable", 0}} {
+	}{{"codex", "enable", 0}, {"bob", "enable", 1}, {"pi", "enable", 1}, {"opencode", "disable", 0}} {
 		if code, out, errs := runConfigureArgs(c.agent, c.action, "--yes"); code != c.code {
 			t.Fatalf("%s %s: exit %d, want %d\n%s%s", c.agent, c.action, code, c.code, out, errs)
 		}
 	}
 	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"opencode", "pi"}) {
 		t.Errorf("record = %v, want [opencode pi]", got)
+	}
+
+	// pi exits 0 here but is not wired, as for "enable --help".
+	configureAgentRun["pi"] = func([]string, io.Writer, io.Writer) int { return 0 }
+	runConfigureArgs("pi", "enable", "--help")
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"opencode", "pi"}) {
+		t.Errorf("after pi enable --help: record = %v, want [opencode pi]", got)
 	}
 
 	writeAllRecord(t, home, "codex")
@@ -388,11 +397,12 @@ func TestWiredAgents_BobShellBlockInRC(t *testing.T) {
 	for _, tc := range []struct {
 		name, rc string
 		envSet   bool // CORTEX_BOBSHELL inherited from a parent shell
-		want     bool
+		want     configureState
 	}{
-		{"marker", "export A=1\n" + bobShellMarkerStart + "\nexport B=2\n", false, true},
-		{"no marker", "export A=1\n", false, false},
-		{"inherited variable, no marker", "export A=1\n", true, false},
+		// No editor settings file: a shell-only Bob, fully wired by the rc block.
+		{"marker", "export A=1\n" + bobShellMarkerStart + "\nexport B=2\n", false, configureOn},
+		{"no marker", "export A=1\n", false, configureOff},
+		{"inherited variable, no marker", "export A=1\n", true, configureOff},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -405,8 +415,14 @@ func TestWiredAgents_BobShellBlockInRC(t *testing.T) {
 			if r := bobEditorState(home); r.State == configureOn || r.State == configurePartial {
 				t.Fatalf("fixture: bob's editor half is %v, want not enabled", r.State)
 			}
-			if got := slices.Contains(agentNames(wiredAgents(home)), "bob"); got != tc.want {
-				t.Errorf("wiredAgents has bob = %v, want %v", got, tc.want)
+			got := configureOff
+			for _, r := range wiredAgents(home) {
+				if r.Agent == "bob" {
+					got = r.State
+				}
+			}
+			if got != tc.want {
+				t.Errorf("wiredAgents gives bob %v, want %v", got, tc.want)
 			}
 		})
 	}
