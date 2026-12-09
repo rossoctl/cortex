@@ -43,9 +43,10 @@ type NamingReporter interface {
 // which is ordinary; a refused one is a sandbox, and is refused for every client alike,
 // so the first is all there is to say.
 type unreadableExe struct {
-	mu  sync.Mutex
-	p   NamingProblem
-	set bool
+	mu   sync.Mutex
+	p    NamingProblem
+	path string
+	set  bool
 }
 
 // note records err for path, and logs a warning the first time only. A nil err, or one
@@ -58,7 +59,7 @@ func (u *unreadableExe) note(path string, err error) {
 	first := !u.set
 	if first {
 		u.p = NamingProblem{Kind: NamingExeUnreadable, Detail: path + ": " + err.Error(), At: time.Now()}
-		u.set = true
+		u.path, u.set = path, true
 	}
 	u.mu.Unlock()
 	if first {
@@ -66,6 +67,19 @@ func (u *unreadableExe) note(path string, err error) {
 			"that trusts only the OS; a sandbox that limits what this process may read is the likely cause. "+
 			"Such a program is shown a leaf instead of being passed through, and fails its first connection to each host",
 			"path", path, "error", err)
+	}
+}
+
+// clear forgets the recorded refusal when it is for path, which has now been read. A
+// refusal recorded for another path stays: that file has not been read since.
+func (u *unreadableExe) clear(path string) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.set && u.path == path {
+		u.p, u.path, u.set = NamingProblem{}, "", false
 	}
 }
 

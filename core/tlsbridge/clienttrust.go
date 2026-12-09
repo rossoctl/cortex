@@ -152,11 +152,15 @@ func (g *goExecutables) isGo(path string) bool {
 	// should not wait behind it.
 	is, err := g.read(path)
 	if err != nil {
-		// Not cached: a refusal can be lifted (a profile edited, the proxy restarted
-		// outside its sandbox), and the file is then read on the next connection.
+		// Not cached, so a lifted refusal is noticed: the file is read again on the next
+		// connection. A seatbelt profile cannot change under a running process, but a
+		// file's mode can (a chmod after a 0711 install).
 		g.unreadable.note(path, err)
 		return false
 	}
+	// A refusal recorded for this path no longer holds, so the unread report and doctor
+	// stop naming it.
+	g.unreadable.clear(path)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, ok := g.m[path]; !ok && len(g.m) >= g.max {

@@ -197,8 +197,9 @@ func TestClientTrust_OSTrustState(t *testing.T) {
 // A sandbox can allow isGo's stat and refuse the open (seatbelt's file-read-metadata
 // without file-read-data), and then nothing said why a Go program was shown a leaf it
 // rejects (#2448). The refusal is recorded for the unread report, and not cached, so a
-// lifted sandbox is noticed on the next connection. A missing file is not recorded: that
-// is a binary replaced under a running process.
+// lifted refusal (a file's mode changed) is noticed on the next connection, and the
+// report stops naming it. A missing file is not recorded: that is a binary replaced under
+// a running process.
 func TestGoExecutables_RecordsAnExecutableItCannotOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tool")
 	if err := os.WriteFile(path, []byte("v1"), 0o755); err != nil {
@@ -218,6 +219,33 @@ func TestGoExecutables_RecordsAnExecutableItCannotOpen(t *testing.T) {
 	g.read = func(string) (bool, error) { reads++; return true, nil }
 	if !g.isGo(path) || reads != 2 {
 		t.Fatalf("after the refusal was lifted: isGo = false or reads = %d, want true after 2 reads", reads)
+	}
+	if ps := ct.NamingProblems(); len(ps) != 0 {
+		t.Fatalf("NamingProblems() = %+v after the file was read, want none", ps)
+	}
+}
+
+// Reading one file does not clear a refusal recorded for another: that one has not been
+// read since.
+func TestGoExecutables_ReadingAnotherFileKeepsTheRefusal(t *testing.T) {
+	dir := t.TempDir()
+	refused, other := filepath.Join(dir, "refused"), filepath.Join(dir, "other")
+	for _, p := range []string{refused, other} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGoExecutables(8)
+	g.read = func(p string) (bool, error) {
+		if p == refused {
+			return false, fs.ErrPermission
+		}
+		return true, nil
+	}
+	g.isGo(refused)
+	g.isGo(other)
+	if ps := g.unreadable.problems(); len(ps) != 1 || !strings.Contains(ps[0].Detail, refused) {
+		t.Fatalf("problems() = %+v, want the refusal of %s kept", ps, refused)
 	}
 }
 
