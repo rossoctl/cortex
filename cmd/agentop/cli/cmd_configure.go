@@ -22,6 +22,11 @@ Usage:
   cortex configure codex status  [--env PATH] [--config PATH]
   cortex configure pi enable | disable [--yes]
   cortex configure pi status
+  cortex configure all enable | disable
+
+"cortex configure all disable" unwires every agent that is wired to Cortex, and
+records those agents in ~/.cortex/agents-disabled.json. "cortex configure all
+enable" wires the recorded agents again. Both work while Cortex is down.
 
 "cortex configure status" — with no agent name — answers the question the five
 per-agent "status" verbs answer one at a time: which harnesses on this machine are
@@ -111,6 +116,9 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 	// "status" — so this arm costs the agent namespace nothing.
 	case "status":
 		return runConfigureStatus(args[1:], stdout, stderr)
+	case "all":
+		// Like "status", a name no agent can have: the escape when Cortex is down (#1738).
+		return runConfigureAll(args[1:], stdout, stderr)
 	case "claude-code":
 		// The whole point of this subcommand: identical behaviour to the old top-level
 		// spelling, because it IS that spelling's implementation, called with the
@@ -150,7 +158,7 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 		// The named list is the answer to a typo; the usage block after it is the
 		// answer to "what else can this do", which is what someone who guessed an
 		// agent name wrong most likely wanted. Same pairing as the no-argument case.
-		fmt.Fprintf(stderr, "cortex: unknown agent %q (claude-code, bob, codex, opencode, pi)\n", agent)
+		fmt.Fprintf(stderr, "cortex: unknown agent %q (claude-code, bob, codex, opencode, pi, all)\n", agent)
 		fmt.Fprint(stderr, configureUsage)
 		return 2
 	}

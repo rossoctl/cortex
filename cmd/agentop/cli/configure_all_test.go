@@ -1,0 +1,288 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
+)
+
+// allScene sets a temp HOME, stubs configureWired to return wired, and replaces
+// every agent's run function with a stub. The stub records its args and returns
+// the exit code in codes (0 when absent). It returns HOME and the calls.
+func allScene(t *testing.T, wired []string, codes map[string]int) (string, map[string][]string) {
+	t.Helper()
+	home := t.TempDir()
+	testhome.Set(t, home)
+	savedWired, savedRun := configureWired, configureAgentRun
+	t.Cleanup(func() { configureWired, configureAgentRun = savedWired, savedRun })
+	configureWired = func(string) []string { return wired }
+	calls := map[string][]string{}
+	configureAgentRun = map[string]func([]string, io.Writer, io.Writer) int{}
+	for name := range savedRun {
+		configureAgentRun[name] = func(args []string, _, _ io.Writer) int {
+			calls[name] = args
+			return codes[name]
+		}
+	}
+	return home, calls
+}
+
+func writeAllRecord(t *testing.T, home string, agents ...string) {
+	t.Helper()
+	b, err := json.Marshal(map[string][]string{"agents": agents})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHomeFile(t, filepath.Join(home, ".cortex", AgentsDisabledFile), string(b))
+}
+
+func readAllRecord(t *testing.T, home string) ([]string, bool) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(home, ".cortex", AgentsDisabledFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r struct{ Agents []string }
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatalf("record %q: %v", b, err)
+	}
+	return r.Agents, true
+}
+
+func runAll(args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := runConfigure(append([]string{"all"}, args...), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestConfigureAll_DisableRunsEachWiredAgent(t *testing.T) {
+	home, calls := allScene(t, []string{"claude-code", "codex"}, nil)
+	code, out, errs := runAll("disable")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	for _, a := range []string{"claude-code", "codex"} {
+		if !slices.Equal(calls[a], []string{"disable", "--yes"}) {
+			t.Errorf("%s got %v, want [disable --yes]", a, calls[a])
+		}
+	}
+	if len(calls) != 2 {
+		t.Errorf("ran %v, want only the wired agents", calls)
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"claude-code", "codex"}) {
+		t.Errorf("record = %v", got)
+	}
+	for _, want := range []string{"cortex configure all enable", "restart"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout has no %q:\n%s", want, out)
+		}
+	}
+	fi, err := os.Stat(filepath.Join(home, ".cortex", AgentsDisabledFile))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("record mode = %v (%v), want 0600", fi, err)
+	}
+}
+
+func TestConfigureAll_NothingWired(t *testing.T) {
+	home, calls := allScene(t, nil, nil)
+	code, out, errs := runAll("disable")
+	if code != 0 || !strings.Contains(out, "No agent is wired to Cortex.") {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	if len(calls) != 0 {
+		t.Errorf("ran %v", calls)
+	}
+	if _, ok := readAllRecord(t, home); ok {
+		t.Error("wrote a record with nothing to record")
+	}
+}
+
+func TestConfigureAll_OneFailureDoesNotStopTheRest(t *testing.T) {
+	home, calls := allScene(t, []string{"claude-code", "codex"}, map[string]int{"claude-code": 1})
+	code, out, errs := runAll("disable")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", code, out, errs)
+	}
+	if calls["claude-code"] == nil || calls["codex"] == nil {
+		t.Errorf("ran %v, want both", calls)
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"codex"}) {
+		t.Errorf("record = %v, want [codex]", got)
+	}
+}
+
+func TestConfigureAll_DisableTwiceKeepsRecord(t *testing.T) {
+	home, _ := allScene(t, []string{"codex"}, nil)
+	writeAllRecord(t, home, "pi")
+	if code, out, errs := runAll("disable"); code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"codex", "pi"}) {
+		t.Errorf("record = %v, want [codex pi]", got)
+	}
+}
+
+func TestConfigureAll_EnableFromRecord(t *testing.T) {
+	home, calls := allScene(t, nil, nil)
+	writeAllRecord(t, home, "codex", "pi")
+	if code, out, errs := runAll("enable"); code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	for _, a := range []string{"codex", "pi"} {
+		if !slices.Equal(calls[a], []string{"enable", "--yes"}) {
+			t.Errorf("%s got %v, want [enable --yes]", a, calls[a])
+		}
+	}
+	if len(calls) != 2 {
+		t.Errorf("ran %v, want only the recorded agents", calls)
+	}
+	if _, ok := readAllRecord(t, home); ok {
+		t.Error("record is still there")
+	}
+}
+
+func TestConfigureAll_EnableKeepsFailures(t *testing.T) {
+	home, _ := allScene(t, nil, map[string]int{"codex": 1})
+	writeAllRecord(t, home, "codex", "pi")
+	if code, out, errs := runAll("enable"); code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", code, out, errs)
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"codex"}) {
+		t.Errorf("record = %v, want [codex]", got)
+	}
+}
+
+func TestConfigureAll_EnableWithoutRecord(t *testing.T) {
+	_, calls := allScene(t, []string{"codex"}, nil)
+	code, out, errs := runAll("enable")
+	if code != 1 || !strings.Contains(errs, "cortex configure <agent> enable") {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	if len(calls) != 0 {
+		t.Errorf("ran %v", calls)
+	}
+}
+
+func TestConfigureAll_BadAction(t *testing.T) {
+	allScene(t, nil, nil)
+	for _, args := range [][]string{{"status"}, {}} {
+		code, out, errs := runAll(args...)
+		if code != 2 || !strings.Contains(errs, "cortex configure all enable | disable") || out != "" {
+			t.Errorf("all %v: exit %d\nstdout %q\nstderr %q", args, code, out, errs)
+		}
+	}
+	code, out, errs := runAll("--help")
+	if code != 0 || !strings.Contains(out, "cortex configure all enable | disable") || errs != "" {
+		t.Errorf("all --help: exit %d\nstdout %q\nstderr %q", code, out, errs)
+	}
+}
+
+// The escape must work at the moment it is needed: nothing listens on Cortex's
+// forward address, and the real agents' disable and enable run against the scene.
+func TestConfigureAll_WorksWhileCortexIsDown(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scene test: skipped under -short")
+	}
+	sc := newUninstallScene(t)
+	sc.setUp(t, "--claude-code")
+	t.Setenv(piAgentDirEnv, "")
+	for _, v := range []string{bobShellEnvVar, piShellEnvVar} {
+		t.Setenv(v, "")
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := configureFindOpenCode
+	configureFindOpenCode = func() (string, error) { return "", errors.New("no opencode in this scene") }
+	t.Cleanup(func() { configureFindOpenCode = saved })
+	// A real Cortex can hold 47600 on this machine, so the scene moves to a port
+	// that nothing holds, and wires claude-code again for that port.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := l.Addr().String()
+	l.Close()
+	cfgPath := filepath.Join(sc.home, cortexCfgRel)
+	cfg := readFile(t, cfgPath)
+	moved := strings.Replace(cfg, "forward_proxy_addr: 127.0.0.1:47600", "forward_proxy_addr: "+closed, 1)
+	if moved == cfg {
+		t.Fatal("the config names no forward_proxy_addr to move")
+	}
+	if err := os.WriteFile(cfgPath, []byte(moved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := runClaudeCode([]string{"enable", "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("fixture: claude-code enable = %d\n%s%s", code, out.String(), errb.String())
+	}
+	codexEnabledIn(t, sc, &fakeCodexDaemon{})
+
+	want, _, err := wantedFromConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := parseProxyURL(want[envProxy])
+	if u == nil {
+		t.Fatalf("no proxy URL in the scene's config: %q", want[envProxy])
+	}
+	if c, err := net.DialTimeout("tcp", u.Host, time.Second); err == nil {
+		c.Close()
+		t.Fatalf("something listens on %s: this test needs Cortex down", u.Host)
+	}
+
+	states := func() map[string]configureState {
+		got := map[string]configureState{}
+		for _, fn := range configureStatusFuncs() {
+			r := fn(sc.home)
+			got[r.Agent] = r.State
+		}
+		return got
+	}
+	check := func(step string, wantState configureState) {
+		t.Helper()
+		s := states()
+		for _, a := range []string{"claude-code", "codex"} {
+			if s[a] != wantState {
+				t.Errorf("after %s: %s is %v, want %v", step, a, s[a], wantState)
+			}
+		}
+	}
+	check("setup", configureOn)
+	if code, out, errs := runAll("disable"); code != 0 {
+		t.Fatalf("all disable exit %d\n%s%s", code, out, errs)
+	}
+	check("all disable", configureOff)
+	if code, out, errs := runAll("enable"); code != 0 {
+		t.Fatalf("all enable exit %d\n%s%s", code, out, errs)
+	}
+	check("all enable", configureOn)
+}
+
+func TestWiredAgentsNote(t *testing.T) {
+	saved := configureWired
+	t.Cleanup(func() { configureWired = saved })
+	configureWired = func(string) []string { return nil }
+	if got := wiredAgentsNote(t.TempDir()); got != "" {
+		t.Errorf("none wired: %q", got)
+	}
+	configureWired = func(string) []string { return []string{"claude-code"} }
+	want := "These agents are wired to Cortex and fail while it is down: claude-code.\n" +
+		"  To route them around Cortex: cortex configure all disable (then restart them)\n"
+	if got := wiredAgentsNote(t.TempDir()); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}

@@ -1,0 +1,204 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+const (
+	// EscapeCommand routes every wired agent around Cortex. Every message that
+	// tells the user Cortex is down names it.
+	EscapeCommand = "cortex configure all disable"
+	// EscapeHint is the escape text that the 502 body and the notification use.
+	EscapeHint = "run: " + EscapeCommand + " (then restart your agent)"
+	// AgentsDisabledFile, in ~/.cortex/, records the agents that
+	// "cortex configure all disable" unwired. While it exists, the supervisor
+	// sends no notification.
+	AgentsDisabledFile = "agents-disabled.json"
+	// ProxyDownFile, in ~/.cortex/, holds the cause of the last failed start.
+	ProxyDownFile = "proxy-down.txt"
+)
+
+const configureAllUsage = `Usage: cortex configure all enable | disable
+
+disable runs "cortex configure <agent> disable --yes" for each agent that is wired
+to Cortex, and records those agents in ~/.cortex/` + AgentsDisabledFile + `.
+enable runs "cortex configure <agent> enable --yes" for each recorded agent.
+Both work while Cortex is down. Restart running agent sessions after each one.
+`
+
+// configureAgentRun is each agent's own configure command. A var so that tests
+// can stub it.
+var configureAgentRun = map[string]func(args []string, stdout, stderr io.Writer) int{
+	"claude-code": runClaudeCode,
+	"bob":         runBob,
+	"opencode":    runOpenCode,
+	"codex":       runCodex,
+	"pi":          runPi,
+}
+
+// configureWired is wiredAgents. A var so that tests can stub it.
+var configureWired = wiredAgents
+
+// wiredAgents returns the agents that Cortex routes, in configureStatusFuncs
+// order: rows that are enabled or partly enabled. Bob is also wired when the
+// rc file holds the bob shell block, because status cannot see that half.
+func wiredAgents(home string) []string {
+	var out []string
+	for _, fn := range configureStatusFuncs() {
+		r := fn(home)
+		if r.State == configureOn || r.State == configurePartial || (r.Agent == "bob" && bobShellInRC(home)) {
+			out = append(out, r.Agent)
+		}
+	}
+	return out
+}
+
+func bobShellInRC(home string) bool {
+	path, advise, readErr := rcResolve(home, os.Getenv("SHELL"))
+	if advise != nil || readErr != nil {
+		return false
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // the user's own rc file
+	return err == nil && strings.Contains(string(b), bobShellMarkerStart)
+}
+
+// wiredAgentsNote tells the user which agents fail while Cortex is down, and
+// how to route them around it. It is "" when no agent is wired.
+func wiredAgentsNote(home string) string {
+	agents := configureWired(home)
+	if len(agents) == 0 {
+		return ""
+	}
+	return "These agents are wired to Cortex and fail while it is down: " + strings.Join(agents, ", ") + ".\n" +
+		"  To route them around Cortex: " + EscapeCommand + " (then restart them)\n"
+}
+
+type agentsRecord struct {
+	Agents []string `json:"agents"`
+}
+
+func readAgentsRecord(path string) ([]string, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // ~/.cortex/agents-disabled.json
+	if err != nil {
+		return nil, err
+	}
+	var r agentsRecord
+	if err := json.Unmarshal(b, &r); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return r.Agents, nil
+}
+
+func writeAgentsRecord(path string, agents []string) error {
+	b, err := json.Marshal(agentsRecord{Agents: agents})
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, append(b, '\n'), 0o600)
+}
+
+// runConfigureAll is "cortex configure all enable|disable" (#1738).
+func runConfigureAll(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 {
+		switch args[0] {
+		case "-h", "--help", "help":
+			fmt.Fprint(stdout, configureAllUsage)
+			return 0
+		case "enable", "disable":
+		default:
+			args = nil
+		}
+	}
+	if len(args) != 1 {
+		fmt.Fprint(stderr, configureAllUsage)
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		fmt.Fprintf(stderr, "cortex: cannot determine your home directory: %v\n", err)
+		return 1
+	}
+	recordPath := filepath.Join(home, ".cortex", AgentsDisabledFile)
+	old, err := readAgentsRecord(recordPath)
+	switch {
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
+		if args[0] == "enable" {
+			fmt.Fprintf(stderr, "cortex: no record of agents that \"%s\" unwired.\n"+
+				"  To wire one agent: cortex configure <agent> enable\n", EscapeCommand)
+			return 1
+		}
+	default:
+		// Do not write over a record that cannot be read: it holds agents to wire again.
+		fmt.Fprintf(stderr, "cortex: cannot read the record: %v\n  Fix or remove that file, then run this again.\n", err)
+		return 1
+	}
+
+	if args[0] == "disable" {
+		return configureAllDisable(home, recordPath, old, stdout, stderr)
+	}
+	return configureAllEnable(recordPath, old, stdout, stderr)
+}
+
+func configureAllDisable(home, recordPath string, old []string, stdout, stderr io.Writer) int {
+	wired := configureWired(home)
+	if len(wired) == 0 {
+		fmt.Fprintln(stdout, "No agent is wired to Cortex.")
+		return 0
+	}
+	code := 0
+	record := slices.Clone(old)
+	for _, a := range wired {
+		if configureAgentRun[a]([]string{"disable", "--yes"}, stdout, stderr) != 0 {
+			code = 1
+			continue
+		}
+		record = append(record, a)
+	}
+	slices.Sort(record)
+	record = slices.Compact(record)
+	if len(record) > 0 {
+		if err := writeAgentsRecord(recordPath, record); err != nil {
+			fmt.Fprintf(stderr, "cortex: cannot write %s: %v\n", recordPath, err)
+			code = 1
+		}
+	}
+	fmt.Fprintln(stdout, "Running agent sessions keep the old proxy setting: restart them.")
+	fmt.Fprintln(stdout, "To wire them again: cortex configure all enable")
+	return code
+}
+
+func configureAllEnable(recordPath string, record []string, stdout, stderr io.Writer) int {
+	var failed []string
+	for _, a := range record {
+		run := configureAgentRun[a]
+		if run == nil {
+			fmt.Fprintf(stderr, "cortex: the record names an unknown agent %q\n", a)
+			failed = append(failed, a)
+			continue
+		}
+		if run([]string{"enable", "--yes"}, stdout, stderr) != 0 {
+			failed = append(failed, a)
+		}
+	}
+	if len(failed) == 0 {
+		if err := os.Remove(recordPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stderr, "cortex: cannot remove %s: %v\n", recordPath, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "Running agent sessions keep the old proxy setting: restart them.")
+		return 0
+	}
+	if err := writeAgentsRecord(recordPath, failed); err != nil {
+		fmt.Fprintf(stderr, "cortex: cannot write %s: %v\n", recordPath, err)
+	}
+	fmt.Fprintf(stderr, "cortex: these agents are not wired again: %s\n", strings.Join(failed, ", "))
+	return 1
+}
