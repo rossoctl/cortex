@@ -13,15 +13,16 @@ import (
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
 )
 
-// Each endpoint takes its server's name and keeps its own errors: one upstream reached with and
-// without its port joins one series, local servers stay apart by port, and endpoints no server
-// has share one series.
+// Each endpoint series takes its server's name and keeps its errors and units: a merge unions the
+// units, a rename keeps them, and a member with none leaves the window's.
 func TestServerSeries(t *testing.T) {
 	router := routerconfig.Config{Servers: map[string]routerconfig.Server{
 		"ete":    {URL: "https://ete.example.com"},
 		"glm":    {URL: "https://glm.example.com:8443"},
 		"ollama": {URL: "http://localhost:11434"},
 		"vllm":   {URL: "http://localhost:8000"},
+		"team-a": {URL: "https://gw.example.com"},
+		"team-b": {URL: "https://gw.example.com"},
 	}}
 	snap := &usage.Snapshot{Group: usage.GroupEndpoint, Buckets: []usage.Bucket{{Series: map[string]usage.Counts{
 		"ete.example.com":     {Requests: 800, Errors: 20},
@@ -29,21 +30,34 @@ func TestServerSeries(t *testing.T) {
 		"glm.example.com":     {Requests: 10, Errors: 5},
 		"localhost:11434":     {Requests: 4},
 		"localhost:8000":      {Requests: 6, Errors: 2},
+		"gw.example.com":      {Requests: 7, Errors: 7},
 		"mcp.example.com":     {Requests: 3},
 		"api.anthropic.com":   {Requests: 2, Errors: 1},
 		tailLabel:             {Requests: 1},
-	}}}}
-	got := serverSeries(snap, router).Buckets[0].Series
+	}}}, Currencies: []string{"EUR", "USD"}, SeriesCurrencies: map[string][]string{
+		"ete.example.com":     {"USD"},
+		"ete.example.com:443": {"EUR"},
+		"glm.example.com":     {"USD"},
+		"api.anthropic.com":   {"USD"},
+	}}
+	out := serverSeries(snap, router)
+	got := out.Buckets[0].Series
 	want := map[string]usage.Counts{
-		"ete":         {Requests: 823, Errors: 23},
-		"glm":         {Requests: 10, Errors: 5},
-		"ollama":      {Requests: 4},
-		"vllm":        {Requests: 6, Errors: 2},
-		noServerLabel: {Requests: 5, Errors: 1},
-		tailLabel:     {Requests: 1},
+		"ete":           {Requests: 823, Errors: 23},
+		"glm":           {Requests: 10, Errors: 5},
+		"ollama":        {Requests: 4},
+		"vllm":          {Requests: 6, Errors: 2},
+		"team-a+team-b": {Requests: 7, Errors: 7},
+		noServerLabel:   {Requests: 5, Errors: 1},
+		tailLabel:       {Requests: 1},
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("series = %v, want %v", got, want)
+	}
+	for label, units := range map[string][]string{"ete": {"EUR", "USD"}, "glm": {"USD"}, noServerLabel: {"EUR", "USD"}} {
+		if u := out.SeriesCurrencies[label]; !slices.Equal(u, units) {
+			t.Errorf("%s units = %q, want %q", label, u, units)
+		}
 	}
 }
 
@@ -54,9 +68,8 @@ const labelsJSON = `{"window":"6h","bucketSeconds":1800,"group":"endpoint",
       "mcp.example.com":{"requests":5}}}],
   "totals":{"requests":838,"errors":28}}`
 
-// On the errors metric, the host breakdown names a router's servers, so a failing one shows by
-// name, read off the endpoint axis. Without a router it keeps the hosts, and other breakdowns keep
-// their own labels.
+// The host breakdown names a router's servers from the endpoint axis, so a failing one shows by
+// name. Without a router, or on another axis, the labels stay as they are.
 func TestUsagePane_NamesEachServersErrors(t *testing.T) {
 	var asked string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

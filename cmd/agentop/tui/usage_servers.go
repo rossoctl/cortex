@@ -1,36 +1,39 @@
 package tui
 
 import (
+	"strings"
+
 	"github.com/rossoctl/cortex/cmd/agentop/servers"
 	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
 )
 
-// noServerLabel is the usage series for hosts no server of the router has: Model Context
-// Protocol (MCP) servers, direct calls to a vendor, any traffic that is not the router's. In
-// parentheses, as sessionServerCell dims a host, so it cannot read as a server's name.
+// noServerLabel is the series for hosts no server is on, such as MCP servers and direct vendor
+// calls. The parentheses keep it from reading as a server's name.
 const noServerLabel = "(no server)"
 
-// serverSeries is a group=endpoint snapshot by inference server: each endpoint's series carries
-// the name of its server (servers.ForHost, as the router matches a request), and every other
-// endpoint folds into noServerLabel. An upstream reached as both "host" and "host:443" joins one
-// server's series. The aggregator's own overflow keeps its name: it is no one endpoint's.
+// serverSeries names each endpoint series of snap by its servers (servers.OnEndpoint) and folds
+// the rest into noServerLabel. Servers one endpoint cannot tell apart share a series that names
+// them all; the aggregator's overflow keeps its name.
 func serverSeries(snap *usage.Snapshot, router routerconfig.Config) *usage.Snapshot {
 	return regroupSeries(snap, func(label string) string {
 		if label == tailLabel {
 			return label
 		}
-		if name, ok := servers.ForHost(router, label); ok {
-			return sanitizeLabel(name)
+		names := servers.OnEndpoint(router, label)
+		if len(names) == 0 {
+			return noServerLabel
 		}
-		return noServerLabel
+		for i, name := range names {
+			names[i] = sanitizeLabel(name)
+		}
+		return strings.Join(names, "+")
 	})
 }
 
-// usageByServer reports whether the usage pane shows its host breakdown by server, and the router
-// it names them from: on the host axis, with no agent or project scope taking that axis, while a
-// router routes to a server. It reads the endpoint axis, whose labels keep the port that tells
-// servers on one machine apart.
+// usageByServer reports whether the host breakdown shows servers, and the router that names them:
+// on the host axis, unscoped, while a router routes. It reads the endpoint axis, whose port tells
+// local servers apart.
 func (m *model) usageByServer() (routerconfig.Config, bool) {
 	router, on := m.activeRouter()
 	return router, on && len(router.Servers) > 0 && m.usage.group == usage.GroupHost &&
