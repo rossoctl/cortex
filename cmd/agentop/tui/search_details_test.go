@@ -860,10 +860,13 @@ func TestDetailSearch_NewRowInAClosedBlock(t *testing.T) {
 	runAll(m, enter(m))
 	add := m.events["s"][1]
 	add.RequestID, add.Seq = "a1x", 16
-	m.events["s"] = append(m.events["s"], add)
+	add2 := add
+	add2.RequestID, add2.Seq = "a1y", 17
+	m.events["s"] = append(m.events["s"], add2, add)
 	m.rebuildEventsTable()
-	if got := m.detailNewRows(); !slices.Contains(got, 1) {
-		t.Errorf("detailNewRows = %v, want the a1 header (1)", got)
+	// Two new rows in one closed block give one stop, on its header.
+	if got := m.detailNewRows(); !slices.Equal(got, []int{1}) {
+		t.Errorf("detailNewRows = %v, want only the a1 header [1]", got)
 	}
 	if m.detailSearchStale() {
 		t.Error("a new row made the answer stale")
