@@ -35,6 +35,8 @@ type eventKey struct {
 	tool, toolAgent string
 	toolSeq         uint64
 	toolPos         int
+	// block pins a subagent block header: its subagent id (#2450).
+	block string
 }
 
 func keyOf(e *pipeline.SessionEvent) eventKey {
@@ -44,8 +46,12 @@ func keyOf(e *pipeline.SessionEvent) eventKey {
 	return eventKey{at: e.At.UnixNano(), direction: e.Direction, phase: e.Phase, requestID: e.RequestID}
 }
 
-// pinKeyOf is the pin key of row er: its tool for a tool row, else its event.
+// pinKeyOf is the pin key of row er: its subagent for a header, its tool for a tool row,
+// else its event.
 func pinKeyOf(er eventRow) eventKey {
+	if er.header != "" {
+		return eventKey{block: er.header}
+	}
 	if er.tool != nil {
 		return eventKey{isTool: true, tool: er.tool.ID, toolAgent: er.tool.Agent, toolSeq: er.tool.Seq, toolPos: er.tool.Pos}
 	}
@@ -61,6 +67,9 @@ func (m *model) selectedPinKey() eventKey {
 // name a response: a response-only row is keyed by it, and the row merges with its request
 // when the older page with the request loads.
 func findByKey(rows []eventRow, k eventKey) int {
+	if k.block != "" {
+		return slices.IndexFunc(rows, func(r eventRow) bool { return r.header == k.block })
+	}
 	if k.isTool {
 		return slices.IndexFunc(rows, func(r eventRow) bool {
 			return r.tool != nil && r.tool.ID == k.tool && r.tool.Agent == k.toolAgent && r.tool.Seq == k.toolSeq &&
@@ -123,6 +132,8 @@ type eventRow struct {
 	quiet bool
 	// keyMark is set on the tool row whose DURATION is its group's sort key (#2202).
 	keyMark bool
+	// header is the subagent id on a block header's entry, which has no event (#2450).
+	header string
 }
 
 // invocations returns every plugin invocation the row's ACTION/PLUGIN cell and the inactive
@@ -564,30 +575,68 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 	}
 	for j, cc := range ctxs {
 		// Subagent blocks: a row naming an agent joins that agent's block, whose
-		// header sits at the block's first surviving row. Collapsed (the default,
-		// and always while no search is live) the row is not rendered at all — the
-		// header's rollup is what a collapsed block says. Expanded, the block's
+		// header sits at the block's first surviving row. Collapsed (the default)
+		// the row is not rendered at all — the header's rollup, and during a
+		// search its match count, is what a collapsed block says. Expanded, the block's
 		// rows render TOGETHER, directly under the header, pulled out of the
 		// chronological interleaving with the main conversation — at their own
 		// timestamps they scatter across the pane (a subagent's exchange spans
 		// several main-conversation turns), and the rows under the header are the
 		// main conversation's, which reads as the expansion doing nothing. The
 		// timestamp and # columns still carry where each row sat. m.visibleRows
-		// keeps an empty eventRow for the header so it stays parallel to the
+		// keeps an eventRow with only header set for the header so it stays parallel to the
 		// rendered rows; headerRows is what says a rendered row is a header.
 		if b := m.subagentBlocks[cc.row.event.Subagent]; b != nil {
 			if !b.anchored {
 				b.anchored = true
-				open := l.whole || m.blockOpen(b.id, b.subtask, q != "")
-				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open)
+				open := l.whole || m.blockOpen(b.id, b.subtask)
+				b.open = open
+				// hidden counts the search matches in a closed block's rows (#2450).
+				// The text rule renders each member into a scratch tail of the
+				// buffers, checks it with the table's own rule, and cuts the tail off
+				// again: one render path, so the count is what Enter would show.
+				hidden := 0
+				if q != "" && !open && !m.searchDetails {
+					for _, mj := range b.rows {
+						n0 := len(rows)
+						renderEventRow(mj)
+						for k := n0; k < len(rows); k++ {
+							if table.RowMatches(rows[k], full[k], q) {
+								hidden++
+							}
+						}
+						rows, m.visibleRows, full = rows[:n0], m.visibleRows[:n0], full[:n0]
+					}
+				}
+				// The details rule (D4) counts the members that the answer for q matched.
+				if d := m.detailSearch; q != "" && !open && m.searchDetails && d != nil && d.state == searchReady && d.query == q {
+					for _, r := range b.members {
+						if d.hits[keyOf(r.event)] {
+							hidden++
+						}
+					}
+				}
+				label := m.subagentLabel(b.id, b.subtask, b.bob)
+				text := b.headerText(label, open, hidden)
 				rows = append(rows, table.Row{text})
-				m.visibleRows = append(m.visibleRows, eventRow{})
+				m.visibleRows = append(m.visibleRows, eventRow{header: b.id})
 				if m.headerRows == nil {
 					m.headerRows = make(map[int]*subagentBlock)
 				}
 				m.headerRows[len(rows)-1] = b
 				if q != "" {
-					full = append(full, table.SearchRow{Cells: []string{text}})
+					// Marked only when the header text does not match by itself, so a
+					// header that matches keeps its highlight spans.
+					sr := table.SearchRow{Cells: []string{text}}
+					sr.Marked = hidden > 0 && !table.RowMatches(table.Row{text}, sr, q)
+					full = append(full, sr)
+				}
+				// extra leaves out the header's own stop, unless the header text without its
+				// count suffix also matches q.
+				b.extra = hidden
+				own := b.headerText(label, open, 0)
+				if hidden > 0 && (m.searchDetails || !table.RowMatches(table.Row{own}, table.SearchRow{Cells: []string{own}}, q)) {
+					b.extra--
 				}
 				if open {
 					// b.rows holds exactly the member rows, in arrival order — the

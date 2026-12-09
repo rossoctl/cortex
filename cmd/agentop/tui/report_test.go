@@ -359,7 +359,7 @@ func reportEventsFixture(t *testing.T) ([]pipeline.SessionEvent, *timeline.Timel
 }
 
 // R25: every cell an events report prints is the pane's full cell for that row and column. The
-// pane is searched, so its blocks are open, as the report's always are.
+// pane is searched, and its block is open, as the report's always are.
 func TestReportEvents_EachCellIsThePanesFullCell(t *testing.T) {
 	events, tl := reportEventsFixture(t)
 	build := func(whole bool) eventsBuild {
@@ -373,6 +373,7 @@ func TestReportEvents_EachCellIsThePanesFullCell(t *testing.T) {
 			return m.buildEventsRows(events, eventsLayout{whole: true, cols: selectedColumns(defaultColumnSelection())})
 		}
 		m.search = map[paneID]string{paneEvents: "a query that matches nothing"}
+		m.subagentOpen = map[string]bool{"sub-1": true}
 		return m.buildEventsRows(events, eventsLayout{})
 	}
 	pane, report := build(false), build(true)

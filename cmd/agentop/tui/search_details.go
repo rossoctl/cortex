@@ -89,8 +89,10 @@ func (m *model) sendDetailSearch(forward, inclusive bool) tea.Cmd {
 	m.detailSearch = &detailSearch{gen: m.detailSearchGen, query: q, forward: forward, inclusive: inclusive, cancel: cancel}
 	// The command runs on its own goroutine, and replaceHeldEvent writes the held events while it
 	// runs. So it gets a copy of each held row.
-	rows := make([]eventRow, 0, len(m.visibleRows))
-	for _, r := range m.visibleRows {
+	searched := m.searchedRows()
+	rows := make([]eventRow, 0, len(searched))
+	for _, sr := range searched {
+		r := sr.row
 		if r.event == nil {
 			continue // a subagent block's header row
 		}
@@ -173,16 +175,47 @@ func (m *model) applyDetailSearch(msg detailSearchMsg) {
 	}
 	d.cancel()
 	d.hits, d.last, d.oldest, d.newest, d.older, d.state = msg.hits, msg.last, msg.oldest, msg.newest, msg.older, searchReady
-	m.eventsTbl.SetSearch(m.search[paneEvents], m.detailMarks())
+	// A rebuild, so a closed block's header gets its count. It installs detailMarks.
+	m.rebuildEventsTable()
 	m.stepDetailMatch(d.forward, d.inclusive)
+}
+
+// searchedRow is a row the details search checks; at is its index in the table, which for a
+// member of a closed block is its header's index.
+type searchedRow struct {
+	row eventRow
+	at  int
+}
+
+// searchedRows is the drawn rows and the members of each closed block, ascending by at (#2450).
+func (m *model) searchedRows() []searchedRow {
+	out := make([]searchedRow, 0, len(m.visibleRows))
+	for i, r := range m.visibleRows {
+		out = append(out, searchedRow{r, i})
+		if b := m.headerRows[i]; b != nil && !b.open {
+			for _, mr := range b.members {
+				out = append(out, searchedRow{mr, i})
+			}
+		}
+	}
+	return out
+}
+
+// appendStop appends i to stops, ascending, unless it is the last stop already. Several hits in
+// one closed block give one stop, on its header.
+func appendStop(stops []int, i int) []int {
+	if n := len(stops); n > 0 && stops[n-1] == i {
+		return stops
+	}
+	return append(stops, i)
 }
 
 // detailMatchRows is the visible rows the answer matched, ascending.
 func (m *model) detailMatchRows() []int {
 	var out []int
-	for i, r := range m.visibleRows {
-		if r.event != nil && m.detailSearch.hits[keyOf(r.event)] {
-			out = append(out, i)
+	for _, sr := range m.searchedRows() {
+		if r := sr.row; r.event != nil && m.detailSearch.hits[keyOf(r.event)] {
+			out = appendStop(out, sr.at)
 		}
 	}
 	return out
@@ -196,9 +229,13 @@ func (m *model) detailMarks() []table.SearchRow {
 	d := m.detailSearch
 	ready := d != nil && d.state == searchReady && d.query == m.searchQuery(paneEvents)
 	out := make([]table.SearchRow, len(m.visibleRows))
-	for i, r := range m.visibleRows {
-		hit := ready && r.event != nil && d.hits[keyOf(r.event)]
-		out[i] = table.SearchRow{Marked: hit, NoMatch: !hit}
+	for i := range out {
+		out[i].NoMatch = true
+	}
+	for _, sr := range m.searchedRows() {
+		if r := sr.row; ready && r.event != nil && d.hits[keyOf(r.event)] {
+			out[sr.at] = table.SearchRow{Marked: true}
+		}
 	}
 	return out
 }
@@ -242,7 +279,8 @@ func (m *model) stepDetails(forward bool) tea.Cmd {
 // (a hidden one).
 func (m *model) detailSearchStale() bool {
 	d := m.detailSearch
-	for _, r := range m.visibleRows {
+	for _, sr := range m.searchedRows() {
+		r := sr.row
 		if r.event == nil {
 			continue
 		}
@@ -260,7 +298,8 @@ func (m *model) detailSearchStale() bool {
 func (m *model) detailNewRows() []int {
 	d := m.detailSearch
 	var out []int
-	for i, r := range m.visibleRows {
+	for _, sr := range m.searchedRows() {
+		r := sr.row
 		if r.event == nil {
 			continue
 		}
@@ -268,7 +307,7 @@ func (m *model) detailNewRows() []int {
 		_, checked := d.hits[keyOf(r.event)]
 		// newestSeq: a response that lands after the answer changes a row the answer checked.
 		if newestSeq(r) > d.last[s] || (!checked && r.event.Seq > d.newest[s]) {
-			out = append(out, i)
+			out = appendStop(out, sr.at)
 		}
 	}
 	return out
@@ -331,7 +370,19 @@ func (m *model) detailSearchStatus() string {
 	if k, ok := slices.BinarySearch(rows, m.eventsTbl.Cursor()); ok {
 		return fmt.Sprintf("[/%s details %d/%d]%s", q, k+1, len(rows), older)
 	}
-	return fmt.Sprintf("[/%s details: %d matches]%s", q, len(rows), older)
+	if n := len(rows) + m.closedBlockExtra(); n != 1 {
+		return fmt.Sprintf("[/%s details: %d matches]%s", q, n, older)
+	}
+	return fmt.Sprintf("[/%s details: 1 match]%s", q, older)
+}
+
+// closedBlockExtra is the matches in closed blocks beyond the one stop each block gives.
+func (m *model) closedBlockExtra() int {
+	n := 0
+	for _, b := range m.headerRows {
+		n += b.extra
+	}
+	return n
 }
 
 // detailsBoxWidth is the room the box takes beside the events pane's prompt.

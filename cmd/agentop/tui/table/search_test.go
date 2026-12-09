@@ -247,3 +247,34 @@ func TestSetSearch_AMarkedRowIsMarkedWhole(t *testing.T) {
 		t.Errorf("no cell holds zzz: Matches = %v, want the marked row [2]", got)
 	}
 }
+
+// TestRowMatches_AgreesWithTheTable: the exported rule gives the same answer as the
+// table's own search for each kind of row.
+func TestRowMatches_AgreesWithTheTable(t *testing.T) {
+	cases := []struct {
+		name string
+		row  table.Row
+		sr   table.SearchRow
+		q    string
+		want bool
+	}{
+		{"whole cell", table.Row{"abc", "x"}, table.SearchRow{}, "bc", true},
+		{"cut cell", table.Row{"ab…", "x"}, table.SearchRow{Cells: []string{"abcdef"}}, "def", true},
+		{"dropped value", table.Row{"ab", "x"}, table.SearchRow{Dropped: []string{"zzq"}}, "zzq", true},
+		{"no match wins", table.Row{"abc", "x"}, table.SearchRow{NoMatch: true}, "abc", false},
+		{"marked wins", table.Row{"abc", "x"}, table.SearchRow{Marked: true}, "zzq", true},
+		{"no match", table.Row{"abc", "x"}, table.SearchRow{}, "zzq", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := table.RowMatches(c.row, c.sr, c.q); got != c.want {
+				t.Errorf("RowMatches = %v, want %v", got, c.want)
+			}
+			tb := twoColTable([]table.Row{c.row}, 10, 10)
+			tb.SetSearch(c.q, []table.SearchRow{c.sr})
+			if inTable := len(tb.Matches()) == 1; inTable != c.want {
+				t.Errorf("table matches row = %v, want %v", inTable, c.want)
+			}
+		})
+	}
+}

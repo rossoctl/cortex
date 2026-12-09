@@ -43,6 +43,12 @@ type subagentBlock struct {
 	// subtask is set when a member row is a Bob subtask; bob when a member row
 	// carries any subagentKind, which only a Bob child does (#1803).
 	subtask, bob bool
+	// members is cc.row of each member, in rows order.
+	members []eventRow
+	// open is what this build shows for the block. Set where the header is emitted.
+	open bool
+	// extra is the search matches this build's header holds beyond its one stop.
+	extra int
 }
 
 // headerText is the block's collapsible line: the rollup the issue asked for —
@@ -52,7 +58,9 @@ type subagentBlock struct {
 // is what the search matches — the label alone would hide the rollup figures
 // from it. The count is in the # column's unit (exchanges, numbered from 1
 // inside the block), so the rollup and the rows it summarizes cannot disagree.
-func (b *subagentBlock) headerText(label string, open bool) string {
+// matches is the number of search matches in the hidden rows of a closed block;
+// when it is over 0, the text ends with " · 1 match" or " · N matches" (#2450).
+func (b *subagentBlock) headerText(label string, open bool, matches int) string {
 	glyph := "▸"
 	if open {
 		glyph = "▾"
@@ -70,8 +78,15 @@ func (b *subagentBlock) headerText(label string, open bool) string {
 			cost += " + " + aside
 		}
 	}
-	return fmt.Sprintf("%s─ %s · %d %s · %s tok · %s",
+	text := fmt.Sprintf("%s─ %s · %d %s · %s tok · %s",
 		glyph, label, b.msgs, unit, humanizeCount(int64(b.tokens)), cost)
+	switch {
+	case matches == 1:
+		text += " · 1 match"
+	case matches > 1:
+		text += fmt.Sprintf(" · %d matches", matches)
+	}
+	return text
 }
 
 // subagentLabel names a block. The wire carries only the 16-hex id, so a label a
@@ -102,15 +117,11 @@ func (m *model) subagentLabel(id string, subtask, bob bool) string {
 
 // blockOpen reports whether a block's rows are shown. Collapsed is the default —
 // the issue's motivating case is an agent whose subagents drown the conversation,
-// so the pane opens quiet and Enter buys the detail. A live search opens every
-// block: a match inside a collapsed block must be findable, and hidden rows are
-// unreachable from a search that only sees rendered rows. A Bob subtask opens by
+// so the pane opens quiet and Enter buys the detail. A Bob subtask opens by
 // default: it is a section of the main conversation, not a side agent (#1803).
-// subagentOpen holds the operator's choice and overrides either default.
-func (m *model) blockOpen(id string, subtask, searching bool) bool {
-	if searching {
-		return true
-	}
+// subagentOpen holds the operator's choice and overrides either default. A search
+// does not change it (#2450): a closed block's header shows its match count.
+func (m *model) blockOpen(id string, subtask bool) bool {
 	if v, ok := m.subagentOpen[id]; ok {
 		return v
 	}
@@ -142,6 +153,7 @@ func (m *model) collectSubagentBlocks(ctxs []cellContext) map[string]*subagentBl
 			blocks[id] = b
 		}
 		b.rows = append(b.rows, j)
+		b.members = append(b.members, cc.row)
 		b.tokens += rowTokens(cc)
 		// By the record's basis, as exchangeAside labels it.
 		ev, _ := event.Record(exchangeResp(cc.row))
@@ -172,7 +184,7 @@ func (m *model) toggleSubagentBlock() bool {
 	if m.subagentOpen == nil {
 		m.subagentOpen = make(map[string]bool)
 	}
-	m.subagentOpen[b.id] = !m.blockOpen(b.id, b.subtask, false)
+	m.subagentOpen[b.id] = !m.blockOpen(b.id, b.subtask)
 	m.rebuildEventsTable()
 	return true
 }

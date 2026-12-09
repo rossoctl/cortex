@@ -223,12 +223,12 @@ func TestEventsPane_LabelsCostThatIsNotMoney(t *testing.T) {
 	}
 	b := (&model{}).collectSubagentBlocks([]cellContext{row(resp(event.BasisUSD, 1.2)), row(resp(event.BasisSubscriptionEquivalent, 32.16))})["a1"]
 	b.msgs = 2
-	if got := b.headerText("explore", false); !strings.HasSuffix(got, "$1.20 + $32.16 API equiv") {
+	if got := b.headerText("explore", false, 0); !strings.HasSuffix(got, "$1.20 + $32.16 API equiv") {
 		t.Errorf("block header = %q, want the API equivalent beside the money", got)
 	}
 	// With no money, the aside alone, as the sessions COST reads.
 	none := (&model{}).collectSubagentBlocks([]cellContext{row(resp(event.BasisSubscriptionEquivalent, 32.16)), row(resp(event.BasisUnknown, 1.5))})["a1"]
-	if got := none.headerText("explore", false); !strings.HasSuffix(got, "tok · $32.16 API equiv + $1.50 unknown billing") {
+	if got := none.headerText("explore", false, 0); !strings.HasSuffix(got, "tok · $32.16 API equiv + $1.50 unknown billing") {
 		t.Errorf("block header = %q, want the aside alone", got)
 	}
 }
