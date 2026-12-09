@@ -3,9 +3,12 @@ package tlsbridge
 import (
 	"crypto/x509"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -81,7 +84,7 @@ func TestGoExecutables_ReadsAFileAgainWhenItChanges(t *testing.T) {
 	}
 	g := newGoExecutables(8)
 	reads := 0
-	g.read = func(string) bool { reads++; return true }
+	g.read = func(string) (bool, error) { reads++; return true, nil }
 	g.isGo(path)
 	g.isGo(path)
 	if reads != 1 {
@@ -99,7 +102,7 @@ func TestGoExecutables_ReadsAFileAgainWhenItChanges(t *testing.T) {
 
 func TestGoExecutables_IsBounded(t *testing.T) {
 	g := newGoExecutables(2)
-	g.read = func(string) bool { return false }
+	g.read = func(string) (bool, error) { return false, nil }
 	dir := t.TempDir()
 	for _, n := range []string{"a", "b", "c"} {
 		p := filepath.Join(dir, n)
@@ -189,5 +192,134 @@ func TestClientTrust_OSTrustState(t *testing.T) {
 	var none *ClientTrust
 	if _, _, checked := none.OSTrustState(); checked {
 		t.Error("a nil ClientTrust reported a check")
+	}
+}
+
+// A sandbox can allow isGo's stat and refuse the open (seatbelt's file-read-metadata
+// without file-read-data), and then nothing said why a Go program was shown a leaf it
+// rejects (#2448). The refusal is recorded for the unread report, and not cached, so a
+// lifted refusal (a file's mode changed) is noticed on the next connection, and the
+// report stops naming it. A missing file is not recorded: that is a binary replaced under
+// a running process.
+func TestGoExecutables_RecordsAnExecutableItCannotOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(path, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := newGoExecutables(8)
+	reads := 0
+	g.read = func(string) (bool, error) { reads++; return false, fs.ErrPermission }
+	ct := &ClientTrust{goos: "darwin", isGo: g.isGo, unreadable: g.unreadable}
+	if g.isGo(path) {
+		t.Fatal("an unreadable file counted as Go")
+	}
+	ps := ct.NamingProblems()
+	if len(ps) != 1 || ps[0].Kind != NamingExeUnreadable || !strings.Contains(ps[0].Detail, path) {
+		t.Fatalf("NamingProblems() = %+v, want one exe-unreadable naming %s", ps, path)
+	}
+	g.read = func(string) (bool, error) { reads++; return true, nil }
+	if !g.isGo(path) || reads != 2 {
+		t.Fatalf("after the refusal was lifted: isGo = false or reads = %d, want true after 2 reads", reads)
+	}
+	if ps := ct.NamingProblems(); len(ps) != 0 {
+		t.Fatalf("NamingProblems() = %+v after the file was read, want none", ps)
+	}
+}
+
+// A path that was read and cached, then could not be stat'ed (a directory's search
+// permission removed), is recorded. Once it can be stat'ed again it is read again, not
+// answered from the cache, so the refusal is cleared.
+func TestGoExecutables_AStatRefusalOfACachedPathIsClearedOnceItReads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a directory's mode does not stop a stat on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root stats through a mode-000 directory")
+	}
+	dir := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "tool")
+	if err := os.WriteFile(path, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	g := newGoExecutables(8)
+	reads := 0
+	g.read = func(string) (bool, error) { reads++; return true, nil }
+	g.isGo(path)
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if g.isGo(path) {
+		t.Fatal("a path that cannot be stat'ed counted as Go")
+	}
+	if ps := g.unreadable.problems(); len(ps) != 1 {
+		t.Fatalf("problems() = %+v, want the stat refusal recorded", ps)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !g.isGo(path) || reads != 2 {
+		t.Fatalf("after access returned: isGo = false or reads = %d, want true after 2 reads", reads)
+	}
+	if ps := g.unreadable.problems(); len(ps) != 0 {
+		t.Fatalf("problems() = %+v after the file was read again, want none", ps)
+	}
+}
+
+// Reading one file does not clear a refusal recorded for another: that one has not been
+// read since.
+func TestGoExecutables_ReadingAnotherFileKeepsTheRefusal(t *testing.T) {
+	dir := t.TempDir()
+	refused, other := filepath.Join(dir, "refused"), filepath.Join(dir, "other")
+	for _, p := range []string{refused, other} {
+		if err := os.WriteFile(p, []byte("x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newGoExecutables(8)
+	g.read = func(p string) (bool, error) {
+		if p == refused {
+			return false, fs.ErrPermission
+		}
+		return true, nil
+	}
+	g.isGo(refused)
+	g.isGo(other)
+	if ps := g.unreadable.problems(); len(ps) != 1 || !strings.Contains(ps[0].Detail, refused) {
+		t.Fatalf("problems() = %+v, want the refusal of %s kept", ps, refused)
+	}
+}
+
+func TestGoExecutables_DoesNotRecordAMissingExecutable(t *testing.T) {
+	g := newGoExecutables(8)
+	g.isGo(filepath.Join(t.TempDir(), "gone"))
+	if ps := g.unreadable.problems(); len(ps) != 0 {
+		t.Fatalf("a missing file was recorded: %+v", ps)
+	}
+}
+
+// The real reader keeps an unopenable file apart from a file that is not Go.
+func TestReadsAsGo_AnUnopenableFileIsAnError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode 000 makes a file read-only on Windows, not unreadable")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a mode-000 file")
+	}
+	path := filepath.Join(t.TempDir(), "tool")
+	if err := os.WriteFile(path, []byte("not go"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if is, err := readsAsGo(path); is || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("readsAsGo(mode 000) = %v, %v; want false, a permission error", is, err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if is, err := readsAsGo(path); is || err != nil {
+		t.Fatalf("readsAsGo(a text file) = %v, %v; want false, no error", is, err)
 	}
 }

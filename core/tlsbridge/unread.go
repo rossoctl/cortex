@@ -93,6 +93,10 @@ type UnreadReport struct {
 	OSTrustCheckedAt *time.Time      `json:"osTrustCheckedAt,omitempty"`
 	Programs         []UnreadProgram `json:"programs"`
 	Hosts            []UnreadHost    `json:"hosts"`
+	// Naming is what stops the bridge naming client programs, or judging what they
+	// trust: a sandbox around the proxy, which otherwise shows only as Go programs
+	// failing their first connections (#2448). Absent when nothing has.
+	Naming []NamingProblem `json:"naming,omitempty"`
 }
 
 // UnreadProgram is one program the bridge is not reading.
@@ -132,6 +136,12 @@ func (e *Engine) UnreadReport() UnreadReport {
 		if trusted, at, checked := tr.OSTrustState(); checked {
 			r.OSTrustsCA, r.OSTrustCheckedAt = &trusted, &at
 		}
+	}
+	if e.ProcessNaming != nil {
+		r.Naming = append(r.Naming, e.ProcessNaming()...)
+	}
+	if nr, ok := e.Trust.(NamingReporter); ok {
+		r.Naming = append(r.Naming, nr.NamingProblems()...)
 	}
 	notes := e.Unread.snapshot()
 	if e.Programs != nil {

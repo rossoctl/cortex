@@ -205,3 +205,25 @@ func TestUnreadReport_ListsAProcessEntryOnlyWhileTheProcessRuns(t *testing.T) {
 		t.Error("the report removed the entry from the program memory; it must only read it")
 	}
 }
+
+type namingTrust struct{ reportingTrust }
+
+func (namingTrust) NamingProblems() []NamingProblem {
+	return []NamingProblem{{Kind: NamingExeUnreadable, Detail: "/opt/tool: permission denied"}}
+}
+
+// The report carries both kinds of naming problem, so doctor can explain a Go program
+// failing its first connections even before anything has been passed through (#2448).
+func TestUnreadReport_CarriesNamingProblems(t *testing.T) {
+	e := &Engine{Skip: NewSkipSet(), Programs: NewProgramSkipSet(), Unread: NewUnreadLog(), Trust: namingTrust{},
+		ProcessNaming: func() []NamingProblem {
+			return []NamingProblem{{Kind: NamingExeRefused, Detail: "pid 7: operation not permitted", Advice: "allow it"}}
+		}}
+	r := e.UnreadReport()
+	if len(r.Naming) != 2 || r.Naming[0].Kind != NamingExeRefused || r.Naming[1].Kind != NamingExeUnreadable {
+		t.Fatalf("Naming = %+v, want the refused lookup, then the unreadable executable", r.Naming)
+	}
+	if n := (&Engine{}).UnreadReport().Naming; n != nil {
+		t.Fatalf("an engine with nothing to report gave Naming = %+v", n)
+	}
+}

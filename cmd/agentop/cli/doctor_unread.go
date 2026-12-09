@@ -54,6 +54,14 @@ func checkUnread(env *setupEnv, ui *checklist.UI) {
 	if !ok {
 		return
 	}
+	// What stops the proxy naming its clients comes first: it explains the hosts below,
+	// and it matters before anything has been passed through.
+	for _, n := range rep.Naming {
+		ui.Note("unread", namingLine(n))
+		if n.Advice != "" {
+			ui.Faint("    if you control the proxy's sandbox profile, allow it with " + n.Advice)
+		}
+	}
 	// The host memory is unread traffic too, from clients whose program Cortex could not
 	// name, so an empty program list alone is not everything read.
 	if len(rep.Programs) == 0 && len(rep.Hosts) == 0 {
@@ -132,4 +140,19 @@ func unreadHostsLine(hosts []tlsbridge.UnreadHost) string {
 		s += fmt.Sprintf(" and %d more", more)
 	}
 	return s
+}
+
+// namingLine is one naming problem from the unread report, as doctor says it.
+func namingLine(n tlsbridge.NamingProblem) string {
+	switch n.Kind {
+	case tlsbridge.NamingExeRefused:
+		return "the proxy may not read other processes' executable paths (" + n.Detail + "), probably because of a " +
+			"sandbox, so it cannot name client programs: a Go program whose OS does not trust Cortex's CA fails its " +
+			"first connection to each intercepted host instead of being passed through"
+	case tlsbridge.NamingExeUnreadable:
+		return "the proxy cannot read a client's executable (" + n.Detail + "), probably because of a sandbox, so it " +
+			"cannot tell whether that program trusts only the OS: if it does, and the OS does not trust Cortex's CA, " +
+			"it fails its first connection to each intercepted host instead of being passed through"
+	}
+	return n.Kind + ": " + n.Detail
 }

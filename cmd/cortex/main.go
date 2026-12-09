@@ -1427,7 +1427,29 @@ func serve(args []string) int {
 						return err == nil && len(ps) > 0 && ps[0].Start.UnixNano() == start
 					}
 				}
+				// This process names its clients' programs, so a refused lookup is worth a
+				// warning here, unlike in the CLI commands that share peerproc.
+				peerproc.WarnExeRefusals()
+				if bridge != nil {
+					// A sandbox can let the self-test pass and still refuse every client's
+					// executable path, since the self-test looks up only this process (#2448).
+					// The unread report and doctor say so instead of only the log.
+					bridge.ProcessNaming = func() []tlsbridge.NamingProblem {
+						r, ok := peerproc.ExeRefused()
+						if !ok {
+							return nil
+						}
+						return []tlsbridge.NamingProblem{{Kind: tlsbridge.NamingExeRefused,
+							Detail: fmt.Sprintf("pid %d: %v", r.PID, r.Err), Advice: r.Advice, At: r.At}}
+					}
+				}
 				slog.Info("process attribution on: header-less requests are filed by the process that sent them")
+				// Look up the parent too: it is another process, which the self-test is not,
+				// so a sandbox that refuses other processes' executables is reported at
+				// startup rather than at the first client. Ancestry stops before PID 1, and a
+				// parent of another user's is not counted as refused, so a proxy run by
+				// launchd or a service manager reports nothing here.
+				_, _ = procs.Ancestry(int32(os.Getpid()), 2)
 				// The claims live in memory only. Without the archive's copy, a process that
 				// keeps running across a restart sends its header-less calls to default until
 				// it names its session again (Bob's plugin host: hours).
