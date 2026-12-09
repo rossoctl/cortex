@@ -204,8 +204,12 @@ func forwardListener(env *setupEnv) (addr, port string) {
 			return sp.forwardAddr, p
 		}
 	}
-	return "127.0.0.1:47600", "47600"
+	return defaultForwardAddr, "47600"
 }
+
+// defaultForwardAddr is the forward proxy address of a local install when the
+// config does not give one.
+const defaultForwardAddr = "127.0.0.1:47600"
 
 // supervisedHolder reports whether pid, our proxy on the forward port, runs under
 // a supervisor rather than as the background proxy proxy.pid records. That proxy

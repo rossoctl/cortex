@@ -269,6 +269,9 @@ one, and a bool would have to guess. Guessing "not ours" toward a `delete` is th
 dangerous direction, so it is not a bool. `status` reports "cannot tell" in those
 words rather than ruling on it. `disable` asks before removing such a value and
 refuses under `--yes`, since `--yes` means "do not ask me", not "decide for me".
+The exception is Cortex's default address, `127.0.0.1:47600`: `disable --yes`
+removes it, because that is the address Cortex serves when its config does not
+load.
 `enable` refuses rather than overwriting anything it does not own. Either verb
 prints exactly what it will do to the file, and what it will leave beside it,
 before it does it.

@@ -69,7 +69,8 @@ func wiredAgents(home string) []configureStatus {
 // bob shell block in the rc file. Bob's status row also counts CORTEX_BOBSHELL,
 // which a parent shell can pass down with no block in the rc file. Bob is fully
 // wired when the rc file holds the block and the editor half is on or unknown (for
-// example, no editor settings file).
+// example, no editor settings file). An unknown editor half with Cortex's default
+// address in http.proxy is partly wired.
 func bobWiredState(home string) configureState {
 	ide, inRC := bobEditorState(home).State, bobShellInRC(home)
 	switch {
@@ -77,8 +78,26 @@ func bobWiredState(home string) configureState {
 		return configureOn
 	case inRC || ide == configureOn || ide == configurePartial:
 		return configurePartial
+	case ide == configureUnknown && bobEditorHasDefaultProxy(home):
+		return configurePartial
 	}
 	return configureOff
+}
+
+// bobEditorHasDefaultProxy reports whether Bob's editor settings set http.proxy
+// to Cortex's default address, which bobEditorState cannot compare when the
+// config does not load.
+func bobEditorHasDefaultProxy(home string) bool {
+	path, err := bobSettingsPath(home)
+	if err != nil {
+		return false
+	}
+	doc, err := readSettings(path)
+	if err != nil {
+		return false
+	}
+	s, ok := doc[bobProxyKey].(string)
+	return ok && bobIsDefaultProxy(s)
 }
 
 // wiredByOwnValues decides Codex and OpenCode from their own values when their

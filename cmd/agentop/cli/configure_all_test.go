@@ -502,3 +502,79 @@ func TestWiredByOwnValues_NoCortexValues(t *testing.T) {
 		t.Errorf("codex with the user's own proxy = %v, want off", got)
 	}
 }
+
+// With a config that does not load, Bob's editor half cannot be compared with
+// the config. A proxy on Cortex's default address is still wired, and
+// "all disable" removes it.
+func TestConfigureAll_BobEditorWithAConfigThatDoesNotLoad(t *testing.T) {
+	saved := configureFindOpenCode
+	configureFindOpenCode = func() (string, error) { return "", errors.New("no opencode in this test") }
+	t.Cleanup(func() { configureFindOpenCode = saved })
+	for _, v := range []string{bobShellEnvVar, piShellEnvVar} {
+		t.Setenv(v, "")
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(piAgentDirEnv, "")
+	t.Setenv(codexHomeEnv, "")
+	for _, tc := range []struct {
+		name, proxy string
+		inRC        bool
+		wantWired   configureState
+	}{
+		{"editor only", "http://127.0.0.1:47600", false, configurePartial},
+		{"editor and shell", "http://127.0.0.1:47600", true, configureOn},
+		{"editor only, localhost", "http://localhost:47600", false, configurePartial},
+		{"another loopback proxy", "http://127.0.0.1:3128", false, configureOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testhome.Set(t, home)
+			t.Setenv("SHELL", "/bin/zsh")
+			settings := filepath.Join(home, "bob-settings.json")
+			savedPath := bobSettingsPath
+			bobSettingsPath = func(string) (string, error) { return settings, nil }
+			t.Cleanup(func() { bobSettingsPath = savedPath })
+			writeHomeFile(t, filepath.Join(home, cortexCfgRel), "listener: [\n")
+			writeHomeFile(t, settings, `{"http.proxy": "`+tc.proxy+`", "editor.fontSize": 13}`)
+			rc := "export A=1\n"
+			if tc.inRC {
+				rc += bobShellMarkerStart + "\nexport B=2\n" + bobShellMarkerEnd + "\n"
+			}
+			writeHomeFile(t, filepath.Join(home, ".zshrc"), rc)
+			if r := bobEditorState(home); r.State != configureUnknown {
+				t.Fatalf("fixture: bob's editor half is %v, want uncertain", r.State)
+			}
+
+			got := configureOff
+			for _, r := range wiredAgents(home) {
+				if r.Agent == "bob" {
+					got = r.State
+				}
+			}
+			if got != tc.wantWired {
+				t.Fatalf("wiredAgents gives bob %v, want %v", got, tc.wantWired)
+			}
+			if tc.wantWired == configureOff {
+				return
+			}
+
+			recordPath := filepath.Join(home, ".cortex", AgentsDisabledFile)
+			var out, errs bytes.Buffer
+			if code := configureAllDisable(home, recordPath, nil, &out, &errs); code != 0 {
+				t.Fatalf("all disable exit %d\n%s%s", code, out.String(), errs.String())
+			}
+			if _, set := bobDoc(t, settings)[bobProxyKey]; set {
+				t.Errorf("%q is still set in %s", bobProxyKey, settings)
+			}
+			agents, err := readAgentsRecord(recordPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(agents, "bob") {
+				t.Errorf("record = %v, want bob in it", agents)
+			}
+		})
+	}
+}

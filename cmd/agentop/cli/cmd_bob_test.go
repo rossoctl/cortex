@@ -1691,8 +1691,8 @@ func movePort(t *testing.T, cfgPath, port string) {
 // it. With no readable config, bobWanted returns proxy == "" — so bobOwns has no
 // address to compare against and falls back to judging SHAPE alone, which makes the
 // verdict bobUnknown. Shape is "http, loopback host, no userinfo/path/query": that
-// is EVERY loopback http proxy on ANY port, not just Cortex's 476xx block, because
-// with no config there is no port in hand to compare. Squid on 3128 satisfies it.
+// is every loopback http proxy, not just Cortex's. Squid on 3128 satisfies it.
+// Cortex's default address, 127.0.0.1:47600, is not refused.
 //
 // Interactively that is survivable — bobConfirm prints the value and the user
 // recognizes their own proxy. --yes is precisely the removal of that safeguard, so
@@ -1703,8 +1703,7 @@ func movePort(t *testing.T, cfgPath, port string) {
 // flag, the config, or the value). Without them a fix that simply stopped deleting
 // would pass.
 func TestBobDisable_RefusesToDeleteAGuessUnattended(t *testing.T) {
-	// Not Cortex's port, and not in the 476xx block at all — the whole point is that
-	// the port is irrelevant when there is no config to compare it against.
+	// Not Cortex's port, and not in the 476xx block at all.
 	const foreign = "http://localhost:3128"
 
 	// Subtest names deliberately carry NO flag spellings. t.TempDir() names its
@@ -1728,6 +1727,11 @@ func TestBobDisable_RefusesToDeleteAGuessUnattended(t *testing.T) {
 		// path must still reach it. noPrompt answers yes below, standing in for a user
 		// who looked at the printed value and recognized it as Cortex's.
 		{"guess, prompted", foreign, false, false, 0, true},
+		// No config, but the value is Cortex's default address, which the
+		// supervisor's fallback serves while the config does not load.
+		{"default address, unattended", `http://127.0.0.1:47600`, false, true, 0, true},
+		{"default address as localhost, unattended", `http://localhost:47600`, false, true, 0, true},
+		{"default host on another port, unattended", `http://127.0.0.1:47601`, false, true, 1, false},
 		// --yes with a readable config and a matching value: ownership is known, not
 		// guessed, so the refusal must not touch this. This is the scripted path the
 		// feature exists for.
