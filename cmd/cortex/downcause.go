@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -90,6 +91,20 @@ func configProblem(path string) error {
 	cfg.Mode = config.ModeProxySidecar
 	config.ApplyPreset(cfg)
 	return config.Validate(cfg)
+}
+
+// stderrTee copies the child's stderr to w and to l. An error from w is dropped. If
+// the tee returned it, os/exec would close the pipe, and the child would die of EPIPE
+// on its next log write, for example when the log disk is full.
+func stderrTee(w io.Writer, l *lastLineWriter) io.Writer {
+	return io.MultiWriter(ignoreErr{w}, l)
+}
+
+type ignoreErr struct{ io.Writer }
+
+func (w ignoreErr) Write(p []byte) (int, error) {
+	_, _ = w.Writer.Write(p)
+	return len(p), nil
 }
 
 // lastLineWriter keeps the last non-empty line that the child writes to stderr. The

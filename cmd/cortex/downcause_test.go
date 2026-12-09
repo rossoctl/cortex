@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -132,6 +133,23 @@ func TestLastLineWriter(t *testing.T) {
 	_, _ = w.Write([]byte("no newline"))
 	if got := w.Line(); got != "no newline" {
 		t.Errorf("Line() = %q, want the unterminated line", got)
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestStderrTee_IgnoresLogError(t *testing.T) {
+	l := &lastLineWriter{}
+	w := stderrTee(failWriter{}, l)
+	for _, s := range []string{"first\n", "fatal: port in use\n"} {
+		if n, err := w.Write([]byte(s)); n != len(s) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v; want %d, nil", s, n, err, len(s))
+		}
+	}
+	if got := l.Line(); got != "fatal: port in use" {
+		t.Errorf("Line() = %q", got)
 	}
 }
 

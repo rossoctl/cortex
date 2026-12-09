@@ -348,7 +348,7 @@ func superviseChild(spec childSpec, stop <-chan struct{}) error {
 			// tee makes Wait also wait for the stderr pipe. A grandchild can keep that
 			// pipe open, so WaitDelay stops the wait.
 			lastLine = &lastLineWriter{}
-			cmd.Stderr = io.MultiWriter(os.Stderr, lastLine)
+			cmd.Stderr = stderrTee(os.Stderr, lastLine)
 			cmd.WaitDelay = superviseStopGrace
 		}
 		// The write end is close-on-exec, so only this process holds it, and the kernel
