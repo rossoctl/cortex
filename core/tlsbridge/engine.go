@@ -32,6 +32,11 @@ type Engine struct {
 	Upstream     *http.Client
 	CAPEM        []byte
 
+	// ProcessNaming reports what stops the proxy naming client processes' programs
+	// (peerproc.ExeRefused, set by the proxy's main), for UnreadReport. Nil reports
+	// nothing.
+	ProcessNaming func() []NamingProblem
+
 	// FailClosed is tls_bridge.fail_closed: a connection Decision intercepts is
 	// bridged or refused, never tunnelled. Skip, Programs and Trust are not
 	// consulted and no failure is recorded to them, the SNI must name the CONNECT

@@ -31,6 +31,9 @@ type ClientTrust struct {
 	goos      string
 	isGo      func(exe string) bool
 	osTrusted func() (trusted bool, checkedAt time.Time)
+	// unreadable is where isGo records an executable it could not read. Nil records
+	// nothing.
+	unreadable *unreadableExe
 }
 
 // osTrustWindow is how long a trust answer is reused, and so the longest it takes for
@@ -40,11 +43,22 @@ const osTrustWindow = time.Minute
 // NewClientTrust builds the ClientTrust for this machine. m must be the minter whose
 // leaves the bridge shows clients, since the trust check verifies one of them.
 func NewClientTrust(m *Minter) *ClientTrust {
+	g := newGoExecutables(goExecutablesMax)
 	return &ClientTrust{
-		goos:      runtime.GOOS,
-		isGo:      newGoExecutables(goExecutablesMax).isGo,
-		osTrusted: newOSTrustCheck(m, osTrustWindow).trusted,
+		goos:       runtime.GOOS,
+		isGo:       g.isGo,
+		osTrusted:  newOSTrustCheck(m, osTrustWindow).trusted,
+		unreadable: g.unreadable,
 	}
+}
+
+// NamingProblems implements NamingReporter: a client executable that could not be read.
+// Off darwin isGo is never asked, so there is nothing to report.
+func (c *ClientTrust) NamingProblems() []NamingProblem {
+	if c == nil {
+		return nil
+	}
+	return c.unreadable.problems()
 }
 
 // OSTrustOnly implements Trust. Nil-safe: a nil ClientTrust predicts nothing.
@@ -85,7 +99,9 @@ type goExecutables struct {
 	mu   sync.Mutex
 	max  int
 	m    map[string]goExe
-	read func(path string) bool
+	read func(path string) (bool, error)
+	// unreadable records a file that could not be stat'ed or opened.
+	unreadable *unreadableExe
 }
 
 type goExe struct {
@@ -95,15 +111,25 @@ type goExe struct {
 }
 
 func newGoExecutables(max int) *goExecutables {
-	return &goExecutables{max: max, m: make(map[string]goExe), read: readsAsGo}
+	return &goExecutables{max: max, m: make(map[string]goExe), read: readsAsGo, unreadable: &unreadableExe{}}
 }
 
 // readsAsGo reports whether path is a Go executable. debug/buildinfo finds the build
 // information every Go binary since 1.13 carries, universal Mach-O files included, and
-// errors on anything else.
-func readsAsGo(path string) bool {
-	_, err := buildinfo.ReadFile(path)
-	return err == nil
+// errors on anything else. The error is only for a file that could not be opened: a
+// file that opens and is not Go is false with no error.
+//
+// Opened here rather than by buildinfo.ReadFile so the two cases stay apart: a sandbox
+// can allow the stat that isGo makes and refuse the open (seatbelt's file-read-metadata
+// without file-read-data).
+func readsAsGo(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	_, err = buildinfo.Read(f)
+	return err == nil, nil
 }
 
 // isGo reports whether path is a Go executable, reading the file once per size and
@@ -113,6 +139,7 @@ func readsAsGo(path string) bool {
 func (g *goExecutables) isGo(path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil {
+		g.unreadable.note(path, err)
 		return false
 	}
 	g.mu.Lock()
@@ -123,7 +150,13 @@ func (g *goExecutables) isGo(path string) bool {
 	}
 	// Read outside the lock: a large binary takes a while, and other programs' lookups
 	// should not wait behind it.
-	is := g.read(path)
+	is, err := g.read(path)
+	if err != nil {
+		// Not cached: a refusal can be lifted (a profile edited, the proxy restarted
+		// outside its sandbox), and the file is then read on the next connection.
+		g.unreadable.note(path, err)
+		return false
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, ok := g.m[path]; !ok && len(g.m) >= g.max {

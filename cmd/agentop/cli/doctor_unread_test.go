@@ -214,3 +214,22 @@ func TestCheckUnread_IsSilentWithNoReport(t *testing.T) {
 		t.Errorf("got output with no report to read:\n%s", b.String())
 	}
 }
+
+// A sandbox around the proxy shows only as Go programs failing their first connections,
+// so doctor names it, with the rule, even when nothing has been passed through (#2448).
+func TestCheckUnread_SaysTheProxyCannotNameClients(t *testing.T) {
+	plainOutput(t)
+	env := unreadEnv(t, "darwin", `{"programs":[],"hosts":[],"naming":[`+
+		`{"kind":"exe-path-refused","detail":"pid 501: operation not permitted",`+
+		`"advice":"(allow process-info-pidinfo (target others)) in the sandbox profile this process runs under"},`+
+		`{"kind":"exe-unreadable","detail":"/opt/bin/tool: permission denied"}]}`)
+	var b bytes.Buffer
+	checkUnread(env, checklist.New(&b, false))
+	out := b.String()
+	for _, want := range []string{"cannot name client programs", "pid 501", "(allow process-info-pidinfo (target others))",
+		"cannot read a client's executable", "/opt/bin/tool", "no program is passed through"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
