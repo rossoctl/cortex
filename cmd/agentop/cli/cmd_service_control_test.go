@@ -272,3 +272,58 @@ func TestServiceStatus_HealthyNamesCortex(t *testing.T) {
 		t.Errorf("status =\n%s\nwant it to end with %q", out.String(), want)
 	}
 }
+
+// withWiredNote makes stop and uninstall print the real note, over a stub list of
+// wired agents, for one test.
+func withWiredNote(t *testing.T, wired []string) {
+	t.Helper()
+	savedNote, savedWired := serviceWiredNote, configureWired
+	t.Cleanup(func() { serviceWiredNote, configureWired = savedNote, savedWired })
+	serviceWiredNote = wiredAgentsNote
+	configureWired = func(string) []string { return wired }
+}
+
+func TestServiceStop_NamesWiredAgents(t *testing.T) {
+	readyOnFirstAnswer(t)
+	withWiredNote(t, []string{"claude-code"})
+	sc := newServiceSceneServing(t, fakeSupervisor(t))
+	sc.writeUnit(t)
+	sc.control(t, "stop").check(t, 0,
+		"Cortex proxy was not running; it will stay stopped across logins.\n  cortex service start\n"+
+			"\nThese agents are wired to Cortex and fail while it is down: claude-code.\n"+
+			"  To route them around Cortex: cortex configure all disable (then restart them)\n", "")
+}
+
+func TestServiceStop_NoWiredAgentsNoNote(t *testing.T) {
+	readyOnFirstAnswer(t)
+	withWiredNote(t, nil)
+	sc := newServiceSceneServing(t, fakeSupervisor(t))
+	sc.writeUnit(t)
+	r := sc.control(t, "stop")
+	if r.code != 0 || strings.Contains(r.out, "configure all disable") {
+		t.Errorf("stop with no wired agent: exit %d, stdout %q; want 0 and no note", r.code, r.out)
+	}
+}
+
+func TestServiceUninstall_NamesWiredAgents(t *testing.T) {
+	withWiredNote(t, []string{"claude-code"})
+	fakeSupervisor(t)
+	sc := newServiceScene(t)
+	if r := sc.install(t, true, false); r.code != 0 {
+		t.Fatalf("setup install failed: %+v", r)
+	}
+	answerPrompt(t, &serviceConfirm, "y\n")
+	r := sc.uninstall(t, false)
+	before, after, ok := strings.Cut(r.out, "Apply? [y/N] ")
+	if r.code != 0 || !ok {
+		t.Fatalf("uninstall: exit %d, stdout %q", r.code, r.out)
+	}
+	for name, text := range map[string]string{"before the prompt": before, "after the removal": after} {
+		if !strings.Contains(text, "claude-code") || !strings.Contains(text, "cortex configure all disable") {
+			t.Errorf("%s: no wired-agents note in %q", name, text)
+		}
+		if strings.Contains(text, "cortex configure opencode disable") {
+			t.Errorf("%s: still names the per-agent OpenCode command: %q", name, text)
+		}
+	}
+}

@@ -613,15 +613,17 @@ func reportInstallSuccess(goos string, healthy bool, stdout io.Writer) {
 	}
 }
 
+// serviceWiredNote is wiredAgentsNote. A var so that tests do not probe the real agents.
+var serviceWiredNote = wiredAgentsNote
+
 func serviceUninstall(p servicePaths, yes bool, stdout, stderr io.Writer) int {
 	if !serviceInstalled(p) {
 		fmt.Fprintf(stdout, "Nothing to do: no unit at %s\n", p.unitFile)
 		return 0
 	}
+	note := serviceWiredNote(p.home)
 	fmt.Fprintf(stdout, "This will stop and remove the %s at:\n  %s\n\n", supervisorName(runtime.GOOS), p.unitFile)
-	fmt.Fprintf(stdout, "Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-		"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
-		"`cortex configure opencode disable` remove that dependency.\n\n")
+	fmt.Fprintf(stdout, "Cortex will no longer start at login.\n%s\n", note)
 	if !yes && !serviceConfirm(stdout) {
 		fmt.Fprintln(stdout, "Not changed.")
 		return exitDeclined
@@ -641,11 +643,12 @@ func serviceUninstall(p servicePaths, yes bool, stdout, stderr io.Writer) int {
 	// Not "start it yourself with a backgrounded proxy": running unsupervised is no
 	// longer a mode this tool offers, and on macOS a hand-started proxy gets no crash
 	// recovery at all. Point back at the supported path.
-	fmt.Fprintf(stdout, "\nRemoved. Cortex is stopped; Claude Code and OpenCode will fail until it runs again.\n"+
+	fmt.Fprintf(stdout, "\nRemoved. Cortex is stopped.\n"+
 		"  Set it up again with:  cortex service install\n"+
-		"  Or unwire Claude Code: cortex configure claude-code disable\n"+
-		"  Or unwire OpenCode:    cortex configure opencode disable\n"+
 		"  The config and CA are untouched in %s\n", filepath.Dir(p.configFile))
+	if note != "" {
+		fmt.Fprint(stdout, "\n"+note)
+	}
 	return 0
 }
 
@@ -1061,6 +1064,9 @@ func serviceControl(action string, p servicePaths, stdout, stderr io.Writer) int
 			fmt.Fprintln(stdout, "  in their environment at startup — so they will keep failing until you run")
 			fmt.Fprintln(stdout, "  cortex service start. They reconnect on their own once it is back;")
 			fmt.Fprintln(stdout, "  restarting the sessions themselves is not necessary.")
+		}
+		if note := serviceWiredNote(p.home); note != "" {
+			fmt.Fprint(stdout, "\n"+note)
 		}
 		return 0
 	default:

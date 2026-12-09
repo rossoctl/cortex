@@ -337,13 +337,9 @@ func TestCharacterize_ServiceLifecycle(t *testing.T) {
 
 	sc.uninstall(t, true).check(t, 0,
 		"This will stop and remove the <supervisor> at:\n  $HOME/unit\n\n"+
-			"Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-			"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
-			"`cortex configure opencode disable` remove that dependency.\n\n"+
-			"\nRemoved. Cortex is stopped; Claude Code and OpenCode will fail until it runs again.\n"+
+			"Cortex will no longer start at login.\n\n"+
+			"\nRemoved. Cortex is stopped.\n"+
 			"  Set it up again with:  cortex service install\n"+
-			"  Or unwire Claude Code: cortex configure claude-code disable\n"+
-			"  Or unwire OpenCode:    cortex configure opencode disable\n"+
 			"  The config and CA are untouched in $HOME/.cortex\n", "")
 	wantFile(t, sc.p.unitFile, false, "after uninstall")
 	wantFile(t, sc.p.stampFile, false, "after uninstall")
@@ -361,9 +357,7 @@ func TestCharacterize_ServiceUninstall_Declined(t *testing.T) {
 	answerPrompt(t, &serviceConfirm, "n\n")
 	sc.uninstall(t, false).check(t, exitDeclined,
 		"This will stop and remove the <supervisor> at:\n  $HOME/unit\n\n"+
-			"Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-			"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
-			"`cortex configure opencode disable` remove that dependency.\n\n"+
+			"Cortex will no longer start at login.\n\n"+
 			"Apply? [y/N] Not changed.\n", "")
 	wantFile(t, sc.p.unitFile, true, "after a declined uninstall")
 	wantFile(t, loaded, true, "after a declined uninstall (the job must stay loaded)")
@@ -442,14 +436,10 @@ func TestCharacterize_ServiceInteractiveAccept(t *testing.T) {
 		answerPrompt(t, &serviceConfirm, "y\n")
 		sc.uninstall(t, false).check(t, 0,
 			"This will stop and remove the <supervisor> at:\n  $HOME/unit\n\n"+
-				"Cortex will no longer start at login. Claude Code and OpenCode stop working\n"+
-				"whenever the proxy is not running — `cortex configure claude-code disable` and\n"+
-				"`cortex configure opencode disable` remove that dependency.\n\n"+
+				"Cortex will no longer start at login.\n\n"+
 				"Apply? [y/N] "+
-				"\nRemoved. Cortex is stopped; Claude Code and OpenCode will fail until it runs again.\n"+
+				"\nRemoved. Cortex is stopped.\n"+
 				"  Set it up again with:  cortex service install\n"+
-				"  Or unwire Claude Code: cortex configure claude-code disable\n"+
-				"  Or unwire OpenCode:    cortex configure opencode disable\n"+
 				"  The config and CA are untouched in $HOME/.cortex\n", "")
 		wantFile(t, sc.p.unitFile, false, "after an accepted uninstall")
 		wantFile(t, sc.p.stampFile, false, "after an accepted uninstall")
