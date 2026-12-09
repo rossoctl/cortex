@@ -357,7 +357,7 @@ var paneKeys = map[paneID]keyGroup{
 		bindings: []keyBinding{
 			{"m", "cycle metric (tokens/requests/errors/latency/cost)"},
 			{"w", "cycle window (10m/1h/6h)"},
-			{"o", "cycle breakdown (none/status/method/plugin/host; not for latency or a scope)"},
+			{"o", "cycle breakdown (none/status/model/plugin/host; not for latency or a scope)"},
 			{"esc", "back"},
 		},
 	},

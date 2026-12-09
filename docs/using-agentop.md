@@ -208,7 +208,7 @@ On Sessions, the charts show all sessions. On Events or Detail, they show the se
 |---|---|
 | `m` | Change the metric: tokens, requests, errors, latency or cost |
 | `w` | Change the window: 10m, 1h or 6h |
-| `o` | Change the breakdown: none, status, method, plugin or host. Not for latency, or when the view is scoped to an agent or a project |
+| `o` | Change the breakdown: none, status, model, plugin or host. With the inference router on, host shows each server by name and folds other hosts into `(no server)`. Not for latency, or when the view is scoped to an agent or a project |
 
 ## Change the inference server
 
