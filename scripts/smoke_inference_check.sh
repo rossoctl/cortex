@@ -9,8 +9,8 @@
 # cannot be down. Whether Cortex still matches a real provider's current API is a
 # different question, for a separate check that does not gate a release.
 #
-# The result is read from the session API rather than "the unattended capture path"
-# #956 names, because that path (#955) does not exist yet.
+# The result is read from the session API. An unattended run reads the session
+# archive after the fact instead (docs/unattended-runs.md); this check does not cover it.
 #
 # Usage: smoke_inference_check.sh
 # Expects the default local install: the forward proxy on 127.0.0.1:47600 and the

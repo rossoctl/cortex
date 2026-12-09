@@ -88,7 +88,9 @@ cortex configure pi disable   # take it out again
 
 Then open a new terminal and run `pi` as usual. It needs Cortex running.
 
-**What `enable` writes**, shown together under one confirmation (`--yes` skips it):
+**What `enable` writes**, shown together under one confirmation (`--yes` skips it).
+If you decline, or there is no terminal to ask on, `enable` and `disable` change
+nothing and exit 3.
 
 | Piece | Where | What it does |
 |---|---|---|

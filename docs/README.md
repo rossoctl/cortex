@@ -33,6 +33,7 @@ holds the repo-level pieces; this file is the index.
 | Run, stop or remove the service | [`laptop-service.md`](laptop-service.md) |
 | Update Cortex, or turn automatic updates off | [Automatic updates](laptop-service.md#automatic-updates). To update now, run `cortex update` |
 | Pause Cortex, or stop one agent from using it | [Three ways to turn it off](laptop-service.md#three-ways-to-turn-it-off) |
+| Record agent runs in CI, cron or a container, with nobody watching | [`unattended-runs.md`](unattended-runs.md) |
 | Find your session and cost history on disk, or clear it | [Where your data lives](laptop-service.md#where-your-data-lives) |
 | Apply policy to agent traffic in praxis mode | [`praxis-policy.md`](praxis-policy.md) |
 | Measure traffic — tokens, latency, errors — **without content** | [`session-export.md`](session-export.md) |

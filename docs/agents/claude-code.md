@@ -178,8 +178,10 @@ Every other setting is left as it was, including any other `env` entry, such as
 else set, such as a corporate proxy; the only values it replaces are Cortex's own, such
 as a proxy at an older Cortex port. The first run copies the original file to
 `settings.json.bak` and never overwrites that copy. `enable` and `disable` ask before
-writing; `--yes` skips the question. `--settings` and `--config` point them at other
-files.
+writing; `--yes` skips the question. If you decline, or there is no terminal to ask on,
+they change nothing and exit 3. `--settings` and `--config` point them at other
+files. For CI and other runs with nobody at a terminal, see
+[Recording unattended agent runs](../unattended-runs.md).
 
 ### The record
 
