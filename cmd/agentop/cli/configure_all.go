@@ -144,7 +144,7 @@ func runConfigureAll(args []string, stdout, stderr io.Writer) int {
 	if args[0] == "disable" {
 		return configureAllDisable(home, recordPath, old, stdout, stderr)
 	}
-	return configureAllEnable(recordPath, old, stdout, stderr)
+	return configureAllEnable(home, recordPath, old, stdout, stderr)
 }
 
 func configureAllDisable(home, recordPath string, old []string, stdout, stderr io.Writer) int {
@@ -175,8 +175,9 @@ func configureAllDisable(home, recordPath string, old []string, stdout, stderr i
 	return code
 }
 
-func configureAllEnable(recordPath string, record []string, stdout, stderr io.Writer) int {
+func configureAllEnable(home, recordPath string, record []string, stdout, stderr io.Writer) int {
 	var failed []string
+	code := 0
 	for _, a := range record {
 		run := configureAgentRun[a]
 		if run == nil {
@@ -185,7 +186,12 @@ func configureAllEnable(recordPath string, record []string, stdout, stderr io.Wr
 			continue
 		}
 		if run([]string{"enable", "--yes"}, stdout, stderr) != 0 {
-			failed = append(failed, a)
+			code = 1
+			// A shell-only Bob fails on its editor half but writes its shell half.
+			// It is wired again by the rule that disable used, so do not record it.
+			if !slices.Contains(configureWired(home), a) {
+				failed = append(failed, a)
+			}
 		}
 	}
 	if len(failed) == 0 {
@@ -194,7 +200,7 @@ func configureAllEnable(recordPath string, record []string, stdout, stderr io.Wr
 			return 1
 		}
 		fmt.Fprintln(stdout, "Running agent sessions keep the old proxy setting: restart them.")
-		return 0
+		return code
 	}
 	if err := writeAgentsRecord(recordPath, failed); err != nil {
 		fmt.Fprintf(stderr, "cortex: cannot write %s: %v\n", recordPath, err)

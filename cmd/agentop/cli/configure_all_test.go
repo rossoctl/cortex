@@ -165,6 +165,32 @@ func TestConfigureAll_EnableKeepsFailures(t *testing.T) {
 	}
 }
 
+// A shell-only Bob user: "configure bob enable" writes the bob() block back but
+// exits 1, because the IBM Bob editor directory does not exist. Bob is wired
+// again by the rule that disable used, so the record must not keep it.
+func TestConfigureAll_EnableDropsAgentWiredAgainAfterFailure(t *testing.T) {
+	home, _ := allScene(t, []string{"bob"}, map[string]int{"bob": 1, "codex": 1})
+	writeAllRecord(t, home, "bob", "codex")
+	code, out, errs := runAll("enable")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", code, out, errs)
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"codex"}) {
+		t.Errorf("record = %v, want [codex]", got)
+	}
+	if strings.Contains(errs, "not wired again: bob") {
+		t.Errorf("stderr names bob as not wired again:\n%s", errs)
+	}
+
+	writeAllRecord(t, home, "bob")
+	if code, out, errs := runAll("enable"); code != 1 {
+		t.Fatalf("bob only: exit %d, want 1\n%s%s", code, out, errs)
+	}
+	if got, ok := readAllRecord(t, home); ok {
+		t.Errorf("bob only: record = %v, want it removed", got)
+	}
+}
+
 func TestConfigureAll_EnableWithoutRecord(t *testing.T) {
 	_, calls := allScene(t, []string{"codex"}, nil)
 	code, out, errs := runAll("enable")
