@@ -107,12 +107,12 @@ func (f *execTrustFiles) cleanup() {
 }
 
 // execTrustDirs are where the copies may go, in order: a private directory of this
-// user's under $TMPDIR, else the working directory, as dotfiles, when that cannot be
-// written (a sandbox that denies $TMPDIR). A var so a test can point it at directories
-// it watches.
+// user's under $TMPDIR, which is created if it is missing, else the working directory,
+// as dotfiles, when that cannot be written (a sandbox that denies $TMPDIR). A var so a
+// test can point it at directories it watches.
 var execTrustDirs = func() []execTrustDir {
 	return []execTrustDir{
-		{dir: filepath.Join(os.TempDir(), "cortex-"+strconv.Itoa(os.Getuid())), private: true},
+		{dir: filepath.Join(os.TempDir(), "cortex-"+strconv.Itoa(os.Getuid())), private: true, createParent: true},
 		{dir: ".", prefix: "."},
 	}
 }
@@ -126,12 +126,23 @@ type execTrustDir struct {
 	private bool
 	// prefix goes before a copy's name: "." in the working directory.
 	prefix string
+	// createParent: a missing parent ($TMPDIR) is created, 0700. A sandbox profile often
+	// points TMPDIR at a directory of its own that nothing has made yet (nono's
+	// "TMPDIR": "$WORKDIR/.tmp"), and the copies then went to the working directory as
+	// dotfiles, beside the user's files. A parent that exists is left as it is: its mode
+	// is not this code's to change, and the private directory inside it is checked anyway.
+	createParent bool
 }
 
 // ready makes d usable for copies, or says why it is not.
 func (d execTrustDir) ready() error {
 	if !d.private {
 		return nil
+	}
+	if d.createParent {
+		if err := os.MkdirAll(filepath.Dir(d.dir), 0o700); err != nil {
+			return err
+		}
 	}
 	if err := os.Mkdir(d.dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
