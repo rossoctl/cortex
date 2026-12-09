@@ -413,6 +413,15 @@ func (m *model) forgetSessions(ids []string) {
 	m.sessions = slices.DeleteFunc(m.sessions, func(s session.SessionSummary) bool {
 		return slices.Contains(ids, s.ID)
 	})
+	// The list halves too: the resident reply and the archived rows still hold the erased
+	// ids, and the next merge would put the rows back on screen until the archived fetch
+	// the erase asked for lands.
+	m.resident = slices.DeleteFunc(m.resident, func(s session.SessionSummary) bool {
+		return slices.Contains(ids, s.ID)
+	})
+	m.archived = slices.DeleteFunc(m.archived, func(s session.SessionSummary) bool {
+		return slices.Contains(ids, s.ID)
+	})
 	at := m.sessionsTbl.Cursor()
 	m.rebuildSessionsTable()
 	setCursorVisible(&m.sessionsTbl, at)
@@ -430,6 +439,9 @@ func (m *model) resetAfterClear() {
 	m.eraseGen++
 	m.clearedAt, m.erasedAt = m.eraseGen, nil
 	m.sessions = nil
+	// Both list halves: the next resident reply would merge the stale archived rows back
+	// on screen until the archived fetch the clear asked for lands.
+	m.resident, m.archived = nil, nil
 	m.events = make(map[string][]pipeline.SessionEvent)
 	m.fullFetched = nil
 	m.contextRun = nil

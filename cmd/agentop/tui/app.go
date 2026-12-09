@@ -267,8 +267,14 @@ type refreshTickMsg time.Time
 type sessionsLoadedMsg []session.SessionSummary
 
 // archivedLoadedMsg is the reply to loadArchivedCmd: the rows ?archived=true holds besides the
-// resident ones, Resident false. Rare by design; see loadArchivedCmd.
-type archivedLoadedMsg []session.SessionSummary
+// resident ones, Resident false, or the error the fetch hit. gen is the archivedGen the fetch
+// ran under, so a reply from a session view already left (backToPodsPane cancels its ctx mid-
+// fetch) is dropped rather than merged into the next pod's list.
+type archivedLoadedMsg struct {
+	gen  uint64
+	rows []session.SessionSummary
+	err  error
+}
 
 type pipelineLoadedMsg *apiclient.PipelineView
 type snapshotLoadedMsg struct {
@@ -434,6 +440,9 @@ type model struct {
 	// second one behind it.
 	archivedAt       time.Time
 	archivedFetching bool
+	// archivedGen is the session view the archived rows belong to. initSessionView and
+	// backToPodsPane raise it, so a fetch answered after the view was left is dropped.
+	archivedGen uint64
 
 	// clearConfirm is X's and x's confirmation, modal while non-nil. eraseGen counts completed
 	// erases; clearedAt is the generation of the last X, erasedAt each x-erased session's — so a
@@ -1080,6 +1089,7 @@ func New(ctx context.Context, c *apiclient.Client, opts ...Option) tea.Model {
 // fetch, ticks. Caller must have set m.client and m.ctx.
 func (m *model) initSessionView() tea.Cmd {
 	m.streamCh = m.client.Stream(m.ctx, "")
+	m.archivedGen++
 	return tea.Batch(
 		m.loadSessionsCmd(),
 		m.loadArchivedCmd(),
@@ -1133,6 +1143,7 @@ func (m *model) backToPodsPane() {
 	// not from the one just left.
 	m.resident, m.archived = nil, nil
 	m.archivedAt, m.archivedFetching = time.Time{}, false
+	m.archivedGen++
 	m.events = make(map[string][]pipeline.SessionEvent)
 	// In lockstep with m.events: a Seq recorded as fetched must not survive the rows
 	// it described, or the next session to reuse that Seq would be assumed complete.
@@ -1390,10 +1401,11 @@ func (m *model) loadSessionsCmd() tea.Cmd {
 // waiting for the timer would take it off the screen.
 func (m *model) loadArchivedCmd() tea.Cmd {
 	m.archivedFetching = true
+	gen := m.archivedGen
 	return func() tea.Msg {
 		list, err := m.client.ListSessionsArchived(m.ctx)
 		if err != nil {
-			return errMsg{where: "list archived", err: err}
+			return archivedLoadedMsg{gen: gen, err: err}
 		}
 		rows := make([]session.SessionSummary, 0, len(list.Sessions))
 		for _, s := range list.Sessions {
@@ -1401,7 +1413,7 @@ func (m *model) loadArchivedCmd() tea.Cmd {
 				rows = append(rows, s)
 			}
 		}
-		return archivedLoadedMsg(rows)
+		return archivedLoadedMsg{gen: gen, rows: rows}
 	}
 }
 
@@ -1589,13 +1601,27 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case archivedLoadedMsg:
+		// A reply from a session view already left (backToPodsPane cancels its ctx mid-fetch)
+		// describes another pod's archive: drop it, and leave the flag alone — the view it
+		// belongs to started its own fetch.
+		if msg.gen != m.archivedGen {
+			return m, nil
+		}
 		// The archived half of the list, on its own cadence (loadArchivedCmd). Re-merged with the
 		// last resident reply, so an eviction the disappearance trigger fetched for lands here
 		// within one tick of leaving the resident list, and an erase lands with its row gone.
 		m.archivedFetching = false
+		if msg.err != nil {
+			// Not a connection failure: the resident list and the stream can be healthy, and
+			// this fetch is the expensive one (see loadArchivedCmd). archivedAt was not
+			// advanced, so the next tick retries on its own rather than the flag holding the
+			// timer off for the rest of the run.
+			m.fail("list archived failed: " + msg.err.Error())
+			return m, nil
+		}
 		m.archivedAt = m.clock()
-		m.archived = msg
-		m.sessions = mergeSessions(m.resident, msg)
+		m.archived = msg.rows
+		m.sessions = mergeSessions(m.resident, msg.rows)
 		m.rebuildSessionsTable()
 		if len(m.agentChoices()) > 0 {
 			m.rebuildAgentsTable()
