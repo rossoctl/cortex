@@ -123,93 +123,11 @@ func TestProvenanceSecondBundlePasses(t *testing.T) {
 	}
 }
 
-// attestationServer serves body for the fixture digest and 404 for any other path.
-// It records the Authorization header of the last request.
-func attestationServer(t *testing.T, status int, body []byte) (*httptest.Server, *string) {
-	t.Helper()
-	auth := new(string)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*auth = r.Header.Get("Authorization")
-		if r.URL.Path != "/sha256:"+provenanceFixtureDigest {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(status)
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(srv.Close)
-	old := attestationsAPI
-	attestationsAPI = srv.URL + "/"
-	t.Cleanup(func() { attestationsAPI = old })
-	return srv, auth
-}
-
-func TestFetchAttestations(t *testing.T) {
-	fixture, err := os.ReadFile("testdata/provenance/agentop_v0.9.5_darwin_arm64.attestations.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, digest := provenanceFixture(t)
-	ctx := context.Background()
-
-	for _, tc := range []struct{ name, gh, github, want string }{
-		{"GH_TOKEN wins", "a", "b", "Bearer a"},
-		{"GITHUB_TOKEN only", "", "b", "Bearer b"},
-		{"no token", "", "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("GH_TOKEN", tc.gh)
-			t.Setenv("GITHUB_TOKEN", tc.github)
-			_, auth := attestationServer(t, http.StatusOK, fixture)
-			got, err := fetchAttestations(ctx, provenanceFixtureName, digest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(got) != 1 {
-				t.Fatalf("got %d bundles, want 1", len(got))
-			}
-			if *auth != tc.want {
-				t.Fatalf("Authorization = %q, want %q", *auth, tc.want)
-			}
-		})
-	}
-
-	t.Run("404", func(t *testing.T) {
-		attestationServer(t, http.StatusNotFound, nil)
-		_, err := fetchAttestations(ctx, provenanceFixtureName, digest)
-		wantErrContains(t, err, "no attestation for "+provenanceFixtureName)
-	})
-	t.Run("empty list", func(t *testing.T) {
-		attestationServer(t, http.StatusOK, []byte(`{"attestations":[]}`))
-		_, err := fetchAttestations(ctx, provenanceFixtureName, digest)
-		wantErrContains(t, err, "no attestation for "+provenanceFixtureName)
-	})
-	t.Run("500", func(t *testing.T) {
-		attestationServer(t, http.StatusInternalServerError, nil)
-		_, err := fetchAttestations(ctx, provenanceFixtureName, digest)
-		wantErrContains(t, err, "GitHub attestation API answered 500 Internal Server Error for "+provenanceFixtureName)
-	})
-	t.Run("bundle_url only", func(t *testing.T) {
-		attestationServer(t, http.StatusOK, []byte(`{"attestations":[{"bundle":null,"bundle_url":"x"}]}`))
-		_, err := fetchAttestations(ctx, provenanceFixtureName, digest)
-		wantErrContains(t, err, "attestation for "+provenanceFixtureName+" has no inline bundle")
-	})
-	t.Run("closed server", func(t *testing.T) {
-		srv, _ := attestationServer(t, http.StatusOK, fixture)
-		srv.Close()
-		_, err := fetchAttestations(ctx, provenanceFixtureName, digest)
-		wantErrContains(t, err, "could not reach the GitHub attestation API")
-		wantErrContains(t, err, srv.URL)
-	})
-}
-
+// The bundle comes from the release's provenance asset, on the release download host.
 func TestCheckProvenanceEndToEnd(t *testing.T) {
-	fixture, err := os.ReadFile("testdata/provenance/agentop_v0.9.5_darwin_arm64.attestations.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, tm, digest := provenanceFixture(t)
-	attestationServer(t, http.StatusOK, fixture)
+	bundles, tm, digest := provenanceFixture(t)
+	// The action writes the bundle as one JSON line; keep its newline.
+	releaseServer(t, "v0.9.5", map[string][]byte{provenanceAsset: append(bundles[0], '\n')})
 	old := provenanceTrustedMaterial
 	t.Cleanup(func() { provenanceTrustedMaterial = old })
 	provenanceTrustedMaterial = func() (root.TrustedMaterial, error) { return tm, nil }
@@ -218,10 +136,34 @@ func TestCheckProvenanceEndToEnd(t *testing.T) {
 	if err := checkProvenance(ctx, provenanceFixtureName, digest, "v0.9.5"); err != nil {
 		t.Fatal(err)
 	}
-	wantErrContains(t, checkProvenance(ctx, provenanceFixtureName, digest, "v0.9.6"), "refs/tags/v0.9.6")
+	wrong := append([]byte(nil), digest...)
+	wrong[0] ^= 1
+	wantErrContains(t, checkProvenance(ctx, provenanceFixtureName, wrong, "v0.9.5"), "provenance of "+provenanceFixtureName)
 
 	provenanceTrustedMaterial = func() (root.TrustedMaterial, error) { return nil, errors.New("tuf down") }
 	wantErrContains(t, checkProvenance(ctx, provenanceFixtureName, digest, "v0.9.5"), "Sigstore trusted root")
+}
+
+// A release without the provenance asset fails, with no fallback to the attestation API.
+func TestCheckProvenanceMissingAsset(t *testing.T) {
+	_, _, digest := provenanceFixture(t)
+	releaseServer(t, "v0.9.5", map[string][]byte{})
+	old := provenanceTrustedMaterial
+	t.Cleanup(func() { provenanceTrustedMaterial = old })
+	provenanceTrustedMaterial = func() (root.TrustedMaterial, error) {
+		t.Error("trusted root loaded with no bundle to check")
+		return nil, errors.New("not here")
+	}
+	err := checkProvenance(context.Background(), provenanceFixtureName, digest, "v0.9.5")
+	wantErrContains(t, err, "download failed: "+provenanceAsset+": 404")
+	wantErrContains(t, err, "install.sh one-liner and --ref=v0.9.5")
+}
+
+// The bundle download has a size limit of 1 MiB. A fixed size, so a changed limit fails.
+func TestCheckProvenanceOversizedAsset(t *testing.T) {
+	_, _, digest := provenanceFixture(t)
+	releaseServer(t, "v0.9.5", map[string][]byte{provenanceAsset: make([]byte, 1<<20+1)})
+	wantErrContains(t, checkProvenance(context.Background(), provenanceFixtureName, digest, "v0.9.5"), "larger than")
 }
 
 // A TUF server that accepts the connection and never answers must not hang the update.
@@ -250,43 +192,4 @@ func TestProvenanceWrongPredicateType(t *testing.T) {
 	t.Cleanup(func() { slsaProvenanceV1 = old })
 	slsaProvenanceV1 = "https://spdx.dev/Document/v2.3"
 	wantErrContains(t, verifyBundles(provenanceFixtureName, bundles, digest, releaseProvenance("v0.9.5"), tm), "attestation is not SLSA build provenance v1")
-}
-
-func TestFetchAttestationsSkipsURLOnlyEntries(t *testing.T) {
-	fixture, err := os.ReadFile("testdata/provenance/agentop_v0.9.5_darwin_arm64.attestations.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body struct {
-		Attestations []json.RawMessage `json:"attestations"`
-	}
-	if err := json.Unmarshal(fixture, &body); err != nil {
-		t.Fatal(err)
-	}
-	mixed := []byte(`{"attestations":[{"bundle":null,"bundle_url":"x"},` + string(body.Attestations[0]) + `]}`)
-	attestationServer(t, http.StatusOK, mixed)
-	_, _, digest := provenanceFixture(t)
-	got, err := fetchAttestations(context.Background(), provenanceFixtureName, digest)
-	if err != nil || len(got) != 1 {
-		t.Fatalf("got %d bundles, %v; want the 1 inline bundle", len(got), err)
-	}
-}
-
-func TestFetchAttestationsHints(t *testing.T) {
-	_, _, digest := provenanceFixture(t)
-	for _, tc := range []struct {
-		status int
-		token  string
-		want   string
-	}{
-		{http.StatusUnauthorized, "stale", "refresh it, or unset it"},
-		{http.StatusForbidden, "", "set GH_TOKEN to raise it"},
-		{http.StatusTooManyRequests, "", "set GH_TOKEN to raise it"},
-	} {
-		t.Setenv("GH_TOKEN", tc.token)
-		t.Setenv("GITHUB_TOKEN", "")
-		attestationServer(t, tc.status, nil)
-		_, err := fetchAttestations(context.Background(), provenanceFixtureName, digest)
-		wantErrContains(t, err, tc.want)
-	}
 }

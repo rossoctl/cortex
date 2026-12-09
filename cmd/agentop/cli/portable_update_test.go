@@ -698,12 +698,8 @@ func TestPortableUpdateCheck_TheServePathVerifiesInMemoryAndRestartsTheNewBinary
 // TestCheckProvenance_TheInMemoryMarkPicksTheInMemoryLoader. checkProvenance takes the
 // cache decision from its context (withProvenanceInMemory), never from a package variable.
 func TestCheckProvenance_TheInMemoryMarkPicksTheInMemoryLoader(t *testing.T) {
-	fixture, err := os.ReadFile("testdata/provenance/agentop_v0.9.5_darwin_arm64.attestations.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, tm, digest := provenanceFixture(t)
-	attestationServer(t, http.StatusOK, fixture)
+	bundles, tm, digest := provenanceFixture(t)
+	releaseServer(t, "v0.9.5", map[string][]byte{provenanceAsset: bundles[0]})
 	prevDisk, prevMem := provenanceTrustedMaterial, provenanceTrustedMaterialInMemory
 	t.Cleanup(func() { provenanceTrustedMaterial, provenanceTrustedMaterialInMemory = prevDisk, prevMem })
 	var used []string
