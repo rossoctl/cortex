@@ -2448,3 +2448,50 @@ func TestUninstallLeavesACodexOffCortexAloneWhenEveryKeyChanged(t *testing.T) {
 		t.Errorf("the consent line promised a restart that does not happen:\n%s", out)
 	}
 }
+
+// uninstall run by a Codex turn leaves the app-server running, since its restart would
+// wait for that turn, and names the restart under Left behind (#1530). The file is still
+// unrouted and the updater still stopped. The consent row promises no restart.
+func TestUninstallFromInsideACodexTurnLeavesTheAppServerToTheUser(t *testing.T) {
+	sc := newUninstallScene(t)
+	sc.setUp(t)
+	f := runningCodex()
+	envPath := codexEnabledIn(t, sc, f)
+	t.Setenv("CODEX_THREAD_ID", "019a-thread")
+	code, out := sc.uninstall(t, "--yes")
+	wantLines(t, code, 1, out, markLine("!", "unrouted")+"Codex no longer goes through Cortex\n",
+		"    Codex's app-server (pid 4101), not restarted because Codex runs this uninstall, so it may still have "+
+			"Cortex's proxy — restart it from a terminal: "+codexDaemonRestartCmd+"\n")
+	if !slices.Equal(f.steps, []string{"stop-updater"}) {
+		t.Errorf("the daemon saw %v, want the updater stopped and no restart", f.steps)
+	}
+	if row := consentRow(out, "unroute"); !strings.HasSuffix(row, "~/.codex/.env · Codex runs this, so its app-server is left for you to restart") {
+		t.Errorf("the consent row is %q:\n%s", row, out)
+	}
+	if got := readCodexEnv(t, envPath); len(got) != 0 {
+		t.Errorf("Cortex's values survived the unroute: %v", got)
+	}
+}
+
+// uninstall run by an OpenCode session leaves OpenCode's service environment alone, since
+// changing it stops the service with that session and the uninstall, and names the lines
+// that finish it from a terminal once cortex is gone (#1530). Its CA path points into
+// ~/.cortex, so --purge keeps that.
+func TestUninstallFromInsideAnOpenCodeSessionLeavesOpenCodeToTheUser(t *testing.T) {
+	sc := newUninstallScene(t)
+	sc.setUp(t)
+	f := openCodeEnabled(t, sc, true)
+	before := maps.Clone(f.env)
+	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
+	code, out := sc.uninstall(t, "--yes", "--purge")
+	wantLines(t, code, 1, out,
+		markLine("!", "unrouted")+"kept Cortex's values in OpenCode's service environment: OpenCode runs this uninstall, "+
+			"and changing that environment stops OpenCode's service, with this session and this uninstall\n",
+		fakeOpenCodePath+" service unset env HTTPS_PROXY\n")
+	if w := f.writes(); len(w) != 0 || f.restarts() != 0 || !maps.Equal(f.env, before) {
+		t.Errorf("changed the service environment %v and restarted it %d times, want neither", w, f.restarts())
+	}
+	if _, err := os.Stat(filepath.Join(sc.home, ".cortex")); err != nil {
+		t.Errorf("--purge deleted ~/.cortex while OpenCode's service environment still names its CA: %v", err)
+	}
+}

@@ -732,13 +732,38 @@ func planUnrouteOpenCode(env *setupEnv) (removal, bool) {
 	if (planErr != nil && !fileExists(state)) || (planErr == nil && len(pl.present) == 0) {
 		return removal{}, false
 	}
+	cli := env.shellPath(bin)
+	if openCodeCannotChangeFromInside(bin) {
+		// Changing the service environment would stop the service, and this session and
+		// this uninstall with it (#1530), so the row is left to the user, with the lines
+		// that finish it from a terminal once cortex is gone.
+		needs := ""
+		for _, k := range pl.present {
+			if pathUnder(env.cortexDir, pl.env[k]) {
+				needs = "OpenCode's service environment, which uninstall leaves for you to change, still points into it"
+				break
+			}
+		}
+		if planErr != nil {
+			needs = "OpenCode's service environment, which could not be read, may still point into it"
+		}
+		return removal{
+			label: "unrouted",
+			keep: &kept{
+				what: "Cortex's values in OpenCode's service environment",
+				why:  "OpenCode runs this uninstall, and changing that environment stops OpenCode's service, with this session and this uninstall",
+				left: "Cortex's values in OpenCode's service environment",
+				fix:  strings.Split(openCodeByHand(env, cli, pl, planErr == nil, state), "\n"),
+			},
+			needsCortexDir: needs,
+		}, true
+	}
 	where := "OpenCode's service environment"
 	if svc, err := probeOpenCodeService(bin); err != nil {
 		where += " · stops the service if it runs, interrupting its sessions"
 	} else if svc.Running {
 		where += " · restarts the service, interrupting its sessions"
 	}
-	cli := env.shellPath(bin)
 	return removal{
 		label: "unrouted",
 		item:  checklist.Item{Verb: "unroute", What: "OpenCode", Where: where},
@@ -954,7 +979,12 @@ func unrouteCodex(env *setupEnv, envPath, state string, want map[string]string) 
 	}
 	changed := len(pl.present) > 0
 	if _, restart := codexSettles(checkCodexProcs(codexHome, cortexProxy, false), changed); planErr == nil && restart {
-		where += " · restarts its app-server, interrupting running turns"
+		if codexRunsThis() {
+			// settleCodexProcs leaves it running, and the row names its restart (#1530).
+			where += " · Codex runs this, so its app-server is left for you to restart"
+		} else {
+			where += " · restarts its app-server, interrupting running turns"
+		}
 	}
 	fix := remedy{byHand: codexByHand(env, envPath, keys)}
 	if planErr == nil {
@@ -1112,10 +1142,14 @@ func codexNeedsCortexDir(env *setupEnv, envPath, state string, f *codexEnvFile, 
 // reused pid is never given a kill command.
 func codexProcsLeft(p codexProcs, restartCmd string) []string {
 	var left []string
-	switch p.daemonState {
-	case codexNotRestarted:
+	switch {
+	case p.restartSkipped:
+		// Not restarted from inside a Codex turn, which the restart would wait for (#1530).
+		left = append(left, fmt.Sprintf("Codex's app-server (pid %d), not restarted because Codex runs this uninstall, "+
+			"so it may still have Cortex's proxy — restart it from a terminal: %s", p.daemon.PID, restartCmd))
+	case p.daemonState == codexNotRestarted:
 		left = append(left, "Codex's app-server, which may still use Cortex's proxy — restart it: "+restartCmd)
-	case codexDisagrees:
+	case p.daemonState == codexDisagrees:
 		// Restarted, or left alone in a file nothing changed in, and still on Cortex's
 		// proxy, which then reached it from somewhere other than the dotenv file.
 		left = append(left, fmt.Sprintf("Codex's app-server (pid %d), which still has Cortex's proxy from the environment it started in — "+

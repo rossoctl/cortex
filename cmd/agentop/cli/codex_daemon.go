@@ -409,17 +409,48 @@ func isCodexKey(k string) bool {
 }
 
 // noteCodexDaemonRestart is said before enable or disable asks, when a daemon is running:
-// applying the change restarts it. With none running, the next codex starts one with the
-// new file, so there is nothing to say.
+// applying the change restarts it, unless Codex runs this command (codexRunsThis). With
+// none running, the next codex starts one with the new file, so there is nothing to say.
 func noteCodexDaemonRestart(codexHome string, stdout io.Writer) {
 	d, ok := runningCodexDaemon(codexHome)
 	if !ok {
+		return
+	}
+	if codexRunsThis() {
+		fmt.Fprintf(stdout, "Codex's background app-server is running (pid %d%s).\n"+
+			"  Codex runs this command, so applying this does not restart it: you restart it afterwards.\n",
+			d.PID, startedSuffix(d))
 		return
 	}
 	fmt.Fprintf(stdout, "Codex's background app-server is running (pid %d%s).\n"+
 		"  Applying this restarts it: Codex turns already running get up to its shutdown grace\n"+
 		"  (a minute by default) to finish, and open Codex windows reconnect.\n",
 		d.PID, startedSuffix(d))
+}
+
+// codexTurnEnv is what Codex puts in the environment of every command it runs for a turn
+// (codex-rs/core/src/exec_env.rs and protocol/src/shell_environment.rs): CODEX_THREAD_ID
+// whatever the shell environment policy says, and the other two beside it.
+var codexTurnEnv = []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID"}
+
+// codexRunsThis reports whether a Codex turn runs this process: one of codexTurnEnv is set,
+// and a child inherits it. Restarting Codex's app-server then waits for that turn, which
+// waits for this process, until Codex stops the app-server by force at the end of its
+// shutdown grace, this process perhaps with it (#1530). A terminal the user opens has none
+// of them.
+//
+// IT DOES NOT SAY WHICH CODEX HOME RUNS THE TURN, so every Codex restart is skipped while it
+// is true, one for another home included, and so is one from a process that inherited the
+// variables but runs outside the turn, such as a tmux session an agent opened. Wrong that
+// way, it leaves the user one command to run. Wrong the other way, it would cost Codex up
+// to five minutes and maybe its app-server.
+func codexRunsThis() bool {
+	for _, k := range codexTurnEnv {
+		if os.Getenv(k) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func startedSuffix(d codexDaemon) string {
@@ -455,6 +486,7 @@ type codexProcs struct {
 	daemon, updater           codexDaemon // the process each state is about, when one runs
 	daemonState, updaterState codexProcState
 	restarted                 bool  // settleCodexProcs restarted the app-server
+	restartSkipped            bool  // it left a running app-server alone because Codex runs this process
 	restartErr, stopErr       error // why that restart, or the updater's stop, failed
 }
 
@@ -523,9 +555,17 @@ func codexSettles(p codexProcs, changed bool) (stop, restart bool) {
 //
 // A failed stop or restart is not the caller's failure: the file holds the change, and the
 // states say what still has the old routing.
+//
+// When Codex runs this process (codexRunsThis), the app-server is not restarted: the
+// restart would wait for the turn that waits for this process (#1530). The updater is still
+// stopped, since that touches no turn, and the callers name the restart the user runs.
 func settleCodexProcs(codexHome, cortexProxy string, want map[string]string, configured, changed bool, progress io.Writer) codexProcs {
 	was := checkCodexProcs(codexHome, cortexProxy, configured)
 	stop, restart := codexSettles(was, changed)
+	skipped := restart && codexRunsThis()
+	if skipped {
+		restart = false
+	}
 	var stopErr, restartErr error
 	if stop {
 		stopErr = codexStopUpdater(codexHome)
@@ -538,6 +578,7 @@ func settleCodexProcs(codexHome, cortexProxy string, want map[string]string, con
 	}
 	p := checkCodexProcs(codexHome, cortexProxy, configured)
 	p.restarted, p.restartErr, p.stopErr = restart && restartErr == nil, restartErr, stopErr
+	p.restartSkipped = skipped
 	switch {
 	case restartErr != nil:
 		p.daemon, p.daemonState = was.daemon, codexNotRestarted
@@ -598,6 +639,11 @@ func printCodexProcs(p codexProcs, configured bool, codexHome string, stdout, st
 		fmt.Fprintf(stderr, "cortex: could not restart Codex's background app-server (%v).\n"+
 			"  It may still be running with its old settings. To apply the change now:\n"+
 			"    %s\n", p.restartErr, restartCmd)
+	case p.restartSkipped:
+		fmt.Fprintf(stdout, "Codex runs this command, so cortex did not restart Codex's background app-server (pid %d):\n"+
+			"  the restart would wait for this turn, and this turn waits for the restart. To apply the change,\n"+
+			"  run this in a terminal:\n"+
+			"    %s\n", d.PID, restartCmd)
 	case !p.restarted:
 	case p.daemonState == codexGone:
 		fmt.Fprintln(stdout, "Codex's background app-server was restarted, but is not running now. "+

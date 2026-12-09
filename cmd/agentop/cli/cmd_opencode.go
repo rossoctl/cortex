@@ -301,6 +301,37 @@ func openCodeApplyOrder(keys []string) []string {
 	return append(ca, proxy...)
 }
 
+// openCodeRunsThis reports whether an OpenCode session runs this process. OpenCode's shell
+// tool puts OPENCODE_SESSION_ID in the environment of every command it runs
+// (packages/core/src/tool/plugin/shell.ts), and a child inherits it. OpenCode's own
+// terminal does not set it.
+func openCodeRunsThis() bool { return os.Getenv("OPENCODE_SESSION_ID") != "" }
+
+// openCodeCannotChangeFromInside reports whether a change to OpenCode's service
+// environment would end the session that runs this process. OpenCode's CLI stops a running
+// service on every set env and unset env (cli-rs: Local.edit, Edit::stops_service), with its
+// processes, and a session's commands are among them (#1530). So this is true while an
+// OpenCode session runs this process and the service runs, or may: a probe that fails says
+// nothing either way. With the service stopped, the CLI stops nothing.
+func openCodeCannotChangeFromInside(bin string) bool {
+	if !openCodeRunsThis() {
+		return false
+	}
+	svc, err := probeOpenCodeService(bin)
+	return err != nil || svc.Running
+}
+
+// refuseOpenCodeFromInside is enable's and disable's refusal when
+// openCodeCannotChangeFromInside: nothing is changed, and the command to run from a
+// terminal is named.
+func refuseOpenCodeFromInside(cmd string, stderr io.Writer) int {
+	fmt.Fprintf(stderr, "cortex: OpenCode runs this command, so it changes nothing. OpenCode stops its background service\n"+
+		"  to change the service's environment, and that would also stop this session and this command.\n"+
+		"  Run it in a terminal:\n"+
+		"    %s\n", cmd)
+	return 1
+}
+
 // openCodeStoppedMidway is said after a change that failed part way, when the service was
 // running before it: the writes that succeeded stop it, an open OpenCode may have started
 // it again, and agentop does not restart it with its environment half changed or probe it.
@@ -316,6 +347,9 @@ func openCodeEnable(bin, cortexCfgPath, statePath string, yes bool, stdout, stde
 		fmt.Fprintln(stdout, "Already enabled: OpenCode's service environment routes it through Cortex.")
 		reportOpenCodeService(bin, pl.want[envProxy], true, false, stdout)
 		return 0
+	}
+	if openCodeCannotChangeFromInside(bin) {
+		return refuseOpenCodeFromInside("cortex configure opencode enable", stderr)
 	}
 	// Where claude-code prints it, and for its reason: the go and gh the service runs
 	// read SSL_CERT_FILE no more than Claude Code's do. See darwinGoNote.
@@ -452,6 +486,9 @@ func openCodeDisable(bin, cortexCfgPath, statePath string, yes bool, stdout, std
 	}
 	if len(pl.present) == 0 {
 		return 0
+	}
+	if openCodeCannotChangeFromInside(bin) {
+		return refuseOpenCodeFromInside("cortex configure opencode disable", stderr)
 	}
 	wasRunning := noteOpenCodeServiceRestarts(bin, stdout)
 	fmt.Fprintln(stdout)

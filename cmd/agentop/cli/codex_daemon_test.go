@@ -55,6 +55,11 @@ type fakeCodexDaemon struct {
 // and a real process with one of them would otherwise be the one inspected.
 func stubCodexDaemon(t *testing.T, codexHome string, f *fakeCodexDaemon) {
 	t.Helper()
+	// Not run by a Codex turn, whatever runs the tests: codexRunsThis would skip every
+	// restart. A test that wants one sets it again after this.
+	for _, k := range codexTurnEnv {
+		t.Setenv(k, "")
+	}
 	alive, environ, restart, stop, started := codexDaemonAlive, codexEnviron, codexRestartDaemon, codexStopUpdater, codexProcStarted
 	t.Cleanup(func() {
 		codexDaemonAlive, codexEnviron, codexRestartDaemon, codexStopUpdater, codexProcStarted = alive, environ, restart, stop, started
@@ -1065,4 +1070,69 @@ func TestCodexEnable_PrintsTheRestartForItsCodexHome(t *testing.T) {
 	}
 	want := codexHomeEnv + "=" + shellQuote(filepath.Dir(envPath)) + " " + codexDaemonRestartCmd
 	wantAll(t, "enable output", out.String(), "running with its old settings", want)
+}
+
+// A Codex turn that runs enable or disable would wait for its own app-server's restart,
+// and the restart for the turn, so neither restarts the app-server. The file is still
+// written, the updater still stopped, and the restart to run in a terminal named (#1530).
+// Each of the three variables Codex sets is enough: written out, not read from
+// codexTurnEnv, so the test pins them.
+func TestCodexChange_FromInsideACodexTurnDoesNotRestartTheAppServer(t *testing.T) {
+	for _, key := range []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID"} {
+		for _, enable := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/enable=%v", key, enable), func(t *testing.T) {
+				envPath, cfgPath := codexFixture(t, "")
+				statePath := filepath.Join(filepath.Dir(envPath), "state.json")
+				if !enable {
+					enableCodex(t, envPath, cfgPath)
+				}
+				f := &fakeCodexDaemon{pid: 5613, env: offCortex, newPID: 7001, updaterPID: 5600, updaterEnv: offCortex}
+				if !enable {
+					f.env, f.updaterEnv = onCortex, onCortex
+				}
+				stubCodexDaemon(t, filepath.Dir(envPath), f)
+				t.Setenv(key, "019a-thread")
+				var out, errb bytes.Buffer
+				code := 0
+				if enable {
+					code = codexEnable(envPath, cfgPath, statePath, true, &out, &errb)
+				} else {
+					code = codexDisable(envPath, statePath, true, &out, &errb)
+				}
+				if code != 0 {
+					t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+				}
+				if !slices.Equal(f.steps, []string{"stop-updater"}) {
+					t.Errorf("the daemon saw %v, want the updater stopped and no restart", f.steps)
+				}
+				wantAll(t, "output", out.String(),
+					"Codex runs this command, so applying this does not restart it",
+					"Codex runs this command, so cortex did not restart Codex's background app-server (pid 5613)",
+					codexRestartCmdHere(filepath.Dir(envPath)))
+				want := 0
+				if enable {
+					want = len(codexKeys)
+				}
+				if got := readCodexEnv(t, envPath); len(got) != want {
+					t.Errorf("the file holds %v, want %d of Cortex's values: the change is written either way", got, want)
+				}
+			})
+		}
+	}
+}
+
+// Another agent's variables do not count: OpenCode running cortex configure codex enable
+// waits on no Codex turn, so Codex's app-server is restarted as usual.
+func TestCodexEnable_RestartsWhenAnotherAgentRunsIt(t *testing.T) {
+	envPath, cfgPath := codexFixture(t, "")
+	f := &fakeCodexDaemon{pid: 5613, env: offCortex, newPID: 7001, newEnv: onCortex}
+	stubCodexDaemon(t, filepath.Dir(envPath), f)
+	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
+	var out, errb bytes.Buffer
+	if code := codexEnable(envPath, cfgPath, filepath.Join(filepath.Dir(envPath), "state.json"), true, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !slices.Contains(f.steps, "restart") {
+		t.Errorf("the daemon saw %v, want a restart", f.steps)
+	}
 }
