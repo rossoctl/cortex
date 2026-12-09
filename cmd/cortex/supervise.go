@@ -51,9 +51,6 @@ const (
 	// superviseMaxDelay caps the backoff when the child keeps dying immediately, so a
 	// config that cannot start does not spin.
 	superviseMaxDelay = 30 * time.Second
-	// superviseHealthyRun is how long a child must survive for its run to count as
-	// healthy, resetting the backoff.
-	superviseHealthyRun = 10 * time.Second
 	// superviseBlockedMaxDelay replaces superviseMaxDelay as the ceiling once the child
 	// has failed to bind an address several times running. Nothing the supervisor does
 	// frees an address somebody else holds, so retrying every 30s only writes the same
@@ -66,6 +63,10 @@ const (
 	// that a genuinely held address slows down inside a minute.
 	superviseBlockedEscalate = 3
 )
+
+// superviseHealthyRun is how long a child must survive for its run to count as
+// healthy, resetting the backoff. A var so that tests can make a run healthy at once.
+var superviseHealthyRun = 10 * time.Second
 
 // superviseRestartDelay is the pause after a child exits before starting another. A var
 // so that the supervisor the restart tests run retries at once.
@@ -186,6 +187,7 @@ type childSpec struct {
 	stdinPipe    bool     // the supervisor keeps the write end; closing it stops the child
 	fallback     *fallbackServer
 	fallbackAddr string // cortex only, with fallback
+	configPath   string // cortex only: the config the child reads, for the down cause
 	wantVersion  string // when set, the child starts only if `path --version` reports it
 }
 
@@ -281,13 +283,21 @@ func runSupervisor(flagName string) error {
 	// is opened here because nothing is serving yet, and closed before every start. See
 	// fallback.go. It deliberately does not cover `agentop service stop`: that stops
 	// this supervisor too, and that path already warns, having been asked for.
+	//
+	// After a failed start the 502 names the cause and the escape command. The
+	// supervisor also writes the cause to ~/.cortex/proxy-down.txt and sends an OS
+	// notification when the proxy stays down (downcause.go).
 	fallback := &fallbackServer{}
 	fallbackAddr := supervisorForwardAddr(cfg)
 	fallback.open(fallbackAddr)
 	defer fallback.close()
+	// A stopped service leaves no old cause for `cortex doctor`.
+	if dir, err := defaultCortexDir(); err == nil {
+		defer removeDownFile(dir)
+	}
 
 	specs := supervisorChildren(cfg, configPath, self, args, writeGatewayFiles)
-	specs[0].fallback, specs[0].fallbackAddr = fallback, fallbackAddr
+	specs[0].fallback, specs[0].fallbackAddr, specs[0].configPath = fallback, fallbackAddr, configPath
 
 	// Each child stops at the same time, so the whole stop stays inside launchd's 5s.
 	stop := make(chan struct{})
@@ -318,6 +328,10 @@ func superviseChild(spec childSpec, stop <-chan struct{}) error {
 	log := slog.With("child", spec.name)
 	policy := &restartPolicy{delay: superviseRestartDelay}
 	startFailing := false
+	var down *downState
+	if spec.name == cortexChild {
+		down = newDownState()
+	}
 	for {
 		// Hand the address to the child. Nothing else frees it, so this is what lets the
 		// child bind at all.
@@ -328,6 +342,15 @@ func superviseChild(spec childSpec, stop <-chan struct{}) error {
 		cmd := exec.Command(spec.path, spec.args...) //nolint:gosec // our own binaries, filtered args
 		cmd.Env = spec.env
 		cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, nil
+		var lastLine *lastLineWriter
+		if down != nil {
+			// The child's last stderr line is its fatal error, for the down cause. The
+			// tee makes Wait also wait for the stderr pipe. A grandchild can keep that
+			// pipe open, so WaitDelay stops the wait.
+			lastLine = &lastLineWriter{}
+			cmd.Stderr = io.MultiWriter(os.Stderr, lastLine)
+			cmd.WaitDelay = superviseStopGrace
+		}
 		// The write end is close-on-exec, so only this process holds it, and the kernel
 		// closes it however this process exits, SIGKILL included.
 		var stdin io.Closer
@@ -404,6 +427,10 @@ func superviseChild(spec childSpec, stop <-chan struct{}) error {
 				if policy.healthy() {
 					log.Info("supervisor: the proxy is up; the address it could not bind is free again")
 				}
+				if down != nil {
+					down.up(spec)
+				}
+				superviseEvent("healthy")
 
 			case werr = <-done:
 				healthy.Stop()
@@ -440,6 +467,10 @@ func superviseChild(spec childSpec, stop <-chan struct{}) error {
 		}
 		restarting("supervisor: child exited; restarting",
 			"ran", ran.Round(time.Millisecond), "err", werr, "restart_in", note.delay)
+		if down != nil && !wasHealthy {
+			down.down(spec, werr, lastLine.Line())
+		}
+		superviseEvent("exited")
 
 		select {
 		case <-stop:

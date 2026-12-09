@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
 	"github.com/rossoctl/cortex/core/config"
 )
 
@@ -124,9 +125,12 @@ func supervisorForwardAddr(cfg *config.Config) string {
 //
 // The body is one line with no trailing newline. Claude Code wraps it in framing of its
 // own, and a trailing newline landed a stray "." on a line by itself.
+//
+// These two strings are the answer before the first failed start. After a failed start
+// the answer is the cause and the escape command (downcause.go).
 const (
 	fallbackReason = "Cortex proxy is not serving"
-	fallbackBody   = "Cortex is routed in this environment (HTTPS_PROXY) but is not serving — run: cortex service start"
+	fallbackBody   = "Cortex is routed in this environment (HTTPS_PROXY) but is not serving. Run: cortex doctor, or " + cli.EscapeHint
 )
 
 // fallbackIOTimeout bounds a connection the fallback is answering. Without it a client
@@ -146,20 +150,43 @@ const fallbackDrainTimeout = 250 * time.Millisecond
 // diagnostic. 8 KiB is well past any real request line.
 const fallbackMaxRequestLine = 8 << 10
 
-var fallbackRefusal = []byte("HTTP/1.1 502 " + fallbackReason + "\r\n" +
-	"Content-Type: text/plain; charset=utf-8\r\n" +
-	"Content-Length: " + strconv.Itoa(len(fallbackBody)) + "\r\n" +
-	"Connection: close\r\n" +
-	"Proxy-Connection: close\r\n" +
-	"\r\n" + fallbackBody)
+// refusalFor is the 502 for cause c, or the default answer when c is nil.
+func refusalFor(c *downCause) []byte {
+	reason, body := fallbackReason, fallbackBody
+	if c != nil {
+		reason, body = c.reason, c.body
+	}
+	return []byte("HTTP/1.1 502 " + reason + "\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n" +
+		"Connection: close\r\n" +
+		"Proxy-Connection: close\r\n" +
+		"\r\n" + body)
+}
 
-// fallbackServer answers every connection with fallbackRefusal. The supervisor holds it
+// fallbackServer answers every connection with refusalFor its current cause. The supervisor holds it
 // open only while no child is serving, so in steady state it is closed and a healthy
 // install is unchanged: no extra hop, no second process, no new port.
 type fallbackServer struct {
 	mu                sync.Mutex
 	ln                net.Listener
-	warnedBindFailure bool // true once a bind failure has been logged at WARN
+	warnedBindFailure bool       // true once a bind failure has been logged at WARN
+	cause             *downCause // nil until a start fails; the supervisor sets it
+}
+
+// setCause sets the cause that the next answers give. nil gives the default answer.
+func (f *fallbackServer) setCause(c *downCause) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cause = c
+}
+
+// refusal is the answer for the current cause.
+func (f *fallbackServer) refusal() []byte {
+	f.mu.Lock()
+	c := f.cause
+	f.mu.Unlock()
+	return refusalFor(c)
 }
 
 // open binds addr and starts answering. A bind that fails is logged and otherwise
@@ -244,7 +271,7 @@ func (f *fallbackServer) serve(ln net.Listener) {
 		if err != nil {
 			return // closed, which is the normal way this ends
 		}
-		go refuse(c)
+		go refuse(c, f.refusal())
 	}
 }
 
@@ -253,7 +280,7 @@ func (f *fallbackServer) serve(ln net.Listener) {
 //
 // Logging is DEBUG per connection on purpose: clients retry, Claude Code three times
 // per request, so anything louder would fill the log while the proxy is down.
-func refuse(c net.Conn) {
+func refuse(c net.Conn, refusal []byte) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(fallbackIOTimeout))
 	line, err := bufio.NewReader(io.LimitReader(c, fallbackMaxRequestLine)).ReadString('\n')
@@ -262,7 +289,7 @@ func refuse(c net.Conn) {
 	}
 	slog.Debug("supervisor: refused a request while the proxy is not serving",
 		"request", requestLineForLog(line), "remote", c.RemoteAddr().String())
-	if _, err := c.Write(fallbackRefusal); err != nil {
+	if _, err := c.Write(refusal); err != nil {
 		return
 	}
 

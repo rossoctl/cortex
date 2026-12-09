@@ -119,7 +119,7 @@ func TestSupervisorForwardAddr_ResolvesTheAddressTheChildWillBind(t *testing.T) 
 // test noticing. Measured against real clients: Claude Code prints the body, Go's
 // net/http returns the reason phrase as the error, curl discards both.
 func TestFallbackRefusal_Bytes(t *testing.T) {
-	got := string(fallbackRefusal)
+	got := string(refusalFor(nil))
 	want := "HTTP/1.1 502 " + fallbackReason + "\r\n" +
 		"Content-Type: text/plain; charset=utf-8\r\n" +
 		"Content-Length: " + strconv.Itoa(len(fallbackBody)) + "\r\n" +
@@ -132,7 +132,11 @@ func TestFallbackRefusal_Bytes(t *testing.T) {
 	if strings.Contains(fallbackBody, "\n") {
 		t.Error("the body spans lines; a trailing newline renders as a stray '.' inside Claude Code's error framing")
 	}
-	if !strings.Contains(fallbackBody, "cortex service start") {
+}
+
+// Before the first failed start the body still names the escape.
+func TestFallback_DefaultBodyNamesEscape(t *testing.T) {
+	if !strings.Contains(fallbackBody, "cortex configure all disable") {
 		t.Error("the body does not name the command that fixes it, which is the whole point of it")
 	}
 }
@@ -331,7 +335,7 @@ func TestFallbackServer_UnterminatedRequestIsCappedNotAwaited(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := make([]byte, len(fallbackRefusal))
+	b := make([]byte, len(refusalFor(nil)))
 	if _, err := io.ReadFull(c, b); err != nil {
 		t.Fatalf("no refusal to an unterminated request: %v — the read waited for a newline that is not coming", err)
 	}
@@ -360,7 +364,7 @@ func TestFallbackServer_LogsNoQueryString(t *testing.T) {
 	}
 	// refuse logs before it writes, so having the response in hand means the log line is
 	// already in the buffer.
-	if _, err := io.ReadFull(c, make([]byte, len(fallbackRefusal))); err != nil {
+	if _, err := io.ReadFull(c, make([]byte, len(refusalFor(nil)))); err != nil {
 		t.Fatal(err)
 	}
 
