@@ -627,8 +627,8 @@ func (r praxisRig) supervise(t *testing.T) *child {
 }
 
 var (
-	idleChildPid   = regexp.MustCompile(`idle child pid (\d+)`)
-	fakeGatewayPid = regexp.MustCompile(`fake gateway pid (\d+)`)
+	idleChildPid   = regexp.MustCompile(`(?m)^idle child pid (\d+)`) // at line start: the supervisor log repeats the child's last line
+	fakeGatewayPid = regexp.MustCompile(`(?m)^fake gateway pid (\d+)`)
 )
 
 // pids waits until out holds at least n lines that re matches, and returns their pids.
