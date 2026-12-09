@@ -110,8 +110,9 @@ func replayable(pctx *pipeline.Context) bool {
 // only "/v1/responses" as the Responses API. On another Responses path the ping would carry
 // Chat Completions' max_tokens on a Responses body. Codex's chatgpt.com gateway,
 // /backend-api/codex/responses, is such a path, and that gateway may also need headers that
-// PingHeaders does not copy, such as chatgpt-account-id. A refused ping marks the held
-// credential dead, so such a request is not kept alive (#1365).
+// PingHeaders does not copy, such as chatgpt-account-id. A prefixed public path such as
+// /openai/v1/responses is another, which was kept alive with that malformed ping before #2449. A
+// refused ping marks the held credential dead, so such a request is not kept alive (#1365).
 //
 // TestRecordForSkipsCodexsChatGPTGateway fails if a library bump makes WireFor read Codex's path,
 // so lifting this is a decision. It needs a capture of what that gateway accepts, not only the

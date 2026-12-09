@@ -94,9 +94,13 @@ func TestRecordForMapsAFinishedRequest(t *testing.T) {
 // Responses body, and that gateway may need headers a ping does not copy (pingWireMatches). This
 // fails if a library bump makes the library read Codex's path, so that keeping it alive is a
 // decision, made with a capture of what the gateway accepts.
+//
+// A prefixed public path, /openai/v1/responses, is not kept alive either. It was before #2449,
+// with a ping built in the Chat Completions shape for the same reason (#2449 review).
 func TestRecordForSkipsCodexsChatGPTGateway(t *testing.T) {
 	pol := cachePolicy(cgconfig.CacheConfig{KeepAlive: true})
-	for path, want := range map[string]bool{"/v1/responses": true, "/backend-api/codex/responses": false} {
+	for path, want := range map[string]bool{"/v1/responses": true, "/backend-api/codex/responses": false,
+		"/openai/v1/responses": false} {
 		pctx := finishedPctx(200, pipeline.AgentRoleMain)
 		pctx.Path = path
 		pctx.Body = []byte(`{"model":"gpt-5.6","input":[{"type":"message","role":"user","content":"hi"}]}`)

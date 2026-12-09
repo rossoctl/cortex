@@ -211,6 +211,8 @@ func TestOnRequest_CompactsAResponsesBody(t *testing.T) {
 			sid := "s-responses-compaction-2277" + path
 			pctx := inferencePctx(path, body)
 			pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: sid}, sid
+			// As inference-parser records a body it read as a Responses request (actsOn).
+			pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "gpt-5.6"}
 			invokeReq(p, pctx)
 			if len(pctx.Body) >= len(body) {
 				t.Fatalf("Responses body not compacted: %d >= %d bytes", len(pctx.Body), len(body))
@@ -219,6 +221,22 @@ func TestOnRequest_CompactsAResponsesBody(t *testing.T) {
 				t.Fatal("compacted Responses body is not valid JSON")
 			}
 		})
+	}
+}
+
+// A path ending in /responses is a Responses request only once the inference parser has read its
+// body as one. CodeRabbit's case on #2449: a JSON body with a top-level tools array, on some other
+// such path, which the parser does not record. It reached the engine, whose toolfilter removed
+// Bash before the engine checked for input, and the altered body went upstream.
+func TestOnRequest_LeavesANonInferenceResponsesPathAlone(t *testing.T) {
+	p := configured(t, `{"engine":{"preset":"xhigh","components":{"toolfilter":{"remove":["Bash"]}}}}`)
+	p.cache.SetStartedAt(time.Now().Add(-2 * time.Hour).UnixMilli())
+	body := []byte(`{"tools":[{"name":"Bash"},{"name":"Read"}],"answers":["yes"]}`)
+	pctx := inferencePctx("/survey/responses", body) // no Extensions.Inference: the parser did not read it
+	pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: "s-survey-responses"}, "s-survey-responses"
+	invokeReq(p, pctx)
+	if pctx.BodyMutated() || !bytes.Equal(pctx.Body, body) {
+		t.Fatalf("a body the parser did not read as inference was changed:\n%s", pctx.Body)
 	}
 }
 

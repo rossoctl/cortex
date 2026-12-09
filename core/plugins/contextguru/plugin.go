@@ -746,7 +746,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// contract (agent/agent.go) is that a host removes them before it forwards a request. Deferred,
 	// so this call reads them first (agentall.IsClientCompaction reads x-context-guru-request-kind).
 	defer stripOwnHeaders(pctx)
-	if !p.gated(pctx.Path) {
+	if !p.actsOn(pctx) {
 		return cont
 	}
 	sid := sessionID(pctx)
@@ -1109,7 +1109,7 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 	if p.stopped.Load() {
 		return
 	}
-	if p.selfCall(pctx) || !p.gated(pctx.Path) {
+	if p.selfCall(pctx) || !p.actsOn(pctx) {
 		return
 	}
 	if sid != "" {
@@ -1195,6 +1195,20 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 		return bschemas.OpenAI, "responses"
 	}
 	return bschemas.OpenAI, ""
+}
+
+// actsOn reports whether the plugin acts on pctx: an inference path (gated) and, for the Responses
+// API, a body the inference parser read as a Responses request. gated matches a Responses path by
+// its ending, which is the parser's rule, and the parser then checks the body for `input`. This
+// plugin reads that check (pctx.Extensions.Inference) rather than repeating it. Without it, a JSON
+// body on any other path ending in /responses reached the engine, whose toolfilter edits a
+// top-level tools array before it checks for input (#2449 review). The parser has run by now: this
+// plugin requires it (RequiresAny), and body readers precede every mutator.
+func (p *ContextGuru) actsOn(pctx *pipeline.Context) bool {
+	if !p.gated(pctx.Path) {
+		return false
+	}
+	return !isResponsesPath(pctx.Path) || pctx.Extensions.Inference != nil
 }
 
 // isResponsesPath reports whether path is an OpenAI Responses-API endpoint, by the inference
