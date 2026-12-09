@@ -692,3 +692,90 @@ func TestExecTrust_ACACannotBeHadOffersNoStopForTheCortexAskedFor(t *testing.T) 
 		}
 	}
 }
+
+// fakeCAStats is a stats server for cfgPath that publishes wantFP as its CA fingerprint
+// and answers the CA path with body: what a proxy restarted between the two reads, or
+// something other than that Cortex on its port, would look like.
+func fakeCAStats(t *testing.T, cfgPath, wantFP string, body []byte) string {
+	t.Helper()
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/config":
+			raw, _ := json.Marshal(cfg)
+			_, _ = w.Write(redact.JSON(raw))
+		case observe.TLSBridgeCAFingerprintPath:
+			_, _ = w.Write([]byte(wantFP + "\n"))
+		case observe.TLSBridgeCAPath:
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/"
+}
+
+// A CA that does not match the published fingerprint is refused, and the error shows the
+// certificate the proxy returned: who it names, when it was made, and both fingerprints,
+// so the user can tell a restarted Cortex from something else answering on its port.
+func TestExecTrust_AMismatchedCAIsShownInTheError(t *testing.T) {
+	cfgPath, _ := sandboxedCA(t, genTestCA(t, "a CA"))
+	published := genTestCA(t, "the CA it publishes")
+	served := genTestCA(t, "some other CA")
+	stats := fakeCAStats(t, cfgPath, observe.CAFingerprint(published), served)
+	trustScene(t)
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA that does not match the published fingerprint")
+	}
+	msg := err.Error()
+	t.Logf("the error:\n%s", msg)
+	for _, want := range []string{
+		"does not match the fingerprint it publishes",
+		"Subject:  CN=some other CA",
+		"Created:  ",
+		"Expires:  ",
+		"Is a CA:  true",
+		"SHA-256:  " + observe.CAFingerprint(served),
+		"Expected: " + observe.CAFingerprint(published),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the error lacks %q:\n%s", want, msg)
+		}
+	}
+}
+
+// A CA path that answers with something other than a certificate is described by what it
+// returned, not by a certificate it does not have.
+func TestExecTrust_ANonCertificateIsDescribedInTheError(t *testing.T) {
+	cfgPath, _ := sandboxedCA(t, genTestCA(t, "a CA"))
+	stats := fakeCAStats(t, cfgPath, observe.CAFingerprint(genTestCA(t, "x")), []byte("<!doctype html><title>stats</title>"))
+	trustScene(t)
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA path that returned a web page")
+	}
+	msg := err.Error()
+	for _, want := range []string{"did not return a CA certificate", "HTTP 200", "bytes that are not a certificate", "<!doctype html>"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the error lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "Subject:") {
+		t.Errorf("the error describes a certificate that was not returned:\n%s", msg)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rossoctl/cortex/core/observe"
 	"github.com/rossoctl/cortex/core/peerproc"
@@ -289,14 +290,74 @@ func fetchBridgeCA(statsURL, wantFP string) ([]byte, error) {
 		return nil, err
 	}
 	if code != http.StatusOK || !isCertificatePEM(body) {
-		return nil, fmt.Errorf("the Cortex at %s did not return a CA certificate (it may predate "+
-			"that; update it)", statsURL)
+		return nil, &fetchedCAError{
+			reason: "did not return a CA certificate (it may predate that; update it)",
+			code:   code, body: body, cert: firstCertificate(body), wantFP: wantFP,
+		}
 	}
-	if observe.CAFingerprint(body) != wantFP {
-		return nil, fmt.Errorf("the CA the Cortex at %s returned does not match the fingerprint it "+
-			"publishes", statsURL)
+	if got := observe.CAFingerprint(body); got != wantFP {
+		return nil, &fetchedCAError{
+			reason: "returned a CA that does not match the fingerprint it publishes",
+			code:   code, body: body, cert: firstCertificate(body), gotFP: got, wantFP: wantFP,
+		}
 	}
 	return body, nil
+}
+
+// fetchedCAError is a CA the proxy answered with that exec will not trust, with what it
+// answered, so the error can show it (#2463): a mismatch with the published fingerprint is
+// either a proxy restarted between the two reads or something other than that Cortex on
+// its port, and which one is told by the certificate's subject and creation time.
+type fetchedCAError struct {
+	reason string
+	code   int
+	body   []byte
+	// cert is the first certificate in body, CA or not; nil when body holds none.
+	cert          *x509.Certificate
+	gotFP, wantFP string
+}
+
+// Error is the reason alone, worded to follow "the Cortex on <addr>".
+func (e *fetchedCAError) Error() string { return e.reason }
+
+// details are the lines that describe what the proxy returned.
+func (e *fetchedCAError) details() []string {
+	if e.cert == nil {
+		start := strings.TrimSpace(string(e.body[:min(len(e.body), 40)]))
+		var b strings.Builder
+		for _, r := range start {
+			if r < 0x20 || r > 0x7e {
+				r = '.'
+			}
+			b.WriteRune(r)
+		}
+		return []string{fmt.Sprintf("HTTP %d, %d bytes that are not a certificate, starting %q", e.code, len(e.body), b.String())}
+	}
+	c := e.cert
+	lines := []string{
+		"Subject:  " + c.Subject.String(),
+		"Issuer:   " + c.Issuer.String(),
+		fmt.Sprintf("Created:  %s (%s ago)", c.NotBefore.UTC().Format(time.RFC3339), time.Since(c.NotBefore).Round(time.Minute)),
+		"Expires:  " + c.NotAfter.UTC().Format(time.RFC3339),
+		fmt.Sprintf("Is a CA:  %t", c.IsCA),
+	}
+	if e.gotFP != "" {
+		lines = append(lines, "SHA-256:  "+e.gotFP, "Expected: "+e.wantFP+" (the fingerprint that Cortex publishes)")
+	}
+	return lines
+}
+
+// firstCertificate is the first certificate in b, or nil.
+func firstCertificate(b []byte) *x509.Certificate {
+	block, _ := pem.Decode(b)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil
+	}
+	return c
 }
 
 // isCertificatePEM reports whether b holds one CA certificate and nothing else.
@@ -422,6 +483,13 @@ func execCAError(caPath string, caErr error, statsURL string, cause error) error
 		"           or every HTTPS request it sends through Cortex fails.\n")
 	fmt.Fprintf(&b, "  Why not: %s cannot be read from here (%s), and the Cortex on %s %v.\n",
 		caPath, plainErr(caErr), addr, cause)
+	var fe *fetchedCAError
+	if errors.As(cause, &fe) {
+		b.WriteString("  It returned:\n")
+		for _, l := range fe.details() {
+			b.WriteString("           " + l + "\n")
+		}
+	}
 	var fixes []string
 	if portableBorrowedInstall {
 		fixes = append(fixes, portableSpellf("Start the portable Cortex you meant to use: run `cortex --portable` in its directory."))
