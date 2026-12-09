@@ -578,3 +578,61 @@ func TestConfigureAll_BobEditorWithAConfigThatDoesNotLoad(t *testing.T) {
 		})
 	}
 }
+
+// "all disable" picks Claude Code only when Cortex wrote some of its settings:
+// the ownership record names the file, or a managed value is Cortex's.
+func TestWiredAgents_ClaudeCodeOnlyWhenCortexWroteIt(t *testing.T) {
+	saved := configureFindOpenCode
+	configureFindOpenCode = func() (string, error) { return "", errors.New("no opencode in this test") }
+	t.Cleanup(func() { configureFindOpenCode = saved })
+	for _, v := range []string{bobShellEnvVar, piShellEnvVar} {
+		t.Setenv(v, "")
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(piAgentDirEnv, "")
+	t.Setenv(codexHomeEnv, "")
+	const foreign = `{"env": {"NODE_EXTRA_CA_CERTS": "/etc/ssl/corp-root.pem", "HTTPS_PROXY": "http://proxy.corp.example:3128"}}`
+	for _, tc := range []struct {
+		name, settings string
+		record         bool
+		want           bool
+	}{
+		{"foreign values, no record", foreign, false, false},
+		{"foreign values, a record for this file", foreign, true, true},
+		{"a Cortex proxy, no record", `{"env": {"HTTPS_PROXY": "http://127.0.0.1:47600"}}`, false, true},
+		{"a Cortex CA, no record", `{"env": {"NODE_EXTRA_CA_CERTS": "/u/.cortex/ca/ca.crt"}}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testhome.Set(t, home)
+			t.Setenv("SHELL", "/bin/zsh")
+			settings := filepath.Join(home, settingsRel)
+			writeHomeFile(t, settings, tc.settings)
+			if tc.record {
+				if err := writeState(filepath.Join(home, stateRel), managedState{Settings: settings, Prior: map[string]*string{}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := slices.Contains(agentNames(wiredAgents(home)), "claude-code")
+			if got != tc.want {
+				t.Fatalf("wiredAgents has claude-code = %v, want %v", got, tc.want)
+			}
+			if tc.want {
+				return
+			}
+			recordPath := filepath.Join(home, ".cortex", AgentsDisabledFile)
+			var out, errs bytes.Buffer
+			if code := configureAllDisable(home, recordPath, nil, &out, &errs); code != 0 {
+				t.Fatalf("all disable exit %d\n%s%s", code, out.String(), errs.String())
+			}
+			if b := readFile(t, settings); b != tc.settings {
+				t.Errorf("settings changed to %q", b)
+			}
+			if _, err := os.Stat(recordPath); err == nil {
+				t.Errorf("%s was written", recordPath)
+			}
+		})
+	}
+}

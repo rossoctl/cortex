@@ -55,6 +55,9 @@ func wiredAgents(home string) []configureStatus {
 		if r.Agent == "bob" {
 			r.State = bobWiredState(home)
 		}
+		if r.Agent == "claude-code" && !claudeCodeWiredByCortex(home) {
+			r.State = configureOff
+		}
 		if r.State == configureUnknown {
 			r.State = wiredByOwnValues(home, r.Agent)
 		}
@@ -136,6 +139,25 @@ func wiredByOwnValues(home, agent string) configureState {
 		}
 	}
 	return configureOff
+}
+
+// claudeCodeWiredByCortex reports whether Cortex wrote some of Claude Code's
+// settings: the ownership record has an entry for the settings file, or a managed
+// key holds a Cortex value. Claude Code's status row counts the keys only.
+func claudeCodeWiredByCortex(home string) bool {
+	settings := filepath.Join(home, settingsRel)
+	if st, err := readState(filepath.Join(home, stateRel)); err == nil && recordFor(st, settings) != nil {
+		return true
+	}
+	doc, err := readSettings(settings)
+	if err != nil {
+		return false
+	}
+	env := envStrings(doc)
+	return slices.ContainsFunc(managedKeys, func(k string) bool {
+		v, ok := env[k]
+		return ok && isCortexValue(k, v)
+	})
 }
 
 // fullyWired reports whether wiredAgents gives agent as configureOn.
