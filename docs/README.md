@@ -23,6 +23,7 @@ holds the repo-level pieces; this file is the index.
 | Change Cortex with a small Python or shell script | [`script-plugin.md`](script-plugin.md) |
 | Run Cortex on a remote machine | [`remote.md`](remote.md) |
 | Run your agent in a nono sandbox | [`nono-sandbox.md`](nono-sandbox.md) |
+| Run a portable Cortex and your agent in nono sandboxes | [`nono-sandbox-portable.md`](nono-sandbox-portable.md) |
 | Run Cortex with a DAM agent, in its VM, in its gateway, or both | [`dam.md`](dam.md) |
 | Add your agent's sessions from before Cortex | [`cortex import`](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
 | Set model prices and gateway discounts | [`pricing.md`](pricing.md). To see the rates in effect, run `cortex pricing [--host <gateway>]` |

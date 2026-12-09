@@ -112,7 +112,9 @@ foreground. `Ctrl-C` stops it. Then:
 directory where no portable Cortex was started, such as an agent's sandbox that can see
 only its own directory. There they use the portable Cortex running on the default ports,
 or, if none is, an installed Cortex, and they say which one and where its files are. The
-agent's sessions are recorded there, not in the directory you run them from.
+agent's sessions are recorded there, not in the directory you run them from. To run the
+agent, and the portable Cortex itself, in nono sandboxes, see
+[Running a portable Cortex in nono sandboxes](./docs/nono-sandbox-portable.md).
 
 ```sh
 cd ~/sandbox/agent-1                    # nothing of Cortex's in here

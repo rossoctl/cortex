@@ -1,0 +1,20 @@
+{
+  "extends": [
+    "nolabs-ai/claude"
+  ],
+  "meta": {
+    "name": "extends-claude-cortex-portable",
+    "description": "Claude Code with the nolabs-ai/claude pack's access to your ~/.claude, run through a portable Cortex as `cortex-portable exec -- claude` from the current directory. Unlike the claude-cortex profile in docs/nono-sandbox.md it has no upstream_proxy and no CA variables or files: exec finds the portable Cortex on 127.0.0.1:47802, takes its CA, and gives claude the proxy and the CA with --settings. $HOME/.cortex, an installed Cortex's directory, is denied. Paths are $HOME-relative like the pack's own, so start it from a shell whose HOME is your home directory. read: where claude is installed, here npm's /usr/local prefix; see the table in docs/nono-sandbox-portable.md for Homebrew, a custom npm prefix and the native installer. See docs/nono-sandbox-portable.md."
+  },
+  "filesystem": {
+    "read": [
+      "/usr/local/lib/node_modules/@anthropic-ai/claude-code"
+    ],
+    "deny": [
+      "$HOME/.cortex"
+    ],
+    "suppress_save_prompt": [
+      "$HOME/.cortex"
+    ]
+  }
+}

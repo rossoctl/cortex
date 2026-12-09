@@ -1,0 +1,60 @@
+{
+  "extends": "default",
+  "meta": {
+    "name": "cortex-portable",
+    "description": "A portable Cortex proxy, `./cortex-portable` (or `./cortex --portable`), run from the directory it keeps its files in. That directory is the only one it can write, and its HOME; it writes ./.cortex-portable there. Nothing outside it is granted, so everything else is denied by default, with no path of any one user named here; only system paths (/dev, and the system temp directories /private/tmp and /private/var/folders) are granted, which macOS needs. Network stays open: it listens on 127.0.0.1:47800-47804 and connects to any host its clients name. suppress_save_prompt '/' means nono never offers to grant a denied path after a run; its denial summary still lists them. __CF_USER_TEXT_ENCODING passes through from the shell; user-preference-read is denied explicitly and not offered. Clients' executables outside this directory cannot be read, so the proxy logs once that it cannot tell whether such a client is a Go program (exe-unreadable). process_info_mode allow_all lets it name the programs that connect to it (rossoctl/cortex#2448). See docs/nono-sandbox-portable.md."
+  },
+  "groups": {
+    "exclude": [
+      "user_tools",
+      "system_write_macos"
+    ]
+  },
+  "workdir": {
+    "access": "readwrite"
+  },
+  "security": {
+    "process_info_mode": "allow_all"
+  },
+  "environment": {
+    "allow_vars": [
+      "PATH",
+      "TERM",
+      "LANG",
+      "LC_ALL",
+      "COLORTERM",
+      "CORTEX_*",
+      "AGENTOP_*",
+      "AUTHBRIDGE_*",
+      "__CF_USER_TEXT_ENCODING"
+    ],
+    "set_vars": {
+      "HOME": "$WORKDIR",
+      "TMPDIR": "$WORKDIR/.tmp",
+      "XDG_CONFIG_HOME": "$WORKDIR/.config",
+      "XDG_CACHE_HOME": "$WORKDIR/.cache",
+      "XDG_STATE_HOME": "$WORKDIR/.local/state",
+      "XDG_DATA_HOME": "$WORKDIR/.local/share"
+    }
+  },
+  "filesystem": {
+    "allow": [
+      "/dev"
+    ],
+    "write": [
+      "/private/tmp",
+      "/private/var/folders"
+    ],
+    "suppress_save_prompt": [
+      "/"
+    ]
+  },
+  "diagnostics": {
+    "suppress_system_services": [
+      "user-preference-read"
+    ]
+  },
+  "unsafe_macos_seatbelt_rules": [
+    "(deny user-preference-read)"
+  ]
+}

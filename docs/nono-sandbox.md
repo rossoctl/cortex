@@ -9,6 +9,9 @@ The instructions below are for Claude Code. Any agent that nono can sandbox can,
 principle, go through Cortex the same way. If you have instructions for another agent,
 please add them.
 
+This page is for an installed Cortex. For a portable Cortex, with no install, see
+[Running a portable Cortex and your agent in nono sandboxes](nono-sandbox-portable.md).
+
 ## Before you start
 
 1. Install nono 0.81.0 or later, then pull its Claude Code package:
