@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +260,9 @@ func TestGoExecutables_DoesNotRecordAMissingExecutable(t *testing.T) {
 
 // The real reader keeps an unopenable file apart from a file that is not Go.
 func TestReadsAsGo_AnUnopenableFileIsAnError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode 000 makes a file read-only on Windows, not unreadable")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a mode-000 file")
 	}

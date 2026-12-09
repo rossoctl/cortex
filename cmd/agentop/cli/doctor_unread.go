@@ -151,8 +151,8 @@ func namingLine(n tlsbridge.NamingProblem) string {
 			"first connection to each intercepted host instead of being passed through"
 	case tlsbridge.NamingExeUnreadable:
 		return "the proxy cannot read a client's executable (" + n.Detail + "), probably because of a sandbox, so it " +
-			"cannot tell whether that program trusts only the OS: such a program fails its first connection to each " +
-			"intercepted host instead of being passed through"
+			"cannot tell whether that program trusts only the OS: if it does, and the OS does not trust Cortex's CA, " +
+			"it fails its first connection to each intercepted host instead of being passed through"
 	}
 	return n.Kind + ": " + n.Detail
 }

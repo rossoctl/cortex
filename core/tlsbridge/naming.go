@@ -65,7 +65,8 @@ func (u *unreadableExe) note(path string, err error) {
 	if first {
 		slog.Warn("tls-bridge: cannot read a client's executable, so cannot tell whether it is a Go program "+
 			"that trusts only the OS; a sandbox that limits what this process may read is the likely cause. "+
-			"Such a program is shown a leaf instead of being passed through, and fails its first connection to each host",
+			"Such a program is shown a leaf instead of being passed through, and, if the OS does not trust the CA, "+
+			"fails its first connection to each host",
 			"path", path, "error", err)
 	}
 }
