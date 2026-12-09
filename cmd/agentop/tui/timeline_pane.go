@@ -568,6 +568,10 @@ func (m *model) openEventsAtSeq(session string, seq uint64) tea.Cmd {
 	m.revealSeq, m.revealSess = seq, session
 	m.rebuildEventsTable()
 	revealed := m.revealPendingSeq()
+	// A paged window already has the history, and a snapshot would replace it with the tail.
+	if revealed && m.paging[session] != nil {
+		return follow
+	}
 	if !m.sessionServed(session) {
 		if !revealed {
 			m.revealSeq, m.revealSess = 0, ""

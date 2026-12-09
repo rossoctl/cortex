@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/session"
 )
 
 // revealWalkModel is olderRowModel with a Timeline reveal of seq that waits for the tail
@@ -294,4 +295,43 @@ func TestRevealPageBack_StaleFailureKeepsTheWalk(t *testing.T) {
 	if ev := m.selectedEvent(); ev == nil || ev.Seq != 100 {
 		t.Fatalf("cursor on %+v, want seq 100", ev)
 	}
+}
+
+// A second Timeline enter on an event the walk already loaded lands at once. The tail snapshot
+// that the enter also asks for must not take that event away again.
+func TestRevealPageBack_SecondEnterKeepsThePagedEvent(t *testing.T) {
+	m := revealWalkModel(t, 100)
+	m.sessions = []session.SessionSummary{{ID: "sess-1"}}
+	startWalk(t, m)
+	gen := m.paging["sess-1"].wantGen
+	m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: pagedEvents(1, 500), serverOldest: 1})
+	if ev := m.selectedEvent(); ev == nil || ev.Seq != 100 {
+		t.Fatalf("first enter: cursor on %+v, want seq 100", ev)
+	}
+
+	if asksForSnapshot(m.openEventsAtSeq("sess-1", 150)) {
+		m.Update(tailSnapshot()) // what the request would deliver
+	}
+	if ev := m.selectedEvent(); ev == nil || ev.Seq != 150 {
+		t.Fatalf("second enter: cursor on %+v, want seq 150", ev)
+	}
+}
+
+// asksForSnapshot runs cmd against the unreachable test client and reports whether one of its
+// requests was the snapshot of sess-1.
+func asksForSnapshot(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			if asksForSnapshot(c) {
+				return true
+			}
+		}
+	case errMsg:
+		return msg.where == "snapshot sess-1"
+	}
+	return false
 }
