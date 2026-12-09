@@ -347,6 +347,33 @@ func TestExecTrust_ADirectoryOthersCanWriteIsNotUsed(t *testing.T) {
 	}
 }
 
+// A sandbox profile can point TMPDIR at a directory nothing has made yet (nono's
+// "TMPDIR": "$WORKDIR/.tmp"). It is created, private, and the copy goes into it rather
+// than into the working directory as a dotfile.
+func TestExecTrust_AMissingTempDirIsCreated(t *testing.T) {
+	work, _ := trustScene(t)
+	tmp := filepath.Join(t.TempDir(), "missing", "tmp")
+	private := filepath.Join(tmp, "cortex-test")
+	execTrustDirs = func() []execTrustDir {
+		return []execTrustDir{{dir: private, private: true, createParent: true}, {dir: ".", prefix: "."}}
+	}
+	files := &execTrustFiles{}
+	got, err := files.write("cortex-ca-*.crt", genTestCA(t, "a CA"))
+	defer files.cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mustEval(t, filepath.Dir(got)) != mustEval(t, private) {
+		t.Errorf("the copy is %s, want it in %s", got, private)
+	}
+	if fi, err := os.Stat(tmp); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the created $TMPDIR: %v, %v; want a 0700 directory", fi, err)
+	}
+	if e := entries(t, work); len(e) != 0 {
+		t.Errorf("the working directory got %v, want nothing", e)
+	}
+}
+
 // huang195's sandbox: $TMPDIR cannot be written, so the working directory is the one
 // place both exec and the child can reach. The copies go there as dotfiles, and those of
 // a command are deleted when it exits.
@@ -355,8 +382,17 @@ func TestRunExec_WithNoWritableTempDirUsesDotfilesInTheWorkingDirectory(t *testi
 	cfgPath, _ := sandboxedCA(t, builtIn)
 	stats, _ := trustStats(t, cfgPath, builtIn, true)
 	work, _ := trustScene(t)
+	// sandboxedCA has already skipped as root, who writes into a read-only directory too.
+	// A parent that cannot be written, rather than one that is missing: a missing $TMPDIR
+	// is created (TestExecTrust_AMissingTempDirIsCreated).
+	readOnly := t.TempDir()
+	if err := os.Chmod(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
 	execTrustDirs = func() []execTrustDir {
-		return []execTrustDir{{dir: filepath.Join(t.TempDir(), "absent", "parent"), private: true}, {dir: ".", prefix: "."}}
+		return []execTrustDir{{dir: filepath.Join(readOnly, "tmp", "cortex-test"), private: true, createParent: true},
+			{dir: ".", prefix: "."}}
 	}
 	var stdout, stderr bytes.Buffer
 	code := runExec([]string{"--cortex-stats-url", stats, "--", "/bin/sh", "-c", `printf %s "$NODE_EXTRA_CA_CERTS"`},
