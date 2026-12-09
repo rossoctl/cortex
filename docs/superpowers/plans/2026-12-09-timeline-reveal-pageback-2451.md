@@ -36,17 +36,17 @@
 - Modify `cmd/agentop/tui/paging.go`: add `revealOrPageBack`; clear the reveal in `returnToTail`.
 - Modify `cmd/agentop/tui/app.go`: `snapshotLoadedMsg`, `olderPageLoadedMsg` and `olderPageFailedMsg` arms.
 - Create `cmd/agentop/tui/reveal_pageback_test.go`: the new tests.
-- Modify `cmd/agentop/tui/timeline_pane_test.go` only if `TestTimelineEnter_RevealIsTiedToItsSession` or another test expects the old message "that event is older than the loaded tail". Run `grep -rn "older than the loaded tail" cmd/agentop/tui` to find them.
+- No existing test expects the old message "that event is older than the loaded tail" (checked on the base: the only hit is `app.go:1953`). `TestTimelineEnter_RevealIsTiedToItsSession` (`timeline_pane_test.go:594`) tests a failed snapshot and a session mismatch only, and does not change. Do not modify `timeline_pane_test.go`.
 
 ## Task T1: Page back to the reveal target
 
 Depends on: none
 
-**Files:** `cmd/agentop/tui/paging.go`, `cmd/agentop/tui/app.go`, `cmd/agentop/tui/reveal_pageback_test.go`, `cmd/agentop/tui/timeline_pane_test.go` (only if it expects the old message).
+**Files:** `cmd/agentop/tui/paging.go`, `cmd/agentop/tui/app.go`, `cmd/agentop/tui/reveal_pageback_test.go`.
 
 Estimated counted lines: 300.
 
-- [ ] **Step 1: Pin the linked-event behaviour on the base code.** Write a test that does a Timeline reveal (`m.openEventsAtSeq`, then `m.Update(snapshotLoadedMsg{...})`) of a seq that matches a linked event (an event whose `eventSession(id, e) != id`) and records where the cursor lands. Run it on the base code and keep its assertions. It must pass before and after the change.
+- [ ] **Step 1: Pin the linked-event behaviour on the base code.** On the base, `revealPendingSeq` (`timeline_pane.go:582`) matches only an event with `e.Seq == m.revealSeq && eventSession(id, e) == id`, so a linked event never takes the cursor. Write `TestRevealPageBack_LinkedEventSameSeq` in `reveal_pageback_test.go`. Build the events as `pagedEvents(501, 10)` plus, in front of them, a copy of one event with `SessionID = "pending:claude-code@1.1"` and `Seq = 505` (the linked-event form that `TestApplyOlderPage_CountsOnlyTheSessionsOwnEvents` in `linked_test.go` uses). Start from `olderRowModel(t)`, set `m.revealSeq, m.revealSess = 505, "sess-1"`, and deliver `snapshotLoadedMsg{id: "sess-1", events: <those 11 events>, olderNotFetched: 500, serverOldest: 1}`. Assert: `m.selectedEvent().Seq == 505`, `m.selectedEvent().SessionID` is not the linked id, the reveal is cleared, and the returned cmd is nil (no page load). Run it on the base code: it must pass there, and it must pass after the change.
 
 - [ ] **Step 2: Write the failing tests** in `reveal_pageback_test.go`. Use `olderRowModel(t)` (`older_notice_test.go`: seqs 501..510, `olderNotFetched["sess-1"] = 500`, a client at `http://127.0.0.1:1`) and `pagedEvents(start, n)` (`paging_test.go`). Set the reveal with `m.revealSeq, m.revealSess = 100, "sess-1"`, then deliver `snapshotLoadedMsg{id: "sess-1", events: pagedEvents(501, 10), olderNotFetched: 500, serverOldest: 1}`. Read the generation of the in-flight page from `m.paging["sess-1"].wantGen`. Tests:
   1. A reveal older than the tail: the `Update` returns a non-nil cmd, `m.paging["sess-1"].loading` is true, `m.flash` is `loadingOlder` (no refusal), and `m.revealSeq == 100`.
@@ -57,7 +57,9 @@ Estimated counted lines: 300.
   6. `m.returnToTail()` during the walk (after the first page landed, so `m.paging` is not tentative) clears the reveal. The tail `snapshotLoadedMsg` starts no page load.
   7. A cursor move during the walk (`m.handleKey(tea.KeyMsg{Type: tea.KeyDown})` on the events pane) clears the reveal. The in-flight page lands, and its `Update` returns nil with `loading` false.
   8. Target in a closed subagent block on an older page: the older page carries the target event with `Subagent: "agent-x"`. After it lands, the block is open and the cursor is on the target.
-  9. `loadOlderPage` refuses: held events with `Seq` 0 ("this proxy is too old to page back"). The flash is that message only, and the reveal is cleared.
+  9. `loadOlderPage` refuses: the snapshot carries `pagedEvents(501, 10)` with every `Seq` set to 0, and `olderNotFetched: 500`. The flash is exactly "this proxy is too old to page back", the reveal is cleared, and `m.paging["sess-1"] == nil`.
+
+  For test 7, `KeyDown` reaches the events-pane fallthrough in `handleKey` (`keys.go:1005`), which clears the reveal. For test 6, call `m.returnToTail()` directly; it needs `m.paging["sess-1"] != nil`, so call it after the first page lands.
 
   Run: `cd cmd/agentop && GOWORK=off go test ./tui/ -run 'TestRevealPageBack' -count=1`. Expected: tests 1-3 and 5-9 fail.
 
@@ -100,7 +102,7 @@ func (m *model) revealOrPageBack(id string) tea.Cmd {
 
 - [ ] **Step 5: Clear the reveal in `returnToTail`** (`paging.go`): first line of the function, `m.revealSeq, m.revealSess = 0, ""`.
 
-- [ ] **Step 6: Update old tests.** `grep -rn "older than the loaded tail" cmd/agentop/tui` and change each expectation to the new behaviour. Check `TestTimelineEnter_RevealIsTiedToItsSession` still passes.
+- [ ] **Step 6: Check old tests.** No test expects the old message (see the file map). Run `GOWORK=off go test ./tui/ -run 'TestTimelineEnter|TestOlderRow|TestApplyOlderPage' -count=1` from `cmd/agentop` and see them pass.
 
 - [ ] **Step 7: Run and mutation-check.** Run `cd cmd/agentop && GOWORK=off go test ./tui/ -count=1`. All pass. Then, one at a time, remove each of: the `olderPageFailedMsg` clear, the `returnToTail` clear, the `cmd = m.revealOrPageBack` call in the `olderPageLoadedMsg` arm, and the `serverOldest`/`olderNotFetched` check. Each time, see at least one new test fail, then restore.
 
