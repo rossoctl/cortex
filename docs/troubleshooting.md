@@ -361,13 +361,29 @@ not currently serving — a config it cannot load, a crash it is restarting from
 of its other ports held by another process (a local install pins them: 47601 for the
 session API, 47602 for stats, 47604 for health). The supervisor answers
 on the proxy's address while no proxy is running, so that you get this message instead
-of a bare connection error that names nothing:
+of a bare connection error that names nothing. Before the first failed start, the body
+is:
 
 ```
-API Error: 502 Cortex is routed in this environment (HTTPS_PROXY) but is not serving — run: cortex service start
+API Error: 502 Cortex is routed in this environment (HTTPS_PROXY) but is not serving. Run: cortex doctor, or run: cortex configure all disable (then restart your agent)
 ```
 
 (One line; wrapped here only if your terminal is narrow.)
+
+After a start fails, the supervisor finds the cause and puts it in the answer. The reason
+phrase becomes one of these:
+
+| Reason phrase | Cause |
+|---|---|
+| `Cortex cannot start: config error` | The config does not load or is not valid |
+| `Cortex cannot start: port in use` | Another process holds one of the proxy's addresses |
+| `Cortex cannot start` | The proxy exits at start for another reason. The body gives the last line that the proxy wrote to stderr |
+
+The body names the cause and always ends with the escape command. For a config error:
+
+```
+Cortex cannot start: config error in ~/.cortex/config.yaml: <error>. Fix it, or run: cortex configure all disable (then restart your agent)
+```
 
 **The one case this cannot cover is a conflict on the forward address itself** — 47600,
 or whatever `listener.forward_proxy_addr` names. The supervisor holds that address only
@@ -381,12 +397,37 @@ it could not, the same line hands you the `lsof` to find it yourself:
 lsof -nP -iTCP:47600 -sTCP:LISTEN
 ```
 
-The fix is the one in the message. If `cortex service start` does not take, run
-`cortex doctor`, which names the reason, and read `~/.cortex/proxy.log` for what the
-proxy said as it failed.
+Fix the cause that the message names. Run `cortex doctor` for the cause and the escape,
+and read `~/.cortex/proxy.log` for what the proxy said as it failed.
+
+#### Route your agents around Cortex
+
+If you cannot fix the cause now, run:
+
+```sh
+cortex configure all disable
+```
+
+This command unwires every agent that is wired to Cortex (Claude Code, Bob, OpenCode,
+Codex and Pi). It records them in `~/.cortex/agents-disabled.json`. It works while
+Cortex is down. A session that runs keeps the old proxy setting, so restart each agent
+after the command. When Cortex works again, run `cortex configure all enable`. It wires
+the recorded agents again and also works while Cortex is down.
+
+#### How Cortex tells you
+
+- The supervisor writes the cause to `~/.cortex/proxy-down.txt`. It removes the file when
+  the proxy runs healthy for 10 seconds, or when the supervisor stops. `cortex doctor`
+  prints the cause from this file, with the escape command.
+- After 60 seconds with no healthy run, the supervisor sends an OS notification. It sends
+  it again every 15 minutes while Cortex stays down. It sends none while
+  `~/.cortex/agents-disabled.json` exists.
+- On macOS the notification comes from `osascript`, so it shows as Script Editor. To keep
+  it on screen, set System Settings > Notifications > Script Editor to Alerts. On Linux
+  the notification comes from `notify-send`.
 
 No single response field reaches every client, so the response sets two: the reason
-phrase (`Cortex proxy is not serving`) and the body above. What you actually see
+phrase and the body above. What you actually see
 depends on which client you are reading this from:
 
 | Client | What it shows |
@@ -404,16 +445,15 @@ surfaced, so allow a couple of minutes before concluding the fix did not work.
 This does **not** appear after `cortex service stop`, which stops the supervisor
 too — nothing is left to answer on the address, so a stopped Cortex still looks like
 a bare connection error, and `stop` already tells you how many connections it cut.
+`cortex service stop` and `cortex service uninstall` also list the agents that are wired
+to Cortex, and print `cortex configure all disable`.
 
 The supervisor reads the address once, at its own start. If you edit
 `listener.forward_proxy_addr`, restart the service rather than only the proxy — the same
 rule every other `listener.*` field follows.
 
-**macOS only, in practice.** The supervisor exists only where `cortex` installs it
-with `--supervise`, which is the launchd path. The systemd unit deliberately does not
-pass `--supervise` — it relies on `Restart=on-failure` instead — so on Linux there is
-no supervisor to hold the address, and a Linux local install still gets a bare
-connection-refused in this situation.
+The supervisor runs on macOS and on Linux. The launchd plist and the systemd unit both
+run `cortex serve --supervise`.
 
 ### A request gets `421 Misdirected Request`
 

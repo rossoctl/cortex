@@ -17,7 +17,7 @@ probes 47603.
 
 | Port | Config key | Serves |
 |---|---|---|
-| 47600 | `listener.forward_proxy_addr` | The forward proxy, the `HTTPS_PROXY` target. While the child is down, the `--supervise` parent answers `502 Cortex proxy is not serving` here (`cmd/cortex/fallback.go`) |
+| 47600 | `listener.forward_proxy_addr` | The forward proxy, the `HTTPS_PROXY` target. While the child is down, the `--supervise` parent answers a 502 here (`cmd/cortex/fallback.go`). Its reason phrase is `Cortex proxy is not serving` before the first failed start, then `Cortex cannot start: config error`, `Cortex cannot start: port in use` or `Cortex cannot start`. The body names the cause and ends with `run: cortex configure all disable (then restart your agent)` |
 | 47601 | `listener.session_api_addr` | The session API ([`session-api.md`](session-api.md)). agentop reads the address from the config (`localSessionEndpoint` in `cmd/agentop/cli/local_endpoint.go`) |
 | 47602 | `stats.address` | The stats server (see below). It also serves `/debug/pprof/*` because the config sets `bind_loopback_only` (`WithPprof` in `core/observe/statserver.go`) |
 | 47603 | `listener.transparent_proxy_addr` | Nothing on a local install. The built-in config pins the port, but `config.ListenerPlan` skips the transparent listener when the config is under `~/.cortex` |
@@ -167,8 +167,7 @@ config in `stats.*`, so the reloader also refuses every later reload of the file
 | `cortex --local --write-config` | cortex setup (`cmd/agentop/cli/setup_step_config.go`) | Writes `~/.cortex/config.yaml` and its directory if the file is absent, then exits 0. It does not change a file that exists (`writeBuiltinConfig` in `cmd/cortex/local.go`) |
 | `cortex --local --supervise` | cortex setup without a service (`cmd/agentop/cli/setup_unsupervised.go`) | Runs `~/.cortex/config.yaml` under the supervisor. It writes the built-in config there first only when the file is absent. `cortex` writes the pid to `~/.cortex/proxy.pid` and the output to `~/.cortex/proxy.log` |
 | `cortex serve --supervise --config <path>` | the launchd plist (`cmd/agentop/cli/cmd_service_platform.go`) | The parent starts a child with the same arguments, without `--supervise`, and restarts it when it exits (`runSupervisor` in `cmd/cortex/supervise.go`) |
-| `cortex serve --config <path>` | the systemd unit, when `praxis.enabled` is not true (`cmd/agentop/cli/cmd_service_platform.go`) | Runs the proxy with no supervisor. systemd restarts it (`Restart=on-failure`) |
-| `cortex serve --supervise --config <path>` | the systemd unit, when `praxis.enabled` is true (`cmd/agentop/cli/cmd_service_platform.go`) | As the launchd row: the parent supervises a child that runs without `--supervise`. Only the supervisor starts `cortex-gateway` and writes `gateway.token` (`cmd/cortex/supervise.go`), so without it praxis mode has no gateway |
+| `cortex serve --supervise --config <path>` | the systemd unit, always (`cmd/agentop/cli/cmd_service_platform.go`) | As the launchd row: the parent supervises a child that runs without `--supervise`. In praxis mode the supervisor also starts `cortex-gateway` and writes `gateway.token` (`cmd/cortex/supervise.go`). systemd restarts a supervisor that dies (`Restart=on-failure`) |
 
 **The flags-only form is the same thing, and is permanent.** A first argument that
 starts with `-` runs the proxy, with no warning: `cortex --config X` is
