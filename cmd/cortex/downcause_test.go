@@ -130,17 +130,40 @@ func TestLastLineWriter(t *testing.T) {
 		t.Errorf("Line() = %q, want %q", got, "cd")
 	}
 
-	tail := strings.Repeat("b", lastLineMax)
+	head := strings.Repeat("a", lastLineMax)
 	w = &lastLineWriter{}
-	_, _ = w.Write([]byte(strings.Repeat("a", 2000-lastLineMax) + tail + "\n"))
-	if got := w.Line(); got != tail {
-		t.Errorf("a 2000-byte line keeps %d bytes (%q...), want its last %d", len(got), got[:8], lastLineMax)
+	_, _ = w.Write([]byte(head[:100]))
+	_, _ = w.Write([]byte(head[100:] + strings.Repeat("b", 2000-lastLineMax) + "\n"))
+	if got := w.Line(); got != head {
+		t.Errorf("a 2000-byte line keeps %d bytes (%q...), want its first %d", len(got), got[:8], lastLineMax)
 	}
 
 	// A last line with no newline is the line the child wrote last.
 	_, _ = w.Write([]byte("no newline"))
 	if got := w.Line(); got != "no newline" {
 		t.Errorf("Line() = %q, want the unterminated line", got)
+	}
+}
+
+// The real "another Cortex holds this address" line is longer than lastLineMax with a
+// long exe path. The cause must still name the listener and the address.
+func TestDownCause_LongPortLineKeepsAddress(t *testing.T) {
+	exe := "/Users/someone/" + strings.Repeat("x", 200) + "/bin/cortex"
+	line := `time=2026-12-09T10:00:00.000-05:00 level=ERROR msg="cannot start: another Cortex already holds this address"` +
+		` listener=forward address=127.0.0.1:47600 cause="listen tcp 127.0.0.1:47600: bind: address already in use"` +
+		` holder_pid=4242 holder=` + exe + ` holder_parent_pid=4241` +
+		` reason="a local install's ports are pinned, so two Cortex installs on one machine cannot both bind them"` +
+		` fix="stop the other one — cortex service stop as the user who owns ` + exe + `, or uninstall it — and this one starts by itself once the address is free"`
+	if len(line) <= lastLineMax {
+		t.Fatalf("fixture: line is %d bytes, want more than %d", len(line), lastLineMax)
+	}
+	w := &lastLineWriter{}
+	_, _ = w.Write([]byte(line + "\n"))
+	c := classifyDown(exitWith(t, exitPortInUse), "", w.Line(), t.TempDir())
+	for _, want := range []string{"listener=forward", "address=127.0.0.1:47600"} {
+		if !strings.Contains(c.body, want) {
+			t.Errorf("body = %q, want it to contain %q", c.body, want)
+		}
 	}
 }
 
@@ -293,7 +316,8 @@ func TestSupervisor_CrashLoopSetsCauseAndNotifies(t *testing.T) {
 	}
 	r.run(t, "echo 'fatal: boom' >&2\nexit 1")
 
-	// The loop waits in notifyOS, so the fallback is open with this exit's cause.
+	// The loop waits to send its "exited" event, so the fallback is open with this
+	// exit's cause.
 	body := <-bodies
 	for _, want := range []string{"boom", cli.EscapeCommand} {
 		if !strings.Contains(body, want) {
@@ -352,6 +376,22 @@ func TestSupervisor_NoNotifyWhenAgentsDisabled(t *testing.T) {
 	if _, err := os.Stat(r.downFile()); err != nil {
 		t.Errorf("%s: %v; the cause is still written while agents are disabled", cli.ProxyDownFile, err)
 	}
+}
+
+// A notifier that hangs must not hold the restart loop or a stop.
+func TestSupervisor_StopDoesNotWaitForNotify(t *testing.T) {
+	r := newSupervisorRig(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	notifyOS = func(string, string) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	r.run(t, "echo 'fatal: boom' >&2\nexit 1")
+	<-entered
+	r.await(t, "exited")
+	r.end(t)
 }
 
 // A grandchild that keeps the child's stderr open must not hold cmd.Wait. Without

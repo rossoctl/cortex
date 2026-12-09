@@ -43,7 +43,7 @@ On Linux, when nothing answers, status asks systemd why, and says which of these
 | `Cortex is stopped, and stays stopped` | Stopped and disabled, as `cortex service stop` leaves it. It stays stopped across logins and reboots until `cortex service start` | 0 |
 | `Cortex is stopped, but still enabled` | Stopped some other way, such as `systemctl --user stop`; it starts again at the next login or boot | 1 |
 | `it exited … and systemd is restarting it` | It crashed, and systemd brings it back within 10 seconds | 1 |
-| `systemd stopped restarting it` | It crashed five times in five minutes, so systemd gave up. Fix the cause in the log, then `cortex service restart` | 1 |
+| `systemd stopped restarting it` | systemd hit its start limit, so it gave up. Fix the cause in the log, then `cortex service restart` | 1 |
 
 On macOS, status asks launchd instead:
 
@@ -66,7 +66,7 @@ shutting down, and exit 1.
 
 `service start`, `service restart` and `service install` clear systemd's record of the
 crashes first, so they can start a unit systemd had given up on without waiting out
-its five-minute window. `service stop` clears it after, so stopping a unit systemd had
+its start-limit window. `service stop` clears it after, so stopping a unit systemd had
 given up on reads as stopped, not as a crash.
 
 If it says `config: … will not load`, an edit to `~/.cortex/config.yaml` broke it

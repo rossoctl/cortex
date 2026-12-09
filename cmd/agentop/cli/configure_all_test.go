@@ -25,7 +25,7 @@ func allScene(t *testing.T, wired []string, codes map[string]int) (string, map[s
 	testhome.Set(t, home)
 	savedWired, savedRun := configureWired, configureAgentRun
 	t.Cleanup(func() { configureWired, configureAgentRun = savedWired, savedRun })
-	configureWired = func(string) []string { return wired }
+	configureWired = func(string) []configureStatus { return wiredRows(configureOn, wired...) }
 	calls := map[string][]string{}
 	configureAgentRun = map[string]func([]string, io.Writer, io.Writer) int{}
 	for name := range savedRun {
@@ -35,6 +35,15 @@ func allScene(t *testing.T, wired []string, codes map[string]int) (string, map[s
 		}
 	}
 	return home, calls
+}
+
+// wiredRows is the stub answer of configureWired: each agent in state s.
+func wiredRows(s configureState, agents ...string) []configureStatus {
+	var out []configureStatus
+	for _, a := range agents {
+		out = append(out, configureStatus{Agent: a, State: s})
+	}
+	return out
 }
 
 func writeAllRecord(t *testing.T, home string, agents ...string) {
@@ -191,6 +200,56 @@ func TestConfigureAll_EnableDropsAgentWiredAgainAfterFailure(t *testing.T) {
 	}
 }
 
+// An enable that fails after it wrote half an agent's keys leaves the agent
+// partly wired. It stays in the record, so that a second "all enable" retries it,
+// and stderr names it.
+func TestConfigureAll_EnableKeepsPartlyWiredFailure(t *testing.T) {
+	home, _ := allScene(t, nil, map[string]int{"claude-code": 1})
+	configureWired = func(string) []configureStatus { return wiredRows(configurePartial, "claude-code") }
+	writeAllRecord(t, home, "claude-code")
+	code, out, errs := runAll("enable")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", code, out, errs)
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"claude-code"}) {
+		t.Errorf("record = %v, want [claude-code]", got)
+	}
+	if !strings.Contains(errs, "not wired again: claude-code") {
+		t.Errorf("stderr does not name claude-code:\n%s", errs)
+	}
+}
+
+// A per-agent enable takes that agent out of the record, so that the supervisor
+// notifies again. A failed enable and a disable leave the record as it is. The
+// record goes with its last agent.
+func TestConfigure_AgentEnableForgetsItInRecord(t *testing.T) {
+	home, _ := allScene(t, nil, map[string]int{"pi": 1})
+	writeAllRecord(t, home, "codex", "opencode", "pi")
+	for _, c := range []struct {
+		agent, action string
+		code          int
+	}{{"codex", "enable", 0}, {"pi", "enable", 1}, {"opencode", "disable", 0}} {
+		if code, out, errs := runConfigureArgs(c.agent, c.action, "--yes"); code != c.code {
+			t.Fatalf("%s %s: exit %d, want %d\n%s%s", c.agent, c.action, code, c.code, out, errs)
+		}
+	}
+	if got, _ := readAllRecord(t, home); !slices.Equal(got, []string{"opencode", "pi"}) {
+		t.Errorf("record = %v, want [opencode pi]", got)
+	}
+
+	writeAllRecord(t, home, "codex")
+	runConfigureArgs("codex", "enable")
+	if got, ok := readAllRecord(t, home); ok {
+		t.Errorf("record = %v, want it removed", got)
+	}
+}
+
+func runConfigureArgs(args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := runConfigure(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
 func TestConfigureAll_EnableWithoutRecord(t *testing.T) {
 	_, calls := allScene(t, []string{"codex"}, nil)
 	code, out, errs := runAll("enable")
@@ -301,11 +360,11 @@ func TestConfigureAll_WorksWhileCortexIsDown(t *testing.T) {
 func TestWiredAgentsNote(t *testing.T) {
 	saved := configureWired
 	t.Cleanup(func() { configureWired = saved })
-	configureWired = func(string) []string { return nil }
+	configureWired = func(string) []configureStatus { return nil }
 	if got := wiredAgentsNote(t.TempDir()); got != "" {
 		t.Errorf("none wired: %q", got)
 	}
-	configureWired = func(string) []string { return []string{"claude-code"} }
+	configureWired = func(string) []configureStatus { return wiredRows(configureOn, "claude-code") }
 	want := "These agents are wired to Cortex and fail while it is down: claude-code.\n" +
 		"  To route them around Cortex: cortex configure all disable (then restart them)\n"
 	if got := wiredAgentsNote(t.TempDir()); got != want {
@@ -328,22 +387,25 @@ func TestWiredAgents_BobShellBlockInRC(t *testing.T) {
 	t.Setenv(piAgentDirEnv, "")
 	for _, tc := range []struct {
 		name, rc string
+		envSet   bool // CORTEX_BOBSHELL inherited from a parent shell
 		want     bool
 	}{
-		{"marker", "export A=1\n" + bobShellMarkerStart + "\nexport B=2\n", true},
-		{"no marker", "export A=1\n", false},
+		{"marker", "export A=1\n" + bobShellMarkerStart + "\nexport B=2\n", false, true},
+		{"no marker", "export A=1\n", false, false},
+		{"inherited variable, no marker", "export A=1\n", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			testhome.Set(t, home)
 			t.Setenv("SHELL", "/bin/zsh")
-			writeHomeFile(t, filepath.Join(home, ".zshrc"), tc.rc)
-			for _, fn := range configureStatusFuncs() {
-				if r := fn(home); r.Agent == "bob" && (r.State == configureOn || r.State == configurePartial) {
-					t.Fatalf("fixture: bob's status row is %v, want not enabled", r.State)
-				}
+			if tc.envSet {
+				t.Setenv(bobShellEnvVar, "1")
 			}
-			if got := slices.Contains(wiredAgents(home), "bob"); got != tc.want {
+			writeHomeFile(t, filepath.Join(home, ".zshrc"), tc.rc)
+			if r := bobEditorState(home); r.State == configureOn || r.State == configurePartial {
+				t.Fatalf("fixture: bob's editor half is %v, want not enabled", r.State)
+			}
+			if got := slices.Contains(agentNames(wiredAgents(home)), "bob"); got != tc.want {
 				t.Errorf("wiredAgents has bob = %v, want %v", got, tc.want)
 			}
 		})

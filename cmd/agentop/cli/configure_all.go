@@ -47,15 +47,40 @@ var configureAgentRun = map[string]func(args []string, stdout, stderr io.Writer)
 var configureWired = wiredAgents
 
 // wiredAgents returns the agents that Cortex routes, in configureStatusFuncs
-// order: rows that are enabled or partly enabled. Bob is also wired when the
-// rc file holds the bob shell block, because status cannot see that half.
-func wiredAgents(home string) []string {
-	var out []string
+// order, each with configureOn (fully wired) or configurePartial.
+func wiredAgents(home string) []configureStatus {
+	var out []configureStatus
 	for _, fn := range configureStatusFuncs() {
 		r := fn(home)
-		if r.State == configureOn || r.State == configurePartial || (r.Agent == "bob" && bobShellInRC(home)) {
-			out = append(out, r.Agent)
+		if r.Agent == "bob" {
+			r.State = bobWiredState(home)
 		}
+		if r.State == configureOn || r.State == configurePartial {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// bobWiredState is Bob's state from its files only: the editor settings and the
+// bob shell block in the rc file. Bob's status row also counts CORTEX_BOBSHELL,
+// which a parent shell can pass down with no block in the rc file. A shell-only
+// Bob (no editor settings) is fully wired when the rc file holds the block.
+func bobWiredState(home string) configureState {
+	ide, inRC := bobEditorState(home).State, bobShellInRC(home)
+	switch {
+	case inRC && (ide == configureOn || ide == configureUnknown):
+		return configureOn
+	case inRC || ide == configureOn || ide == configurePartial:
+		return configurePartial
+	}
+	return configureOff
+}
+
+func agentNames(rows []configureStatus) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Agent)
 	}
 	return out
 }
@@ -72,7 +97,7 @@ func bobShellInRC(home string) bool {
 // wiredAgentsNote tells the user which agents fail while Cortex is down, and
 // how to route them around it. It is "" when no agent is wired.
 func wiredAgentsNote(home string) string {
-	agents := configureWired(home)
+	agents := agentNames(configureWired(home))
 	if len(agents) == 0 {
 		return ""
 	}
@@ -102,6 +127,31 @@ func writeAgentsRecord(path string, agents []string) error {
 		return err
 	}
 	return writeFileAtomic(path, append(b, '\n'), 0o600)
+}
+
+// forgetDisabledAgent removes agent from the record that "all disable" wrote,
+// because the user wired it again. The supervisor sends no notification while
+// the record exists. The record goes when it is empty. A record that does not
+// parse stays as it is.
+func forgetDisabledAgent(agent string, stderr io.Writer) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	path := filepath.Join(home, ".cortex", AgentsDisabledFile)
+	record, err := readAgentsRecord(path)
+	if err != nil || !slices.Contains(record, agent) {
+		return
+	}
+	record = slices.DeleteFunc(record, func(a string) bool { return a == agent })
+	if len(record) == 0 {
+		err = os.Remove(path)
+	} else {
+		err = writeAgentsRecord(path, record)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "cortex: cannot update %s: %v\n", path, err)
+	}
 }
 
 // runConfigureAll is "cortex configure all enable|disable" (#1738).
@@ -148,7 +198,7 @@ func runConfigureAll(args []string, stdout, stderr io.Writer) int {
 }
 
 func configureAllDisable(home, recordPath string, old []string, stdout, stderr io.Writer) int {
-	wired := configureWired(home)
+	wired := agentNames(configureWired(home))
 	if len(wired) == 0 {
 		fmt.Fprintln(stdout, "No agent is wired to Cortex.")
 		return 0
@@ -188,8 +238,10 @@ func configureAllEnable(home, recordPath string, record []string, stdout, stderr
 		if run([]string{"enable", "--yes"}, stdout, stderr) != 0 {
 			code = 1
 			// A shell-only Bob fails on its editor half but writes its shell half.
-			// It is wired again by the rule that disable used, so do not record it.
-			if !slices.Contains(configureWired(home), a) {
+			// Only an agent that is fully wired again leaves the record.
+			if !slices.ContainsFunc(configureWired(home), func(r configureStatus) bool {
+				return r.Agent == a && r.State == configureOn
+			}) {
 				failed = append(failed, a)
 			}
 		}

@@ -25,9 +25,10 @@ import (
 const (
 	// downCauseMax caps the cause in the 502 body and in the notification.
 	downCauseMax = 300
-	// lastLineMax caps the child's stderr line that the supervisor keeps.
+	// lastLineMax caps the child's stderr line that the supervisor keeps. It keeps the
+	// head, where slog writes msg, listener and address.
 	lastLineMax = 512
-	// notifyTimeout stops a notifier command that hangs. The restart loop waits for it.
+	// notifyTimeout stops a notifier command that hangs.
 	notifyTimeout = 5 * time.Second
 )
 
@@ -126,10 +127,10 @@ func (w *lastLineWriter) Write(p []byte) (int, error) {
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
-			w.cur = keepTail(append(w.cur, p...))
+			w.add(p)
 			break
 		}
-		w.cur = keepTail(append(w.cur, p[:i]...))
+		w.add(p[:i])
 		p = p[i+1:]
 		if s := strings.TrimSpace(string(w.cur)); s != "" {
 			w.last = s
@@ -139,11 +140,8 @@ func (w *lastLineWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func keepTail(b []byte) []byte {
-	if len(b) <= lastLineMax {
-		return b
-	}
-	return append(b[:0], b[len(b)-lastLineMax:]...)
+func (w *lastLineWriter) add(b []byte) {
+	w.cur = append(w.cur, b[:min(len(b), max(lastLineMax-len(w.cur), 0))]...)
 }
 
 // Line returns the last non-empty line, or the line with no newline when it is not empty.
@@ -267,8 +265,11 @@ func (d *downState) down(spec childSpec, werr error, lastLine string) {
 	writeDownFile(d.dir, c)
 	_, err := os.Stat(filepath.Join(d.dir, cli.AgentsDisabledFile))
 	if d.notifier.due(time.Now(), err == nil) {
-		if err := notifyOS("Cortex", c.body); err != nil {
-			slog.Debug("supervisor: cannot show the notification", "error", err)
-		}
+		// Not in the loop: a stop must not wait for the notifier.
+		go func(notify func(title, body string) error) {
+			if err := notify("Cortex", c.body); err != nil {
+				slog.Debug("supervisor: cannot show the notification", "error", err)
+			}
+		}(notifyOS)
 	}
 }

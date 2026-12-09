@@ -280,7 +280,7 @@ func withWiredNote(t *testing.T, wired []string) {
 	savedNote, savedWired := serviceWiredNote, configureWired
 	t.Cleanup(func() { serviceWiredNote, configureWired = savedNote, savedWired })
 	serviceWiredNote = wiredAgentsNote
-	configureWired = func(string) []string { return wired }
+	configureWired = func(string) []configureStatus { return wiredRows(configureOn, wired...) }
 }
 
 func TestServiceStop_NamesWiredAgents(t *testing.T) {
