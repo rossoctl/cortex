@@ -306,6 +306,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 // snapshot carries everything the server had when it built the response, and anything later
 // is lost either way) and keeps a failure honest and retryable.
 func (m *model) returnToTail() tea.Cmd {
+	m.revealSeq, m.revealSess = 0, ""
 	id := m.selectedSess
 	st := m.paging[id]
 	if id == "" || st == nil || st.returning {
@@ -314,6 +315,32 @@ func (m *model) returnToTail() tea.Cmd {
 	st.returning = true
 	m.setFlash("returning to the live tail…")
 	return m.snapshotCmd(id)
+}
+
+// revealOrPageBack lands a pending Timeline reveal on its event. An event older than the held
+// events loads the page before them, and that page lands here again, so the reveal walks back
+// until it finds the event or reaches the oldest event the proxy holds.
+func (m *model) revealOrPageBack(id string) tea.Cmd {
+	if m.revealSess != id || m.revealPendingSeq() {
+		return nil
+	}
+	target := m.revealSeq
+	m.revealSeq, m.revealSess = 0, ""
+	own := ownOldest(m.events[id], id)
+	// Seq 0 is a proxy that predates Seq: loadOlderPage refuses it with its own message.
+	if own == nil || (own.Seq != 0 && target >= own.Seq) {
+		m.refuse("that event is not shown in this view")
+		return nil
+	}
+	if st := m.paging[id]; m.olderNotFetched[id] == 0 || (st != nil && st.serverOldest > target) {
+		m.refuse("that event is no longer held by the proxy")
+		return nil
+	}
+	cmd := m.loadOlderPage() // nil when it refused; its own message stays
+	if cmd != nil {
+		m.revealSeq, m.revealSess = target, id
+	}
+	return cmd
 }
 
 // tailReturnFailed re-arms [t] after its snapshot failed, leaving the paged window and its

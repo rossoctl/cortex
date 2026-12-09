@@ -1944,14 +1944,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// resumes live appends. This is where [t] completes, and the only place the state
 		// is cleared — see returnToTail for why it has to outlive the request.
 		delete(m.paging, msg.id)
+		var cmd tea.Cmd
 		if m.pane == paneEvents && m.selectedSess == msg.id {
 			m.rebuildEventsTable()
-			if m.revealSess == msg.id && !m.revealPendingSeq() {
-				// Older than the tail the snapshot holds: say so rather than leave the cursor
-				// somewhere the operator did not ask for.
-				m.revealSeq, m.revealSess = 0, ""
-				m.refuse("that event is older than the loaded tail — the first row loads earlier pages")
-			}
+			cmd = m.revealOrPageBack(msg.id)
 		}
 		// AND THE SESSIONS ROW, because the rebase above changed this session's CTX(1M)
 		// figure and the table holds BAKED cells — rebuildSessionsTable renders each gauge to a
@@ -1968,7 +1964,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the table. The sessions table is a RETAINED component; what matters is what its rows
 		// say when it is next painted, not which pane is focused when they are built.
 		m.rebuildSessionsTable()
-		return m, nil
+		return m, cmd
 
 	case clearCountsMsg:
 		m.applyClearCounts(msg)
@@ -1985,15 +1981,20 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case olderPageLoadedMsg:
 		m.applyOlderPage(msg)
+		var cmd tea.Cmd
 		if m.pane == paneEvents && m.selectedSess == msg.id {
 			m.rebuildEventsTable()
+			cmd = m.revealOrPageBack(msg.id)
 		}
 		// applyOlderPage rebases as well, so the gauge owes the same repaint — see the snapshot
 		// arm above for why it is not guarded on the focused pane.
 		m.rebuildSessionsTable()
-		return m, nil
+		return m, cmd
 
 	case olderPageFailedMsg:
+		if m.revealSess == msg.id {
+			m.revealSeq, m.revealSess = 0, ""
+		}
 		m.failOlderPage(msg)
 		if m.pane == paneEvents && m.selectedSess == msg.id {
 			m.rebuildEventsTable()
