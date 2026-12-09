@@ -31,14 +31,22 @@ func exitWith(t *testing.T, code int) error {
 }
 
 func TestDownCause_PortInUse(t *testing.T) {
-	c := classifyDown(exitWith(t, exitPortInUse), "", "127.0.0.1:47600", "", t.TempDir())
+	// The child exits 3 for any listener it cannot bind, not only the forward address.
+	last := `level=ERROR msg="cannot start: another process already holds this address" listener=session-api address=127.0.0.1:47601`
+	c := classifyDown(exitWith(t, exitPortInUse), "", last, t.TempDir())
 	if c.reason != "Cortex cannot start: port in use" {
 		t.Errorf("reason = %q", c.reason)
 	}
-	for _, want := range []string{"another process holds 127.0.0.1:47600", cli.EscapeCommand} {
+	for _, want := range []string{"another process holds an address Cortex needs", "address=127.0.0.1:47601", cli.EscapeCommand} {
 		if !strings.Contains(c.body, want) {
 			t.Errorf("body = %q, want it to contain %q", c.body, want)
 		}
+	}
+	if strings.Contains(c.body, "47600") {
+		t.Errorf("body = %q names the forward address, which is free", c.body)
+	}
+	if c := classifyDown(exitWith(t, exitPortInUse), "", "", t.TempDir()); !strings.Contains(c.body, "another process holds an address Cortex needs. ") {
+		t.Errorf("body with no last line = %q", c.body)
 	}
 }
 
@@ -51,7 +59,7 @@ func TestDownCause_ConfigDoesNotLoad(t *testing.T) {
 	if err := os.WriteFile(path, []byte("mode: [\nlistener: {\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := classifyDown(exitWith(t, 1), path, fallbackDefaultAddr, "", home)
+	c := classifyDown(exitWith(t, 1), path, "", home)
 	if c.reason != "Cortex cannot start: config error" {
 		t.Errorf("reason = %q", c.reason)
 	}
@@ -65,20 +73,20 @@ func TestDownCause_ConfigDoesNotLoad(t *testing.T) {
 func TestDownCause_LastLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeProxyConfig(t, path, anyPort)
-	c := classifyDown(exitWith(t, 1), path, fallbackDefaultAddr, "level=ERROR msg=boom", "")
+	c := classifyDown(exitWith(t, 1), path, "level=ERROR msg=boom", "")
 	if c.reason != "Cortex cannot start" {
 		t.Errorf("reason = %q", c.reason)
 	}
 	if want := "Cortex cannot start: the proxy exits at start: level=ERROR msg=boom. Fix it, or " + cli.EscapeHint; c.body != want {
 		t.Errorf("body = %q, want %q", c.body, want)
 	}
-	if c := classifyDown(exitWith(t, 1), path, fallbackDefaultAddr, "", ""); !strings.HasPrefix(c.body, "Cortex cannot start: the proxy exits at start. ") {
+	if c := classifyDown(exitWith(t, 1), path, "", ""); !strings.HasPrefix(c.body, "Cortex cannot start: the proxy exits at start. ") {
 		t.Errorf("body with no last line = %q", c.body)
 	}
 }
 
 func TestDownCause_LongCauseIsCapped(t *testing.T) {
-	c := classifyDown(exitWith(t, 1), "", fallbackDefaultAddr, strings.Repeat("x", 2000), "")
+	c := classifyDown(exitWith(t, 1), "", strings.Repeat("x", 2000), "")
 	if n := strings.Count(c.body, "x"); n > downCauseMax {
 		t.Errorf("the cause keeps %d bytes, want at most %d", n, downCauseMax)
 	}
@@ -87,7 +95,7 @@ func TestDownCause_LongCauseIsCapped(t *testing.T) {
 // The cause comes from the child's stderr, so it can hold any byte. The 502 must stay
 // one valid HTTP response with a one-line body.
 func TestFallback_CauseWithControlBytesStaysOneLine(t *testing.T) {
-	c := classifyDown(exitWith(t, 1), "", fallbackDefaultAddr, "a\r\nb\x00\x7f", "")
+	c := classifyDown(exitWith(t, 1), "", "a\r\nb\x00\x7f", "")
 	raw := refusalFor(&c)
 	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(raw)), nil)
 	if err != nil {

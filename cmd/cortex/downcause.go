@@ -44,11 +44,15 @@ var (
 type downCause struct{ reason, body string }
 
 // classifyDown finds the cause of one failed start of the cortex child.
-func classifyDown(werr error, configPath, fallbackAddr, lastLine, home string) downCause {
+func classifyDown(werr error, configPath, lastLine, home string) downCause {
 	reason, cause := "Cortex cannot start", "the proxy exits at start"
 	switch {
 	case portInUseExit(werr):
-		reason, cause = "Cortex cannot start: port in use", "another process holds "+fallbackAddr
+		// The child exits 3 for any listener it cannot bind. Its last line names which.
+		reason, cause = "Cortex cannot start: port in use", "another process holds an address Cortex needs"
+		if lastLine != "" {
+			cause += ": " + lastLine
+		}
 	default:
 		if err := configProblem(configPath); err != nil {
 			shown := configPath
@@ -249,7 +253,7 @@ func (d *downState) up(spec childSpec) {
 
 // down records the cause of one failed start, and notifies when it is time.
 func (d *downState) down(spec childSpec, werr error, lastLine string) {
-	c := classifyDown(werr, spec.configPath, spec.fallbackAddr, lastLine, d.home)
+	c := classifyDown(werr, spec.configPath, lastLine, d.home)
 	if spec.fallback != nil {
 		spec.fallback.setCause(&c)
 	}
