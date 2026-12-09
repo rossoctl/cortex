@@ -152,6 +152,10 @@ program on `PATH`. Flags and output:
   ask unless given `--yes`. `cortex exec -- opencode` reaches the service only when
   that command starts it, because the service keeps the environment it started with
   ([Enable and revert](#enable-and-revert)).
+- **Asked to OpenCode, `enable`, `disable` and `cortex uninstall` change nothing.** When
+  OpenCode itself runs them while its service is running, any change to the service
+  environment stops the service, and with it that session and the command. So they refuse,
+  and name the command to run in a terminal ([Enable and revert](#enable-and-revert)).
 - **Probes of local model servers that are not running.** The service probes local model
   servers on every cycle; on 2.0.21 these included `:1234` (LM Studio's port) and
   `:8000`. With nothing listening there, each probe is recorded in the service's session
@@ -269,6 +273,18 @@ the change lands, and then it comes back with the environment it had. That is wh
   the next time you run OpenCode. When `opencode service status` fails, they cannot tell
   whether it was running, so they do not restart it; if it still cannot be checked
   afterwards, they say to restart it to be sure.
+
+**When OpenCode runs the command, it changes nothing.** If you ask OpenCode to run
+`cortex configure opencode enable` or `disable`, the session that runs it is one of the
+service's processes. The CLI stops the service, and its processes with it, on the first
+`set env` or `unset env`, so the session and the command would both end partway through
+the change. So when the command finds `OPENCODE_SESSION_ID` in its environment, which
+OpenCode's shell tool sets for every command it runs, and the service is running, or
+`opencode service status` cannot say, it refuses and names the command to run in a
+terminal. With the service stopped, the CLI stops nothing, and the change goes ahead.
+`cortex uninstall` keeps the OpenCode row the same way: it changes nothing there, prints the
+`opencode service unset env` lines to run in a terminal, and `--purge` keeps `~/.cortex`
+while the service environment still names a CA bundle in it.
 
 `status` changes nothing, so it never stops or restarts the service.
 

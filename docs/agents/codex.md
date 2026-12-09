@@ -351,6 +351,10 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
   the file any other way — by hand, or with an older release — does not reach a
   running daemon until `codex app-server daemon restart`. See
   [Codex's background app-server](#codexs-background-app-server).
+- **Asked to Codex, `enable` and `disable` do not restart its app-server.** When Codex
+  itself runs `cortex configure codex enable` or `disable` for a turn, they write the file
+  and stop the auto-updater, but leave the app-server running, and print the restart to
+  run in a terminal. See [When Codex runs the command](#when-codex-runs-the-command).
 - **Cost is blank where no list price reaches the model.** Two cases, and neither is
   Codex-specific: a **sidecar** keeps the compiled-in table and makes no download, so a
   model newer than the pinned commit has no rate there; and `bundled: false` turns the
@@ -550,6 +554,20 @@ one your shell's `codex` reads:
 codex app-server daemon restart
 ```
 
+#### When Codex runs the command
+
+If you ask Codex to run `cortex configure codex enable` or `disable`, the restart would
+target the app-server that runs that very turn. The daemon's restart waits for its running
+turns to finish, and this turn waits for the command, so the two would wait out the whole
+shutdown grace. Then Codex stops the daemon by force, and can take the command with it,
+before a new daemon starts.
+
+So when the command finds `CODEX_THREAD_ID`, `CODEX_SESSION_ID` or `CODEX_TOOL_CALL_ID` in
+its environment, which Codex sets for every command it runs for a turn, it does not restart
+the app-server. It still writes the file and stops the auto-updater, and it prints the
+restart to run in a terminal. That restart also starts a fresh updater. The variables do
+not say which Codex home runs the turn, so a restart for another home is left to you too.
+
 To check the daemon by hand, its connections should be to `127.0.0.1:47600` rather than to
 OpenAI:
 
@@ -570,6 +588,11 @@ stops the updater and restarts the app-server only if they still have Cortex's p
 app-server that is already off Cortex's proxy is not restarted, so its turns are not
 interrupted. If the updater was stopped beside it, Codex starts a new one only when that
 app-server next restarts, so auto-updates pause until then.
+
+When Codex runs `cortex uninstall`, uninstall still unroutes the file and stops the
+updater, but leaves the app-server running, as in
+[When Codex runs the command](#when-codex-runs-the-command), and lists its restart under
+*Left behind*.
 
 When uninstall cannot change a file, for example when a variable is defined twice, the step
 fails with the lines to remove by hand, and `--purge` keeps `~/.cortex`, since Codex's
