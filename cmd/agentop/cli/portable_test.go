@@ -870,8 +870,39 @@ func TestPortableResolvePorts_AnInstalledCortexUsesItsRunningPorts(t *testing.T)
 		}, true
 	}
 	t.Chdir(t.TempDir())
+	prevInstall := portableBorrowedInstall
+	t.Cleanup(func() { portableBorrowedInstall = prevInstall })
+	portableBorrowedInstall = false
 	got, err := portableResolvePorts(true)
 	if err != nil || got.SessionAPI != 49001 || got.Forward != 49000 || got.Stats != 47602 {
 		t.Errorf("portableResolvePorts = %+v, %v; want the running Cortex's own ports", got, err)
+	}
+	// An error about this Cortex must say it is an installed one, used in place of a
+	// portable one (#2463).
+	if !portableBorrowedInstall {
+		t.Error("a fallback to an installed Cortex was not recorded")
+	}
+}
+
+// A portable Cortex found on the default ports is the one meant, not a fallback.
+func TestPortableResolvePorts_APortableCortexElsewhereIsNotAnInstall(t *testing.T) {
+	prev := portableResolved
+	t.Cleanup(func() { portableResolved = prev })
+	portableResolved = nil
+	t.Setenv("HOME", t.TempDir())
+	noCortexAnswers(t)
+	portableProbe = func(u string) (*config.Config, bool) {
+		return nil, u == "http://"+portable.Addr(portable.DefaultPorts().Stats)+"/"
+	}
+	t.Chdir(t.TempDir())
+	prevInstall := portableBorrowedInstall
+	t.Cleanup(func() { portableBorrowedInstall = prevInstall })
+	portableBorrowedInstall = true
+	got, err := portableResolvePorts(true)
+	if err != nil || got.Stats != portable.DefaultPorts().Stats {
+		t.Fatalf("portableResolvePorts = %+v, %v; want the portable Cortex on the default ports", got, err)
+	}
+	if portableBorrowedInstall {
+		t.Error("a portable Cortex on the default ports was recorded as an installed one")
 	}
 }

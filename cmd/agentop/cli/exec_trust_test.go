@@ -616,3 +616,79 @@ func TestProcOwnedByMe(t *testing.T) {
 		t.Error("pid 1, root's, was taken for this user's: another user's Cortex would pass the check")
 	}
 }
+
+// #2463: exec fell back to an installed Cortex older than #2377, whose CA file it cannot
+// read and which publishes no fingerprint. The error names that Cortex and its process,
+// says why it was used and what the CA is, and lists each fix that applies. The address is
+// host:port: "http://127.0.0.1:47602/ publishes ..." was read by nono as the path "/ ...".
+func TestExecTrust_ACACannotBeHadSaysWhichCortexAndHowToFix(t *testing.T) {
+	cfgPath, caPath := sandboxedCA(t, genTestCA(t, "a CA"))
+	stats, _ := trustStats(t, cfgPath, nil, false)
+	trustScene(t)
+	prevProc, prevBorrowed := execProxyProcess, portableBorrowedInstall
+	t.Cleanup(func() { execProxyProcess, portableBorrowedInstall = prevProc, prevBorrowed })
+	execProxyProcess = func(string) (peerproc.Proc, bool) { return peerproc.Proc{PID: 4242, Exe: "/opt/old/cortex"}, true }
+	portableBorrowedInstall = true
+
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA it could neither read nor fetch")
+	}
+	msg := err.Error()
+	t.Logf("the error:\n%s", msg)
+	addr := strings.TrimSuffix(strings.TrimPrefix(stats, "http://"), "/")
+	for _, want := range []string{
+		"exec did not start the command",
+		"the installed Cortex on " + addr + ", pid 4242 (/opt/old/cortex)",
+		"used because no portable Cortex answers on 127.0.0.1:47802",
+		"the certificate this Cortex signs its TLS bridge with",
+		caPath + " cannot be read from here",
+		"Start the portable Cortex you meant to use",
+		"Update that Cortex, so exec can fetch its CA",
+		"Let this process read " + caPath,
+		"`kill 4242`",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the error lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "http://") || strings.Contains(msg, addr+"/") {
+		t.Errorf("the error names the stats URL, not host:port:\n%s", msg)
+	}
+}
+
+// Without a fallback, the Cortex is the one the user asked for, so the error neither
+// says which portable Cortex to start nor tells them to stop this one.
+func TestExecTrust_ACACannotBeHadOffersNoStopForTheCortexAskedFor(t *testing.T) {
+	cfgPath, _ := sandboxedCA(t, genTestCA(t, "a CA"))
+	stats, _ := trustStats(t, cfgPath, nil, false)
+	trustScene(t)
+	prevProc, prevBorrowed := execProxyProcess, portableBorrowedInstall
+	t.Cleanup(func() { execProxyProcess, portableBorrowedInstall = prevProc, prevBorrowed })
+	execProxyProcess = func(string) (peerproc.Proc, bool) { return peerproc.Proc{}, false }
+	portableBorrowedInstall = false
+
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA it could neither read nor fetch")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "the Cortex on ") || !strings.Contains(msg, "Update that Cortex") {
+		t.Errorf("the error lacks the Cortex or the update fix:\n%s", msg)
+	}
+	for _, not := range []string{"installed Cortex", "Start the portable Cortex", "Stop that Cortex", "pid "} {
+		if strings.Contains(msg, not) {
+			t.Errorf("the error says %q for the Cortex the user asked for:\n%s", not, msg)
+		}
+	}
+}

@@ -253,6 +253,7 @@ func portableResolvePorts(discover bool) (portable.Ports, error) {
 		ports, note, ok, refused := portableDiscover()
 		if ok {
 			portableBorrowed = note
+			portableBorrowedInstall = ports.Stats != portable.DefaultPorts().Stats
 			return ports, nil
 		}
 		if refused != "" {
@@ -278,6 +279,11 @@ func portableResolvePorts(discover bool) (portable.Ports, error) {
 // portableBorrowed is what Main tells the user when portableResolvePorts found a Cortex
 // running elsewhere because none was started here, or "".
 var portableBorrowed string
+
+// portableBorrowedInstall is whether the Cortex portableResolvePorts found is an
+// installed one, because no portable Cortex answered on the default ports. An error about
+// that Cortex says so: it is the Cortex the user may not have meant to use (#2463).
+var portableBorrowedInstall bool
 
 // portableProbe reports whether a Cortex answers /config at statsURL, and that config.
 // A var so a test can stand in for one.
