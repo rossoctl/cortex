@@ -226,6 +226,49 @@ func TestGoExecutables_RecordsAnExecutableItCannotOpen(t *testing.T) {
 	}
 }
 
+// A path that was read and cached, then could not be stat'ed (a directory's search
+// permission removed), is recorded. Once it can be stat'ed again it is read again, not
+// answered from the cache, so the refusal is cleared.
+func TestGoExecutables_AStatRefusalOfACachedPathIsClearedOnceItReads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a directory's mode does not stop a stat on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root stats through a mode-000 directory")
+	}
+	dir := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "tool")
+	if err := os.WriteFile(path, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	g := newGoExecutables(8)
+	reads := 0
+	g.read = func(string) (bool, error) { reads++; return true, nil }
+	g.isGo(path)
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if g.isGo(path) {
+		t.Fatal("a path that cannot be stat'ed counted as Go")
+	}
+	if ps := g.unreadable.problems(); len(ps) != 1 {
+		t.Fatalf("problems() = %+v, want the stat refusal recorded", ps)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !g.isGo(path) || reads != 2 {
+		t.Fatalf("after access returned: isGo = false or reads = %d, want true after 2 reads", reads)
+	}
+	if ps := g.unreadable.problems(); len(ps) != 0 {
+		t.Fatalf("problems() = %+v after the file was read again, want none", ps)
+	}
+}
+
 // Reading one file does not clear a refusal recorded for another: that one has not been
 // read since.
 func TestGoExecutables_ReadingAnotherFileKeepsTheRefusal(t *testing.T) {

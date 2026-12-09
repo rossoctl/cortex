@@ -140,6 +140,11 @@ func (g *goExecutables) isGo(path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil {
 		g.unreadable.note(path, err)
+		// Forget a cached answer too, so the file is read again once it can be stat'ed,
+		// and that read clears the refusal. A cache hit returns before any read.
+		g.mu.Lock()
+		delete(g.m, path)
+		g.mu.Unlock()
 		return false
 	}
 	g.mu.Lock()
