@@ -17,7 +17,7 @@
 # It also sends one model request through the upgraded Cortex, to a fake model API,
 # and checks the session recorded its tokens (smoke_inference_check.sh, #956 3d).
 # Not covered: a real provider, which needs a key and should not gate a release,
-# and the unattended capture path #956 names, which #955 has not built yet.
+# and the session archive that an unattended run reads (docs/unattended-runs.md).
 set -eu
 
 TAG="${1:?usage: release_smoke_test_linux.sh <tag-under-test> [sha]}"
