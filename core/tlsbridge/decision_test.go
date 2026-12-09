@@ -126,6 +126,8 @@ func TestDefaultPassthrough_CoversTheToolsThatCannotBeConfigured(t *testing.T) {
 		// The Claude Code updater's ~226MB binary: bridged, it hit the buffered
 		// response path's 10MB cap and `claude update` answered 502.
 		"downloads.claude.ai",
+		// Sigstore's TUF root, for cortex update's provenance check (#2448).
+		"tuf-repo-cdn.sigstore.dev",
 	} {
 		if v, reason := d.Classify(host, 443, tlsHello); v != Passthrough || reason != "skip" {
 			t.Errorf("%s: got (%v,%q), want (Passthrough,\"skip\")", host, v, reason)

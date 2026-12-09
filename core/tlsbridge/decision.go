@@ -133,6 +133,13 @@ var DefaultPassthroughHosts = []string{
 	// The Claude Code updater's binary host — a ~226MB artifact per release,
 	// same category as the module and image hosts above.
 	"downloads.claude.ai",
+	// Sigstore's TUF repository, where cortex update, cosign and gh attestation verify
+	// fetch the trusted root (#2448). Its content is signed end to end by TUF, against
+	// a root built into each client, so TLS carries no trust here and terminating it
+	// would read nothing a plugin uses. Bridged, a client that cannot be named (a proxy
+	// sandboxed from proc_pidpath) gets no os-trust-only, and a Go client then rejects
+	// the leaf before TUF checks anything.
+	"tuf-repo-cdn.sigstore.dev",
 }
 
 // NewDecision compiles the interception policy. It returns an error for an
