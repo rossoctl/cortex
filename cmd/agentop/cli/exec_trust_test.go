@@ -382,9 +382,7 @@ func TestRunExec_WithNoWritableTempDirUsesDotfilesInTheWorkingDirectory(t *testi
 	cfgPath, _ := sandboxedCA(t, builtIn)
 	stats, _ := trustStats(t, cfgPath, builtIn, true)
 	work, _ := trustScene(t)
-	if os.Geteuid() == 0 {
-		t.Skip("root writes into a read-only directory")
-	}
+	// sandboxedCA has already skipped as root, who writes into a read-only directory too.
 	// A parent that cannot be written, rather than one that is missing: a missing $TMPDIR
 	// is created (TestExecTrust_AMissingTempDirIsCreated).
 	readOnly := t.TempDir()
