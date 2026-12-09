@@ -159,14 +159,32 @@ func TestRevealPageBack_ReturnToTailClearsTheReveal(t *testing.T) {
 
 // Test 7: a cursor move during the walk ends it, and the page in flight still lands.
 func TestRevealPageBack_CursorMoveClearsTheReveal(t *testing.T) {
-	m := revealWalkModel(t, 100)
-	startWalk(t, m)
-	gen := m.paging["sess-1"].wantGen
-	m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
-	assertRevealCleared(t, m)
-	_, cmd := m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: pagedEvents(301, 200), serverOldest: 1})
-	if cmd != nil || m.paging["sess-1"].loading {
-		t.Error("the walk went on after a cursor move")
+	keys := map[string]tea.KeyMsg{
+		"down":   {Type: tea.KeyDown},
+		"g":      {Type: tea.KeyRunes, Runes: []rune("g")},
+		"pgup":   {Type: tea.KeyPgUp},
+		"pgdown": {Type: tea.KeyPgDown},
+		"b":      {Type: tea.KeyRunes, Runes: []rune("b")},
+		"f":      {Type: tea.KeyRunes, Runes: []rune("f")},
+	}
+	moves := map[string]func(m *model){
+		"search step": func(m *model) { eventsSurface{m}.reveal(0) },
+	}
+	for name, k := range keys {
+		moves[name] = func(m *model) { m.handleKey(k) }
+	}
+	for name, move := range moves {
+		t.Run(name, func(t *testing.T) {
+			m := revealWalkModel(t, 100)
+			startWalk(t, m)
+			gen := m.paging["sess-1"].wantGen
+			move(m)
+			assertRevealCleared(t, m)
+			_, cmd := m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: pagedEvents(301, 200), serverOldest: 1})
+			if cmd != nil || m.paging["sess-1"].loading {
+				t.Error("the walk went on after a cursor move")
+			}
+		})
 	}
 }
 
@@ -256,6 +274,21 @@ func TestRevealPageBack_StalePageKeepsTheWalk(t *testing.T) {
 	}
 	if m.revealSeq != 100 || !m.paging["sess-1"].loading {
 		t.Fatalf("a stale page ended the walk (reveal %d)", m.revealSeq)
+	}
+	m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: pagedEvents(1, 500), serverOldest: 1})
+	if ev := m.selectedEvent(); ev == nil || ev.Seq != 100 {
+		t.Fatalf("cursor on %+v, want seq 100", ev)
+	}
+}
+
+// A failed page from a superseded request leaves the walk to the request in flight.
+func TestRevealPageBack_StaleFailureKeepsTheWalk(t *testing.T) {
+	m := revealWalkModel(t, 100)
+	startWalk(t, m)
+	gen := m.paging["sess-1"].wantGen
+	m.Update(olderPageFailedMsg{id: "sess-1", gen: gen - 1, err: errors.New("boom")})
+	if m.revealSeq != 100 || !m.paging["sess-1"].loading {
+		t.Fatalf("a stale failure ended the walk (reveal %d)", m.revealSeq)
 	}
 	m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: pagedEvents(1, 500), serverOldest: 1})
 	if ev := m.selectedEvent(); ev == nil || ev.Seq != 100 {

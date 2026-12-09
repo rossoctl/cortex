@@ -2000,7 +2000,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case olderPageFailedMsg:
-		if m.revealSess == msg.id {
+		if st := m.paging[msg.id]; st != nil && st.wantGen == msg.gen && m.revealSess == msg.id {
 			m.revealSeq, m.revealSess = 0, ""
 		}
 		m.failOlderPage(msg)
