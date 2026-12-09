@@ -169,13 +169,14 @@ func (m *model) abandonIfTentative(id string, st *pagingState) {
 	}
 }
 
-// applyOlderPage stitches a fetched page onto the front of the timeline.
-func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
+// applyOlderPage stitches a fetched page onto the front of the timeline, and reports whether it
+// did.
+func (m *model) applyOlderPage(msg olderPageLoadedMsg) bool {
 	st := m.paging[msg.id]
 	if st == nil {
 		// The operator returned to the tail, or left the session, while this was in
 		// flight. Dropping it is correct: the state it would extend is gone.
-		return
+		return false
 	}
 	// A response from a superseded request. Reachable: [t] tears the state down while a
 	// page is still in flight, the tail snapshot lands, and a fresh [↵ on ▲] builds new state —
@@ -183,7 +184,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	// single-event page the timestamp guard below cannot catch that (one event's first and
 	// last timestamps are equal), so the generation is what makes it impossible.
 	if msg.gen != st.wantGen {
-		return
+		return false
 	}
 	st.loading = false
 	st.serverOldest = msg.serverOldest
@@ -192,7 +193,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 		m.refuse("at the beginning of the session")
 		delete(m.olderNotFetched, msg.id)
 		m.abandonIfTentative(msg.id, st)
-		return
+		return false
 	}
 
 	held := m.events[msg.id]
@@ -205,7 +206,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	// session's events would also undo the release.
 	if len(held) == 0 {
 		delete(m.paging, msg.id)
-		return
+		return false
 	}
 
 	// The page must actually be older than what is held, and the test for that is the
@@ -224,7 +225,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	if own := ownOldest(held, msg.id); own != nil && msg.events[len(msg.events)-1].At.After(own.At) {
 		m.refuse("session restarted — [G] for the tail")
 		m.abandonIfTentative(msg.id, st)
-		return
+		return false
 	}
 
 	// A fresh slice, oldest first: appending to the held events would put the older page
@@ -292,6 +293,7 @@ func (m *model) applyOlderPage(msg olderPageLoadedMsg) {
 	if m.flash == loadingOlder {
 		m.setFlash("")
 	}
+	return true
 }
 
 // returnToTail is [t]: refetch the newest page, which replaces the paged window and resumes

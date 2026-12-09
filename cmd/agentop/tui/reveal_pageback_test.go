@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -215,4 +216,49 @@ func TestRevealPageBack_HeldButNotShown(t *testing.T) {
 		t.Errorf("flash = %q", m.flash)
 	}
 	assertRevealCleared(t, m)
+}
+
+// A page that applyOlderPage refuses ends the walk and keeps its message: asking again with
+// the same cursor gets the same page.
+func TestRevealPageBack_RefusedPageEndsTheWalk(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		page  []pipeline.SessionEvent
+		flash string
+	}{
+		// A re-created session answers with its new tail: low Seq, later timestamps.
+		{"session restarted", pagedEventsAt(1, 200, pagingEpoch.Add(time.Hour)), "session restarted — [G] for the tail"},
+		{"empty page", nil, "at the beginning of the session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := revealWalkModel(t, 100)
+			startWalk(t, m)
+			gen := m.paging["sess-1"].wantGen
+			_, cmd := m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: tc.page, serverOldest: 1})
+			if cmd != nil {
+				t.Error("a refused page started another page load")
+			}
+			if m.flash != tc.flash {
+				t.Errorf("flash = %q, want %q", m.flash, tc.flash)
+			}
+			assertRevealCleared(t, m)
+		})
+	}
+}
+
+// A page from a superseded request leaves the walk to the request in flight.
+func TestRevealPageBack_StalePageKeepsTheWalk(t *testing.T) {
+	m := revealWalkModel(t, 100)
+	startWalk(t, m)
+	gen := m.paging["sess-1"].wantGen
+	if _, cmd := m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen - 1, events: pagedEvents(301, 200), serverOldest: 1}); cmd != nil {
+		t.Error("a stale page started a page load")
+	}
+	if m.revealSeq != 100 || !m.paging["sess-1"].loading {
+		t.Fatalf("a stale page ended the walk (reveal %d)", m.revealSeq)
+	}
+	m.Update(olderPageLoadedMsg{id: "sess-1", gen: gen, events: pagedEvents(1, 500), serverOldest: 1})
+	if ev := m.selectedEvent(); ev == nil || ev.Seq != 100 {
+		t.Fatalf("cursor on %+v, want seq 100", ev)
+	}
 }

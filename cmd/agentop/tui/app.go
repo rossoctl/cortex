@@ -1980,11 +1980,19 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.applyServerSwitched(msg)
 
 	case olderPageLoadedMsg:
-		m.applyOlderPage(msg)
+		st := m.paging[msg.id]
+		current := st != nil && st.wantGen == msg.gen
+		stitched := m.applyOlderPage(msg)
+		if current && !stitched && m.revealSess == msg.id {
+			// The same cursor gets the same refused page again; its message stays.
+			m.revealSeq, m.revealSess = 0, ""
+		}
 		var cmd tea.Cmd
 		if m.pane == paneEvents && m.selectedSess == msg.id {
 			m.rebuildEventsTable()
-			cmd = m.revealOrPageBack(msg.id)
+			if stitched {
+				cmd = m.revealOrPageBack(msg.id)
+			}
 		}
 		// applyOlderPage rebases as well, so the gauge owes the same repaint — see the snapshot
 		// arm above for why it is not guarded on the focused pane.
