@@ -564,9 +564,9 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 	}
 	for j, cc := range ctxs {
 		// Subagent blocks: a row naming an agent joins that agent's block, whose
-		// header sits at the block's first surviving row. Collapsed (the default,
-		// and always while no search is live) the row is not rendered at all — the
-		// header's rollup is what a collapsed block says. Expanded, the block's
+		// header sits at the block's first surviving row. Collapsed (the default)
+		// the row is not rendered at all — the header's rollup, and during a
+		// search its match count, is what a collapsed block says. Expanded, the block's
 		// rows render TOGETHER, directly under the header, pulled out of the
 		// chronological interleaving with the main conversation — at their own
 		// timestamps they scatter across the pane (a subagent's exchange spans
@@ -578,8 +578,26 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 		if b := m.subagentBlocks[cc.row.event.Subagent]; b != nil {
 			if !b.anchored {
 				b.anchored = true
-				open := l.whole || m.blockOpen(b.id, b.subtask, q != "")
-				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open)
+				open := l.whole || m.blockOpen(b.id, b.subtask)
+				b.open = open
+				// hidden counts the search matches in a closed block's rows (#2450).
+				// The text rule renders each member into a scratch tail of the
+				// buffers, checks it with the table's own rule, and cuts the tail off
+				// again: one render path, so the count is what Enter would show.
+				hidden := 0
+				if q != "" && !open && !m.searchDetails {
+					for _, mj := range b.rows {
+						n0 := len(rows)
+						renderEventRow(mj)
+						for k := n0; k < len(rows); k++ {
+							if table.RowMatches(rows[k], full[k], q) {
+								hidden++
+							}
+						}
+						rows, m.visibleRows, full = rows[:n0], m.visibleRows[:n0], full[:n0]
+					}
+				}
+				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open, hidden)
 				rows = append(rows, table.Row{text})
 				m.visibleRows = append(m.visibleRows, eventRow{})
 				if m.headerRows == nil {
@@ -587,7 +605,11 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 				}
 				m.headerRows[len(rows)-1] = b
 				if q != "" {
-					full = append(full, table.SearchRow{Cells: []string{text}})
+					// Marked only when the header text does not match by itself, so a
+					// header that matches keeps its highlight spans.
+					sr := table.SearchRow{Cells: []string{text}}
+					sr.Marked = hidden > 0 && !table.RowMatches(table.Row{text}, sr, q)
+					full = append(full, sr)
 				}
 				if open {
 					// b.rows holds exactly the member rows, in arrival order — the

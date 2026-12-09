@@ -8,6 +8,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/observe/claude"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/session/timeline"
 )
 
 // dirColumn is the DIR column's definition, for the gutter test. eventColumns is
@@ -323,18 +324,139 @@ func TestBlocks_EnterOnAMessageOpensDetail(t *testing.T) {
 	}
 }
 
-// A live search opens every block, so a match inside a collapsed block is
-// findable — and the search rows stay parallel to the rendered rows.
-func TestBlocks_SearchExpandsCollapsedBlocks(t *testing.T) {
+// A live search does not open or close a block (#2450): the layout is the one the
+// operator chose.
+func TestBlocks_SearchKeepsTheLayout(t *testing.T) {
 	m := newBlockModel(t, blockEvents())
 	m.search = map[paneID]string{paneEvents: "ete"}
 	m.rebuildEventsTable()
 
-	if got := len(m.eventsTbl.Rows()); got != 6 {
-		t.Fatalf("searching: rendered rows = %d, want 6 (all rows + 2 headers)", got)
+	if got := len(m.eventsTbl.Rows()); got != 4 {
+		t.Fatalf("searching: rendered rows = %d, want 4 (2 main + 2 closed headers)", got)
 	}
 	if len(m.eventsTbl.Matches()) == 0 {
 		t.Error("search matched nothing")
+	}
+}
+
+// Enter toggles a block while a text search is live (#2450).
+func TestBlocks_EnterTogglesDuringTextSearch(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	m.search = map[paneID]string{paneEvents: "ete"}
+	m.rebuildEventsTable()
+	if got := len(m.eventsTbl.Rows()); got != 4 {
+		t.Fatalf("rows = %d, want 4", got)
+	}
+	m.eventsTbl.SetCursor(1)
+	if !m.toggleSubagentBlock() {
+		t.Fatal("Enter on the header row did not toggle")
+	}
+	if got, h := len(m.eventsTbl.Rows()), m.eventsTbl.Rows()[1][0]; got != 5 || !strings.Contains(h, "▾─") {
+		t.Fatalf("open: rows = %d, header = %q; want 5 and ▾", got, h)
+	}
+	m.eventsTbl.SetCursor(1)
+	m.toggleSubagentBlock()
+	if got, h := len(m.eventsTbl.Rows()), m.eventsTbl.Rows()[1][0]; got != 4 || !strings.Contains(h, "▸─") {
+		t.Fatalf("closed: rows = %d, header = %q; want 4 and ▸", got, h)
+	}
+}
+
+// A match in a closed block marks its header, which shows the count, and n stops there.
+func TestBlocks_HiddenMatchMarksTheHeader(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	m.search = map[paneID]string{paneEvents: "ete"}
+	m.rebuildEventsTable()
+
+	if h := m.eventsTbl.Rows()[1][0]; !strings.HasSuffix(h, " · 1 match") {
+		t.Errorf("header = %q, want the suffix \" · 1 match\"", h)
+	}
+	if !slices.Contains(m.eventsTbl.Matches(), 1) {
+		t.Fatalf("matches = %v, want the header at 1", m.eventsTbl.Matches())
+	}
+	m.eventsTbl.SetCursor(0)
+	m.searchStep(paneEvents, true)
+	if c := m.eventsTbl.Cursor(); c != 1 {
+		t.Errorf("n from 0: cursor = %d, want the header at 1", c)
+	}
+}
+
+// An open block's rows match one by one, and its header has no count.
+func TestBlocks_OpenBlockMatchesRowByRow(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	m.eventsTbl.SetCursor(1)
+	m.toggleSubagentBlock()
+	m.search = map[paneID]string{paneEvents: "ete"}
+	m.rebuildEventsTable()
+
+	if h := m.eventsTbl.Rows()[1][0]; strings.Contains(h, "match") {
+		t.Errorf("open header = %q, want no count", h)
+	}
+	if got := m.eventsTbl.Matches(); !slices.Contains(got, 2) || slices.Contains(got, 1) {
+		t.Errorf("matches = %v, want the member at 2 and not the header at 1", got)
+	}
+}
+
+// A header whose own text matches is a normal match, so it keeps its highlight spans.
+func TestBlocks_HeaderOwnTextMatchKeepsSpans(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	m.search = map[paneID]string{paneEvents: "$0.10"}
+	m.rebuildEventsTable()
+
+	if sr := m.buildEventsRows(m.events["s"], eventsLayout{}).full[1]; sr.Marked {
+		t.Errorf("header search row = %+v, want not Marked", sr)
+	}
+	if !slices.Contains(m.eventsTbl.Matches(), 1) {
+		t.Errorf("matches = %v, want the header at 1", m.eventsTbl.Matches())
+	}
+}
+
+// With no query the build renders no hidden rows, and a header has no count.
+func TestBlocks_NoQueryNoHiddenRender(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	if h := m.eventsTbl.Rows()[1][0]; strings.Contains(h, "match") {
+		t.Errorf("header = %q, want no count", h)
+	}
+	if len(m.visibleRows) != 4 {
+		t.Errorf("visibleRows = %d, want 4", len(m.visibleRows))
+	}
+}
+
+// A query that the count suffix itself holds: the header is a normal match, not Marked.
+// a1's member holds "match" too, so the header gets the suffix.
+func TestBlocks_QueryMatchingTheCountSuffix(t *testing.T) {
+	events := blockEvents()
+	events[1].Host, events[2].Host = "match.test", "match.test"
+	m := newBlockModel(t, events)
+	m.search = map[paneID]string{paneEvents: "match"}
+	m.rebuildEventsTable()
+
+	if h := m.eventsTbl.Rows()[1][0]; !strings.HasSuffix(h, " · 1 match") {
+		t.Errorf("header = %q, want the suffix \" · 1 match\"", h)
+	}
+
+	if sr := m.buildEventsRows(m.events["s"], eventsLayout{}).full[1]; sr.Marked {
+		t.Errorf("header search row = %+v, want not Marked", sr)
+	}
+	if !slices.Contains(m.eventsTbl.Matches(), 1) {
+		t.Errorf("matches = %v, want the header at 1", m.eventsTbl.Matches())
+	}
+}
+
+// The tool rows (#1776) of a closed block's members count toward the header's N.
+func TestBlocks_HiddenToolRowsCount(t *testing.T) {
+	events := blockEvents()
+	events[2].Seq = 12
+	m := newBlockModel(t, events)
+	tl := &timeline.Timeline{Tools: []timeline.Tool{
+		trTool(12, "t1", "zzq-one", 1, 2, ""),
+		trTool(12, "t2", "zzq-two", 2, 3, ""),
+	}}
+	m.timeline.session, m.timeline.tl, m.timeline.tools = "s", tl, indexTools(tl)
+	m.search = map[paneID]string{paneEvents: "zzq"}
+	m.rebuildEventsTable()
+
+	if h := m.eventsTbl.Rows()[1][0]; !strings.HasSuffix(h, " · 2 matches") {
+		t.Errorf("header = %q, want the suffix \" · 2 matches\"", h)
 	}
 }
 
@@ -533,5 +655,16 @@ func TestEventsBlocks_BobSubagentsAndSubtask(t *testing.T) {
 	m.toggleSubagentBlock()
 	if got := len(m.eventsTbl.Rows()); got != 8 {
 		t.Fatalf("re-opened subtask: rows = %d, want 8", got)
+	}
+	// With a query live, Enter still closes the subtask, and a rebuild keeps it closed (#2450).
+	m.search = map[paneID]string{paneEvents: "ete"}
+	m.rebuildEventsTable()
+	m.eventsTbl.SetCursor(1)
+	if !m.toggleSubagentBlock() {
+		t.Fatal("Enter on the subtask header did not toggle during a search")
+	}
+	m.rebuildEventsTable()
+	if got := len(m.eventsTbl.Rows()); got != 6 || !strings.HasPrefix(m.eventsTbl.Rows()[1][0], "▸─ subtask") {
+		t.Fatalf("subtask closed during a search: rows = %d, header = %q; want it still closed", got, m.eventsTbl.Rows()[1][0])
 	}
 }
