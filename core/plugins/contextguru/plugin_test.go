@@ -23,6 +23,7 @@ import (
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/llmclient"
+	"github.com/rossoctl/cortex/core/parse/inference"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -150,6 +151,7 @@ func TestDialectFor(t *testing.T) {
 		{"/anthropic/v1/messages", bschemas.Anthropic, ""},
 		{"/v1/responses", bschemas.OpenAI, "responses"},
 		{"/openai/v1/responses", bschemas.OpenAI, "responses"},
+		{"/backend-api/codex/responses", bschemas.OpenAI, "responses"}, // Codex logged in with ChatGPT
 		{"/v1/chat/completions", bschemas.OpenAI, ""},
 	}
 	for _, c := range cases {
@@ -160,36 +162,63 @@ func TestDialectFor(t *testing.T) {
 	}
 }
 
+// This plugin reads a path as the Responses API exactly when the inference parser does. Its own
+// list once matched only /v1/responses, so it skipped every request of a Codex logged in with
+// ChatGPT while the parser read and recorded each one (#1365). Every inference path the parser
+// has a protocol for is checked, so a new one cannot drift either.
+func TestDialectForAgreesWithTheParserOnResponses(t *testing.T) {
+	for _, path := range []string{
+		"/v1/responses", "/openai/v1/responses", "/backend-api/codex/responses",
+		"/v1/chat/completions", "/v1/completions", "/v1/messages", "/anthropic/v1/messages",
+		"/zen/v1/messages", "/inference/chat/completions", "/some/other/path",
+	} {
+		parser := inference.ProtocolFor(path) == inference.ProtocolResponses
+		if _, api := dialectFor(path); (api == "responses") != parser {
+			t.Errorf("%s: dialectFor says Responses = %v, the parser says %v", path, api == "responses", parser)
+		}
+		if parser && !configured(t, `{}`).gated(path) {
+			t.Errorf("%s: the parser reads it as the Responses API, and the plugin does not gate it", path)
+		}
+	}
+}
+
 func TestConfigure_DefaultPathsIncludeResponses(t *testing.T) {
 	p := configured(t, `{}`)
-	for _, want := range []string{"/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"} {
+	for _, want := range []string{"/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses",
+		"/backend-api/codex/responses"} {
 		if !p.gated(want) {
 			t.Errorf("default paths do not gate %s", want)
 		}
 	}
 }
 
+// A Responses body is compacted on the public API's path and on Codex's chatgpt.com gateway.
 func TestOnRequest_CompactsAResponsesBody(t *testing.T) {
-	p := configured(t, collapseEngine)
-	// A plugin just configured is inside its cache clock's restart grace: a thread it has not seen
-	// reads as all cached, so its first request is not edited (modes.Tracker, rossoctl/cortex#2277).
-	// This test is about the Responses dialect, so it runs as a process that started two hours ago, past any cache lifetime.
-	p.cache.SetStartedAt(time.Now().Add(-2 * time.Hour).UnixMilli())
-	body := []byte(`{"model":"gpt-5.6","input":[` +
-		`{"type":"message","role":"user","content":"run it"},` +
-		`{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},` +
-		`{"type":"function_call_output","call_id":"c1","output":` + strconv.Quote(bigToolOutput()) + `}]}`)
-	// Not inferencePctx's shared "s1": the restart-grace record (rossoctl/cortex#2277 item 1) now
-	// persists on disk for the life of the whole test binary, keyed by session, and many unrelated
-	// tests ping "s1". A session unique to this test keeps it from reading another test's record.
-	pctx := inferencePctx("/v1/responses", body)
-	pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: "s-responses-compaction-2277"}, "s-responses-compaction-2277"
-	invokeReq(p, pctx)
-	if len(pctx.Body) >= len(body) {
-		t.Fatalf("Responses body not compacted: %d >= %d bytes", len(pctx.Body), len(body))
-	}
-	if !json.Valid(pctx.Body) {
-		t.Fatal("compacted Responses body is not valid JSON")
+	for _, path := range []string{"/v1/responses", "/backend-api/codex/responses"} {
+		t.Run(path, func(t *testing.T) {
+			p := configured(t, collapseEngine)
+			// A plugin just configured is inside its cache clock's restart grace: a thread it has not seen
+			// reads as all cached, so its first request is not edited (modes.Tracker, rossoctl/cortex#2277).
+			// This test is about the Responses dialect, so it runs as a process that started two hours ago, past any cache lifetime.
+			p.cache.SetStartedAt(time.Now().Add(-2 * time.Hour).UnixMilli())
+			body := []byte(`{"model":"gpt-5.6","input":[` +
+				`{"type":"message","role":"user","content":"run it"},` +
+				`{"type":"function_call","call_id":"c1","name":"sh","arguments":"{}"},` +
+				`{"type":"function_call_output","call_id":"c1","output":` + strconv.Quote(bigToolOutput()) + `}]}`)
+			// Not inferencePctx's shared "s1": the restart-grace record (rossoctl/cortex#2277 item 1) now
+			// persists on disk for the life of the whole test binary, keyed by session, and many unrelated
+			// tests ping "s1". A session unique to this test and path keeps it from reading another's record.
+			sid := "s-responses-compaction-2277" + path
+			pctx := inferencePctx(path, body)
+			pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: sid}, sid
+			invokeReq(p, pctx)
+			if len(pctx.Body) >= len(body) {
+				t.Fatalf("Responses body not compacted: %d >= %d bytes", len(pctx.Body), len(body))
+			}
+			if !json.Valid(pctx.Body) {
+				t.Fatal("compacted Responses body is not valid JSON")
+			}
+		})
 	}
 }
 

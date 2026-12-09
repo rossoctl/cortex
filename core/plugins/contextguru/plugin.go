@@ -37,6 +37,7 @@ import (
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/llmclient"
+	"github.com/rossoctl/cortex/core/parse/inference"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 
@@ -1154,8 +1155,13 @@ func isSubagent(pctx *pipeline.Context) bool {
 	return inf != nil && inf.AgentRole == pipeline.AgentRoleSubagent
 }
 
-// gated reports whether the request path is an inference path the plugin acts on.
+// gated reports whether the request path is an inference path the plugin acts on: one ending in
+// one of inferencePaths, or any path the inference parser reads as the Responses API
+// (isResponsesPath), which is how Codex logged in with ChatGPT is reached.
 func (p *ContextGuru) gated(path string) bool {
+	if isResponsesPath(path) {
+		return true
+	}
 	for _, s := range inferencePaths {
 		if path == s || strings.HasSuffix(path, s) {
 			return true
@@ -1185,10 +1191,21 @@ func dialectFor(path string) (bschemas.ModelProvider, string) {
 	switch {
 	case strings.HasSuffix(path, "/v1/messages"):
 		return bschemas.Anthropic, ""
-	case strings.HasSuffix(path, "/v1/responses"):
+	case isResponsesPath(path):
 		return bschemas.OpenAI, "responses"
 	}
 	return bschemas.OpenAI, ""
+}
+
+// isResponsesPath reports whether path is an OpenAI Responses-API endpoint, by the inference
+// parser's own rule (inference.ProtocolFor) rather than a copy of it. The public /v1/responses
+// and Codex's chatgpt.com gateway, /backend-api/codex/responses, end the same way and share no
+// prefix. This plugin's own list matched only /v1/responses, so it skipped every request of a
+// Codex logged in with ChatGPT, which the parser reads and records (#1365). gated and
+// dialectFor both ask here, so the two cannot disagree: a path gated without the Responses
+// dialect would be read as Chat Completions.
+func isResponsesPath(path string) bool {
+	return inference.ProtocolFor(path) == inference.ProtocolResponses
 }
 
 // oneHourFirstFor is apply.Opts.OneHourFirst, the 1-hour-always/-on-wait strategies' own effect

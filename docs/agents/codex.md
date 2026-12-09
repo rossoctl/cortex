@@ -307,24 +307,37 @@ model name against `cortex pricing` or `unpricedBy` before copying the block —
 selects its own model and it changes between releases (`gpt-6.1-sol` has also been
 observed).
 
-**Tool pruning is unsupported**, for three independent reasons, any one of which is
-sufficient:
+**`context-guru` runs on Codex's requests**, on the public `/v1/responses` and on the
+`/backend-api/codex/responses` that Codex uses when it is logged in with ChatGPT. It asks the
+inference parser whether a path is the Responses API, so the two cannot disagree. Three limits
+apply:
+
+- **Its model-calling components do not run.** The summarizer and the model-based
+  extraction have no client for the Responses API, so on Codex they fall back to their
+  deterministic versions, unless you configure a `cheap_model`.
+- **On a WebSocket, only each turn's new input can be edited.** Codex uses a WebSocket by
+  default, and on a socket each turn after the first sends only its new input, while the
+  provider holds the earlier turns. `context-guru` can shrink that new input, such as a
+  large tool output, but it cannot change the earlier turns, and it drops no items from
+  such a turn (#1515).
+- **Keep-alive pings are off for Codex logged in with ChatGPT**, as
+  [the plugin's page](../context-guru-plugin.md) says.
+
+**Tool pruning does not work on Codex yet.** On a local install, `context-guru`'s
+`toolfilter` removes the tools that `cortex tools scan --write` lists, and `tool-prune` is
+deprecated there. Two things stop it for Codex, and either one is enough:
 
 1. `cortex tools scan` builds the `remove` list from Claude Code's transcripts
    (`~/.claude/projects/*.jsonl`) and proposes only Claude Code's hardcoded built-in tool
    names, so nothing builds a Codex list. `--dir PATH` repoints the scan, but the parser
    still expects Claude Code's `tool_use` JSONL schema and the built-in filter is
    unconditional.
-2. `tool-prune`'s default paths are `/v1/chat/completions`, `/v1/completions` and
-   `/v1/messages`, matched by suffix. Codex's `/responses` is not among them, so the plugin
-   records `skip` / `path_not_inference` and never runs on its inference.
-3. Even with `paths` overridden to include `/responses`, `tool-prune` reads the manifest
-   from a **top-level** `tools` array, while Codex nests its manifest three levels down
-   under `input[].tools[].tools[]`. The plugin would skip with `no_tool_manifest`.
+2. `toolfilter` reads the manifest from a **top-level** `tools` array. Codex sends its
+   manifest as an `additional_tools` input item, nested under `input[].tools[].tools[]`,
+   so `toolfilter` leaves Codex's tools as they are.
 
-Worth knowing for anyone changing this: `tool-prune` and `inference-parser` keep
-**separate** suffix lists, and only the parser's recognises `/responses`. The drift is
-silent — the parser reads a Responses request that the pruner skips as "not inference".
+`tool-prune`, which the Kubernetes sidecars still use, does not run on Codex either: its
+default paths have no `/responses`, and it reads only a top-level `tools` array.
 
 ## Import history
 
