@@ -1301,10 +1301,9 @@ func proxyArchives(p servicePaths) bool {
 // the installed-but-dead state; and "loaded" is not "serving", which is where a bad
 // config hides.
 //
-// goos is a parameter for the reason the four functions #1080 refactored take one: the
-// --supervise clause below is darwin-only, and read off runtime.GOOS it could be
-// exercised on a Mac and nowhere else — so on Linux nothing proved that clause stays
-// out of the way, and on Linux CI nothing proved it fires. Callers pass runtime.GOOS.
+// goos is a parameter for the reason the four functions #1080 refactored take one:
+// the supervisor clause is platform-specific, and read off runtime.GOOS each host
+// could test only its own platform. Callers pass runtime.GOOS.
 func serviceIsCurrent(goos string, p servicePaths) bool {
 	if !serviceInstalled(p) {
 		return false
@@ -1334,14 +1333,10 @@ func serviceIsCurrent(goos string, p servicePaths) bool {
 	if !proxyBinaryUnchanged(p) {
 		return false
 	}
-	// On macOS the proxy must be supervised; a unit that lost --supervise would leave
-	// crashes unrecovered, which is the whole point of the feature.
-	if goos == "darwin" && !strings.Contains(body, "--supervise") {
-		return false
-	}
-	// On Linux the unit supervises only in praxis mode. A unit that does not agree
-	// with the config file must be written again.
-	if goos == "linux" && strings.Contains(body, "--supervise") != configPraxisEnabled(p.configFile) {
+	// The proxy must be supervised on both platforms. On macOS a unit without
+	// --supervise leaves crashes unrecovered. On Linux it has no 502 fallback and no
+	// down notice, and in praxis mode no gateway.
+	if !strings.Contains(body, "--supervise") {
 		return false
 	}
 	if running, _ := supervisorRunning(goos, p); !running {
@@ -1436,7 +1431,7 @@ func portOfAddr(addr string) string {
 // (version "dev" on every build) would never be rewritten.
 //
 // Matched on the word with its surrounding spaces, in either the launchd XML
-// (`<string>serve</string>`) or the systemd ExecStart (`… serve --config …`), so that
+// (`<string>serve</string>`) or the systemd ExecStart (`… serve --supervise --config …`), so that
 // a path containing "serve" does not count.
 func unitStartsServe(body string) bool {
 	// launchd: ProgramArguments is one <string> per argument, so an exact element is

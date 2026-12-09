@@ -66,8 +66,8 @@ func currentServiceFixture(t *testing.T, goos string) servicePaths {
 }
 
 // TestServiceIsCurrent_BothPlatforms exercises serviceIsCurrent's platform-dependent
-// clauses from either host: the darwin --supervise clause, the Linux praxis clause,
-// and the supervisor clause through each platform's own stub.
+// clauses from either host: the --supervise clause and the supervisor clause
+// through each platform's own stub.
 func TestServiceIsCurrent_BothPlatforms(t *testing.T) {
 	// The baseline each case below perturbs. Asserted first, per platform, because a
 	// fixture that was not current to begin with would make every "not current"
@@ -81,11 +81,9 @@ func TestServiceIsCurrent_BothPlatforms(t *testing.T) {
 		})
 	}
 
-	// The clause that was unreachable off darwin, now asserted in both directions on
-	// every host: a macOS unit that lost --supervise leaves crashes unrecovered, which
-	// is the whole point of the flag, while the systemd unit never carries it at all —
-	// Restart=on-failure is its recovery, so requiring it there would make every Linux
-	// install reinstall itself forever.
+	// A macOS unit that lost --supervise leaves crashes unrecovered, which is the
+	// whole point of the flag. TestServiceIsCurrent_LinuxUnitWithoutSuperviseIsStale
+	// is the Linux half.
 	t.Run("darwin: a unit that lost --supervise is not current", func(t *testing.T) {
 		p := currentServiceFixture(t, "darwin")
 		body, err := os.ReadFile(p.unitFile)
@@ -101,28 +99,6 @@ func TestServiceIsCurrent_BothPlatforms(t *testing.T) {
 		}
 		if serviceIsCurrent("darwin", p) {
 			t.Error("claimed current for a plist that would leave crashes unrecovered")
-		}
-	})
-
-	t.Run("linux: the systemd unit is current without --supervise", func(t *testing.T) {
-		p := currentServiceFixture(t, "linux")
-		if strings.Contains(renderUnitFor("linux", p), "--supervise") {
-			t.Fatal("the systemd unit now carries --supervise; this case no longer says anything")
-		}
-		if !serviceIsCurrent("linux", p) {
-			t.Error("not current — the darwin --supervise requirement leaked onto Linux")
-		}
-	})
-
-	// In praxis mode the systemd unit must supervise. This clause alone makes install
-	// and setup write the unit again after praxis.enabled changes.
-	t.Run("linux: praxis on and a unit without --supervise is not current", func(t *testing.T) {
-		p := currentServiceFixture(t, "linux")
-		if err := os.WriteFile(p.configFile, []byte("praxis:\n  enabled: true\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if serviceIsCurrent("linux", p) {
-			t.Error("claimed current for a direct-mode unit under a praxis config")
 		}
 	})
 

@@ -89,11 +89,11 @@ func shQuote(v string) string {
 // KeepAlive stays in the plist for the cases launchd does honour, such as a
 // login-time load; it is no longer what crash recovery depends on.
 //
-// In direct mode the systemd unit does NOT use --supervise: Restart=on-failure works
-// there and counts restarts against StartLimit, which a nested supervisor would hide.
-// In praxis mode (praxis.enabled in p.configFile) it uses --supervise, because only
-// the supervisor starts cortex-gateway and writes gateway.token. The unit reads the
-// file itself, so no caller can write a unit that does not agree with it.
+// The systemd unit also runs --supervise, in direct mode and in praxis mode. Then
+// Linux also gets the 502 fallback and the down notice, and in praxis mode only the
+// supervisor starts cortex-gateway and writes gateway.token. The supervisor backs off
+// by itself, so the unit sets no start limit. systemd still restarts a supervisor
+// that dies (Restart=on-failure).
 func renderUnitFor(goos string, p servicePaths) string {
 	if goos == "darwin" {
 		// HOME is set explicitly: the config interpolates ${HOME} at load, and an
@@ -138,11 +138,6 @@ func renderUnitFor(goos string, p servicePaths) string {
 </plist>
 `
 	}
-	// StartLimit* live in [Unit], not [Service]: systemd moved them in v229 and
-	// deprecates them in [Service], where they can be ignored outright — silently
-	// voiding the crash-loop throttle they exist to provide. It gives up rather than
-	// loop forever, leaving a failed unit that `systemctl --user status` reports.
-	//
 	// No After=network-online.target: that target is not part of a user manager, and
 	// every listener here is loopback, so ordering against the network would be a
 	// dependency that never arrives.
@@ -150,22 +145,16 @@ func renderUnitFor(goos string, p servicePaths) string {
 	// TimeoutStopSec=5: the plist's ExitTimeOut, for the same stop. A local install's
 	// proxy closes its listeners on SIGTERM rather than draining them (cmd/cortex/main.go)
 	// and is gone in well under a second, so this only ever ends one that hangs — which
-	// systemd's own default would let hold a restart for 90s. There is no supervisor in
-	// between here in direct mode: KillMode=control-group signals the proxy directly.
-	supervise := ""
-	if configPraxisEnabled(p.configFile) {
-		supervise = " --supervise"
-	}
+	// systemd's own default would let hold a restart for 90s. KillMode=control-group
+	// signals the supervisor and the proxy together.
 	return `[Unit]
 Description=Cortex local proxy (cortex)
 Documentation=https://github.com/rossoctl/cortex
 X-AgentopVersion=` + version + `
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=` + shQuote(p.binary) + ` serve` + supervise + ` --config ` + shQuote(p.configFile) + `
+ExecStart=` + shQuote(p.binary) + ` serve --supervise --config ` + shQuote(p.configFile) + `
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=5
@@ -734,9 +723,9 @@ func controlService(goos, action string, p servicePaths, progress io.Writer) err
 }
 
 // clearStartLimit lifts systemd's start limit on cortex.service before agentop
-// starts it. The unit allows five starts in five minutes (StartLimitBurst), and a
-// proxy that crash-loops spends them in under a minute; systemd then marks the
-// unit failed (start-limit-hit) and refuses every start until the window passes or
+// starts it. A unit can still hit a start limit: systemd's default one, or the
+// five starts in five minutes that units written before #1738 set. systemd then
+// marks the unit failed (start-limit-hit) and refuses every start until the window passes or
 // the counter is reset. Without this, the fix-then-`service restart` that status
 // tells the user to run failed with "start of the service was attempted too often",
 // and so did `service start` and a reinstall.
