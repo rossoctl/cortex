@@ -217,9 +217,11 @@ func (m *model) applyClearDone(msg clearDoneMsg) tea.Cmd {
 		m.setFlash(fmt.Sprintf("cleared %d sessions; the cost ledger is kept", r.Sessions))
 	}
 	if m.pane == paneAgents {
-		return tea.Batch(m.loadSessionsCmd(), m.fetchAgentRowsCmd(agentsOpenNever, paneNone))
+		return tea.Batch(m.loadSessionsCmd(), m.loadArchivedCmd(), m.fetchAgentRowsCmd(agentsOpenNever, paneNone))
 	}
-	return m.loadSessionsCmd()
+	// The archived rows come with it: an erase removes rows only the archive held, which the
+	// resident list never names, so the disappearance trigger cannot see them.
+	return tea.Batch(m.loadSessionsCmd(), m.loadArchivedCmd())
 }
 
 // erasedMsg is a per-session erase finished.
@@ -369,9 +371,11 @@ func (m *model) applyErased(msg erasedMsg) tea.Cmd {
 	m.forgetSessions(slices.Concat(msg.gone, msg.memOnly))
 	m.notifyErased(msg)
 	if m.pane == paneAgents {
-		return tea.Batch(m.loadSessionsCmd(), m.fetchAgentRowsCmd(agentsOpenNever, paneNone))
+		return tea.Batch(m.loadSessionsCmd(), m.loadArchivedCmd(), m.fetchAgentRowsCmd(agentsOpenNever, paneNone))
 	}
-	return m.loadSessionsCmd()
+	// The archived rows come with it: an erase removes rows only the archive held, which the
+	// resident list never names, so the disappearance trigger cannot see them.
+	return tea.Batch(m.loadSessionsCmd(), m.loadArchivedCmd())
 }
 
 // forgetSessions drops what agentop holds about each erased session — its cached events, paging

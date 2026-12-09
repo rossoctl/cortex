@@ -19,15 +19,16 @@ import (
 	"github.com/rossoctl/cortex/core/sessionapi"
 )
 
-// Every session-list fetch asks for history. A proxy with a session archive answers with the
-// sessions only its disk holds as well; one without ignores the parameter. There is no key for it:
-// a restart must not take a session off the list.
-func TestLoadSessions_AlwaysAsksForHistory(t *testing.T) {
+// The refresh tick asks for the resident list only, and the archive's rows come from their own
+// rare fetch: the archived response is the whole retained history, rebuilt by the server per
+// request (#2469), so the tick must not carry it. A proxy without an archive never sees the
+// archived fetch's parameter matter — it ignores it either way.
+func TestLoadSessions_TheTickAsksOnlyTheResidentList(t *testing.T) {
 	var path, query string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path, query = r.URL.Path, r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"sessions":[{"id":"old","resident":false,"eventCount":3}]}`)
+		io.WriteString(w, `{"sessions":[{"id":"live","eventCount":3}]}`)
 	}))
 	defer ts.Close()
 	m := &model{ctx: context.Background(), client: apiclient.New(ts.URL)}
@@ -35,11 +36,72 @@ func TestLoadSessions_AlwaysAsksForHistory(t *testing.T) {
 	if !ok {
 		t.Fatalf("loadSessionsCmd returned %T, want sessionsLoadedMsg", msg)
 	}
-	if path != "/v1/sessions" || query != "archived=true" {
-		t.Fatalf("requested %s?%s, want /v1/sessions?archived=true", path, query)
+	if path != "/v1/sessions" || query != "" {
+		t.Fatalf("requested %s?%s, want /v1/sessions with no query", path, query)
 	}
-	if len(msg) != 1 || msg[0].ID != "old" {
+	if len(msg) != 1 || msg[0].ID != "live" {
 		t.Fatalf("rows = %+v", msg)
+	}
+}
+
+// loadArchivedCmd keeps only the rows the resident list does not hold, Resident false: the
+// resident rows in that reply are the tick's business, and keeping them here would double them
+// in the merge.
+func TestLoadArchived_KeepsOnlyTheArchiveOnlyRows(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "archived=true" {
+			t.Errorf("requested %s?%s, want ?archived=true", r.URL.Path, r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"sessions":[{"id":"live"},{"id":"old","resident":false}]}`)
+	}))
+	defer ts.Close()
+	m := &model{ctx: context.Background(), client: apiclient.New(ts.URL)}
+	msg, ok := m.loadArchivedCmd()().(archivedLoadedMsg)
+	if !ok {
+		t.Fatalf("loadArchivedCmd returned %T, want archivedLoadedMsg", msg)
+	}
+	if len(msg) != 1 || msg[0].ID != "old" || msg[0].Resident == nil || *msg[0].Resident {
+		t.Fatalf("rows = %+v, want only the archive-only row", msg)
+	}
+}
+
+// An eviction takes a session off the resident list. The merge keeps it on screen only once an
+// archived row holds it, so the list that loses it must fetch the archived rows at once: waiting
+// for the slow timer would take the session off the screen for up to a minute — the disappearance
+// d702bd6bd made the fetch unconditional to prevent.
+func TestSessionsList_ALostResidentSessionFetchesTheArchivedRows(t *testing.T) {
+	no := false
+	fetches := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"sessions":[]}`)
+	}))
+	defer ts.Close()
+	m := &model{ctx: context.Background(), client: apiclient.New(ts.URL), pane: paneSessions}
+	m.Update(sessionsLoadedMsg{{ID: "gone", UpdatedAt: time.Now()}})
+	if len(m.resident) != 1 || m.resident[0].ID != "gone" {
+		t.Fatalf("resident = %+v", m.resident)
+	}
+	next, cmd := m.Update(sessionsLoadedMsg{{ID: "other", UpdatedAt: time.Now()}})
+	m = next.(*model)
+	if cmd == nil {
+		t.Fatal("a session left the resident list and no archived fetch was asked for")
+	}
+	if _, ok := cmd().(archivedLoadedMsg); !ok {
+		t.Fatalf("the fetch returned %T, want archivedLoadedMsg", cmd())
+	}
+	if fetches != 1 {
+		t.Fatalf("archived fetches = %d, want 1", fetches)
+	}
+	// A session the archived rows already holds is moving lists, not disappearing: no fetch.
+	m.Update(archivedLoadedMsg{{ID: "gone", UpdatedAt: time.Now().Add(-time.Hour), Resident: &no}})
+	if _, cmd := m.Update(sessionsLoadedMsg{{ID: "other"}}); cmd != nil {
+		t.Fatal("a session the archived rows holds triggered another archived fetch")
+	}
+	if !slices.ContainsFunc(m.sessions, func(s session.SessionSummary) bool { return s.ID == "gone" }) {
+		t.Fatalf("the evicted session left the screen: %v", m.sessionRowIDs)
 	}
 }
 
@@ -104,6 +166,7 @@ func TestHistory_AnArchivedSessionIsListedAndOpens(t *testing.T) {
 	m.width, m.height = 120, 40
 	m.pane = paneSessions
 	m.Update(m.loadSessionsCmd()())
+	m.Update(m.loadArchivedCmd()())
 	idx := slices.Index(m.sessionRowIDs, "old")
 	if idx < 0 {
 		t.Fatalf("the archived session is not listed: %v", m.sessionRowIDs)
