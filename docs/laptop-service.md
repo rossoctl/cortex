@@ -43,7 +43,7 @@ On Linux, when nothing answers, status asks systemd why, and says which of these
 | `Cortex is stopped, and stays stopped` | Stopped and disabled, as `cortex service stop` leaves it. It stays stopped across logins and reboots until `cortex service start` | 0 |
 | `Cortex is stopped, but still enabled` | Stopped some other way, such as `systemctl --user stop`; it starts again at the next login or boot | 1 |
 | `it exited … and systemd is restarting it` | It crashed, and systemd brings it back within 10 seconds | 1 |
-| `systemd stopped restarting it` | It crashed five times in five minutes, so systemd gave up. Fix the cause in the log, then `cortex service restart` | 1 |
+| `systemd stopped restarting it` | systemd hit its start limit, so it gave up. Fix the cause in the log, then `cortex service restart` | 1 |
 
 On macOS, status asks launchd instead:
 
@@ -66,7 +66,7 @@ shutting down, and exit 1.
 
 `service start`, `service restart` and `service install` clear systemd's record of the
 crashes first, so they can start a unit systemd had given up on without waiting out
-its five-minute window. `service stop` clears it after, so stopping a unit systemd had
+its start-limit window. `service stop` clears it after, so stopping a unit systemd had
 given up on reads as stopped, not as a crash.
 
 If it says `config: … will not load`, an edit to `~/.cortex/config.yaml` broke it
@@ -107,11 +107,18 @@ They are different, so pick deliberately:
 cortex service stop
 ```
 
-Claude Code fails while Cortex is stopped, because its settings still point at the
-proxy. So does OpenCode once `cortex configure opencode enable` has configured it,
-because its background service's environment points there too. Either start Cortex
-again or unwire them: Claude Code as below, OpenCode with
-`cortex configure opencode disable`.
+Each agent that is wired to Cortex fails while Cortex is stopped, because its settings
+still point at the proxy. `cortex service stop` lists these agents. Either start Cortex
+again or unwire them all with one command:
+
+```sh
+cortex configure all disable
+```
+
+This command unwires every wired agent (Claude Code, Bob, OpenCode, Codex and Pi) and
+records them in `~/.cortex/agents-disabled.json`. It works while Cortex is down. Restart
+each agent after the command. `cortex configure all enable` wires the recorded agents
+again.
 
 **A running session cannot route around a stopped Cortex.** `HTTPS_PROXY` is fixed in
 its environment when it starts, so it has no way to fall back to a direct connection,
@@ -1003,7 +1010,7 @@ To put a policy in the gateway, read
 When you change `praxis.enabled` by hand in either direction, run
 `cortex service install --restart`. To turn praxis mode off, set
 `praxis.enabled: false` in `~/.cortex/config.yaml` first. `restart` alone does not
-write the unit again, and on Linux the unit has `--supervise` only in praxis mode.
+write the unit again.
 `install` without `--restart` can report "Already current" and not restart.
 
 From a source tree, build the gateway and give it to setup:
@@ -1036,8 +1043,8 @@ cortex service status                            # healthy again
 On macOS you will see **two** `cortex` processes: a supervisor (the one
 launchd starts, holding no ports) and the proxy itself. launchd does not restart user
 agents added mid-session — verified across `KeepAlive`, `StartInterval` and
-`RunAtLoad` — so the supervisor is what makes crash recovery work. On Linux there is
-one process; systemd handles it.
+`RunAtLoad` — so the supervisor is what makes crash recovery work. On Linux you also see
+two processes: the systemd unit runs `cortex serve --supervise --config <path>`.
 
 In praxis mode (`praxis.enabled: true`), the supervisor has a second child,
 `cortex-gateway`, so you see three processes. At each start the supervisor writes
@@ -1047,10 +1054,12 @@ supervisor reads `praxis.*` only when it starts, so after you change `praxis.*`,
 `cortex service restart`. Until then, the next restart of the proxy fails at each
 try.
 
-On Linux, the systemd unit runs `cortex serve --supervise` in praxis mode, so you also see
-the supervisor, the proxy and the gateway. In direct mode the unit does not use
-`--supervise`, and systemd restarts the proxy itself. `cortex service install` writes
-the unit again when it does not agree with `praxis.enabled` in the config file.
+On Linux, the systemd unit runs `cortex serve --supervise` in both modes, so in praxis
+mode you also see the supervisor, the proxy and the gateway. Linux thus gets the 502
+fallback too. The supervisor backs off by itself, so the unit has no
+`StartLimitIntervalSec` or `StartLimitBurst`. It keeps `Restart=on-failure` and
+`RestartSec=10`, so systemd restarts a supervisor that dies. `cortex service install`
+writes the unit again when it does not run `--supervise`.
 
 ### How traffic is grouped into sessions
 

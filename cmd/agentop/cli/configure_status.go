@@ -372,24 +372,27 @@ func bobStateFrom(settingsPath string, doc map[string]any, cortexCfgPath, wantPr
 // verdict cannot say which half is missing — and "run configure bob enable" is only
 // actionable advice when the reader can see which half it would change.
 func bobRow(home string) configureStatus {
-	cfg := filepath.Join(home, cortexCfgRel)
-	var ide configureStatus
-	settings, err := bobSettingsPath(home)
-	if err != nil {
-		// Not an error row for the whole table and not "not enabled" either:
-		// on a platform where IBM Bob's settings path is not known, agentop
-		// has not looked at a file and must not report as though it had.
-		ide = configureStatus{State: configureUnknown, Detail: err.Error()}
-	} else {
-		wantProxy, caPath := bobWanted(cfg, home)
-		ide = bobState(settings, cfg, wantProxy, resolveBobLaunch(home, os.Getenv("SHELL")), caPath)
-	}
+	ide := bobEditorState(home)
 	shell := bobShellState()
 	return configureStatus{
 		Agent:  "bob",
 		State:  bobRowState(ide.State, shell.State),
 		Detail: "editor: " + ide.Detail + "; shell: " + shell.Detail,
 	}
+}
+
+// bobEditorState is the editor half of bobRow.
+func bobEditorState(home string) configureStatus {
+	cfg := filepath.Join(home, cortexCfgRel)
+	settings, err := bobSettingsPath(home)
+	if err != nil {
+		// Not an error row for the whole table and not "not enabled" either:
+		// on a platform where IBM Bob's settings path is not known, agentop
+		// has not looked at a file and must not report as though it had.
+		return configureStatus{Agent: "bob", State: configureUnknown, Detail: err.Error()}
+	}
+	wantProxy, caPath := bobWanted(cfg, home)
+	return bobState(settings, cfg, wantProxy, resolveBobLaunch(home, os.Getenv("SHELL")), caPath)
 }
 
 // bobRowState is the combination rule bobRow's doc comment spells out, as a function

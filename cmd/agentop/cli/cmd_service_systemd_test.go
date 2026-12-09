@@ -990,3 +990,24 @@ func TestServiceStatusAsksSystemdOnlyWhenSilent(t *testing.T) {
 		t.Errorf("healthy: exit %d, asked systemd %d times; want 0 and 0", code, asked)
 	}
 }
+
+// TestSystemdUnit_DirectModeSupervises: in direct mode the systemd unit runs the
+// supervisor too, so Linux gets the 502 fallback and the down notice. The
+// supervisor backs off by itself, so the unit sets no start limit.
+func TestSystemdUnit_DirectModeSupervises(t *testing.T) {
+	p := servicePathsFixture(t) // no config file: direct mode
+	u := renderUnitFor("linux", p)
+	if want := " serve --supervise --config " + shQuote(p.configFile) + "\n"; !strings.Contains(u, want) {
+		t.Errorf("ExecStart does not contain %q:\n%s", want, u)
+	}
+	for _, gone := range []string{"StartLimitIntervalSec", "StartLimitBurst"} {
+		if strings.Contains(u, gone) {
+			t.Errorf("unit still sets %s:\n%s", gone, u)
+		}
+	}
+	for _, want := range []string{"Restart=on-failure\n", "RestartSec=10\n", "TimeoutStopSec=5\n"} {
+		if !strings.Contains(u, want) {
+			t.Errorf("unit lost %q:\n%s", want, u)
+		}
+	}
+}

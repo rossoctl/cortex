@@ -111,7 +111,7 @@ func TestRenderUnit_BothPlatforms(t *testing.T) {
 		}
 		for _, want := range []string{
 			"[Unit]", "[Service]", "[Install]",
-			"ExecStart=", "RestartSec=", "StartLimitBurst=",
+			"ExecStart=", "RestartSec=",
 			"WantedBy=default.target",
 			"append:" + p.logFile, // restarts must not truncate the evidence
 		} {
@@ -127,15 +127,6 @@ func TestRenderUnit_BothPlatforms(t *testing.T) {
 			t.Error("TimeoutStopSec is missing or not 5; a stuck proxy would hold a " +
 				"restart for systemd's 90s default")
 		}
-		// StartLimit* must sit in [Unit]. systemd moved them there in v229 and
-		// deprecated them in [Service], where they can be ignored outright —
-		// silently voiding the crash-loop throttle.
-		unitSec := u[strings.Index(u, "[Unit]"):strings.Index(u, "[Service]")]
-		for _, want := range []string{"StartLimitIntervalSec=", "StartLimitBurst="} {
-			if !strings.Contains(unitSec, want) {
-				t.Errorf("%s is not in the [Unit] section:\n%s", want, u)
-			}
-		}
 		// A user manager has no network-online.target; ordering against it would be
 		// a dependency that never resolves, and every listener here is loopback.
 		if strings.Contains(u, "network-online.target") {
@@ -147,7 +138,7 @@ func TestRenderUnit_BothPlatforms(t *testing.T) {
 		}
 		// Quoted: systemd splits ExecStart on whitespace, so a $HOME with a space in
 		// it would otherwise become two wrong arguments.
-		if !strings.Contains(u, "'"+p.binary+"' serve --config '"+p.configFile+"'") {
+		if !strings.Contains(u, "'"+p.binary+"' serve --supervise --config '"+p.configFile+"'") {
 			t.Errorf("ExecStart does not invoke quoted absolute paths:\n%s", u)
 		}
 	})
@@ -648,9 +639,9 @@ func TestRenderUnit_HostilePaths(t *testing.T) {
 	})
 }
 
-// TestSupervisionIsPlatformCorrect: launchd does not restart these agents, so the
-// plist must run the proxy under --supervise; systemd does, and nesting a supervisor
-// there would hide crashes from its StartLimit accounting.
+// TestSupervisionIsPlatformCorrect: both units run the proxy under --supervise.
+// launchd does not restart these agents. On Linux the supervisor gives the 502
+// fallback and the down notice, and systemd still restarts a dead supervisor.
 func TestSupervisionIsPlatformCorrect(t *testing.T) {
 	p := servicePaths{
 		binary: "/u/bin/cortex", configFile: "/u/.cortex/config.yaml",
@@ -665,8 +656,8 @@ func TestSupervisionIsPlatformCorrect(t *testing.T) {
 		t.Errorf("--supervise is not ordered before --config (%d vs %d)", i, j)
 	}
 	linux := renderUnitFor("linux", p)
-	if strings.Contains(linux, "--supervise") {
-		t.Error("systemd unit nests a supervisor; Restart=on-failure already does this")
+	if !strings.Contains(linux, " serve --supervise --config ") {
+		t.Error("the systemd unit does not supervise; Linux would get no 502 fallback")
 	}
 	if !strings.Contains(linux, "Restart=on-failure") {
 		t.Error("systemd unit lost its own restart policy")
@@ -886,20 +877,18 @@ func TestRenderUnit_LinuxPraxisSupervises(t *testing.T) {
 	}
 }
 
-// TestRenderUnit_LinuxDirectUnchanged: direct mode keeps the unit it had before
-// praxis mode, byte for byte.
-func TestRenderUnit_LinuxDirectUnchanged(t *testing.T) {
+// TestRenderUnit_LinuxDirect pins the direct-mode unit byte for byte. It supervises,
+// and it sets no start limit, because the supervisor backs off by itself.
+func TestRenderUnit_LinuxDirect(t *testing.T) {
 	p := servicePathsFixture(t)
 	want := `[Unit]
 Description=Cortex local proxy (cortex)
 Documentation=https://github.com/rossoctl/cortex
 X-AgentopVersion=` + version + `
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=` + shQuote(p.binary) + ` serve --config ` + shQuote(p.configFile) + `
+ExecStart=` + shQuote(p.binary) + ` serve --supervise --config ` + shQuote(p.configFile) + `
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=5
@@ -969,5 +958,25 @@ func TestUnitStartsServe(t *testing.T) {
 				t.Errorf("unitStartsServe(%q) = %v, want %v", tc.body, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestServiceIsCurrent_LinuxUnitWithoutSuperviseIsStale: a systemd unit written
+// before the unit supervised in direct mode must be written again.
+func TestServiceIsCurrent_LinuxUnitWithoutSuperviseIsStale(t *testing.T) {
+	p := currentServiceFixture(t, "linux")
+	body, err := os.ReadFile(p.unitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), " --supervise") {
+		t.Fatal("fixture's linux unit has no --supervise to remove")
+	}
+	stripped := strings.Replace(string(body), " --supervise", "", 1)
+	if err := os.WriteFile(p.unitFile, []byte(stripped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if serviceIsCurrent("linux", p) {
+		t.Error("claimed current for a linux unit without --supervise")
 	}
 }

@@ -463,7 +463,7 @@ func Main(prefix, args []string) int {
 		fmt.Fprintln(os.Stderr, "cortex: `cortex claude-code` is now "+
 			"`cortex configure claude-code`; the old spelling still works. "+
 			"See `cortex --help`.")
-		return runClaudeCode(args[1:], os.Stdout, os.Stderr)
+		return runConfigure(args, os.Stdout, os.Stderr)
 	case "exec":
 		return runExec(args[1:], os.Stdout, os.Stderr)
 	case "server":

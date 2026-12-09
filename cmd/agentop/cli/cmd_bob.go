@@ -289,8 +289,9 @@ type bobCommand struct {
 // otherwise. --settings covers every platform, so nothing is blocked.
 //
 // home is a parameter rather than read from the environment, so the mapping is
-// testable and runBob reads $HOME exactly once.
-func bobSettingsPath(home string) (string, error) {
+// testable and runBob reads $HOME exactly once. A var so that tests on other
+// platforms can reach the editor half.
+var bobSettingsPath = func(home string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("I only know where IBM Bob keeps its settings on macOS, and this is %s", runtime.GOOS)
 	}
@@ -393,6 +394,13 @@ func bobOwns(val, wantProxy string) bobOwnership {
 		return bobOurs
 	}
 	return bobNotOurs
+}
+
+// bobIsDefaultProxy reports whether val is Cortex's default forward proxy
+// address. With no config that loads, it is the address that the supervisor's
+// fallback serves.
+func bobIsDefaultProxy(val string) bool {
+	return bobOwns(val, "http://"+defaultForwardAddr) == bobOurs
 }
 
 // bobSameLoopback reports whether two hostnames name the same listener.
@@ -1207,8 +1215,9 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 				// not be read, so there was no address to compare against and all that
 				// is known is the value's SHAPE: a loopback http proxy. That describes
 				// every local proxy anyone runs — Squid on 3128, a corporate agent, a
-				// dev tunnel — not just Cortex's, because with no config there is no
-				// port to compare at all.
+				// dev tunnel — not just Cortex's. Cortex's default address is the
+				// exception: the supervisor's fallback serves it while the config
+				// does not load.
 				//
 				// Interactively that is survivable: the preview prints the value and
 				// the user recognizes their own proxy. --yes removes exactly that
@@ -1217,7 +1226,7 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 				// into an answer. Exit 1, not 0: the user asked for a removal that did
 				// not happen. Nothing else is removed either, so a refusal never leaves
 				// half a disable behind.
-				if yes && owns == bobUnknown {
+				if yes && owns == bobUnknown && !bobIsDefaultProxy(s) {
 					// Name the config path. Without it the message is the same whether
 					// Cortex is uninstalled or --config was a typo, and only the second is
 					// worth retrying.

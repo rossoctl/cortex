@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 )
 
 const configureUsage = `cortex configure — point a coding agent at Cortex
@@ -22,6 +23,11 @@ Usage:
   cortex configure codex status  [--env PATH] [--config PATH]
   cortex configure pi enable | disable [--yes]
   cortex configure pi status
+  cortex configure all enable | disable
+
+"cortex configure all disable" unwires every agent that is wired to Cortex, and
+records those agents in ~/.cortex/agents-disabled.json. "cortex configure all
+enable" wires the recorded agents again. Both work while Cortex is down.
 
 "cortex configure status" — with no agent name — answers the question the five
 per-agent "status" verbs answer one at a time: which harnesses on this machine are
@@ -94,6 +100,14 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	agent := args[0]
+	if configureAgentRun[agent] != nil && len(args) > 1 && args[1] == "enable" {
+		// Not on the exit code: a shell-only Bob exits 1 but is wired again.
+		defer func() {
+			if home, err := os.UserHomeDir(); err == nil {
+				forgetDisabledAgent(home, agent, stderr)
+			}
+		}()
+	}
 	// Same shape as `agentop service` (cmd_service.go) and, as of the same change,
 	// `agentop claude-code`: an explicit --help is a request for the list, so it must
 	// not be read as the name of an agent that does not exist.
@@ -111,6 +125,9 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 	// "status" — so this arm costs the agent namespace nothing.
 	case "status":
 		return runConfigureStatus(args[1:], stdout, stderr)
+	case "all":
+		// Like "status", a name no agent can have: the escape when Cortex is down (#1738).
+		return runConfigureAll(args[1:], stdout, stderr)
 	case "claude-code":
 		// The whole point of this subcommand: identical behaviour to the old top-level
 		// spelling, because it IS that spelling's implementation, called with the
@@ -120,7 +137,7 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 		// the only place that knows which spelling the user typed — so it does not
 		// fire here. A user who already typed the current spelling must not be told to
 		// type something else.
-		return runClaudeCode(args[1:], stdout, stderr)
+		return configureAgentRun[agent](args[1:], stdout, stderr)
 	case "bob":
 		// One agent, two faces, one command: runBob configures the IBM Bob editor
 		// (a VS Code fork with a settings.json that reads "http.proxy") and the
@@ -133,24 +150,24 @@ func runConfigure(args []string, stdout, stderr io.Writer) int {
 		// Until 2026-10-15 the shell function was a second subcommand, "bobshell";
 		// it folded into this one when the agent converged on a single name, the
 		// way its traffic had already converged in agentop's rows.
-		return runBob(args[1:], stdout, stderr)
+		return configureAgentRun[agent](args[1:], stdout, stderr)
 	case "codex":
 		// Codex has no settings file and no background service, but loads a
 		// dotenv file of its own at startup: see cmd_codex.go.
-		return runCodex(args[1:], stdout, stderr)
+		return configureAgentRun[agent](args[1:], stdout, stderr)
 	case "pi":
 		// Pi reads its CA only from the environment it starts with, so it gets a
 		// shell function like bob's, plus an extension: see cmd_pi.go.
-		return runPi(args[1:], stdout, stderr)
+		return configureAgentRun[agent](args[1:], stdout, stderr)
 	case "opencode":
 		// OpenCode's background service keeps an environment of its own, which is what
 		// made it configurable at all: see cmd_opencode.go.
-		return runOpenCode(args[1:], stdout, stderr)
+		return configureAgentRun[agent](args[1:], stdout, stderr)
 	default:
 		// The named list is the answer to a typo; the usage block after it is the
 		// answer to "what else can this do", which is what someone who guessed an
 		// agent name wrong most likely wanted. Same pairing as the no-argument case.
-		fmt.Fprintf(stderr, "cortex: unknown agent %q (claude-code, bob, codex, opencode, pi)\n", agent)
+		fmt.Fprintf(stderr, "cortex: unknown agent %q (claude-code, bob, codex, opencode, pi, all)\n", agent)
 		fmt.Fprint(stderr, configureUsage)
 		return 2
 	}

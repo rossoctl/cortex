@@ -150,7 +150,7 @@ Run `cortex doctor` first. Each line that starts with `✗` names the command th
 
 **`cortex` or `agentop` is not recognized.** Open a new terminal: an open terminal keeps the `Path` it started with. If a new terminal still does not find them, check that the install folder is on your user `Path`: `[Environment]::GetEnvironmentVariable('Path', 'User')`.
 
-**Claude Code says `502 Cortex is routed in this environment (HTTPS_PROXY) but is not serving`.** Claude Code is connected but Cortex is not running. Start `cortex serve --local` in a terminal, or disconnect Claude Code with `cortex configure claude-code disable`. The message suggests `cortex service start`, which does not run on Windows yet.
+**Claude Code says `502 Cortex is routed in this environment (HTTPS_PROXY) but is not serving`.** Claude Code is connected but Cortex is not running. Start `cortex serve --local` in a terminal, or disconnect Claude Code with `cortex configure claude-code disable`.
 
 **A tool in the session fails with a certificate error.** On Windows only Node tools trust the TLS bridge's CA so far. `cortex exec --print` lists the CA files; tools that read `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` or `GIT_SSL_CAINFO` can be pointed at `~/.cortex/ca/bundle.crt` (the bridge CA plus the platform roots). See [Any other agent](agents/any-agent.md).
 

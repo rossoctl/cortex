@@ -334,15 +334,21 @@ func healthStub(t *testing.T, dir, addr string) string {
 	return path
 }
 
-// unitTimings reads RestartSec and StartLimitBurst from the unit file at path.
+// unitTimings reads RestartSec and StartLimitBurst from the unit files at paths.
+// A later file overrides an earlier one, as a systemd drop-in does.
 // A missing or unparseable value fails the test: every wait the lifecycle test
 // derives from them would otherwise be a guess.
-func unitTimings(t *testing.T, path string) (restartSec time.Duration, burst int) {
+func unitTimings(t *testing.T, paths ...string) (restartSec time.Duration, burst int) {
 	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	var b []byte
+	for _, path := range paths {
+		c, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b = append(append(b, c...), '\n')
 	}
+	path := strings.Join(paths, ", ")
 	for _, l := range strings.Split(string(b), "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
 		if !ok {
@@ -454,6 +460,13 @@ func TestServiceLifecycle_RealSystemd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dropIn, "restartsec.conf"), []byte("[Service]\nRestartSec=5\n"), 0o644); err != nil { //nolint:gosec
 		t.Fatal(err)
 	}
+	// The shipped unit sets no start limit: its supervisor backs off by itself
+	// (#1738). Units written before that set this limit, and status and
+	// clearStartLimit still handle them, so the crash loops below use it.
+	startLimit := filepath.Join(dropIn, "startlimit.conf")
+	if err := os.WriteFile(startLimit, []byte("[Unit]\nStartLimitIntervalSec=300\nStartLimitBurst=5\n"), 0o644); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
 
 	run := func(name string, f func(stdout, stderr io.Writer) int) (int, string) {
 		t.Helper()
@@ -515,12 +528,12 @@ func TestServiceLifecycle_RealSystemd(t *testing.T) {
 	}
 
 	// The waits below are what the installed unit's own timings imply, read from the
-	// file, so changing RestartSec or StartLimitBurst in renderUnitFor moves them too
+	// files, so changing RestartSec in renderUnitFor or StartLimitBurst above moves them too
 	// rather than failing this as if agentop were wrong. A restart takes RestartSec;
 	// the crash loop reaches the start limit after StartLimitBurst starts, one
 	// RestartSec apart. Doubled, plus slack for a loaded runner: on systemd 257 and
 	// 261 with RestartSec=10 and StartLimitBurst=5, the limit took about 50s.
-	restartSec, burst := unitTimings(t, realUnit)
+	restartSec, burst := unitTimings(t, realUnit, startLimit)
 	// timing: real systemd restarts on its own clock
 	restartWait := 2*restartSec + 10*time.Second
 	// timing: real systemd restarts on its own clock

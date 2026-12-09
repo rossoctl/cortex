@@ -579,6 +579,9 @@ func TestMain(m *testing.M) {
 	// developer's own `export CORTEX_PORTABLE=true` would fail tests that are about an
 	// install. A test that wants it sets it itself. The children above inherit this too.
 	_ = os.Unsetenv(portable.EnvVar)
+	// No wired-agents note on stop and uninstall: it probes the real agents. A test
+	// that wants the note sets serviceWiredNote itself.
+	serviceWiredNote = func(string) string { return "" }
 	code := m.Run()
 	cleanup()
 	removeStubCache()
