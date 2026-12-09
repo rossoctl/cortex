@@ -55,6 +55,9 @@ func wiredAgents(home string) []configureStatus {
 		if r.Agent == "bob" {
 			r.State = bobWiredState(home)
 		}
+		if r.State == configureUnknown {
+			r.State = wiredByOwnValues(home, r.Agent)
+		}
 		if r.State == configureOn || r.State == configurePartial {
 			out = append(out, r)
 		}
@@ -74,6 +77,44 @@ func bobWiredState(home string) configureState {
 		return configureOn
 	case inRC || ide == configureOn || ide == configurePartial:
 		return configurePartial
+	}
+	return configureOff
+}
+
+// wiredByOwnValues decides Codex and OpenCode from their own values when their
+// status row cannot, for example when Cortex's config does not load.
+func wiredByOwnValues(home, agent string) configureState {
+	var env map[string]string
+	var keys []string
+	var ours func(k, v string) bool
+	switch agent {
+	case "codex":
+		f, err := parseCodexEnv(defaultCodexEnvPath(home))
+		if err != nil {
+			return configureOff
+		}
+		env, keys = map[string]string{}, codexKeys
+		for _, k := range keys {
+			env[k], _ = f.get(k)
+		}
+		ours = func(k, v string) bool { return codexIsOurs(k, v, nil) }
+	case "opencode":
+		bin, err := configureFindOpenCode()
+		if err != nil {
+			return configureOff
+		}
+		if env, err = openCodeServiceEnv(bin); err != nil {
+			return configureOff
+		}
+		keys = openCodeKeys
+		ours = func(k, v string) bool { return openCodeIsOurs(k, v, nil) }
+	default:
+		return configureOff
+	}
+	for _, k := range keys {
+		if v := env[k]; v != "" && ours(k, v) {
+			return configurePartial
+		}
 	}
 	return configureOff
 }

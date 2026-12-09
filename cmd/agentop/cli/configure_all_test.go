@@ -450,3 +450,55 @@ func TestConfigureAll_CorruptRecord(t *testing.T) {
 		})
 	}
 }
+
+// A config that does not load is the most common way Cortex stays down, and its 502
+// sends the user to "all disable". Codex's status row cannot compare with that config,
+// so wiredAgents decides Codex from the values in its own .env.
+func TestConfigureAll_DisableWithAConfigThatDoesNotLoad(t *testing.T) {
+	if testing.Short() {
+		t.Skip("scene test: skipped under -short")
+	}
+	sc := newUninstallScene(t)
+	sc.setUp(t, "--claude-code")
+	t.Setenv(piAgentDirEnv, "")
+	for _, v := range []string{bobShellEnvVar, piShellEnvVar} {
+		t.Setenv(v, "")
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := configureFindOpenCode
+	configureFindOpenCode = func() (string, error) { return "", errors.New("no opencode in this scene") }
+	t.Cleanup(func() { configureFindOpenCode = saved })
+	envPath := codexEnabledIn(t, sc, &fakeCodexDaemon{})
+
+	cfgPath := filepath.Join(sc.home, cortexCfgRel)
+	if err := os.WriteFile(cfgPath, []byte(readFile(t, cfgPath)+"  bad: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := wantedFromConfig(cfgPath); err == nil {
+		t.Fatal("fixture: the config still loads")
+	}
+	if code, out, errs := runAll("disable"); code != 0 {
+		t.Fatalf("all disable exit %d\n%s%s", code, out, errs)
+	}
+	if got := readCodexEnv(t, envPath); len(got) != 0 {
+		t.Errorf("Codex's .env still holds %v", got)
+	}
+	agents, err := readAgentsRecord(filepath.Join(sc.home, ".cortex", AgentsDisabledFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(agents, "codex") {
+		t.Errorf("record = %v, want codex in it", agents)
+	}
+}
+
+func TestWiredByOwnValues_NoCortexValues(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(codexHomeEnv, "")
+	writeHomeFile(t, filepath.Join(home, codexEnvRel), "RUST_LOG=info\nHTTPS_PROXY=http://corp.example:3128\n")
+	if got := wiredByOwnValues(home, "codex"); got != configureOff {
+		t.Errorf("codex with the user's own proxy = %v, want off", got)
+	}
+}
