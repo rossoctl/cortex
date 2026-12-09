@@ -417,9 +417,10 @@ func noteCodexDaemonRestart(codexHome string, stdout io.Writer) {
 		return
 	}
 	if codexRunsThis() {
-		fmt.Fprintf(stdout, "Codex's background app-server is running (pid %d%s).\n"+
-			"  Codex runs this command, so applying this does not restart it: you restart it afterwards.\n",
-			d.PID, startedSuffix(d))
+		fmt.Fprintf(stdout, "Codex's background app-server is running (pid %d%s). Cortex will not restart it.\n"+
+			"  %s\n"+
+			"  To finish, you restart it afterwards: the command is shown at the end.\n",
+			d.PID, startedSuffix(d), codexRunsThisWhy)
 		return
 	}
 	fmt.Fprintf(stdout, "Codex's background app-server is running (pid %d%s).\n"+
@@ -444,6 +445,10 @@ var codexTurnEnv = []string{"CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_C
 // variables but runs outside the turn, such as a tmux session an agent opened. Wrong that
 // way, it leaves the user one command to run. Wrong the other way, it would cost Codex up
 // to five minutes and maybe its app-server.
+// codexRunsThisWhy is the reason every message gives for a restart left to the user, in
+// the same words, after what happened and before what to do.
+const codexRunsThisWhy = "Codex itself is running this command, and a restart would wait for this command to finish."
+
 func codexRunsThis() bool {
 	for _, k := range codexTurnEnv {
 		if os.Getenv(k) != "" {
@@ -640,10 +645,17 @@ func printCodexProcs(p codexProcs, configured bool, codexHome string, stdout, st
 			"  It may still be running with its old settings. To apply the change now:\n"+
 			"    %s\n", p.restartErr, restartCmd)
 	case p.restartSkipped:
-		fmt.Fprintf(stdout, "Codex runs this command, so cortex did not restart Codex's background app-server (pid %d):\n"+
-			"  the restart would wait for this turn, and this turn waits for the restart. To apply the change,\n"+
-			"  run this in a terminal:\n"+
-			"    %s\n", d.PID, restartCmd)
+		fmt.Fprintf(stdout, "Settings saved, but Codex's background app-server (pid %d) was not restarted, so it does not use them yet.\n"+
+			"  %s\n", d.PID, codexRunsThisWhy)
+		if p.daemonState == codexDisagrees {
+			if configured {
+				fmt.Fprintln(stdout, "  Until it restarts, Codex does not go through Cortex.")
+			} else {
+				fmt.Fprintln(stdout, "  Until it restarts, Codex still goes through Cortex.")
+			}
+		}
+		fmt.Fprintf(stdout, "  To finish, run this in a terminal outside Codex:\n"+
+			"    %s\n", restartCmd)
 	case !p.restarted:
 	case p.daemonState == codexGone:
 		fmt.Fprintln(stdout, "Codex's background app-server was restarted, but is not running now. "+

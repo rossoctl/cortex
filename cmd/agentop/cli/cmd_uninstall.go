@@ -750,10 +750,11 @@ func planUnrouteOpenCode(env *setupEnv) (removal, bool) {
 		return removal{
 			label: "unrouted",
 			keep: &kept{
-				what: "Cortex's values in OpenCode's service environment",
-				why:  "OpenCode runs this uninstall, and changing that environment stops OpenCode's service, with this session and this uninstall",
-				left: "Cortex's values in OpenCode's service environment",
-				fix:  strings.Split(openCodeByHand(env, cli, pl, planErr == nil, state), "\n"),
+				what: "Cortex's settings in OpenCode's background service",
+				why:  openCodeRunsThisWhy + ", which is running this session and this command",
+				left: "Cortex's settings in OpenCode's background service",
+				fix: append([]string{"To finish, run this in a terminal outside OpenCode:"},
+					strings.Split(openCodeByHand(env, cli, pl, planErr == nil, state), "\n")...),
 			},
 			needsCortexDir: needs,
 		}, true
@@ -981,7 +982,7 @@ func unrouteCodex(env *setupEnv, envPath, state string, want map[string]string) 
 	if _, restart := codexSettles(checkCodexProcs(codexHome, cortexProxy, false), changed); planErr == nil && restart {
 		if codexRunsThis() {
 			// settleCodexProcs leaves it running, and the row names its restart (#1530).
-			where += " · Codex runs this, so its app-server is left for you to restart"
+			where += " · Codex is running this, so you restart its app-server afterwards"
 		} else {
 			where += " · restarts its app-server, interrupting running turns"
 		}
@@ -1145,8 +1146,14 @@ func codexProcsLeft(p codexProcs, restartCmd string) []string {
 	switch {
 	case p.restartSkipped:
 		// Not restarted from inside a Codex turn, which the restart would wait for (#1530).
-		left = append(left, fmt.Sprintf("Codex's app-server (pid %d), not restarted because Codex runs this uninstall, "+
-			"so it may still have Cortex's proxy — restart it from a terminal: %s", p.daemon.PID, restartCmd))
+		// One still on Cortex's proxy fails now that the proxy goes; one whose environment
+		// says nothing either way may still have it.
+		effect := "so it may still have Cortex's settings"
+		if p.daemonState == codexDisagrees {
+			effect = "so its requests fail now that Cortex is gone"
+		}
+		left = append(left, fmt.Sprintf("Codex's background app-server (pid %d) was not restarted, %s. %s "+
+			"To finish, run this in a terminal outside Codex: %s", p.daemon.PID, effect, codexRunsThisWhy, restartCmd))
 	case p.daemonState == codexNotRestarted:
 		left = append(left, "Codex's app-server, which may still use Cortex's proxy — restart it: "+restartCmd)
 	case p.daemonState == codexDisagrees:

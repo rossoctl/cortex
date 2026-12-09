@@ -1105,10 +1105,19 @@ func TestCodexChange_FromInsideACodexTurnDoesNotRestartTheAppServer(t *testing.T
 				if !slices.Equal(f.steps, []string{"stop-updater"}) {
 					t.Errorf("the daemon saw %v, want the updater stopped and no restart", f.steps)
 				}
+				until := "  Until it restarts, Codex still goes through Cortex.\n"
+				if enable {
+					until = "  Until it restarts, Codex does not go through Cortex.\n"
+				}
 				wantAll(t, "output", out.String(),
-					"Codex runs this command, so applying this does not restart it",
-					"Codex runs this command, so cortex did not restart Codex's background app-server (pid 5613)",
-					codexRestartCmdHere(filepath.Dir(envPath)))
+					"Codex's background app-server is running (pid 5613, started Fri Oct 23 09:03:25 2026). Cortex will not restart it.\n"+
+						"  Codex itself is running this command, and a restart would wait for this command to finish.\n"+
+						"  To finish, you restart it afterwards: the command is shown at the end.\n",
+					"Settings saved, but Codex's background app-server (pid 5613) was not restarted, so it does not use them yet.\n"+
+						"  Codex itself is running this command, and a restart would wait for this command to finish.\n"+
+						until+
+						"  To finish, run this in a terminal outside Codex:\n"+
+						"    "+codexRestartCmdHere(filepath.Dir(envPath))+"\n")
 				want := 0
 				if enable {
 					want = len(codexKeys)

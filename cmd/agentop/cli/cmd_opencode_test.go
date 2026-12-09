@@ -1645,7 +1645,10 @@ func TestOpenCodeChange_FromInsideAnOpenCodeSessionChangesNothing(t *testing.T) 
 				if code != 1 {
 					t.Fatalf("exit %d, want 1:\n%s%s", code, out, errOut)
 				}
-				wantAll(t, "stderr", errOut, "cortex: OpenCode runs this command, so it changes nothing.",
+				wantAll(t, "stderr", errOut, "cortex: Nothing was changed.\n"+
+					"  OpenCode itself is running this command, and saving the settings stops OpenCode's background service,\n"+
+					"  which is running this session and this command.\n"+
+					"  To finish, run this in a terminal outside OpenCode:\n"+
 					"    cortex configure opencode "+action+"\n")
 				if w := f.writes(); len(w) != 0 || f.restarts() != 0 {
 					t.Errorf("changed the service environment %v and restarted it %d times, want neither", w, f.restarts())

@@ -325,12 +325,17 @@ func openCodeCannotChangeFromInside(bin string) bool {
 // openCodeCannotChangeFromInside: nothing is changed, and the command to run from a
 // terminal is named.
 func refuseOpenCodeFromInside(cmd string, stderr io.Writer) int {
-	fmt.Fprintf(stderr, "cortex: OpenCode runs this command, so it changes nothing. OpenCode stops its background service\n"+
-		"  to change the service's environment, and that would also stop this session and this command.\n"+
-		"  Run it in a terminal:\n"+
-		"    %s\n", cmd)
+	fmt.Fprintf(stderr, "cortex: Nothing was changed.\n"+
+		"  %s,\n"+
+		"  which is running this session and this command.\n"+
+		"  To finish, run this in a terminal outside OpenCode:\n"+
+		"    %s\n", openCodeRunsThisWhy, cmd)
 	return 1
 }
+
+// openCodeRunsThisWhy is the reason every message gives for a change left to the user, in
+// the same words, after what happened and before what to do.
+const openCodeRunsThisWhy = "OpenCode itself is running this command, and saving the settings stops OpenCode's background service"
 
 // openCodeStoppedMidway is said after a change that failed part way, when the service was
 // running before it: the writes that succeeded stop it, an open OpenCode may have started

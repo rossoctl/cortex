@@ -2460,12 +2460,13 @@ func TestUninstallFromInsideACodexTurnLeavesTheAppServerToTheUser(t *testing.T) 
 	t.Setenv("CODEX_THREAD_ID", "019a-thread")
 	code, out := sc.uninstall(t, "--yes")
 	wantLines(t, code, 1, out, markLine("!", "unrouted")+"Codex no longer goes through Cortex\n",
-		"    Codex's app-server (pid 4101), not restarted because Codex runs this uninstall, so it may still have "+
-			"Cortex's proxy — restart it from a terminal: "+codexDaemonRestartCmd+"\n")
+		"    Codex's background app-server (pid 4101) was not restarted, so its requests fail now that Cortex is gone. "+
+			"Codex itself is running this command, and a restart would wait for this command to finish. "+
+			"To finish, run this in a terminal outside Codex: "+codexDaemonRestartCmd+"\n")
 	if !slices.Equal(f.steps, []string{"stop-updater"}) {
 		t.Errorf("the daemon saw %v, want the updater stopped and no restart", f.steps)
 	}
-	if row := consentRow(out, "unroute"); !strings.HasSuffix(row, "~/.codex/.env · Codex runs this, so its app-server is left for you to restart") {
+	if row := consentRow(out, "unroute"); !strings.HasSuffix(row, "~/.codex/.env · Codex is running this, so you restart its app-server afterwards") {
 		t.Errorf("the consent row is %q:\n%s", row, out)
 	}
 	if got := readCodexEnv(t, envPath); len(got) != 0 {
@@ -2485,8 +2486,9 @@ func TestUninstallFromInsideAnOpenCodeSessionLeavesOpenCodeToTheUser(t *testing.
 	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
 	code, out := sc.uninstall(t, "--yes", "--purge")
 	wantLines(t, code, 1, out,
-		markLine("!", "unrouted")+"kept Cortex's values in OpenCode's service environment: OpenCode runs this uninstall, "+
-			"and changing that environment stops OpenCode's service, with this session and this uninstall\n",
+		markLine("!", "unrouted")+"kept Cortex's settings in OpenCode's background service: OpenCode itself is running this command, "+
+			"and saving the settings stops OpenCode's background service, which is running this session and this command\n",
+		"fix: To finish, run this in a terminal outside OpenCode:\n",
 		fakeOpenCodePath+" service unset env HTTPS_PROXY\n")
 	if w := f.writes(); len(w) != 0 || f.restarts() != 0 || !maps.Equal(f.env, before) {
 		t.Errorf("changed the service environment %v and restarted it %d times, want neither", w, f.restarts())
@@ -2494,4 +2496,19 @@ func TestUninstallFromInsideAnOpenCodeSessionLeavesOpenCodeToTheUser(t *testing.
 	if _, err := os.Stat(filepath.Join(sc.home, ".cortex")); err != nil {
 		t.Errorf("--purge deleted ~/.cortex while OpenCode's service environment still names its CA: %v", err)
 	}
+}
+
+// An app-server whose environment cannot be read may or may not still have Cortex's
+// proxy, so the line left for it says only that it may (#1530).
+func TestUninstallFromInsideACodexTurnHedgesAnUnreadableAppServer(t *testing.T) {
+	sc := newUninstallScene(t)
+	sc.setUp(t)
+	f := runningCodex()
+	f.envErr = errors.New("operation not permitted")
+	codexEnabledIn(t, sc, f)
+	t.Setenv("CODEX_THREAD_ID", "019a-thread")
+	code, out := sc.uninstall(t, "--yes")
+	wantLines(t, code, 1, out, "    Codex's background app-server (pid 4101) was not restarted, so it may still have Cortex's settings. "+
+		"Codex itself is running this command, and a restart would wait for this command to finish. "+
+		"To finish, run this in a terminal outside Codex: "+codexDaemonRestartCmd+"\n")
 }
