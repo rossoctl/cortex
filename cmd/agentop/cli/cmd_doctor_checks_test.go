@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -474,4 +476,57 @@ func TestDoctorNotesARetiredKeyAndStillChecksCAFiles(t *testing.T) {
 	}
 	code, out = sc.doctor(t)
 	wantLines(t, code, 1, out, "\n"+markLine("✗", "routed")+"Claude Code's CA files are not there")
+}
+
+// escapeScene is a setupEnv whose config gives addr as the health address.
+func escapeScene(t *testing.T, addr, goos string) (*setupEnv, string) {
+	t.Helper()
+	home := t.TempDir()
+	env := &setupEnv{home: home, goos: goos, cortexDir: filepath.Join(home, ".cortex")}
+	writeHomeFile(t, env.configPath(), "listener:\n  health_addr: "+addr+"\n")
+	return env, "http://" + addr + "/healthz"
+}
+
+func runCheckEscape(env *setupEnv) string {
+	var b bytes.Buffer
+	ui := checklist.New(&b, false)
+	checkEscape(env, ui)
+	ui.Close()
+	return b.String()
+}
+
+const escapeFix = "cortex configure all disable (then restart your agents)"
+
+func TestCheckEscape_PrintsCauseFromDownFile(t *testing.T) {
+	env, _ := escapeScene(t, closedAddr(t), "linux")
+	cause := "Cortex cannot start: config error in ~/.cortex/config.yaml: line 3"
+	writeHomeFile(t, filepath.Join(env.cortexDir, ProxyDownFile), cause+"\n")
+	out := runCheckEscape(env)
+	wantLines(t, 0, 0, out, markLine("!", "escape"), cause, escapeFix)
+}
+
+func TestCheckEscape_NoDownFile(t *testing.T) {
+	env, health := escapeScene(t, closedAddr(t), "linux")
+	out := runCheckEscape(env)
+	wantLines(t, 0, 0, out, "Cortex is down: nothing answers "+health, escapeFix)
+}
+
+func TestCheckEscape_SilentWhenServing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer srv.Close()
+	env, _ := escapeScene(t, strings.TrimPrefix(srv.URL, "http://"), "darwin")
+	writeHomeFile(t, filepath.Join(env.cortexDir, ProxyDownFile), "stale cause\n")
+	if out := runCheckEscape(env); strings.Contains(out, "escape") {
+		t.Errorf("an escape line while Cortex serves:\n%s", out)
+	}
+}
+
+func TestCheckEscape_ScriptEditorHintOnDarwinOnly(t *testing.T) {
+	addr := closedAddr(t)
+	for goos, want := range map[string]bool{"darwin": true, "linux": false} {
+		env, _ := escapeScene(t, addr, goos)
+		if out := runCheckEscape(env); strings.Contains(out, "Script Editor") != want {
+			t.Errorf("%s: Script Editor hint shown = %v, want %v:\n%s", goos, !want, want, out)
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -314,4 +315,28 @@ func checkUpdates(env *setupEnv, ui *checklist.UI) (failed bool) {
 		ui.Already(label, detail)
 	}
 	return false
+}
+
+// checkEscape tells the cause and the escape when the proxy does not answer.
+// The supervisor writes the cause to ProxyDownFile. checkServing already fails
+// the run, so this line is advice only.
+func checkEscape(env *setupEnv, ui *checklist.UI) {
+	health := resolveHealthURL(env.configPath())
+	if health == "" {
+		return
+	}
+	if ok, _ := probe(health); ok {
+		return
+	}
+	reason := "Cortex is down: nothing answers " + health
+	if b, err := os.ReadFile(filepath.Join(env.cortexDir, ProxyDownFile)); err == nil {
+		if first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n"); first != "" {
+			reason = "Cortex is down: " + first
+		}
+	}
+	fix := []string{"route your agents around it: " + EscapeCommand + " (then restart your agents)"}
+	if env.goos == "darwin" {
+		fix = append(fix, "to keep Cortex's notification on screen: System Settings > Notifications > Script Editor > Alerts")
+	}
+	ui.Advise("escape", reason, fix...)
 }

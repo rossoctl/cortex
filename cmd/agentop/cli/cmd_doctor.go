@@ -106,6 +106,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 			ui.Already("routed", "Claude Code is not routed; "+hint+" routes it")
 		}
 	}
+	checkEscape(env, ui)
 	if checkCA(env, ui, doctorNow()) {
 		failed = true
 	}
