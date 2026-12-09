@@ -170,22 +170,29 @@ func TestForHost_LocalServersByPort(t *testing.T) {
 }
 
 // A usage endpoint names the servers on its host, narrowed by its port where the port tells them
-// apart: servers on one gateway that differ by key share every endpoint there.
+// apart, a bare or default port naming the server on the default one. Servers on one gateway that
+// differ only by key share every endpoint there.
 func TestOnEndpoint(t *testing.T) {
 	shared := routerconfig.Config{Servers: map[string]routerconfig.Server{
 		"a":      {URL: "http://10.0.0.5:8000", Key: "k", Main: "m", Helper: "m"},
 		"b":      {URL: "http://10.0.0.5:9000", Key: "k", Main: "m", Helper: "m"},
 		"team-a": {URL: "https://gw.example.com", Key: "ka", Main: "m", Helper: "m"},
 		"team-b": {URL: "https://gw.example.com", Key: "kb", Main: "m", Helper: "m"},
+		"edge-a": {URL: "https://edge.example.com", Key: "k", Main: "m", Helper: "m"},
+		"edge-b": {URL: "https://edge.example.com:8443", Key: "k", Main: "m", Helper: "m"},
 	}}
 	for hostport, want := range map[string][]string{
-		"10.0.0.5:9000":      {"b"},
-		"10.0.0.5:8000":      {"a"},
-		"10.0.0.5":           {"a", "b"},
-		"10.0.0.5:7000":      {"a", "b"},
-		"gw.example.com:443": {"team-a", "team-b"},
-		"gw.example.com":     {"team-a", "team-b"},
-		"mcp.example.com":    nil,
+		"10.0.0.5:9000":         {"b"},
+		"10.0.0.5:8000":         {"a"},
+		"10.0.0.5":              {"a", "b"},
+		"10.0.0.5:7000":         {"a", "b"},
+		"gw.example.com:443":    {"team-a", "team-b"},
+		"gw.example.com":        {"team-a", "team-b"},
+		"edge.example.com":      {"edge-a"},
+		"edge.example.com:443":  {"edge-a"},
+		"edge.example.com:8443": {"edge-b"},
+		"edge.example.com:9000": {"edge-a", "edge-b"},
+		"mcp.example.com":       nil,
 	} {
 		if got := OnEndpoint(shared, hostport); !slices.Equal(got, want) {
 			t.Errorf("OnEndpoint(%q) = %q, want %q", hostport, got, want)

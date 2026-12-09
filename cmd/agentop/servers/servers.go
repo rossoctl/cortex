@@ -195,24 +195,44 @@ func OnHost(c routerconfig.Config, hostport string) []string {
 }
 
 // OnEndpoint is OnHost narrowed to the servers on hostport's port, where that port tells them
-// apart. A usage endpoint keeps the port that the plugin's match drops on a remote host.
+// apart. A usage endpoint keeps the port that the plugin's match drops on a remote host; no port,
+// or a scheme's default, names the servers on their default port.
 func OnEndpoint(c routerconfig.Config, hostport string) []string {
 	names := OnHost(c, hostport)
-	host, port, err := net.SplitHostPort(hostport)
-	if len(names) < 2 || err != nil {
+	if len(names) < 2 {
 		return names
 	}
-	want := net.JoinHostPort(strings.ToLower(host), port)
-	var exact []string
-	for _, name := range names {
-		if ep, err := routerconfig.ParseURL(c.Servers[name].URL); err == nil && ep.Host == want {
-			exact = append(exact, name)
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]"), ""
+	}
+	want := strings.ToLower(host)
+	if port != "" {
+		want = net.JoinHostPort(want, port)
+	}
+	if exact := serversWhere(c, names, func(ep routerconfig.Endpoint) bool { return ep.Host == want }); len(exact) > 0 {
+		return exact
+	}
+	if port == "" || port == "80" || port == "443" {
+		if onDefault := serversWhere(c, names, func(ep routerconfig.Endpoint) bool {
+			_, _, err := net.SplitHostPort(ep.Host)
+			return err != nil // Endpoint.Host carries a port only when it is not the default
+		}); len(onDefault) > 0 {
+			return onDefault
 		}
 	}
-	if len(exact) == 0 {
-		return names
+	return names
+}
+
+// serversWhere is the names whose server endpoint satisfies keep.
+func serversWhere(c routerconfig.Config, names []string, keep func(routerconfig.Endpoint) bool) []string {
+	var out []string
+	for _, name := range names {
+		if ep, err := routerconfig.ParseURL(c.Servers[name].URL); err == nil && keep(ep) {
+			out = append(out, name)
+		}
 	}
-	return exact
+	return out
 }
 
 // ForSession is the server of session s. It is s.InferenceServer when the config has a server of
