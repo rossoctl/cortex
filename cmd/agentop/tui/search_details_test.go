@@ -889,3 +889,24 @@ func TestDetailSearch_SentRowsIncludeHiddenMembers(t *testing.T) {
 		t.Errorf("hits = %v, want a1's row as a hit", msg.hits)
 	}
 }
+
+// Two hits in one closed block give one stop, and the status line counts both hits (#2450 review).
+func TestDetailSearch_TwoHitsInAClosedBlock(t *testing.T) {
+	m := blockSearchModel(t, &fakeSearch{answer: map[string][]uint64{"s": {12, 16}}})
+	add := m.events["s"][1]
+	add.RequestID, add.Seq = "a1x", 16
+	m.events["s"] = append(m.events["s"], add)
+	m.rebuildEventsTable()
+	detailsQuery(m, "needle")
+	runAll(m, enter(m))
+	if got := m.detailMatchRows(); !slices.Equal(got, []int{1}) {
+		t.Errorf("detailMatchRows = %v, want [1]", got)
+	}
+	if h := m.eventsTbl.Rows()[1][0]; !strings.HasSuffix(h, " · 2 matches") {
+		t.Errorf("a1 header = %q, want \" · 2 matches\"", h)
+	}
+	setCursorVisible(&m.eventsTbl, 0)
+	if got := m.detailSearchStatus(); got != "[/needle details: 2 matches]" {
+		t.Errorf("status = %q, want \"[/needle details: 2 matches]\"", got)
+	}
+}

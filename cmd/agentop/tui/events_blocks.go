@@ -47,6 +47,8 @@ type subagentBlock struct {
 	members []eventRow
 	// open is what this build shows for the block. Set where the header is emitted.
 	open bool
+	// extra is the search matches this build's header holds beyond its one stop.
+	extra int
 }
 
 // headerText is the block's collapsible line: the rollup the issue asked for —

@@ -591,7 +591,9 @@ the viewer is for, and the others are surfaces you visit and leave.
   close a block, and `Enter` toggles a block at all times. When a closed block
   holds matches, its header shows the count (`· N matches`), and `n`/`N` stop
   on that header. `Enter` opens the block, and then `n` goes on to the matches
-  inside it. This applies to the text search and to the details search.
+  inside it. This applies to the text search and to the details search. The
+  status line's total counts the matches in closed blocks too. Its `k/N` form
+  counts stops, and a closed block is one stop.
 
   Live-updates while in view — if the cursor is on the last row, it
   auto-follows new events.

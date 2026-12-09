@@ -279,10 +279,14 @@ func (m *model) searchStatus(t paneID) string {
 	if k, ok := slices.BinarySearch(matches, s.spot().row); ok {
 		return fmt.Sprintf("[/%s %d/%d]", q, k+1, len(matches))
 	}
-	if len(matches) == 1 {
+	n := len(matches)
+	if t == paneEvents {
+		n += m.closedBlockExtra()
+	}
+	if n == 1 {
 		return fmt.Sprintf("[/%s 1 match]", q)
 	}
-	return fmt.Sprintf("[/%s %d matches]", q, len(matches))
+	return fmt.Sprintf("[/%s %d matches]", q, n)
 }
 
 // searchHints is a hint line's `/`, with n/N beside it only while t has a committed search:

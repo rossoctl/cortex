@@ -370,7 +370,19 @@ func (m *model) detailSearchStatus() string {
 	if k, ok := slices.BinarySearch(rows, m.eventsTbl.Cursor()); ok {
 		return fmt.Sprintf("[/%s details %d/%d]%s", q, k+1, len(rows), older)
 	}
-	return fmt.Sprintf("[/%s details: %d matches]%s", q, len(rows), older)
+	if n := len(rows) + m.closedBlockExtra(); n != 1 {
+		return fmt.Sprintf("[/%s details: %d matches]%s", q, n, older)
+	}
+	return fmt.Sprintf("[/%s details: 1 match]%s", q, older)
+}
+
+// closedBlockExtra is the matches in closed blocks beyond the one stop each block gives.
+func (m *model) closedBlockExtra() int {
+	n := 0
+	for _, b := range m.headerRows {
+		n += b.extra
+	}
+	return n
 }
 
 // detailsBoxWidth is the room the box takes beside the events pane's prompt.

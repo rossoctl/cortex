@@ -440,6 +440,17 @@ func TestBlocks_QueryMatchingTheCountSuffix(t *testing.T) {
 	if !slices.Contains(m.eventsTbl.Matches(), 1) {
 		t.Errorf("matches = %v, want the header at 1", m.eventsTbl.Matches())
 	}
+	// The suffix is not a match of its own: the status counts the one hidden hit.
+	setCursorVisible(&m.eventsTbl, 0)
+	if got := m.searchStatus(paneEvents); got != "[/match 1 match]" {
+		t.Errorf("closed: status = %q, want \"[/match 1 match]\"", got)
+	}
+	setCursorVisible(&m.eventsTbl, 1)
+	m.toggleSubagentBlock()
+	setCursorVisible(&m.eventsTbl, 0)
+	if got := m.searchStatus(paneEvents); got != "[/match 1 match]" {
+		t.Errorf("open: status = %q, want \"[/match 1 match]\"", got)
+	}
 }
 
 // The tool rows (#1776) of a closed block's members count toward the header's N.
@@ -700,5 +711,30 @@ func TestBlocks_HeaderPinUnderASortClamps(t *testing.T) {
 
 	if m.selectedEventKey != (eventKey{}) {
 		t.Errorf("pin = %+v, want cleared", m.selectedEventKey)
+	}
+}
+
+// The status line counts the hidden matches of a closed block, so it agrees with the header
+// and does not change when Enter opens the block (#2450 review).
+func TestBlocks_StatusCountsHiddenMatches(t *testing.T) {
+	events := blockEvents()
+	events[2].Seq = 12
+	m := newBlockModel(t, events)
+	tl := &timeline.Timeline{Tools: []timeline.Tool{
+		trTool(12, "t1", "zzq-one", 1, 2, ""),
+		trTool(12, "t2", "zzq-two", 2, 3, ""),
+	}}
+	m.timeline.session, m.timeline.tl, m.timeline.tools = "s", tl, indexTools(tl)
+	m.search = map[paneID]string{paneEvents: "zzq"}
+	m.rebuildEventsTable()
+	setCursorVisible(&m.eventsTbl, 0)
+	if got := m.searchStatus(paneEvents); got != "[/zzq 2 matches]" {
+		t.Errorf("closed: status = %q, want \"[/zzq 2 matches]\"", got)
+	}
+	setCursorVisible(&m.eventsTbl, 1)
+	m.toggleSubagentBlock()
+	setCursorVisible(&m.eventsTbl, 0)
+	if got := m.searchStatus(paneEvents); got != "[/zzq 2 matches]" {
+		t.Errorf("open: status = %q, want \"[/zzq 2 matches]\"", got)
 	}
 }

@@ -616,7 +616,8 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 						}
 					}
 				}
-				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open, hidden)
+				label := m.subagentLabel(b.id, b.subtask, b.bob)
+				text := b.headerText(label, open, hidden)
 				rows = append(rows, table.Row{text})
 				m.visibleRows = append(m.visibleRows, eventRow{header: b.id})
 				if m.headerRows == nil {
@@ -629,6 +630,13 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 					sr := table.SearchRow{Cells: []string{text}}
 					sr.Marked = hidden > 0 && !table.RowMatches(table.Row{text}, sr, q)
 					full = append(full, sr)
+				}
+				// extra leaves out the header's own stop, unless the header text without its
+				// count suffix also matches q.
+				b.extra = hidden
+				own := b.headerText(label, open, 0)
+				if hidden > 0 && (m.searchDetails || !table.RowMatches(table.Row{own}, table.SearchRow{Cells: []string{own}}, q)) {
+					b.extra--
 				}
 				if open {
 					// b.rows holds exactly the member rows, in arrival order — the
