@@ -616,3 +616,166 @@ func TestProcOwnedByMe(t *testing.T) {
 		t.Error("pid 1, root's, was taken for this user's: another user's Cortex would pass the check")
 	}
 }
+
+// #2463: exec fell back to an installed Cortex older than #2377, whose CA file it cannot
+// read and which publishes no fingerprint. The error names that Cortex and its process,
+// says why it was used and what the CA is, and lists each fix that applies. The address is
+// host:port: "http://127.0.0.1:47602/ publishes ..." was read by nono as the path "/ ...".
+func TestExecTrust_ACACannotBeHadSaysWhichCortexAndHowToFix(t *testing.T) {
+	cfgPath, caPath := sandboxedCA(t, genTestCA(t, "a CA"))
+	stats, _ := trustStats(t, cfgPath, nil, false)
+	trustScene(t)
+	prevProc, prevBorrowed := execProxyProcess, portableBorrowedInstall
+	t.Cleanup(func() { execProxyProcess, portableBorrowedInstall = prevProc, prevBorrowed })
+	execProxyProcess = func(string) (peerproc.Proc, bool) { return peerproc.Proc{PID: 4242, Exe: "/opt/old/cortex"}, true }
+	portableBorrowedInstall = true
+
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA it could neither read nor fetch")
+	}
+	msg := err.Error()
+	t.Logf("the error:\n%s", msg)
+	addr := strings.TrimSuffix(strings.TrimPrefix(stats, "http://"), "/")
+	for _, want := range []string{
+		"exec did not start the command",
+		"the installed Cortex on " + addr + ", pid 4242 (/opt/old/cortex)",
+		"used because no portable Cortex answers on 127.0.0.1:47802",
+		"the certificate this Cortex signs its TLS bridge with",
+		caPath + " cannot be read from here",
+		"Start the portable Cortex you meant to use",
+		"Update that Cortex, so exec can fetch its CA",
+		"Let this process read " + caPath,
+		"`kill 4242`",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the error lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "http://") || strings.Contains(msg, addr+"/") {
+		t.Errorf("the error names the stats URL, not host:port:\n%s", msg)
+	}
+}
+
+// Without a fallback, the Cortex is the one the user asked for, so the error neither
+// says which portable Cortex to start nor tells them to stop this one.
+func TestExecTrust_ACACannotBeHadOffersNoStopForTheCortexAskedFor(t *testing.T) {
+	cfgPath, _ := sandboxedCA(t, genTestCA(t, "a CA"))
+	stats, _ := trustStats(t, cfgPath, nil, false)
+	trustScene(t)
+	prevProc, prevBorrowed := execProxyProcess, portableBorrowedInstall
+	t.Cleanup(func() { execProxyProcess, portableBorrowedInstall = prevProc, prevBorrowed })
+	execProxyProcess = func(string) (peerproc.Proc, bool) { return peerproc.Proc{}, false }
+	portableBorrowedInstall = false
+
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA it could neither read nor fetch")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "the Cortex on ") || !strings.Contains(msg, "Update that Cortex") {
+		t.Errorf("the error lacks the Cortex or the update fix:\n%s", msg)
+	}
+	for _, not := range []string{"installed Cortex", "Start the portable Cortex", "Stop that Cortex", "pid "} {
+		if strings.Contains(msg, not) {
+			t.Errorf("the error says %q for the Cortex the user asked for:\n%s", not, msg)
+		}
+	}
+}
+
+// fakeCAStats is a stats server for cfgPath that publishes wantFP as its CA fingerprint
+// and answers the CA path with body: what a proxy restarted between the two reads, or
+// something other than that Cortex on its port, would look like.
+func fakeCAStats(t *testing.T, cfgPath, wantFP string, body []byte) string {
+	t.Helper()
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/config":
+			raw, _ := json.Marshal(cfg)
+			_, _ = w.Write(redact.JSON(raw))
+		case observe.TLSBridgeCAFingerprintPath:
+			_, _ = w.Write([]byte(wantFP + "\n"))
+		case observe.TLSBridgeCAPath:
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/"
+}
+
+// A CA that does not match the published fingerprint is refused, and the error shows the
+// certificate the proxy returned: who it names, when it was made, and both fingerprints,
+// so the user can tell a restarted Cortex from something else answering on its port.
+func TestExecTrust_AMismatchedCAIsShownInTheError(t *testing.T) {
+	cfgPath, _ := sandboxedCA(t, genTestCA(t, "a CA"))
+	published := genTestCA(t, "the CA it publishes")
+	served := genTestCA(t, "some other CA")
+	stats := fakeCAStats(t, cfgPath, observe.CAFingerprint(published), served)
+	trustScene(t)
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA that does not match the published fingerprint")
+	}
+	msg := err.Error()
+	t.Logf("the error:\n%s", msg)
+	for _, want := range []string{
+		"does not match the fingerprint it publishes",
+		"Subject:  CN=some other CA",
+		"Created:  ",
+		"Expires:  ",
+		"Is a CA:  true",
+		"SHA-256:  " + observe.CAFingerprint(served),
+		"Expected: " + observe.CAFingerprint(published),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the error lacks %q:\n%s", want, msg)
+		}
+	}
+}
+
+// A CA path that answers with something other than a certificate is described by what it
+// returned, not by a certificate it does not have.
+func TestExecTrust_ANonCertificateIsDescribedInTheError(t *testing.T) {
+	cfgPath, _ := sandboxedCA(t, genTestCA(t, "a CA"))
+	stats := fakeCAStats(t, cfgPath, observe.CAFingerprint(genTestCA(t, "x")), []byte("<!doctype html><title>stats</title>"))
+	trustScene(t)
+	inject, _, err := execEnv(stats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := execTrust(inject, execTrustOptions{statsURL: stats})
+	defer files.cleanup()
+	if err == nil {
+		t.Fatal("exec trusted a CA path that returned a web page")
+	}
+	msg := err.Error()
+	for _, want := range []string{"did not return a CA certificate", "HTTP 200", "bytes that are not a certificate", "<!doctype html>"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the error lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "Subject:") {
+		t.Errorf("the error describes a certificate that was not returned:\n%s", msg)
+	}
+}

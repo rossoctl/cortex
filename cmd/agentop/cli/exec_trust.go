@@ -17,9 +17,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rossoctl/cortex/core/observe"
 	"github.com/rossoctl/cortex/core/peerproc"
+	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/portable/embedca"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
@@ -288,14 +290,74 @@ func fetchBridgeCA(statsURL, wantFP string) ([]byte, error) {
 		return nil, err
 	}
 	if code != http.StatusOK || !isCertificatePEM(body) {
-		return nil, fmt.Errorf("the Cortex at %s did not return a CA certificate (it may predate "+
-			"that; update it)", statsURL)
+		return nil, &fetchedCAError{
+			reason: "did not return a CA certificate (it may predate that; update it)",
+			code:   code, body: body, cert: firstCertificate(body), wantFP: wantFP,
+		}
 	}
-	if observe.CAFingerprint(body) != wantFP {
-		return nil, fmt.Errorf("the CA the Cortex at %s returned does not match the fingerprint it "+
-			"publishes", statsURL)
+	if got := observe.CAFingerprint(body); got != wantFP {
+		return nil, &fetchedCAError{
+			reason: "returned a CA that does not match the fingerprint it publishes",
+			code:   code, body: body, cert: firstCertificate(body), gotFP: got, wantFP: wantFP,
+		}
 	}
 	return body, nil
+}
+
+// fetchedCAError is a CA the proxy answered with that exec will not trust, with what it
+// answered, so the error can show it (#2463): a mismatch with the published fingerprint is
+// either a proxy restarted between the two reads or something other than that Cortex on
+// its port, and which one is told by the certificate's subject and creation time.
+type fetchedCAError struct {
+	reason string
+	code   int
+	body   []byte
+	// cert is the first certificate in body, CA or not; nil when body holds none.
+	cert          *x509.Certificate
+	gotFP, wantFP string
+}
+
+// Error is the reason alone, worded to follow "the Cortex on <addr>".
+func (e *fetchedCAError) Error() string { return e.reason }
+
+// details are the lines that describe what the proxy returned.
+func (e *fetchedCAError) details() []string {
+	if e.cert == nil {
+		start := strings.TrimSpace(string(e.body[:min(len(e.body), 40)]))
+		var b strings.Builder
+		for _, r := range start {
+			if r < 0x20 || r > 0x7e {
+				r = '.'
+			}
+			b.WriteRune(r)
+		}
+		return []string{fmt.Sprintf("HTTP %d, %d bytes that are not a certificate, starting %q", e.code, len(e.body), b.String())}
+	}
+	c := e.cert
+	lines := []string{
+		"Subject:  " + c.Subject.String(),
+		"Issuer:   " + c.Issuer.String(),
+		fmt.Sprintf("Created:  %s (%s ago)", c.NotBefore.UTC().Format(time.RFC3339), time.Since(c.NotBefore).Round(time.Minute)),
+		"Expires:  " + c.NotAfter.UTC().Format(time.RFC3339),
+		fmt.Sprintf("Is a CA:  %t", c.IsCA),
+	}
+	if e.gotFP != "" {
+		lines = append(lines, "SHA-256:  "+e.gotFP, "Expected: "+e.wantFP+" (the fingerprint that Cortex publishes)")
+	}
+	return lines
+}
+
+// firstCertificate is the first certificate in b, or nil.
+func firstCertificate(b []byte) *x509.Certificate {
+	block, _ := pem.Decode(b)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil
+	}
+	c, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil
+	}
+	return c
 }
 
 // isCertificatePEM reports whether b holds one CA certificate and nothing else.
@@ -322,23 +384,9 @@ func isCertificatePEM(b []byte) bool {
 // that cannot be named is refused. Where lookups are not implemented (ErrUnsupported:
 // Windows), the check cannot be made and is skipped. A var so a test can stand in for it.
 var execProxyOwned = func(statsURL string) error {
-	u, err := url.Parse(statsURL)
-	if err != nil || u.Host == "" {
-		return fmt.Errorf("%q is not a URL", statsURL)
-	}
-	host := u.Hostname()
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil || !ip.IsLoopback() {
-		return fmt.Errorf("%s is not a loopback address of this machine", u.Host)
-	}
-	// ParseUint with bitSize 16: a port out of range is an error here, not a value that
-	// wraps when it is narrowed to uint16.
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
-	if err != nil || port == 0 {
-		return fmt.Errorf("%s names no valid port", u.Host)
+	ap, err := statsListenAddr(statsURL)
+	if err != nil {
+		return err
 	}
 	r, err := peerproc.New()
 	if errors.Is(err, peerproc.ErrUnsupported) {
@@ -347,7 +395,6 @@ var execProxyOwned = func(statsURL string) error {
 	if err != nil {
 		return err
 	}
-	ap := netip.AddrPortFrom(ip, uint16(port))
 	proc, err := r.ListenerOwner(ap)
 	if err != nil {
 		return fmt.Errorf("the process listening on %s cannot be named from here, so it is not known "+
@@ -357,6 +404,117 @@ var execProxyOwned = func(statsURL string) error {
 		return fmt.Errorf("the process listening on %s (pid %d) is not one of this user's", ap, proc.PID)
 	}
 	return nil
+}
+
+// statsListenAddr is the loopback address and port statsURL names, which is where the
+// proxy's stats server listens.
+func statsListenAddr(statsURL string) (netip.AddrPort, error) {
+	u, err := url.Parse(statsURL)
+	if err != nil || u.Host == "" {
+		return netip.AddrPort{}, fmt.Errorf("%q is not a URL", statsURL)
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.IsLoopback() {
+		return netip.AddrPort{}, fmt.Errorf("%s is not a loopback address of this machine", u.Host)
+	}
+	// ParseUint with bitSize 16: a port out of range is an error here, not a value that
+	// wraps when it is narrowed to uint16.
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return netip.AddrPort{}, fmt.Errorf("%s names no valid port", u.Host)
+	}
+	return netip.AddrPortFrom(ip, uint16(port)), nil
+}
+
+// execProxyProcess is the process listening on statsURL's port, for naming it in an
+// error, and false when it cannot be named. A var so a test can stand in for it.
+var execProxyProcess = func(statsURL string) (peerproc.Proc, bool) {
+	ap, err := statsListenAddr(statsURL)
+	if err != nil {
+		return peerproc.Proc{}, false
+	}
+	r, err := peerproc.New()
+	if err != nil {
+		return peerproc.Proc{}, false
+	}
+	proc, err := r.ListenerOwner(ap)
+	return proc, err == nil
+}
+
+// statsHostPort is statsURL as host:port, for messages. No scheme and no trailing "/":
+// a sandbox's stderr scanner read "http://127.0.0.1:47602/ publishes ..." as the path
+// "/ publishes ..." and offered to grant it (#2463).
+func statsHostPort(statsURL string) string {
+	if u, err := url.Parse(statsURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return statsURL
+}
+
+// execCAError is the error for a child exec will not start because it has no CA the
+// child can trust (#2463): which Cortex it used and why, what the CA is, why it could
+// not be had, and only the fixes that apply. caPath and caErr are the CA file that could
+// not be read; cause is why the CA could not be taken from the proxy instead.
+func execCAError(caPath string, caErr error, statsURL string, cause error) error {
+	addr := statsHostPort(statsURL)
+	cortex := "the Cortex on " + addr
+	if portableBorrowedInstall {
+		cortex = "the installed Cortex on " + addr
+	}
+	proc, named := execProxyProcess(statsURL)
+	if named {
+		cortex += fmt.Sprintf(", pid %d", proc.PID)
+		if proc.Exe != "" {
+			cortex += " (" + proc.Exe + ")"
+		}
+	}
+	var b strings.Builder
+	b.WriteString("exec did not start the command: it has no CA the command can trust for this Cortex.\n")
+	fmt.Fprintf(&b, "  Cortex:  %s\n", cortex)
+	if portableBorrowedInstall {
+		fmt.Fprintf(&b, "           (used because no portable Cortex answers on %s)\n",
+			portable.Addr(portable.DefaultPorts().Stats))
+	}
+	b.WriteString("  CA:      the certificate this Cortex signs its TLS bridge with. The command must trust it,\n" +
+		"           or every HTTPS request it sends through Cortex fails.\n")
+	fmt.Fprintf(&b, "  Why not: %s cannot be read from here (%s), and the Cortex on %s %v.\n",
+		caPath, plainErr(caErr), addr, cause)
+	var fe *fetchedCAError
+	if errors.As(cause, &fe) {
+		b.WriteString("  It returned:\n")
+		for _, l := range fe.details() {
+			b.WriteString("           " + l + "\n")
+		}
+	}
+	var fixes []string
+	if portableBorrowedInstall {
+		fixes = append(fixes, portableSpellf("Start the portable Cortex you meant to use: run `cortex --portable` in its directory."))
+	}
+	if errors.Is(cause, errNoFingerprint) {
+		fixes = append(fixes, "Update that Cortex, so exec can fetch its CA: `cortex update`.")
+	}
+	if errors.Is(caErr, fs.ErrPermission) {
+		fixes = append(fixes, "Let this process read "+caPath+" (in a sandbox profile, a read grant for that file).")
+	}
+	if portableBorrowedInstall {
+		stop := "Stop that Cortex if you no longer use it: `cortex service stop` if it runs as a service, " +
+			"else Ctrl-C in the terminal it runs in"
+		if named {
+			stop += fmt.Sprintf(", or `kill %d`", proc.PID)
+		}
+		fixes = append(fixes, stop+".")
+	}
+	if len(fixes) > 0 {
+		b.WriteString("  Fix, any one of:\n")
+		for _, f := range fixes {
+			b.WriteString("    - " + f + "\n")
+		}
+	}
+	return errors.New(strings.TrimRight(b.String(), "\n"))
 }
 
 // execTrust makes every CA path in inject one this process can read, for a child (or,
@@ -469,7 +627,7 @@ func execFindCA(caPath string, caErr error, o execTrustOptions, files *execTrust
 	}
 	fp, ferr := bridgeCAFingerprint(o.statsURL)
 	if ferr != nil {
-		return nil, "", "", fmt.Errorf("%s, and the Cortex at %s %v", why, o.statsURL, ferr)
+		return nil, "", "", execCAError(caPath, caErr, o.statsURL, ferr)
 	}
 	if builtIn, berr := embedca.CertPEM(); berr == nil && observe.CAFingerprint(builtIn) == fp {
 		tmp, werr := files.write("cortex-ca-*.crt", builtIn)
@@ -481,7 +639,7 @@ func execFindCA(caPath string, caErr error, o execTrustOptions, files *execTrust
 	}
 	b, err := fetchBridgeCA(o.statsURL, fp)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("%s, and %v", why, err)
+		return nil, "", "", execCAError(caPath, caErr, o.statsURL, err)
 	}
 	tmp, werr := files.write("cortex-ca-*.crt", b)
 	if werr != nil {
