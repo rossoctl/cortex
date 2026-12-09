@@ -35,6 +35,8 @@ type eventKey struct {
 	tool, toolAgent string
 	toolSeq         uint64
 	toolPos         int
+	// block pins a subagent block header: its subagent id (#2450).
+	block string
 }
 
 func keyOf(e *pipeline.SessionEvent) eventKey {
@@ -44,8 +46,12 @@ func keyOf(e *pipeline.SessionEvent) eventKey {
 	return eventKey{at: e.At.UnixNano(), direction: e.Direction, phase: e.Phase, requestID: e.RequestID}
 }
 
-// pinKeyOf is the pin key of row er: its tool for a tool row, else its event.
+// pinKeyOf is the pin key of row er: its subagent for a header, its tool for a tool row,
+// else its event.
 func pinKeyOf(er eventRow) eventKey {
+	if er.header != "" {
+		return eventKey{block: er.header}
+	}
 	if er.tool != nil {
 		return eventKey{isTool: true, tool: er.tool.ID, toolAgent: er.tool.Agent, toolSeq: er.tool.Seq, toolPos: er.tool.Pos}
 	}
@@ -61,6 +67,9 @@ func (m *model) selectedPinKey() eventKey {
 // name a response: a response-only row is keyed by it, and the row merges with its request
 // when the older page with the request loads.
 func findByKey(rows []eventRow, k eventKey) int {
+	if k.block != "" {
+		return slices.IndexFunc(rows, func(r eventRow) bool { return r.header == k.block })
+	}
 	if k.isTool {
 		return slices.IndexFunc(rows, func(r eventRow) bool {
 			return r.tool != nil && r.tool.ID == k.tool && r.tool.Agent == k.toolAgent && r.tool.Seq == k.toolSeq &&
@@ -123,6 +132,8 @@ type eventRow struct {
 	quiet bool
 	// keyMark is set on the tool row whose DURATION is its group's sort key (#2202).
 	keyMark bool
+	// header is the subagent id on a block header's entry, which has no event (#2450).
+	header string
 }
 
 // invocations returns every plugin invocation the row's ACTION/PLUGIN cell and the inactive
@@ -573,7 +584,7 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 		// several main-conversation turns), and the rows under the header are the
 		// main conversation's, which reads as the expansion doing nothing. The
 		// timestamp and # columns still carry where each row sat. m.visibleRows
-		// keeps an empty eventRow for the header so it stays parallel to the
+		// keeps an eventRow with only header set for the header so it stays parallel to the
 		// rendered rows; headerRows is what says a rendered row is a header.
 		if b := m.subagentBlocks[cc.row.event.Subagent]; b != nil {
 			if !b.anchored {
@@ -599,7 +610,7 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 				}
 				text := b.headerText(m.subagentLabel(b.id, b.subtask, b.bob), open, hidden)
 				rows = append(rows, table.Row{text})
-				m.visibleRows = append(m.visibleRows, eventRow{})
+				m.visibleRows = append(m.visibleRows, eventRow{header: b.id})
 				if m.headerRows == nil {
 					m.headerRows = make(map[int]*subagentBlock)
 				}

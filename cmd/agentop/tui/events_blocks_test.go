@@ -668,3 +668,37 @@ func TestEventsBlocks_BobSubagentsAndSubtask(t *testing.T) {
 		t.Fatalf("subtask closed during a search: rows = %d, header = %q; want it still closed", got, m.eventsTbl.Rows()[1][0])
 	}
 }
+
+// A cursor on a block header stays on that header when a row lands above it (#2450). The
+// test uses a1's header: a2's header is the last row, where tail-follow keeps the cursor anyway.
+func TestBlocks_HeaderPinSurvivesRowsAbove(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	m.eventsTbl.SetCursor(1)
+	m.selectedEventKey = m.selectedPinKey()
+
+	m0 := pipeline.SessionEvent{Direction: pipeline.Outbound, Phase: pipeline.SessionRequest, Host: "ete", RequestID: "m0"}
+	m.events["s"] = append([]pipeline.SessionEvent{m0}, m.events["s"]...)
+	m.rebuildEventsTable()
+
+	if b := m.headerRows[m.eventsTbl.Cursor()]; b == nil || b.id != "a1" {
+		t.Fatalf("cursor %d is not on a1's header (headers %v)", m.eventsTbl.Cursor(), m.headerRows)
+	}
+}
+
+// A sort removes the headers, so a header pin finds no row: the cursor clamps and the pin
+// clears.
+func TestBlocks_HeaderPinUnderASortClamps(t *testing.T) {
+	m := newBlockModel(t, blockEvents())
+	m.eventsTbl.SetCursor(1)
+	m.selectedEventKey = m.selectedPinKey()
+	if m.selectedEventKey == (eventKey{}) {
+		t.Fatal("a header gives no pin key")
+	}
+
+	m.sortCol = colDuration
+	m.rebuildEventsTable()
+
+	if m.selectedEventKey != (eventKey{}) {
+		t.Errorf("pin = %+v, want cleared", m.selectedEventKey)
+	}
+}
