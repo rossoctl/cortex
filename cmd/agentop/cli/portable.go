@@ -44,7 +44,19 @@ const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/se
 // portableWorks are the ordinary commands that know about portable mode: each reads the
 // portable instance's addresses from the descriptor and writes nothing outside the
 // directory. serve is not here because it is dispatched before this list is consulted.
-var portableWorks = []string{"exec", "observe", "update"}
+//
+// A command is added here only once it reads the portable instance and writes nothing
+// outside the directory; TestPortableWorks_ClientsReachThePortableCortexNotTheInstall
+// fails for one that is added without a case proving it (#2474).
+var portableWorks = []string{"exec", "observe", "update", "cost", "report", "export", "norecord", "pricing",
+	"pipeline", "import"}
+
+// portableClients are the commands that talk to a running Cortex, so Main resolves the
+// portable instance for them before dispatching (portableResolvePorts) -- this
+// directory's, or one it borrows and names -- and they read it through
+// clientSessionEndpoint or portableOrDefaultStatsURL. env is `exec --print`.
+var portableClients = []string{"exec", "env", "observe", "cost", "report", "export", "norecord", "pricing",
+	"pipeline", "import"}
 
 // portableRefusesCommand reports whether portable mode refuses a command by name.
 //
@@ -160,7 +172,7 @@ func portableExplicitEndpoint(args []string) bool {
 		switch n {
 		case "h", "help":
 			return true
-		case "cortex-stats-url", "endpoint":
+		case "cortex-stats-url", "endpoint", "stats-url": // stats-url: pricing's
 			v := ""
 			if len(parts) == 2 {
 				v = parts[1]
@@ -192,7 +204,7 @@ func portableExplicitEndpoint(args []string) bool {
 // argument before it, so a flag after a positional never runs there.
 func portableNeedsNoInstance(cmd string, args []string) bool {
 	if cmd != "observe" {
-		return portableExplicitEndpoint(args)
+		return portableExplicitEndpoint(args) || portableLocalAction(cmd, args)
 	}
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -202,6 +214,47 @@ func portableNeedsNoInstance(cmd string, args []string) bool {
 		return true // --help, or an error observe itself reports
 	}
 	return strings.TrimSpace(*f.endpoint) != "" || *f.kubernetes
+}
+
+// portableLocalAction reports whether args ask a command for output that is local only and
+// needs no Cortex: pipeline's help and usage (any action but get), and report's help, usage
+// or column list (--columns list). Main then does not go looking for a Cortex, so
+// these print in a directory with no portable instance, as -h already did. pipeline get,
+// report sessions and report events otherwise fetch from the proxy and still resolve one.
+func portableLocalAction(cmd string, args []string) bool {
+	action := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+	}
+	// Only pipeline and report read a positional `help` as help (clawgenti on #2475): cost
+	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
+	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
+	switch cmd {
+	case "pipeline":
+		return action != "get" // help, or pipeline's usage
+	case "report":
+		if action != "sessions" && action != "events" {
+			return true // help, the usage, or report's own error for an unknown action
+		}
+		// The LAST --columns decides, as the flag parser's does (CodeRabbit on #2478):
+		// `--columns=list --columns=TOKENS` fetches, so it needs a Cortex.
+		columns := ""
+		for i, a := range args {
+			if a == "--" {
+				break
+			}
+			switch {
+			case strings.HasPrefix(a, "--columns=") || strings.HasPrefix(a, "-columns="):
+				_, columns, _ = strings.Cut(a, "=")
+			case (a == "--columns" || a == "-columns") && i+1 < len(args):
+				columns = args[i+1]
+			}
+		}
+		if columns == "list" {
+			return true
+		}
+	}
+	return false
 }
 
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
@@ -217,6 +270,14 @@ func portableObserveLocal() string {
 		return ""
 	}
 	return portableSessionAPIURL()
+}
+
+// portableClientSessionAPI is the session API a portable client command reads when it is
+// given no --endpoint: the instance Main resolved for it, with no trailing slash (the
+// commands append /v1/...), or "" when Main resolved none -- never the default block,
+// for portableObserveLocal's reason.
+func portableClientSessionAPI() string {
+	return strings.TrimSuffix(portableObserveLocal(), "/")
 }
 
 // portableResolved is the block portableResolvePorts settled on for this command, or nil
@@ -905,6 +966,13 @@ Usage:
   cortex --portable env              print the proxy and CA variables for a shell:
                                      eval "$(cortex --portable env)"
   cortex --portable observe          open the traffic viewer on this directory's Cortex
+  cortex --portable cost             what it spent: --window 7d, --by model (--help)
+  cortex --portable report sessions  the sessions table as text (--help)
+  cortex --portable export           its sessions as JSONL, without their content (--help)
+  cortex --portable norecord ID      erase one session; --yes to do it (--help)
+  cortex --portable pricing          the rates it charges with (--help)
+  cortex --portable pipeline get     the plugins it runs, in order (--help)
+  cortex --portable import           import agent transcripts into it (--help)
   cortex --portable update           replace this binary with a newer release (--help)
   cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
 
@@ -912,14 +980,14 @@ Serving flags (cortex --portable serve --help lists the rest):
   --yes                    create the directory without asking
   --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
 
-In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env
-and observe use the portable Cortex running on 47800-47804, or else an installed one,
-and say which; only a Cortex of this user's is used. When the agent cannot read that
-Cortex's CA file, exec hands it a copy for its lifetime (the CA built into cortex, or
+In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env,
+observe and the commands under it use the portable Cortex running on 47800-47804, or else
+an installed one, and say which; only a Cortex of this user's is used. When the agent
+cannot read that Cortex's CA file, exec hands it a copy for its lifetime (the CA built into cortex, or
 else that Cortex's own), and env prints one the shell can keep.
 
-Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
-uninstall, configure, ...) are refused here; run them with cortex.
+Commands that manage or edit an installed Cortex under ~/.cortex (setup, doctor, service,
+uninstall, configure, server, ...) are refused here; run them with cortex.
 `
 
 // portableHelpRequested reports whether args, as Main received them, ask for help in

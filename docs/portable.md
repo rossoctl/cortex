@@ -60,12 +60,29 @@ foreground. `Ctrl-C` stops it. Then:
 "$CORTEX" --portable rm                 # deletes that directory, and nothing else
 ```
 
-**From another directory, or from a sandbox.** `exec` and `observe` also work from a
-directory where no portable Cortex was started, such as an agent's sandbox that can see
-only its own directory. There they use the portable Cortex running on the default ports,
-or, if none is, an installed Cortex, and they say which one and where its files are. The
-agent's sessions are recorded there, not in the directory you run them from. To run the
-agent, and the portable Cortex itself, in nono sandboxes, see
+**Read what it recorded.** These commands read the portable Cortex, as they read an
+installed one:
+
+```sh
+"$CORTEX" --portable cost --window 7d   # what it spent; --by model, agent, project, ...
+"$CORTEX" --portable report sessions    # the sessions table, as text
+"$CORTEX" --portable export --out s.jsonl   # its sessions, without their content
+"$CORTEX" --portable norecord ID        # erase one session (--yes to do it)
+"$CORTEX" --portable pricing            # the rates it charges with
+"$CORTEX" --portable pipeline get       # the plugins it runs, in order
+"$CORTEX" --portable import             # import agent transcripts into it
+```
+
+Commands that manage or change an installed Cortex under `~/.cortex`, such as `setup`,
+`doctor`, `service`, `configure` and `server`, are refused in portable mode
+([#2474](https://github.com/rossoctl/cortex/issues/2474) tracks the rest).
+
+**From another directory, or from a sandbox.** `exec`, `observe` and the commands above
+also work from a directory where no portable Cortex was started, such as an agent's
+sandbox that can see only its own directory. There they use the portable Cortex running
+on the default ports, or, if none is, an installed Cortex, and they say which one and
+where its files are. The agent's sessions are recorded there, not in the directory you
+run them from. To run the agent, and the portable Cortex itself, in nono sandboxes, see
 [Running a portable Cortex in nono sandboxes](./nono-sandbox-portable.md).
 
 ```sh

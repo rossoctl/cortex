@@ -27,7 +27,7 @@ func runNoRecord(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	yes := fs.Bool("yes", false, "stop the recording and erase; without it, only say what would be erased")
 	endpoint := fs.String("endpoint", "",
-		"session API URL of the proxy (default: the Cortex installed on this machine)")
+		clientEndpointUsage())
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `cortex norecord — stop recording a session, and erase what Cortex holds of it
 
@@ -74,7 +74,7 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 	id := ids[0]
 	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
 		fmt.Fprintln(stderr, "cortex norecord: no --endpoint given and no local Cortex is configured")
