@@ -19,7 +19,7 @@ import (
 const noServerLabel = "(no server)"
 
 // usageGroups is the [o] cycle for the metric: the server breakdowns join it while the router
-// routes, and latency breaks down by server only.
+// routes, and latency breaks down by those only.
 func usageGroups(latency, routed bool) []usage.Group {
 	switch {
 	case latency && routed:
@@ -74,6 +74,21 @@ func serverSeries(snap *usage.Snapshot, router routerconfig.Config) *usage.Snaps
 	})
 }
 
+// erroringFirst moves the series with errors ahead of the rest, each group in its own order, so a
+// failing server keeps a named band past the palette cap.
+func erroringFirst(buckets []usage.Bucket, series []seriesKey) []seriesKey {
+	errs := map[string]int64{}
+	for _, b := range buckets {
+		for label, c := range b.Series {
+			errs[label] += c.Errors
+		}
+	}
+	slices.SortStableFunc(series, func(a, b seriesKey) int {
+		return cmp.Compare(min(errs[b.label], 1), min(errs[a.label], 1))
+	})
+	return series
+}
+
 // usageGroupName is the header's word for group. The wire's "method" is the model series under
 // the name it shipped with (usage.GroupMethod), so it reads as the model.
 func usageGroupName(group usage.Group) string {
@@ -87,7 +102,7 @@ func usageGroupName(group usage.Group) string {
 }
 
 // serverLatencyLines lists each series' latency over the window, slowest first, in at most rows
-// lines of width columns; a list that does not fit ends with how many it leaves out.
+// lines of width columns: a line per series when they fit, else one line of each series' mean.
 func serverLatencyLines(buckets []usage.Bucket, width, rows int) []string {
 	type sums struct{ n, sum, sumSq float64 }
 	by := map[string]*sums{}
@@ -112,20 +127,23 @@ func serverLatencyLines(buckets []usage.Bucket, width, rows int) []string {
 	slices.SortFunc(labels, func(x, y string) int {
 		return cmp.Or(cmp.Compare(mean(y), mean(x)), strings.Compare(x, y))
 	})
-	shown := labels
-	if rows = max(rows, 1); len(labels) > rows {
-		shown = labels[:rows-1]
+	switch {
+	case rows <= 0 || len(labels) == 0:
+		return nil
+	case len(labels) > rows:
+		means := make([]string, len(labels))
+		for i, label := range labels {
+			means[i] = sanitizeLabel(label) + " " + humanizeDurationMs(mean(label))
+		}
+		return []string{truncRight("  "+strings.Join(means, " · "), width)}
 	}
-	lines := make([]string, 0, rows)
-	for _, label := range shown {
+	lines := make([]string, 0, len(labels))
+	for _, label := range labels {
 		s, m := by[label], mean(label)
 		figures := fmt.Sprintf("  %s ±%s  (%d)", humanizeDurationMs(m),
 			humanizeDurationMs(math.Sqrt(max(s.sumSq/s.n-m*m, 0))), int64(s.n))
 		name := truncRight(sanitizeLabel(label), max(width-2-len([]rune(figures)), 8))
 		lines = append(lines, "  "+name+figures)
-	}
-	if len(shown) < len(labels) {
-		lines = append(lines, fmt.Sprintf("  +%d more", len(labels)-len(shown)))
 	}
 	return lines
 }

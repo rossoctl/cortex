@@ -160,8 +160,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// goTop below). NOT `b`, which pages up on every other pane: one letter
 			// keeps one meaning wherever the pane allows it.
 			//
-			// Latency breaks down by server only, the axes with per-series latency, so with no
-			// router it is ignored, as the footer and the [?] overlay say.
+			// Latency breaks down by server or server & model only, the axes with per-series
+			// latency, so with no router it is ignored, as the footer and the [?] overlay say.
 			_, routed := m.routerRoutes()
 			steps := usageGroups(m.usage.metric.isLatency(), routed)
 			if steps == nil {

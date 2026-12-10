@@ -25,7 +25,7 @@ func routedTurn(a *Aggregator, id, server, model string, status, ms int, at time
 // "(no model)", and unrouted traffic under none.
 func TestServerAxes_FileRoutedTrafficWithItsLatency(t *testing.T) {
 	now := time.Now().Truncate(BucketWidth)
-	a := New()
+	a := New(WithClock(func() time.Time { return now }))
 	routedTurn(a, "r1", "vpc-int", "gpt", 200, 100, now.Add(-BucketWidth))
 	routedTurn(a, "r2", "vpc-int", "gpt", 500, 300, now)
 	routedTurn(a, "r3", "cb", "claude", 200, 200, now)
@@ -66,7 +66,7 @@ func TestServerAxes_FileRoutedTrafficWithItsLatency(t *testing.T) {
 // past the cap; the series the cap drops takes its latency into (other).
 func TestServerAxes_CapKeepsAFailingServer(t *testing.T) {
 	now := time.Now().Truncate(BucketWidth)
-	a := New()
+	a := New(WithClock(func() time.Time { return now }))
 	for i := range MaxSeriesInResponse {
 		for j := range 3 {
 			routedTurn(a, fmt.Sprintf("ok-%d-%d", i, j), fmt.Sprintf("s%02d", i), "m", 200, 100, now)
@@ -88,7 +88,7 @@ func TestServerAxes_CapKeepsAFailingServer(t *testing.T) {
 // latency map keeps the label bound and (other)'s samples match its requests.
 func TestServerAxes_LatencyKeepsTheLabelBound(t *testing.T) {
 	now := time.Now().Truncate(BucketWidth)
-	a := New()
+	a := New(WithClock(func() time.Time { return now }))
 	for i := range maxLabelsPerBucket + 6 {
 		routedTurn(a, fmt.Sprintf("r%d", i), "gw", fmt.Sprintf("model-%02d", i), 200, 100, now)
 	}

@@ -235,6 +235,9 @@ func renderStackedBarsIn(buckets []usage.Bucket, m usageMetric, group usage.Grou
 	// while the legend named only the first few left bands nothing could decode —
 	// the marks repeat once the palette wraps, so two unrelated series could even
 	// share one.
+	if serverAxis(group) {
+		series = erroringFirst(buckets, series)
+	}
 	series, buckets = foldTailSeries(buckets, series, maxNamedSeries)
 
 	var peak int64

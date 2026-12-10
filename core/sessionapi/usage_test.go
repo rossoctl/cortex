@@ -1426,9 +1426,9 @@ func TestHandleUsage_ALedgerWindowReportsTheUnitsItsTotalSpans(t *testing.T) {
 
 // group=server reaches the wire with each server's series and its latency.
 func TestHandleUsage_GroupServerCarriesSeriesLatency(t *testing.T) {
-	agg := usage.New()
-	ts, _ := newTestServer(t, WithUsage(agg))
 	now := time.Now()
+	agg := usage.New(usage.WithClock(func() time.Time { return now }))
+	ts, _ := newTestServer(t, WithUsage(agg))
 	agg.Record("s1", &pipeline.SessionEvent{Phase: pipeline.SessionRequest, RequestID: "r1", At: now,
 		Invocations: &pipeline.Invocations{Outbound: []pipeline.Invocation{{
 			Plugin: "inference-router", Action: pipeline.ActionModify, Reason: "routed",

@@ -686,7 +686,8 @@ the viewer is for, and the others are surfaces you visit and leave.
   server or server & model — each series marked with a letter
   derived from its name (`s` for claude-sonnet-5) on a coloured ground, so
   the chart reads without colour too. Statuses ≥400 render red. Latency
-  breaks down by server only, with each series' mean listed under the chart.
+  breaks down by server or server & model only, with each series' mean
+  listed under the chart.
 
   The host breakdown answers "where is my traffic going" — one band per
   upstream, so two agents sharing one Cortex are told apart by the hosts

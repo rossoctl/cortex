@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -140,19 +141,66 @@ func TestUsageGroupName(t *testing.T) {
 	}
 }
 
-// The latency list fits the rows and columns it is given, and says how many series it leaves out.
+// The latency list gives each series a line when they fit the rows, else one line of each series'
+// mean, slowest first, within the width.
 func TestServerLatencyLines_FitsThePane(t *testing.T) {
 	lat := map[string]usage.Latency{}
 	for i, name := range []string{"a", "b", "c", "d", strings.Repeat("long-server-name-", 6)} {
 		lat[name] = usage.Latency{MeanMs: float64(100 * (i + 1)), Samples: 1}
 	}
-	lines := serverLatencyLines([]usage.Bucket{{SeriesLatency: lat}}, 40, 3)
-	if len(lines) != 3 || lines[2] != "  +3 more" {
-		t.Errorf("lines = %q, want 2 series and \"  +3 more\"", lines)
+	b := []usage.Bucket{{SeriesLatency: lat}}
+	if lines := serverLatencyLines(b, 60, 5); len(lines) != 5 {
+		t.Errorf("five rows gave %d lines, want one per series", len(lines))
 	}
-	for _, l := range lines {
-		if n := len([]rune(l)); n > 40 {
-			t.Errorf("line %q is %d columns, want at most 40", l, n)
+	lines := serverLatencyLines(b, 40, 3)
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "  long-server") || len([]rune(lines[0])) > 40 {
+		t.Errorf("three rows gave %q, want one line of means, slowest first, within 40 columns", lines)
+	}
+	if lines := serverLatencyLines(b, 40, 0); lines != nil {
+		t.Errorf("no rows left gave %q, want no lines", lines)
+	}
+}
+
+// Wherever the latency chart fits the pane, latency by server fits too and shows a server's figure.
+func TestUsagePane_LatencyByServerFitsEveryTerminal(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(serverJSON))
+	}))
+	defer ts.Close()
+	lines := func(view string) int { return strings.Count(strings.TrimSuffix(view, "\n"), "\n") + 1 }
+	checked := map[[2]int]bool{}
+	for _, size := range fitSizes {
+		m := fitModel(t, paneUsage, size[0], size[1], nil)
+		m.client, m.pipeline, m.usage.metric = apiclient.New(ts.URL), routerPipeline(routerRaw), metricLatency
+		m.Update(m.beginFetch()().(usageLoadedMsg))
+		if lines(m.renderUsage(m.width, m.bodyHeight)) > m.bodyHeight {
+			continue // the chart alone outgrows this pane
+		}
+		checked[size] = true
+		m.usage.group = usage.GroupServer
+		m.Update(m.beginFetch()().(usageLoadedMsg))
+		view := m.renderUsage(m.width, m.bodyHeight)
+		if n := lines(view); n > m.bodyHeight || !strings.Contains(view, "vpc-int") || !strings.Contains(view, "1.2s") {
+			t.Errorf("%dx%d: %d lines in a %d-row body, or no vpc-int figure:\n%s", size[0], size[1], n, m.bodyHeight, view)
+		}
+	}
+	if !checked[[2]int{80, 24}] {
+		t.Error("80x24 was skipped; it is the size this pins")
+	}
+}
+
+// On a server breakdown a failing server keeps its named band past the palette cap whatever the
+// metric ranks by; another breakdown ranks by the metric alone.
+func TestStackedBars_KeepAFailingServerNamed(t *testing.T) {
+	series := map[string]usage.Counts{"down": {Requests: 1, Errors: 1}}
+	for i := range maxNamedSeries {
+		series[fmt.Sprintf("busy-%d", i)] = usage.Counts{Requests: 100}
+	}
+	buckets := []usage.Bucket{{Counts: usage.Counts{Requests: int64(100*maxNamedSeries + 1)}, Series: series}}
+	for g, want := range map[usage.Group]bool{usage.GroupServer: true, usage.GroupMethod: false} {
+		view := strings.Join(renderStackedBarsIn(buckets, metricRequests, g, 120, 20, ""), "\n")
+		if got := strings.Contains(view, "down (1)"); got != want {
+			t.Errorf("%s: the failing server named = %v, want %v:\n%s", g, got, want, view)
 		}
 	}
 }

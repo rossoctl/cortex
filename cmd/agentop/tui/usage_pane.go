@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -127,15 +128,13 @@ func (u *usageState) cycleMetric() {
 	u.metric = (u.metric + 1) % usageMetricCount
 }
 
-// cycleGroup advances [o] to the next of steps, usageGroups' list. Ungrouped keeps sub-row
-// precision via partial blocks; a grouped view trades that for the breakdown, since a fractional
-// top cell cannot also encode a segment boundary. A group not in steps moves to the first.
+// cycleGroup advances [o] to the next of steps, usageGroups' list, which starts ungrouped.
+// Ungrouped keeps sub-row precision via partial blocks; a grouped view trades that for the
+// breakdown, since a fractional top cell cannot also encode a segment boundary. A group not in
+// steps counts as ungrouped, so the press moves to the first breakdown.
 func (u *usageState) cycleGroup(steps []usage.Group) {
-	group := u.group
-	if group == "" { // the zero value is ungrouped too
-		group = usage.GroupNone
-	}
-	u.group = steps[(slices.Index(steps, group)+1)%len(steps)]
+	i := max(slices.Index(steps, u.group), 0)
+	u.group = steps[(i+1)%len(steps)]
 }
 
 func (u *usageState) cycleWindow() {
@@ -399,7 +398,15 @@ func renderUsageChart(snap *usage.Snapshot, m usageMetric, group usage.Group, wi
 		// the renderer would only move the discard somewhere less visible.
 		lines := renderWhiskers(snap.Buckets, width)
 		if serverAxis(group) {
-			lines = append(lines, serverLatencyLines(snap.Buckets, width, height-len(lines))...)
+			// The blank row above the glyph key goes to the series list; a height of 0 is unbounded.
+			if n := len(lines); n >= 2 && lines[n-2] == "" {
+				lines = slices.Delete(lines, n-2, n-1)
+			}
+			rows := height - len(lines)
+			if height <= 0 {
+				rows = math.MaxInt
+			}
+			lines = append(lines, serverLatencyLines(snap.Buckets, width, rows)...)
 		}
 		return lines
 	}

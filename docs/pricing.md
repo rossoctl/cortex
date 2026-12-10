@@ -263,11 +263,12 @@ root of the agent process's cwd ([session-api.md](session-api.md#event-schema)).
 no project is in the series `unknown`. A label longer than 96 bytes keeps its last 96 bytes,
 in the ring and in the ledger alike: the end of the path names the repo.
 
-`group=server` breaks the window down by the server the inference router sent each request to,
-and `group=server-model` by that server and the model (`server/model`). Unrouted traffic,
-keep-alive pings, detached spends and a response more than five minutes after its request carry no
-server. Both axes add each series' latency (`seriesLatency`) and, when a reply caps its series at
-16, keep series with errors first. A ledger-backed window serves them as `none`.
+`group=server` breaks the window down by the server the inference router sent each request to, and
+`group=server-model` by that server and the model (`server/model`). Unrouted traffic, keep-alive
+pings and detached spends carry no server, and a response can lose its server once its request has
+expired from the pending set. Both axes add each series' latency (`seriesLatency`) and, when a
+reply caps its series at 16, keep series with errors first. A ledger-backed window serves them as
+`none`.
 
 Response envelope: `window`, `bucketSeconds`, `group`, `buckets[]`, `totals` and `priced` are
 always present. Every other field is `omitempty` and appears only when it applies, so a clean

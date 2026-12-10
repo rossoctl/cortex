@@ -194,6 +194,11 @@ func TestUsageState_GroupCycleVisitsAllAndReturns(t *testing.T) {
 	if usageGroups(true, false) != nil {
 		t.Error("latency without a router has a breakdown to cycle")
 	}
+	// A breakdown left over from another metric counts as ungrouped, so one press reaches server.
+	u := usageState{group: usage.GroupHost}
+	if u.cycleGroup(usageGroups(true, true)); u.group != usage.GroupServer {
+		t.Errorf("one press on latency from host = %q, want server", u.group)
+	}
 }
 
 // Latency needs the whiskers renderer; everything else uses bars, stacked when a
