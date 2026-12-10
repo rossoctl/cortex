@@ -298,6 +298,8 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"import", []string{"help"}, false},
 		// server --config names its file, so it needs no Cortex (clawgenti on #2477).
 		{"server", []string{"--config", "./x.yaml"}, true},
+		{"server", []string{"help"}, true}, // as --help is (CodeRabbit on #2477)
+		{"server", []string{"list"}, false},
 		{"server", []string{"list", "--config=./x.yaml"}, true},
 		{"server", []string{"--config="}, false},
 		{"server", nil, false},
@@ -321,6 +323,9 @@ func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
 	})
 	portableReq = portable.Request{On: true}
 	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("borrowed: r, y and e stay off", func(t *testing.T) {
 		tui.SetStateDir("")
@@ -368,7 +373,66 @@ func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
 		if opts.LocalConfigPath != p.Config {
 			t.Errorf("e edits %q, want this directory's config %q", opts.LocalConfigPath, p.Config)
 		}
+
+		// A config.yaml linked elsewhere -- an installed Cortex's, say -- turns e, r and y off:
+		// e would write through the link (CodeRabbit on #2477).
+		target := filepath.Join(t.TempDir(), "installed.yaml")
+		if err := os.WriteFile(target, []byte("mode: proxy-sidecar\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p.Config); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p.Config) })
+		tui.SetStateDir("")
+		opts = tui.RunOptions{}
+		portableObserveOptions(&opts, false)
+		if opts.LocalConfigPath != "" || opts.NoYank == "" || opts.NoRename == "" {
+			t.Errorf("a symlinked config.yaml left e, r or y on: %+v", opts)
+		}
 	})
+}
+
+// TestServerTarget_PortableRefusesALinkedConfigAndKeepsItsTempFiles (CodeRabbit on #2477): a
+// default portable server command refuses a config.yaml or portable directory that is a
+// symlink, since the write would go through it, and checks a change in this directory's
+// edits/ rather than the system temp directory. --config may still name a link.
+func TestServerTarget_PortableRefusesALinkedConfigAndKeepsItsTempFiles(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn; edit.SetTempDir("") })
+	portableReq = portable.Request{On: true}
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	body := "mode: proxy-sidecar\nstats:\n  address: \"127.0.0.1:1\"\n"
+	if err := os.WriteFile(p.Config, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, path, _, err := serverTarget(""); err != nil || path != p.Config {
+		t.Fatalf("an ordinary portable config: path %q, err %v", path, err)
+	}
+	if got := edit.TempDir(); got != p.Edits {
+		t.Errorf("a server change is checked in %q, want %q", got, p.Edits)
+	}
+
+	target := filepath.Join(t.TempDir(), "installed.yaml")
+	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p.Config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p.Config); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := serverTarget(""); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("a config.yaml linked outside was accepted: %v", err)
+	}
+	if _, path, _, err := serverTarget(p.Config); err != nil || path != p.Config {
+		t.Errorf("--config naming the link was refused: %v", err)
+	}
 }
 
 // TestPortableOwnDir_OnlyThisDirectorysOwnInstance: a borrowed Cortex, or none resolved, is

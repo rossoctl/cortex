@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/cmd/agentop/servers"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -199,7 +200,14 @@ func serverTarget(configPath string) (cfg *config.Config, path, statsURL string,
 				"directory, so there is no config here to change. Start one with `cortex --portable`, " +
 				"or name a config with --config"))
 		}
+		if err := portableOwnLinks(own); err != nil {
+			return nil, "", "", err
+		}
 		configPath = own.Config
+		// A change is checked by loading the whole config from a temporary file: in this
+		// directory's edits/, as observe's e does, not the system temp directory (CodeRabbit
+		// on #2477).
+		edit.SetTempDir(own.Edits)
 	}
 	if configPath == "" {
 		cfg, path, err = localCortexConfig()

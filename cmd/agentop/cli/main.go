@@ -976,6 +976,12 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	if !ok {
 		return
 	}
+	if err := portableOwnLinks(p); err != nil {
+		// e would write the config through the link, and r and y the directory: all three stay
+		// off, as for a borrowed Cortex (CodeRabbit on #2477).
+		fmt.Fprintf(os.Stderr, portableSpellf("cortex --portable observe: e, r and y are off: %v\n"), err)
+		return
+	}
 	tui.SetStateDir(p.Dir)
 	edit.SetTempDir(p.Edits) // e's recovery copy stays inside ./.cortex-portable (CodeRabbit on #2478)
 	opts.NoYank, opts.NoRename = "", ""

@@ -540,7 +540,8 @@ func TestSetStateDir_HelpNamesWhereYWrites(t *testing.T) {
 // hints name the command a portable user runs, and `cortex server` again after.
 func TestSetServerCommand_HintsNameThePortableCommand(t *testing.T) {
 	t.Cleanup(func() { SetServerCommand("") })
-	m := &model{}
+	m := localConnected(t, sessionAPIStub(t).URL)
+	m.localEndpoint, m.localConfigPath, m.localStatsURL = m.client.Endpoint(), "/x/config.yaml", "http://127.0.0.1:47602"
 	SetServerCommand("cortex --portable server")
 	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "cortex --portable server use <server> --agent <agent>") {
 		t.Errorf("portable: the hint reads %q", got)
@@ -548,6 +549,13 @@ func TestSetServerCommand_HintsNameThePortableCommand(t *testing.T) {
 	SetServerCommand("")
 	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "with cortex server use <server>") {
 		t.Errorf("after SetServerCommand(\"\"): the hint reads %q", got)
+	}
+	// Not attached -- a Cortex borrowed in portable mode -- the command would not reach it,
+	// so S on Other says that instead of naming it (CodeRabbit on #2477).
+	SetServerCommand("cortex --portable server")
+	m.localConfigPath = ""
+	if got := m.serverKeyRefusal(otherAgents); strings.Contains(got, "server use") || !strings.Contains(got, "not attached") {
+		t.Errorf("not attached: the hint reads %q", got)
 	}
 }
 

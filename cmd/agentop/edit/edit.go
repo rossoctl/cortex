@@ -235,9 +235,18 @@ var tempDir string
 // nothing outside it and `cortex --portable rm` removes the recovery copies too (#2474).
 func SetTempDir(dir string) { tempDir = dir }
 
+// TempDir is the folder SetTempDir set, "" for the system's temp directory.
+func TempDir() string { return tempDir }
+
 // createTemp is os.CreateTemp in tempDir.
 func createTemp(pattern string) (*os.File, error) {
 	if tempDir != "" {
+		// The folder that holds it too, BEFORE MkdirAll: a symlinked .cortex-portable with an
+		// ordinary edits inside passes the check below and still lands outside (CodeRabbit on
+		// #2477).
+		if fi, err := os.Lstat(filepath.Dir(tempDir)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; refusing to write the pipeline through it", filepath.Dir(tempDir))
+		}
 		if err := os.MkdirAll(tempDir, 0o700); err != nil {
 			return nil, err
 		}

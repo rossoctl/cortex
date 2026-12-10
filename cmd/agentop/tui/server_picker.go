@@ -91,6 +91,11 @@ func (m *model) serverKeyRefusal(label string) string {
 	case label == "":
 		return "routing is chosen per agent: highlight an agent's row, then press S"
 	case label == otherAgents:
+		// Not attached (a Cortex borrowed in portable mode, or none answered): the command
+		// below would not reach it, so the reason is that, not the command (CodeRabbit on #2477).
+		if _, _, ok := m.localCortexTarget(); !ok {
+			return "S changes this machine's Cortex, and cortex is not attached to it — or its stats server did not answer at startup"
+		}
 		return "Other pools every client Cortex does not recognise; route one by name with " + serverCommand + " use <server> --agent <agent>"
 	}
 	// The router's own rule, so S cannot write an agent name the proxy would refuse to reload. It
