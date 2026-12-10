@@ -86,7 +86,7 @@ type reportFlags struct {
 func addReportFlags(fs *flag.FlagSet) reportFlags {
 	return reportFlags{
 		endpoint: fs.String("endpoint", "",
-			"session API URL of the proxy (default: the Cortex installed on this machine)"),
+			clientEndpointUsage()),
 		skipMetadata: fs.Bool("skip-claude-metadata", false,
 			"do not read Claude Code's transcripts for session titles; titles already in "+
 				"~/.cortex/session-metadata.json and the ones the proxy serves still show"),

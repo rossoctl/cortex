@@ -217,8 +217,8 @@ func portableNeedsNoInstance(cmd string, args []string) bool {
 }
 
 // portableLocalAction reports whether args ask a command for output that is local only and
-// needs no Cortex: a positional `help`, pipeline's usage (any action but get), and report's
-// usage or its column list (--columns list). Main then does not go looking for a Cortex, so
+// needs no Cortex: pipeline's help and usage (any action but get), and report's help, usage
+// or column list (--columns list). Main then does not go looking for a Cortex, so
 // these print in a directory with no portable instance, as -h already did. pipeline get,
 // report sessions and report events otherwise fetch from the proxy and still resolve one.
 func portableLocalAction(cmd string, args []string) bool {
@@ -226,15 +226,15 @@ func portableLocalAction(cmd string, args []string) bool {
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action = args[0]
 	}
-	if action == "help" {
-		return true
-	}
+	// Only pipeline and report read a positional `help` as help (clawgenti on #2475): cost
+	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
+	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
 	switch cmd {
 	case "pipeline":
-		return action != "get"
+		return action != "get" // help, or pipeline's usage
 	case "report":
 		if action != "sessions" && action != "events" {
-			return true // the usage, or report's own error for an unknown action
+			return true // help, the usage, or report's own error for an unknown action
 		}
 		for i, a := range args {
 			if a == "--" {

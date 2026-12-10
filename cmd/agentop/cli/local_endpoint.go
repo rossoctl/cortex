@@ -69,6 +69,15 @@ func clientSessionEndpoint() string {
 	return localSessionEndpoint()
 }
 
+// clientEndpointUsage is --endpoint's help for a client command: which Cortex it reads when
+// --endpoint is not given. Unchanged with portable mode off (clawgenti on #2475).
+func clientEndpointUsage() string {
+	if portableReq.On {
+		return "session API URL of the proxy (default: this directory's portable Cortex, or the one it finds running)"
+	}
+	return "session API URL of the proxy (default: the Cortex installed on this machine)"
+}
+
 // clientConfigProblem is localConfigProblem for a client command: "" in portable mode,
 // where ~/.cortex/config.yaml is not what the command reads, so a broken one there is not
 // the reason it found no Cortex.

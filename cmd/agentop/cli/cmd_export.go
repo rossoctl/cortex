@@ -61,7 +61,7 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 		"also export one record per tool call, paired with its result — still content-free: "+
 			"durations and sizes, never arguments or output")
 	endpoint := fs.String("endpoint", "",
-		"session API URL of the proxy (default: the Cortex installed on this machine)")
+		clientEndpointUsage())
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `cortex export — the session archive as content-free records
 

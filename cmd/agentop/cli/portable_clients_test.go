@@ -272,6 +272,12 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"cost", []string{"--window", "7d"}, false},
 		{"cost", []string{"--help"}, true},
 		{"export", []string{"--endpoint", "http://127.0.0.1:1"}, true},
+		// Only pipeline and report read a positional help (clawgenti on #2475): for the others
+		// the lookup must still run, so its "no portable Cortex has run here" is what is said.
+		{"cost", []string{"help"}, false},
+		{"norecord", []string{"help"}, false},
+		{"export", []string{"help"}, false},
+		{"import", []string{"help"}, false},
 	} {
 		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
 			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
