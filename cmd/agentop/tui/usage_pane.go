@@ -171,6 +171,7 @@ func (m *model) fetchUsage() tea.Cmd {
 	scope, project := m.agentScope, m.projectScope
 	router, byServer := m.usageByServer()
 	if byServer {
+		// The proxy keeps the 16 costliest series, so a server that only errors can fold into (other).
 		group = usage.GroupEndpoint
 	}
 	if scope != "" {
