@@ -57,7 +57,7 @@ tls_bridge:
 ```
 
 Then run `cortex service restart`, or restart Cortex yourself
-[without a service](getting-started.md#restart-cortex-without-a-service). Cortex reads `tls_bridge` only when it starts.
+[without a service](no-service.md#restart-cortex-without-a-service). Cortex reads `tls_bridge` only when it starts.
 
 To switch, run `cortex server use` again. New sessions go to the new server. See
 [Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).

@@ -53,7 +53,7 @@ tells you so, rather than failing at `launchctl bootstrap` with `Input/output er
 
 You can also run Cortex in a terminal of its own, unsupervised. That is a first-class way
 to run Cortex on any machine, not only a workaround here.
-[Without a service](getting-started.md#without-a-service) covers it, and `--no-service`.
+[Without a service](no-service.md#without-a-service) covers it, and `--no-service`.
 
 ```sh
 cortex serve --local         # in its own terminal, or backgrounded

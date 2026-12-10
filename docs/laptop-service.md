@@ -843,7 +843,7 @@ with the push off; for a config that is there already, the flag changes nothing 
 1. Open `~/.cortex/config.yaml`.
 2. Under `metrics_push:`, set `enabled: false`.
 3. Run `cortex service restart`, or restart Cortex yourself
-   [without a service](getting-started.md#restart-cortex-without-a-service). On Windows there is no service: `Ctrl-C` the
+   [without a service](no-service.md#restart-cortex-without-a-service). On Windows there is no service: `Ctrl-C` the
    `cortex serve --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
 
 **To turn the push back on:**

@@ -32,7 +32,7 @@ through Cortex. The viewer then shows the requests of that process. See also the
   keeps its own public roots and only bridged hosts fail, rather than losing all
   trust to a bundle with no bridge CA in it. Fix: start Cortex once
   (`cortex service start`, or `cortex serve --local`
-  [without a service](../getting-started.md#restart-cortex-without-a-service)), then run the command again.
+  [without a service](../no-service.md#restart-cortex-without-a-service)), then run the command again.
 - **`cortex` refuses with `has no enabled TLS bridge (tls_bridge.mode must be
   "enabled")` or `has no tls_bridge.ca_dir`.** The TLS bridge is not enabled. Fix:
   set both `tls_bridge.mode: enabled` and `tls_bridge.ca_dir`, then restart Cortex.

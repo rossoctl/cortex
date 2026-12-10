@@ -1,7 +1,7 @@
 # cortex
 
 Reference for the `cortex` commands. For a first tour, read
-[Using cortex](../../docs/using-agentop.md).
+[Using cortex](../../docs/using-cortex.md).
 
 Every command here is `cortex <command>`, and a bare `cortex` opens the viewer. The
 commands live in the `cortex` binary ([`cli/`](cli/)); `agentop` is a shim
@@ -340,7 +340,7 @@ the viewer is for, and the others are surfaces you visit and leave.
   and survives restarts. `[?]` states both facts; the title deliberately does
   not, since no single span is true of every row.
 
-  The screen is shown in [Using cortex](../../docs/using-agentop.md#the-screen).
+  The screen is shown in [Using cortex](../../docs/using-cortex.md#the-screen).
 
   The two money columns are dropped entirely on a terminal too narrow to show a
   sub-cent charge honestly — below 93 columns — rather than rounded to `$0.00`

@@ -32,8 +32,9 @@ cortex observe                          # in another terminal: watch it live
 
 `cortex` is Cortex's command. The older `agentop` spelling still works: it runs `cortex`.
 
-**Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, how to undo it, and how to run it
-[without a service](./docs/getting-started.md#without-a-service). Then read **[Using cortex](./docs/using-agentop.md)**: each task, with a screen and its keys.
+**Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, and how to undo it.
+To run Cortex without a service, read [Without a service](./docs/no-service.md).
+Then read **[Using cortex](./docs/using-cortex.md)**: each task, with a screen and its keys.
 
 Setup asks once before changing anything. If something looks wrong, `cortex doctor`
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
@@ -75,7 +76,7 @@ cortex server add work https://llm.example.com --main opus --helper haiku    # o
 cortex server use work --agent claude-code                                   # new sessions go there
 ```
 
-You can also switch in `cortex observe`: [Using cortex](./docs/using-agentop.md) shows where.
+You can also switch in `cortex observe`: [Using cortex](./docs/using-cortex.md) shows where.
 
 Guides: [inference servers](./docs/inference-servers.md) · [pricing](./docs/pricing.md)
 
@@ -145,7 +146,7 @@ The same binary also runs on a remote machine — a VM, a home server, a pod —
 
 ## Learn more
 
-[Getting started](./docs/getting-started.md) · [Using cortex](./docs/using-agentop.md) · [Troubleshooting](./docs/troubleshooting.md) · [All docs](./docs/README.md)
+[Getting started](./docs/getting-started.md) · [Using cortex](./docs/using-cortex.md) · [Troubleshooting](./docs/troubleshooting.md) · [All docs](./docs/README.md)
 
 [cortex reference](./cmd/agentop/README.md) ·
 [plugin catalog](./docs/plugin-catalog.md) · [script plugins](./docs/script-plugin.md) ·
