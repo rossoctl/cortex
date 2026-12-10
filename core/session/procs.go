@@ -138,3 +138,10 @@ func procsList(procs map[string]ProcSpan) []string {
 
 // ProcSpans is a copy of the span of each process in Procs, nil when none named the session.
 func (s SessionSummary) ProcSpans() map[string]ProcSpan { return maps.Clone(s.procSpans) }
+
+// NamesProc reports whether the summary records a span for process proc. Link needs that
+// span, so it is how a caller picks rows Link must see that it will not return.
+func (s SessionSummary) NamesProc(proc string) bool {
+	_, ok := s.procSpans[proc]
+	return ok
+}
