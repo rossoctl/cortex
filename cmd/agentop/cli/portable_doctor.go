@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
+	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
@@ -83,7 +84,9 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 		ui.Fail("directory", "it was copied or moved from "+d.Dir+": its config still names that place, "+
 			"so a run here would write there")
 		ui.Remedy("fix: ", "delete "+p.Config+" and start it again, to write a config for this place")
-		failed = true
+		// Stop here: the ports below come from the copied descriptor, so the checks would
+		// describe the original directory's proxy, not this one (clawgenti on #2478).
+		return true
 	default:
 		ui.Done("directory", p.Dir+" ("+portable.DescriptorFile+", made by "+orUnknown(d.Version)+")", 0)
 	}
@@ -91,11 +94,26 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 	ports := d.PortsOf()
 	stats := "http://" + portable.Addr(ports.Stats)
 	running := false
-	if _, err := runningConfigWithin(stats+"/", runningConfigTimeout); err != nil {
+	cfg, err := runningConfigWithin(stats+"/", runningConfigTimeout)
+	switch {
+	case err != nil:
 		ui.Fail("proxy", fmt.Sprintf("not running: nothing answers on %s", portable.Addr(ports.Stats)))
 		ui.Remedy("start it: ", portableSpell("cortex --portable"))
 		failed = true
-	} else {
+	case !portableDoctorSameDir(cfg.TLSBridge, p):
+		// The default block is shared by every portable directory: what answers may be
+		// another directory's proxy, and then exec here records into that one (clawgenti on
+		// #2478). Its CA directory says whose it is.
+		other := "an unknown place"
+		if cfg.TLSBridge != nil && cfg.TLSBridge.CADir != "" {
+			other = filepath.Dir(cfg.TLSBridge.CADir)
+		}
+		ui.Fail("proxy", fmt.Sprintf("another Cortex holds ports %d-%d: its files are in %s, not %s",
+			ports.Base, ports.Health, other, p.Dir))
+		ui.Remedy("fix: ", "stop that one, or give this directory its own ports: delete "+p.Config+
+			" and start it with --portable-port-base N")
+		failed = true
+	default:
 		running = true
 		ui.Done("proxy", fmt.Sprintf("running on loopback, ports %d-%d", ports.Base, ports.Health), 0)
 	}
@@ -125,10 +143,24 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 func portableDoctorCA(ui *checklist.UI, p portable.Paths) (failed bool) {
 	for _, name := range []string{"ca.crt", tlsbridge.TrustBundleName} {
 		path := filepath.Join(p.CADir, name)
-		if _, err := os.Stat(path); err != nil {
+		fi, err := os.Stat(path)
+		if err != nil {
 			ui.Fail("CA", "no "+name+" in "+p.CADir)
 			ui.Remedy("fix: ", portableSpell("start it, which writes it: cortex --portable"))
 			return true
+		}
+		// A regular file it can read: Stat also succeeds for a directory, which an agent
+		// cannot load as a certificate (CodeRabbit on #2478).
+		if !fi.Mode().IsRegular() {
+			ui.Fail("CA", path+" is not a file")
+			ui.Remedy("fix: ", "remove it, then "+portableSpell("start it again, which writes it: cortex --portable"))
+			return true
+		}
+		if f, err := os.Open(path); err != nil {
+			ui.Fail("CA", path+" cannot be read: "+err.Error())
+			return true
+		} else {
+			_ = f.Close()
 		}
 	}
 	ui.Done("CA", "ca.crt and "+tlsbridge.TrustBundleName+" in "+p.CADir+" (the CA built into cortex; its key is public)", 0)
@@ -177,6 +209,20 @@ func portableDoctorUpdate(ui *checklist.UI, p portable.Paths, now time.Time) {
 	}
 	ui.Already("update", "last looked for a newer release "+when+"; "+
 		portableSpell("cortex --portable update --check looks now"))
+}
+
+// portableDoctorSameDir reports whether the running proxy's TLS bridge keeps its CA in this
+// directory: whether the Cortex answering on these ports is this directory's own.
+func portableDoctorSameDir(tb *config.TLSBridgeConfig, p portable.Paths) bool {
+	if tb == nil || tb.CADir == "" {
+		return true // nothing to compare: say nothing rather than guess
+	}
+	a, err1 := filepath.EvalSymlinks(tb.CADir)
+	b, err2 := filepath.EvalSymlinks(p.CADir)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(tb.CADir) == filepath.Clean(p.CADir)
+	}
+	return a == b
 }
 
 func orUnknown(s string) string {

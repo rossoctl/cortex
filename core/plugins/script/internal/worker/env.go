@@ -26,7 +26,17 @@ var proxyVars = map[string]bool{
 // The login PATH matters on macOS: launchd starts the service with
 // /usr/bin:/bin:/usr/sbin:/sbin, where `#!/usr/bin/env python3` finds the system
 // Python rather than the one the user installed and tested the script with.
-func Environ(base []string, sdkDir string) []string {
+func Environ(base []string, sdkDir string) []string { return environ(base, sdkDir, true) }
+
+// EnvironInherited is Environ with the PATH base already has, never the login shell's. A
+// portable Cortex uses it: `$SHELL -l -c` runs the user's login profiles, which can write
+// outside the portable directory (a cache, a stamp file) before any script starts (CodeRabbit on
+// #2478). A portable proxy is started from the user's own shell, so its PATH is already the
+// one a script was tested with; launchd's short PATH, which Environ works around, is an
+// install's.
+func EnvironInherited(base []string, sdkDir string) []string { return environ(base, sdkDir, false) }
+
+func environ(base []string, sdkDir string, login bool) []string {
 	out := make([]string, 0, len(base)+2)
 	var pythonPath string
 	for _, kv := range base {
@@ -42,7 +52,10 @@ func Environ(base []string, sdkDir string) []string {
 		}
 		out = append(out, kv)
 	}
-	path := loginPath()
+	path := ""
+	if login {
+		path = loginPath()
+	}
 	if path == "" {
 		path = lookup(base, "PATH")
 	}

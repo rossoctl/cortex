@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // localProbeTimeout bounds the "is a local Cortex actually up?" check. It runs
@@ -76,6 +77,15 @@ func clientEndpointUsage() string {
 		return "session API URL of the proxy (default: this directory's portable Cortex, or the one it finds running)"
 	}
 	return "session API URL of the proxy (default: the Cortex installed on this machine)"
+}
+
+// configFlagUsage is --config's help for server and script: which config they change when
+// --config is not given. Unchanged with portable mode off (clawgenti on #2478).
+func configFlagUsage() string {
+	if portableReq.On {
+		return "Cortex config file (default this directory's ./" + portable.DirName + "/config.yaml)"
+	}
+	return "Cortex config file (default ~/.cortex/config.yaml)"
 }
 
 // clientConfigProblem is localConfigProblem for a client command: "" in portable mode,

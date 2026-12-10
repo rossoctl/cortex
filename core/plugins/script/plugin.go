@@ -193,6 +193,10 @@ func (s *Script) Configure(raw json.RawMessage) error {
 		slog.Warn("script plugin: cannot write the Python SDK; `import cortex` will fail", "error", err)
 	}
 	env := worker.Environ(os.Environ(), sdk)
+	if s.portable && !s.local {
+		// No login shell for a portable Cortex: its profiles may write outside the directory.
+		env = worker.EnvironInherited(os.Environ(), sdk)
+	}
 	s.holder = pool.NewHolder()
 	// Started together, so a slot of slow starters costs one start timeout, not one
 	// per script. Results are kept in file order.

@@ -299,7 +299,7 @@ func agentsCell(c routerconfig.Config, server string) string {
 
 func serverList(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
 	if !ok {
 		return code

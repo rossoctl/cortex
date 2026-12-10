@@ -253,7 +253,13 @@ func askPortable(stdout io.Writer, stdin io.Reader) (ok, asked bool) {
 // editing it, and a second run must not destroy those edits. The descriptor and the
 // .gitignore are rewritten, because they are Cortex's own records rather than the user's.
 func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirStateResult) error {
-	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) {
+	// ONLY WHILE THE OLD CONFIG IS THERE. The descriptor still names the old place after
+	// config.yaml is deleted, and refusing on it then made this error's own remedy ("delete
+	// config.yaml and run again") refuse again (CodeRabbit on #2478). With no config there are
+	// no old absolute paths to write through: a fresh one is written for this place below,
+	// and the descriptor is rewritten too.
+	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) &&
+		portableConfigExists(p.Config) {
 		// A copied or moved directory. Its config holds ABSOLUTE paths naming the old
 		// place -- core refuses a relative cost ledger, archive or CA dir -- so a run
 		// here would write its sessions and cost somewhere else entirely, silently, and
@@ -431,4 +437,11 @@ func portableSessionAPIOptions(on bool, p portable.Paths) []sessionapi.Option {
 		return nil
 	}
 	return []sessionapi.Option{sessionapi.WithExportListDir(p.Dir)}
+}
+
+// portableConfigExists reports whether path names something, a config or anything else: only
+// "not there at all" lets a copied directory write a fresh config.
+func portableConfigExists(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }

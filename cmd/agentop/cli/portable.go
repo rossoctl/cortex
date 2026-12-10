@@ -1053,7 +1053,8 @@ Serving flags (cortex --portable serve --help lists the rest):
 In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env,
 observe and the read commands (cost to export-content) use the portable Cortex running on
 47800-47804, or else an installed one, and say which; only a Cortex of this user's is
-used. server needs the directory the portable Cortex was started in, or --config PATH.
+used. server, script and doctor need the directory the portable Cortex was started in
+(server and script can name one with --config PATH instead).
 When the agent cannot read that Cortex's CA file, exec hands it a copy for its lifetime
 (the CA built into cortex, or else that Cortex's own), and env prints one the shell can
 keep.

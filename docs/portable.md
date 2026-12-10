@@ -106,10 +106,10 @@ also work from a directory where no portable Cortex was started, such as an agen
 sandbox that can see only its own directory. There they use the portable Cortex running
 on the default ports, or, if none is, an installed Cortex, and they say which one and
 where its files are. The agent's sessions are recorded there, not in the directory you
-run them from. `server`, and `e`, `r` and `y` in `observe`, change this directory's own
-`.cortex-portable/`, so they need the directory the portable Cortex was started in
-(`server --config PATH` names a config instead). To run the agent, and the portable Cortex
-itself, in nono sandboxes, see
+run them from. `server`, `script` and `doctor`, and `e`, `r` and `y` in `observe`, change
+or check this directory's own `.cortex-portable/`, so they need the directory the portable
+Cortex was started in (`server` and `script` take `--config PATH` to name a config
+instead). To run the agent, and the portable Cortex itself, in nono sandboxes, see
 [Running a portable Cortex in nono sandboxes](./nono-sandbox-portable.md).
 
 ```sh

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/portable"
@@ -19,5 +22,45 @@ func TestPortableSessionAPIOptions_OnlyInPortableMode(t *testing.T) {
 	}
 	if got := portableSessionAPIOptions(true, p); len(got) != 1 {
 		t.Errorf("portable mode on: %d options, want the export list directory", len(got))
+	}
+}
+
+// TestCreatePortableDir_MovedDirectoryFollowsItsOwnRemedy (CodeRabbit on #2478): a portable
+// directory copied or moved from elsewhere is refused while its old config is there, because
+// that config's absolute paths name the old place. Its remedy is to delete config.yaml and start
+// again, and that must then work: a fresh config is written for the new place.
+func TestCreatePortableDir_MovedDirectoryFollowsItsOwnRemedy(t *testing.T) {
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := portable.Descriptor{Dir: "/old/place/" + portable.DirName, Schema: portable.Schema}.Marshal()
+	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Config, []byte("# written for /old/place\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := portableDirState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createPortableDir(p, portable.DefaultPorts(), st); err == nil || !strings.Contains(err.Error(), "copied or moved") {
+		t.Fatalf("with the old config there: err = %v, want the copied-or-moved refusal", err)
+	}
+
+	if err := os.Remove(p.Config); err != nil {
+		t.Fatal(err)
+	}
+	st, err = portableDirState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createPortableDir(p, portable.DefaultPorts(), st); err != nil {
+		t.Fatalf("after deleting config.yaml, as the refusal says: %v", err)
+	}
+	got, err := os.ReadFile(p.Config)
+	if err != nil || !strings.Contains(string(got), p.Dir) {
+		t.Errorf("the new config does not name this place (%s): %v\n%s", p.Dir, err, got)
 	}
 }

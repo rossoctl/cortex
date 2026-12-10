@@ -24,6 +24,7 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/plugins/script/catalog"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 const scriptUsage = `cortex script — the script plugins Cortex ships
@@ -105,7 +106,7 @@ func runScript(args []string, stdout, stderr io.Writer) int {
 	}
 	switch action {
 	case "", "help":
-		fmt.Fprint(stdout, scriptUsage)
+		fmt.Fprint(stdout, portableScriptUsage())
 		if action == "" {
 			return 2
 		}
@@ -118,14 +119,14 @@ func runScript(args []string, stdout, stderr io.Writer) int {
 		return scriptRemove(args, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "cortex script: unknown action %q\n\n", action)
-	fmt.Fprint(stderr, scriptUsage)
+	fmt.Fprint(stderr, portableScriptUsage())
 	return 2
 }
 
 // scriptFlags parses an action's flags around at most one positional name.
 func scriptFlags(name string, args []string, stdout, stderr io.Writer, wantName bool) (cfgPath, entry string, asJSON bool, code int, ok bool) {
 	flags := flag.NewFlagSet("script "+name, flag.ContinueOnError)
-	p := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	p := flags.String("config", "", configFlagUsage())
 	j := new(bool)
 	if name == "list" {
 		j = flags.Bool("json", false, "print JSON for another program to read")
@@ -162,6 +163,17 @@ func loadScriptTarget(cfgPath string) (scriptTarget, error) {
 		t.apiURL = dialURL(cfg.Listener.SessionAPIAddr)
 	}
 	return t, nil
+}
+
+// portableScriptUsage is scriptUsage, with a first paragraph in portable mode saying where
+// scripts are copied instead of ~/.cortex/plugins (clawgenti on #2478).
+func portableScriptUsage() string {
+	if !portableReq.On {
+		return scriptUsage
+	}
+	return portableSpell("In portable mode (cortex --portable script): installing copies the folder to\n"+
+		"this directory's ./"+portable.DirName+"/plugins/<name>/ and adds its slot to\n"+
+		"./"+portable.DirName+"/config.yaml (or --config PATH), not ~/.cortex.\n\n") + scriptUsage
 }
 
 // scriptCmd is a script command line for the user to run: `cortex script ARGS`, or in

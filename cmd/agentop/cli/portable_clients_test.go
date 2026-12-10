@@ -650,3 +650,22 @@ func TestScriptCmd(t *testing.T) {
 		t.Errorf("portable mode: scriptCmd = %q", got)
 	}
 }
+
+// TestScriptAndConfigUsage_NameThePortableDirectory (clawgenti on #2478): script's --help and
+// the --config help of script and server name the portable directory in portable mode, and
+// are unchanged with it off.
+func TestScriptAndConfigUsage_NameThePortableDirectory(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if portableScriptUsage() != scriptUsage || !strings.Contains(configFlagUsage(), "~/.cortex/config.yaml") {
+		t.Error("portable mode off: script's usage or --config's help changed")
+	}
+	portableReq = portable.Request{On: true}
+	if got := portableScriptUsage(); !strings.Contains(got, portable.DirName+"/plugins/<name>/") || !strings.HasSuffix(got, scriptUsage) {
+		t.Errorf("portable: script's usage does not name ./%s/plugins:\n%s", portable.DirName, got)
+	}
+	if got := configFlagUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") {
+		t.Errorf("portable: --config's help is %q", got)
+	}
+}
