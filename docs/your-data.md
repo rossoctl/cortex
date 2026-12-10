@@ -26,4 +26,3 @@ Where Cortex keeps what it records, what it sends, and how to turn that off.
 - **Cortex's own calls:** LiteLLM's public [price list](pricing.md), hourly
   (`pricing.bundled: false` turns it off), the model list of any server you add, and
   the context-guru model calls and the cache keep-alive pings, on your agent's own key.
-
