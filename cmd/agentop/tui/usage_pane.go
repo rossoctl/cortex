@@ -40,6 +40,8 @@ type usageLoadedMsg struct {
 	// before it already answered every other metric: it is reported where latency is shown, and
 	// nowhere else.
 	latencyErr error
+	// byServer reports that snap's host series are named by server; see serverSeries.
+	byServer bool
 	// req is the monotonic id of the request this answers. Update discards any
 	// reply whose id is not the newest one issued.
 	//
@@ -70,9 +72,11 @@ type usageState struct {
 	// agentLatency and latencyErr are usageLoadedMsg's, assigned with snap.
 	agentLatency bool
 	latencyErr   error
-	err          error
-	loading      bool
-	lastFetch    time.Time
+	// byServer is the request's usageByServer, so the header names what the chart shows.
+	byServer  bool
+	err       error
+	loading   bool
+	lastFetch time.Time
 
 	// group is the active breakdown; GroupNone renders the ungrouped bars.
 	group usage.Group
@@ -108,6 +112,7 @@ func (m *model) beginFetch() tea.Cmd {
 	m.usage.snap = nil
 	m.usage.err = nil
 	m.usage.loading = true
+	_, m.usage.byServer = m.usageByServer()
 	return m.fetchUsage()
 }
 
@@ -164,6 +169,11 @@ func (m *model) fetchUsage() tea.Cmd {
 	// inside the closure: this runs on another goroutine, and a scope changed while the request
 	// was in flight would narrow the reply to an agent the request was not grouped for.
 	scope, project := m.agentScope, m.projectScope
+	router, byServer := m.usageByServer()
+	if byServer {
+		// The proxy keeps the 16 costliest series, so a server that only errors can fold into (other).
+		group = usage.GroupEndpoint
+	}
 	if scope != "" {
 		// The agent axis is not the pane's to choose while a scope is active: /v1/usage takes one
 		// group parameter, and the narrowing below needs the per-agent series. m.usage.group is
@@ -181,6 +191,10 @@ func (m *model) fetchUsage() tea.Cmd {
 				msg = again
 			}
 		}
+		if byServer && msg.snap != nil {
+			msg.snap = serverSeries(msg.snap, router)
+		}
+		msg.byServer = byServer
 		msg.req = req
 		return msg
 	}
@@ -481,7 +495,7 @@ func (m *model) renderUsage(width, height int) string {
 	case m.usage.metric.isLatency():
 		grouping = "no breakdown for latency"
 	case m.agentScope == "" && m.projectScope == "" && m.usage.group != "" && m.usage.group != usage.GroupNone:
-		grouping = "by " + string(m.usage.group)
+		grouping = "by " + usageGroupName(m.usage.group, m.usage.byServer)
 	}
 	b.WriteString(styleUsageHeader(fmt.Sprintf("  USAGE — %s — %s @ %s — %s — %s",
 		scope, window, resolution, m.usage.metric, grouping)) + "\n\n")
