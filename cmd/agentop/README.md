@@ -681,12 +681,12 @@ the viewer is for, and the others are surfaces you visit and leave.
   captions its y-axis with the metric's unit (`tok`, `req`, `err`, `USD`, or a
   cost chart's billing unit, such as `Bobc…`);
   latency has no caption, because its own labels carry the unit per
-  magnitude (`820ms`, `4.1s`). `b` cycles the breakdown, which stacks each
-  bar by status, model, plugin or host — each series marked with a letter
+  magnitude (`820ms`, `4.1s`). `o` cycles the breakdown, which stacks each
+  bar by status, model, plugin or host, and with the inference router on by
+  server or server & model — each series marked with a letter
   derived from its name (`s` for claude-sonnet-5) on a coloured ground, so
-  the chart reads without colour too. Statuses ≥400 render red. `b` is not
-  offered for latency: the aggregator holds no per-label latency, so there
-  is no per-status mean to plot.
+  the chart reads without colour too. Statuses ≥400 render red. Latency
+  breaks down by server only, with each series' mean listed under the chart.
 
   The host breakdown answers "where is my traffic going" — one band per
   upstream, so two agents sharing one Cortex are told apart by the hosts

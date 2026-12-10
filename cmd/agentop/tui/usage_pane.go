@@ -40,8 +40,8 @@ type usageLoadedMsg struct {
 	// before it already answered every other metric: it is reported where latency is shown, and
 	// nowhere else.
 	latencyErr error
-	// byServer reports that snap's host series are named by server; see serverSeries.
-	byServer bool
+	// olderProxy reports a server breakdown read from endpoints, on a proxy without group=server.
+	olderProxy bool
 	// req is the monotonic id of the request this answers. Update discards any
 	// reply whose id is not the newest one issued.
 	//
@@ -72,11 +72,11 @@ type usageState struct {
 	// agentLatency and latencyErr are usageLoadedMsg's, assigned with snap.
 	agentLatency bool
 	latencyErr   error
-	// byServer is the request's usageByServer, so the header names what the chart shows.
-	byServer  bool
-	err       error
-	loading   bool
-	lastFetch time.Time
+	// olderProxy is the last reply's olderProxy.
+	olderProxy bool
+	err        error
+	loading    bool
+	lastFetch  time.Time
 
 	// group is the active breakdown; GroupNone renders the ungrouped bars.
 	group usage.Group
@@ -112,7 +112,6 @@ func (m *model) beginFetch() tea.Cmd {
 	m.usage.snap = nil
 	m.usage.err = nil
 	m.usage.loading = true
-	_, m.usage.byServer = m.usageByServer()
 	return m.fetchUsage()
 }
 
@@ -128,26 +127,15 @@ func (u *usageState) cycleMetric() {
 	u.metric = (u.metric + 1) % usageMetricCount
 }
 
-// cycleGroup advances [g] through the groupings. Ungrouped keeps sub-row
-// precision via partial blocks; a grouped view trades that for the breakdown,
-// since a fractional top cell cannot also encode a segment boundary.
-func (u *usageState) cycleGroup() {
-	switch u.group {
-	// The zero value is "" and GroupNone is "none": both mean ungrouped, so both
-	// must advance to status. Matching only GroupNone sent a freshly opened pane
-	// to the default arm, which set GroupNone and made the first [g] press a
-	// no-op.
-	case "", usage.GroupNone:
-		u.group = usage.GroupStatus
-	case usage.GroupStatus:
-		u.group = usage.GroupMethod
-	case usage.GroupMethod:
-		u.group = usage.GroupPlugin
-	case usage.GroupPlugin:
-		u.group = usage.GroupHost
-	default:
-		u.group = usage.GroupNone
+// cycleGroup advances [o] to the next of steps, usageGroups' list. Ungrouped keeps sub-row
+// precision via partial blocks; a grouped view trades that for the breakdown, since a fractional
+// top cell cannot also encode a segment boundary. A group not in steps moves to the first.
+func (u *usageState) cycleGroup(steps []usage.Group) {
+	group := u.group
+	if group == "" { // the zero value is ungrouped too
+		group = usage.GroupNone
 	}
+	u.group = steps[(slices.Index(steps, group)+1)%len(steps)]
 }
 
 func (u *usageState) cycleWindow() {
@@ -169,11 +157,7 @@ func (m *model) fetchUsage() tea.Cmd {
 	// inside the closure: this runs on another goroutine, and a scope changed while the request
 	// was in flight would narrow the reply to an agent the request was not grouped for.
 	scope, project := m.agentScope, m.projectScope
-	router, byServer := m.usageByServer()
-	if byServer {
-		// The proxy keeps the 16 costliest series, so a server that only errors can fold into (other).
-		group = usage.GroupEndpoint
-	}
+	router, _ := m.routerRoutes()
 	if scope != "" {
 		// The agent axis is not the pane's to choose while a scope is active: /v1/usage takes one
 		// group parameter, and the narrowing below needs the per-agent series. m.usage.group is
@@ -191,10 +175,14 @@ func (m *model) fetchUsage() tea.Cmd {
 				msg = again
 			}
 		}
-		if byServer && msg.snap != nil {
-			msg.snap = serverSeries(msg.snap, router)
+		if serverAxis(group) && unknownGroup(msg.err) {
+			// A proxy without group=server: name its endpoints by server, with no latency.
+			if old := readUsage(client, window, resolution, session, usage.GroupEndpoint, scope, project); old.err == nil {
+				msg = old
+				msg.snap = serverSeries(msg.snap, router)
+				msg.olderProxy = true
+			}
 		}
-		msg.byServer = byServer
 		msg.req = req
 		return msg
 	}
@@ -397,8 +385,8 @@ func usageChartHeight(paneHeight int) int {
 // distribution whose zero is meaningless, so it gets marks and a range instead.
 func renderUsageChart(snap *usage.Snapshot, m usageMetric, group usage.Group, width, height int) []string {
 	if m.isLatency() {
-		// Grouping is ignored here: the aggregator carries no per-label latency,
-		// so a "by status" latency chart would silently show the bucket-wide mean
+		// The chart is the bucket-wide latency. Only the server axes carry per-series latency,
+		// listed below it; on any other axis a breakdown would show the bucket-wide mean
 		// under a heading implying otherwise.
 		//
 		// HEIGHT IS DROPPED HERE, deliberately and not silently: renderWhiskers is a
@@ -409,7 +397,11 @@ func renderUsageChart(snap *usage.Snapshot, m usageMetric, group usage.Group, wi
 		// other half of the pane's height debt (see fitModel's paneUsage note), and not
 		// something a caption gate can reach. Passing height in to be discarded inside
 		// the renderer would only move the discard somewhere less visible.
-		return renderWhiskers(snap.Buckets, width)
+		lines := renderWhiskers(snap.Buckets, width)
+		if serverAxis(group) {
+			lines = append(lines, serverLatencyLines(snap.Buckets, width, height-len(lines))...)
+		}
+		return lines
 	}
 	unit := ""
 	if m.isCost() {
@@ -482,20 +474,21 @@ func (m *model) renderUsage(width, height int) string {
 		scope = truncLeft(m.sessionLabel(m.usage.session), usageScopeMax(width))
 	}
 	window, resolution := m.usage.window()
-	// The header must not claim a breakdown the chart is not showing. Latency has
-	// no per-label data in the aggregator, so renderUsageChart ignores the group
-	// entirely — displaying "by status" over a bucket-wide mean would assert a
-	// breakdown that does not exist. The selection is kept, not cleared, so it is
+	// The header must not claim a breakdown the chart is not showing. Only the server axes carry
+	// per-series latency, so on any other axis, or from an older proxy, the latency chart is the
+	// bucket-wide mean and the header says so. The selection is kept, not cleared, so it is
 	// still there when the operator cycles back to a count metric.
 	//
 	// Likewise under an agent or a project scope: the scope has taken the wire axis, so there
 	// is no second one to break down by.
 	grouping := "ungrouped"
 	switch {
-	case m.usage.metric.isLatency():
+	case m.usage.metric.isLatency() && (!serverAxis(m.usage.group) || m.usage.olderProxy):
 		grouping = "no breakdown for latency"
+	case serverAxis(m.usage.group) && m.usage.olderProxy:
+		grouping = "by server"
 	case m.agentScope == "" && m.projectScope == "" && m.usage.group != "" && m.usage.group != usage.GroupNone:
-		grouping = "by " + usageGroupName(m.usage.group, m.usage.byServer)
+		grouping = "by " + usageGroupName(m.usage.group)
 	}
 	b.WriteString(styleUsageHeader(fmt.Sprintf("  USAGE — %s — %s @ %s — %s — %s",
 		scope, window, resolution, m.usage.metric, grouping)) + "\n\n")

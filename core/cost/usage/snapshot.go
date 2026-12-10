@@ -81,6 +81,11 @@ const (
 	GroupStatus   Group = "status"
 	GroupPlugin   Group = "plugin"
 	GroupHost     Group = "host"
+	// GroupServer breaks totals down by the server the inference-router sent each request to, and
+	// GroupServerModel by that server and the request's model. Unrouted traffic is the residual.
+	// Both carry each series' latency (Bucket.SeriesLatency).
+	GroupServer      Group = "server"
+	GroupServerModel Group = "server-model"
 )
 
 // UnknownProjectLabel is the GroupProject series of an event with no project. A whole project
@@ -116,12 +121,16 @@ func ParseGroup(s string) (Group, error) {
 		return GroupPlugin, nil
 	case GroupHost:
 		return GroupHost, nil
+	case GroupServer:
+		return GroupServer, nil
+	case GroupServerModel:
+		return GroupServerModel, nil
 	}
 	// Deliberately does NOT echo the caller's value: this message is returned
 	// over an unauthenticated endpoint, and reflecting arbitrary query input
 	// into a response body is how a reflected-content issue starts. The valid
 	// set is short enough that naming it is more useful than quoting the input.
-	return "", errors.New("unknown group (want none, model, endpoint, session, agent, project, currency, status, plugin or host; method is accepted as an alias for model)")
+	return "", errors.New("unknown group (want none, model, endpoint, session, agent, project, currency, status, plugin, host, server or server-model; method is accepted as an alias for model)")
 }
 
 // Snapshot is the wire shape of GET /v1/usage.
@@ -629,6 +638,7 @@ func fold(src []Bucket, width time.Duration) []Bucket {
 		var latSum, latSumSq float64
 		var latN int64
 		series := map[string]Counts{}
+		lat := map[string]latencySums{}
 
 		for _, b := range src[i:end] {
 			acc.Counts.Add(b.Counts)
@@ -649,6 +659,7 @@ func fold(src []Bucket, width time.Duration) []Bucket {
 				cur.Add(v)
 				series[k] = cur
 			}
+			mergeLatency(lat, b.SeriesLatency, func(k string) string { return k })
 		}
 
 		if latN > 0 {
@@ -662,6 +673,7 @@ func fold(src []Bucket, width time.Duration) []Bucket {
 		if len(series) > 0 {
 			acc.Series = series
 		}
+		acc.SeriesLatency = wireLatency(lat)
 		out = append(out, acc)
 	}
 	return out
@@ -791,6 +803,7 @@ func (a *Aggregator) snapshotRingLocked(ring []bucket, window, resolution time.D
 				b.LatMeanMs, b.LatStdDevMs = src.latStats()
 				b.LatSamples = src.latN
 				b.Series = src.series(group)
+				b.SeriesLatency = src.seriesLatency(group)
 			}
 		}
 		out.Totals.Add(b.Counts)
@@ -883,7 +896,7 @@ func (a *Aggregator) snapshotRingLocked(ring []bucket, window, resolution time.D
 	// nothing about what it sums to. Doing it earlier would move UngroupedCostMicros, which is
 	// a statement about labels this axis could not carry rather than about labels that did not
 	// make the cut. See MaxSeriesInResponse for the 4.7 MB this bounds.
-	capSeriesAcrossWindow(out.Buckets, maxSeries)
+	capSeriesAcrossWindow(out.Buckets, maxSeries, group)
 	out.Currencies = sortedUnits(units)
 	out.SeriesCurrencies = seriesUnits(labelUnits, out.Buckets)
 

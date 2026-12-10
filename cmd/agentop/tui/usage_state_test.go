@@ -169,22 +169,30 @@ func TestUsageState_CyclesWrap(t *testing.T) {
 	}
 }
 
-// [g] must visit every grouping and return to ungrouped, so an operator can
-// always get back to the sub-row-precision view without leaving the pane.
+// [o] visits every breakdown that applies and returns to ungrouped, the sub-row-precision view.
+// The router adds the server steps, and latency has those only.
 func TestUsageState_GroupCycleVisitsAllAndReturns(t *testing.T) {
-	var u usageState // zero value is GroupNone ("")
-
-	want := []usage.Group{usage.GroupStatus, usage.GroupMethod, usage.GroupPlugin, usage.GroupHost, usage.GroupNone}
-	for i, w := range want {
-		u.cycleGroup()
-		if u.group != w {
-			t.Fatalf("cycle %d: group = %q, want %q", i+1, u.group, w)
+	for _, tc := range []struct {
+		name            string
+		latency, routed bool
+		want            []usage.Group
+	}{
+		{"no router", false, false, []usage.Group{usage.GroupStatus, usage.GroupMethod, usage.GroupPlugin, usage.GroupHost, usage.GroupNone}},
+		{"router", false, true, []usage.Group{usage.GroupStatus, usage.GroupMethod, usage.GroupPlugin, usage.GroupHost,
+			usage.GroupServer, usage.GroupServerModel, usage.GroupNone}},
+		{"latency, router", true, true, []usage.Group{usage.GroupServer, usage.GroupServerModel, usage.GroupNone}},
+	} {
+		var u usageState // zero value is GroupNone ("")
+		for lap := range 2 {
+			for i, w := range tc.want {
+				if u.cycleGroup(usageGroups(tc.latency, tc.routed)); u.group != w {
+					t.Fatalf("%s, lap %d, step %d: group = %q, want %q", tc.name, lap+1, i+1, u.group, w)
+				}
+			}
 		}
 	}
-	// And it keeps cycling rather than sticking.
-	u.cycleGroup()
-	if u.group != usage.GroupStatus {
-		t.Errorf("group = %q after a full lap, want status", u.group)
+	if usageGroups(true, false) != nil {
+		t.Error("latency without a router has a breakdown to cycle")
 	}
 }
 

@@ -43,6 +43,28 @@ const MaxSeriesInResponse = 16
 // The (other) entry is Counts.Add-ed, so every field it carries is summed by the one
 // summation point and a field added to Counts is carried here with no edit.
 func CapSeries(series map[string]Counts, n int) map[string]Counts {
+	return capSeriesBy(series, n, byCost)
+}
+
+// byCost ranks the costlier series first, then the one with more requests.
+func byCost(a, b Counts) int {
+	if a.CostMicros != b.CostMicros {
+		if a.CostMicros > b.CostMicros {
+			return -1
+		}
+		return 1
+	}
+	if a.Requests != b.Requests {
+		if a.Requests > b.Requests {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// capSeriesBy is CapSeries ranked by rank, ties broken on the label.
+func capSeriesBy(series map[string]Counts, n int, rank func(a, b Counts) int) map[string]Counts {
 	if len(series) <= n {
 		return series
 	}
@@ -51,12 +73,8 @@ func CapSeries(series map[string]Counts, n int) map[string]Counts {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		a, b := series[keys[i]], series[keys[j]]
-		if a.CostMicros != b.CostMicros {
-			return a.CostMicros > b.CostMicros
-		}
-		if a.Requests != b.Requests {
-			return a.Requests > b.Requests
+		if c := rank(series[keys[i]], series[keys[j]]); c != 0 {
+			return c < 0
 		}
 		return keys[i] < keys[j]
 	})
@@ -148,14 +166,27 @@ func SortSeriesLabels(labels []string, series map[string]Counts) {
 // See MaxSeriesInResponse for why per-bucket capping is the wrong shape. The ranking is built
 // from the same Counts.Add the totals use, so "costliest" means the same thing here as in the
 // figure the client renders above the chart.
-func capSeriesAcrossWindow(buckets []Bucket, n int) {
+//
+// The server axes rank series with errors first, so a server that only fails keeps its own, and
+// fold their dropped series' latency into (other) with their counts.
+func capSeriesAcrossWindow(buckets []Bucket, n int, g Group) {
 	window := FoldSeriesAcrossWindow(buckets)
 	if len(window) <= n {
 		return
 	}
+	rank := byCost
+	if serverAxis(g) {
+		rank = errorsFirst
+	}
 	keep := make(map[string]bool, n)
-	for k := range CapSeries(window, n) {
+	for k := range capSeriesBy(window, n, rank) {
 		keep[k] = true
+	}
+	keyOf := func(k string) string {
+		if keep[k] {
+			return k
+		}
+		return overflowLabel
 	}
 	for i := range buckets {
 		if len(buckets[i].Series) == 0 {
@@ -176,6 +207,11 @@ func capSeriesAcrossWindow(buckets []Bucket, n int) {
 			out[overflowLabel] = cur
 		}
 		buckets[i].Series = out
+		if buckets[i].SeriesLatency != nil {
+			lat := map[string]latencySums{}
+			mergeLatency(lat, buckets[i].SeriesLatency, keyOf)
+			buckets[i].SeriesLatency = wireLatency(lat)
+		}
 	}
 }
 
@@ -258,6 +294,8 @@ func (b *bucket) series(g Group) map[string]Counts {
 		src = b.byProject
 	case GroupCurrency:
 		src = b.byCurrency
+	case GroupServer, GroupServerModel:
+		src = b.servers.counts(g)
 	case GroupStatus:
 		src = b.byStatus
 	case GroupPlugin:

@@ -115,7 +115,14 @@ func richTurn(t *testing.T, at time.Time, model, agent, host string, ms int) []*
 	unpriced := inferenceEvent(model+"-unpriced", 10, 0, 0, 5, 0, 0b1001)
 	unpriced.At = at
 	unpriced.Host = host
-	return []*pipeline.SessionEvent{priced, unpriced}
+	// The router sent the priced request to a server, so the server axes and their latency fill.
+	priced.RequestID = "rich-" + model
+	routed := &pipeline.SessionEvent{Phase: pipeline.SessionRequest, RequestID: priced.RequestID, At: at,
+		Invocations: &pipeline.Invocations{Outbound: []pipeline.Invocation{{
+			Plugin: "inference-router", Action: pipeline.ActionModify, Reason: "routed",
+			Phase: pipeline.InvocationPhaseRequest, Details: map[string]string{"server": "gw"},
+		}}}}
+	return []*pipeline.SessionEvent{routed, priced, unpriced}
 }
 
 // The equality below compares buckets whole, so it only covers a field the fixture sets.

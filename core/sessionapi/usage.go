@@ -35,7 +35,7 @@ import (
 //	            the ledger holds no session ids, and serving all-sessions data under a
 //	            session label would be worse than refusing.
 //	group       none (default), model, endpoint, session, agent, project, currency,
-//	            status, plugin, host.
+//	            status, plugin, host, server, server-model.
 //	            "method" is an alias for "model".
 //	agent       an agent, as group=agent reports it (versionless: a versioned label is
 //	            read as its agent); narrows the window to that agent's traffic, and the
@@ -71,8 +71,9 @@ import (
 // full; group=endpoint and group=host both disclose which upstreams this workload
 // calls — the LLM endpoint, each MCP tool, any internal service — which sketches the
 // deployment's dependency graph; group=agent discloses which coding agents at which
-// versions run on a workstation; group=session pairs client-chosen ids with spend; and
-// the cost figures disclose spend.
+// versions run on a workstation; group=server and group=server-model disclose the inference
+// router's server names, the models routed to each and their latency; group=session pairs
+// client-chosen ids with spend; and the cost figures disclose spend.
 //
 // THE SYMBOLIC WINDOWS RAISE THAT MATERIALLY and are the first thing here that would
 // need a credential if this port were ever exposed. Everything else is bounded by the

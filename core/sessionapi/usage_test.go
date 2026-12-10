@@ -1423,3 +1423,30 @@ func TestHandleUsage_ALedgerWindowReportsTheUnitsItsTotalSpans(t *testing.T) {
 		t.Errorf("currencies = %v, want %v (%s)", snap.Currencies, want, body)
 	}
 }
+
+// group=server reaches the wire with each server's series and its latency.
+func TestHandleUsage_GroupServerCarriesSeriesLatency(t *testing.T) {
+	agg := usage.New()
+	ts, _ := newTestServer(t, WithUsage(agg))
+	now := time.Now()
+	agg.Record("s1", &pipeline.SessionEvent{Phase: pipeline.SessionRequest, RequestID: "r1", At: now,
+		Invocations: &pipeline.Invocations{Outbound: []pipeline.Invocation{{
+			Plugin: "inference-router", Action: pipeline.ActionModify, Reason: "routed",
+			Phase: pipeline.InvocationPhaseRequest, Details: map[string]string{"server": "vpc-int"},
+		}}}})
+	agg.Record("s1", &pipeline.SessionEvent{Phase: pipeline.SessionResponse, RequestID: "r1", At: now,
+		StatusCode: 502, Duration: 250 * time.Millisecond, Inference: &pipeline.InferenceExtension{Model: "gpt"}})
+
+	status, body := fetchUsage(t, ts.URL, "?group=server")
+	var snap usage.Snapshot
+	if err := json.Unmarshal([]byte(body), &snap); status != http.StatusOK || err != nil {
+		t.Fatalf("status %d, decode %v: %s", status, err, body)
+	}
+	if !strings.Contains(body, `"seriesLatency":{"vpc-int":`) {
+		t.Errorf("the wire carries no seriesLatency for vpc-int: %s", body)
+	}
+	last := snap.Buckets[len(snap.Buckets)-1]
+	if snap.Group != usage.GroupServer || last.Series["vpc-int"].Errors != 1 || last.SeriesLatency["vpc-int"].MeanMs != 250 {
+		t.Errorf("group %q, series %v, latency %v; want vpc-int's error and its 250ms", snap.Group, last.Series, last.SeriesLatency)
+	}
+}

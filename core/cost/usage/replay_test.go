@@ -64,7 +64,7 @@ func TestReplayCopy_RecordsWhatTheEventDoes(t *testing.T) {
 		slim.Record("s1", &c)
 	}
 	for _, g := range []Group{GroupNone, GroupModel, GroupEndpoint, GroupSession, GroupAgent,
-		GroupCurrency, GroupStatus, GroupPlugin, GroupHost} {
+		GroupCurrency, GroupStatus, GroupPlugin, GroupHost, GroupServer, GroupServerModel} {
 		f := full.Snapshot(10*time.Minute, BucketWidth, "", g)
 		s := slim.Snapshot(10*time.Minute, BucketWidth, "", g)
 		if !reflect.DeepEqual(f, s) {
@@ -78,7 +78,8 @@ func TestReplayCopy_RecordsWhatTheEventDoes(t *testing.T) {
 func TestReplayCopy_DoesNotGrowWithTheConversation(t *testing.T) {
 	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 	size := func(turns int) int {
-		e := richTurn(t, now, "m1", "claude-code", "api.anthropic.com", 40)[0]
+		// The priced response, after its request.
+		e := richTurn(t, now, "m1", "claude-code", "api.anthropic.com", 40)[1]
 		text := strings.Repeat("x", 1024*turns)
 		for range turns {
 			e.Inference.Messages = append(e.Inference.Messages, pipeline.InferenceMessage{Role: "user", Content: text})
