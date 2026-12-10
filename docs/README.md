@@ -11,6 +11,7 @@ holds the repo-level pieces; this file is the index.
 | Route your agent through Cortex | [Claude Code](agents/claude-code.md), [Codex](agents/codex.md), [OpenCode](agents/opencode.md), [IBM Bob](agents/bob.md), [Pi](agents/pi.md), [any other agent](agents/any-agent.md) |
 | See what `cortex` can do, with a screen for each task — start here after the README quick start | [Using cortex](using-cortex.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
+| Know what Cortex records, and what it sends | [Your data](your-data.md) |
 
 ## Use Cortex every day
 

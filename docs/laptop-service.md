@@ -15,7 +15,7 @@ question, run the installer with `--yes`.
 - It wrote `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
   savings counters, and no prompt, path, host, session or key, to a central collector.
   For what that means and how to turn it off, read
-  [What leaves your machine](../README.md#what-leaves-your-machine).
+  [What leaves your machine](your-data.md#what-leaves-your-machine).
 - It runs the proxy on `127.0.0.1:47600`, as a launchd user agent on macOS or a systemd
   user service on Linux. To run Cortex without a service instead, read
   [Without a service](no-service.md).
