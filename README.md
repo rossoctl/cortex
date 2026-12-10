@@ -39,40 +39,26 @@ in `$HOME` — see [Portable mode](./docs/portable.md).
 
 ## What you can do with it
 
-**See where your tokens go.** Every session's tokens, cost and context fill, live.
-Open one to read the whole conversation, and the tool list it re-sends every turn.
+**See what your agents spend.** Tokens, cost and context fill, live, for every
+session — and what each model call, tool call and subagent did to them.
+[Using cortex](./docs/using-cortex.md).
 
-```sh
-cortex observe
-cortex cost --window month --by agent
-```
+**Spend less without changing how you work.** Cortex shrinks each request's
+context and keeps the prompt cache warm. The viewer shows what it saved, per
+session. [How it works](./docs/plugin-catalog.md#plugins-on-a-laptop).
 
-**Spend less.** Cortex makes each request's context smaller and keeps the prompt
-cache warm. `cortex observe` shows what it saved.
-[How it works and how to turn it off](./docs/plugin-catalog.md#plugins-on-a-laptop).
+**Know where a slow turn went.** Model, tool, subagent, retry, or waiting on
+you — the timeline shows which.
 
-**Bring in your history.** Used your agent before Cortex? `cortex import` adds its
-past sessions and their cost from the transcripts on disk. Run `cortex import --dry-run`
-first to count them. See [Importing agent history](./cmd/agentop/README.md#importing-agent-history-cortex-import).
+**Run any agent on any server.** A team gateway, a provider API or a local
+model, without touching the agent's settings.
+[Inference servers](./docs/inference-servers.md).
 
-**See where a session's time went.** Press `T` on a session in `cortex observe`.
-The timeline shows the main agent and each subagent on one time axis: model time,
-tool time, retries, and the time the agent waited on you. It also shows each host
-that the session called, and its errors.
+**Bring your history.** `cortex import` adds the sessions and cost from before
+Cortex was installed.
 
-**Switch any agent to another inference server.** Provider down, or your team
-has its own gateway? Point the agent at another server without changing the
-agent's settings: a LiteLLM gateway, a provider's API, or a model on your own
-machine.
-
-```sh
-cortex server add work https://llm.example.com --main opus --helper haiku    # once; asks for the key
-cortex server use work --agent claude-code                                   # new sessions go there
-```
-
-You can also switch in `cortex observe`: [Using cortex](./docs/using-cortex.md) shows where.
-
-Guides: [inference servers](./docs/inference-servers.md) · [pricing](./docs/pricing.md)
+**Nothing leaves your machine except what you allow.**
+[Your data](./docs/your-data.md).
 
 ## How it works
 
