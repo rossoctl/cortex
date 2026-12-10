@@ -149,3 +149,37 @@ func (s *Server) withArchivedRows(resident []session.SessionSummary) ([]session.
 		FailedClosed:    st.FailedClosed,
 	}
 }
+
+// linkResident gives the resident list the pending-bucket links Link computes against the
+// archive's rows too, then returns only the resident rows. The plain list must carry a
+// bucket's link to a session the store evicted — eviction is least-recently-updated, so the
+// session can leave before the bucket does — and the resident-only list cannot compute it,
+// because Link needs the evicted session's procSpans, which are not on the wire. Skipped
+// when no resident row is a pending bucket, so a store without one reads no summaries.
+func (s *Server) linkResident(resident []session.SessionSummary) []session.SessionSummary {
+	held := make(map[string]bool, len(resident))
+	var procs []string
+	for _, r := range resident {
+		held[r.ID] = true
+		if _, proc, ok := session.ParsePending(r.ID); ok && proc != "" {
+			procs = append(procs, proc)
+		}
+	}
+	if len(procs) == 0 {
+		return session.Link(resident)
+	}
+	merged := slices.Clone(resident)
+	for _, a := range s.archive.Summaries() {
+		if held[a.ID] {
+			continue
+		}
+		for _, p := range procs {
+			if a.NamesProc(p) {
+				merged = append(merged, a)
+				break
+			}
+		}
+	}
+	linked := session.Link(merged)
+	return slices.DeleteFunc(linked, func(r session.SessionSummary) bool { return !held[r.ID] })
+}

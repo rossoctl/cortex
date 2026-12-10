@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -190,6 +191,13 @@ const localProbeTimeout = 2 * time.Second
 // stub sessions would otherwise linger in the TUI.
 const refreshInterval = 2 * time.Second
 
+// archivedRefreshInterval is how often agentop re-fetches the archive-only rows. That set
+// changes rarely — an eviction, a retention drop, an erase — and the events that cannot wait for
+// a timer fetch at once: startup, an erase, a session leaving the resident list. This timer is
+// the backstop for what none of them see, a session archived while agentop was not looking, so
+// a missed trigger cannot hold a stale row for the life of the run.
+const archivedRefreshInterval = time.Minute
+
 // The NAMESPACES and PODS panes harvest ONCE PER VISIT, on arrival, with no interval — so there
 // is no constant to declare here. The visit is the trigger; pickerHarvested and pickerShowing
 // carry the state, and Init spends the first visit's budget.
@@ -257,6 +265,16 @@ func untitledBackoff(misses int) time.Duration {
 type tickMsg time.Time
 type refreshTickMsg time.Time
 type sessionsLoadedMsg []session.SessionSummary
+
+// archivedLoadedMsg is the reply to loadArchivedCmd: the rows ?archived=true holds besides the
+// resident ones, Resident false, or the error the fetch hit. gen is the archivedGen the fetch
+// ran under, so a reply from a session view already left (backToPodsPane cancels its ctx mid-
+// fetch) is dropped rather than merged into the next pod's list.
+type archivedLoadedMsg struct {
+	gen  uint64
+	rows []session.SessionSummary
+	err  error
+}
 
 type pipelineLoadedMsg *apiclient.PipelineView
 type snapshotLoadedMsg struct {
@@ -411,6 +429,20 @@ type model struct {
 	// history listed it holds thirty days of sessions, where a rebuild costs 6.4ms and 1.9MB, and
 	// events arrive several a second. The poll replaces the list every 2s regardless.
 	sessionsStale bool
+	// resident is the last plain /v1/sessions reply, kept so an archivedLoadedMsg can re-merge
+	// without fetching the resident list again. sessions is that reply merged with archived.
+	resident []session.SessionSummary
+	// archived is the archive-only rows of the last ?archived=true reply: the rows the resident
+	// list does not hold, Resident false. Fetched rarely (loadArchivedCmd), never per tick.
+	archived []session.SessionSummary
+	// archivedAt is when the archived rows arrived; archivedFetching holds the slow timer and
+	// the disappearance trigger off while a fetch is in flight, so a slow reply cannot stack a
+	// second one behind it.
+	archivedAt       time.Time
+	archivedFetching bool
+	// archivedGen is the session view the archived rows belong to. initSessionView and
+	// backToPodsPane raise it, so a fetch answered after the view was left is dropped.
+	archivedGen uint64
 
 	// clearConfirm is X's and x's confirmation, modal while non-nil. eraseGen counts completed
 	// erases; clearedAt is the generation of the last X, erasedAt each x-erased session's — so a
@@ -1057,8 +1089,10 @@ func New(ctx context.Context, c *apiclient.Client, opts ...Option) tea.Model {
 // fetch, ticks. Caller must have set m.client and m.ctx.
 func (m *model) initSessionView() tea.Cmd {
 	m.streamCh = m.client.Stream(m.ctx, "")
+	m.archivedGen++
 	return tea.Batch(
 		m.loadSessionsCmd(),
+		m.loadArchivedCmd(),
 		m.loadPipelineCmd(),
 		// Asks whether this proxy is running enough agents to be worth a picker. Batched, so
 		// it costs the first frame nothing; see startupAgentsGateCmd for why it hangs off
@@ -1105,6 +1139,11 @@ func (m *model) backToPodsPane() {
 	m.client = nil
 	m.streamCh = nil
 	m.sessions = nil
+	// The list halves go with it: the next pod's lists start from what that pod's proxy holds,
+	// not from the one just left.
+	m.resident, m.archived = nil, nil
+	m.archivedAt, m.archivedFetching = time.Time{}, false
+	m.archivedGen++
 	m.events = make(map[string][]pipeline.SessionEvent)
 	// In lockstep with m.events: a Seq recorded as fetched must not survive the rows
 	// it described, or the next session to reuse that Seq would be assumed complete.
@@ -1340,18 +1379,67 @@ func refreshTickCmd() tea.Cmd {
 	return tick(refreshInterval, func(t time.Time) tea.Msg { return refreshTickMsg(t) })
 }
 
-// loadSessionsCmd fetches the session list: every session the proxy holds in memory and, where it
-// runs a session archive, every one it holds only on disk — so neither a restart nor an eviction
-// takes a session off the list. A proxy without an archive ignores ?archived=true and sends its
-// resident sessions, which is all it has. Used at startup, on every refresh tick and after a clear.
+// loadSessionsCmd fetches the resident session list, /v1/sessions without the archive's rows: a
+// handful of sessions, cheap enough for every refresh tick. The archive's rows are merged in from
+// the last archived fetch (mergeSessions), so the list on screen still holds every session
+// neither a restart nor an eviction takes away.
 func (m *model) loadSessionsCmd() tea.Cmd {
 	return func() tea.Msg {
-		list, err := m.client.ListSessionsArchived(m.ctx)
+		list, err := m.client.ListSessions(m.ctx)
 		if err != nil {
 			return errMsg{where: "list sessions", err: err}
 		}
-		return sessionsLoadedMsg(list.Sessions)
+		return sessionsLoadedMsg(list)
 	}
+}
+
+// loadArchivedCmd fetches the archive-only rows, ?archived=true minus the resident ones. That
+// response is the whole retained history — rebuilt and re-encoded by the server per request, a
+// megabyte at a thousand sessions (#2469) — so it runs only at startup, after an erase, on the
+// slow timer (archivedRefreshInterval), and when a session leaves the resident list
+// (sessionsLoadedMsg): an eviction is the moment a row moves from one list to the other, and
+// waiting for the timer would take it off the screen.
+func (m *model) loadArchivedCmd() tea.Cmd {
+	m.archivedFetching = true
+	gen := m.archivedGen
+	return func() tea.Msg {
+		list, err := m.client.ListSessionsArchived(m.ctx)
+		if err != nil {
+			return archivedLoadedMsg{gen: gen, err: err}
+		}
+		rows := make([]session.SessionSummary, 0, len(list.Sessions))
+		for _, s := range list.Sessions {
+			if s.Resident != nil && !*s.Resident {
+				rows = append(rows, s)
+			}
+		}
+		return archivedLoadedMsg{gen: gen, rows: rows}
+	}
+}
+
+// mergeSessions is the client-side half of the server's ?archived=true rule (core/sessionapi
+// withArchivedRows): the resident rows as they are, then the archive-only rows the resident list
+// does not hold, ordered by UPDATED as the server orders them. With no archived rows it returns
+// the resident list unchanged, so a proxy without an archive keeps its own ordering.
+func mergeSessions(resident, archived []session.SessionSummary) []session.SessionSummary {
+	if len(archived) == 0 {
+		return resident
+	}
+	held := make(map[string]bool, len(resident))
+	for _, s := range resident {
+		held[s.ID] = true
+	}
+	out := make([]session.SessionSummary, 0, len(resident)+len(archived))
+	out = append(out, resident...)
+	for _, s := range archived {
+		if !held[s.ID] {
+			out = append(out, s)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+	return out
 }
 
 // streamPump returns a tea.Cmd that blocks on the stream channel for one
@@ -1472,7 +1560,23 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Cached events are now released in exactly one place: when the user
 		// returns to the picker and selects a different session (see keys.go).
 		// Nothing here deletes, and nothing here changes the focused pane.
-		m.sessions = []session.SessionSummary(msg)
+		//
+		// A session this list held that the new one does not, and no archived row holds, has
+		// been evicted or the proxy restarted: fetch the archived rows at once, because the
+		// eviction is the moment the row moves from this list to that one, and the merge below
+		// would otherwise take it off the screen until the slow timer ran. A blip that empties
+		// the list (#870, above) triggers the same fetch once and settles; the next list has
+		// nothing left to lose.
+		refetchArchived := false
+		for _, prev := range m.resident {
+			if !slices.ContainsFunc(msg, func(s session.SessionSummary) bool { return s.ID == prev.ID }) &&
+				!slices.ContainsFunc(m.archived, func(s session.SessionSummary) bool { return s.ID == prev.ID }) {
+				refetchArchived = true
+				break
+			}
+		}
+		m.resident = msg
+		m.sessions = mergeSessions(msg, m.archived)
 		m.connState.phase = connOpen
 		m.rebuildSessionsTable()
 		// agentChoices, not m.agents: the pane can be open on agents only sessions name, and
@@ -1490,6 +1594,37 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.pane == paneEvents {
 			m.rebuildEventsTable()
+		}
+		if refetchArchived && !m.archivedFetching {
+			return m, m.loadArchivedCmd()
+		}
+		return m, nil
+
+	case archivedLoadedMsg:
+		// A reply from a session view already left (backToPodsPane cancels its ctx mid-fetch)
+		// describes another pod's archive: drop it, and leave the flag alone — the view it
+		// belongs to started its own fetch.
+		if msg.gen != m.archivedGen {
+			return m, nil
+		}
+		// The archived half of the list, on its own cadence (loadArchivedCmd). Re-merged with the
+		// last resident reply, so an eviction the disappearance trigger fetched for lands here
+		// within one tick of leaving the resident list, and an erase lands with its row gone.
+		m.archivedFetching = false
+		if msg.err != nil {
+			// Not a connection failure: the resident list and the stream can be healthy, and
+			// this fetch is the expensive one (see loadArchivedCmd). archivedAt was not
+			// advanced, so the next tick retries on its own rather than the flag holding the
+			// timer off for the rest of the run.
+			m.fail("list archived failed: " + msg.err.Error())
+			return m, nil
+		}
+		m.archivedAt = m.clock()
+		m.archived = msg.rows
+		m.sessions = mergeSessions(m.resident, msg.rows)
+		m.rebuildSessionsTable()
+		if len(m.agentChoices()) > 0 {
+			m.rebuildAgentsTable()
 		}
 		return m, nil
 
@@ -1851,7 +1986,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pane == paneAgents && time.Since(m.agentsFetchedAt) >= agentsPollInterval {
 			agentsNow = m.fetchAgentRowsCmd(agentsOpenNever, paneNone)
 		}
-		return m, tea.Batch(m.loadSessionsCmd(), refreshTickCmd(), harvestNow, agentsNow)
+		// The archive-only rows on their own cadence, not the tick's; see archivedRefreshInterval.
+		var archivedNow tea.Cmd
+		if !m.archivedFetching && time.Since(m.archivedAt) >= archivedRefreshInterval {
+			archivedNow = m.loadArchivedCmd()
+		}
+		return m, tea.Batch(m.loadSessionsCmd(), refreshTickCmd(), harvestNow, agentsNow, archivedNow)
 
 	case pipelineLoadedMsg:
 		m.pipelineFetching = false
