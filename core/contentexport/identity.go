@@ -376,10 +376,11 @@ func localUsers() []string {
 			out = append(out, s)
 		}
 	}
-	// The account's home folder counts wherever it is, as on main: a profile may sit outside a
-	// Users folder ("D:\Profiles\jsmith.CORP", "/export/home/jsmith"). A container's
-	// ("/tmp", "/workspace", "/opt/app-root/src") is one of containerHomes, not read as a name. The profile folder (HOME), new here, counts only where it is a user's home folder
-	// (underHomeRoot): in a container it may be any folder.
+	// The account's home folder counts wherever it is, as on main, but not a container's: a profile
+	// may sit outside a Users folder ("D:\Profiles\jsmith.CORP", "/export/home/jsmith"), and a
+	// container's ("/tmp", "/workspace", "/opt/app-root/src") is one of containerHomes, which main
+	// read as a name. The profile folder (HOME), new here, counts only where it is a user's home
+	// folder (underHomeRoot): in a container it may be any folder.
 	if u, err := currentUser(); err == nil {
 		add(u.Username)
 		// As main reads it, untrimmed: "/data/" names no folder (from the eighth review).
@@ -762,11 +763,13 @@ func windowsBefore(s string, i int) bool {
 			// unless a space follows it, a shell's escaped space, or a JSON escape's letter does
 			// (`\"`, `\n`, `\t`, `\r`, `\u`), as in JSON in JSON (from the seventh review of #2425's
 			// follow-up).
+			// A drive letter before the run makes it a separator whatever follows ("C:\temp/",
+			// "C:\\temp/"; from the review of #2476).
 			r := k
 			for k > lo && s[k-1] == '\\' {
 				k--
 			}
-			if r+1 < i && !strings.ContainsRune(` "ntru`, rune(s[r+1])) {
+			if driveBefore(s, k) || r+1 < i && !strings.ContainsRune(` "ntru`, rune(s[r+1])) {
 				return true
 			}
 			continue
@@ -776,9 +779,8 @@ func windowsBefore(s string, i int) bool {
 			return true // an encoded backslash, "C:%5Cdata/"
 		case k < 1:
 			// The pairs below need the byte before.
-		case s[k-1] == ':' && (s[k] == '/' || s[k] == '\\') && k >= 2 && isLetter(s[k-2]) &&
-			(k < 3 || !isLetter(s[k-3]) || k >= 4 && s[k-4] == '\\'):
-			return true // a drive letter: "D:/", "C:\", "\nD:/"; not a scheme's "file:/"
+		case s[k] == '/' && driveBefore(s, k):
+			return true // a drive letter: "D:/", "\nD:/"; not a scheme's "file:/"
 		case s[k-1] == '/' && s[k] == '/' && k+1 < i && s[k+1] != '/' && (k < 2 || s[k-2] != ':' && s[k-2] != '/'):
 			return true // a share's "//", not a scheme's "://" or "///"
 		}
@@ -790,7 +792,19 @@ func windowsBefore(s string, i int) bool {
 // costs no more than one.
 const windowsLookBack = 255
 
+// driveBefore reports whether a drive letter and its colon end just before s[k] ("D:" of "D:/"):
+// the letter not after another letter, a scheme's "file:" being one, unless after an escape ("\nD:").
+func driveBefore(s string, k int) bool {
+	return k >= 2 && s[k-1] == ':' && isLetter(s[k-2]) && (k < 3 || !isLetter(s[k-3]) || k >= 4 && s[k-4] == '\\')
+}
+
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+// wordEndsAt reports whether a word ends just before s[i]: the text ends there, or no letter,
+// digit or other byte of a name follows.
+func wordEndsAt(s string, i int) bool {
+	return i >= len(s) || !isLetter(s[i]) && (s[i] < '0' || s[i] > '9') && s[i] != '_' && s[i] < 0x80
+}
 
 // replaceHomes replaces each home folder's name homeRe finds in s with its pseudonym, but the
 // shared folders and those early names a pseudonym already replaced. Each spelling of a name is
@@ -836,9 +850,10 @@ func (id *identity) replaceHomes(s string, early map[string]bool, counts map[str
 			name, end = s[m[6]:m[7]], m[7]
 		}
 		pos = end
-		// "All Users" is a shared folder; its first word alone is no user's.
+		// "All Users" is a shared folder; its first word alone is no user's. "all userspace" is
+		// an account's (from the review of #2476).
 		if keptHomeFolders[strings.ToLower(name)] || early[name] ||
-			strings.EqualFold(name, "all") && len(s) >= end+6 && strings.EqualFold(s[end:end+6], " users") {
+			strings.EqualFold(name, "all") && len(s) >= end+6 && strings.EqualFold(s[end:end+6], " users") && wordEndsAt(s, end+6) {
 			continue
 		}
 		counts["user"]++
