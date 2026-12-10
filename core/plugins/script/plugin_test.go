@@ -1264,3 +1264,39 @@ func TestConfigure_PortableRunsItsOwnFolder(t *testing.T) {
 		t.Errorf("a portable proxy loaded %d scripts from its own folder, want 1", len(s.loaded))
 	}
 }
+
+// TestConfigure_PortableRunsNoLoginShell (CodeRabbit on #2478): a portable proxy's script workers
+// are configured without running the login shell, whose profile can write outside the portable
+// directory. Through Configure and Init, not the helper alone: Configure once called Environ
+// first, which ran the profile, and only then replaced its result.
+func TestConfigure_PortableRunsNoLoginShell(t *testing.T) {
+	home(t)
+	dir := t.TempDir()
+	stamp := filepath.Join(dir, "profile-stamp")
+	shell := filepath.Join(dir, "sh")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho ran >> "+stamp+"\necho PATH=/from/login\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	root := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetRoot(root)
+	t.Cleanup(func() { SetRoot("") })
+	script(t, root, "deny", "deny")
+
+	s := New()
+	s.SetLocalInstall(false)
+	s.SetPortable(true)
+	if err := s.Configure(json.RawMessage(``)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := s.Init(context.Background()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if _, err := os.Stat(stamp); err == nil {
+		t.Error("configuring a portable script plugin ran the login shell: its profile wrote " + stamp)
+	}
+}
