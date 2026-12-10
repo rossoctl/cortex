@@ -32,11 +32,7 @@ cortex observe                          # in another terminal: watch it live
 
 `cortex` is Cortex's command. The older `agentop` spelling still works: it runs `cortex`.
 
-**Next: [Using cortex](./docs/using-cortex.md)**, the guide to every pane and key. After the tour:
-[import](./cmd/agentop/README.md#importing-agent-history-cortex-import) your agent's past sessions,
-[change the inference server](./docs/inference-servers.md), or
-[see the spend](./docs/pricing.md). To run Cortex without a service, read
-[Without a service](./docs/no-service.md). To undo everything, run `cortex uninstall`.
+**Next: [Using cortex](./docs/using-cortex.md).**
 
 Setup asks once before changing anything. If something looks wrong, `cortex doctor`
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
