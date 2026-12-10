@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
@@ -83,8 +84,12 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 	case d.Dir != "" && filepath.Clean(d.Dir) != filepath.Clean(p.Dir):
 		ui.Fail("directory", "it was copied or moved from "+d.Dir+": its config still names that place, "+
 			"so a run here would write there")
+		// The port block it keeps is the original's: right for a move, but a copy whose original
+		// still runs then fails to bind, so the flag is named here (clawgenti on #2478).
 		ui.Remedy("fix: ", "delete "+p.Config+" and start it again, to write a config for this place. "+
-			"It keeps its port block; the servers, script slots and pipeline edits in that config are not kept")
+			"It keeps its port block, ports "+strconv.Itoa(d.PortBase)+"-"+strconv.Itoa(d.PortBase+portable.PortBlockSize-1)+
+			"; if the directory it was copied from still runs, start with --portable-port-base N instead. "+
+			"The servers, script slots and pipeline edits in that config are not kept")
 		// Stop here: the ports below come from the copied descriptor, so the checks would
 		// describe the original directory's proxy, not this one (clawgenti on #2478).
 		return true
@@ -115,7 +120,8 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 		// slots and pipeline edits (clawgenti on #2478). setupPortable reads the block from
 		// the config, so the edited block is what the next start binds and records.
 		ui.Remedy("fix: ", "stop that one, or give this directory its own ports: change the five "+
-			"listener addresses in "+p.Config+" to another five consecutive ports, and start it again. "+
+			"addresses in "+p.Config+" (the four under listener: and stats.address) to another five "+
+			"consecutive ports, and start it again. "+
 			"(Deleting that file and starting with --portable-port-base N also works, but drops the "+
 			"servers, script slots and pipeline edits it holds.)")
 		failed = true

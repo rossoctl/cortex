@@ -101,6 +101,10 @@ func TestPortableDoctor(t *testing.T) {
 		if !failed || !strings.Contains(out, "copied or moved from /somewhere/else") || !strings.Contains(out, "delete ") {
 			t.Errorf("failed=%v, output:\n%s", failed, out)
 		}
+		// A copy keeps the original's block, so the remedy names the flag (clawgenti on #2478).
+		if !strings.Contains(out, "ports 1-5") || !strings.Contains(out, "--portable-port-base N instead") {
+			t.Errorf("the copied-directory remedy does not name the block or the flag:\n%s", out)
+		}
 	})
 	t.Run("not running", func(t *testing.T) {
 		portableDoctorDir(t, portable.PortsFrom(1), "", true)
@@ -148,7 +152,7 @@ func TestPortableDoctor(t *testing.T) {
 			t.Errorf("failed=%v, output:\n%s", failed, out)
 		}
 		// The remedy that keeps the config comes first (clawgenti on #2478).
-		if !strings.Contains(out, "five listener addresses") || !strings.Contains(out, "drops the servers") {
+		if !strings.Contains(out, "four under listener: and stats.address") || !strings.Contains(out, "drops the servers") {
 			t.Errorf("the remedy does not offer editing the listeners, or say what deleting drops:\n%s", out)
 		}
 	})
