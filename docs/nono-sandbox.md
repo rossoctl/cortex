@@ -16,7 +16,7 @@ This page is for an installed Cortex. For a portable Cortex, with no install, se
 
 1. Install nono 0.81.0 or later, then pull its Claude Code package:
    `nono pull nolabs-ai/claude`.
-2. Install Cortex without `--claude-code`. See [Getting started](getting-started.md).
+2. Install Cortex without `--claude-code`. See the [README quick start](../README.md#quick-start).
    Check that `cortex doctor` shows ✓ for `installed`, `started` and `CA`, and that
    `cortex service status` says Cortex is healthy.
 3. Don't point Claude Code at Cortex yourself; nono's proxy takes care of that. Skip
@@ -57,7 +57,7 @@ tls_bridge:
 ```
 
 Then run `cortex service restart`, or restart Cortex yourself
-[without a service](getting-started.md#restart-cortex-without-a-service). Cortex reads `tls_bridge` only when it starts.
+[without a service](no-service.md#restart-cortex-without-a-service). Cortex reads `tls_bridge` only when it starts.
 
 To switch, run `cortex server use` again. New sessions go to the new server. See
 [Choosing an inference server](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).

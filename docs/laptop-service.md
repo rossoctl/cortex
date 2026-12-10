@@ -1,6 +1,6 @@
 # Running Cortex: start, stop, and remove it
 
-New to Cortex? Start with [Getting started](getting-started.md). For problems, see [Troubleshooting](troubleshooting.md).
+New to Cortex? Start with [Using cortex](using-cortex.md). For problems, see [Troubleshooting](troubleshooting.md).
 
 Cortex runs as a service, so there is nothing to launch by hand and nothing to keep
 in a terminal. Everything below is `cortex service`; run it with no action to see the
@@ -25,6 +25,24 @@ routing — and ends each problem with the command that fixes it, usually `corte
 **Never use `kill` or `pkill` to stop it.** The proxy is supervised, so killing it gets
 it restarted within a couple of seconds, which looks like a process refusing to die.
 `cortex service stop` is the stop that works.
+
+## What setup did
+
+Setup lists what it will change and asks once (`Continue? [Y/n]`). To skip the
+question, run the installer with `--yes`.
+
+- It installed `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
+  the proxy, and the `agentop` commands as `cortex <command>`. `agentop` is a small
+  shim that execs it, so both spellings do the same thing and there is one version to
+  keep current.
+- It added `~/.local/bin` to `PATH` in your shell profile.
+- It wrote `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
+  savings counters, and no prompt, path, host, session or key, to a central collector.
+  For what that means and how to turn it off, read
+  [What leaves your machine](your-data.md#what-leaves-your-machine).
+- It runs the proxy on `127.0.0.1:47600`, as a launchd user agent on macOS or a systemd
+  user service on Linux. To run Cortex without a service instead, read
+  [Without a service](no-service.md).
 
 ## Is it working?
 
@@ -843,7 +861,7 @@ with the push off; for a config that is there already, the flag changes nothing 
 1. Open `~/.cortex/config.yaml`.
 2. Under `metrics_push:`, set `enabled: false`.
 3. Run `cortex service restart`, or restart Cortex yourself
-   [without a service](getting-started.md#restart-cortex-without-a-service). On Windows there is no service: `Ctrl-C` the
+   [without a service](no-service.md#restart-cortex-without-a-service). On Windows there is no service: `Ctrl-C` the
    `cortex serve --local` terminal and start it again (see [Cortex on Windows](windows.md#metrics-push)).
 
 **To turn the push back on:**

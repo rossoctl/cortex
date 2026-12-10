@@ -11,8 +11,8 @@ you choose, with no change to the agent's own settings. One server is enough.
    [Choose the server for an agent](#choose-the-server-for-an-agent).
 3. **Check that it works.** See [Check that it works](#check-that-it-works).
 
-Before you start, install Cortex and route the agent through it, as
-[Getting started](getting-started.md) shows. Cortex does not restart when you
+Before you start, install Cortex and route the agent through it, as the
+[README quick start](../README.md#quick-start) shows. Cortex does not restart when you
 add or choose a server.
 
 ## Pick a server

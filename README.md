@@ -1,9 +1,10 @@
 # Cortex
 
-**See and cut what your coding agent spends.** Every model call, tool call and dollar,
-live, with a smaller context and a warm cache by default.
+**See and cut what your coding agents spend.** Every model call, tool call and
+dollar, live, with a smaller context and a warm cache by default. See why a turn
+was slow, and run any agent on any server. It runs on your machine, on your keys.
 
-Claude Code · OpenCode · Codex · IBM Bob · Pi · any other agent.
+[Claude Code](./docs/agents/claude-code.md) · [OpenCode](./docs/agents/opencode.md) · [Codex](./docs/agents/codex.md) · [IBM Bob](./docs/agents/bob.md) · [Pi](./docs/agents/pi.md) · [any other agent](./docs/agents/any-agent.md).
 One binary on macOS, Linux or Windows (preview). No Kubernetes, no account.
 
 <img src="./docs/assets/cortex-demo.svg" width="100%"
@@ -32,52 +33,10 @@ cortex observe                          # in another terminal: watch it live
 
 `cortex` is Cortex's command. The older `agentop` spelling still works: it runs `cortex`.
 
-**Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, how to undo it, and how to run it
-[without a service](./docs/getting-started.md#without-a-service). Then read **[Using cortex](./docs/using-agentop.md)**: each task, with a screen and its keys.
-
-Setup asks once before changing anything. If something looks wrong, `cortex doctor`
-names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
-to update now, run `cortex update`.
+**Next: [Using cortex](./docs/using-cortex.md).**
 
 To try Cortex without installing anything — one binary, one directory, nothing
 in `$HOME` — see [Portable mode](./docs/portable.md).
-
-## What you can do with it
-
-**See where your tokens go.** Every session's tokens, cost and context fill, live.
-Open one to read the whole conversation, and the tool list it re-sends every turn.
-
-```sh
-cortex observe
-cortex cost --window month --by agent
-```
-
-**Spend less.** Cortex makes each request's context smaller and keeps the prompt
-cache warm. `cortex observe` shows what it saved.
-[How it works and how to turn it off](./docs/plugin-catalog.md#plugins-on-a-laptop).
-
-**Bring in your history.** Used your agent before Cortex? `cortex import` adds its
-past sessions and their cost from the transcripts on disk. Run `cortex import --dry-run`
-first to count them. See [Importing agent history](./cmd/agentop/README.md#importing-agent-history-cortex-import).
-
-**See where a session's time went.** Press `T` on a session in `cortex observe`.
-The timeline shows the main agent and each subagent on one time axis: model time,
-tool time, retries, and the time the agent waited on you. It also shows each host
-that the session called, and its errors.
-
-**Switch any agent to another inference server.** Provider down, or your team
-has its own gateway? Point the agent at another server without changing the
-agent's settings: a LiteLLM gateway, a provider's API, or a model on your own
-machine.
-
-```sh
-cortex server add work https://llm.example.com --main opus --helper haiku    # once; asks for the key
-cortex server use work --agent claude-code                                   # new sessions go there
-```
-
-You can also switch in `cortex observe`: [Using cortex](./docs/using-agentop.md) shows where.
-
-Guides: [inference servers](./docs/inference-servers.md) · [pricing](./docs/pricing.md)
 
 ## How it works
 
@@ -93,59 +52,20 @@ Cortex runs on your machine, between your agent and the servers it calls. Cortex
 on your machine, runs it through a pipeline of plugins, and sends it on re-encrypted.
 [Running Cortex](./docs/laptop-service.md) covers each piece.
 
-## Supported agents
-
-| Agent | Connect it | |
-|---|---|---|
-| **Claude Code** | `cortex configure claude-code enable` | [Guide](./docs/agents/claude-code.md) |
-| **OpenCode** | `cortex configure opencode enable` | [Guide](./docs/agents/opencode.md) |
-| **Codex** | `cortex configure codex enable` | [Guide](./docs/agents/codex.md) |
-| **IBM Bob** | `cortex configure bob enable` — the editor and the `bob` shell command both | [Guide](./docs/agents/bob.md) |
-| **Pi** | `cortex configure pi enable` | [Guide](./docs/agents/pi.md) |
-| **Any other agent** | `cortex exec -- <command>` | [Guide](./docs/agents/any-agent.md) |
-
-`cortex configure <agent> status` checks one agent, and `disable` undoes it.
-
-## Your data
-
-- **Local only.** Cortex listens on `127.0.0.1`. It contacts the servers your agent asks
-  for, or the one you route it to. What else it sends, and to where, is in
-  [What leaves your machine](#what-leaves-your-machine).
-- **Your own CA,** created locally in `~/.cortex/ca`. Never added to a keychain by Cortex.
-- **Bad certificates aren't intercepted.** When a server's certificate fails, Cortex
-  leaves that connection encrypted end to end.
-- **Changes requests by default** to make the context smaller
-  ([context-guru](./docs/plugin-catalog.md#plugins-on-a-laptop)). The same page shows
-  how to only measure.
-- **History on disk** in [`~/.cortex/sessions`](./docs/laptop-service.md#session-history-is-kept-in-cortexsessions)
-  and `~/.cortex/cost`. `cortex uninstall` removes Cortex;
-  `--purge` also deletes `~/.cortex`.
-
-## What leaves your machine
-
-- **Savings metrics go to a central collector.** Every 60s Cortex pushes its counters (tokens
-  and dollars saved, request counts and timings, by model) to
-  `https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex`. No prompt, path, host,
-  session or key is sent. It is on in the built-in config, and the installer, `cortex setup`
-  and `cortex serve --local` say so when they write that config.
-  [How to turn it off, and the details](./docs/laptop-service.md#the-metrics_push-configuration).
-- **Cortex's own calls:** LiteLLM's public [price list](./docs/pricing.md), hourly
-  (`pricing.bundled: false` turns it off), the model list of any server you add, and
-  the context-guru model calls and the cache keep-alive pings, on your agent's own key.
-
 ## Beyond the laptop
 
-The same binary runs as a Kubernetes sidecar: a verifiable identity per workload, the
-right credentials for each downstream call (**AuthBridge**), guardrails, egress control
-and spend caps. Start with [Running Cortex in Kubernetes](./docs/kubernetes.md).
+In a cluster, the same binary runs as a Kubernetes sidecar: a verifiable identity
+per workload, the right credentials for each downstream call (**AuthBridge**),
+guardrails, egress control and spend caps. Start with
+[Running Cortex in Kubernetes](./docs/kubernetes.md).
 
-The same binary also runs on a remote machine — a VM, a home server, a pod — with
-`cortex observe` connecting over an encrypted tunnel. See
+On a remote machine — a VM, a home server, a pod — it is the same process, and
+`cortex observe` connects over an encrypted tunnel. See
 [Running Cortex on a remote machine](./docs/remote.md).
 
 ## Learn more
 
-[Getting started](./docs/getting-started.md) · [Using cortex](./docs/using-agentop.md) · [Troubleshooting](./docs/troubleshooting.md) · [All docs](./docs/README.md)
+[Using cortex](./docs/using-cortex.md) · [Your data](./docs/your-data.md) · [Troubleshooting](./docs/troubleshooting.md) · [All docs](./docs/README.md)
 
 [cortex reference](./cmd/agentop/README.md) ·
 [plugin catalog](./docs/plugin-catalog.md) · [script plugins](./docs/script-plugin.md) ·

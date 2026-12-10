@@ -7,11 +7,11 @@ holds the repo-level pieces; this file is the index.
 
 | If you want to… | Read |
 |---|---|
-| Install Cortex, see it work, and undo it | [Getting started](getting-started.md) |
 | Install and run Cortex on Windows (preview) | [Cortex on Windows](windows.md) |
 | Route your agent through Cortex | [Claude Code](agents/claude-code.md), [Codex](agents/codex.md), [OpenCode](agents/opencode.md), [IBM Bob](agents/bob.md), [Pi](agents/pi.md), [any other agent](agents/any-agent.md) |
-| See what `cortex` can do, with a screen for each task | [Using cortex](using-agentop.md) |
+| See what `cortex` can do, with a screen for each task — start here after the README quick start | [Using cortex](using-cortex.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
+| Know what Cortex records, and what it sends | [Your data](your-data.md) |
 
 ## Use Cortex every day
 
@@ -35,6 +35,7 @@ holds the repo-level pieces; this file is the index.
 | Run, stop or remove the service | [`laptop-service.md`](laptop-service.md) |
 | Update Cortex, or turn automatic updates off | [Automatic updates](laptop-service.md#automatic-updates). To update now, run `cortex update` |
 | Pause Cortex, or stop one agent from using it | [Three ways to turn it off](laptop-service.md#three-ways-to-turn-it-off) |
+| Run Cortex without a service: in a terminal, or in the background | [`no-service.md`](no-service.md) |
 | Record agent runs in CI, cron or a container, with nobody watching | [`unattended-runs.md`](unattended-runs.md) |
 | Find your session and cost history on disk, or clear it | [Where your data lives](laptop-service.md#where-your-data-lives) |
 | Apply policy to agent traffic in praxis mode | [`praxis-policy.md`](praxis-policy.md) |
@@ -115,7 +116,7 @@ Per-plugin reference docs: [a2a-parser](a2a-parser-plugin.md),
 - [`proposals/`](proposals/) — design records for work that has since shipped.
   They are kept for the reasoning, not as current documentation; each carries a
   status line pointing at the doc that describes present behaviour.
-- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-agentop.md), made by `scripts/readme-demo`.
+- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-cortex.md), made by `scripts/readme-demo`.
 
 Dated implementation plans and design specs live in
 [`docs/superpowers/`](../docs/superpowers/).

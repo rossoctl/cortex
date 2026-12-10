@@ -519,7 +519,7 @@ rm ~/.cortex/sessions/export-toolname-key
 cortex service start
 ```
 
-[Without a service](getting-started.md#restart-cortex-without-a-service), stop and start
+[Without a service](no-service.md#restart-cortex-without-a-service), stop and start
 Cortex yourself around the `rm` instead.
 
 A running proxy holds the key in memory after its first opted-in export, so deleting the

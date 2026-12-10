@@ -1,4 +1,4 @@
-# Still screens for docs/using-agentop.md, one SVG for each beat.
+# Still screens for docs/using-cortex.md, one SVG for each beat.
 #
 # Regenerate after editing:  go run . -stills
 # CI fails if docs/assets/agentop/*.svg does not match this file.

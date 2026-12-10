@@ -57,6 +57,10 @@ To watch a cluster, read [Choosing between a cluster and a local Cortex](../cmd/
 When two or more agents have traffic, the viewer opens on the Agents pane first.
 Press `Enter` on `All agents` to see all sessions.
 
+Send one prompt to a connected agent, and look for a new row.
+When no row appears, run `cortex doctor`: it prints the problem and the command
+that repairs it. Read [Troubleshooting](troubleshooting.md).
+
 ## The screen
 
 This is the Sessions pane:
@@ -320,3 +324,6 @@ For more detail, read [Keybindings](../cmd/agentop/README.md#keybindings).
 | `import` | Imports agent transcripts into Cortex | `cortex import --dry-run` | [import](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
 
 Run a command with `--help` for its full usage.
+
+To run Cortex without a service, read [Without a service](no-service.md).
+To remove Cortex, read [Remove it](laptop-service.md#remove-it).
