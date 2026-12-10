@@ -1,0 +1,187 @@
+package cli
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/rossoctl/cortex/cmd/agentop/checklist"
+	"github.com/rossoctl/cortex/core/portable"
+	"github.com/rossoctl/cortex/core/tlsbridge"
+)
+
+const portableDoctorUsage = `cortex --portable doctor - check this directory's portable Cortex
+
+Usage:
+  cortex --portable doctor
+
+Checks what a portable Cortex has, in place of an install's service, shell profile and
+agent settings: its directory and portable.json, whether its proxy and session API answer
+on its ports, its CA, what the proxy passes through unread (and why it cannot name a
+client, under a sandbox), and when it last looked for a newer release. It changes nothing.
+Exits 1 when a check fails.
+`
+
+// runPortableDoctor is `cortex --portable doctor` (#2474 stage 4). The install's doctor
+// plans setup's steps, which a portable Cortex does not have, so this checks what it does
+// have instead. It reads only this directory's portable instance, never a borrowed one: a
+// doctor of a Cortex elsewhere belongs in that directory.
+func runPortableDoctor(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprint(stdout, portableSpell(portableDoctorUsage))
+			return 0
+		}
+		_, _ = fmt.Fprintf(stderr, "cortex: %v\n%s", err, portableSpell(portableDoctorUsage))
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "cortex: unexpected argument %q\n%s", fs.Arg(0), portableSpell(portableDoctorUsage))
+		return 2
+	}
+
+	ui := checklist.New(stdout, isTerminal(stdout))
+	defer ui.Close()
+	ui.Header("rosso cortex · portable doctor", version+" · "+runtime.GOOS+"/"+runtime.GOARCH)
+	ui.Blank()
+	failed := portableDoctorChecks(ui, time.Now())
+	ui.Blank()
+	if !failed {
+		ui.Plain("Nothing to fix.")
+		return 0
+	}
+	ui.Plain(portableSpell("Run the fix lines above, then cortex --portable doctor again."))
+	return 1
+}
+
+// portableDoctorChecks draws every check and reports whether one failed.
+func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
+	p, err := portableDir()
+	if err != nil {
+		ui.Fail("directory", err.Error())
+		return true
+	}
+	d, err := portable.ReadDescriptor(p.Descriptor)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		ui.Fail("directory", "no portable Cortex was started here: there is no "+p.Descriptor)
+		ui.Remedy("fix: ", portableSpell("cortex --portable"))
+		return true
+	case err != nil:
+		ui.Fail("directory", p.Descriptor+" cannot be read: "+err.Error())
+		ui.Remedy("fix: ", "move or remove "+p.Dir+" yourself (its session history and cost ledger are inside it)")
+		return true
+	case d.Dir != "" && filepath.Clean(d.Dir) != filepath.Clean(p.Dir):
+		ui.Fail("directory", "it was copied or moved from "+d.Dir+": its config still names that place, "+
+			"so a run here would write there")
+		ui.Remedy("fix: ", "delete "+p.Config+" and start it again, to write a config for this place")
+		failed = true
+	default:
+		ui.Done("directory", p.Dir+" ("+portable.DescriptorFile+", made by "+orUnknown(d.Version)+")", 0)
+	}
+
+	ports := d.PortsOf()
+	stats := "http://" + portable.Addr(ports.Stats)
+	running := false
+	if _, err := runningConfigWithin(stats+"/", runningConfigTimeout); err != nil {
+		ui.Fail("proxy", fmt.Sprintf("not running: nothing answers on %s", portable.Addr(ports.Stats)))
+		ui.Remedy("start it: ", portableSpell("cortex --portable"))
+		failed = true
+	} else {
+		running = true
+		ui.Done("proxy", fmt.Sprintf("running on loopback, ports %d-%d", ports.Base, ports.Health), 0)
+	}
+	if running {
+		api := "http://" + portable.Addr(ports.SessionAPI)
+		if localSessionAPIUp(api) {
+			ui.Done("session API", "answers on "+portable.Addr(ports.SessionAPI)+" (observe, cost, report)", 0)
+		} else {
+			ui.Fail("session API", "nothing answers on "+portable.Addr(ports.SessionAPI)+", so observe, cost and report have nothing to read")
+			ui.Remedy("fix: ", portableSpell("stop it with Ctrl-C and start it again: cortex --portable"))
+			failed = true
+		}
+	}
+
+	if portableDoctorCA(ui, p) {
+		failed = true
+	}
+	if running {
+		portableDoctorUnread(ui, stats)
+	}
+	portableDoctorUpdate(ui, p, now)
+	return failed
+}
+
+// portableDoctorCA checks the CA files the proxy wrote: the certificate agents trust, and the
+// bundle exec hands them.
+func portableDoctorCA(ui *checklist.UI, p portable.Paths) (failed bool) {
+	for _, name := range []string{"ca.crt", tlsbridge.TrustBundleName} {
+		path := filepath.Join(p.CADir, name)
+		if _, err := os.Stat(path); err != nil {
+			ui.Fail("CA", "no "+name+" in "+p.CADir)
+			ui.Remedy("fix: ", portableSpell("start it, which writes it: cortex --portable"))
+			return true
+		}
+	}
+	ui.Done("CA", "ca.crt and "+tlsbridge.TrustBundleName+" in "+p.CADir+" (the CA built into cortex; its key is public)", 0)
+	return false
+}
+
+// portableDoctorUnread is checkUnread for a portable proxy: what it passes through unread,
+// and first what stops it naming its clients (#2448, a sandbox's process_info_mode). Advice,
+// never a failure: a program passed through still works.
+func portableDoctorUnread(ui *checklist.UI, stats string) {
+	rep, ok := fetchUnreadReport(stats)
+	if !ok {
+		return
+	}
+	for _, n := range rep.Naming {
+		ui.Note("unread", namingLine(n))
+		if n.Advice != "" {
+			ui.Faint("    if you control the proxy's sandbox profile, allow it with " + n.Advice)
+		}
+	}
+	if len(rep.Programs) == 0 && len(rep.Hosts) == 0 {
+		ui.Done("unread", "no program is passed through for distrusting Cortex's CA", 0)
+		return
+	}
+	home, _ := os.UserHomeDir()
+	env := &setupEnv{home: home, goos: runtime.GOOS}
+	for _, pr := range rep.Programs {
+		ui.Note("unread", unreadLine(env, pr))
+	}
+	if len(rep.Hosts) > 0 {
+		ui.Note("unread", unreadHostsLine(rep.Hosts))
+	}
+}
+
+// portableDoctorUpdate says when this directory's Cortex last looked for a newer release.
+// Advice only: a portable binary is offered updates, never sent them.
+func portableDoctorUpdate(ui *checklist.UI, p portable.Paths, now time.Time) {
+	fi, err := os.Stat(p.Stamp)
+	if err != nil {
+		ui.Note("update", portableSpell("it has not looked for a newer release yet; cortex --portable update --check looks now"))
+		return
+	}
+	when := "just now"
+	if ago := now.Sub(fi.ModTime()).Round(time.Minute); ago >= time.Minute {
+		when = ago.String() + " ago"
+	}
+	ui.Already("update", "last looked for a newer release "+when+"; "+
+		portableSpell("cortex --portable update --check looks now"))
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "an unknown version"
+	}
+	return s
+}

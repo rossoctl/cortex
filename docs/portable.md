@@ -80,7 +80,13 @@ proxy reloads them:
 ```sh
 "$CORTEX" --portable server             # the inference servers; add, use, remove (--help)
 "$CORTEX" --portable tools scan --write .cortex-portable/config.yaml   # trim unused tools
+"$CORTEX" --portable script install NAME   # a script plugin, in .cortex-portable/plugins/
 ```
+
+**Check it.** `"$CORTEX" --portable doctor` checks this directory's portable Cortex: its
+`portable.json`, whether its proxy and session API answer on its ports, its CA, what the
+proxy passes through unread (and why it cannot name a client, under a sandbox), and when
+it last looked for a newer release. It changes nothing.
 
 In `"$CORTEX" --portable observe`, `e` edits the pipeline in `.cortex-portable/config.yaml`,
 `r` names a session (`session-metadata.json`) and `y` saves an event to a file
@@ -90,8 +96,8 @@ content export reads its redaction lists (`redact-names.txt` and the others) fro
 `.cortex-portable/` instead of `~/.cortex`. `--portable rm` deletes them with the rest of
 the directory, so keep a copy elsewhere of any list you wrote by hand.
 
-Commands that manage an installed Cortex under `~/.cortex`, such as `setup`, `doctor`,
-`service` and `configure`, are refused in portable mode
+Commands that manage an installed Cortex under `~/.cortex`, such as `setup`, `service`,
+`uninstall` and `configure`, are refused in portable mode
 ([#2474](https://github.com/rossoctl/cortex/issues/2474) tracks the rest).
 
 **From another directory, or from a sandbox.** `exec`, `env`, `observe`, `cost`,

@@ -605,6 +605,8 @@ func serve(args []string) int {
 		portableMode = true
 		*configPath = res.ConfigPath
 		portablePaths = res.Paths
+		// Script plugins live in the portable directory, not ~/.cortex/plugins (#2474).
+		scriptSetRoot(res.Paths.Plugins)
 		slog.Info("portable mode — one directory, nothing outside it",
 			"dir", res.Paths.Dir, "config", res.ConfigPath, "requested_by", portableReq.Why)
 	}
@@ -735,7 +737,7 @@ func serve(args []string) int {
 		}
 		c.Mode = config.ModeProxySidecar
 		config.ApplyPreset(c)
-		addScriptSlot(c, localInstall)
+		addScriptSlot(c, localInstall || portableMode)
 		if err := config.Validate(c); err != nil {
 			return nil, nil, nil, err
 		}
@@ -776,9 +778,9 @@ func serve(args []string) int {
 				slog.Info("metrics push off — accounting is off, so there are no savings counters to push")
 			}
 		}
-		inDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: reverseproxy.Support(), LocalInstall: localInstall}
+		inDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: reverseproxy.Support(), LocalInstall: localInstall, Portable: portableMode}
 		// The accountant on the outbound chain only: inference requests leave through it.
-		outDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: forwardproxy.Support(c.MTLS != nil), LocalInstall: localInstall}
+		outDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: forwardproxy.Support(c.MTLS != nil), LocalInstall: localInstall, Portable: portableMode}
 		// Only while this config resolves accounting on: a reload may turn it off (the only
 		// context operator set to on_error: off), and the host then stays idle until a later
 		// reload turns it back on (reloader.validateAccounting).

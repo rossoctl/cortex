@@ -10,6 +10,9 @@ import (
 
 func scriptSlotDir(dir string) (string, error) { return script.SlotDir(dir) }
 
+// scriptSetRoot moves the script plugins' folder (and the SDK) to dir; see script.SetRoot.
+func scriptSetRoot(dir string) { script.SetRoot(dir) }
+
 // scriptFingerprint digests every script in dirs, so the reloader rebuilds when one
 // is added, removed, renamed or edited. Empty when no slot holds a script, so a
 // local install without scripts publishes the config file's own sha256 on

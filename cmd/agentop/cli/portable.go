@@ -49,14 +49,14 @@ const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/se
 // outside the directory; TestPortableWorks_ClientsReachThePortableCortexNotTheInstall
 // fails for one that is added without a case proving it (#2474).
 var portableWorks = []string{"exec", "observe", "update", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import", "server", "export-content", "tools"}
+	"pipeline", "import", "server", "export-content", "tools", "script", "doctor"}
 
 // portableClients are the commands that talk to a running Cortex, so Main resolves the
 // portable instance for them before dispatching (portableResolvePorts) -- this
 // directory's, or one it borrows and names -- and they read it through
 // clientSessionEndpoint or portableOrDefaultStatsURL. env is `exec --print`.
 var portableClients = []string{"exec", "env", "observe", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import", "server", "export-content"}
+	"pipeline", "import", "server", "export-content", "script"}
 
 // portableRefusesCommand reports whether portable mode refuses a command by name.
 //
@@ -230,7 +230,7 @@ func portableLocalAction(cmd string, args []string) bool {
 	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
 	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
 	switch cmd {
-	case "server":
+	case "server", "script":
 		// --config names the file to read or change, so no Cortex is needed to find it
 		// (clawgenti on #2477): a change with no proxy running still applies at its next start.
 		// `server help` prints the usage, as `server --help` does (CodeRabbit on #2477).
@@ -1041,6 +1041,8 @@ Usage:
   cortex --portable export-content   a session with its content, redacted (--help)
   cortex --portable server           its inference servers: add, use, remove (--help)
   cortex --portable tools scan       which tools agents use; --write CONFIG trims them
+  cortex --portable script list      script plugins: install, remove (--help)
+  cortex --portable doctor           check this directory's portable Cortex
   cortex --portable update           replace this binary with a newer release (--help)
   cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
 
@@ -1056,11 +1058,11 @@ When the agent cannot read that Cortex's CA file, exec hands it a copy for its l
 (the CA built into cortex, or else that Cortex's own), and env prints one the shell can
 keep.
 
-server, observe's e, r and y, and the content export's redaction lists use files in
+server, script, observe's e, r and y, and the content export's redaction lists use files in
 ./` + portable.DirName + `, not ~/.cortex.
 
-Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
-uninstall, configure, ...) are refused here; run them with cortex.
+Commands that manage an installed Cortex under ~/.cortex (setup, service, uninstall,
+configure, ...) are refused here; run them with cortex.
 `
 
 // portableHelpRequested reports whether args, as Main received them, ask for help in

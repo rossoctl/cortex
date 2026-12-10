@@ -1214,3 +1214,53 @@ func TestResponse_StreamedCopySurvivesAReload(t *testing.T) {
 		t.Errorf("invocations = %+v, want one that saw f1|f2", invs)
 	}
 }
+
+// TestSetRoot: a portable proxy moves the plugins' folder into its own directory (#2474).
+// The slot-name rules are the same there, and "" restores ~/.cortex/plugins.
+func TestSetRoot(t *testing.T) {
+	def := home(t)
+	dir := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	SetRoot(dir)
+	t.Cleanup(func() { SetRoot("") })
+	if d, _ := SlotDir(""); d != dir {
+		t.Errorf("SlotDir(\"\") = %q, want the root SetRoot named, %q", d, dir)
+	}
+	if d, _ := SlotDir("early"); d != filepath.Join(dir, "early") {
+		t.Errorf("SlotDir(early) = %q", d)
+	}
+	if _, err := SlotDir("../x"); err == nil {
+		t.Error("SlotDir(../x) accepted under a moved root")
+	}
+	SetRoot("")
+	if d, _ := SlotDir(""); d != def {
+		t.Errorf("after SetRoot(\"\"): SlotDir(\"\") = %q, want %q", d, def)
+	}
+}
+
+// TestConfigure_PortableRunsItsOwnFolder: a portable proxy is not a local install, yet runs
+// the scripts in its own directory's plugins folder (SetRoot, SetPortable, #2474). Neither
+// local nor portable still runs nothing, as TestConfigure_NotALocalInstallRunsNothing holds.
+func TestConfigure_PortableRunsItsOwnFolder(t *testing.T) {
+	home(t) // an empty ~/.cortex/plugins, which a portable proxy must not use
+	root := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetRoot(root)
+	t.Cleanup(func() { SetRoot("") })
+	script(t, root, "deny", "deny")
+
+	s := New()
+	s.SetLocalInstall(false)
+	s.SetPortable(true)
+	if err := s.Configure(json.RawMessage(``)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := s.Init(context.Background()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if len(s.loaded) != 1 {
+		t.Errorf("a portable proxy loaded %d scripts from its own folder, want 1", len(s.loaded))
+	}
+}

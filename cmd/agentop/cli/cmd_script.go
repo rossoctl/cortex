@@ -153,15 +153,35 @@ func loadScriptTarget(cfgPath string) (scriptTarget, error) {
 	if err != nil {
 		return scriptTarget{}, err
 	}
-	home, err := os.UserHomeDir()
+	root, err := scriptRoot()
 	if err != nil {
 		return scriptTarget{}, err
 	}
-	t := scriptTarget{cfg: cfg, path: path, statsURL: statsURL, root: filepath.Join(home, ".cortex", "plugins")}
+	t := scriptTarget{cfg: cfg, path: path, statsURL: statsURL, root: root}
 	if statsURL != "" {
 		t.apiURL = dialURL(cfg.Listener.SessionAPIAddr)
 	}
 	return t, nil
+}
+
+// scriptRoot is the folder script plugins are copied into: ~/.cortex/plugins, or in portable
+// mode this directory's ./.cortex-portable/plugins, where a portable proxy looks for them
+// (script.SetRoot, #2474). A Cortex borrowed from another directory has no folder here, so
+// portable mode refuses then, as server does.
+func scriptRoot() (string, error) {
+	if portableReq.On {
+		own, ok := portableOwnDir()
+		if !ok {
+			return "", errors.New(portableSpellf("no portable Cortex was started in this directory, " +
+				"so there is no plugins folder here. Start one with `cortex --portable`"))
+		}
+		return own.Plugins, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".cortex", "plugins"), nil
 }
 
 // findCatalogEntry is the catalog entry named name, or an error listing the names.

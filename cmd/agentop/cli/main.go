@@ -340,6 +340,9 @@ func Main(prefix, args []string) int {
 			return runPortableRM(args[1:], os.Stdout, os.Stderr)
 		case "update":
 			return runPortableUpdate(args[1:], os.Stdout, os.Stderr)
+		case "doctor":
+			// This directory's portable Cortex, not an install's setup (#2474).
+			return runPortableDoctor(args[1:], os.Stdout, os.Stderr)
 		case "env":
 			// `exec --print` under the name the thing it prints has. Portable mode only:
 			// an installed Cortex spells it `cortex exec --print`, and adding a second

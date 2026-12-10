@@ -43,6 +43,10 @@ const (
 	// EditsDirRel holds the pipeline observe's `e` hands the editor, kept as a recovery copy,
 	// and the config it checks before writing (edit.SetTempDir).
 	EditsDirRel = "edits"
+	// PluginsDirRel holds the script plugins `script install` copies and the SDK they import,
+	// only once a script plugin is installed (#2474). An install keeps them in
+	// ~/.cortex/plugins.
+	PluginsDirRel = "plugins"
 )
 
 // Entry is one line of the approval listing: the path, and what it holds.
@@ -83,6 +87,7 @@ func Listing(withContextGuru bool) []Entry {
 		{SessionMetadataLockFile, "0600", "the lock r takes while it writes the file above"},
 		{EventsDirRel + "/", "0700", "events you yank to a file with y in observe"},
 		{EditsDirRel + "/", "0700", "the pipeline you edit with e in observe, kept as a recovery copy"},
+		{PluginsDirRel + "/", "0700", "script plugins, once you install one with script install"},
 		{GitIgnoreFile, "0644", "one \"*\" line, so git never offers to commit any of the above"},
 	}
 	if !withContextGuru {

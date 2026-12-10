@@ -27,6 +27,9 @@ type Paths struct {
 	SessionMetadataLock string
 	Events              string
 	Edits               string
+	// Plugins holds the script plugins `cortex --portable script install` copies, and the
+	// script SDK the proxy writes beside them (PluginsDirRel).
+	Plugins string
 }
 
 // PathsFor derives every path from an ABSOLUTE directory. Absolute because core refuses
@@ -54,6 +57,7 @@ func PathsFor(dir string) Paths {
 		SessionMetadataLock: j(SessionMetadataLockFile),
 		Events:              j(EventsDirRel),
 		Edits:               j(EditsDirRel),
+		Plugins:             j(PluginsDirRel),
 	}
 }
 

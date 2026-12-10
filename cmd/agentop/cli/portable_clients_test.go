@@ -89,6 +89,10 @@ var portableClientCases = map[string][]string{
 	// reloads it is up: a request to the stats port.
 	"server":         nil,
 	"export-content": {"--list"},
+	// list reads the config's slots and, with Cortex running, how many scripts loaded.
+	"script": {"list"},
+	// doctor checks this directory's own instance: its ports from portable.json.
+	"doctor": nil,
 }
 
 // portableClientExempt are the commands in portableWorks the test cannot run, and why.
@@ -214,8 +218,14 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 	// pricing and exec keep their fixed default, the install's stats port. Without this, an
 	// install config that failed to load would also pass every case above for the wrong
 	// reason.
-	installReaders := []string{"cost", "export", "export-content", "import", "norecord", "pipeline", "report", "server"}
+	installReaders := []string{"cost", "export", "export-content", "import", "norecord", "pipeline", "report", "script", "server"}
+	// The install's doctor plans setup's steps against a real machine (launchd, the shell
+	// profile, agent settings); its own tests cover it, and it reads no portable Cortex.
+	offSkip := map[string]bool{"doctor": true}
 	for _, name := range names {
+		if offSkip[name] {
+			continue
+		}
 		args := portableClientCases[name]
 		t.Run("portable mode off: "+name, func(t *testing.T) {
 			portableReq, portableResolved = portable.Request{}, nil
@@ -246,7 +256,7 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 		}
 	})
 	for _, name := range names {
-		if !slices.Contains(installReaders, name) && name != "exec" && name != "pricing" {
+		if !slices.Contains(installReaders, name) && name != "exec" && name != "pricing" && !offSkip[name] {
 			t.Errorf("%q has no portable-mode-off control: add it to installReaders, or say why not", name)
 		}
 	}
@@ -303,6 +313,8 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"server", []string{"list", "--config=./x.yaml"}, true},
 		{"server", []string{"--config="}, false},
 		{"server", nil, false},
+		{"script", []string{"list", "--config", "./x.yaml"}, true},
+		{"script", []string{"list"}, false},
 	} {
 		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
 			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
@@ -596,5 +608,30 @@ func TestPortableReport_ReadsThePortableNicknames(t *testing.T) {
 	}
 	if o.Harvest != nil {
 		t.Error("portable report harvests Claude Code's transcripts into ~/.cortex")
+	}
+}
+
+// TestScriptRoot_PortableUsesItsOwnPluginsFolder: script install copies into
+// ./.cortex-portable/plugins in portable mode, where a portable proxy looks (#2474);
+// ~/.cortex/plugins with portable mode off; and refuses a Cortex borrowed from elsewhere.
+func TestScriptRoot_PortableUsesItsOwnPluginsFolder(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn })
+	home := t.TempDir()
+	testhome.Set(t, home)
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+
+	portableReq = portable.Request{}
+	if got, err := scriptRoot(); err != nil || got != filepath.Join(home, ".cortex", "plugins") {
+		t.Errorf("portable mode off: scriptRoot() = %q, %v; want ~/.cortex/plugins", got, err)
+	}
+	portableReq = portable.Request{On: true}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	if got, err := scriptRoot(); err != nil || got != p.Plugins {
+		t.Errorf("this directory's Cortex: scriptRoot() = %q, %v; want %q", got, err, p.Plugins)
+	}
+	portableOwnDir = func() (portable.Paths, bool) { return portable.Paths{}, false }
+	if got, err := scriptRoot(); err == nil {
+		t.Errorf("a borrowed Cortex: scriptRoot() = %q, want a refusal", got)
 	}
 }
