@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
 	"github.com/rossoctl/cortex/cmd/agentop/tui"
 	"github.com/rossoctl/cortex/core/portable"
@@ -314,6 +317,7 @@ func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
 	t.Cleanup(func() {
 		portableReq, portableOwnDir, portableResolved = prevReq, prevOwn, prevResolved
 		tui.SetStateDir("")
+		edit.SetTempDir("")
 	})
 	portableReq = portable.Request{On: true}
 	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
@@ -431,6 +435,14 @@ func TestPortableExportListFolder(t *testing.T) {
 			t.Errorf("%s: portableExportListFolder() = %q, %v; want %q, %v", c.name, got, ok, c.want, c.wantPortable)
 		}
 	}
+	// --endpoint, with this directory's own descriptor resolved: the proxy named may still read
+	// ~/.cortex (CodeRabbit on #2478).
+	portableReq, portableBorrowedInstall, portableOwnDir, portableResolved = portable.Request{On: true}, false, own(true), &portable.Ports{}
+	exportNamedEndpoint = true
+	if got, ok := portableExportListFolder(); ok {
+		t.Errorf("--endpoint in an owned directory: portableExportListFolder() = %q, want the install's wording", got)
+	}
+	exportNamedEndpoint = false
 	// --endpoint: Main resolved no instance, and the proxy named may read ~/.cortex.
 	portableReq, portableBorrowedInstall, portableOwnDir, portableResolved = portable.Request{On: true}, false, own(false), nil
 	if got, ok := portableExportListFolder(); ok {
@@ -466,5 +478,29 @@ func TestServerCmd(t *testing.T) {
 	if got := serverCmd("add gw <url>"); !strings.Contains(got, "--portable server add gw <url>") &&
 		!strings.Contains(got, "cortex-portable server add gw <url>") {
 		t.Errorf("portable mode: serverCmd = %q, want the portable spelling", got)
+	}
+}
+
+// TestPortableReport_ReadsThePortableNicknames (CodeRabbit on #2478): with this directory's own
+// portable Cortex, report reads the nicknames `r` saved in ./.cortex-portable, not
+// ~/.cortex's; and it still names no session from Claude Code's transcripts.
+func TestPortableReport_ReadsThePortableNicknames(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn; tui.SetStateDir("") })
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	portableReq = portable.Request{On: true}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	tui.SetStateDir("")
+	f := addReportFlags(flag.NewFlagSet("report", flag.ContinueOnError))
+	*f.endpoint = "http://127.0.0.1:1"
+	o, code := f.options("cortex report", io.Discard)
+	if code != 0 {
+		t.Fatalf("options: exit %d", code)
+	}
+	if got, _ := tui.SessionMetadataPath(); got != p.SessionMetadata {
+		t.Errorf("report reads nicknames from %q, want %q", got, p.SessionMetadata)
+	}
+	if o.Harvest != nil {
+		t.Error("portable report harvests Claude Code's transcripts into ~/.cortex")
 	}
 }

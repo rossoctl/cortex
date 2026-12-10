@@ -550,3 +550,40 @@ func TestSetServerCommand_HintsNameThePortableCommand(t *testing.T) {
 		t.Errorf("after SetServerCommand(\"\"): the hint reads %q", got)
 	}
 }
+
+// TestCheckStateDirLinks (CodeRabbit on #2478): in portable mode a nickname is not saved through
+// a symlinked portable directory or a symlinked lock, which SetNickname would follow and create
+// outside the directory. A missing lock is fine, and ~/.cortex is not checked, as before.
+func TestCheckStateDirLinks(t *testing.T) {
+	t.Cleanup(func() { SetStateDir("") })
+	base := t.TempDir()
+	pdir := filepath.Join(base, ".cortex-portable")
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := filepath.Join(pdir, "session-metadata.json")
+	lock := filepath.Join(pdir, ".session-metadata.json.lock")
+
+	SetStateDir("")
+	if err := checkStateDirLinks(meta); err != nil {
+		t.Errorf("not portable: %v", err)
+	}
+	SetStateDir(pdir)
+	if err := checkStateDirLinks(meta); err != nil {
+		t.Errorf("no lock yet: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(base, "outside.lock"), lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStateDirLinks(meta); err == nil {
+		t.Error("a symlinked lock was accepted")
+	}
+	link := filepath.Join(base, "linked-portable")
+	if err := os.Symlink(pdir, link); err != nil {
+		t.Fatal(err)
+	}
+	SetStateDir(link)
+	if err := checkStateDirLinks(filepath.Join(link, "session-metadata.json")); err == nil {
+		t.Error("a symlinked portable directory was accepted")
+	}
+}

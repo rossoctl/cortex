@@ -186,6 +186,7 @@ Flags:
 	// The proxy is found once: the sessions chosen from one proxy's list are exported from that
 	// proxy, even if the configuration changes while the picker is open.
 	target := *endpoint
+	exportNamedEndpoint = target != ""
 	if target == "" && (*list || *choose) {
 		target = exportEndpoint()
 	}
@@ -353,9 +354,10 @@ func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups [
 // with portable mode off, and for an installed Cortex borrowed in portable mode, which still
 // reads ~/.cortex.
 func portableExportListFolder() (string, bool) {
-	// With --endpoint Main resolves no instance: the proxy named may be an install's or a
-	// cluster's, which reads ~/.cortex, so its wording stays (clawgenti on #2477).
-	if !portableReq.On || portableBorrowedInstall || portableResolved == nil {
+	// With --endpoint the proxy named may be an install's or a cluster's, which reads
+	// ~/.cortex, so its wording stays (clawgenti on #2477). Main can still have resolved this
+	// directory's descriptor then, so the flag itself is what decides (CodeRabbit on #2478).
+	if !portableReq.On || portableBorrowedInstall || portableResolved == nil || exportNamedEndpoint {
 		return "", false
 	}
 	if _, own := portableOwnDir(); own {
@@ -363,6 +365,9 @@ func portableExportListFolder() (string, bool) {
 	}
 	return "the " + portable.DirName + " folder of the portable Cortex in use", true
 }
+
+// exportNamedEndpoint is whether this export-content run was given --endpoint.
+var exportNamedEndpoint bool
 
 // exportEndpoint finds the local proxy when --endpoint is not given. A var so tests can watch
 // how often it is asked.

@@ -977,6 +977,7 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 		return
 	}
 	tui.SetStateDir(p.Dir)
+	edit.SetTempDir(p.Edits) // e's recovery copy stays inside ./.cortex-portable (CodeRabbit on #2478)
 	opts.NoYank, opts.NoRename = "", ""
 	if stats := portableStatsURL(); localStatsUp(strings.TrimSuffix(stats, "/")) {
 		opts.LocalConfigPath, opts.LocalStatsURL = p.Config, strings.TrimSuffix(stats, "/")

@@ -184,7 +184,7 @@ func checkLoads(b []byte, verify func(*config.Config) error) error {
 
 // loadBytes is b loaded as a Cortex config, from a private temp file as checkLoads says.
 func loadBytes(b []byte) (*config.Config, error) {
-	f, err := os.CreateTemp("", "agentop-config-check-*.yaml")
+	f, err := createTemp("agentop-config-check-*.yaml")
 	if err != nil {
 		return nil, err
 	}

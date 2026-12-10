@@ -95,7 +95,7 @@ func FetchCmd(
 			}
 		}
 
-		tmp, err := os.CreateTemp("", "agentop-pipeline-*.yaml")
+		tmp, err := createTemp("agentop-pipeline-*.yaml")
 		if err != nil {
 			return FetchedMsg{Err: err}
 		}
@@ -222,4 +222,24 @@ func (t Target) Deadline() time.Duration {
 		return ClusterPollDeadline
 	}
 	return t.PollDeadline
+}
+
+// tempDir is where the editor writes its files: the pipeline it hands the editor, which is
+// kept after the edit as a recovery copy, and the config it checks before writing. "" means
+// the system's temp directory. SetTempDir sets it.
+var tempDir string
+
+// SetTempDir makes the editor write its files in dir, which it creates (0700) when it first
+// needs it. A portable Cortex passes a folder inside its own directory, so an edit leaves
+// nothing outside it and `cortex --portable rm` removes the recovery copies too (#2474).
+func SetTempDir(dir string) { tempDir = dir }
+
+// createTemp is os.CreateTemp in tempDir.
+func createTemp(pattern string) (*os.File, error) {
+	if tempDir != "" {
+		if err := os.MkdirAll(tempDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return os.CreateTemp(tempDir, pattern)
 }

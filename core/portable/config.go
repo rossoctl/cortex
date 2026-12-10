@@ -26,6 +26,7 @@ type Paths struct {
 	SessionMetadata     string
 	SessionMetadataLock string
 	Events              string
+	Edits               string
 }
 
 // PathsFor derives every path from an ABSOLUTE directory. Absolute because core refuses
@@ -52,6 +53,7 @@ func PathsFor(dir string) Paths {
 		SessionMetadata:     j(SessionMetadataFile),
 		SessionMetadataLock: j(SessionMetadataLockFile),
 		Events:              j(EventsDirRel),
+		Edits:               j(EditsDirRel),
 	}
 }
 
