@@ -324,3 +324,6 @@ For more detail, read [Keybindings](../cmd/agentop/README.md#keybindings).
 | `import` | Imports agent transcripts into Cortex | `cortex import --dry-run` | [import](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
 
 Run a command with `--help` for its full usage.
+
+To run Cortex without a service, read [Without a service](no-service.md).
+To remove Cortex, read [Remove it](laptop-service.md#remove-it).

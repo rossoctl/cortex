@@ -28,7 +28,7 @@ Nothing runs on its own this way. `Ctrl-C` stops Cortex.
 
    To write the config with the push off, run `cortex serve --local --metrics-push=off`
    the first time. The flag applies only to a new config.
-3. In a second terminal, [connect your agent](../README.md#quick-start) and start it.
+3. In a second terminal, [connect your agent](README.md#start-using-cortex) and start it.
    To send one session only, without changing any settings, run `cortex exec -- <command>`.
 4. In a third terminal, run `cortex observe`.
 

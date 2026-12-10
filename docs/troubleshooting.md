@@ -12,6 +12,7 @@ Each line of its output starts with one of these marks:
 - ✓: the item is correct.
 - !: advice.
 - ✗: a problem. The line gives the command that repairs it.
+
 Exit status 0 means that there is nothing to fix.
 Exit status 1 means that there is something to fix.
 
