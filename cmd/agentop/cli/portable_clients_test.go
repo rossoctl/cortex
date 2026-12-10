@@ -247,3 +247,34 @@ func mapsEqual(a, b map[string]string) bool {
 	}
 	return true
 }
+
+// TestPortableNeedsNoInstance_LocalOnlyActions (CodeRabbit on #2475): an action that prints
+// only local output -- a positional help, pipeline's usage, report's column list -- needs no
+// portable Cortex, so Main does not look for one and fail where none runs. Actions that fetch
+// from the proxy still do.
+func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		args []string
+		want bool
+	}{
+		{"pipeline", []string{"help"}, true},
+		{"pipeline", nil, true},
+		{"pipeline", []string{"get"}, false},
+		{"pipeline", []string{"get", "--json"}, false},
+		{"report", []string{"help"}, true},
+		{"report", nil, true},
+		{"report", []string{"sessions", "--columns", "list"}, true},
+		{"report", []string{"events", "--columns=list"}, true},
+		{"report", []string{"sessions"}, false},
+		{"report", []string{"events", "--session", "s1"}, false},
+		{"report", []string{"sessions", "--columns", "TOKENS,COST"}, false},
+		{"cost", []string{"--window", "7d"}, false},
+		{"cost", []string{"--help"}, true},
+		{"export", []string{"--endpoint", "http://127.0.0.1:1"}, true},
+	} {
+		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
+			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
+		}
+	}
+}

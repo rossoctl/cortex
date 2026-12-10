@@ -204,7 +204,7 @@ func portableExplicitEndpoint(args []string) bool {
 // argument before it, so a flag after a positional never runs there.
 func portableNeedsNoInstance(cmd string, args []string) bool {
 	if cmd != "observe" {
-		return portableExplicitEndpoint(args)
+		return portableExplicitEndpoint(args) || portableLocalAction(cmd, args)
 	}
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -214,6 +214,41 @@ func portableNeedsNoInstance(cmd string, args []string) bool {
 		return true // --help, or an error observe itself reports
 	}
 	return strings.TrimSpace(*f.endpoint) != "" || *f.kubernetes
+}
+
+// portableLocalAction reports whether args ask a command for output that is local only and
+// needs no Cortex: a positional `help`, pipeline's usage (any action but get), and report's
+// usage or its column list (--columns list). Main then does not go looking for a Cortex, so
+// these print in a directory with no portable instance, as -h already did. pipeline get,
+// report sessions and report events otherwise fetch from the proxy and still resolve one.
+func portableLocalAction(cmd string, args []string) bool {
+	action := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+	}
+	if action == "help" {
+		return true
+	}
+	switch cmd {
+	case "pipeline":
+		return action != "get"
+	case "report":
+		if action != "sessions" && action != "events" {
+			return true // the usage, or report's own error for an unknown action
+		}
+		for i, a := range args {
+			if a == "--" {
+				break
+			}
+			switch {
+			case a == "--columns=list" || a == "-columns=list":
+				return true
+			case (a == "--columns" || a == "-columns") && i+1 < len(args) && args[i+1] == "list":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
