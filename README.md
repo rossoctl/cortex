@@ -39,13 +39,8 @@ in `$HOME` — see [Portable mode](./docs/portable.md).
 
 ## What you can do with it
 
-**See what your agents spend.** Tokens, cost and context fill, live, for every
-session — and what each model call, tool call and subagent did to them.
-[Using cortex](./docs/using-cortex.md).
-
-**Spend less without changing how you work.** Cortex shrinks each request's
-context and keeps the prompt cache warm. The viewer shows what it saved, per
-session. [How it works](./docs/plugin-catalog.md#plugins-on-a-laptop).
+The viewer tour is in [Using cortex](./docs/using-cortex.md); the plugins that
+shrink the context are in the [plugin catalog](./docs/plugin-catalog.md#plugins-on-a-laptop).
 
 **Know where a slow turn went.** Model, tool, subagent, retry, or waiting on
 you — the timeline shows which.
