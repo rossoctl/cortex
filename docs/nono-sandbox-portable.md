@@ -2,7 +2,7 @@
 
 [nono](https://nono.sh) runs a program in a sandbox that the kernel enforces. This page
 shows how to run Claude Code in a nono sandbox that can write only its own directory and
-reach only a [portable Cortex](../README.md#try-it-without-installing), and how to run
+reach only a [portable Cortex](portable.md), and how to run
 that portable Cortex in a sandbox too.
 
 For an installed Cortex, see [Running agents in a nono sandbox](nono-sandbox.md) instead.
@@ -14,7 +14,7 @@ profile needs no CA files and no `upstream_proxy`.
 
 1. Install nono 0.82.0 or later.
 2. Get the `cortex` binary and make a copy named `cortex-portable`, as
-   [Try it without installing](../README.md#try-it-without-installing) shows. A copy with
+   [Portable mode](portable.md) shows. A copy with
    that name is always in portable mode, so no `--portable` flag is needed.
 3. Get the profiles from this directory:
    - [`nono-claude-cortex-portable.json`](nono-claude-cortex-portable.json): Claude Code
@@ -185,4 +185,4 @@ and run `observe` outside the sandbox.
 - A local inference server, such as `http://127.0.0.1:4000`, is not reachable from the
   confined agent until you add its port to `open_port`.
 - The portable CA is a test CA: its key is public. See
-  [Try it without installing](../README.md#try-it-without-installing).
+  [Portable mode](portable.md).
