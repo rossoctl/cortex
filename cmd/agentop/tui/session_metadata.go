@@ -45,6 +45,20 @@ func SessionMetadataPath() (string, error) {
 // (agentop-events/). "" means ~/.cortex.
 var stateDir string
 
+// serverCommand is how the viewer's hints spell the server command: `cortex server`, or the
+// portable spelling SetServerCommand gave, so a hint run as printed changes the Cortex on
+// screen (clawgenti on #2477).
+var serverCommand = "cortex server"
+
+// SetServerCommand sets how the viewer's hints spell the server command. Portable mode sets
+// `cortex --portable server` (or `cortex-portable server`); "" restores `cortex server`.
+func SetServerCommand(cmd string) {
+	if cmd == "" {
+		cmd = "cortex server"
+	}
+	serverCommand = cmd
+}
+
 // SetStateDir makes the viewer keep its files in dir instead of ~/.cortex. Portable mode
 // sets it to the portable directory, so `r` and `y` write there and nowhere else (#2474).
 // Call it before Run; "" restores ~/.cortex.

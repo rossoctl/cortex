@@ -91,7 +91,7 @@ func (m *model) serverKeyRefusal(label string) string {
 	case label == "":
 		return "routing is chosen per agent: highlight an agent's row, then press S"
 	case label == otherAgents:
-		return "Other pools every client Cortex does not recognise; route one by name with cortex server use <server> --agent <agent>"
+		return "Other pools every client Cortex does not recognise; route one by name with " + serverCommand + " use <server> --agent <agent>"
 	}
 	// The router's own rule, so S cannot write an agent name the proxy would refuse to reload. It
 	// is what turns the no-User-Agent row away: its requests belong to no one agent, so it cannot

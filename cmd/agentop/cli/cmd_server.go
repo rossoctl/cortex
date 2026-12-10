@@ -171,11 +171,15 @@ func portableServerUsage() string {
 // portable mode `cortex --portable server ARGS` (spelled as the binary is named), so a hint
 // keeps the user in this directory's config instead of sending them to ~/.cortex
 // (clawgenti on #2477). Unchanged with portable mode off.
-func serverCmd(args string) string {
+func serverCmd(args string) string { return serverCommandName() + " " + args }
+
+// serverCommandName is the server command itself: `cortex server`, or in portable mode
+// `cortex --portable server`, spelled as the binary is named.
+func serverCommandName() string {
 	if portableReq.On {
-		return portableSpell("cortex --portable server " + args)
+		return portableSpell("cortex --portable server")
 	}
-	return "cortex server " + args
+	return "cortex server"
 }
 
 // serverTarget is the config `agentop server` reads and writes, and the stats URL
@@ -293,7 +297,7 @@ func serverList(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) > 0 {
-		fmt.Fprintf(stderr, "cortex server: unexpected argument %q; the action comes first: cortex server <action> [flags]\n", pos[0])
+		fmt.Fprintf(stderr, "cortex server: unexpected argument %q; the action comes first: %s\n", pos[0], serverCmd("<action> [flags]"))
 		return 2
 	}
 	cfg, path, statsURL, err := serverTarget(*cfgPath)

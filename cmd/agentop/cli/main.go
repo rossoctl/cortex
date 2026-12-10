@@ -965,6 +965,7 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 		opts.Save = nil
 	}
 	opts.Harvest = nil
+	tui.SetServerCommand(serverCommandName()) // the viewer's hints name the portable command
 	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
 	opts.NoYank = portableNoYank
 	opts.NoRename = portableNoRename

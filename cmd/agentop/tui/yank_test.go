@@ -535,3 +535,18 @@ func TestSetStateDir_HelpNamesWhereYWrites(t *testing.T) {
 		t.Errorf("after SetStateDir(\"\"): y's help reads %q, want %q", got, yankHelpText)
 	}
 }
+
+// TestSetServerCommand_HintsNameThePortableCommand (clawgenti on #2477): the viewer's server
+// hints name the command a portable user runs, and `cortex server` again after.
+func TestSetServerCommand_HintsNameThePortableCommand(t *testing.T) {
+	t.Cleanup(func() { SetServerCommand("") })
+	m := &model{}
+	SetServerCommand("cortex --portable server")
+	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "cortex --portable server use <server> --agent <agent>") {
+		t.Errorf("portable: the hint reads %q", got)
+	}
+	SetServerCommand("")
+	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "with cortex server use <server>") {
+		t.Errorf("after SetServerCommand(\"\"): the hint reads %q", got)
+	}
+}
