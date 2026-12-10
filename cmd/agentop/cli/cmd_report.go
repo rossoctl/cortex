@@ -98,10 +98,10 @@ func addReportFlags(fs *flag.FlagSet) reportFlags {
 func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, int) {
 	target := *f.endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
-		if why := localConfigProblem(); why != "" {
+		if why := clientConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "%s: no --endpoint given, and %s\n", name, why)
 			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return tui.ReportOptions{}, 1
@@ -111,7 +111,10 @@ func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, 
 		return tui.ReportOptions{}, 1
 	}
 	o := tui.ReportOptions{Client: apiclient.New(target)}
-	if !*f.skipMetadata {
+	// Not in portable mode: naming sessions from Claude Code's transcripts writes
+	// ~/.cortex/session-metadata.json, outside the portable directory, which is why
+	// portable observe turns it off too (portableObserveOptions).
+	if !*f.skipMetadata && !portableReq.On {
 		o.Harvest = claudeHarvester(stderr)
 	}
 	return o, 0

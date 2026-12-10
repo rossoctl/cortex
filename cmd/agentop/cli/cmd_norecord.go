@@ -74,7 +74,7 @@ Only on a Cortex bound to loopback only (a laptop install), as every erase.
 	id := ids[0]
 	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
 		fmt.Fprintln(stderr, "cortex norecord: no --endpoint given and no local Cortex is configured")

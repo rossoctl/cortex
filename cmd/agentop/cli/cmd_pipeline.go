@@ -101,10 +101,10 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 
 	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
-		if why := localConfigProblem(); why != "" {
+		if why := clientConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "cortex pipeline get: no --endpoint given, and %s\n", why)
 			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1

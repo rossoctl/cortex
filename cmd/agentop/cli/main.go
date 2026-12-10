@@ -32,6 +32,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -312,8 +313,7 @@ func Main(prefix, args []string) int {
 		// changes. Everything else falls through to the ordinary dispatch, where an
 		// installed-Cortex command in portable mode is refused by name rather than
 		// quietly acting on the install.
-		switch args[0] {
-		case "exec", "env", "observe":
+		if slices.Contains(portableClients, args[0]) {
 			// These find the proxy through the descriptor; one that exists and cannot be
 			// read must not quietly become the default block. Read once, here, and the
 			// answer kept: a second read later could fail or see another start's rewrite.
