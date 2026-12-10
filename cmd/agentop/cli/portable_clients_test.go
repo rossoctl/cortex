@@ -635,3 +635,18 @@ func TestScriptRoot_PortableUsesItsOwnPluginsFolder(t *testing.T) {
 		t.Errorf("a borrowed Cortex: scriptRoot() = %q, want a refusal", got)
 	}
 }
+
+// TestScriptCmd: script's hints name the portable command in portable mode, and the
+// install's otherwise, as server's do.
+func TestScriptCmd(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if got := scriptCmd("list"); got != "cortex script list" {
+		t.Errorf("portable mode off: scriptCmd = %q", got)
+	}
+	portableReq = portable.Request{On: true}
+	if got := scriptCmd("list"); !strings.Contains(got, "--portable script list") && !strings.Contains(got, "cortex-portable script list") {
+		t.Errorf("portable mode: scriptCmd = %q", got)
+	}
+}

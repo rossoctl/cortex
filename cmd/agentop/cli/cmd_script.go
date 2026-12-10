@@ -136,7 +136,7 @@ func scriptFlags(name string, args []string, stdout, stderr io.Writer, wantName 
 	}
 	if wantName != (len(pos) == 1) || len(pos) > 1 {
 		if wantName {
-			fmt.Fprintf(stderr, "cortex script %s: want one name: cortex script %s <name>\n", name, name)
+			fmt.Fprintf(stderr, "cortex script %s: want one name: %s\n", name, scriptCmd(name+" <name>"))
 		} else {
 			fmt.Fprintf(stderr, "cortex script %s: takes no arguments\n", name)
 		}
@@ -162,6 +162,16 @@ func loadScriptTarget(cfgPath string) (scriptTarget, error) {
 		t.apiURL = dialURL(cfg.Listener.SessionAPIAddr)
 	}
 	return t, nil
+}
+
+// scriptCmd is a script command line for the user to run: `cortex script ARGS`, or in
+// portable mode `cortex --portable script ARGS` (spelled as the binary is named), so a hint
+// keeps the user in this directory's plugins folder. Unchanged with portable mode off.
+func scriptCmd(args string) string {
+	if portableReq.On {
+		return portableSpell("cortex --portable script " + args)
+	}
+	return "cortex script " + args
 }
 
 // scriptRoot is the folder script plugins are copied into: ~/.cortex/plugins, or in portable
@@ -633,7 +643,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			return fail("%s already exists and was not written by install (%s); move it out first",
 				homeTilde(dir), strings.Join(unrecorded(dir, installRecord{}), ", "))
 		}
-		return fail("%s holds files that were edited since it was installed; run `cortex script remove %s` first", homeTilde(dir), e.Name)
+		return fail("%s holds files that were edited since it was installed; run `%s` first", homeTilde(dir), scriptCmd("remove "+e.Name))
 	}
 	old, hadFolder, accounted := folderRecord(dir, e)
 	if !accounted {
@@ -672,7 +682,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			undoFiles()
 			return fail("Cortex did not take the slot, so %s was put back as it was:\n  %s", homeTilde(t.path), res.ReloadError)
 		case edit.WriteReloadTimedOut:
-			fmt.Fprintf(stdout, "Added the slot, but Cortex has not reported the reload yet; check with `cortex script list`.\n")
+			fmt.Fprintf(stdout, "Added the slot, but Cortex has not reported the reload yet; check with `%s`.\n", scriptCmd("list"))
 			return 0
 		}
 		addedSlot = res.Outcome != edit.WriteUnchanged
