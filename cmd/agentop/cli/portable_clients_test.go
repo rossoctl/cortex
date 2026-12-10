@@ -266,6 +266,8 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"report", nil, true},
 		{"report", []string{"sessions", "--columns", "list"}, true},
 		{"report", []string{"events", "--columns=list"}, true},
+		{"report", []string{"sessions", "--columns=list", "--columns=TOKENS"}, false},
+		{"report", []string{"sessions", "--columns", "TOKENS", "--columns", "list"}, true},
 		{"report", []string{"sessions"}, false},
 		{"report", []string{"events", "--session", "s1"}, false},
 		{"report", []string{"sessions", "--columns", "TOKENS,COST"}, false},

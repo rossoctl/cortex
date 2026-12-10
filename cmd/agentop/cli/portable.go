@@ -236,16 +236,22 @@ func portableLocalAction(cmd string, args []string) bool {
 		if action != "sessions" && action != "events" {
 			return true // help, the usage, or report's own error for an unknown action
 		}
+		// The LAST --columns decides, as the flag parser's does (CodeRabbit on #2478):
+		// `--columns=list --columns=TOKENS` fetches, so it needs a Cortex.
+		columns := ""
 		for i, a := range args {
 			if a == "--" {
 				break
 			}
 			switch {
-			case a == "--columns=list" || a == "-columns=list":
-				return true
-			case (a == "--columns" || a == "-columns") && i+1 < len(args) && args[i+1] == "list":
-				return true
+			case strings.HasPrefix(a, "--columns=") || strings.HasPrefix(a, "-columns="):
+				_, columns, _ = strings.Cut(a, "=")
+			case (a == "--columns" || a == "-columns") && i+1 < len(args):
+				columns = args[i+1]
 			}
+		}
+		if columns == "list" {
+			return true
 		}
 	}
 	return false
