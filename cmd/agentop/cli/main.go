@@ -950,11 +950,13 @@ func observeRunOptions(f observeFlags, endpoint, local string, localUp bool, pre
 //   - LocalConfigPath and LocalStatsURL are an INSTALL's config and stats server
 //     (localEditTargets reads ~/.cortex/config.yaml), so `e` would edit and reload the
 //     install's pipeline while the screen showed the portable instance's sessions.
-//     Cleared, the viewer does not offer the edit at all.
-//   - `y` writes the focused event to ~/.cortex/agentop-events. That writer is inside
-//     the TUI rather than passed in, so NoYank turns it off by name.
-//   - `r` saves a session nickname to ~/.cortex/session-metadata.json, also from inside
-//     the TUI (saveNickname), so NoRename turns it off by name.
+//     Cleared; for this directory's own instance they are set again to ITS config and
+//     stats server, once that answers, so `e` edits ./.cortex-portable/config.yaml.
+//   - `y` writes the focused event to ~/.cortex/agentop-events, and `r` saves a session
+//     nickname to ~/.cortex/session-metadata.json, both from inside the TUI. NoYank and
+//     NoRename turn them off by name; for this directory's own instance they are turned
+//     back on, and tui.SetStateDir makes them write inside ./.cortex-portable instead.
+//     A Cortex borrowed from elsewhere has no directory here, so all three stay off.
 func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	if !portableReq.On {
 		return

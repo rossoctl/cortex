@@ -456,3 +456,82 @@ func newTestDetailModel(t *testing.T) *model {
 	}
 	return m
 }
+
+// TestYankPortable_ChangesNothingAboveThePortableDirectory is clawgenti's must-fix on
+// #2477: in portable mode checkYankDir walked from $HOME to the portable directory and
+// chmodded every 0755 directory on the way, the user's own project folders included, and
+// for a directory outside $HOME it climbed through ".." (as root, to /). It now checks
+// from the portable directory down, so nothing above it changes, inside $HOME or outside.
+func TestYankPortable_ChangesNothingAboveThePortableDirectory(t *testing.T) {
+	t.Cleanup(func() { SetStateDir("") })
+	for _, c := range []struct {
+		name  string
+		under func(base string) string // where the project sits
+	}{
+		{"outside $HOME", func(base string) string { return filepath.Join(base, "srv", "proj") }},
+		{"under $HOME", func(base string) string { return filepath.Join(base, "home", "u", "work", "proj") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			home := filepath.Join(base, "home", "u")
+			proj := c.under(base)
+			pdir := filepath.Join(proj, ".cortex-portable")
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(pdir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Every directory above the portable one is an ordinary 0755 directory.
+			var above []string
+			for d := proj; d != filepath.Dir(base); d = filepath.Dir(d) {
+				if err := os.Chmod(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				above = append(above, d)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			SetStateDir(pdir)
+
+			path, err := yankEventToFile(sampleEvent())
+			if err != nil {
+				t.Fatalf("yank in portable mode: %v", err)
+			}
+			if !strings.HasPrefix(path, pdir+string(filepath.Separator)) {
+				t.Errorf("yanked to %s, outside the portable directory %s", path, pdir)
+			}
+			for _, d := range above {
+				fi, err := os.Stat(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := fi.Mode().Perm(); got != 0o755 {
+					t.Errorf("%s went from 0755 to %v: the yank changed a directory above the portable one", d, got)
+				}
+			}
+		})
+	}
+}
+
+// TestSetStateDir_HelpNamesWhereYWrites: the help overlay's `y` line names the portable
+// directory once SetStateDir points there, and ~/.cortex again after (clawgenti on #2477).
+func TestSetStateDir_HelpNamesWhereYWrites(t *testing.T) {
+	t.Cleanup(func() { SetStateDir("") })
+	desc := func() string {
+		for _, b := range paneKeys[paneDetail].bindings {
+			if b.keys == "y" {
+				return b.desc
+			}
+		}
+		return ""
+	}
+	SetStateDir("/work/.cortex-portable")
+	if got := desc(); !strings.Contains(got, filepath.Join("/work/.cortex-portable", "agentop-events")) {
+		t.Errorf("portable: y's help reads %q", got)
+	}
+	SetStateDir("")
+	if got := desc(); got != yankHelpText {
+		t.Errorf("after SetStateDir(\"\"): y's help reads %q, want %q", got, yankHelpText)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // routerName is the inference-router plugin's registered name: the outbound entry
@@ -105,7 +106,7 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "":
 		return serverList(args, stdout, stderr)
 	case "help":
-		fmt.Fprint(stdout, serverUsage)
+		fmt.Fprint(stdout, portableServerUsage())
 		return 0
 	case "add":
 		return serverAdd(args, stdin, stdout, stderr)
@@ -136,7 +137,7 @@ func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (
 	for {
 		if err := flags.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				fmt.Fprint(stdout, serverUsage)
+				fmt.Fprint(stdout, portableServerUsage())
 				return nil, 0, false
 			}
 			fmt.Fprint(stderr, serverUsage)
@@ -161,6 +162,17 @@ func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (
 // Not localEditTargets, which it otherwise mirrors: that returns no path at all when
 // the proxy is down, and a write with no proxy running is still worth making, since
 // it applies at the next start. And --config names a file localEditTargets cannot.
+// portableServerUsage is serverUsage, with a first paragraph in portable mode saying where
+// the changes go instead of ~/.cortex (clawgenti on #2477).
+func portableServerUsage() string {
+	if !portableReq.On {
+		return serverUsage
+	}
+	return portableSpell("In portable mode (cortex --portable server): every change is written to this\n"+
+		"directory's ./"+portable.DirName+"/config.yaml, or to --config PATH, and the portable\n"+
+		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") + serverUsage
+}
+
 func serverTarget(configPath string) (cfg *config.Config, path, statsURL string, err error) {
 	if configPath == "" && portableReq.On {
 		// Portable mode: this directory's own config, which its proxy watches and reloads

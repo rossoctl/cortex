@@ -293,6 +293,11 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"norecord", []string{"help"}, false},
 		{"export", []string{"help"}, false},
 		{"import", []string{"help"}, false},
+		// server --config names its file, so it needs no Cortex (clawgenti on #2477).
+		{"server", []string{"--config", "./x.yaml"}, true},
+		{"server", []string{"list", "--config=./x.yaml"}, true},
+		{"server", []string{"--config="}, false},
+		{"server", nil, false},
 	} {
 		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
 			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
@@ -399,8 +404,10 @@ func TestPortableOwnDir_OnlyThisDirectorysOwnInstance(t *testing.T) {
 // lists from. Unchanged (~/.cortex) with portable mode off and for a borrowed install; this
 // directory's .cortex-portable for its own Cortex (#2474).
 func TestPortableExportListFolder(t *testing.T) {
-	prevReq, prevOwn, prevInstall := portableReq, portableOwnDir, portableBorrowedInstall
-	t.Cleanup(func() { portableReq, portableOwnDir, portableBorrowedInstall = prevReq, prevOwn, prevInstall })
+	prevReq, prevOwn, prevInstall, prevResolved := portableReq, portableOwnDir, portableBorrowedInstall, portableResolved
+	t.Cleanup(func() {
+		portableReq, portableOwnDir, portableBorrowedInstall, portableResolved = prevReq, prevOwn, prevInstall, prevResolved
+	})
 	own := func(ok bool) func() (portable.Paths, bool) {
 		return func() (portable.Paths, bool) { return portable.Paths{}, ok }
 	}
@@ -418,9 +425,30 @@ func TestPortableExportListFolder(t *testing.T) {
 	}
 	for _, c := range cases {
 		portableReq, portableBorrowedInstall, portableOwnDir = portable.Request{On: c.on}, c.install, own(c.ownDir)
+		portableResolved = &portable.Ports{}
 		got, ok := portableExportListFolder()
 		if got != c.want || ok != c.wantPortable {
 			t.Errorf("%s: portableExportListFolder() = %q, %v; want %q, %v", c.name, got, ok, c.want, c.wantPortable)
 		}
+	}
+	// --endpoint: Main resolved no instance, and the proxy named may read ~/.cortex.
+	portableReq, portableBorrowedInstall, portableOwnDir, portableResolved = portable.Request{On: true}, false, own(false), nil
+	if got, ok := portableExportListFolder(); ok {
+		t.Errorf("with --endpoint (no instance resolved): portableExportListFolder() = %q, want the install's wording", got)
+	}
+}
+
+// TestPortableServerUsage: server --help says where portable mode writes (clawgenti on #2477),
+// and is the install's text, unchanged, with portable mode off.
+func TestPortableServerUsage(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if got := portableServerUsage(); got != serverUsage {
+		t.Error("portable mode off: server's usage changed")
+	}
+	portableReq = portable.Request{On: true}
+	if got := portableServerUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") || !strings.HasSuffix(got, serverUsage) {
+		t.Errorf("portable mode: server's usage does not say it writes ./%s/config.yaml:\n%s", portable.DirName, got)
 	}
 }

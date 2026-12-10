@@ -353,7 +353,9 @@ func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups [
 // with portable mode off, and for an installed Cortex borrowed in portable mode, which still
 // reads ~/.cortex.
 func portableExportListFolder() (string, bool) {
-	if !portableReq.On || portableBorrowedInstall {
+	// With --endpoint Main resolves no instance: the proxy named may be an install's or a
+	// cluster's, which reads ~/.cortex, so its wording stays (clawgenti on #2477).
+	if !portableReq.On || portableBorrowedInstall || portableResolved == nil {
 		return "", false
 	}
 	if _, own := portableOwnDir(); own {

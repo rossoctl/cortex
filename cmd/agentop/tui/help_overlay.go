@@ -329,7 +329,7 @@ var paneKeys = map[paneID]keyGroup{
 			{"↑↓ / jk", "move the cursor"},
 			{"↵", "open or close the fold at the cursor"},
 			{"tab", "jump to the other half: request or response"},
-			{"y", "yank the half the cursor is in to ~/.cortex/agentop-events"},
+			{"y", yankHelpText},
 			{"esc / ← / h", "back to events"},
 		},
 	},

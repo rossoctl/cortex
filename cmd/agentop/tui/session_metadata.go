@@ -48,7 +48,28 @@ var stateDir string
 // SetStateDir makes the viewer keep its files in dir instead of ~/.cortex. Portable mode
 // sets it to the portable directory, so `r` and `y` write there and nowhere else (#2474).
 // Call it before Run; "" restores ~/.cortex.
-func SetStateDir(dir string) { stateDir = dir }
+func SetStateDir(dir string) {
+	stateDir = dir
+	setYankHelp()
+}
+
+// yankHelpText is the help overlay's line for `y`: where it writes.
+const yankHelpText = "yank the half the cursor is in to ~/.cortex/agentop-events"
+
+// setYankHelp makes the help overlay's `y` line name where it writes now: ~/.cortex, or the
+// portable directory SetStateDir named (clawgenti on #2477).
+func setYankHelp() {
+	g := paneKeys[paneDetail]
+	for i, b := range g.bindings {
+		if b.keys != "y" {
+			continue
+		}
+		g.bindings[i].desc = yankHelpText
+		if stateDir != "" {
+			g.bindings[i].desc = "yank the half the cursor is in to " + filepath.Join(stateDir, portable.EventsDirRel)
+		}
+	}
+}
 
 // LoadSessionMetadata reads the harvested titles, degrading to none rather than
 // failing.

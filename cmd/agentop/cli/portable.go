@@ -230,6 +230,10 @@ func portableLocalAction(cmd string, args []string) bool {
 	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
 	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
 	switch cmd {
+	case "server":
+		// --config names the file to read or change, so no Cortex is needed to find it
+		// (clawgenti on #2477): a change with no proxy running still applies at its next start.
+		return portableNamesConfig(args)
 	case "pipeline":
 		return action != "get" // help, or pipeline's usage
 	case "report":
@@ -251,6 +255,24 @@ func portableLocalAction(cmd string, args []string) bool {
 			}
 		}
 		if columns == "list" {
+			return true
+		}
+	}
+	return false
+}
+
+// portableNamesConfig reports whether args give server a non-empty --config.
+func portableNamesConfig(args []string) bool {
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		switch {
+		case strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config="):
+			if _, v, _ := strings.Cut(a, "="); strings.TrimSpace(v) != "" {
+				return true
+			}
+		case (a == "--config" || a == "-config") && i+1 < len(args) && strings.TrimSpace(args[i+1]) != "":
 			return true
 		}
 	}
