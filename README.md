@@ -54,12 +54,13 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
 
 ## Beyond the laptop
 
-The same binary runs as a Kubernetes sidecar: a verifiable identity per workload, the
-right credentials for each downstream call (**AuthBridge**), guardrails, egress control
-and spend caps. Start with [Running Cortex in Kubernetes](./docs/kubernetes.md).
+In a cluster, the same binary runs as a Kubernetes sidecar: a verifiable identity
+per workload, the right credentials for each downstream call (**AuthBridge**),
+guardrails, egress control and spend caps. Start with
+[Running Cortex in Kubernetes](./docs/kubernetes.md).
 
-The same binary also runs on a remote machine — a VM, a home server, a pod — with
-`cortex observe` connecting over an encrypted tunnel. See
+On a remote machine — a VM, a home server, a pod — it is the same process, and
+`cortex observe` connects over an encrypted tunnel. See
 [Running Cortex on a remote machine](./docs/remote.md).
 
 ## Learn more
