@@ -1,7 +1,8 @@
 # Cortex
 
-**See and cut what your coding agent spends.** Every model call, tool call and dollar,
-live, with a smaller context and a warm cache by default.
+**See and cut what your coding agents spend.** Every model call, tool call and
+dollar, live, with a smaller context and a warm cache by default. See why a turn
+was slow, and run any agent on any server. It runs on your machine, on your keys.
 
 Claude Code · OpenCode · Codex · IBM Bob · Pi · any other agent.
 One binary on macOS, Linux or Windows (preview). No Kubernetes, no account.
@@ -36,24 +37,6 @@ cortex observe                          # in another terminal: watch it live
 
 To try Cortex without installing anything — one binary, one directory, nothing
 in `$HOME` — see [Portable mode](./docs/portable.md).
-
-## What you can do with it
-
-The viewer tour is in [Using cortex](./docs/using-cortex.md); the plugins that
-shrink the context are in the [plugin catalog](./docs/plugin-catalog.md#plugins-on-a-laptop).
-
-**Know where a slow turn went.** Model, tool, subagent, retry, or waiting on
-you — the timeline shows which.
-
-**Run any agent on any server.** A team gateway, a provider API or a local
-model, without touching the agent's settings.
-[Inference servers](./docs/inference-servers.md).
-
-**Bring your history.** `cortex import` adds the sessions and cost from before
-Cortex was installed.
-
-**Nothing leaves your machine except what you allow.**
-[Your data](./docs/your-data.md).
 
 ## How it works
 
