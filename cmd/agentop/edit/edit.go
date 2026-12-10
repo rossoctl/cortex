@@ -2,6 +2,7 @@ package edit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -239,6 +240,16 @@ func createTemp(pattern string) (*os.File, error) {
 	if tempDir != "" {
 		if err := os.MkdirAll(tempDir, 0o700); err != nil {
 			return nil, err
+		}
+		// Not through a symlink, as y (checkYankDir) and r (checkStateDirLinks) refuse one:
+		// MkdirAll accepts a link to a directory, and the kept copy would land wherever it
+		// points (clawgenti on #2477).
+		fi, err := os.Lstat(tempDir)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; refusing to write the pipeline through it", tempDir)
 		}
 	}
 	return os.CreateTemp(tempDir, pattern)
