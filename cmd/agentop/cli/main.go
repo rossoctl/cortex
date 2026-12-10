@@ -966,6 +966,18 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
 	opts.NoYank = portableNoYank
 	opts.NoRename = portableNoRename
+	// This directory's own portable Cortex: `r`, `y` and the pipeline edit (`e`) work on
+	// files inside ./.cortex-portable instead of ~/.cortex (#2474). A Cortex borrowed
+	// from elsewhere has no directory here to write into, so they stay off for it.
+	p, ok := portableOwnDir()
+	if !ok {
+		return
+	}
+	tui.SetStateDir(p.Dir)
+	opts.NoYank, opts.NoRename = "", ""
+	if stats := portableStatsURL(); localStatsUp(strings.TrimSuffix(stats, "/")) {
+		opts.LocalConfigPath, opts.LocalStatsURL = p.Config, strings.TrimSuffix(stats, "/")
+	}
 }
 
 // updateNoticeInputs gives the update status file and whether the service unit

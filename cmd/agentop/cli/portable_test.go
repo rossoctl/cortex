@@ -159,7 +159,7 @@ func TestPortableIntercept_TheEnvironmentAloneTurnsItOn(t *testing.T) {
 // through: `--portable setup` would install a service and edit agent settings files, and
 // the quiet version of that failure is worse than an error.
 func TestPortableUnsupported_NamesTheCommandAndTheAlternative(t *testing.T) {
-	for _, name := range []string{"setup", "doctor", "uninstall", "service", "configure", "script", "claude-code", "server", "tools"} {
+	for _, name := range []string{"setup", "doctor", "uninstall", "service", "configure", "script", "claude-code", "experimental"} {
 		if !portableRefusesCommand(name) {
 			t.Errorf("portable mode lets %q through to the install", name)
 		}

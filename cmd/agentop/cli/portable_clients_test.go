@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
+	"github.com/rossoctl/cortex/cmd/agentop/tui"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -80,6 +82,10 @@ var portableClientCases = map[string][]string{
 	"pricing":  nil,
 	"pipeline": {"get"},
 	"import":   {"--dry-run"},
+	// With no action server lists the servers in the config, and checks that the proxy which
+	// reloads it is up: a request to the stats port.
+	"server":         nil,
+	"export-content": {"--list"},
 }
 
 // portableClientExempt are the commands in portableWorks the test cannot run, and why.
@@ -87,6 +93,8 @@ var portableClientExempt = map[string]string{
 	"observe": "a full-screen viewer; its endpoint is portableObserveLocal, and " +
 		"TestPortableObserve_TheViewerGetsNothingThatWritesHome holds what it may write",
 	"update": "talks to GitHub's release API, not to a running Cortex",
+	"tools": "reads agents' logs and talks to no Cortex; --write takes the config to change " +
+		"as an argument, so it never picks the install's by itself",
 }
 
 // TestPortableWorks_ClientsReachThePortableCortexNotTheInstall is #2474's guard, and the
@@ -159,6 +167,12 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Its config, which server reads and changes in portable mode.
+	pcfg := fmt.Sprintf("listener:\n  session_api_addr: %s\nstats:\n  address: %s\n",
+		portable.Addr(ports.SessionAPI), portable.Addr(ports.Stats))
+	if err := os.WriteFile(p.Config, []byte(pcfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	names := make([]string, 0, len(portableClientCases))
 	for name := range portableClientCases {
@@ -197,7 +211,7 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 	// pricing and exec keep their fixed default, the install's stats port. Without this, an
 	// install config that failed to load would also pass every case above for the wrong
 	// reason.
-	installReaders := []string{"cost", "export", "import", "norecord", "pipeline", "report"}
+	installReaders := []string{"cost", "export", "export-content", "import", "norecord", "pipeline", "report", "server"}
 	for _, name := range names {
 		args := portableClientCases[name]
 		t.Run("portable mode off: "+name, func(t *testing.T) {
@@ -209,10 +223,9 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 						name, role, got)
 				}
 			}
-			got := install["session API"].take()
-			install["stats"].take()
+			got := append(install["session API"].take(), install["stats"].take()...)
 			if slices.Contains(installReaders, name) && len(got) == 0 {
-				t.Errorf("`cortex %s` with portable mode off did not reach the install's session API, "+
+				t.Errorf("`cortex %s` with portable mode off did not reach the install's Cortex, "+
 					"as it did before this change", name)
 			}
 		})
@@ -283,6 +296,131 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 	} {
 		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
 			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
+		}
+	}
+}
+
+// TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside is #2474's stage 3 for the viewer.
+// With THIS directory's portable Cortex, `r` and `y` are on and write inside
+// ./.cortex-portable, and `e` edits its config once its stats server answers. With a Cortex
+// borrowed from elsewhere there is no directory here to write into, so all three stay off.
+func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
+	prevReq, prevOwn, prevResolved := portableReq, portableOwnDir, portableResolved
+	t.Cleanup(func() {
+		portableReq, portableOwnDir, portableResolved = prevReq, prevOwn, prevResolved
+		tui.SetStateDir("")
+	})
+	portableReq = portable.Request{On: true}
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+
+	t.Run("borrowed: r, y and e stay off", func(t *testing.T) {
+		tui.SetStateDir("")
+		portableOwnDir = func() (portable.Paths, bool) { return portable.Paths{}, false }
+		var opts tui.RunOptions
+		portableObserveOptions(&opts, false)
+		if opts.NoYank == "" || opts.NoRename == "" || opts.LocalConfigPath != "" {
+			t.Errorf("a borrowed Cortex left y, r or e on: %+v", opts)
+		}
+		if got, _ := tui.SessionMetadataPath(); strings.HasPrefix(got, p.Dir) {
+			t.Errorf("nicknames would be written to %s for a borrowed Cortex", got)
+		}
+	})
+
+	t.Run("own: r and y write inside, e waits for the proxy", func(t *testing.T) {
+		portableOwnDir = func() (portable.Paths, bool) { return p, true }
+		portableResolved = &portable.Ports{Stats: 1} // nothing answers: e stays off
+		var opts tui.RunOptions
+		portableObserveOptions(&opts, false)
+		if opts.NoYank != "" || opts.NoRename != "" {
+			t.Errorf("this directory's Cortex left y or r off: %q %q", opts.NoYank, opts.NoRename)
+		}
+		if got, _ := tui.SessionMetadataPath(); got != p.SessionMetadata {
+			t.Errorf("nicknames go to %q, want %q, inside the portable directory", got, p.SessionMetadata)
+		}
+		if opts.LocalConfigPath != "" {
+			t.Errorf("e offered with no proxy answering: %q", opts.LocalConfigPath)
+		}
+	})
+
+	t.Run("own, proxy up: e edits this directory's config", func(t *testing.T) {
+		l, err := net.Listen("tcp", portable.Addr(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { //nolint:gosec // a test server
+			_, _ = w.Write([]byte(`{"reloads_ok":0}`))
+		})}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		portableOwnDir = func() (portable.Paths, bool) { return p, true }
+		portableResolved = &portable.Ports{Stats: l.Addr().(*net.TCPAddr).Port}
+		var opts tui.RunOptions
+		portableObserveOptions(&opts, false)
+		if opts.LocalConfigPath != p.Config {
+			t.Errorf("e edits %q, want this directory's config %q", opts.LocalConfigPath, p.Config)
+		}
+	})
+}
+
+// TestPortableOwnDir_OnlyThisDirectorysOwnInstance: a borrowed Cortex, or none resolved, is
+// not this directory's, and neither is a directory without a readable descriptor.
+func TestPortableOwnDir_OnlyThisDirectorysOwnInstance(t *testing.T) {
+	prevResolved, prevBorrowed := portableResolved, portableBorrowed
+	t.Cleanup(func() { portableResolved, portableBorrowed = prevResolved, prevBorrowed })
+	run := t.TempDir()
+	t.Chdir(run)
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+
+	portableResolved, portableBorrowed = &portable.Ports{}, ""
+	if _, ok := portableOwnDir(); ok {
+		t.Error("a directory with no descriptor counted as this directory's own instance")
+	}
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := portable.Descriptor{Dir: p.Dir, Schema: portable.Schema}.Marshal()
+	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := portableOwnDir(); !ok || got.Dir != p.Dir {
+		t.Errorf("portableOwnDir() = %+v, %v; want this directory's", got, ok)
+	}
+	portableBorrowed = "using the portable Cortex at ..."
+	if _, ok := portableOwnDir(); ok {
+		t.Error("a borrowed Cortex counted as this directory's own")
+	}
+	portableResolved, portableBorrowed = nil, ""
+	if _, ok := portableOwnDir(); ok {
+		t.Error("no resolved instance counted as this directory's own")
+	}
+}
+
+// TestPortableExportListFolder: the export's hints name the folder the Cortex in use reads its
+// lists from. Unchanged (~/.cortex) with portable mode off and for a borrowed install; this
+// directory's .cortex-portable for its own Cortex (#2474).
+func TestPortableExportListFolder(t *testing.T) {
+	prevReq, prevOwn, prevInstall := portableReq, portableOwnDir, portableBorrowedInstall
+	t.Cleanup(func() { portableReq, portableOwnDir, portableBorrowedInstall = prevReq, prevOwn, prevInstall })
+	own := func(ok bool) func() (portable.Paths, bool) {
+		return func() (portable.Paths, bool) { return portable.Paths{}, ok }
+	}
+	cases := []struct {
+		name         string
+		on, install  bool
+		ownDir       bool
+		want         string
+		wantPortable bool
+	}{
+		{"portable mode off", false, false, false, "", false},
+		{"a borrowed install", true, true, false, "", false},
+		{"this directory's Cortex", true, false, true, "./" + portable.DirName, true},
+		{"a portable Cortex elsewhere", true, false, false, "the " + portable.DirName + " folder of the portable Cortex in use", true},
+	}
+	for _, c := range cases {
+		portableReq, portableBorrowedInstall, portableOwnDir = portable.Request{On: c.on}, c.install, own(c.ownDir)
+		got, ok := portableExportListFolder()
+		if got != c.want || ok != c.wantPortable {
+			t.Errorf("%s: portableExportListFolder() = %q, %v; want %q, %v", c.name, got, ok, c.want, c.wantPortable)
 		}
 	}
 }

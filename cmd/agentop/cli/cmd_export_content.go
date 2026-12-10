@@ -18,6 +18,7 @@ import (
 
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/cmd/agentop/exportpick"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // runExportContent is `cortex export-content`: one session's model calls WITH THEIR CONTENT, as
@@ -336,13 +337,34 @@ func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups [
 		// Cortex reads the list, from the ~/.cortex of the account it runs as, which need not be
 		// this command's: a path from this account's home would name a file Cortex never reads.
 		clientHint = exportpick.ClientHint()
+		if folder, ok := portableExportListFolder(); ok {
+			clientHint = exportpick.ClientHintIn(folder)
+		}
 	}
-	return exportpick.Build(list.Sessions, labels, home), exportpick.ChecksOff(labels.MarkerCheck, labels.ClientCheck), clientHint, nil
+	checksOff = exportpick.ChecksOff(labels.MarkerCheck, labels.ClientCheck)
+	if folder, ok := portableExportListFolder(); ok {
+		checksOff = exportpick.ChecksOffIn(labels.MarkerCheck, labels.ClientCheck, folder)
+	}
+	return exportpick.Build(list.Sessions, labels, home), checksOff, clientHint, nil
+}
+
+// portableExportListFolder is where the Cortex in use reads the export lists from, when that
+// is not ~/.cortex: a portable Cortex reads them from its own directory (#2474). ok is false
+// with portable mode off, and for an installed Cortex borrowed in portable mode, which still
+// reads ~/.cortex.
+func portableExportListFolder() (string, bool) {
+	if !portableReq.On || portableBorrowedInstall {
+		return "", false
+	}
+	if _, own := portableOwnDir(); own {
+		return "./" + portable.DirName, true
+	}
+	return "the " + portable.DirName + " folder of the portable Cortex in use", true
 }
 
 // exportEndpoint finds the local proxy when --endpoint is not given. A var so tests can watch
 // how often it is asked.
-var exportEndpoint = localSessionEndpoint
+var exportEndpoint = clientSessionEndpoint
 
 // chooseOnTerminal reports whether --choose can draw its screen: stdin and stderr are terminals.
 // A var so tests can say yes.

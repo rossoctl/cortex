@@ -357,7 +357,8 @@ func TestListing_MatchesThePathsThatAreDerived(t *testing.T) {
 	p := PathsFor(dir)
 	derived := map[string]bool{}
 	for _, q := range []string{p.Config, p.CADir, p.Sessions, p.Cost, p.StateDB,
-		p.StateDBWAL, p.StateDBSHM, p.Descriptor, p.PID, p.Stamp, p.GitIgnore} {
+		p.StateDBWAL, p.StateDBSHM, p.Descriptor, p.PID, p.Stamp, p.GitIgnore,
+		p.SessionMetadata, p.Events} {
 		rel, err := filepath.Rel(dir, q)
 		if err != nil {
 			t.Fatalf("Rel(%q): %v", q, err)

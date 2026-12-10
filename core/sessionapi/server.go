@@ -177,6 +177,14 @@ func WithCostLedger(l *ledger.Writer) Option {
 	return func(s *Server) { s.ledger = l }
 }
 
+// WithExportListDir reads the content export's lists (redact-names.txt, redact-hosts.txt,
+// redact-terms.txt, the markers and clients lists) from dir instead of ~/.cortex. A portable
+// proxy passes its own directory, so it reads nothing under an install's ~/.cortex (#2474).
+// "" keeps the default.
+func WithExportListDir(dir string) Option {
+	return func(s *Server) { s.exportIdentity.ListDir = dir }
+}
+
 // WithArchive lets the session API serve history from the session archive: pages read on past
 // the store's resident events, a single event can be found on disk, and ?archived=true lists
 // sessions the store no longer holds. nil is today's behaviour exactly.

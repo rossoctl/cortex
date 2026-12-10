@@ -21,6 +21,10 @@ type Paths struct {
 	PID        string
 	Stamp      string
 	GitIgnore  string
+	// SessionMetadata and Events are the viewer's own files (SessionMetadataFile,
+	// EventsDirRel), written only by `r` and `y` in `cortex --portable observe`.
+	SessionMetadata string
+	Events          string
 }
 
 // PathsFor derives every path from an ABSOLUTE directory. Absolute because core refuses
@@ -43,6 +47,9 @@ func PathsFor(dir string) Paths {
 		PID:        j(PIDFile),
 		Stamp:      j(UpdateStampFile),
 		GitIgnore:  j(GitIgnoreFile),
+
+		SessionMetadata: j(SessionMetadataFile),
+		Events:          j(EventsDirRel),
 	}
 }
 

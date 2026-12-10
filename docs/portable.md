@@ -71,10 +71,26 @@ installed one:
 "$CORTEX" --portable pricing            # the rates it charges with
 "$CORTEX" --portable pipeline get       # the plugins it runs, in order
 "$CORTEX" --portable import             # import agent transcripts into it
+"$CORTEX" --portable export-content --list   # sessions to export with their content
 ```
 
-Commands that manage or change an installed Cortex under `~/.cortex`, such as `setup`,
-`doctor`, `service`, `configure` and `server`, are refused in portable mode
+**Change it.** These change files inside `./.cortex-portable/` only, and the running
+proxy reloads them:
+
+```sh
+"$CORTEX" --portable server             # the inference servers; add, use, remove (--help)
+"$CORTEX" --portable tools scan --write .cortex-portable/config.yaml   # trim unused tools
+```
+
+In `"$CORTEX" --portable observe`, `e` edits the pipeline in `.cortex-portable/config.yaml`,
+`r` names a session (`session-metadata.json`) and `y` saves an event to a file
+(`agentop-events/`), all inside `.cortex-portable/`. With a Cortex borrowed from another
+directory (see below) they stay off: there is no portable directory here to write to. The
+content export reads its redaction lists (`redact-names.txt` and the others) from
+`.cortex-portable/` instead of `~/.cortex`.
+
+Commands that manage an installed Cortex under `~/.cortex`, such as `setup`, `doctor`,
+`service` and `configure`, are refused in portable mode
 ([#2474](https://github.com/rossoctl/cortex/issues/2474) tracks the rest).
 
 **From another directory, or from a sandbox.** `exec`, `observe` and the commands above

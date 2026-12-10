@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/observe/claude"
+	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/session"
 )
 
@@ -29,8 +31,24 @@ type SessionMetadata = claude.SessionMetadata
 // spelling; a const cannot be aliased.
 const SessionMetadataRel = claude.SessionMetadataRel
 
-// SessionMetadataPath returns ~/.cortex/session-metadata.json.
-func SessionMetadataPath() (string, error) { return claude.SessionMetadataPath() }
+// SessionMetadataPath returns ~/.cortex/session-metadata.json, or session-metadata.json in
+// the directory SetStateDir named.
+func SessionMetadataPath() (string, error) {
+	if stateDir != "" {
+		return filepath.Join(stateDir, portable.SessionMetadataFile), nil
+	}
+	return claude.SessionMetadataPath()
+}
+
+// stateDir is the directory the viewer keeps its own files in, in place of ~/.cortex: the
+// session nicknames `r` saves (session-metadata.json) and the events `y` yanks
+// (agentop-events/). "" means ~/.cortex.
+var stateDir string
+
+// SetStateDir makes the viewer keep its files in dir instead of ~/.cortex. Portable mode
+// sets it to the portable directory, so `r` and `y` write there and nowhere else (#2474).
+// Call it before Run; "" restores ~/.cortex.
+func SetStateDir(dir string) { stateDir = dir }
 
 // LoadSessionMetadata reads the harvested titles, degrading to none rather than
 // failing.

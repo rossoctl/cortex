@@ -17,6 +17,7 @@ import (
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/portable/embedca"
+	"github.com/rossoctl/cortex/core/sessionapi"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 
@@ -419,4 +420,15 @@ func portableCASource(caDir string, now time.Time) (tlsbridge.CASource, error) {
 		return nil, err
 	}
 	return src, nil
+}
+
+// portableSessionAPIOptions are the session API's options for a portable proxy: the content
+// export reads its lists (redact-names.txt and the rest) from the portable directory, not from
+// ~/.cortex, so a portable run reads nothing of an install's (#2474). None when portable mode
+// is off: an installed or in-cluster proxy keeps the default, ~/.cortex.
+func portableSessionAPIOptions(on bool, p portable.Paths) []sessionapi.Option {
+	if !on || p.Dir == "" {
+		return nil
+	}
+	return []sessionapi.Option{sessionapi.WithExportListDir(p.Dir)}
 }

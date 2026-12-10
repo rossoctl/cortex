@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // yankDirRel is the yank output directory, relative to the user's home. It
@@ -40,6 +41,11 @@ const yankDirRel = ".cortex/agentop-events"
 //
 // Still far shorter than where this started, and a location users already know.
 func yankDir() (string, error) {
+	if stateDir != "" {
+		// Portable mode (SetStateDir): inside the portable directory, which checkYankDir
+		// holds to the same rules as ~/.cortex/agentop-events.
+		return filepath.Join(stateDir, portable.EventsDirRel), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("cannot determine your home directory: %w", err)

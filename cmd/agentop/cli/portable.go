@@ -49,14 +49,14 @@ const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/se
 // outside the directory; TestPortableWorks_ClientsReachThePortableCortexNotTheInstall
 // fails for one that is added without a case proving it (#2474).
 var portableWorks = []string{"exec", "observe", "update", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import"}
+	"pipeline", "import", "server", "export-content", "tools"}
 
 // portableClients are the commands that talk to a running Cortex, so Main resolves the
 // portable instance for them before dispatching (portableResolvePorts) -- this
 // directory's, or one it borrows and names -- and they read it through
 // clientSessionEndpoint or portableOrDefaultStatsURL. env is `exec --print`.
 var portableClients = []string{"exec", "env", "observe", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import"}
+	"pipeline", "import", "server", "export-content"}
 
 // portableRefusesCommand reports whether portable mode refuses a command by name.
 //
@@ -278,6 +278,24 @@ func portableObserveLocal() string {
 // for portableObserveLocal's reason.
 func portableClientSessionAPI() string {
 	return strings.TrimSuffix(portableObserveLocal(), "/")
+}
+
+// portableOwnDir is this directory's portable directory, when the instance Main resolved
+// for the command is this directory's own: its files may then be written, the config
+// edited. ok is false when Main resolved none, or borrowed a Cortex that runs elsewhere
+// (portableBorrowed), whose directory is not this one.
+var portableOwnDir = func() (portable.Paths, bool) {
+	if portableResolved == nil || portableBorrowed != "" {
+		return portable.Paths{}, false
+	}
+	p, err := portableDir()
+	if err != nil {
+		return portable.Paths{}, false
+	}
+	if _, err := portable.ReadDescriptor(p.Descriptor); err != nil {
+		return portable.Paths{}, false
+	}
+	return p, true
 }
 
 // portableResolved is the block portableResolvePorts settled on for this command, or nil
@@ -973,6 +991,9 @@ Usage:
   cortex --portable pricing          the rates it charges with (--help)
   cortex --portable pipeline get     the plugins it runs, in order (--help)
   cortex --portable import           import agent transcripts into it (--help)
+  cortex --portable export-content   a session with its content, redacted (--help)
+  cortex --portable server           its inference servers: add, use, remove (--help)
+  cortex --portable tools scan       which tools agents use; --write CONFIG trims them
   cortex --portable update           replace this binary with a newer release (--help)
   cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
 
@@ -986,8 +1007,11 @@ an installed one, and say which; only a Cortex of this user's is used. When the 
 cannot read that Cortex's CA file, exec hands it a copy for its lifetime (the CA built into cortex, or
 else that Cortex's own), and env prints one the shell can keep.
 
-Commands that manage or edit an installed Cortex under ~/.cortex (setup, doctor, service,
-uninstall, configure, server, ...) are refused here; run them with cortex.
+server, observe's e, r and y, and the content export's redaction lists use files in
+./` + portable.DirName + `, not ~/.cortex.
+
+Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
+uninstall, configure, ...) are refused here; run them with cortex.
 `
 
 // portableHelpRequested reports whether args, as Main received them, ask for help in

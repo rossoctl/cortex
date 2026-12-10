@@ -47,7 +47,11 @@ func WriteList(w io.Writer, groups []Group) error {
 // ChecksOff names the content label checks that were off, for the picker's header and the
 // list's end; "" when both were on. The picker checks no gateway: that is left to whoever
 // consumes the export.
-func ChecksOff(marker, client bool) string {
+func ChecksOff(marker, client bool) string { return ChecksOffIn(marker, client, "~/.cortex") }
+
+// ChecksOffIn is ChecksOff naming folder as where the lists are read from: a portable Cortex
+// reads them from its own directory (#2474).
+func ChecksOffIn(marker, client bool, folder string) string {
 	var off []string
 	if !marker {
 		off = append(off, "marking")
@@ -58,5 +62,5 @@ func ChecksOff(marker, client bool) string {
 	if len(off) == 0 {
 		return ""
 	}
-	return "label checks off (no list in ~/.cortex): " + strings.Join(off, ", ")
+	return "label checks off (no list in " + folder + "): " + strings.Join(off, ", ")
 }

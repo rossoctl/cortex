@@ -162,6 +162,18 @@ func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (
 // the proxy is down, and a write with no proxy running is still worth making, since
 // it applies at the next start. And --config names a file localEditTargets cannot.
 func serverTarget(configPath string) (cfg *config.Config, path, statsURL string, err error) {
+	if configPath == "" && portableReq.On {
+		// Portable mode: this directory's own config, which its proxy watches and reloads
+		// (#2474). Never ~/.cortex/config.yaml, which would change an install from inside a
+		// portable directory; and not a borrowed Cortex's, whose directory is not this one.
+		own, ok := portableOwnDir()
+		if !ok {
+			return nil, "", "", errors.New(portableSpellf("no portable Cortex was started in this " +
+				"directory, so there is no config here to change. Start one with `cortex --portable`, " +
+				"or name a config with --config"))
+		}
+		configPath = own.Config
+	}
 	if configPath == "" {
 		cfg, path, err = localCortexConfig()
 		if errors.Is(err, fs.ErrNotExist) {
