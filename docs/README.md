@@ -22,6 +22,7 @@ holds the repo-level pieces; this file is the index.
 | Use a server whose protocol Cortex cannot translate to | [`translation-server.md`](translation-server.md) |
 | Change Cortex with a small Python or shell script | [`script-plugin.md`](script-plugin.md) |
 | Run Cortex on a remote machine | [`remote.md`](remote.md) |
+| Try Cortex without installing it, or keep it out of `$HOME` | [Portable mode](portable.md) |
 | Run your agent in a nono sandbox | [`nono-sandbox.md`](nono-sandbox.md) |
 | Run a portable Cortex and your agent in nono sandboxes | [`nono-sandbox-portable.md`](nono-sandbox-portable.md) |
 | Run Cortex with a DAM agent, in its VM, in its gateway, or both | [`dam.md`](dam.md) |

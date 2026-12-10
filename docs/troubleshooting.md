@@ -12,6 +12,11 @@ Exit status 1 means that there is something to fix.
 
 ## Install
 
+### Can't reach rossoctl.dev
+
+The same install script is [in this repo](https://raw.githubusercontent.com/rossoctl/cortex/main/scripts/install.sh).
+Download it and run it as you would the one served from rossoctl.dev.
+
 ### `cortex: command not found`
 
 The same answer covers `agentop: command not found`.
