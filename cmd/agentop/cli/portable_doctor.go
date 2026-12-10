@@ -83,7 +83,8 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 	case d.Dir != "" && filepath.Clean(d.Dir) != filepath.Clean(p.Dir):
 		ui.Fail("directory", "it was copied or moved from "+d.Dir+": its config still names that place, "+
 			"so a run here would write there")
-		ui.Remedy("fix: ", "delete "+p.Config+" and start it again, to write a config for this place")
+		ui.Remedy("fix: ", "delete "+p.Config+" and start it again, to write a config for this place. "+
+			"It keeps its port block; the servers, script slots and pipeline edits in that config are not kept")
 		// Stop here: the ports below come from the copied descriptor, so the checks would
 		// describe the original directory's proxy, not this one (clawgenti on #2478).
 		return true
@@ -110,8 +111,13 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 		}
 		ui.Fail("proxy", fmt.Sprintf("another Cortex holds ports %d-%d: its files are in %s, not %s",
 			ports.Base, ports.Health, other, p.Dir))
-		ui.Remedy("fix: ", "stop that one, or give this directory its own ports: delete "+p.Config+
-			" and start it with --portable-port-base N")
+		// Editing the listeners first: deleting the config also drops its servers, script
+		// slots and pipeline edits (clawgenti on #2478). setupPortable reads the block from
+		// the config, so the edited block is what the next start binds and records.
+		ui.Remedy("fix: ", "stop that one, or give this directory its own ports: change the five "+
+			"listener addresses in "+p.Config+" to another five consecutive ports, and start it again. "+
+			"(Deleting that file and starting with --portable-port-base N also works, but drops the "+
+			"servers, script slots and pipeline edits it holds.)")
 		failed = true
 	default:
 		running = true

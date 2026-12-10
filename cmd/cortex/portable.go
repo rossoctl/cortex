@@ -128,6 +128,14 @@ func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.P
 					ports.Base, p.Config, kept.Base, kept.Health, kept.Base, kept.Health, p.Config, ports.Base)
 			}
 			ports = kept
+		} else if !portsGiven && existing.portBase != 0 && portable.ValidPortBase(existing.portBase) == "" {
+			// NO CONFIG, BUT OURS: the remedy for a moved directory ("delete config.yaml and
+			// run again") left here, or the user deleted it to regenerate it. The descriptor
+			// still records the block this directory used, so a fresh config keeps it rather
+			// than fall back to 47800, which another portable directory may hold (clawgenti on
+			// #2478). --portable-port-base still decides when it is given: that is how a
+			// directory is moved to a new block.
+			ports = portable.PortsFrom(existing.portBase)
 		}
 	}
 
@@ -163,6 +171,8 @@ type portableDirStateResult struct {
 	// configWrittenFor is the directory the existing config's paths point at, from the
 	// descriptor. Different from Paths.Dir means the directory was copied or moved.
 	configWrittenFor string
+	// portBase is the block the descriptor records, 0 when there is none.
+	portBase int
 }
 
 // portableDirState reads what is already at the portable path, and refuses a directory
@@ -190,7 +200,7 @@ func portableDirState(p portable.Paths) (portableDirStateResult, error) {
 	}
 	d, derr := portable.ReadDescriptor(p.Descriptor)
 	if derr == nil {
-		return portableDirStateResult{ours: true, configWrittenFor: d.Dir}, nil
+		return portableDirStateResult{ours: true, configWrittenFor: d.Dir, portBase: d.PortBase}, nil
 	}
 	if len(entries) == 0 {
 		return portableDirStateResult{}, nil // an empty directory is as good as none

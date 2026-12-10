@@ -147,6 +147,10 @@ func TestPortableDoctor(t *testing.T) {
 		if !failed || !strings.Contains(out, "another Cortex holds ports") || !strings.Contains(out, "/work/a/.cortex-portable") {
 			t.Errorf("failed=%v, output:\n%s", failed, out)
 		}
+		// The remedy that keeps the config comes first (clawgenti on #2478).
+		if !strings.Contains(out, "five listener addresses") || !strings.Contains(out, "drops the servers") {
+			t.Errorf("the remedy does not offer editing the listeners, or say what deleting drops:\n%s", out)
+		}
 	})
 	t.Run("its own Cortex, named by its CA directory", func(t *testing.T) {
 		ports, api, stats := freePortableBlock(t)
