@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -112,8 +113,10 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 		}
 	}
 
-	prevReq, prevResolved := portableReq, portableResolved
-	t.Cleanup(func() { portableReq, portableResolved = prevReq, prevResolved })
+	// Main sets argvPrefix from its first argument, and later tests in this process read it
+	// (setup's "re-run cortex setup"), so it is put back too.
+	prevReq, prevResolved, prevArgv := portableReq, portableResolved, argvPrefix
+	t.Cleanup(func() { portableReq, portableResolved, argvPrefix = prevReq, prevResolved, prevArgv })
 	noCortexAnswers(t)
 
 	// The install: two stand-ins, named by ~/.cortex/config.yaml under a decoy home.
@@ -130,7 +133,7 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 		"stats":       serveOn(t, installStats),
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home) // HOME, and USERPROFILE, which os.UserHomeDir reads on Windows
 	if err := os.MkdirAll(filepath.Join(home, ".cortex"), 0o700); err != nil {
 		t.Fatal(err)
 	}
