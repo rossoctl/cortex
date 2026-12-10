@@ -21,7 +21,7 @@ Run the installer. It puts `agentop` and `cortex` in `~/.local/bin`:
 curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh
 ```
 
-[Getting started](../../docs/getting-started.md#install) tells what else the installer changes.
+[Getting started](../../docs/getting-started.md#what-setup-did) tells what else the installer changes.
 
 Or download the prebuilt `agentop` **and** `cortex` for your platform (linux/macOS,
 amd64/arm64) from the

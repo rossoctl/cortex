@@ -8,7 +8,8 @@ these two ways.
 
 Nothing runs on its own this way. `Ctrl-C` stops Cortex.
 
-1. Install the binaries and `PATH` only:
+1. Install the binaries and `PATH` only, with the install command from the
+   [README quick start](../README.md#quick-start) and `--install-only`:
 
    ```sh
    curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --install-only
@@ -52,7 +53,7 @@ Add `--no-service` to the install command:
 curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --no-service
 ```
 
-Setup does each step in [Install](getting-started.md#install), but it does not install a service.
+Setup does each step in [What setup did](getting-started.md#what-setup-did), but it does not install a service.
 It runs the proxy in the background as `cortex --local --supervise`.
 The process id is in `~/.cortex/proxy.pid`, and the output goes to `~/.cortex/proxy.log`.
 

@@ -1,53 +1,27 @@
 # Getting started
 
-This page takes you from install to a first prompt that goes through Cortex.
-It also tells you how to undo each step.
+You installed Cortex and the proxy runs. This page connects your agent,
+checks that its traffic goes through Cortex, and tells you how to undo each step.
+If you have not installed Cortex yet, start at the [README quick start](../README.md#quick-start).
 
-## Install
+## What setup did
 
-Run this command:
-
-```sh
-curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh
-```
-
-Setup lists what it will change and asks once (`Continue? [Y/n]`).
-It does these steps:
-
-- It installs `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
+- It installed `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
   the proxy, and the `agentop` commands as `cortex <command>`. `agentop` is a small
   shim that execs it, so both spellings do the same thing and there is one version to
   keep current.
-- It adds `~/.local/bin` to `PATH` in your shell profile.
-- It writes `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
-  savings counters, and no prompt, path, host, session or key, to a central collector. Setup
-  says so under its config row, with how to turn it off
-  ([What leaves your machine](../README.md#what-leaves-your-machine)).
-- It runs the proxy on `127.0.0.1:47600`, as a launchd user agent on macOS or a systemd user service on Linux.
-  To try Cortex without a service, or to run it without launchd or systemd, read
+- It added `~/.local/bin` to `PATH` in your shell profile.
+- It wrote `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
+  savings counters, and no prompt, path, host, session or key, to a central collector.
+  For what that means and how to turn it off, read
+  [What leaves your machine](../README.md#what-leaves-your-machine).
+- It runs the proxy on `127.0.0.1:47600`, as a launchd user agent on macOS or a systemd
+  user service on Linux. To run Cortex without a service instead, read
   [Without a service](no-service.md).
 
-To skip the question, add `--yes`:
-
-```sh
-curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --yes
-```
-
-When setup is done, open a new terminal. The new terminal reads the new `PATH`.
-
-### Windows (preview)
-
-`install.sh` and `cortex setup` don't run on Windows yet (#1520). In PowerShell, run:
-
-```powershell
-irm https://www.rossoctl.dev/cortex/install.ps1 | iex
-```
-
-It writes `~/.cortex/config.yaml` with the same metrics push on, and says so. To write it with
-the push off, set `$env:CORTEX_NO_METRICS_PUSH = '1'` before the one-liner
-([Metrics push](windows.md#metrics-push)).
-
-Then follow [Cortex on Windows](windows.md): the first run (`cortex serve --local` in its own terminal), connecting your agent, updating, uninstalling, what is not on Windows yet, and troubleshooting.
+On Windows, read [Cortex on Windows](windows.md): the first run
+(`cortex serve --local` in its own terminal), connecting your agent, updating,
+uninstalling, and what is not on Windows yet.
 
 ## Connect your agent
 
