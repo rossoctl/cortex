@@ -4,6 +4,9 @@ New to Cortex? Start with [Using cortex](using-cortex.md). For problems, see [Tr
 
 ## What setup did
 
+Setup lists what it will change and asks once (`Continue? [Y/n]`). To skip the
+question, run the installer with `--yes`.
+
 - It installed `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
   the proxy, and the `agentop` commands as `cortex <command>`. `agentop` is a small
   shim that execs it, so both spellings do the same thing and there is one version to
