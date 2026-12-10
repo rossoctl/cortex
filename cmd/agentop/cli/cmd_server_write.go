@@ -114,7 +114,7 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if name == ownProvider {
-		fmt.Fprintf(stderr, "cortex server add: %q is reserved: cortex server move <session-id> %s sends a session to its own provider\n", name, ownProvider)
+		fmt.Fprintf(stderr, "cortex server add: %q is reserved: %s sends a session to its own provider\n", name, serverCmd("move <session-id> "+ownProvider))
 		return 2
 	}
 	// ParseURL's error, never rawURL: a refused URL may carry a key anywhere in it,
@@ -241,7 +241,7 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		done = "Replaced " + name + "."
 	}
 	if len(agentsOn(c, name)) == 0 {
-		done += " No agent uses it yet: press S on cortex's agents pane, or run\n  cortex server use " + name + " --agent claude-code"
+		done += " No agent uses it yet: press S on cortex's agents pane, or run\n  " + serverCmd("use "+name+" --agent claude-code")
 	}
 	return runServerWrite(stdout, stderr, path, statsURL, []edit.ConfigChange{ch}, writeReport{
 		done:      done,
@@ -753,8 +753,8 @@ func serverUse(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if _, ok := c.Servers[name]; !ok {
-		fmt.Fprintf(stderr, "cortex server use: no server named %s%s. Add it first:\n  cortex server add %s <url>\n",
-			name, configuredServers(c), name)
+		fmt.Fprintf(stderr, "cortex server use: no server named %s%s. Add it first:\n  %s\n",
+			name, configuredServers(c), serverCmd("add "+name+" <url>"))
 		return 1
 	}
 	return runServerWrite(stdout, stderr, path, statsURL, servers.AgentChanges(*agent, name), writeReport{
@@ -785,8 +785,8 @@ func serverKeyRoute(action, to, from, cfgPath string, stdout, stderr io.Writer) 
 	}
 	for _, n := range []string{from, to} {
 		if _, ok := c.Servers[n]; !ok {
-			fmt.Fprintf(stderr, "cortex server %s: no server named %s%s. Add it first:\n  cortex server add %s <url>\n",
-				action, n, configuredServers(c), n)
+			fmt.Fprintf(stderr, "cortex server %s: no server named %s%s. Add it first:\n  %s\n",
+				action, n, configuredServers(c), serverCmd("add "+n+" <url>"))
 			return 1
 		}
 	}
@@ -993,8 +993,8 @@ func serverMove(args []string, stdout, stderr io.Writer) int {
 	}
 	if server != "" {
 		if _, ok := c.Servers[server]; !ok {
-			fmt.Fprintf(stderr, "cortex server move: no server named %s%s. Add it first:\n  cortex server add %s <url>\n",
-				server, configuredServers(c), server)
+			fmt.Fprintf(stderr, "cortex server move: no server named %s%s. Add it first:\n  %s\n",
+				server, configuredServers(c), serverCmd("add "+server+" <url>"))
 			return 1
 		}
 	}

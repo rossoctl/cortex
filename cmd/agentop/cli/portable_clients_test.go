@@ -452,3 +452,19 @@ func TestPortableServerUsage(t *testing.T) {
 		t.Errorf("portable mode: server's usage does not say it writes ./%s/config.yaml:\n%s", portable.DirName, got)
 	}
 }
+
+// TestServerCmd: server's hints name a command that changes this directory's config in
+// portable mode, and the install's command otherwise (clawgenti on #2477).
+func TestServerCmd(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if got := serverCmd("add gw <url>"); got != "cortex server add gw <url>" {
+		t.Errorf("portable mode off: serverCmd = %q", got)
+	}
+	portableReq = portable.Request{On: true}
+	if got := serverCmd("add gw <url>"); !strings.Contains(got, "--portable server add gw <url>") &&
+		!strings.Contains(got, "cortex-portable server add gw <url>") {
+		t.Errorf("portable mode: serverCmd = %q, want the portable spelling", got)
+	}
+}

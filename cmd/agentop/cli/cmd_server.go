@@ -156,12 +156,6 @@ func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (
 	}
 }
 
-// serverTarget is the config `agentop server` reads and writes, and the stats URL
-// whose /reload/status confirms a write — "" when no proxy answers there.
-//
-// Not localEditTargets, which it otherwise mirrors: that returns no path at all when
-// the proxy is down, and a write with no proxy running is still worth making, since
-// it applies at the next start. And --config names a file localEditTargets cannot.
 // portableServerUsage is serverUsage, with a first paragraph in portable mode saying where
 // the changes go instead of ~/.cortex (clawgenti on #2477).
 func portableServerUsage() string {
@@ -173,6 +167,23 @@ func portableServerUsage() string {
 		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") + serverUsage
 }
 
+// serverCmd is a server command line for the user to run: `cortex server ARGS`, or in
+// portable mode `cortex --portable server ARGS` (spelled as the binary is named), so a hint
+// keeps the user in this directory's config instead of sending them to ~/.cortex
+// (clawgenti on #2477). Unchanged with portable mode off.
+func serverCmd(args string) string {
+	if portableReq.On {
+		return portableSpell("cortex --portable server " + args)
+	}
+	return "cortex server " + args
+}
+
+// serverTarget is the config `agentop server` reads and writes, and the stats URL
+// whose /reload/status confirms a write — "" when no proxy answers there.
+//
+// Not localEditTargets, which it otherwise mirrors: that returns no path at all when
+// the proxy is down, and a write with no proxy running is still worth making, since
+// it applies at the next start. And --config names a file localEditTargets cannot.
 func serverTarget(configPath string) (cfg *config.Config, path, statsURL string, err error) {
 	if configPath == "" && portableReq.On {
 		// Portable mode: this directory's own config, which its proxy watches and reloads
@@ -297,11 +308,11 @@ func serverList(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(c.Servers) == 0 {
 		if praxisRefusal(cfg, path, statsURL) != nil {
-			fmt.Fprintln(stdout, "No inference servers yet. Praxis mode is on, so `cortex server add` has no effect.")
+			fmt.Fprintln(stdout, "No inference servers yet. Praxis mode is on, so `"+serverCmd("add")+"` has no effect.")
 			return 0
 		}
 		fmt.Fprintln(stdout, "No inference servers yet. Add one:")
-		fmt.Fprintln(stdout, "  cortex server add <name> <url> --main WORD --helper WORD")
+		fmt.Fprintln(stdout, "  "+serverCmd("add <name> <url> --main WORD --helper WORD"))
 		return 0
 	}
 
