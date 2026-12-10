@@ -180,6 +180,8 @@ func TestOnEndpoint(t *testing.T) {
 		"team-b": {URL: "https://gw.example.com", Key: "kb", Main: "m", Helper: "m"},
 		"edge-a": {URL: "https://edge.example.com", Key: "k", Main: "m", Helper: "m"},
 		"edge-b": {URL: "https://edge.example.com:8443", Key: "k", Main: "m", Helper: "m"},
+		"plain":  {URL: "http://mixed.example.com", Key: "k", Main: "m", Helper: "m"},
+		"tls":    {URL: "https://mixed.example.com", Key: "k", Main: "m", Helper: "m"},
 	}}
 	for hostport, want := range map[string][]string{
 		"10.0.0.5:9000":         {"b"},
@@ -192,6 +194,9 @@ func TestOnEndpoint(t *testing.T) {
 		"edge.example.com:443":  {"edge-a"},
 		"edge.example.com:8443": {"edge-b"},
 		"edge.example.com:9000": {"edge-a", "edge-b"},
+		"mixed.example.com:443": {"tls"},
+		"mixed.example.com:80":  {"plain"},
+		"mixed.example.com":     {"plain", "tls"},
 		"mcp.example.com":       nil,
 	} {
 		if got := OnEndpoint(shared, hostport); !slices.Equal(got, want) {

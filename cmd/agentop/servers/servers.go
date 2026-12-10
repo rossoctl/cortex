@@ -213,15 +213,21 @@ func OnEndpoint(c routerconfig.Config, hostport string) []string {
 	if exact := serversWhere(c, names, func(ep routerconfig.Endpoint) bool { return ep.Host == want }); len(exact) > 0 {
 		return exact
 	}
-	if port == "" || port == "80" || port == "443" {
-		if onDefault := serversWhere(c, names, func(ep routerconfig.Endpoint) bool {
-			_, _, err := net.SplitHostPort(ep.Host)
-			return err != nil // Endpoint.Host carries a port only when it is not the default
-		}); len(onDefault) > 0 {
-			return onDefault
-		}
+	if onDefault := serversWhere(c, names, func(ep routerconfig.Endpoint) bool {
+		_, _, err := net.SplitHostPort(ep.Host)
+		return err != nil && (port == "" || port == defaultPort(ep.Scheme)) // Host carries only a non-default port
+	}); len(onDefault) > 0 {
+		return onDefault
 	}
 	return names
+}
+
+// defaultPort is the port scheme uses when a URL names none.
+func defaultPort(scheme string) string {
+	if scheme == "http" {
+		return "80"
+	}
+	return "443"
 }
 
 // serversWhere is the names whose server endpoint satisfies keep.
