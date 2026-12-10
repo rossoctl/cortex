@@ -32,17 +32,12 @@ cortex observe                          # in another terminal: watch it live
 
 `cortex` is Cortex's command. The older `agentop` spelling still works: it runs `cortex`.
 
-To try it without a service, or without launchd or systemd, read
-[Without a service](./docs/getting-started.md#without-a-service): `--install-only`,
-then `cortex serve --local` in its own terminal, and `Ctrl-C` stops it.
-
-**Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, and how to undo it.
-Then read **[Using cortex](./docs/using-agentop.md)**: each task, with a screen and its keys.
+**Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, how to read the screen, how to undo it, and how to run it
+[without a service](./docs/getting-started.md#without-a-service). Then read **[Using cortex](./docs/using-agentop.md)**: each task, with a screen and its keys.
 
 Setup asks once before changing anything. If something looks wrong, `cortex doctor`
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
-to update now, run `cortex update`. Can't reach
-rossoctl.dev? The same script is [in this repo](https://raw.githubusercontent.com/rossoctl/cortex/main/scripts/install.sh).
+to update now, run `cortex update`.
 
 ## Portable mode
 
@@ -82,7 +77,7 @@ first to count them. See [Importing agent history](./cmd/agentop/README.md#impor
 **See where a session's time went.** Press `T` on a session in `cortex observe`.
 The timeline shows the main agent and each subagent on one time axis: model time,
 tool time, retries, and the time the agent waited on you. It also shows each host
-that the session called, and its errors. See [Using cortex](./docs/using-agentop.md).
+that the session called, and its errors.
 
 **Switch any agent to another inference server.** Provider down, or your team
 has its own gateway? Point the agent at another server without changing the
@@ -94,14 +89,9 @@ cortex server add work https://llm.example.com --main opus --helper haiku    # o
 cortex server use work --agent claude-code                                   # new sessions go there
 ```
 
-After the `add`, you can also switch in `cortex observe`: press `A` for the
-agents, then `S` on one.
+You can also switch in `cortex observe`: [Using cortex](./docs/using-agentop.md) shows where.
 
 Guides: [inference servers](./docs/inference-servers.md) · [pricing](./docs/pricing.md)
-
-**All that the viewer can do, with a screen and the keys for each task:
-[Using cortex](./docs/using-agentop.md).** It shows the timeline, the events and
-their details, spend by model and by agent, search, and the plugins that run.
 
 ## How it works
 
@@ -139,8 +129,8 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
 - **Bad certificates aren't intercepted.** When a server's certificate fails, Cortex
   leaves that connection encrypted end to end.
 - **Changes requests by default** to make the context smaller
-  ([context-guru](./docs/plugin-catalog.md#plugins-on-a-laptop)). Set its `on_error: observe`
-  to only measure.
+  ([context-guru](./docs/plugin-catalog.md#plugins-on-a-laptop)). The same page shows
+  how to only measure.
 - **History on disk** in [`~/.cortex/sessions`](./docs/laptop-service.md#session-history-is-kept-in-cortexsessions)
   and `~/.cortex/cost`. `cortex uninstall` removes Cortex;
   `--purge` also deletes `~/.cortex`.
@@ -152,12 +142,7 @@ on your machine, runs it through a pipeline of plugins, and sends it on re-encry
   `https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex`. No prompt, path, host,
   session or key is sent. It is on in the built-in config, and the installer, `cortex setup`
   and `cortex serve --local` say so when they write that config.
-  [Details](./docs/laptop-service.md#the-metrics_push-configuration).
-  - To turn it off: in `~/.cortex/config.yaml`, set `metrics_push.enabled: false`, then
-    on macOS and Linux, run `cortex service restart`
-    ([without a service](./docs/getting-started.md#restart-cortex-without-a-service), restart it yourself).
-  - To turn it back on: set `metrics_push.enabled: true`, and restart the same way.
-  - On Windows, see [Metrics push](./docs/windows.md#metrics-push).
+  [How to turn it off, and the details](./docs/laptop-service.md#the-metrics_push-configuration).
 - **Cortex's own calls:** LiteLLM's public [price list](./docs/pricing.md), hourly
   (`pricing.bundled: false` turns it off), the model list of any server you add, and
   the context-guru model calls and the cache keep-alive pings, on your agent's own key.
