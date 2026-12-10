@@ -131,7 +131,7 @@ func scriptFlags(name string, args []string, stdout, stderr io.Writer, wantName 
 	if name == "list" {
 		j = flags.Bool("json", false, "print JSON for another program to read")
 	}
-	pos, code, ok := serverFlags(flags, args, stdout, stderr)
+	pos, code, ok := actionFlags(flags, args, stdout, stderr, portableScriptUsage)
 	if !ok {
 		return "", "", false, code, false
 	}

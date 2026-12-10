@@ -669,3 +669,29 @@ func TestScriptAndConfigUsage_NameThePortableDirectory(t *testing.T) {
 		t.Errorf("portable: --config's help is %q", got)
 	}
 }
+
+// TestScriptActionHelp_IsScriptsUsage (clawgenti on #2478): an action's --help, and a bad
+// flag, print script's usage, not server's. They parsed through serverFlags, which printed
+// server's help, so in portable mode `script list --help` described server's config writes
+// and never named the plugins folder. Through runScript, the entry point, in both modes.
+func TestScriptActionHelp_IsScriptsUsage(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	for _, on := range []bool{false, true} {
+		portableReq = portable.Request{On: on}
+		for _, args := range [][]string{{"list", "--help"}, {"install", "-h"}, {"remove", "--help"}, {"list", "--bogus"}} {
+			var out, errb strings.Builder
+			code := runScript(args, &out, &errb)
+			got := out.String() + errb.String()
+			if !strings.HasSuffix(strings.TrimSpace(got), strings.TrimSpace(scriptUsage)) {
+				t.Errorf("portable=%v script %v (exit %d) did not print script's usage:\n%s", on, args, code, got)
+			}
+			if strings.Contains(got, strings.TrimSpace(strings.SplitN(serverUsage, "\n", 2)[0])) {
+				t.Errorf("portable=%v script %v printed server's usage:\n%s", on, args, got)
+			}
+			if on && !strings.Contains(got, portable.DirName+"/plugins/<name>/") {
+				t.Errorf("portable script %v does not name ./%s/plugins:\n%s", args, portable.DirName, got)
+			}
+		}
+	}
+}

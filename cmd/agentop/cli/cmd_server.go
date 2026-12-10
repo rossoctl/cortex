@@ -123,7 +123,7 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return serverMove(args, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "cortex server: unknown action %q\n\n", action)
-	fmt.Fprint(stderr, serverUsage)
+	fmt.Fprint(stderr, portableServerUsage())
 	return 2
 }
 
@@ -133,15 +133,23 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // ok is false when the command should stop, with code its exit status: 0 for a help
 // request, which goes to stdout, and 2 for a bad flag.
 func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (pos []string, code int, ok bool) {
+	return actionFlags(flags, args, stdout, stderr, portableServerUsage)
+}
+
+// actionFlags is serverFlags for any command whose actions parse this way, with usage the
+// text a help request or a bad flag prints. `script` parses through here too and passes its
+// own usage, so `script list --help` describes script rather than server (clawgenti on
+// #2478).
+func actionFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer, usage func() string) (pos []string, code int, ok bool) {
 	flags.SetOutput(stderr)
 	flags.Usage = func() {}
 	for {
 		if err := flags.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				fmt.Fprint(stdout, portableServerUsage())
+				fmt.Fprint(stdout, usage())
 				return nil, 0, false
 			}
-			fmt.Fprint(stderr, serverUsage)
+			fmt.Fprint(stderr, usage())
 			return nil, 2, false
 		}
 		rest := flags.Args()
