@@ -39,22 +39,8 @@ Setup asks once before changing anything. If something looks wrong, `cortex doct
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
 to update now, run `cortex update`.
 
-## Portable mode
-
-**One binary, one directory.** Portable mode needs no installer: download the
-`cortex` binary from a [release](https://github.com/rossoctl/cortex/releases),
-unpack it, and run it with `--portable` in the directory you choose. Nothing
-goes in `$HOME`, no service runs, and one command removes all of it.
-
-```sh
-cortex --portable                    # in your project: shows what it will create, then asks
-cortex --portable exec -- claude     # send an agent through it
-cortex --portable observe            # the live viewer
-```
-
-The CA it uses for this mode is built into the binary and its key is public, so
-treat it as a test CA. Read what that means, and how to update, change ports, or
-run it from a sandbox, in [Portable mode](./docs/portable.md).
+To try Cortex without installing anything — one binary, one directory, nothing
+in `$HOME` — see [Portable mode](./docs/portable.md).
 
 ## What you can do with it
 
