@@ -557,7 +557,8 @@ func TestPortableNamed_HelpSpellsTheCommandAsTyped(t *testing.T) {
 		{"rm --help", []string{"rm", "--help"}, []string{spelled + " rm [--yes]"}},
 		{"update --help", []string{"update", "--help"}, []string{spelled + " update [--check]"}},
 		{"exec --help", []string{"exec", "--help"}, []string{spelled + " exec -- claude"}},
-		{"a refused command", []string{"doctor"}, []string{"`" + spelled + " doctor` does not exist", "`cortex doctor`"}},
+		// setup, not doctor: portable mode has its own doctor now (#2474).
+		{"a refused command", []string{"setup"}, []string{"`" + spelled + " setup` does not exist", "`cortex setup`"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(named, tc.args...)
