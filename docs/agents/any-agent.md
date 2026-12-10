@@ -3,7 +3,7 @@
 Some agents and tools have no settings file of their own, for example `curl`,
 `python`, `node` and test suites. For these, `cortex exec` sends one child process
 through Cortex. The viewer then shows the requests of that process. See also the
-[supported agents table](../../README.md#supported-agents).
+[supported agents table](../../README.md#quick-start).
 
 ## Use it
 

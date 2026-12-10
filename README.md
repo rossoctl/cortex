@@ -4,7 +4,7 @@
 dollar, live, with a smaller context and a warm cache by default. See why a turn
 was slow, and run any agent on any server. It runs on your machine, on your keys.
 
-Claude Code · OpenCode · Codex · IBM Bob · Pi · any other agent.
+[Claude Code](./docs/agents/claude-code.md) · [OpenCode](./docs/agents/opencode.md) · [Codex](./docs/agents/codex.md) · [IBM Bob](./docs/agents/bob.md) · [Pi](./docs/agents/pi.md) · [any other agent](./docs/agents/any-agent.md).
 One binary on macOS, Linux or Windows (preview). No Kubernetes, no account.
 
 <img src="./docs/assets/cortex-demo.svg" width="100%"
@@ -51,19 +51,6 @@ in `$HOME` — see [Portable mode](./docs/portable.md).
 Cortex runs on your machine, between your agent and the servers it calls. Cortex decrypts the traffic with a CA made
 on your machine, runs it through a pipeline of plugins, and sends it on re-encrypted.
 [Running Cortex](./docs/laptop-service.md) covers each piece.
-
-## Supported agents
-
-| Agent | Connect it | |
-|---|---|---|
-| **Claude Code** | `cortex configure claude-code enable` | [Guide](./docs/agents/claude-code.md) |
-| **OpenCode** | `cortex configure opencode enable` | [Guide](./docs/agents/opencode.md) |
-| **Codex** | `cortex configure codex enable` | [Guide](./docs/agents/codex.md) |
-| **IBM Bob** | `cortex configure bob enable` — the editor and the `bob` shell command both | [Guide](./docs/agents/bob.md) |
-| **Pi** | `cortex configure pi enable` | [Guide](./docs/agents/pi.md) |
-| **Any other agent** | `cortex exec -- <command>` | [Guide](./docs/agents/any-agent.md) |
-
-`cortex configure <agent> status` checks one agent, and `disable` undoes it.
 
 ## Beyond the laptop
 
