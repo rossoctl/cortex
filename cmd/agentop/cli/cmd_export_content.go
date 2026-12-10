@@ -35,7 +35,7 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	fs.Var(sessions, "session", "export this `session`: required, repeatable and comma-separated")
 	since := fs.String("since", "", "export only calls newer than this far back, such as 168h or 7d")
 	raw := fs.Bool("raw", false, "export the content UNREDACTED (only this machine can ask for it)")
-	endpoint := fs.String("endpoint", "", "session API URL of the proxy (default: the Cortex installed on this machine)")
+	endpoint := fs.String("endpoint", "", clientEndpointUsage())
 	list := fs.Bool("list", false, "list the sessions you can export, with their project, calls, tokens and labels, and exit")
 	choose := fs.Bool("choose", false, "choose the sessions on a screen, then export them to --out")
 	fs.Usage = func() {
