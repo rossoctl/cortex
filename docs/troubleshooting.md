@@ -7,6 +7,11 @@ This page lists problems that a laptop install can have, and the fix for each.
 `cortex doctor` runs the checks that setup runs, and checks of its own.
 It changes nothing.
 It prints the fix for each problem that it finds.
+Each line of its output starts with one of these marks:
+
+- ✓: the item is correct.
+- !: advice.
+- ✗: a problem. The line gives the command that repairs it.
 Exit status 0 means that there is nothing to fix.
 Exit status 1 means that there is something to fix.
 

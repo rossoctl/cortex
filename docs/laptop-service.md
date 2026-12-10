@@ -1,6 +1,21 @@
 # Running Cortex: start, stop, and remove it
 
-New to Cortex? Start with [Getting started](getting-started.md). For problems, see [Troubleshooting](troubleshooting.md).
+New to Cortex? Start with [Using cortex](using-cortex.md). For problems, see [Troubleshooting](troubleshooting.md).
+
+## What setup did
+
+- It installed `agentop` and `cortex` to `~/.local/bin`. `cortex` is the whole of Cortex:
+  the proxy, and the `agentop` commands as `cortex <command>`. `agentop` is a small
+  shim that execs it, so both spellings do the same thing and there is one version to
+  keep current.
+- It added `~/.local/bin` to `PATH` in your shell profile.
+- It wrote `~/.cortex/config.yaml`, with the metrics push on: every 60s Cortex sends its
+  savings counters, and no prompt, path, host, session or key, to a central collector.
+  For what that means and how to turn it off, read
+  [What leaves your machine](../README.md#what-leaves-your-machine).
+- It runs the proxy on `127.0.0.1:47600`, as a launchd user agent on macOS or a systemd
+  user service on Linux. To run Cortex without a service instead, read
+  [Without a service](no-service.md).
 
 Cortex runs as a service, so there is nothing to launch by hand and nothing to keep
 in a terminal. Everything below is `cortex service`; run it with no action to see the

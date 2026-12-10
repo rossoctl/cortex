@@ -87,7 +87,7 @@ To send one session only, without changing any settings:
 cortex exec -- claude
 ```
 
-Other agents connect the same way; see [Getting started](getting-started.md#connect-your-agent).
+Other agents connect the same way; see the agent guides in the [documentation index](README.md#start-using-cortex).
 
 **Start `cortex serve --local` before Claude Code.** An agent that is connected sends its traffic to Cortex, so while Cortex is not running its requests fail (see [Troubleshooting](#troubleshooting)).
 

@@ -32,9 +32,11 @@ cortex observe                          # in another terminal: watch it live
 
 `cortex` is Cortex's command. The older `agentop` spelling still works: it runs `cortex`.
 
-**Next: [Getting started](./docs/getting-started.md)**. It shows what you should see, and how to undo it.
-To run Cortex without a service, read [Without a service](./docs/no-service.md).
-Then read **[Using cortex](./docs/using-cortex.md)**: each task, with a screen and its keys.
+**Next: [Using cortex](./docs/using-cortex.md)**, the guide to every pane and key. After the tour:
+[import](./cmd/agentop/README.md#importing-agent-history-cortex-import) your agent's past sessions,
+[change the inference server](./docs/inference-servers.md), or
+[see the spend](./docs/pricing.md). To run Cortex without a service, read
+[Without a service](./docs/no-service.md). To undo everything, run `cortex uninstall`.
 
 Setup asks once before changing anything. If something looks wrong, `cortex doctor`
 names the fix. A service install [updates itself](./docs/laptop-service.md#automatic-updates);
@@ -146,7 +148,7 @@ The same binary also runs on a remote machine — a VM, a home server, a pod —
 
 ## Learn more
 
-[Getting started](./docs/getting-started.md) · [Using cortex](./docs/using-cortex.md) · [Troubleshooting](./docs/troubleshooting.md) · [All docs](./docs/README.md)
+[Using cortex](./docs/using-cortex.md) · [Troubleshooting](./docs/troubleshooting.md) · [All docs](./docs/README.md)
 
 [cortex reference](./cmd/agentop/README.md) ·
 [plugin catalog](./docs/plugin-catalog.md) · [script plugins](./docs/script-plugin.md) ·

@@ -28,7 +28,7 @@ Nothing runs on its own this way. `Ctrl-C` stops Cortex.
 
    To write the config with the push off, run `cortex serve --local --metrics-push=off`
    the first time. The flag applies only to a new config.
-3. In a second terminal, [connect your agent](getting-started.md#connect-your-agent) and start it.
+3. In a second terminal, [connect your agent](../README.md#quick-start) and start it.
    To send one session only, without changing any settings, run `cortex exec -- <command>`.
 4. In a third terminal, run `cortex observe`.
 
@@ -43,7 +43,7 @@ again. Do not use `cortex update` here: once `~/.cortex/config.yaml` exists, it 
 full setup, which installs a service.
 
 To undo it, press `Ctrl-C`, disconnect each agent, and run `cortex uninstall`
-(see [Undo it](getting-started.md#undo-it)).
+(see [Remove it](laptop-service.md#remove-it)).
 
 ## Keep it running without a service
 
@@ -53,7 +53,7 @@ Add `--no-service` to the install command:
 curl -fsSL https://www.rossoctl.dev/cortex/install.sh | sh -s -- --no-service
 ```
 
-Setup does each step in [What setup did](getting-started.md#what-setup-did), but it does not install a service.
+Setup does each step in [What setup did](laptop-service.md#what-setup-did), but it does not install a service.
 It runs the proxy in the background as `cortex --local --supervise`.
 The process id is in `~/.cortex/proxy.pid`, and the output goes to `~/.cortex/proxy.log`.
 
@@ -94,4 +94,4 @@ It does not stop a `cortex serve --local` in a terminal: press `Ctrl-C` there fi
 If a later step fails, setup removes the service and starts the background proxy again.
 
 The service install and its updates are in [Laptop service](laptop-service.md).
-To go back to the start, read [Getting started](getting-started.md).
+For a tour of every pane and key, read [Using cortex](using-cortex.md).
