@@ -1495,6 +1495,21 @@ Every event on `/v1/sessions/{id}` and `/v1/events` carries:
   is absent. Note a secret in a path *segment* (a bot token, a webhook path)
   does survive on this unauthenticated surface — worth knowing before
   exporting events off-box.
+- `upgradeStripped` — on a forward-proxy request row, present only when the
+  request asked to switch protocols and the proxy did not forward the switch:
+  the client's `Upgrade` value, with repeated `Upgrade` lines joined by `, `
+  (for example `websocket`, or `h2c, websocket`). `Upgrade` is hop-by-hop, so
+  the proxy removes it and the origin gets a plain request. An endpoint that
+  takes only a `POST` or an upgrade answers that request 405, and this key
+  connects the 405 to the upgrade. It is also on the request row of a
+  Responses API WebSocket that the proxy declines (the 426 `upgrade_declined`
+  above) or that got no answer from the origin. It is absent when the proxy
+  forwarded or carried the upgrade, whatever the origin then answered, and on
+  every request without `Upgrade`. It is on the request row only: the response
+  row pairs with it by `requestId`. Control characters are replaced, and the
+  value is cut to 128 bytes. The viewer's detail pane shows it on an
+  `upgrade:` line. Rows that cortex-gateway sends through `POST /v1/ingest`
+  never carry it.
 - `project` — the git repo root of the agent process's cwd. The agent process
   is the one that `proc` names, else the client process. A linked worktree gives
   its main repo. A cwd with no repo gives the cwd itself. The home dir is shown

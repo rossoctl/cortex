@@ -280,6 +280,28 @@ func TestForwardProxy_WebSocketTokenMatchesCaseInsensitively(t *testing.T) {
 	}
 }
 
+// Upgrade on two lines is still one WebSocket request ("in a repeated header" in the
+// table below), so it is declined — and the row has to name what was declined. The
+// marker used to read the first line only, so this row said "h2c" was not forwarded
+// beside a 426 that answered the websocket on the second line.
+func TestForwardProxy_DeclinedUpgradeRecordsEveryUpgradeLine(t *testing.T) {
+	h := newDeclineHarness(t)
+	hdr := websocketHeaders()
+	hdr["Upgrade"] = []string{"h2c", "websocket"}
+	resp, _ := h.do(t, http.MethodGet, "/backend-api/codex/responses", hdr)
+	if resp.StatusCode != http.StatusUpgradeRequired {
+		t.Fatalf("status = %d, want 426", resp.StatusCode)
+	}
+
+	v := h.store.View(session.DefaultSessionID)
+	if v == nil || len(v.Events) != 2 {
+		t.Fatalf("want a request and a response row, got %+v", v)
+	}
+	if got := v.Events[0].UpgradeStripped; got != "h2c, websocket" {
+		t.Errorf("request row upgradeStripped = %q, want both Upgrade lines, h2c, websocket", got)
+	}
+}
+
 // Upgrade is a comma-separated list (RFC 9110 §7.8), possibly repeated, and websocket
 // anywhere in it is a WebSocket request. Every case here carries the Connection:
 // upgrade token the same section requires alongside it — see the Connection table
