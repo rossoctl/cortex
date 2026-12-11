@@ -64,3 +64,24 @@ func TestCreatePortableDir_MovedDirectoryFollowsItsOwnRemedy(t *testing.T) {
 		t.Errorf("the new config does not name this place (%s): %v\n%s", p.Dir, err, got)
 	}
 }
+
+// TestCreatePortableDir_RefusesALinkedSubfolder (clawgenti on #2478): MkdirAll accepts a symlink
+// to a directory, so a plugins/ (or ca/, sessions/, cost/) replaced by one would send the
+// proxy's script SDK, the CA key, the history or the ledger outside the directory.
+func TestCreatePortableDir_RefusesALinkedSubfolder(t *testing.T) {
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, p.Plugins); err != nil {
+		t.Fatal(err)
+	}
+	if err := createPortableDir(p, portable.DefaultPorts(), portableDirStateResult{}); err == nil ||
+		!strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("a symlinked plugins/ was accepted: %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("something landed outside: %v", entries)
+	}
+}

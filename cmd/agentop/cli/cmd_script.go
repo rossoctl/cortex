@@ -197,6 +197,10 @@ func scriptRoot() (string, error) {
 			return "", errors.New(portableSpellf("no portable Cortex was started in this directory, " +
 				"so there is no plugins folder here. Start one with `cortex --portable`"))
 		}
+		// Even with --config, which skips serverTarget's check: the copy goes in here.
+		if err := portableOwnLinks(own); err != nil {
+			return "", err
+		}
 		return own.Plugins, nil
 	}
 	home, err := os.UserHomeDir()

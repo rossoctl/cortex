@@ -327,10 +327,14 @@ var portableOwnDir = func() (portable.Paths, bool) {
 // since the editor writes through the link (CodeRabbit on #2477). An explicit --config may
 // still be a link: a path the user typed is one they chose. A missing config is fine; the
 // next start writes one.
+//
+// plugins/ too: script install copies into it and the proxy writes its SDK there, so a link
+// in its place sent both outside (clawgenti on #2478). A missing folder is fine, as for the
+// config.
 func portableOwnLinks(p portable.Paths) error {
-	for _, path := range []string{p.Dir, p.Config} {
+	for _, path := range []string{p.Dir, p.Config, p.Plugins} {
 		fi, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) && path == p.Config {
+		if errors.Is(err, os.ErrNotExist) && path != p.Dir {
 			continue
 		}
 		if err != nil {
@@ -1054,7 +1058,7 @@ In a directory where no portable Cortex was started (an agent's sandbox, say), e
 observe and the read commands (cost to export-content) use the portable Cortex running on
 47800-47804, or else an installed one, and say which; only a Cortex of this user's is
 used. server, script and doctor need the directory the portable Cortex was started in
-(server and script can name one with --config PATH instead).
+(server can name a config with --config PATH instead).
 When the agent cannot read that Cortex's CA file, exec hands it a copy for its lifetime
 (the CA built into cortex, or else that Cortex's own), and env prints one the shell can
 keep.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -104,6 +105,16 @@ func TestPortableDoctor(t *testing.T) {
 		// A copy keeps the original's block, so the remedy names the flag (clawgenti on #2478).
 		if !strings.Contains(out, "ports 1-5") || !strings.Contains(out, "--portable-port-base N instead") {
 			t.Errorf("the copied-directory remedy does not name the block or the flag:\n%s", out)
+		}
+	})
+	t.Run("copied, with no port_base recorded", func(t *testing.T) {
+		// The block a start then binds is the default; the remedy says that, not "ports 0-4"
+		// (clawgenti on #2478).
+		portableDoctorDir(t, portable.Ports{}, "/somewhere/else/.cortex-portable", true)
+		out, _ := doctorOutput(t)
+		want := fmt.Sprintf("ports %d-%d", portable.DefaultPortBase, portable.DefaultPortBase+portable.PortBlockSize-1)
+		if !strings.Contains(out, want) {
+			t.Errorf("the remedy does not name the default block %q:\n%s", want, out)
 		}
 	})
 	t.Run("not running", func(t *testing.T) {

@@ -87,7 +87,7 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 		// The port block it keeps is the original's: right for a move, but a copy whose original
 		// still runs then fails to bind, so the flag is named here (clawgenti on #2478).
 		ui.Remedy("fix: ", "delete "+p.Config+" and start it again, to write a config for this place. "+
-			"It keeps its port block, ports "+strconv.Itoa(d.PortBase)+"-"+strconv.Itoa(d.PortBase+portable.PortBlockSize-1)+
+			"It keeps its port block, ports "+strconv.Itoa(d.PortsOf().Base)+"-"+strconv.Itoa(d.PortsOf().Health)+
 			"; if the directory it was copied from still runs, start with --portable-port-base N instead. "+
 			"The servers, script slots and pipeline edits in that config are not kept")
 		// Stop here: the ports below come from the copied descriptor, so the checks would

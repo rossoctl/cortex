@@ -291,6 +291,16 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 	if err := os.Chmod(p.Dir, 0o700); err != nil {
 		return fmt.Errorf("portable mode: %w", err)
 	}
+	// NOT THROUGH A LINK. MkdirAll accepts a symlink to a directory, so a ca/, sessions/,
+	// cost/ or plugins/ replaced by one would send the CA key, the history, the ledger or the
+	// script SDK the proxy writes outside this directory (clawgenti on #2478, for plugins/).
+	for _, d := range []string{p.CADir, p.Sessions, p.Cost, p.Plugins} {
+		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("portable mode refuses this directory: %s is a symbolic link, so what "+
+				"it holds would land wherever the link points rather than in %s. Replace the link "+
+				"with a folder", d, p.Dir)
+		}
+	}
 	for _, d := range []string{p.CADir, p.Sessions, p.Cost} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return fmt.Errorf("portable mode: %w", err)

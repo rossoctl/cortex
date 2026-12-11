@@ -620,6 +620,9 @@ func TestScriptRoot_PortableUsesItsOwnPluginsFolder(t *testing.T) {
 	home := t.TempDir()
 	testhome.Set(t, home)
 	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	portableReq = portable.Request{}
 	if got, err := scriptRoot(); err != nil || got != filepath.Join(home, ".cortex", "plugins") {
@@ -629,6 +632,13 @@ func TestScriptRoot_PortableUsesItsOwnPluginsFolder(t *testing.T) {
 	portableOwnDir = func() (portable.Paths, bool) { return p, true }
 	if got, err := scriptRoot(); err != nil || got != p.Plugins {
 		t.Errorf("this directory's Cortex: scriptRoot() = %q, %v; want %q", got, err, p.Plugins)
+	}
+	// A plugins/ that is a symlink is refused: install copies into it (clawgenti on #2478).
+	if err := os.Symlink(t.TempDir(), p.Plugins); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := scriptRoot(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("a symlinked plugins/: scriptRoot() = %q, %v; want a refusal", got, err)
 	}
 	portableOwnDir = func() (portable.Paths, bool) { return portable.Paths{}, false }
 	if got, err := scriptRoot(); err == nil {
