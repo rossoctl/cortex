@@ -1103,7 +1103,7 @@ func TestServerRemove_CountsASessionResumedAfterARestart(t *testing.T) {
 func TestServerAdd_NamesBothWaysToRouteIt(t *testing.T) {
 	path := serverEnv(t, newFakeStats(t, 0).addr(), "")
 	_, out, _ := runServerCmd(t, "sk-ete", "add", "ete", "https://ete.example.com", "--main", "opus", "--helper", "haiku", "--key-stdin", "--config", path)
-	if want := "Added ete. No agent uses it yet: press S on cortex's agents pane, or run\n  cortex server use ete --agent claude-code"; !strings.Contains(out, want) {
+	if want := "Added ete. No agent uses it yet: press S on cortex observe's agents pane (A), or run\n  cortex server use ete --agent claude-code"; !strings.Contains(out, want) {
 		t.Errorf("want %q in stdout:\n%s", want, out)
 	}
 }

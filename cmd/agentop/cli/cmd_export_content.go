@@ -39,7 +39,7 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	list := fs.Bool("list", false, "list the sessions you can export, with their project, calls, tokens and labels, and exit")
 	choose := fs.Bool("choose", false, "choose the sessions on a screen, then export them to --out")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex export-content — a session's model calls with their content
+		fmt.Fprint(portableUsageWriter(stderr), `cortex export-content — a session's model calls with their content
 
 Usage:
   cortex export-content --session ID              one wire line per model call, to stdout

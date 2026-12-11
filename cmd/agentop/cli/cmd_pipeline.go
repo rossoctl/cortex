@@ -55,12 +55,12 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "-h", "--help", "help":
-			fmt.Fprint(stdout, pipelineUsage)
+			fmt.Fprint(stdout, portableUsageText(pipelineUsage))
 			return 0
 		}
 	}
 	if len(args) == 0 || args[0] != "get" {
-		fmt.Fprint(stderr, pipelineUsage)
+		fmt.Fprint(stderr, portableUsageText(pipelineUsage))
 		return 2
 	}
 
@@ -144,7 +144,7 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 // The flag list comes from the FlagSet that parsed the arguments, so it cannot drift from
 // the flags actually accepted.
 func writeGetUsage(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprint(w, pipelineUsage)
+	fmt.Fprint(w, portableUsageText(pipelineUsage))
 	out := fs.Output()
 	fs.SetOutput(w)
 	fs.PrintDefaults()

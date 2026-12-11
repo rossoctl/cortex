@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -566,8 +567,13 @@ func TestPortableServerUsage(t *testing.T) {
 		t.Error("portable mode off: server's usage changed")
 	}
 	portableReq = portable.Request{On: true}
-	if got := portableServerUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") || !strings.HasSuffix(got, serverUsage) {
+	got := portableServerUsage()
+	if !strings.Contains(got, portable.DirName+"/config.yaml") {
 		t.Errorf("portable mode: server's usage does not say it writes ./%s/config.yaml:\n%s", portable.DirName, got)
+	}
+	// The body too (bingo run on #2478): the portable command, and no "kept in ~/.cortex".
+	if !strings.Contains(got, "cortex --portable server add <name>") || strings.Contains(got, "kept in\n~/.cortex") {
+		t.Errorf("portable mode: server's usage body still reads as the install's:\n%s", got)
 	}
 }
 
@@ -733,5 +739,61 @@ func TestLoadScriptTarget_PortableConfigMustBeThisDirectorys(t *testing.T) {
 	}
 	if _, err := loadScriptTarget(other); err == nil || !strings.Contains(err.Error(), "not this directory's config") {
 		t.Errorf("--config naming another Cortex's file was accepted: %v", err)
+	}
+}
+
+// TestPortableUsageText (bingo run on #2478): in portable mode a usage or hint text names
+// each command portable mode runs as the portable command, and leaves the ones it refuses,
+// and words that only start like a command, alone. Unchanged with portable mode off.
+func TestPortableUsageText(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	in := "cortex report events --session ID; cortex export-content; cortex setup; cortex reports; cortex --portable rm"
+	portableReq = portable.Request{}
+	if got := portableUsageText(in); got != in {
+		t.Errorf("portable mode off: %q", got)
+	}
+	portableReq = portable.Request{On: true}
+	want := "cortex --portable report events --session ID; cortex --portable export-content; cortex setup; cortex reports; cortex --portable rm"
+	if got := portableUsageText(in); got != want {
+		t.Errorf("portable:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestPortableHelp_NamesThePortableCommand (bingo run on #2478): each portable command's
+// --help, run through its entry point, names itself as the portable command and never as
+// the install's `cortex <command>`, which run as printed would act on ~/.cortex.
+func TestPortableHelp_NamesThePortableCommand(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{On: true}
+	for _, c := range []struct {
+		cmd string
+		run func(args []string, stdout, stderr io.Writer) int
+		arg []string
+	}{
+		{"cost", runCost, []string{"--help"}},
+		{"export", runExport, []string{"--help"}},
+		{"import", runImport, []string{"--help"}},
+		{"export-content", runExportContent, []string{"--help"}},
+		{"pricing", runPricing, []string{"--help"}},
+		{"norecord", runNoRecord, []string{"--help"}},
+		{"report", runReport, []string{"--help"}},
+		{"report events", runReport, []string{"events", "--help"}},
+		{"report sessions", runReport, []string{"sessions", "--help"}},
+		{"tools", runTools, []string{"--help"}},
+		{"tools scan", runTools, []string{"scan", "--help"}},
+		{"pipeline", runPipeline, []string{"--help"}},
+		{"server", func(a []string, o, e io.Writer) int { return runServer(a, strings.NewReader(""), o, e) }, []string{"--help"}},
+	} {
+		var out, errb strings.Builder
+		c.run(c.arg, &out, &errb)
+		got := out.String() + errb.String()
+		if !strings.Contains(got, "cortex --portable "+c.cmd) {
+			t.Errorf("%s --help does not name cortex --portable %s:\n%s", c.cmd, c.cmd, got)
+		}
+		if regexp.MustCompile(`\bcortex ` + regexp.QuoteMeta(c.cmd) + `\b`).MatchString(got) {
+			t.Errorf("%s --help still names the install's cortex %s:\n%s", c.cmd, c.cmd, got)
+		}
 	}
 }

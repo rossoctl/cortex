@@ -29,7 +29,7 @@ func runNoRecord(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "",
 		clientEndpointUsage())
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex norecord — stop recording a session, and erase what Cortex holds of it
+		fmt.Fprint(portableUsageWriter(stderr), `cortex norecord — stop recording a session, and erase what Cortex holds of it
 
 Usage:
   cortex norecord SESSION          say what would be erased; changes nothing

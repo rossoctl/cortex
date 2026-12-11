@@ -241,7 +241,8 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		done = "Replaced " + name + "."
 	}
 	if len(agentsOn(c, name)) == 0 {
-		done += " No agent uses it yet: press S on cortex's agents pane, or run\n  " + serverCmd("use "+name+" --agent claude-code")
+		done += " No agent uses it yet: press S on " + observeCmdName() + "'s agents pane (A), or run\n  " +
+			serverCmd("use "+name+" --agent claude-code")
 	}
 	return runServerWrite(stdout, stderr, path, statsURL, []edit.ConfigChange{ch}, writeReport{
 		done:      done,

@@ -173,7 +173,12 @@ func portableServerUsage() string {
 	}
 	return portableSpell("In portable mode (cortex --portable server): every change is written to this\n"+
 		"directory's ./"+portable.DirName+"/config.yaml, or to --config PATH, and the portable\n"+
-		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") + serverUsage
+		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") +
+		// The body too, not only the paragraph above it: it named `cortex server ...` and said a
+		// session's server is kept in ~/.cortex, both of which are the install's (bingo run on
+		// #2478).
+		portableUsageText(strings.Replace(serverUsage, "a proxy restart moves none, since each session's server is kept in\n~/.cortex.",
+			"a session's server is kept in the portable\nproxy's memory, so a restart forgets it.", 1))
 }
 
 // serverCmd is a server command line for the user to run: `cortex server ARGS`, or in
@@ -190,6 +195,11 @@ func serverCommandName() string {
 	}
 	return "cortex server"
 }
+
+// observeCmdName is the viewer's command as the user should run it: `cortex observe`, or in
+// portable mode `cortex --portable observe`, spelled as the binary is named (bingo run on #2478:
+// "press S on cortex's agents pane" named the install's viewer).
+func observeCmdName() string { return portableUsageText("cortex observe") }
 
 // serverTarget is the config `agentop server` reads and writes, and the stats URL
 // whose /reload/status confirms a write — "" when no proxy answers there.

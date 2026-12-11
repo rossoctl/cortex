@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -1017,6 +1018,42 @@ func portableOrDefaultStatsURL() string {
 // through one of these on its way out, so a binary named cortex-portable tells its user to
 // run `cortex-portable ...` -- the command they actually have.
 func portableSpell(s string) string { return portable.Spell(os.Args[0], s) }
+
+// portableUsageWords are the commands a usage text may name that portable mode runs, so in
+// portable mode it names them as the portable command: portableClients, doctor, tools, rm and
+// update. Commands portable mode refuses (setup, service, ...) keep their install spelling.
+var portableUsageWords = regexp.MustCompile(`\bcortex (` + strings.Join(append(append([]string{},
+	portableClients...), "doctor", "tools", "rm", "update"), "|") + `)\b`)
+
+// portableUsageWriter is w with portableUsageText applied to each write: for a flag set's
+// Usage func, which prints its text, and its flag defaults, in whole writes.
+func portableUsageWriter(w io.Writer) io.Writer {
+	if !portableReq.On {
+		return w
+	}
+	return usageSpellWriter{w}
+}
+
+type usageSpellWriter struct{ w io.Writer }
+
+func (u usageSpellWriter) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(u.w, portableUsageText(string(b))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// portableUsageText is a command's usage or hint text as the portable user should read it: every
+// `cortex <command>` that portable mode runs spelled `cortex --portable <command>`, or with the
+// binary's own name when it is called cortex-portable. Unchanged with portable mode off. The
+// texts are written once, in the install's spelling; run as printed from a portable directory
+// they would act on an install (#2478's bingo run found report, cost and the rest doing it).
+func portableUsageText(s string) string {
+	if !portableReq.On {
+		return s
+	}
+	return portableSpell(portableUsageWords.ReplaceAllString(s, "cortex --portable $1"))
+}
 
 func portableSpellf(format string) string { return portable.SpellFormat(os.Args[0], format) }
 
