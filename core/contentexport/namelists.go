@@ -205,18 +205,25 @@ var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", "%2520", ""}
 
 // urlCommaSeparators join "Last, First" as a URL writes it ("levi%2C+dana"), matched in any
 // case. Not as text writes it: in any case, "a rose is green, Rose agreed" would hold "Rose
-// Green", and "Levi, Dana" is matched already, each part Capitalized on its own.
-var urlCommaSeparators = []string{",+", ",%20", "%2C", "%2C+", "%2C%20"}
+// Green", and "Levi, Dana" is matched already, each part Capitalized on its own. A URL in a
+// URL's query encodes its comma twice ("levi%252C+dana", "Levi%252C%2520Dana"), from the review
+// of #2425.
+var urlCommaSeparators = []string{",+", ",%20", "%2C", "%2C+", "%2C%20",
+	"%252C", "%252C+", "%252C%20", "%252C%2520"}
 
-// apostropheForms are a part with its apostrophes as ' or ’, or left out, or URL-encoded
-// ("o%27neil", "o%E2%80%99neil").
+// apostropheForms are a part with its apostrophes as ', ’ or ‘ (U+2018, which some keyboards
+// and editors write), or left out, or URL-encoded ("o%27neil", "o%E2%80%99neil"), the plain one
+// twice too ("o%2527neil"; that and ‘ from the review of #2425). Not ’ encoded twice
+// ("o%25E2%2580%2599neil"): every form is written into each pattern that holds the part, and
+// that one would take a name's patterns past 10 KB.
 func apostropheForms(p string) []string {
-	if !strings.ContainsAny(p, "'’") {
+	if !strings.ContainsAny(p, "'’‘") {
 		return []string{p}
 	}
-	base := strings.ReplaceAll(p, "’", "'")
-	return []string{base, strings.ReplaceAll(base, "'", "’"), strings.ReplaceAll(base, "'", ""),
-		strings.ReplaceAll(base, "'", "%27"), strings.ReplaceAll(base, "'", "%E2%80%99")}
+	base := strings.NewReplacer("’", "'", "‘", "'").Replace(p)
+	return []string{base, strings.ReplaceAll(base, "'", "’"), strings.ReplaceAll(base, "'", "‘"),
+		strings.ReplaceAll(base, "'", ""), strings.ReplaceAll(base, "'", "%27"),
+		strings.ReplaceAll(base, "'", "%E2%80%99"), strings.ReplaceAll(base, "'", "%2527")}
 }
 
 // formTemplate is a set of a full name's forms: pieces in order, each the strings that may stand
