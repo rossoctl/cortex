@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -152,10 +151,12 @@ func TestServerLatencyLines_FitsThePane(t *testing.T) {
 	if lines := serverLatencyLines(b, 60, 5); len(lines) != 5 {
 		t.Errorf("five rows gave %d lines, want one per series", len(lines))
 	}
-	lines := serverLatencyLines(b, 40, 3)
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "  long-server") || !strings.Contains(lines[0], "500ms") ||
-		len([]rune(lines[0])) > 40 {
-		t.Errorf("three rows gave %q, want one line of means, the slowest's shown first, within 40 columns", lines)
+	for _, width := range []int{40, 27} {
+		lines := serverLatencyLines(b, width, 3)
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "  long") || !strings.Contains(lines[0], "500ms") ||
+			len([]rune(lines[0])) > width {
+			t.Errorf("width %d, three rows gave %q, want one line of means, the slowest's shown first, within the width", width, lines)
+		}
 	}
 	if lines := serverLatencyLines(b, 40, 0); lines != nil {
 		t.Errorf("no rows left gave %q, want no lines", lines)
@@ -191,37 +192,6 @@ func TestUsagePane_LatencyByServerFitsEveryTerminal(t *testing.T) {
 	}
 	if !checked[[2]int{80, 24}] {
 		t.Error("80x24 was skipped; it is the size this pins")
-	}
-}
-
-// Below the palette cap a server breakdown draws what any breakdown draws: errors only decide which
-// series keep a band, so a small failing series gets no extra row.
-func TestStackedBars_ErrorsLeaveRowsToTheMetric(t *testing.T) {
-	buckets := []usage.Bucket{
-		{Counts: usage.Counts{Requests: 100}, Series: map[string]usage.Counts{
-			"alpha": {Requests: 70}, "echo": {Requests: 30, Errors: 1}}},
-		{Counts: usage.Counts{Requests: 300}, Series: map[string]usage.Counts{"alpha": {Requests: 300}}},
-	}
-	server := renderStackedBarsIn(buckets, metricRequests, usage.GroupServer, 80, 12, "")
-	model := renderStackedBarsIn(buckets, metricRequests, usage.GroupMethod, 80, 12, "")
-	if !slices.Equal(server, model) {
-		t.Errorf("by server:\n%s\nby model:\n%s", strings.Join(server, "\n"), strings.Join(model, "\n"))
-	}
-}
-
-// On a server breakdown a failing server keeps its named band past the palette cap whatever the
-// metric ranks by; another breakdown ranks by the metric alone.
-func TestStackedBars_KeepAFailingServerNamed(t *testing.T) {
-	series := map[string]usage.Counts{"down": {Requests: 1, Errors: 1}}
-	for i := range maxNamedSeries {
-		series[fmt.Sprintf("busy-%d", i)] = usage.Counts{Requests: 100}
-	}
-	buckets := []usage.Bucket{{Counts: usage.Counts{Requests: int64(100*maxNamedSeries + 1)}, Series: series}}
-	for g, want := range map[usage.Group]bool{usage.GroupServer: true, usage.GroupMethod: false} {
-		view := strings.Join(renderStackedBarsIn(buckets, metricRequests, g, 120, 20, ""), "\n")
-		if got := strings.Contains(view, "down (1)"); got != want {
-			t.Errorf("%s: the failing server named = %v, want %v:\n%s", g, got, want, view)
-		}
 	}
 }
 

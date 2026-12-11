@@ -74,21 +74,6 @@ func serverSeries(snap *usage.Snapshot, router routerconfig.Config) *usage.Snaps
 	})
 }
 
-// erroringFirst moves the series with errors ahead of the rest, each group in its own order, so a
-// failing server keeps a named band past the palette cap.
-func erroringFirst(buckets []usage.Bucket, series []seriesKey) []seriesKey {
-	errs := map[string]int64{}
-	for _, b := range buckets {
-		for label, c := range b.Series {
-			errs[label] += c.Errors
-		}
-	}
-	slices.SortStableFunc(series, func(a, b seriesKey) int {
-		return cmp.Compare(min(errs[b.label], 1), min(errs[a.label], 1))
-	})
-	return series
-}
-
 // usageGroupName is the header's word for group. The wire's "method" is the model series under
 // the name it shipped with (usage.GroupMethod), so it reads as the model.
 func usageGroupName(group usage.Group) string {
@@ -147,10 +132,12 @@ func serverLatencyLines(buckets []usage.Bucket, width, rows int) []string {
 	case rows <= 0 || len(labels) == 0:
 		return nil
 	case len(labels) > rows:
+		// Names are capped so the slowest server's mean fits after its name, with a column left for
+		// the ellipsis that cuts the rest of the line.
+		nameLen := min(compactNameLen, max(width-4-len([]rune(humanizeDurationMs(mean(labels[0])))), 1))
 		means := make([]string, len(labels))
 		for i, label := range labels {
-			// A name is capped so the slowest server's mean stays on the line.
-			means[i] = truncRight(sanitizeLabel(label), compactNameLen) + " " + humanizeDurationMs(mean(label))
+			means[i] = truncRight(sanitizeLabel(label), nameLen) + " " + humanizeDurationMs(mean(label))
 		}
 		return []string{truncRight("  "+strings.Join(means, " · "), width)}
 	}
