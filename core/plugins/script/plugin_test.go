@@ -2,10 +2,12 @@ package script
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -1313,5 +1315,69 @@ func TestConfigure_PortableRunsNoLoginShell(t *testing.T) {
 	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
 	if _, err := os.Stat(stamp); err == nil {
 		t.Error("configuring a portable script plugin ran the login shell: its profile wrote " + stamp)
+	}
+}
+
+// TestSlotDir_PortableRefusesALink (clawgenti on #2478): under a portable Cortex's root
+// (SetRoot), a slot folder or the _sdk folder that is a symbolic link is refused, since it ran
+// scripts, or wrote the SDK, outside the portable directory. An install's root still follows
+// links: it is the user's own ~/.cortex/plugins.
+func TestSlotDir_PortableRefusesALink(t *testing.T) {
+	home(t)
+	outside := t.TempDir()
+	makeLinks := func(root string) {
+		t.Helper()
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"linked", "_sdk"} {
+			if err := os.Symlink(outside, filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	installRoot, err := SlotDir("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeLinks(installRoot)
+	if _, err := SlotDir("linked"); err != nil {
+		t.Errorf("an install's linked slot was refused: %v", err)
+	}
+
+	portableRoot := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	makeLinks(portableRoot)
+	SetRoot(portableRoot)
+	t.Cleanup(func() { SetRoot("") })
+	if _, err := SlotDir("linked"); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a portable linked slot was accepted: %v", err)
+	}
+	if _, err := installSDK(); err == nil {
+		t.Error("a portable linked _sdk was written through")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("something was written outside: %v", entries)
+	}
+}
+
+// TestConfigure_PortableWithoutConsentSaysWhy (clawgenti on #2478): a portable Cortex whose
+// user did not agree to its scripts at start logs that reason, which script install's hint
+// sends the user to, rather than "not a local install".
+func TestConfigure_PortableWithoutConsentSaysWhy(t *testing.T) {
+	home(t)
+	SetRoot(filepath.Join(t.TempDir(), ".cortex-portable", "plugins"))
+	t.Cleanup(func() { SetRoot("") })
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	s := New()
+	s.SetLocalInstall(false)
+	s.SetPortable(false) // what cmd/cortex passes without consent
+	if err := s.Configure(json.RawMessage(``)); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "--portable-scripts") || strings.Contains(got, "not a local install") {
+		t.Errorf("the log does not give the portable reason:\n%s", got)
 	}
 }

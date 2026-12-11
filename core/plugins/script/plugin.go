@@ -178,6 +178,13 @@ func (s *Script) Configure(raw json.RawMessage) error {
 	s.dir = dir
 	s.stateKey = Name + "#" + dir
 	if !s.runs() {
+		if root != "" {
+			// A portable Cortex whose user did not agree to its scripts at start. The CLI's
+			// script install points here for the reason, so this is it (clawgenti on #2478).
+			slog.Warn("script plugin: portable mode, and running these scripts was not agreed to at start; "+
+				"restart and answer y, or start with --portable-scripts", "dir", dir)
+			return nil
+		}
 		slog.Warn("script plugin: not a local install, so no scripts are run", "dir", dir)
 		return nil
 	}
@@ -283,7 +290,26 @@ func SlotDir(dir string) (string, error) {
 	if filepath.IsAbs(dir) || strings.ContainsAny(dir, `/\`) || dir == "." || dir == ".." {
 		return "", fmt.Errorf("script: dir %q must be the name of a folder inside %s", dir, root)
 	}
-	return filepath.Join(root, dir), nil
+	slot := filepath.Join(root, dir)
+	if err := refusePortableLink(slot); err != nil {
+		return "", err
+	}
+	return slot, nil
+}
+
+// refusePortableLink refuses path when it is a symbolic link and the plugins root is a
+// portable Cortex's (SetRoot): a linked slot folder ran scripts from outside the portable
+// directory, and a linked _sdk sent the SDK's write there (clawgenti on #2478). An install's
+// ~/.cortex/plugins is the user's own, under their home, and keeps following links.
+func refusePortableLink(path string) error {
+	if root == "" {
+		return nil
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("script: %s is a symbolic link; a portable Cortex runs no scripts, and "+
+			"writes nothing, through one. Replace it with a folder", path)
+	}
+	return nil
 }
 
 // OnRequest runs every loaded script's request hook, in order. Each sees the

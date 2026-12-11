@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
@@ -279,6 +280,13 @@ func portableScriptConsent(stdout io.Writer, stdin io.Reader, root string, flag 
 	fmt.Fprintf(stdout, "\n%s holds %d script(s) that would run as you, on every request:\n", root, len(files))
 	for _, f := range files {
 		fmt.Fprintln(stdout, "  "+f)
+	}
+	// A linked folder would run scripts from outside the directory; the plugin refuses it, so
+	// the answer is no before anyone is asked (clawgenti on #2478).
+	if links := scriptLinksUnder(root); len(links) > 0 {
+		fmt.Fprintf(stdout, "Not run: %s is a symbolic link, and a portable Cortex runs no scripts "+
+			"through one. Replace it with a folder.\n", strings.Join(links, ", "))
+		return false
 	}
 	if flag {
 		fmt.Fprintln(stdout, "--portable-scripts: running them.")

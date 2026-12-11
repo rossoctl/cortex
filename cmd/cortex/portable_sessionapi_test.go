@@ -173,3 +173,50 @@ func TestPortableScriptConsent_AsksAndHonoursTheAnswer(t *testing.T) {
 		t.Error("no scripts, --portable-scripts: consent refused")
 	}
 }
+
+// TestPortableScriptConsent_ListsEverySlotAndRefusesALink (clawgenti on #2478): the list the
+// user agrees to names the scripts of every folder a config entry could name as a slot, an
+// `_x` one included, and a slot folder that is a symbolic link keeps the scripts off, even
+// with y or --portable-scripts: it would run scripts from outside the directory.
+func TestPortableScriptConsent_ListsEverySlotAndRefusesALink(t *testing.T) {
+	root := t.TempDir()
+	write := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // a script fixture
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "aa.sh"))
+	write(filepath.Join(root, "_hidden", "bb.sh"))
+	if len(scriptFilesUnder(root)) == 0 {
+		t.Skip("built without the script plugin: there are no scripts to ask about")
+	}
+	var out strings.Builder
+	if !portableScriptConsent(&out, strings.NewReader("y\n"), root, false) {
+		t.Fatalf("y with no link was refused:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), filepath.Join("_hidden", "bb.sh")) {
+		t.Errorf("the list leaves out the _hidden slot's script:\n%s", out.String())
+	}
+
+	outside := t.TempDir()
+	write(filepath.Join(outside, "cc.sh"))
+	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, answer string
+		flag         bool
+	}{{"y", "y\n", false}, {"--portable-scripts", "", true}} {
+		out.Reset()
+		if portableScriptConsent(&out, strings.NewReader(c.answer), root, c.flag) {
+			t.Errorf("%s: a linked slot folder was accepted:\n%s", c.name, out.String())
+		}
+		if !strings.Contains(out.String(), "cc.sh") || !strings.Contains(out.String(), "symbolic link") {
+			t.Errorf("%s: the linked slot's script, or why it is refused, is not shown:\n%s", c.name, out.String())
+		}
+	}
+}

@@ -21,6 +21,9 @@ func installSDK() (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(root, "_sdk")
+	if err := refusePortableLink(dir); err != nil {
+		return "", err
+	}
 	path := filepath.Join(dir, "cortex.py")
 	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, sdkSource) {
 		return dir, nil
