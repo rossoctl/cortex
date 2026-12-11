@@ -398,13 +398,15 @@ func renderUsageChart(snap *usage.Snapshot, m usageMetric, group usage.Group, wi
 		// the renderer would only move the discard somewhere less visible.
 		lines := renderWhiskers(snap.Buckets, width)
 		if serverAxis(group) {
-			// The blank row above the glyph key goes to the series list; a height of 0 is unbounded.
-			if n := len(lines); n >= 2 && lines[n-2] == "" {
-				lines = slices.Delete(lines, n-2, n-1)
-			}
+			// A height of 0 is unbounded. The list takes the blank row above the glyph key only when
+			// its lines would not fit without it.
 			rows := height - len(lines)
 			if height <= 0 {
 				rows = math.MaxInt
+			}
+			if n := len(lines); rows < latencySeries(snap.Buckets) && n >= 2 && lines[n-2] == "" {
+				lines = slices.Delete(lines, n-2, n-1)
+				rows++
 			}
 			lines = append(lines, serverLatencyLines(snap.Buckets, width, rows)...)
 		}

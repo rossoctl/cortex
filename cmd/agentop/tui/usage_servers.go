@@ -101,6 +101,19 @@ func usageGroupName(group usage.Group) string {
 	return string(group)
 }
 
+// latencySeries counts the series with a latency sample in the window.
+func latencySeries(buckets []usage.Bucket) int {
+	seen := map[string]bool{}
+	for _, b := range buckets {
+		for label, l := range b.SeriesLatency {
+			if l.Samples > 0 {
+				seen[label] = true
+			}
+		}
+	}
+	return len(seen)
+}
+
 // serverLatencyLines lists each series' latency over the window, slowest first, in at most rows
 // lines of width columns: a line per series when they fit, else one line of each series' mean.
 func serverLatencyLines(buckets []usage.Bucket, width, rows int) []string {

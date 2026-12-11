@@ -161,7 +161,8 @@ func TestServerLatencyLines_FitsThePane(t *testing.T) {
 	}
 }
 
-// Wherever the latency chart fits the pane, latency by server fits too and shows a server's figure.
+// Wherever the latency chart fits the pane, latency by server fits too and shows a server's figure,
+// keeping the blank row above the glyph key whenever each server has room for its own line.
 func TestUsagePane_LatencyByServerFitsEveryTerminal(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(serverJSON))
@@ -182,6 +183,9 @@ func TestUsagePane_LatencyByServerFitsEveryTerminal(t *testing.T) {
 		view := m.renderUsage(m.width, m.bodyHeight)
 		if n := lines(view); n > m.bodyHeight || !strings.Contains(view, "vpc-int") || !strings.Contains(view, "1.2s") {
 			t.Errorf("%dx%d: %d lines in a %d-row body, or no vpc-int figure:\n%s", size[0], size[1], n, m.bodyHeight, view)
+		}
+		if strings.Contains(view, "±") && !strings.Contains(view, "\n\n  ┼ mean") {
+			t.Errorf("%dx%d: each server has its own line, yet the blank row above the key is gone:\n%s", size[0], size[1], view)
 		}
 	}
 	if !checked[[2]int{80, 24}] {
