@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // yankDirRel is the yank output directory, relative to the user's home. It
@@ -40,6 +41,11 @@ const yankDirRel = ".cortex/agentop-events"
 //
 // Still far shorter than where this started, and a location users already know.
 func yankDir() (string, error) {
+	if stateDir != "" {
+		// Portable mode (SetStateDir): inside the portable directory, which checkYankDir
+		// holds to the same rules as ~/.cortex/agentop-events.
+		return filepath.Join(stateDir, portable.EventsDirRel), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("cannot determine your home directory: %w", err)
@@ -81,17 +87,31 @@ func yankDir() (string, error) {
 //
 // Ownership is deliberately not checked via syscall.Stat_t: that type does not
 // exist on Windows and would break this package's cross-compile.
+//
+// THE WALK STARTS AT A ROOT, and only what is below it is tightened: $HOME for
+// ~/.cortex/agentop-events, and in portable mode (SetStateDir) the portable directory
+// itself. Walking from $HOME to a portable directory would chmod the user's own project
+// directories to 0700, and one outside $HOME would be reached through "..": as root, with
+// HOME=/root and the project at /work, that was a chmod of / (clawgenti on #2477). A dir
+// that is not below its root is refused rather than walked to.
 func checkYankDir(dir string) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
+	home := stateDir
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		home = h
 	}
 	rel, err := filepath.Rel(home, dir)
 	if err != nil {
 		return err
 	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%s is not inside %s; refusing to write session events there", dir, home)
+	}
 
-	// home first (symlink check only), then each component agentop owns.
+	// The root first (symlink check only), then each component below it.
 	fi, err := os.Lstat(home)
 	if err != nil {
 		return err

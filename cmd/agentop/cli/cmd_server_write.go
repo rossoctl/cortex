@@ -105,7 +105,7 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) != 2 {
-		fmt.Fprintln(stderr, "cortex server add: want a name and a URL: cortex server add <name> <url> --main WORD --helper WORD")
+		fmt.Fprintln(stderr, "cortex server add: want a name and a URL: "+serverCmd("add <name> <url> --main WORD --helper WORD"))
 		return 2
 	}
 	name, rawURL := pos[0], pos[1]
@@ -114,7 +114,7 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if name == ownProvider {
-		fmt.Fprintf(stderr, "cortex server add: %q is reserved: cortex server move <session-id> %s sends a session to its own provider\n", name, ownProvider)
+		fmt.Fprintf(stderr, "cortex server add: %q is reserved: %s sends a session to its own provider\n", name, serverCmd("move <session-id> "+ownProvider))
 		return 2
 	}
 	// ParseURL's error, never rawURL: a refused URL may carry a key anywhere in it,
@@ -241,7 +241,7 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		done = "Replaced " + name + "."
 	}
 	if len(agentsOn(c, name)) == 0 {
-		done += " No agent uses it yet: press S on cortex's agents pane, or run\n  cortex server use " + name + " --agent claude-code"
+		done += " No agent uses it yet: press S on cortex's agents pane, or run\n  " + serverCmd("use "+name+" --agent claude-code")
 	}
 	return runServerWrite(stdout, stderr, path, statsURL, []edit.ConfigChange{ch}, writeReport{
 		done:      done,
@@ -328,7 +328,7 @@ func serverRemove(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(stderr, "cortex server remove: want a server name: cortex server remove <name>")
+		fmt.Fprintln(stderr, "cortex server remove: want a server name: "+serverCmd("remove <name>"))
 		return 2
 	}
 	name := pos[0]
@@ -362,12 +362,12 @@ func serverRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "cortex server remove: %s is the only server, so removing it takes the %s entry out of %s. "+
 			"First stop routing to it:\n", name, routerName, homeTilde(path))
 		for _, a := range agents {
-			fmt.Fprintf(stderr, "  cortex server reset --agent %s\n", a)
+			fmt.Fprintf(stderr, "  %s\n", serverCmd("reset --agent "+a))
 		}
 		for _, id := range moved {
-			fmt.Fprintf(stderr, "  cortex server move %s own\n", id)
+			fmt.Fprintf(stderr, "  %s\n", serverCmd("move "+id+" own"))
 		}
-		fmt.Fprintf(stderr, "Then cortex server remove %s takes it out.\n", name)
+		fmt.Fprintf(stderr, "Then %s takes it out.\n", serverCmd("remove "+name))
 		return 1
 	}
 	// Before the session and agent checks: the config validation refuses the
@@ -385,7 +385,7 @@ func serverRemove(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "cortex server remove: %s; remove the entry first:\n", strings.Join(clauses, ", "))
 		for _, k := range routed {
-			fmt.Fprintf(stderr, "  cortex server reset --key-of %s\n", k)
+			fmt.Fprintf(stderr, "  %s\n", serverCmd("reset --key-of "+k))
 		}
 		return 1
 	}
@@ -396,7 +396,7 @@ func serverRemove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "cortex server remove: %d %s moved to %s; stop routing %s with:\n",
 			len(moved), sessionWord(len(moved)), name, moved[0])
 		for _, id := range moved {
-			fmt.Fprintf(stderr, "  cortex server move %s own\n", id)
+			fmt.Fprintf(stderr, "  %s\n", serverCmd("move "+id+" own"))
 		}
 		return 1
 	}
@@ -410,7 +410,7 @@ func serverRemove(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stderr, "%s is %s's server for new sessions. Pick another first:\n", name, strings.Join(agents, " and "))
 		for _, a := range agents {
-			fmt.Fprintf(stderr, "  cortex server use %s --agent %s\n", other, a)
+			fmt.Fprintf(stderr, "  %s\n", serverCmd("use "+other+" --agent "+a))
 		}
 		return 1
 	}
@@ -467,7 +467,7 @@ func removeLastServer(stdout, stderr io.Writer, path, statsURL string, c routerc
 		}
 	}
 	ch := edit.ConfigChange{Chain: "outbound", Plugin: routerName, RemoveEntry: true}
-	return runServerWriteIf(stdout, stderr, path, statsURL, []edit.ConfigChange{ch}, routerUnchanged(c, "cortex server remove "+name), writeReport{
+	return runServerWriteIf(stdout, stderr, path, statsURL, []edit.ConfigChange{ch}, routerUnchanged(c, serverCmd("remove "+name)), writeReport{
 		done: fmt.Sprintf("Removed %s, the only server, and the %s entry with it.", name, routerName),
 		live: "Requests now go where each agent sends them.",
 	})
@@ -496,7 +496,7 @@ func serverRename(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) != 2 {
-		fmt.Fprintln(stderr, "cortex server rename: want the server's name and its new one: cortex server rename <name> <new-name>")
+		fmt.Fprintln(stderr, "cortex server rename: want the server's name and its new one: "+serverCmd("rename <name> <new-name>"))
 		return 2
 	}
 	old, name := pos[0], pos[1]
@@ -510,7 +510,7 @@ func serverRename(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if name == ownProvider {
-		fmt.Fprintf(stderr, "cortex server rename: %q is reserved: cortex server move <session-id> %s sends a session to its own provider\n", name, ownProvider)
+		fmt.Fprintf(stderr, "cortex server rename: %q is reserved: %s sends a session to its own provider\n", name, serverCmd("move <session-id> "+ownProvider))
 		return 2
 	}
 	cfg, path, statsURL, err := serverWriteTarget(*cfgPath)
@@ -582,12 +582,12 @@ func serverRename(args []string, stdout, stderr io.Writer) int {
 	if unread != nil {
 		fmt.Fprintf(stderr, "cortex server rename: warning: cortex could not read the proxy's running sessions, so only "+
 			"a session whose sessions: entry named %s moves to %s. Another the proxy routed to %s gets an error asking for a "+
-			"new session: cortex server move <session-id> %s moves it.\n", old, name, old, name)
+			"new session: %s moves it.\n", old, name, old, serverCmd("move <session-id> "+name))
 	}
 	if unsure > 0 {
 		fmt.Fprintf(stderr, "cortex server rename: warning: %s last sent inference to %s with no server recorded, so "+
 			"none of them moves. One the proxy routed there gets an error asking for a new session: "+
-			"cortex server move <session-id> %s moves it.\n", runningSessions(unsure), old, name)
+			"%s moves it.\n", runningSessions(unsure), old, serverCmd("move <session-id> "+name))
 	}
 	live := ""
 	if moving == 1 {
@@ -595,7 +595,7 @@ func serverRename(args []string, stdout, stderr io.Writer) int {
 	} else if moving > 1 {
 		live = fmt.Sprintf("%d running sessions on %s move to %s with it.", moving, old, name)
 	}
-	return runServerWriteIf(stdout, stderr, path, statsURL, changes, routerUnchanged(c, "cortex server rename "+old+" "+name), writeReport{
+	return runServerWriteIf(stdout, stderr, path, statsURL, changes, routerUnchanged(c, serverCmd("rename "+old+" "+name)), writeReport{
 		done: done,
 		live: live,
 		note: routerInactive(cfg, path),
@@ -723,7 +723,7 @@ func serverUse(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(pos) != 1 || (*agent == "" && *keyOf == "") {
-		fmt.Fprintln(stderr, "cortex server use: want a server and an agent or a key: cortex server use <name> --agent <agent> | --key-of <server>")
+		fmt.Fprintln(stderr, "cortex server use: want a server and an agent or a key: "+serverCmd("use <name> --agent <agent> | --key-of <server>"))
 		return 2
 	}
 	name := pos[0]
@@ -753,8 +753,8 @@ func serverUse(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if _, ok := c.Servers[name]; !ok {
-		fmt.Fprintf(stderr, "cortex server use: no server named %s%s. Add it first:\n  cortex server add %s <url>\n",
-			name, configuredServers(c), name)
+		fmt.Fprintf(stderr, "cortex server use: no server named %s%s. Add it first:\n  %s\n",
+			name, configuredServers(c), serverCmd("add "+name+" <url>"))
 		return 1
 	}
 	return runServerWrite(stdout, stderr, path, statsURL, servers.AgentChanges(*agent, name), writeReport{
@@ -785,8 +785,8 @@ func serverKeyRoute(action, to, from, cfgPath string, stdout, stderr io.Writer) 
 	}
 	for _, n := range []string{from, to} {
 		if _, ok := c.Servers[n]; !ok {
-			fmt.Fprintf(stderr, "cortex server %s: no server named %s%s. Add it first:\n  cortex server add %s <url>\n",
-				action, n, configuredServers(c), n)
+			fmt.Fprintf(stderr, "cortex server %s: no server named %s%s. Add it first:\n  %s\n",
+				action, n, configuredServers(c), serverCmd("add "+n+" <url>"))
 			return 1
 		}
 	}
@@ -834,7 +834,7 @@ func serverReset(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(pos) != 0 || (*agent == "" && *keyOf == "") {
-		fmt.Fprintln(stderr, "cortex server reset: want an agent or a key: cortex server reset --agent <agent> | --key-of <server>")
+		fmt.Fprintln(stderr, "cortex server reset: want an agent or a key: "+serverCmd("reset --agent <agent> | --key-of <server>"))
 		return 2
 	}
 	if *keyOf != "" {
@@ -967,7 +967,7 @@ func serverMove(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) != 2 {
-		fmt.Fprintln(stderr, "cortex server move: want a session and a server: cortex server move <session-id> <name|own>")
+		fmt.Fprintln(stderr, "cortex server move: want a session and a server: "+serverCmd("move <session-id> <name|own>"))
 		return 2
 	}
 	sid, server := pos[0], pos[1]
@@ -993,8 +993,8 @@ func serverMove(args []string, stdout, stderr io.Writer) int {
 	}
 	if server != "" {
 		if _, ok := c.Servers[server]; !ok {
-			fmt.Fprintf(stderr, "cortex server move: no server named %s%s. Add it first:\n  cortex server add %s <url>\n",
-				server, configuredServers(c), server)
+			fmt.Fprintf(stderr, "cortex server move: no server named %s%s. Add it first:\n  %s\n",
+				server, configuredServers(c), serverCmd("add "+server+" <url>"))
 			return 1
 		}
 	}

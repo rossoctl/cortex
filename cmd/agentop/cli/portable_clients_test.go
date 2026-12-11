@@ -1,17 +1,22 @@
 package cli
 
 import (
+	"flag"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
+	"github.com/rossoctl/cortex/cmd/agentop/tui"
 	"github.com/rossoctl/cortex/core/portable"
 )
 
@@ -80,6 +85,10 @@ var portableClientCases = map[string][]string{
 	"pricing":  nil,
 	"pipeline": {"get"},
 	"import":   {"--dry-run"},
+	// With no action server lists the servers in the config, and checks that the proxy which
+	// reloads it is up: a request to the stats port.
+	"server":         nil,
+	"export-content": {"--list"},
 }
 
 // portableClientExempt are the commands in portableWorks the test cannot run, and why.
@@ -87,6 +96,8 @@ var portableClientExempt = map[string]string{
 	"observe": "a full-screen viewer; its endpoint is portableObserveLocal, and " +
 		"TestPortableObserve_TheViewerGetsNothingThatWritesHome holds what it may write",
 	"update": "talks to GitHub's release API, not to a running Cortex",
+	"tools": "reads agents' logs and talks to no Cortex; --write takes the config to change " +
+		"as an argument, so it never picks the install's by itself",
 }
 
 // TestPortableWorks_ClientsReachThePortableCortexNotTheInstall is #2474's guard, and the
@@ -159,6 +170,12 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Its config, which server reads and changes in portable mode.
+	pcfg := fmt.Sprintf("listener:\n  session_api_addr: %s\nstats:\n  address: %s\n",
+		portable.Addr(ports.SessionAPI), portable.Addr(ports.Stats))
+	if err := os.WriteFile(p.Config, []byte(pcfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	names := make([]string, 0, len(portableClientCases))
 	for name := range portableClientCases {
@@ -197,7 +214,7 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 	// pricing and exec keep their fixed default, the install's stats port. Without this, an
 	// install config that failed to load would also pass every case above for the wrong
 	// reason.
-	installReaders := []string{"cost", "export", "import", "norecord", "pipeline", "report"}
+	installReaders := []string{"cost", "export", "export-content", "import", "norecord", "pipeline", "report", "server"}
 	for _, name := range names {
 		args := portableClientCases[name]
 		t.Run("portable mode off: "+name, func(t *testing.T) {
@@ -209,10 +226,9 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 						name, role, got)
 				}
 			}
-			got := install["session API"].take()
-			install["stats"].take()
+			got := append(install["session API"].take(), install["stats"].take()...)
 			if slices.Contains(installReaders, name) && len(got) == 0 {
-				t.Errorf("`cortex %s` with portable mode off did not reach the install's session API, "+
+				t.Errorf("`cortex %s` with portable mode off did not reach the install's Cortex, "+
 					"as it did before this change", name)
 			}
 		})
@@ -280,9 +296,305 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"norecord", []string{"help"}, false},
 		{"export", []string{"help"}, false},
 		{"import", []string{"help"}, false},
+		// server --config names its file, so it needs no Cortex (clawgenti on #2477).
+		{"server", []string{"--config", "./x.yaml"}, true},
+		{"server", []string{"help"}, true}, // as --help is (CodeRabbit on #2477)
+		{"server", []string{"list"}, false},
+		{"server", []string{"list", "--config=./x.yaml"}, true},
+		{"server", []string{"--config="}, false},
+		{"server", nil, false},
 	} {
 		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
 			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
 		}
+	}
+}
+
+// TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside is #2474's stage 3 for the viewer.
+// With THIS directory's portable Cortex, `r` and `y` are on and write inside
+// ./.cortex-portable, and `e` edits its config once its stats server answers. With a Cortex
+// borrowed from elsewhere there is no directory here to write into, so all three stay off.
+func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
+	prevReq, prevOwn, prevResolved := portableReq, portableOwnDir, portableResolved
+	t.Cleanup(func() {
+		portableReq, portableOwnDir, portableResolved = prevReq, prevOwn, prevResolved
+		tui.SetStateDir("")
+		edit.SetTempDir("")
+	})
+	portableReq = portable.Request{On: true}
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("borrowed: r, y and e stay off", func(t *testing.T) {
+		tui.SetStateDir("")
+		portableOwnDir = func() (portable.Paths, bool) { return portable.Paths{}, false }
+		var opts tui.RunOptions
+		portableObserveOptions(&opts, false)
+		if opts.NoYank == "" || opts.NoRename == "" || opts.LocalConfigPath != "" {
+			t.Errorf("a borrowed Cortex left y, r or e on: %+v", opts)
+		}
+		if got, _ := tui.SessionMetadataPath(); strings.HasPrefix(got, p.Dir) {
+			t.Errorf("nicknames would be written to %s for a borrowed Cortex", got)
+		}
+
+		// The viewer's Other-row hint says where to change a borrowed Cortex (CodeRabbit on
+		// #2477); only a borrowed one, so an install's hint is unchanged (clawgenti on #2477).
+		prevBorrowed, prevInstall := portableBorrowed, portableBorrowedInstall
+		t.Cleanup(func() {
+			portableBorrowed, portableBorrowedInstall = prevBorrowed, prevInstall
+			tui.SetServerBorrowed(false)
+			tui.SetServerCommand("")
+		})
+		portableBorrowed = "using the portable Cortex in /elsewhere"
+		portableObserveOptions(&tui.RunOptions{}, false)
+		if !tui.ServerBorrowed() {
+			t.Error("a borrowed Cortex did not tell the viewer it is borrowed")
+		}
+		portableBorrowed = ""
+		portableObserveOptions(&tui.RunOptions{}, false)
+		if tui.ServerBorrowed() {
+			t.Error("no borrowed Cortex, and the viewer was told it is borrowed")
+		}
+		if !strings.Contains(tui.ServerCommand(), "--portable") {
+			t.Errorf("portable mode's server hint is %q, want the portable command", tui.ServerCommand())
+		}
+		// Fallen back to the INSTALLED Cortex: not "started in another directory", and the
+		// hint names the install's command, which is what changes it (clawgenti on #2477).
+		portableBorrowed, portableBorrowedInstall = "using the installed Cortex on 127.0.0.1:47600", true
+		portableObserveOptions(&tui.RunOptions{}, false)
+		if tui.ServerBorrowed() || tui.ServerCommand() != "cortex server" {
+			t.Errorf("the installed Cortex: borrowed=%v, server hint %q; want false and cortex server",
+				tui.ServerBorrowed(), tui.ServerCommand())
+		}
+	})
+
+	t.Run("own: r and y write inside, e waits for the proxy", func(t *testing.T) {
+		portableOwnDir = func() (portable.Paths, bool) { return p, true }
+		portableResolved = &portable.Ports{Stats: 1} // nothing answers: e stays off
+		var opts tui.RunOptions
+		portableObserveOptions(&opts, false)
+		if opts.NoYank != "" || opts.NoRename != "" {
+			t.Errorf("this directory's Cortex left y or r off: %q %q", opts.NoYank, opts.NoRename)
+		}
+		if got, _ := tui.SessionMetadataPath(); got != p.SessionMetadata {
+			t.Errorf("nicknames go to %q, want %q, inside the portable directory", got, p.SessionMetadata)
+		}
+		if opts.LocalConfigPath != "" {
+			t.Errorf("e offered with no proxy answering: %q", opts.LocalConfigPath)
+		}
+	})
+
+	t.Run("own, proxy up: e edits this directory's config", func(t *testing.T) {
+		l, err := net.Listen("tcp", portable.Addr(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { //nolint:gosec // a test server
+			_, _ = w.Write([]byte(`{"reloads_ok":0}`))
+		})}
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(func() { _ = srv.Close() })
+		portableOwnDir = func() (portable.Paths, bool) { return p, true }
+		portableResolved = &portable.Ports{Stats: l.Addr().(*net.TCPAddr).Port}
+		var opts tui.RunOptions
+		portableObserveOptions(&opts, false)
+		if opts.LocalConfigPath != p.Config {
+			t.Errorf("e edits %q, want this directory's config %q", opts.LocalConfigPath, p.Config)
+		}
+
+		// A config.yaml linked elsewhere -- an installed Cortex's, say -- turns e, r and y off:
+		// e would write through the link (CodeRabbit on #2477).
+		target := filepath.Join(t.TempDir(), "installed.yaml")
+		if err := os.WriteFile(target, []byte("mode: proxy-sidecar\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p.Config); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(p.Config) })
+		tui.SetStateDir("")
+		opts = tui.RunOptions{}
+		portableObserveOptions(&opts, false)
+		if opts.LocalConfigPath != "" || opts.NoYank == "" || opts.NoRename == "" {
+			t.Errorf("a symlinked config.yaml left e, r or y on: %+v", opts)
+		}
+	})
+}
+
+// TestServerTarget_PortableRefusesALinkedConfigAndKeepsItsTempFiles (CodeRabbit on #2477): a
+// default portable server command refuses a config.yaml or portable directory that is a
+// symlink, since the write would go through it, and checks a change in this directory's
+// edits/ rather than the system temp directory. --config may still name a link.
+func TestServerTarget_PortableRefusesALinkedConfigAndKeepsItsTempFiles(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn; edit.SetTempDir("") })
+	portableReq = portable.Request{On: true}
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	body := "mode: proxy-sidecar\nstats:\n  address: \"127.0.0.1:1\"\n"
+	if err := os.WriteFile(p.Config, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, path, _, err := serverTarget(""); err != nil || path != p.Config {
+		t.Fatalf("an ordinary portable config: path %q, err %v", path, err)
+	}
+	if got := edit.TempDir(); got != p.Edits {
+		t.Errorf("a server change is checked in %q, want %q", got, p.Edits)
+	}
+
+	target := filepath.Join(t.TempDir(), "installed.yaml")
+	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p.Config); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p.Config); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := serverTarget(""); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("a config.yaml linked outside was accepted: %v", err)
+	}
+	if _, path, _, err := serverTarget(p.Config); err != nil || path != p.Config {
+		t.Errorf("--config naming the link was refused: %v", err)
+	}
+}
+
+// TestPortableOwnDir_OnlyThisDirectorysOwnInstance: a borrowed Cortex, or none resolved, is
+// not this directory's, and neither is a directory without a readable descriptor.
+func TestPortableOwnDir_OnlyThisDirectorysOwnInstance(t *testing.T) {
+	prevResolved, prevBorrowed := portableResolved, portableBorrowed
+	t.Cleanup(func() { portableResolved, portableBorrowed = prevResolved, prevBorrowed })
+	run := t.TempDir()
+	t.Chdir(run)
+	p := portable.PathsFor(filepath.Join(run, portable.DirName))
+
+	portableResolved, portableBorrowed = &portable.Ports{}, ""
+	if _, ok := portableOwnDir(); ok {
+		t.Error("a directory with no descriptor counted as this directory's own instance")
+	}
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := portable.Descriptor{Dir: p.Dir, Schema: portable.Schema}.Marshal()
+	if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := portableOwnDir(); !ok || got.Dir != p.Dir {
+		t.Errorf("portableOwnDir() = %+v, %v; want this directory's", got, ok)
+	}
+	portableBorrowed = "using the portable Cortex at ..."
+	if _, ok := portableOwnDir(); ok {
+		t.Error("a borrowed Cortex counted as this directory's own")
+	}
+	portableResolved, portableBorrowed = nil, ""
+	if _, ok := portableOwnDir(); ok {
+		t.Error("no resolved instance counted as this directory's own")
+	}
+}
+
+// TestPortableExportListFolder: the export's hints name the folder the Cortex in use reads its
+// lists from. Unchanged (~/.cortex) with portable mode off and for a borrowed install; this
+// directory's .cortex-portable for its own Cortex (#2474).
+func TestPortableExportListFolder(t *testing.T) {
+	prevReq, prevOwn, prevInstall, prevResolved := portableReq, portableOwnDir, portableBorrowedInstall, portableResolved
+	t.Cleanup(func() {
+		portableReq, portableOwnDir, portableBorrowedInstall, portableResolved = prevReq, prevOwn, prevInstall, prevResolved
+	})
+	own := func(ok bool) func() (portable.Paths, bool) {
+		return func() (portable.Paths, bool) { return portable.Paths{}, ok }
+	}
+	cases := []struct {
+		name         string
+		on, install  bool
+		ownDir       bool
+		want         string
+		wantPortable bool
+	}{
+		{"portable mode off", false, false, false, "", false},
+		{"a borrowed install", true, true, false, "", false},
+		{"this directory's Cortex", true, false, true, "./" + portable.DirName, true},
+		{"a portable Cortex elsewhere", true, false, false, "the " + portable.DirName + " folder of the portable Cortex in use", true},
+	}
+	for _, c := range cases {
+		portableReq, portableBorrowedInstall, portableOwnDir = portable.Request{On: c.on}, c.install, own(c.ownDir)
+		portableResolved = &portable.Ports{}
+		got, ok := portableExportListFolder()
+		if got != c.want || ok != c.wantPortable {
+			t.Errorf("%s: portableExportListFolder() = %q, %v; want %q, %v", c.name, got, ok, c.want, c.wantPortable)
+		}
+	}
+	// --endpoint, with this directory's own descriptor resolved: the proxy named may still read
+	// ~/.cortex (CodeRabbit on #2478).
+	portableReq, portableBorrowedInstall, portableOwnDir, portableResolved = portable.Request{On: true}, false, own(true), &portable.Ports{}
+	exportNamedEndpoint = true
+	if got, ok := portableExportListFolder(); ok {
+		t.Errorf("--endpoint in an owned directory: portableExportListFolder() = %q, want the install's wording", got)
+	}
+	exportNamedEndpoint = false
+	// --endpoint: Main resolved no instance, and the proxy named may read ~/.cortex.
+	portableReq, portableBorrowedInstall, portableOwnDir, portableResolved = portable.Request{On: true}, false, own(false), nil
+	if got, ok := portableExportListFolder(); ok {
+		t.Errorf("with --endpoint (no instance resolved): portableExportListFolder() = %q, want the install's wording", got)
+	}
+}
+
+// TestPortableServerUsage: server --help says where portable mode writes (clawgenti on #2477),
+// and is the install's text, unchanged, with portable mode off.
+func TestPortableServerUsage(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if got := portableServerUsage(); got != serverUsage {
+		t.Error("portable mode off: server's usage changed")
+	}
+	portableReq = portable.Request{On: true}
+	if got := portableServerUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") || !strings.HasSuffix(got, serverUsage) {
+		t.Errorf("portable mode: server's usage does not say it writes ./%s/config.yaml:\n%s", portable.DirName, got)
+	}
+}
+
+// TestServerCmd: server's hints name a command that changes this directory's config in
+// portable mode, and the install's command otherwise (clawgenti on #2477).
+func TestServerCmd(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if got := serverCmd("add gw <url>"); got != "cortex server add gw <url>" {
+		t.Errorf("portable mode off: serverCmd = %q", got)
+	}
+	portableReq = portable.Request{On: true}
+	if got := serverCmd("add gw <url>"); !strings.Contains(got, "--portable server add gw <url>") &&
+		!strings.Contains(got, "cortex-portable server add gw <url>") {
+		t.Errorf("portable mode: serverCmd = %q, want the portable spelling", got)
+	}
+}
+
+// TestPortableReport_ReadsThePortableNicknames (CodeRabbit on #2478): with this directory's own
+// portable Cortex, report reads the nicknames `r` saved in ./.cortex-portable, not
+// ~/.cortex's; and it still names no session from Claude Code's transcripts.
+func TestPortableReport_ReadsThePortableNicknames(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn; tui.SetStateDir("") })
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	portableReq = portable.Request{On: true}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	tui.SetStateDir("")
+	f := addReportFlags(flag.NewFlagSet("report", flag.ContinueOnError))
+	*f.endpoint = "http://127.0.0.1:1"
+	o, code := f.options("cortex report", io.Discard)
+	if code != 0 {
+		t.Fatalf("options: exit %d", code)
+	}
+	if got, _ := tui.SessionMetadataPath(); got != p.SessionMetadata {
+		t.Errorf("report reads nicknames from %q, want %q", got, p.SessionMetadata)
+	}
+	if o.Harvest != nil {
+		t.Error("portable report harvests Claude Code's transcripts into ~/.cortex")
 	}
 }

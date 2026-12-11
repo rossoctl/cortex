@@ -2,6 +2,7 @@ package edit
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -95,7 +96,7 @@ func FetchCmd(
 			}
 		}
 
-		tmp, err := os.CreateTemp("", "agentop-pipeline-*.yaml")
+		tmp, err := createTemp("agentop-pipeline-*.yaml")
 		if err != nil {
 			return FetchedMsg{Err: err}
 		}
@@ -222,4 +223,43 @@ func (t Target) Deadline() time.Duration {
 		return ClusterPollDeadline
 	}
 	return t.PollDeadline
+}
+
+// tempDir is where the editor writes its files: the pipeline it hands the editor, which is
+// kept after the edit as a recovery copy, and the config it checks before writing. "" means
+// the system's temp directory. SetTempDir sets it.
+var tempDir string
+
+// SetTempDir makes the editor write its files in dir, which it creates (0700) when it first
+// needs it. A portable Cortex passes a folder inside its own directory, so an edit leaves
+// nothing outside it and `cortex --portable rm` removes the recovery copies too (#2474).
+func SetTempDir(dir string) { tempDir = dir }
+
+// TempDir is the folder SetTempDir set, "" for the system's temp directory.
+func TempDir() string { return tempDir }
+
+// createTemp is os.CreateTemp in tempDir.
+func createTemp(pattern string) (*os.File, error) {
+	if tempDir != "" {
+		// The folder that holds it too, BEFORE MkdirAll: a symlinked .cortex-portable with an
+		// ordinary edits inside passes the check below and still lands outside (CodeRabbit on
+		// #2477).
+		if fi, err := os.Lstat(filepath.Dir(tempDir)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; refusing to write the pipeline through it", filepath.Dir(tempDir))
+		}
+		if err := os.MkdirAll(tempDir, 0o700); err != nil {
+			return nil, err
+		}
+		// Not through a symlink, as y (checkYankDir) and r (checkStateDirLinks) refuse one:
+		// MkdirAll accepts a link to a directory, and the kept copy would land wherever it
+		// points (clawgenti on #2477).
+		fi, err := os.Lstat(tempDir)
+		if err != nil {
+			return nil, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%s is a symlink; refusing to write the pipeline through it", tempDir)
+		}
+	}
+	return os.CreateTemp(tempDir, pattern)
 }

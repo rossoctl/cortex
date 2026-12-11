@@ -33,6 +33,16 @@ const (
 	PIDFile         = "cortex.pid"
 	UpdateStampFile = "last-update-check"
 	GitIgnoreFile   = ".gitignore"
+	// The viewer's own files, written only when its user presses `r` (a session's nickname)
+	// or `y` (yank an event to a file) in `cortex --portable observe` (#2474). An install's
+	// viewer keeps the same two under ~/.cortex.
+	SessionMetadataFile = "session-metadata.json"
+	// SessionMetadataLockFile is the lock `r` takes on it (claude.lockMetadata).
+	SessionMetadataLockFile = "." + SessionMetadataFile + ".lock"
+	EventsDirRel            = "agentop-events"
+	// EditsDirRel holds the pipeline observe's `e` hands the editor, kept as a recovery copy,
+	// and the config it checks before writing (edit.SetTempDir).
+	EditsDirRel = "edits"
 )
 
 // Entry is one line of the approval listing: the path, and what it holds.
@@ -69,6 +79,10 @@ func Listing(withContextGuru bool) []Entry {
 		{DescriptorFile, "0600", "what this directory is: its path, pid, version and addresses"},
 		{PIDFile, "0600", "the serving process's pid, so another shell can stop it"},
 		{UpdateStampFile, "0600", "when this build last looked for a newer release"},
+		{SessionMetadataFile, "0600", "session nicknames, once you name one with r in observe"},
+		{SessionMetadataLockFile, "0600", "the lock r takes while it writes the file above"},
+		{EventsDirRel + "/", "0700", "events you yank to a file with y in observe"},
+		{EditsDirRel + "/", "0700", "the pipeline you edit with e in observe, kept as a recovery copy"},
 		{GitIgnoreFile, "0644", "one \"*\" line, so git never offers to commit any of the above"},
 	}
 	if !withContextGuru {

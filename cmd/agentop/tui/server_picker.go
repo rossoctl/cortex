@@ -91,7 +91,12 @@ func (m *model) serverKeyRefusal(label string) string {
 	case label == "":
 		return "routing is chosen per agent: highlight an agent's row, then press S"
 	case label == otherAgents:
-		return "Other pools every client Cortex does not recognise; route one by name with cortex server use <server> --agent <agent>"
+		// A portable Cortex borrowed from another directory: the command below, run here, would
+		// not reach it (CodeRabbit on #2477). Portable mode only; an install's hint is unchanged.
+		if serverBorrowed {
+			return "the Cortex on screen was started in another directory; route one by name there, with " + serverCommand + " use <server> --agent <agent>"
+		}
+		return "Other pools every client Cortex does not recognise; route one by name with " + serverCommand + " use <server> --agent <agent>"
 	}
 	// The router's own rule, so S cannot write an agent name the proxy would refuse to reload. It
 	// is what turns the no-User-Agent row away: its requests belong to no one agent, so it cannot

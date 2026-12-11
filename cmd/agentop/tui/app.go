@@ -3283,8 +3283,12 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// A rename still waiting on the metadata lock would die with the process: wait a little,
 	// then say so. The alt screen is down by now, so the warning reaches the terminal.
 	if !m.saves.wait(renameQuitWait) {
+		where := "~/.cortex/session-metadata.json"
+		if stateDir != "" {
+			where, _ = SessionMetadataPath()
+		}
 		fmt.Fprintln(os.Stderr, "cortex: a session rename was still waiting for "+
-			"~/.cortex/session-metadata.json (another harvest holds it) and may not have been saved")
+			where+" (another harvest holds it) and may not have been saved")
 	}
 	// A save that failed after the viewer quit never reached its flash: say it here.
 	for _, e := range m.saves.unreported() {

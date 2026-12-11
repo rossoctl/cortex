@@ -18,6 +18,7 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
+	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/session"
 	"github.com/rossoctl/cortex/core/sessionapi"
 )
@@ -364,6 +365,24 @@ func TestServerRemove_RefusesAServerAnAgentIsRoutedTo(t *testing.T) {
 	}
 	if readConfig(t, path) != before {
 		t.Error("the config was written")
+	}
+}
+
+// TestServerRemove_PortableRefusalNamesThePortableCommand (clawgenti on #2477): in portable
+// mode the refusal's next step is `cortex --portable server use ...`, which changes this
+// directory's config. The install's `cortex server use ...`, run as printed from a portable
+// directory, would re-route the agent in ~/.cortex/config.yaml.
+func TestServerRemove_PortableRefusalNamesThePortableCommand(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{On: true}
+	path := serverEnv(t, newFakeStats(t, 0).addr(), routerBlock)
+	code, _, errOut := runServerCmd(t, "", "remove", "glm", "--config", path)
+	if code != 1 || !strings.Contains(errOut, "--portable server use ete --agent claude-code") {
+		t.Errorf("exit %d; the refusal does not name the portable command:\n%s", code, errOut)
+	}
+	if strings.Contains(errOut, "\n  cortex server use") {
+		t.Errorf("the refusal still names the install's command:\n%s", errOut)
 	}
 }
 

@@ -114,6 +114,12 @@ func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, 
 	// Not in portable mode: naming sessions from Claude Code's transcripts writes
 	// ~/.cortex/session-metadata.json, outside the portable directory, which is why
 	// portable observe turns it off too (portableObserveOptions).
+	// This directory's own portable Cortex keeps the nicknames `r` saves in its own
+	// directory (tui.SetStateDir), so its report reads them from there, as observe does
+	// (CodeRabbit on #2478). Harvest stays off below.
+	if own, ok := portableOwnDir(); portableReq.On && ok {
+		tui.SetStateDir(own.Dir)
+	}
 	if !*f.skipMetadata && !portableReq.On {
 		o.Harvest = claudeHarvester(stderr)
 	}

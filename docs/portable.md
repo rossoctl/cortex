@@ -71,18 +71,39 @@ installed one:
 "$CORTEX" --portable pricing            # the rates it charges with
 "$CORTEX" --portable pipeline get       # the plugins it runs, in order
 "$CORTEX" --portable import             # import agent transcripts into it
+"$CORTEX" --portable export-content --list   # sessions to export with their content
 ```
 
-Commands that manage or change an installed Cortex under `~/.cortex`, such as `setup`,
-`doctor`, `service`, `configure` and `server`, are refused in portable mode
+**Change it.** These change files inside `./.cortex-portable/` only, and the running
+proxy reloads them:
+
+```sh
+"$CORTEX" --portable server             # the inference servers; add, use, remove (--help)
+"$CORTEX" --portable tools scan --write .cortex-portable/config.yaml   # trim unused tools
+```
+
+In `"$CORTEX" --portable observe`, `e` edits the pipeline in `.cortex-portable/config.yaml`,
+`r` names a session (`session-metadata.json`) and `y` saves an event to a file
+(`agentop-events/`), all inside `.cortex-portable/`. With a Cortex borrowed from another
+directory (see below) they stay off: there is no portable directory here to write to. The
+content export reads its redaction lists (`redact-names.txt` and the others) from
+`.cortex-portable/` instead of `~/.cortex`. `--portable rm` deletes them with the rest of
+the directory, so keep a copy elsewhere of any list you wrote by hand.
+
+Commands that manage an installed Cortex under `~/.cortex`, such as `setup`, `doctor`,
+`service` and `configure`, are refused in portable mode
 ([#2474](https://github.com/rossoctl/cortex/issues/2474) tracks the rest).
 
-**From another directory, or from a sandbox.** `exec`, `observe` and the commands above
+**From another directory, or from a sandbox.** `exec`, `env`, `observe`, `cost`,
+`report`, `export`, `export-content`, `norecord`, `pricing`, `pipeline get` and `import`
 also work from a directory where no portable Cortex was started, such as an agent's
 sandbox that can see only its own directory. There they use the portable Cortex running
 on the default ports, or, if none is, an installed Cortex, and they say which one and
 where its files are. The agent's sessions are recorded there, not in the directory you
-run them from. To run the agent, and the portable Cortex itself, in nono sandboxes, see
+run them from. `server`, and `e`, `r` and `y` in `observe`, change this directory's own
+`.cortex-portable/`, so they need the directory the portable Cortex was started in
+(`server --config PATH` names a config instead). To run the agent, and the portable Cortex
+itself, in nono sandboxes, see
 [Running a portable Cortex in nono sandboxes](./nono-sandbox-portable.md).
 
 ```sh

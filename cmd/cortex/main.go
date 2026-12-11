@@ -1563,7 +1563,7 @@ func serve(args []string) int {
 				// POST /v1/import, only with the archive on and loopback-only; else no route.
 				sessionapi.WithImport(sessionapi.Import{Rates: pricingRegistry,
 					Sources: []importer.Source{claudeimport.New(""), bobimport.New(""), codeximport.New(""), opencodeimport.New(""), piimport.New("")}}),
-			}, ingestOpts...)...,
+			}, append(ingestOpts, portableSessionAPIOptions(portableMode, portablePaths)...)...)...,
 		)
 		sessionLn := listeners.take("session-api")
 		go func() {

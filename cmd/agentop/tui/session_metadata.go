@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/observe/claude"
+	"github.com/rossoctl/cortex/core/portable"
 	"github.com/rossoctl/cortex/core/session"
 )
 
@@ -29,8 +31,76 @@ type SessionMetadata = claude.SessionMetadata
 // spelling; a const cannot be aliased.
 const SessionMetadataRel = claude.SessionMetadataRel
 
-// SessionMetadataPath returns ~/.cortex/session-metadata.json.
-func SessionMetadataPath() (string, error) { return claude.SessionMetadataPath() }
+// SessionMetadataPath returns ~/.cortex/session-metadata.json, or session-metadata.json in
+// the directory SetStateDir named.
+func SessionMetadataPath() (string, error) {
+	if stateDir != "" {
+		return filepath.Join(stateDir, portable.SessionMetadataFile), nil
+	}
+	return claude.SessionMetadataPath()
+}
+
+// stateDir is the directory the viewer keeps its own files in, in place of ~/.cortex: the
+// session nicknames `r` saves (session-metadata.json) and the events `y` yanks
+// (agentop-events/). "" means ~/.cortex.
+var stateDir string
+
+// serverCommand is how the viewer's hints spell the server command: `cortex server`, or the
+// portable spelling SetServerCommand gave, so a hint run as printed changes the Cortex on
+// screen (clawgenti on #2477).
+var serverCommand = "cortex server"
+
+// SetServerCommand sets how the viewer's hints spell the server command. Portable mode sets
+// `cortex --portable server` (or `cortex-portable server`); "" restores `cortex server`.
+func SetServerCommand(cmd string) {
+	if cmd == "" {
+		cmd = "cortex server"
+	}
+	serverCommand = cmd
+}
+
+// serverBorrowed is whether the Cortex on screen is a portable one borrowed from another
+// directory, where this directory's server command cannot change it. SetServerBorrowed sets it.
+var serverBorrowed bool
+
+// SetServerBorrowed says the Cortex on screen was started in another directory (portable
+// mode's borrowed Cortex), so S on the Other row says where to change it rather than give a
+// command that would not reach it (CodeRabbit on #2477). Only portable mode sets it: with an
+// install, `cortex server` edits ~/.cortex/config.yaml, which applies whether or not the
+// viewer is attached (clawgenti on #2477).
+func SetServerBorrowed(b bool) { serverBorrowed = b }
+
+// ServerCommand is how the viewer's hints spell the server command now.
+func ServerCommand() string { return serverCommand }
+
+// ServerBorrowed is what SetServerBorrowed last set.
+func ServerBorrowed() bool { return serverBorrowed }
+
+// SetStateDir makes the viewer keep its files in dir instead of ~/.cortex. Portable mode
+// sets it to the portable directory, so `r` and `y` write there and nowhere else (#2474).
+// Call it before Run; "" restores ~/.cortex.
+func SetStateDir(dir string) {
+	stateDir = dir
+	setYankHelp()
+}
+
+// yankHelpText is the help overlay's line for `y`: where it writes.
+const yankHelpText = "yank the half the cursor is in to ~/.cortex/agentop-events"
+
+// setYankHelp makes the help overlay's `y` line name where it writes now: ~/.cortex, or the
+// portable directory SetStateDir named (clawgenti on #2477).
+func setYankHelp() {
+	g := paneKeys[paneDetail]
+	for i, b := range g.bindings {
+		if b.keys != "y" {
+			continue
+		}
+		g.bindings[i].desc = yankHelpText
+		if stateDir != "" {
+			g.bindings[i].desc = "yank the half the cursor is in to " + filepath.Join(stateDir, portable.EventsDirRel)
+		}
+	}
+}
 
 // LoadSessionMetadata reads the harvested titles, degrading to none rather than
 // failing.

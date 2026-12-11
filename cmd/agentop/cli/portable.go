@@ -49,14 +49,14 @@ const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/se
 // outside the directory; TestPortableWorks_ClientsReachThePortableCortexNotTheInstall
 // fails for one that is added without a case proving it (#2474).
 var portableWorks = []string{"exec", "observe", "update", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import"}
+	"pipeline", "import", "server", "export-content", "tools"}
 
 // portableClients are the commands that talk to a running Cortex, so Main resolves the
 // portable instance for them before dispatching (portableResolvePorts) -- this
 // directory's, or one it borrows and names -- and they read it through
 // clientSessionEndpoint or portableOrDefaultStatsURL. env is `exec --print`.
 var portableClients = []string{"exec", "env", "observe", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import"}
+	"pipeline", "import", "server", "export-content"}
 
 // portableRefusesCommand reports whether portable mode refuses a command by name.
 //
@@ -230,6 +230,11 @@ func portableLocalAction(cmd string, args []string) bool {
 	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
 	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
 	switch cmd {
+	case "server":
+		// --config names the file to read or change, so no Cortex is needed to find it
+		// (clawgenti on #2477): a change with no proxy running still applies at its next start.
+		// `server help` prints the usage, as `server --help` does (CodeRabbit on #2477).
+		return action == "help" || portableNamesConfig(args)
 	case "pipeline":
 		return action != "get" // help, or pipeline's usage
 	case "report":
@@ -257,6 +262,24 @@ func portableLocalAction(cmd string, args []string) bool {
 	return false
 }
 
+// portableNamesConfig reports whether args give server a non-empty --config.
+func portableNamesConfig(args []string) bool {
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		switch {
+		case strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config="):
+			if _, v, _ := strings.Cut(a, "="); strings.TrimSpace(v) != "" {
+				return true
+			}
+		case (a == "--config" || a == "-config") && i+1 < len(args) && strings.TrimSpace(args[i+1]) != "":
+			return true
+		}
+	}
+	return false
+}
+
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
 // is exactly the window the identity check before RemoveAll covers.
 var portableRMAsk = portableAsk
@@ -278,6 +301,48 @@ func portableObserveLocal() string {
 // for portableObserveLocal's reason.
 func portableClientSessionAPI() string {
 	return strings.TrimSuffix(portableObserveLocal(), "/")
+}
+
+// portableOwnDir is this directory's portable directory, when the instance Main resolved
+// for the command is this directory's own: its files may then be written, the config
+// edited. ok is false when Main resolved none, or borrowed a Cortex that runs elsewhere
+// (portableBorrowed), whose directory is not this one.
+var portableOwnDir = func() (portable.Paths, bool) {
+	if portableResolved == nil || portableBorrowed != "" {
+		return portable.Paths{}, false
+	}
+	p, err := portableDir()
+	if err != nil {
+		return portable.Paths{}, false
+	}
+	if _, err := portable.ReadDescriptor(p.Descriptor); err != nil {
+		return portable.Paths{}, false
+	}
+	return p, true
+}
+
+// portableOwnLinks refuses a portable directory, or its config, that is a symlink. A
+// descriptor proves the directory is ours, not that its config is in it: a config.yaml
+// linked to an installed Cortex's would let a default portable command rewrite that file,
+// since the editor writes through the link (CodeRabbit on #2477). An explicit --config may
+// still be a link: a path the user typed is one they chose. A missing config is fine; the
+// next start writes one.
+func portableOwnLinks(p portable.Paths) error {
+	for _, path := range []string{p.Dir, p.Config} {
+		fi, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) && path == p.Config {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf(portableSpellf("%s is a symlink; portable mode changes only files inside "+
+				"./%s, so it will not write through it. Replace the link with what it points at"),
+				path, portable.DirName)
+		}
+	}
+	return nil
 }
 
 // portableResolved is the block portableResolvePorts settled on for this command, or nil
@@ -973,6 +1038,9 @@ Usage:
   cortex --portable pricing          the rates it charges with (--help)
   cortex --portable pipeline get     the plugins it runs, in order (--help)
   cortex --portable import           import agent transcripts into it (--help)
+  cortex --portable export-content   a session with its content, redacted (--help)
+  cortex --portable server           its inference servers: add, use, remove (--help)
+  cortex --portable tools scan       which tools agents use; --write CONFIG trims them
   cortex --portable update           replace this binary with a newer release (--help)
   cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
 
@@ -981,13 +1049,18 @@ Serving flags (cortex --portable serve --help lists the rest):
   --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
 
 In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env,
-observe and the commands under it use the portable Cortex running on 47800-47804, or else
-an installed one, and say which; only a Cortex of this user's is used. When the agent
-cannot read that Cortex's CA file, exec hands it a copy for its lifetime (the CA built into cortex, or
-else that Cortex's own), and env prints one the shell can keep.
+observe and the read commands (cost to export-content) use the portable Cortex running on
+47800-47804, or else an installed one, and say which; only a Cortex of this user's is
+used. server needs the directory the portable Cortex was started in, or --config PATH.
+When the agent cannot read that Cortex's CA file, exec hands it a copy for its lifetime
+(the CA built into cortex, or else that Cortex's own), and env prints one the shell can
+keep.
 
-Commands that manage or edit an installed Cortex under ~/.cortex (setup, doctor, service,
-uninstall, configure, server, ...) are refused here; run them with cortex.
+server, observe's e, r and y, and the content export's redaction lists use files in
+./` + portable.DirName + `, not ~/.cortex.
+
+Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
+uninstall, configure, ...) are refused here; run them with cortex.
 `
 
 // portableHelpRequested reports whether args, as Main received them, ask for help in
