@@ -202,8 +202,9 @@ func namePartLists(name string) [][]string {
 }
 
 // nameSeparators join a full name's parts: space, "-", ".", "_", the Hebrew maqaf, a space as a
-// URL writes it ("+", "%20", and "%2520" encoded twice), or nothing.
-var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", "%2520", ""}
+// URL writes it ("+", "%20", and "%2520" encoded twice), a "+" as a URL writes it ("%2B", as in
+// "dana%2Blevi"; from the review of #2476), or nothing.
+var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", "%2520", "%2B", ""}
 
 // urlCommaSeparators join "Last, First" as a URL writes it ("levi%2C+dana"), matched in any
 // case. Not as text writes it: in any case, "a rose is green, Rose agreed" would hold "Rose
