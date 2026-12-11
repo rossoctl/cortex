@@ -340,7 +340,8 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 	// written, leaving the next attempt to report a moved directory again (CodeRabbit on
 	// #2478). Removed here, first: it is a record about another directory. The live-pid
 	// refusal still holds for a directory that was not copied.
-	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) {
+	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) &&
+		!sameDirAt(st.configWrittenFor, p.Dir) {
 		if err := os.Remove(p.PID); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("portable mode: %w", err)
 		}
@@ -387,6 +388,15 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 	// Written BEFORE boot, so a start that then fails on a port still leaves a directory
 	// `--portable rm` can prove it owns.
 	return writePortableDescriptor(p, ports)
+}
+
+// sameDirAt reports whether a and b are one directory on disk, though spelled differently (a
+// symlinked parent): then a "copy" is the serving directory itself, and its pid file is the
+// live proxy's, not a stale record to discard (CodeRabbit on #2478).
+func sameDirAt(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // portableConfigPorts is the block an existing portable config binds.

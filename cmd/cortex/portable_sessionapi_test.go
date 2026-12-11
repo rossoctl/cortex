@@ -128,6 +128,26 @@ func TestCreatePortableDir_ACopyDropsTheOriginalsPID(t *testing.T) {
 		t.Errorf("the descriptor was not rewritten for this directory: %+v, %v", d, err)
 	}
 
+	// The same directory under another spelling (a symlinked parent) is not a copy: its pid
+	// file is the live proxy's, and is refused as being served rather than removed
+	// (CodeRabbit on #2478).
+	orig := write(t, "")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(orig.Dir), alias); err != nil {
+		t.Fatal(err)
+	}
+	viaAlias := portable.PathsFor(filepath.Join(alias, portable.DirName))
+	st, err = portableDirState(viaAlias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createPortableDir(viaAlias, portable.PortsFrom(49200), st); err == nil || !strings.Contains(err.Error(), "records pid") {
+		t.Errorf("the same directory via a symlinked parent dropped the live pid: %v", err)
+	}
+	if _, err := os.Stat(orig.PID); err != nil {
+		t.Errorf("the live proxy's pid file was removed: %v", err)
+	}
+
 	same := write(t, "")
 	st, err = portableDirState(same)
 	if err != nil {

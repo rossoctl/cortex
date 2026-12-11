@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -168,11 +170,17 @@ func portableDoctorCA(ui *checklist.UI, p portable.Paths) (failed bool) {
 			ui.Remedy("fix: ", "remove it, then "+portableSpell("start it again, which writes it: cortex --portable"))
 			return true
 		}
-		if f, err := os.Open(path); err != nil {
+		b, err := os.ReadFile(path)
+		if err != nil {
 			ui.Fail("CA", path+" cannot be read: "+err.Error())
 			return true
-		} else {
-			_ = f.Close()
+		}
+		// A file that opens is not yet a certificate: an emptied ca.crt passed (CodeRabbit on
+		// #2478). Every PEM block in it must be a certificate that parses, and there must be one.
+		if why := pemCertificatesProblem(b); why != "" {
+			ui.Fail("CA", path+" "+why)
+			ui.Remedy("fix: ", "remove it, then "+portableSpell("start it again, which writes it: cortex --portable"))
+			return true
 		}
 	}
 	ui.Done("CA", "ca.crt and "+tlsbridge.TrustBundleName+" in "+p.CADir+" (the CA built into cortex; its key is public)", 0)
@@ -238,6 +246,29 @@ func portableDoctorSameDir(tb *config.TLSBridgeConfig, p portable.Paths) bool {
 		return filepath.Clean(tb.CADir) == filepath.Clean(p.CADir)
 	}
 	return a == b
+}
+
+// pemCertificatesProblem says why b is not a PEM file of certificates, or "".
+func pemCertificatesProblem(b []byte) string {
+	n := 0
+	for {
+		var blk *pem.Block
+		blk, b = pem.Decode(b)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			return "holds a " + blk.Type + " block, not a certificate"
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); err != nil {
+			return "holds a certificate that does not parse: " + err.Error()
+		}
+		n++
+	}
+	if n == 0 {
+		return "holds no certificate"
+	}
+	return ""
 }
 
 func orUnknown(s string) string {

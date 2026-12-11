@@ -162,11 +162,18 @@ func loadScriptTarget(cfgPath string) (scriptTarget, error) {
 	// --config naming another Cortex's file (an install's, say) would get a slot pointing at
 	// scripts that Cortex never looks for (CodeRabbit on #2478). Only this directory's own
 	// config pairs with its folder.
-	if portableReq.On && cfgPath != "" {
-		if own, ok := portableOwnDir(); ok && !samePath(path, own.Config) {
-			return scriptTarget{}, errors.New(portableSpell("cortex --portable script: --config " + path +
-				" is not this directory's config, and portable scripts go only in ./" + portable.DirName +
-				"/plugins, which that Cortex does not read. Drop --config, or run cortex script for an install"))
+	if portableReq.On {
+		if own, ok := portableOwnDir(); ok {
+			// By file, not by spelling: ./.cortex-portable/config.yaml is this directory's
+			// config as much as its absolute path is (CodeRabbit on #2478).
+			if cfgPath != "" && !sameFileAt(path, own.Config) {
+				return scriptTarget{}, errors.New(portableSpell("cortex --portable script: --config " + path +
+					" is not this directory's config, and portable scripts go only in ./" + portable.DirName +
+					"/plugins, which that Cortex does not read. Drop --config, or run cortex script for an install"))
+			}
+			// The change is checked in this directory's edits/, however the config was named:
+			// serverTarget sets it only when --config is omitted (CodeRabbit on #2478).
+			edit.SetTempDir(own.Edits)
 		}
 	}
 	t := scriptTarget{cfg: cfg, path: path, statsURL: statsURL, root: root}
@@ -184,7 +191,21 @@ func portableScriptUsage() string {
 	}
 	return portableSpell("In portable mode (cortex --portable script): installing copies the folder to\n"+
 		"this directory's ./"+portable.DirName+"/plugins/<name>/ and adds its slot to\n"+
-		"./"+portable.DirName+"/config.yaml (or --config PATH), not ~/.cortex.\n\n") + scriptUsage
+		"./"+portable.DirName+"/config.yaml (or --config PATH), not ~/.cortex.\n\n") +
+		// The body too: it named `cortex script ...` and ~/.cortex/plugins (CodeRabbit on #2478).
+		portableUsageText(strings.ReplaceAll(scriptUsage, "~/.cortex/plugins/<name>/",
+			"./"+portable.DirName+"/plugins/<name>/"))
+}
+
+// sameFileAt reports whether a and b name one file, by identity (os.SameFile), so a relative
+// and an absolute spelling of the same path agree; samePath, when either cannot be stat'd.
+func sameFileAt(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	if errA != nil || errB != nil {
+		return samePath(a, b)
+	}
+	return os.SameFile(fa, fb)
 }
 
 // portableScriptsHint is what a portable user needs to know about a script that did not run:

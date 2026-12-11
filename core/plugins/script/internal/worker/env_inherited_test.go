@@ -15,7 +15,7 @@ func TestEnvironInherited_RunsNoLoginShell(t *testing.T) {
 	dir := t.TempDir()
 	stamp := filepath.Join(dir, "profile-stamp")
 	shell := filepath.Join(dir, "sh")
-	body := "#!/bin/sh\necho ran >> " + stamp + "\necho PATH=/from/login\n"
+	body := "#!/bin/sh\necho ran >> '" + stamp + "'\necho PATH=/from/login\n"
 	if err := os.WriteFile(shell, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}

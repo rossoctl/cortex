@@ -1291,7 +1291,7 @@ func TestConfigure_PortableRunsNoLoginShell(t *testing.T) {
 	dir := t.TempDir()
 	stamp := filepath.Join(dir, "profile-stamp")
 	shell := filepath.Join(dir, "sh")
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho ran >> "+stamp+"\necho PATH=/from/login\n"), 0o700); err != nil {
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho ran >> '"+stamp+"'\necho PATH=/from/login\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELL", shell)
@@ -1379,5 +1379,34 @@ func TestConfigure_PortableWithoutConsentSaysWhy(t *testing.T) {
 	}
 	if got := buf.String(); !strings.Contains(got, "--portable-scripts") || strings.Contains(got, "not a local install") {
 		t.Errorf("the log does not give the portable reason:\n%s", got)
+	}
+}
+
+// TestInstallSDK_DoesNotWriteThroughALinkedTempFile (CodeRabbit on #2478): a link planted at
+// _sdk/cortex.py.tmp would take the SDK's write elsewhere. It is removed and the file created
+// exclusively, so the write lands here and the link's target is untouched.
+func TestInstallSDK_DoesNotWriteThroughALinkedTempFile(t *testing.T) {
+	home(t)
+	root := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	if err := os.MkdirAll(filepath.Join(root, "_sdk"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetRoot(root)
+	t.Cleanup(func() { SetRoot("") })
+	target := filepath.Join(t.TempDir(), "elsewhere.py")
+	if err := os.WriteFile(target, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "_sdk", "cortex.py.tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installSDK(); err != nil {
+		t.Fatalf("installSDK: %v", err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "untouched" {
+		t.Errorf("the SDK was written through the link: %q", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "_sdk", "cortex.py")); err != nil || !bytes.Equal(b, sdkSource) {
+		t.Errorf("the SDK is not in place: %v", err)
 	}
 }

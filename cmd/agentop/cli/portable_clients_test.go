@@ -678,7 +678,8 @@ func TestScriptAndConfigUsage_NameThePortableDirectory(t *testing.T) {
 		t.Error("portable mode off: script's usage or --config's help changed")
 	}
 	portableReq = portable.Request{On: true}
-	if got := portableScriptUsage(); !strings.Contains(got, portable.DirName+"/plugins/<name>/") || !strings.HasSuffix(got, scriptUsage) {
+	if got := portableScriptUsage(); !strings.Contains(got, portable.DirName+"/plugins/<name>/") ||
+		!strings.Contains(got, "cortex --portable script install <name>") || strings.Contains(got, "~/.cortex/plugins/<name>/") {
 		t.Errorf("portable: script's usage does not name ./%s/plugins:\n%s", portable.DirName, got)
 	}
 	if got := configFlagUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") {
@@ -699,7 +700,7 @@ func TestScriptActionHelp_IsScriptsUsage(t *testing.T) {
 			var out, errb strings.Builder
 			code := runScript(args, &out, &errb)
 			got := out.String() + errb.String()
-			if !strings.HasSuffix(strings.TrimSpace(got), strings.TrimSpace(scriptUsage)) {
+			if !strings.HasSuffix(strings.TrimSpace(got), strings.TrimSpace(portableScriptUsage())) {
 				t.Errorf("portable=%v script %v (exit %d) did not print script's usage:\n%s", on, args, code, got)
 			}
 			if strings.Contains(got, strings.TrimSpace(strings.SplitN(serverUsage, "\n", 2)[0])) {
@@ -732,9 +733,16 @@ func TestLoadScriptTarget_PortableConfigMustBeThisDirectorys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, cfg := range []string{"", p.Config} {
+	// The relative spelling of the same file is this directory's config too (CodeRabbit on
+	// #2478), and every accepted form checks its change in this directory's edits/.
+	t.Chdir(filepath.Dir(p.Dir))
+	for _, cfg := range []string{"", p.Config, filepath.Join(".", portable.DirName, portable.ConfigFile)} {
+		edit.SetTempDir("")
 		if tg, err := loadScriptTarget(cfg); err != nil || tg.root != p.Plugins {
 			t.Errorf("--config %q: root %q, err %v; want this directory's plugins", cfg, tg.root, err)
+		}
+		if got := edit.TempDir(); got != p.Edits {
+			t.Errorf("--config %q: a change is checked in %q, want %q", cfg, got, p.Edits)
 		}
 	}
 	if _, err := loadScriptTarget(other); err == nil || !strings.Contains(err.Error(), "not this directory's config") {

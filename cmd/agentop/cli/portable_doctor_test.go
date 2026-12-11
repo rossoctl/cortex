@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
 	"github.com/rossoctl/cortex/cmd/agentop/internal/testhome"
 	"github.com/rossoctl/cortex/core/portable"
+	"github.com/rossoctl/cortex/core/portable/embedca"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
 
@@ -36,8 +39,14 @@ func portableDoctorDir(t *testing.T, ports portable.Ports, recordedDir string, w
 		t.Fatal(err)
 	}
 	if withCA {
+		// A real certificate: the doctor parses the files (CodeRabbit on #2478).
+		cert, err := embedca.Certificate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 		for _, n := range []string{"ca.crt", tlsbridge.TrustBundleName} {
-			if err := os.WriteFile(filepath.Join(p.CADir, n), []byte("x"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(p.CADir, n), body, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -45,16 +54,21 @@ func portableDoctorDir(t *testing.T, ports portable.Ports, recordedDir string, w
 	return p
 }
 
-// healthyPortableProxy answers /config, /v1/sessions and /tls-bridge/unread on the block's
-// stats and session API ports, as a running portable proxy does.
-// proxyWithCADir is healthyPortableProxy whose /config names caDir as its TLS bridge's CA
-// directory, as a running portable proxy's does; "" names none.
+// proxyWithCADir answers /config, /v1/sessions and /tls-bridge/unread on the block's stats and
+// session API ports, as a running portable proxy does, its /config naming caDir as its TLS
+// bridge's CA directory; "" names none.
 func proxyWithCADir(t *testing.T, api, stats net.Listener, caDir string) {
 	t.Helper()
-	cfg := `{"listener":{"forward_proxy_addr":"127.0.0.1:1"}}`
+	doc := map[string]any{"listener": map[string]any{"forward_proxy_addr": "127.0.0.1:1"}}
 	if caDir != "" {
-		cfg = `{"listener":{"forward_proxy_addr":"127.0.0.1:1"},"tls_bridge":{"mode":"enabled","ca_dir":"` + caDir + `"}}`
+		// Encoded, not concatenated: a temp path can hold a quote (CodeRabbit on #2478).
+		doc["tls_bridge"] = map[string]any{"mode": "enabled", "ca_dir": caDir}
 	}
+	cfgBytes, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := string(cfgBytes)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/config":
@@ -191,6 +205,19 @@ func TestPortableDoctor(t *testing.T) {
 		out, failed := doctorOutput(t)
 		if !failed || strings.Contains(out, "running on loopback") {
 			t.Errorf("checked the original directory's proxy after the copied failure:\n%s", out)
+		}
+	})
+	t.Run("an empty ca.crt", func(t *testing.T) {
+		// It opens, but holds no certificate (CodeRabbit on #2478).
+		ports, api, stats := freePortableBlock(t)
+		p := portableDoctorDir(t, ports, "", true)
+		proxyWithCADir(t, api, stats, p.CADir)
+		if err := os.WriteFile(filepath.Join(p.CADir, "ca.crt"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, failed := doctorOutput(t)
+		if !failed || !strings.Contains(out, "holds no certificate") {
+			t.Errorf("failed=%v, output:\n%s", failed, out)
 		}
 	})
 	t.Run("no CA", func(t *testing.T) {

@@ -32,7 +32,19 @@ func installSDK() (string, error) {
 		return "", err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, sdkSource, 0o600); err != nil {
+	// A link planted at the temp name would take the write elsewhere: removed first, and
+	// created exclusively, so the write lands in a new file here (CodeRabbit on #2478). A
+	// leftover from a crashed write goes the same way.
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, werr := f.Write(sdkSource)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if err := werr; err != nil {
 		return "", err
 	}
 	return dir, os.Rename(tmp, path)
