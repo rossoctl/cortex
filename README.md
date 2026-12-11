@@ -10,6 +10,8 @@ One binary on macOS, Linux or Windows (preview). No Kubernetes, no account.
 <img src="./docs/assets/cortex-demo.svg" width="100%"
      alt="A terminal installs Cortex with one command, and a second command points Claude Code at it. Three Claude Code sessions run in separate directories. In the viewer, the Timeline pane shows one session as it works: the main agent starts five subagents, their bars grow as they read files and run tools, they hand back one by one, and each row shows its tokens per second. Another session's events then list each tool call as its own row, and opening the Bash call shows its command and its test output.">
 
+[A walkthrough of Cortex](./docs/walkthrough.md) shows what using it looks like, step by step.
+
 ## Quick start
 
 <!-- This install command is duplicated in the website's laptop quickstart:
