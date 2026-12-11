@@ -338,8 +338,8 @@ func portableOwnLinks(p portable.Paths) error {
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf(portableSpellf("%s is a symlink; portable mode changes only files inside "+
-				"./%s, so it will not write through it. Replace the link with the file, or name a "+
-				"config with --config"), path, portable.DirName)
+				"./%s, so it will not write through it. Replace the link with what it points at"),
+				path, portable.DirName)
 		}
 	}
 	return nil

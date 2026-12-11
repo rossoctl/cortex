@@ -91,10 +91,10 @@ func (m *model) serverKeyRefusal(label string) string {
 	case label == "":
 		return "routing is chosen per agent: highlight an agent's row, then press S"
 	case label == otherAgents:
-		// Not attached (a Cortex borrowed in portable mode, or none answered): the command
-		// below would not reach it, so the reason is that, not the command (CodeRabbit on #2477).
-		if _, _, ok := m.localCortexTarget(); !ok {
-			return "S changes this machine's Cortex, and cortex is not attached to it — or its stats server did not answer at startup"
+		// A portable Cortex borrowed from another directory: the command below, run here, would
+		// not reach it (CodeRabbit on #2477). Portable mode only; an install's hint is unchanged.
+		if serverBorrowed {
+			return "the Cortex on screen was started in another directory; route one by name there, with " + serverCommand + " use <server> --agent <agent>"
 		}
 		return "Other pools every client Cortex does not recognise; route one by name with " + serverCommand + " use <server> --agent <agent>"
 	}

@@ -550,12 +550,19 @@ func TestSetServerCommand_HintsNameThePortableCommand(t *testing.T) {
 	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "with cortex server use <server>") {
 		t.Errorf("after SetServerCommand(\"\"): the hint reads %q", got)
 	}
-	// Not attached -- a Cortex borrowed in portable mode -- the command would not reach it,
-	// so S on Other says that instead of naming it (CodeRabbit on #2477).
-	SetServerCommand("cortex --portable server")
+	// Not attached, with an install: the hint is unchanged, since cortex server edits the
+	// config that applies anyway (clawgenti on #2477).
 	m.localConfigPath = ""
-	if got := m.serverKeyRefusal(otherAgents); strings.Contains(got, "server use") || !strings.Contains(got, "not attached") {
-		t.Errorf("not attached: the hint reads %q", got)
+	if got := m.serverKeyRefusal(otherAgents); !strings.HasPrefix(got, "Other pools") || !strings.Contains(got, "with cortex server use <server>") {
+		t.Errorf("an install, not attached: the hint reads %q", got)
+	}
+	// A portable Cortex borrowed from another directory: the hint says to run it there
+	// (CodeRabbit on #2477).
+	t.Cleanup(func() { SetServerBorrowed(false) })
+	SetServerCommand("cortex --portable server")
+	SetServerBorrowed(true)
+	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "started in another directory") {
+		t.Errorf("borrowed: the hint reads %q", got)
 	}
 }
 

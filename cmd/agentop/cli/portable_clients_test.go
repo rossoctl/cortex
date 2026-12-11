@@ -337,6 +337,19 @@ func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
 		}
 		if got, _ := tui.SessionMetadataPath(); strings.HasPrefix(got, p.Dir) {
 			t.Errorf("nicknames would be written to %s for a borrowed Cortex", got)
+		} // The viewer's Other-row hint says where to change a borrowed Cortex (CodeRabbit on
+		// #2477); only a borrowed one, so an install's hint is unchanged (clawgenti on #2477).
+		prevBorrowed := portableBorrowed
+		t.Cleanup(func() { portableBorrowed = prevBorrowed; tui.SetServerBorrowed(false) })
+		portableBorrowed = "using the portable Cortex in /elsewhere"
+		portableObserveOptions(&tui.RunOptions{}, false)
+		if !tui.ServerBorrowed() {
+			t.Error("a borrowed Cortex did not tell the viewer it is borrowed")
+		}
+		portableBorrowed = ""
+		portableObserveOptions(&tui.RunOptions{}, false)
+		if tui.ServerBorrowed() {
+			t.Error("no borrowed Cortex, and the viewer was told it is borrowed")
 		}
 	})
 

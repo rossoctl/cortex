@@ -973,6 +973,7 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	// files inside ./.cortex-portable instead of ~/.cortex (#2474). A Cortex borrowed
 	// from elsewhere has no directory here to write into, so they stay off for it.
 	p, ok := portableOwnDir()
+	tui.SetServerBorrowed(!ok && portableBorrowed != "")
 	if !ok {
 		return
 	}

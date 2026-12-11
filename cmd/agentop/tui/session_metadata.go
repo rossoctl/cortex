@@ -59,6 +59,20 @@ func SetServerCommand(cmd string) {
 	serverCommand = cmd
 }
 
+// serverBorrowed is whether the Cortex on screen is a portable one borrowed from another
+// directory, where this directory's server command cannot change it. SetServerBorrowed sets it.
+var serverBorrowed bool
+
+// SetServerBorrowed says the Cortex on screen was started in another directory (portable
+// mode's borrowed Cortex), so S on the Other row says where to change it rather than give a
+// command that would not reach it (CodeRabbit on #2477). Only portable mode sets it: with an
+// install, `cortex server` edits ~/.cortex/config.yaml, which applies whether or not the
+// viewer is attached (clawgenti on #2477).
+func SetServerBorrowed(b bool) { serverBorrowed = b }
+
+// ServerBorrowed is what SetServerBorrowed last set.
+func ServerBorrowed() bool { return serverBorrowed }
+
 // SetStateDir makes the viewer keep its files in dir instead of ~/.cortex. Portable mode
 // sets it to the portable directory, so `r` and `y` write there and nowhere else (#2474).
 // Call it before Run; "" restores ~/.cortex.

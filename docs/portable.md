@@ -87,7 +87,8 @@ In `"$CORTEX" --portable observe`, `e` edits the pipeline in `.cortex-portable/c
 (`agentop-events/`), all inside `.cortex-portable/`. With a Cortex borrowed from another
 directory (see below) they stay off: there is no portable directory here to write to. The
 content export reads its redaction lists (`redact-names.txt` and the others) from
-`.cortex-portable/` instead of `~/.cortex`.
+`.cortex-portable/` instead of `~/.cortex`. `--portable rm` deletes them with the rest of
+the directory, so keep a copy elsewhere of any list you wrote by hand.
 
 Commands that manage an installed Cortex under `~/.cortex`, such as `setup`, `doctor`,
 `service` and `configure`, are refused in portable mode
