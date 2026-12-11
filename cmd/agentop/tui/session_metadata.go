@@ -70,6 +70,9 @@ var serverBorrowed bool
 // viewer is attached (clawgenti on #2477).
 func SetServerBorrowed(b bool) { serverBorrowed = b }
 
+// ServerCommand is how the viewer's hints spell the server command now.
+func ServerCommand() string { return serverCommand }
+
 // ServerBorrowed is what SetServerBorrowed last set.
 func ServerBorrowed() bool { return serverBorrowed }
 

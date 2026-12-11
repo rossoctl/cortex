@@ -966,6 +966,12 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	}
 	opts.Harvest = nil
 	tui.SetServerCommand(serverCommandName()) // the viewer's hints name the portable command
+	if portableBorrowedInstall {
+		// Portable mode fell back to the INSTALLED Cortex: what changes its servers is the
+		// install's `cortex server`, which edits ~/.cortex/config.yaml. The portable command
+		// changes only some directory's ./.cortex-portable (clawgenti on #2477).
+		tui.SetServerCommand("")
+	}
 	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
 	opts.NoYank = portableNoYank
 	opts.NoRename = portableNoRename
@@ -973,7 +979,7 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	// files inside ./.cortex-portable instead of ~/.cortex (#2474). A Cortex borrowed
 	// from elsewhere has no directory here to write into, so they stay off for it.
 	p, ok := portableOwnDir()
-	tui.SetServerBorrowed(!ok && portableBorrowed != "")
+	tui.SetServerBorrowed(!ok && portableBorrowed != "" && !portableBorrowedInstall)
 	if !ok {
 		return
 	}

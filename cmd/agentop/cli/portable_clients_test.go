@@ -337,10 +337,16 @@ func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
 		}
 		if got, _ := tui.SessionMetadataPath(); strings.HasPrefix(got, p.Dir) {
 			t.Errorf("nicknames would be written to %s for a borrowed Cortex", got)
-		} // The viewer's Other-row hint says where to change a borrowed Cortex (CodeRabbit on
+		}
+
+		// The viewer's Other-row hint says where to change a borrowed Cortex (CodeRabbit on
 		// #2477); only a borrowed one, so an install's hint is unchanged (clawgenti on #2477).
-		prevBorrowed := portableBorrowed
-		t.Cleanup(func() { portableBorrowed = prevBorrowed; tui.SetServerBorrowed(false) })
+		prevBorrowed, prevInstall := portableBorrowed, portableBorrowedInstall
+		t.Cleanup(func() {
+			portableBorrowed, portableBorrowedInstall = prevBorrowed, prevInstall
+			tui.SetServerBorrowed(false)
+			tui.SetServerCommand("")
+		})
 		portableBorrowed = "using the portable Cortex in /elsewhere"
 		portableObserveOptions(&tui.RunOptions{}, false)
 		if !tui.ServerBorrowed() {
@@ -350,6 +356,17 @@ func TestPortableObserveOptions_OwnDirectoryKeepsRYAndEInside(t *testing.T) {
 		portableObserveOptions(&tui.RunOptions{}, false)
 		if tui.ServerBorrowed() {
 			t.Error("no borrowed Cortex, and the viewer was told it is borrowed")
+		}
+		if !strings.Contains(tui.ServerCommand(), "--portable") {
+			t.Errorf("portable mode's server hint is %q, want the portable command", tui.ServerCommand())
+		}
+		// Fallen back to the INSTALLED Cortex: not "started in another directory", and the
+		// hint names the install's command, which is what changes it (clawgenti on #2477).
+		portableBorrowed, portableBorrowedInstall = "using the installed Cortex on 127.0.0.1:47600", true
+		portableObserveOptions(&tui.RunOptions{}, false)
+		if tui.ServerBorrowed() || tui.ServerCommand() != "cortex server" {
+			t.Errorf("the installed Cortex: borrowed=%v, server hint %q; want false and cortex server",
+				tui.ServerBorrowed(), tui.ServerCommand())
 		}
 	})
 
