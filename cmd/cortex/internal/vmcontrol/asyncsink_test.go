@@ -47,13 +47,20 @@ func (s *blockingSink) snapshot() []Event {
 }
 
 // waitEvents blocks until inner holds at least n events, then returns them.
+//
+// The count and the channel to wait on are read under ONE lock. Read apart, an event landing
+// between them was lost: Emit closed the channel the count was taken against and made a new
+// one, waitEvents then waited on the new one, and when that was the last event nothing ever
+// closed it. The test hung until go test's 10-minute timeout (#2481).
 func waitEvents(t *testing.T, inner *blockingSink, n int) []Event {
 	t.Helper()
 	for {
-		if evs := inner.snapshot(); len(evs) >= n {
+		inner.mu.Lock()
+		if len(inner.events) >= n {
+			evs := append([]Event(nil), inner.events...)
+			inner.mu.Unlock()
 			return evs
 		}
-		inner.mu.Lock()
 		if inner.recorded == nil {
 			inner.recorded = make(chan struct{})
 		}
