@@ -7,6 +7,7 @@ import (
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
+	cgschema "github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/waitcause"
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
@@ -92,12 +93,35 @@ func (p *ContextGuru) canSweepAtPing(session, thread string, provider bschemas.M
 	return keepalive.CanKeepAlive(p.kaPol, func() bool { return p.keeper.ToolSeen(key) })
 }
 
-// replayable reports whether pctx's body, path and headers are the bytes that went upstream.
+// replayable reports whether pctx's body, path and headers are the bytes that went upstream, and
+// whether the library would build a ping in the request's own wire format.
 func replayable(pctx *pipeline.Context) bool {
 	if _, _, _, translated := pctx.TranslateTarget(); translated {
 		return false
 	}
+	if !pingWireMatches(pctx.Path) {
+		return false
+	}
 	return len(pctx.UpstreamHeaders()) == 0
+}
+
+// pingWireMatches reports whether the library reads path as the same wire format this plugin
+// does. The library builds a ping's body from the recorded route (cgschema.WireFor), and it reads
+// only "/v1/responses" as the Responses API. On another Responses path the ping would carry
+// Chat Completions' max_tokens on a Responses body. Codex's chatgpt.com gateway,
+// /backend-api/codex/responses, is such a path, and that gateway may also need headers that
+// PingHeaders does not copy, such as chatgpt-account-id. A prefixed public path such as
+// /openai/v1/responses is another, which was kept alive with that malformed ping before #2449. A
+// refused ping marks the held credential dead, so such a request is not kept alive (#1365).
+//
+// TestRecordForSkipsCodexsChatGPTGateway fails if a library bump makes WireFor read Codex's path,
+// so lifting this is a decision. It needs a capture of what that gateway accepts, not only the
+// library change.
+func pingWireMatches(path string) bool {
+	if _, api := dialectFor(path); api == "responses" {
+		return cgschema.IsResponses(cgschema.WireFor("", path))
+	}
+	return true
 }
 
 // recordFor maps a finished request to what the keeper needs. Mapping only: whether the request
@@ -110,6 +134,9 @@ func replayable(pctx *pipeline.Context) bool {
 //     pctx.Body, pctx.Path and pctx.Headers are not what went upstream. A ping built from them
 //     would send the client's protocol to the target's host with the target's credential, and
 //     its refusal would mark that credential dead.
+//   - a request on a path the library reads as another wire format than this plugin does is not
+//     recorded, for the same reason: its ping would be malformed (pingWireMatches). Codex logged in
+//     with ChatGPT is one.
 //
 // em reports each ping the entry produces; OnFinish passes a pingEmitter, which also records its cost.
 func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold func() dispatch.Ref,
