@@ -171,13 +171,18 @@ func collectSeries(buckets []usage.Bucket, m usageMetric) []seriesKey {
 	for label, total := range totals {
 		out = append(out, seriesKey{label: label, total: total})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].total != out[j].total {
-			return out[i].total > out[j].total
-		}
-		return out[i].label < out[j].label
-	})
+	sortByTotal(out)
 	return out
+}
+
+// sortByTotal orders series largest first, ties by label.
+func sortByTotal(series []seriesKey) {
+	sort.Slice(series, func(i, j int) bool {
+		if series[i].total != series[j].total {
+			return series[i].total > series[j].total
+		}
+		return series[i].label < series[j].label
+	})
 }
 
 // isErrorStatus reports whether a group=status label denotes a failure, so it can
@@ -239,6 +244,11 @@ func renderStackedBarsIn(buckets []usage.Bucket, m usageMetric, group usage.Grou
 		series = erroringFirst(buckets, series)
 	}
 	series, buckets = foldTailSeries(buckets, series, maxNamedSeries)
+	if serverAxis(group) {
+		// Errors pick which series keep a band; the bands draw in the metric's order, which
+		// allotRows' rounding relies on.
+		sortByTotal(series)
+	}
 
 	var peak int64
 	for _, b := range buckets {

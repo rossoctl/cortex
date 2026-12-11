@@ -101,6 +101,9 @@ func usageGroupName(group usage.Group) string {
 	return string(group)
 }
 
+// compactNameLen caps a server name on the one-line latency list.
+const compactNameLen = 24
+
 // latencySeries counts the series with a latency sample in the window.
 func latencySeries(buckets []usage.Bucket) int {
 	seen := map[string]bool{}
@@ -146,7 +149,8 @@ func serverLatencyLines(buckets []usage.Bucket, width, rows int) []string {
 	case len(labels) > rows:
 		means := make([]string, len(labels))
 		for i, label := range labels {
-			means[i] = sanitizeLabel(label) + " " + humanizeDurationMs(mean(label))
+			// A name is capped so the slowest server's mean stays on the line.
+			means[i] = truncRight(sanitizeLabel(label), compactNameLen) + " " + humanizeDurationMs(mean(label))
 		}
 		return []string{truncRight("  "+strings.Join(means, " · "), width)}
 	}
