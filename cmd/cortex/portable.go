@@ -282,6 +282,17 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 			"for this directory; the other directory is not affected",
 			st.configWrittenFor, p.Dir, portable.ConfigFile, p.Config)
 	}
+	// A COPY CARRIES THE ORIGINAL'S PID FILE. With the config deleted, as the remedy says, the
+	// pid it records is the process serving the directory this was copied from, so
+	// writePortableDescriptor refused this one as "being served" -- after the new config was
+	// written, leaving the next attempt to report a moved directory again (CodeRabbit on
+	// #2478). Removed here, first: it is a record about another directory. The live-pid
+	// refusal still holds for a directory that was not copied.
+	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) {
+		if err := os.Remove(p.PID); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("portable mode: %w", err)
+		}
+	}
 	// 0700 throughout: the CA's private key and raw prompts are in here.
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		return fmt.Errorf("portable mode: %w", err)

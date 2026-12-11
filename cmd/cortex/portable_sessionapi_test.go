@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -83,5 +84,56 @@ func TestCreatePortableDir_RefusesALinkedSubfolder(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("something landed outside: %v", entries)
+	}
+}
+
+// TestCreatePortableDir_ACopyDropsTheOriginalsPID (CodeRabbit on #2478): a directory copied
+// while its original ran carries the original's cortex.pid. After its config is deleted, as
+// the remedy says, the start must not refuse that pid as "serving this directory": it serves
+// the other one. A directory that was not copied still refuses a live pid.
+func TestCreatePortableDir_ACopyDropsTheOriginalsPID(t *testing.T) {
+	prevAlive := portablePIDAliveFn
+	t.Cleanup(func() { portablePIDAliveFn = prevAlive })
+	portablePIDAliveFn = func(int) bool { return true } // the recorded pid is running
+	const otherPID = 999999
+
+	write := func(t *testing.T, recordedDir string) portable.Paths {
+		t.Helper()
+		p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+		if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if recordedDir == "" {
+			recordedDir = p.Dir // not copied
+		}
+		b, _ := portable.Descriptor{Dir: recordedDir, PID: otherPID, PortBase: 49200, Schema: portable.Schema}.Marshal()
+		if err := os.WriteFile(p.Descriptor, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p.PID, []byte(strconv.Itoa(otherPID)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	p := write(t, "/old/place/"+portable.DirName)
+	st, err := portableDirState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createPortableDir(p, portable.PortsFrom(49300), st); err != nil {
+		t.Fatalf("a copy with its config deleted, started on a new block: %v", err)
+	}
+	if d, err := portable.ReadDescriptor(p.Descriptor); err != nil || d.Dir != p.Dir || d.PID != os.Getpid() {
+		t.Errorf("the descriptor was not rewritten for this directory: %+v, %v", d, err)
+	}
+
+	same := write(t, "")
+	st, err = portableDirState(same)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createPortableDir(same, portable.PortsFrom(49200), st); err == nil || !strings.Contains(err.Error(), "records pid") {
+		t.Errorf("this directory's own live pid was not refused: %v", err)
 	}
 }

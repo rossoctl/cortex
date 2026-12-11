@@ -158,6 +158,17 @@ func loadScriptTarget(cfgPath string) (scriptTarget, error) {
 	if err != nil {
 		return scriptTarget{}, err
 	}
+	// ONE TARGET. In portable mode the plugins folder is always this directory's, so a
+	// --config naming another Cortex's file (an install's, say) would get a slot pointing at
+	// scripts that Cortex never looks for (CodeRabbit on #2478). Only this directory's own
+	// config pairs with its folder.
+	if portableReq.On && cfgPath != "" {
+		if own, ok := portableOwnDir(); ok && !samePath(path, own.Config) {
+			return scriptTarget{}, errors.New(portableSpell("cortex --portable script: --config " + path +
+				" is not this directory's config, and portable scripts go only in ./" + portable.DirName +
+				"/plugins, which that Cortex does not read. Drop --config, or run cortex script for an install"))
+		}
+	}
 	t := scriptTarget{cfg: cfg, path: path, statsURL: statsURL, root: root}
 	if statsURL != "" {
 		t.apiURL = dialURL(cfg.Listener.SessionAPIAddr)

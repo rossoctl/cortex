@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1269,7 +1270,21 @@ func TestConfigure_PortableRunsItsOwnFolder(t *testing.T) {
 // are configured without running the login shell, whose profile can write outside the portable
 // directory. Through Configure and Init, not the helper alone: Configure once called Environ
 // first, which ran the profile, and only then replaced its result.
+//
+// IN A FRESH PROCESS. worker's loginPath remembers a failed attempt for a minute, so an
+// earlier test in this process that called Environ with no SHELL would keep it from running
+// this SHELL at all, and the check would pass with the early Environ call put back
+// (CodeRabbit on #2478). The test re-runs itself as a child, whose cache is empty.
 func TestConfigure_PortableRunsNoLoginShell(t *testing.T) {
+	if os.Getenv("SCRIPT_TEST_LOGIN_SHELL_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestConfigure_PortableRunsNoLoginShell$", "-test.count=1") //nolint:gosec // this test binary
+		cmd.Env = append(os.Environ(), "SCRIPT_TEST_LOGIN_SHELL_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "PASS") {
+			t.Fatalf("the check in a fresh process failed (%v):\n%s", err, out)
+		}
+		return
+	}
 	home(t)
 	dir := t.TempDir()
 	stamp := filepath.Join(dir, "profile-stamp")

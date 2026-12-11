@@ -225,9 +225,12 @@ func portableDoctorUpdate(ui *checklist.UI, p portable.Paths, now time.Time) {
 
 // portableDoctorSameDir reports whether the running proxy's TLS bridge keeps its CA in this
 // directory: whether the Cortex answering on these ports is this directory's own.
+//
+// A proxy that names no CA directory is NOT this directory's: every portable config names one
+// (ConfigYAML), so nothing to compare means something else answers (CodeRabbit on #2478).
 func portableDoctorSameDir(tb *config.TLSBridgeConfig, p portable.Paths) bool {
 	if tb == nil || tb.CADir == "" {
-		return true // nothing to compare: say nothing rather than guess
+		return false
 	}
 	a, err1 := filepath.EvalSymlinks(tb.CADir)
 	b, err2 := filepath.EvalSymlinks(p.CADir)

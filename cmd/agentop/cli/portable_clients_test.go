@@ -705,3 +705,33 @@ func TestScriptActionHelp_IsScriptsUsage(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadScriptTarget_PortableConfigMustBeThisDirectorys (CodeRabbit on #2478): in portable
+// mode the plugins folder is always this directory's, so --config naming another Cortex's
+// file (an install's) is refused rather than paired with it; this directory's own config is
+// accepted, named or not.
+func TestLoadScriptTarget_PortableConfigMustBeThisDirectorys(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn; edit.SetTempDir("") })
+	portableReq = portable.Request{On: true}
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	body := "mode: proxy-sidecar\nstats:\n  address: \"127.0.0.1:1\"\n"
+	other := filepath.Join(t.TempDir(), "config.yaml")
+	for _, f := range []string{p.Config, other} {
+		if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cfg := range []string{"", p.Config} {
+		if tg, err := loadScriptTarget(cfg); err != nil || tg.root != p.Plugins {
+			t.Errorf("--config %q: root %q, err %v; want this directory's plugins", cfg, tg.root, err)
+		}
+	}
+	if _, err := loadScriptTarget(other); err == nil || !strings.Contains(err.Error(), "not this directory's config") {
+		t.Errorf("--config naming another Cortex's file was accepted: %v", err)
+	}
+}

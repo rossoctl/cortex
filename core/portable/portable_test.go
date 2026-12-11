@@ -2,6 +2,7 @@ package portable
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -460,6 +461,10 @@ func TestValidPortBase(t *testing.T) {
 		{50000, false},
 		{65531, false},
 		{65532, true}, // 65532+4 = 65536
+		// A base read from a descriptor can be anything; base+4 overflowed and passed
+		// (CodeRabbit on #2478).
+		{math.MaxInt, true},
+		{math.MaxInt - 3, true},
 		{0, true},
 		{-1, true},
 		{80, true},

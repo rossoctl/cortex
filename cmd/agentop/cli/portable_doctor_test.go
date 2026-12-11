@@ -47,8 +47,6 @@ func portableDoctorDir(t *testing.T, ports portable.Ports, recordedDir string, w
 
 // healthyPortableProxy answers /config, /v1/sessions and /tls-bridge/unread on the block's
 // stats and session API ports, as a running portable proxy does.
-func healthyPortableProxy(t *testing.T, api, stats net.Listener) { proxyWithCADir(t, api, stats, "") }
-
 // proxyWithCADir is healthyPortableProxy whose /config names caDir as its TLS bridge's CA
 // directory, as a running portable proxy's does; "" names none.
 func proxyWithCADir(t *testing.T, api, stats net.Listener, caDir string) {
@@ -126,8 +124,8 @@ func TestPortableDoctor(t *testing.T) {
 	})
 	t.Run("running and whole", func(t *testing.T) {
 		ports, api, stats := freePortableBlock(t)
-		healthyPortableProxy(t, api, stats)
 		p := portableDoctorDir(t, ports, "", true)
+		proxyWithCADir(t, api, stats, p.CADir)
 		out, failed := doctorOutput(t)
 		if failed {
 			t.Errorf("a healthy portable Cortex failed a check:\n%s", out)
@@ -140,8 +138,8 @@ func TestPortableDoctor(t *testing.T) {
 	})
 	t.Run("a directory where the bundle should be", func(t *testing.T) {
 		ports, api, stats := freePortableBlock(t)
-		healthyPortableProxy(t, api, stats)
 		p := portableDoctorDir(t, ports, "", true)
+		proxyWithCADir(t, api, stats, p.CADir)
 		bundle := filepath.Join(p.CADir, tlsbridge.TrustBundleName)
 		if err := os.Remove(bundle); err != nil {
 			t.Fatal(err)
@@ -167,6 +165,17 @@ func TestPortableDoctor(t *testing.T) {
 			t.Errorf("the remedy does not offer editing the listeners, or say what deleting drops:\n%s", out)
 		}
 	})
+	t.Run("a Cortex that names no CA directory", func(t *testing.T) {
+		// Every portable config names one, so a proxy without one is not this directory's;
+		// nothing to compare is not a match (CodeRabbit on #2478).
+		ports, api, stats := freePortableBlock(t)
+		proxyWithCADir(t, api, stats, "")
+		portableDoctorDir(t, ports, "", true)
+		out, failed := doctorOutput(t)
+		if !failed || !strings.Contains(out, "another Cortex holds ports") || !strings.Contains(out, "an unknown place") {
+			t.Errorf("failed=%v, output:\n%s", failed, out)
+		}
+	})
 	t.Run("its own Cortex, named by its CA directory", func(t *testing.T) {
 		ports, api, stats := freePortableBlock(t)
 		p := portableDoctorDir(t, ports, "", true)
@@ -177,8 +186,8 @@ func TestPortableDoctor(t *testing.T) {
 	})
 	t.Run("copied: stops before the ports", func(t *testing.T) {
 		ports, api, stats := freePortableBlock(t)
-		healthyPortableProxy(t, api, stats)
-		portableDoctorDir(t, ports, "/somewhere/else/.cortex-portable", true)
+		p := portableDoctorDir(t, ports, "/somewhere/else/.cortex-portable", true)
+		proxyWithCADir(t, api, stats, p.CADir)
 		out, failed := doctorOutput(t)
 		if !failed || strings.Contains(out, "running on loopback") {
 			t.Errorf("checked the original directory's proxy after the copied failure:\n%s", out)
@@ -186,8 +195,8 @@ func TestPortableDoctor(t *testing.T) {
 	})
 	t.Run("no CA", func(t *testing.T) {
 		ports, api, stats := freePortableBlock(t)
-		healthyPortableProxy(t, api, stats)
-		portableDoctorDir(t, ports, "", false)
+		p := portableDoctorDir(t, ports, "", false)
+		proxyWithCADir(t, api, stats, p.CADir)
 		out, failed := doctorOutput(t)
 		if !failed || !strings.Contains(out, "no ca.crt") {
 			t.Errorf("failed=%v, output:\n%s", failed, out)
