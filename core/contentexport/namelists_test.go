@@ -76,7 +76,10 @@ func TestNames_AfterAURLEscape(t *testing.T) {
 		"q=Dana%20Levi&x=1":    "q=[REDACTED:name]&x=1",
 		"q=dana+levi&x=1":      "q=[REDACTED:name]&x=1",
 		"q=dana%20levi":        "q=[REDACTED:name]",
-		"search?q=Dana%2BLevi": "search?q=[REDACTED:name]%2B[REDACTED:name]",
+		"search?q=Dana%2BLevi": "search?q=[REDACTED:name]",
+		"search?q=dana%2blevi": "search?q=[REDACTED:name]", // a "+" as a URL writes it, from the review of #2476
+		"q=dana%2Blevi&x=1":    "q=[REDACTED:name]&x=1",
+		"q=dana%2Bfoo":         "q=dana%2Bfoo",
 		"cafe%C3%A9Levi stays": "cafe%C3%A9Levi stays",
 		"a%2FLevi%2Fb":         "a%2F[REDACTED:name]%2Fb",
 	} {

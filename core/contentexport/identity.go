@@ -801,8 +801,12 @@ func driveBefore(s string, k int) bool {
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 // wordEndsAt reports whether a word ends just before s[i]: the text ends there, or no letter,
-// digit or other byte of a name follows.
+// digit or other byte of a name follows. A "-" or "." is a name's byte before a letter or digit
+// ("users-old", "users.bak"; from the re-review of #2476), and ends the word otherwise ("users.").
 func wordEndsAt(s string, i int) bool {
+	if i < len(s) && (s[i] == '-' || s[i] == '.') {
+		return i+1 >= len(s) || !isAlnum(s[i+1])
+	}
 	return i >= len(s) || !isLetter(s[i]) && (s[i] < '0' || s[i] > '9') && s[i] != '_' && s[i] < 0x80
 }
 
@@ -1014,6 +1018,16 @@ func escapedNonHost(s string, i int) bool {
 	return c < 0x80 && !hostChar(c)
 }
 
+// escapedNonAlnum reports whether a URL escape of a byte that is no letter or digit ("%2F",
+// "%5C", "%20") ends right before s[i]: a word starts there, as after the byte itself.
+func escapedNonAlnum(s string, i int) bool {
+	if i < 3 || s[i-3] != '%' || !isHexByte(s[i-2]) || !isHexByte(s[i-1]) {
+		return false
+	}
+	c := unhex(s[i-2])<<4 | unhex(s[i-1])
+	return c < 0x80 && !isAlnum(c)
+}
+
 // escapeLetter reports whether s[i] is the letter of an escape: "n", "r", "t", "b", "f" or "u"
 // after an odd run of backslashes.
 func escapeLetter(s string, i int) bool {
@@ -1084,7 +1098,7 @@ func isLowerHex(s string) bool {
 
 // replaceWord replaces each case-insensitive occurrence of w in s through f: anywhere when
 // anywhere is set, else only where no letter or digit adjoins it (an escape's letter before it
-// does not count: "\nbob").
+// does not count: "\nbob", nor a URL escape's last digit: "%2Fbob").
 //
 // A word with a letter beyond ASCII is matched with Unicode's case folding ("Élodie", "éLODIE").
 // The SSE stream's end, "[DONE]", is never replaced: an account named "done" must not break a
@@ -1160,7 +1174,9 @@ func replaceFound(s string, next func(from int) (int, int), anywhere bool, wrote
 			break
 		}
 		from = j
-		if !anywhere && (i > 0 && isAlnum(s[i-1]) && !escapeLetter(s, i-1) || j < len(s) && isAlnum(s[j])) {
+		// A URL escape's last digit before it is no letter of a word either ("%2FAnn%20Lee",
+		// "%2Fbob"; from the review of #2476).
+		if !anywhere && (i > 0 && isAlnum(s[i-1]) && !escapeLetter(s, i-1) && !escapedNonAlnum(s, i) || j < len(s) && isAlnum(s[j])) {
 			continue
 		}
 		if i > 0 && s[i-1] == '[' && j < len(s) && s[j] == ']' && s[i:j] == "DONE" {
