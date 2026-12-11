@@ -22,6 +22,8 @@ func TestIdentity_Review2476(t *testing.T) {
 	for _, in := range []string{
 		`{"t":"/home/all userspace is ready"}`,
 		`{"t":"/home/all users2/x"}`,
+		`{"t":"/home/all users-old/x"}`, // from the re-review of #2476
+		`{"t":"/home/all users.bak"}`,
 	} {
 		if got := applyOne(t, cfg, in); strings.Contains(got, "/home/all") {
 			t.Errorf("%s -> %s, all stays", in, got)
@@ -30,6 +32,8 @@ func TestIdentity_Review2476(t *testing.T) {
 	for _, in := range []string{
 		`{"t":"/home/All Users/x"}`,
 		`{"t":"ls /home/all users"}`,
+		`{"t":"see /home/all users."}`,
+		`{"t":"/home/All Users-/x"}`,
 		`{"p":"C:\\Users\\All Users\\x"}`,
 	} {
 		if got := applyOne(t, cfg, in); got != in {
