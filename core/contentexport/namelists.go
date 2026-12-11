@@ -179,9 +179,18 @@ func inNamePart(r rune) bool {
 }
 
 // splitName splits a name into its parts on everything else, so a quote or a backslash never gets
-// into a pattern, where it could match JSON's own.
+// into a pattern, where it could match JSON's own. An apostrophe at a part's end is a quote, not
+// the name's: "‘bob’" is bob, "‘Rose O'Neil’" is Rose and O'Neil (from the review of #2486: with ‘
+// an apostrophe, "‘bob’" was no lowercase handle, so "ping bob" was kept). Not the geresh: a Hebrew
+// name part may end in one.
 func splitName(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return !inNamePart(r) })
+	var out []string
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return !inNamePart(r) }) {
+		if f = strings.Trim(f, "'’‘"); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 var nameNotes = regexp.MustCompile(`\([^)]*(?:\)|$)|<[^>]*(?:>|$)`)

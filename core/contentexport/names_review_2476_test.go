@@ -20,6 +20,19 @@ func TestNames_Review2476(t *testing.T) {
 			t.Errorf("%s -> %s, Neil stays", in, got)
 		}
 	}
+	// From the review of #2486: an apostrophe at an entry's end is a quote, so a quoted lowercase
+	// handle stays one, and a quoted name keeps its own apostrophe.
+	quoted := IdentityConfig{Users: []string{"alicej"}, Hosts: []string{"devbox1"}, People: []string{"‘bob’", "‘jdoe", "’kim", "‘Rose O'Neil’"}}
+	for _, c := range []struct{ in, gone string }{
+		{`{"t":"ping bob"}`, "bob"},
+		{`{"t":"ping jdoe"}`, "jdoe"},
+		{`{"t":"ping kim"}`, "kim"},
+		{`{"t":"Rose O'Neil said"}`, "Neil"},
+	} {
+		if got := applyOne(t, quoted, c.in); strings.Contains(got, c.gone) {
+			t.Errorf("quoted entries: %s -> %s, %q stays", c.in, got, c.gone)
+		}
+	}
 	ann := IdentityConfig{Users: []string{"alicej", "Ann Lee", "bob"}, Hosts: []string{"devbox1"}}
 	for _, c := range []struct{ in, gone string }{
 		{`{"u":"file:///C:%2FUsers%2FAnn%20Lee%2Fx"}`, "Lee"},
