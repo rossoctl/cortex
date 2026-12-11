@@ -56,6 +56,8 @@ type Deps struct {
 	// injected into plugins implementing PortableConsumer. Only cmd/cortex sets it. It is
 	// separate from LocalInstall on purpose: a portable proxy is not started from ~/.cortex,
 	// and the plugins that key their paths on a local install must not move there (#2474).
+	// It is false for a portable proxy whose user did not agree, at start, to run the scripts
+	// in its directory: nothing in that directory can grant it (#2478).
 	Portable bool
 
 	// Accounting is the process's accountant host, nil when accounting is off. Set it on the

@@ -409,6 +409,10 @@ func serve(args []string) int {
 	portableYes := fs.Bool("yes", false,
 		"with -portable: approve the directory listing without being asked. The listing still prints, "+
 			"and an update is still never installed unattended")
+	portableScripts := fs.Bool("portable-scripts", false,
+		"with -portable: run the scripts in "+portable.DirName+"/plugins without asking. Without it "+
+			"a start that finds scripts lists them and asks, and with nobody to ask runs none. "+
+			"-yes does not imply it")
 	portablePortBase := fs.Int("portable-port-base", portable.DefaultPortBase,
 		"with -portable: the first of the five consecutive loopback ports to use. Move the block to "+
 			"run a second portable Cortex in another directory, or beside something that already "+
@@ -485,6 +489,9 @@ func serve(args []string) int {
 	if !portableReq.On {
 		if *portableYes {
 			log.Fatal("--yes only applies with --portable")
+		}
+		if *portableScripts {
+			log.Fatal("--portable-scripts only applies with --portable")
 		}
 		if portablePortBaseGiven {
 			log.Fatal("--portable-port-base only applies with --portable")
@@ -607,6 +614,7 @@ func serve(args []string) int {
 		portablePaths = res.Paths
 		// Script plugins live in the portable directory, not ~/.cortex/plugins (#2474).
 		scriptSetRoot(res.Paths.Plugins)
+		portableScriptsOn = portableScriptConsent(os.Stdout, portableStdin, res.Paths.Plugins, *portableScripts)
 		slog.Info("portable mode — one directory, nothing outside it",
 			"dir", res.Paths.Dir, "config", res.ConfigPath, "requested_by", portableReq.Why)
 	}
@@ -737,7 +745,7 @@ func serve(args []string) int {
 		}
 		c.Mode = config.ModeProxySidecar
 		config.ApplyPreset(c)
-		addScriptSlot(c, localInstall || portableMode)
+		addScriptSlot(c, localInstall || (portableMode && portableScriptsOn))
 		if err := config.Validate(c); err != nil {
 			return nil, nil, nil, err
 		}
@@ -778,9 +786,9 @@ func serve(args []string) int {
 				slog.Info("metrics push off — accounting is off, so there are no savings counters to push")
 			}
 		}
-		inDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: reverseproxy.Support(), LocalInstall: localInstall, Portable: portableMode}
+		inDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: reverseproxy.Support(), LocalInstall: localInstall, Portable: portableMode && portableScriptsOn}
 		// The accountant on the outbound chain only: inference requests leave through it.
-		outDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: forwardproxy.Support(c.MTLS != nil), LocalInstall: localInstall, Portable: portableMode}
+		outDeps := plugins.Deps{SPIFFE: provider, Pricing: pricingRegistry, Store: pluginStore, History: history, Listener: forwardproxy.Support(c.MTLS != nil), LocalInstall: localInstall, Portable: portableMode && portableScriptsOn}
 		// Only while this config resolves accounting on: a reload may turn it off (the only
 		// context operator set to on_error: off), and the host then stays idle until a later
 		// reload turns it back on (reloader.validateAccounting).

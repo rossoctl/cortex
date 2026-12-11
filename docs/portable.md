@@ -83,6 +83,13 @@ proxy reloads them:
 "$CORTEX" --portable script install NAME   # a script plugin, in .cortex-portable/plugins/
 ```
 
+**Scripts run only when you say so, each start.** A script plugin runs as you, on every
+request, and a `.cortex-portable/` folder can arrive with a repository or a download, scripts
+and all. So when the portable Cortex starts and finds scripts in its `plugins/`, it lists
+them and asks before running any. `--portable-scripts` runs them without asking; `--yes`
+does not. With nobody to answer, as under a service manager or in CI, they stay off for the
+whole run, and so does a script added to the folder while it runs.
+
 **Check it.** `"$CORTEX" --portable doctor` checks this directory's portable Cortex: its
 `portable.json`, whether its proxy and session API answer on its ports, its CA, what the
 proxy passes through unread (and why it cannot name a client, under a sandbox), and when

@@ -137,3 +137,39 @@ func TestCreatePortableDir_ACopyDropsTheOriginalsPID(t *testing.T) {
 		t.Errorf("this directory's own live pid was not refused: %v", err)
 	}
 }
+
+// TestPortableScriptConsent_AsksAndHonoursTheAnswer (clawgenti on #2478): scripts found at
+// start are listed, and run only on y or --portable-scripts; n keeps them off. With none
+// found there is nothing to ask, and they are off unless the flag was given.
+func TestPortableScriptConsent_AsksAndHonoursTheAnswer(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "aa.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // a script fixture
+		t.Fatal(err)
+	}
+	if len(scriptFilesUnder(root)) == 0 {
+		t.Skip("built without the script plugin: there are no scripts to ask about")
+	}
+	for _, c := range []struct {
+		name, answer string
+		flag, want   bool
+	}{
+		{"y", "y\n", false, true},
+		{"n", "n\n", false, false},
+		{"flag", "", true, true},
+	} {
+		var out strings.Builder
+		if got := portableScriptConsent(&out, strings.NewReader(c.answer), root, c.flag); got != c.want {
+			t.Errorf("%s: consent = %v, want %v\n%s", c.name, got, c.want, out.String())
+		}
+		if !strings.Contains(out.String(), "aa.sh") {
+			t.Errorf("%s: the scripts were not listed:\n%s", c.name, out.String())
+		}
+	}
+	empty := t.TempDir()
+	if portableScriptConsent(&strings.Builder{}, strings.NewReader("y\n"), empty, false) {
+		t.Error("no scripts and no flag: consent given")
+	}
+	if !portableScriptConsent(&strings.Builder{}, strings.NewReader(""), empty, true) {
+		t.Error("no scripts, --portable-scripts: consent refused")
+	}
+}

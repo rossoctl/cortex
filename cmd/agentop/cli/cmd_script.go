@@ -187,6 +187,17 @@ func portableScriptUsage() string {
 		"./"+portable.DirName+"/config.yaml (or --config PATH), not ~/.cortex.\n\n") + scriptUsage
 }
 
+// portableScriptsHint is what a portable user needs to know about a script that did not run:
+// a portable Cortex runs the scripts in its folder only when the user agreed at its start
+// (clawgenti on #2478). "" with portable mode off.
+func portableScriptsHint() string {
+	if !portableReq.On {
+		return ""
+	}
+	return portableSpell(" A portable Cortex runs scripts only when you agree as it starts: restart it " +
+		"(cortex --portable) and answer y, or start it with --portable-scripts.")
+}
+
 // scriptCmd is a script command line for the user to run: `cortex script ARGS`, or in
 // portable mode `cortex --portable script ARGS` (spelled as the binary is named), so a hint
 // keeps the user in this directory's plugins folder. Unchanged with portable mode off.
@@ -714,7 +725,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 		}
 		addedSlot = res.Outcome != edit.WriteUnchanged
 		if res.Outcome == edit.WriteNotRunning {
-			fmt.Fprintf(stdout, "Installed %s. Cortex is not running; the slot loads when it starts.\n", e.Name)
+			fmt.Fprintf(stdout, "Installed %s. Cortex is not running; the slot loads when it starts.%s\n", e.Name, portableScriptsHint())
 			return 0
 		}
 	}
@@ -758,7 +769,8 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 			undoFiles()
-			return fail("%s did not load: %s. The Cortex log says why; for a Python script, check that python3 runs.", e.Name, why)
+			return fail("%s did not load: %s. The Cortex log says why; for a Python script, check that python3 runs.%s",
+				e.Name, why, portableScriptsHint())
 		}
 	}
 	verb := "Installed"

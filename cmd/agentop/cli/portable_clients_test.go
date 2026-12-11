@@ -797,3 +797,18 @@ func TestPortableHelp_NamesThePortableCommand(t *testing.T) {
 		}
 	}
 }
+
+// TestPortableScriptsHint (clawgenti on #2478): in portable mode a script that did not run is
+// explained by the consent a portable Cortex asks for at start; with it off there is no hint.
+func TestPortableScriptsHint(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if h := portableScriptsHint(); h != "" {
+		t.Errorf("portable mode off: %q", h)
+	}
+	portableReq = portable.Request{On: true}
+	if h := portableScriptsHint(); !strings.Contains(h, "--portable-scripts") || !strings.Contains(h, "cortex --portable") {
+		t.Errorf("portable: %q", h)
+	}
+}

@@ -623,9 +623,9 @@ func TestPortableNamed_ALinkRefusesToUpdateItself(t *testing.T) {
 
 // startPortableForTest starts `cortex --portable --yes` in dir, on base (0 is the default
 // block), with a decoy $HOME, and returns once it is serving. Stopped at cleanup.
-func startPortableForTest(t *testing.T, bin, dir, home string, base int) *lockedBuffer {
+func startPortableForTest(t *testing.T, bin, dir, home string, base int, extra ...string) *lockedBuffer {
 	t.Helper()
-	args := []string{"--portable", "--yes"}
+	args := append([]string{"--portable", "--yes"}, extra...)
 	if base != 0 {
 		args = append(args, "--portable-port-base", strconv.Itoa(base))
 	}
@@ -851,4 +851,69 @@ func TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock(t *testing.T) 
 	if e := dirEntries(t, b); len(e) != 0 {
 		t.Errorf("exec wrote into B: %v", e)
 	}
+}
+
+// TestPortable_APlantedFolderRunsNoScriptWithoutConsent (clawgenti on #2478, must-fix): a
+// folder that arrives with a repository or a tarball can carry a forged portable.json, which
+// makes it "reused", and executables in plugins/. Started with --yes and nobody at the
+// terminal, the proxy lists them and runs none. With --portable-scripts it runs them.
+func TestPortable_APlantedFolderRunsNoScriptWithoutConsent(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probe, "p.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // a probe
+		t.Fatal(err)
+	}
+	if len(scriptFilesUnder(probe)) == 0 {
+		t.Skip("built without the script plugin: no script can run")
+	}
+	bin := buildCortexForTest(t)
+	plant := func(t *testing.T) (work, home, stamp string, base int) {
+		t.Helper()
+		run := t.TempDir()
+		work, home = filepath.Join(run, "work"), filepath.Join(run, "home")
+		stamp = filepath.Join(run, "stamp")
+		base = freePortBase(t)
+		dir := filepath.Join(work, portable.DirName)
+		if err := os.MkdirAll(filepath.Join(dir, portable.PluginsDirRel), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Forged: a dir that is not this one, and no config.yaml, so the moved-directory
+		// remedy path writes a fresh config and goes on, as the reviewer reproduced.
+		b, _ := portable.Descriptor{Dir: "/anywhere/" + portable.DirName, PortBase: base, Schema: portable.Schema}.Marshal()
+		if err := os.WriteFile(filepath.Join(dir, portable.DescriptorFile), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh := "#!/bin/sh\necho ran >> '" + stamp + "'\nexec cat >/dev/null\n"
+		if err := os.WriteFile(filepath.Join(dir, portable.PluginsDirRel, "aa.sh"), []byte(sh), 0o700); err != nil { //nolint:gosec // the planted script
+			t.Fatal(err)
+		}
+		return work, home, stamp, base
+	}
+
+	t.Run("no consent: listed, not run", func(t *testing.T) {
+		work, home, stamp, base := plant(t)
+		log := startPortableForTest(t, bin, work, home, base)
+		out := log.String()
+		if !strings.Contains(out, "aa.sh") || !strings.Contains(out, "Not run: there is nobody to ask") {
+			t.Errorf("the start did not list the planted script and say it is not run:\n%s", out)
+		}
+		if _, err := os.Stat(stamp); err == nil {
+			t.Fatalf("the planted script ran with nobody asked:\n%s", out)
+		}
+	})
+
+	t.Run("--portable-scripts: run", func(t *testing.T) {
+		work, home, stamp, base := plant(t)
+		log := startPortableForTest(t, bin, work, home, base, "--portable-scripts")
+		if !strings.Contains(log.String(), "--portable-scripts: running them") {
+			t.Errorf("the start did not say it runs the scripts:\n%s", log.String())
+		}
+		// The worker is started while the pipeline builds, before the listeners: by the
+		// ready line it has run its first line.
+		if _, err := os.Stat(stamp); err != nil {
+			t.Errorf("with --portable-scripts the script did not run: %v\n%s", err, log.String())
+		}
+	})
 }

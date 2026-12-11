@@ -1090,6 +1090,8 @@ Usage:
 Serving flags (cortex --portable serve --help lists the rest):
   --yes                    create the directory without asking
   --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
+  --portable-scripts       run the scripts in ./` + portable.DirName + `/plugins without asking;
+                           without it a start that finds scripts lists them and asks
 
 In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env,
 observe and the read commands (cost to export-content) use the portable Cortex running on

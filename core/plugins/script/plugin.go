@@ -14,9 +14,10 @@
 // crash, a timeout, a malformed reply) or does not start lets the request through
 // unless its slot is fail_closed.
 //
-// Scripts run only on a local install (plugins.Deps.LocalInstall). Anywhere else a
-// `script` entry loads nothing, so a config that names one cannot run commands
-// in a sidecar.
+// Scripts run only on a local install (plugins.Deps.LocalInstall), from ~/.cortex/plugins,
+// and on a portable Cortex whose user agreed to run them at start (plugins.Deps.Portable),
+// from its own directory's plugins folder (SetRoot). Anywhere else a `script` entry loads
+// nothing, so a config that names one cannot run commands in a sidecar.
 package script
 
 import (
@@ -54,7 +55,7 @@ var pool = worker.NewPool()
 var startTimeout time.Duration
 
 type config struct {
-	Dir        string `json:"dir" description:"Folder of scripts, relative to ~/.cortex/plugins. Empty: that folder itself." default:""`
+	Dir        string `json:"dir" description:"Folder of scripts, relative to the plugins folder (~/.cortex/plugins, or a portable Cortex's ./.cortex-portable/plugins). Empty: that folder itself." default:""`
 	Timeout    string `json:"timeout" description:"How long one script may take to answer one hook." default:"2s"`
 	FailClosed bool   `json:"fail_closed" description:"Deny the request when a script errors or did not start, instead of letting it through." default:"false"`
 }

@@ -41,6 +41,10 @@ import (
 // site reads.
 var portableMode bool
 
+// portableScriptsOn is whether this portable run may run the scripts in its plugins folder:
+// set once at start, by portableScriptConsent, and read by every pipeline build.
+var portableScriptsOn bool
+
 // builtinStart is set when this process was started from the built-in
 // host-egress config (no --config): a moca host, which has no iptables
 // REDIRECT in front of it either.
@@ -250,6 +254,46 @@ To remove every trace afterwards:
 // printed to nobody. Distinguishing them needs an ioctl, which means a dependency this
 // repo's `go mod tidy -diff` gate would have to carry for one question.
 //
+// portableScriptConsent decides whether this portable run may run the scripts in its plugins
+// folder, and says which ones. The answer holds for the whole run, reloads included.
+//
+// NOTHING IN THE DIRECTORY CAN GRANT IT. A folder that arrives with a repository or a tarball
+// can carry a forged portable.json, so "reused" proves nothing, and anything else kept in
+// there (install records, hashes) can be forged along with the scripts. Each of them runs as
+// the user. So consent is asked of the person at the terminal, every start that has scripts:
+// --portable-scripts, or y to the question below. --yes does NOT imply it -- it approves the
+// directory listing, and a planted folder is exactly where someone would pass it out of
+// habit. With nobody to ask, and no flag, the scripts stay off (clawgenti on #2478).
+//
+// Off also covers a script that appears later: with no slot and the plugin told it is not
+// portable, a file dropped into plugins/ while the proxy runs is not run either.
+func portableScriptConsent(stdout io.Writer, stdin io.Reader, root string, flag bool) bool {
+	files := scriptFilesUnder(root)
+	if len(files) == 0 {
+		if flag {
+			fmt.Fprintln(stdout, "--portable-scripts: "+root+" holds no scripts yet; ones added "+
+				"there during this run are run.")
+		}
+		return flag
+	}
+	fmt.Fprintf(stdout, "\n%s holds %d script(s) that would run as you, on every request:\n", root, len(files))
+	for _, f := range files {
+		fmt.Fprintln(stdout, "  "+f)
+	}
+	if flag {
+		fmt.Fprintln(stdout, "--portable-scripts: running them.")
+		return true
+	}
+	ok, asked := cli.PortableAsk(stdout, stdin, "Run them? Only if you put them there yourself. [y/N] ")
+	switch {
+	case !asked:
+		fmt.Fprintln(stdout, "Not run: there is nobody to ask. Start with --portable-scripts to run them.")
+	case !ok:
+		fmt.Fprintln(stdout, "Not run. Cortex starts without its script plugins.")
+	}
+	return ok
+}
+
 // cli.PortableAsk is the same reader as the update offer's, so one *bufio.Reader passed to
 // both answers both from a pipe.
 func askPortable(stdout io.Writer, stdin io.Reader) (ok, asked bool) {
