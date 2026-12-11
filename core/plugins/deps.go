@@ -52,6 +52,14 @@ type Deps struct {
 	// shared deployment, where a plugin that runs the user's own programs must not.
 	LocalInstall bool
 
+	// Portable is true for a proxy serving in portable mode (`cortex --portable`), and is
+	// injected into plugins implementing PortableConsumer. Only cmd/cortex sets it. It is
+	// separate from LocalInstall on purpose: a portable proxy is not started from ~/.cortex,
+	// and the plugins that key their paths on a local install must not move there (#2474).
+	// It is false for a portable proxy whose user did not agree, at start, to run the scripts
+	// in its directory: nothing in that directory can grant it (#2478).
+	Portable bool
+
 	// Accounting is the process's accountant host, nil when accounting is off. Set it on the
 	// OUTBOUND build only: inference requests leave through that chain. With it set, the
 	// pipeline is built with pipeline.WithAccountant, and it is injected into plugins
@@ -74,6 +82,13 @@ type AccountingConsumer interface {
 // on a plugin's zero value.
 type LocalInstallConsumer interface {
 	SetLocalInstall(bool)
+}
+
+// PortableConsumer is implemented by plugins that may do in portable mode what they do on a
+// local install: the script plugin, which runs the user's own scripts from the portable
+// directory. BuildWithDeps tells every such plugin, before Configure, false included.
+type PortableConsumer interface {
+	SetPortable(bool)
 }
 
 // BuildWithDeps constructs a pipeline from an ordered list of plugin entries,
@@ -136,6 +151,9 @@ func BuildWithDeps(entries []config.PluginEntry, deps Deps, opts ...pipeline.Opt
 		}
 		if c, ok := p.(LocalInstallConsumer); ok {
 			c.SetLocalInstall(deps.LocalInstall)
+		}
+		if c, ok := p.(PortableConsumer); ok {
+			c.SetPortable(deps.Portable)
 		}
 		if c, ok := p.(AccountingConsumer); ok && deps.Accounting != nil {
 			c.SetAccounting(deps.Accounting)

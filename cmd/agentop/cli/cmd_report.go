@@ -50,7 +50,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	}
 	switch action {
 	case "help":
-		fmt.Fprint(stdout, reportUsage)
+		fmt.Fprint(stdout, portableUsageText(reportUsage))
 		return 0
 	case "sessions":
 		return reportSessions(args, stdout, stderr)
@@ -58,13 +58,13 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return reportEvents(args, stdout, stderr)
 	case "":
 		if len(args) > 0 && isHelpFlag(args[0]) {
-			fmt.Fprint(stdout, reportUsage)
+			fmt.Fprint(stdout, portableUsageText(reportUsage))
 			return 0
 		}
 	default:
 		fmt.Fprintf(stderr, "cortex report: unknown action %q\n\n", action)
 	}
-	fmt.Fprint(stderr, reportUsage)
+	fmt.Fprint(stderr, portableUsageText(reportUsage))
 	return 2
 }
 
@@ -141,7 +141,7 @@ func reportSessions(args []string, stdout, stderr io.Writer) int {
 	sortBy := fs.String("sort", "",
 		"order rows by this `column`, ascending, or COLUMN:desc (default: the viewer's order)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex report sessions — the sessions pane as plain text
+		fmt.Fprint(portableUsageWriter(stderr), `cortex report sessions — the sessions pane as plain text
 
 Usage:
   cortex report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
@@ -212,7 +212,7 @@ func reportEvents(args []string, stdout, stderr io.Writer) int {
 	skipSummary := fs.Bool("skip-summary", false,
 		"print the table alone, without the first line that names the session, its cost and the read time")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex report events — a session's events pane as plain text
+		fmt.Fprint(portableUsageWriter(stderr), `cortex report events — a session's events pane as plain text
 
 Usage:
   cortex report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]

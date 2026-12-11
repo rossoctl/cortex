@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,14 +50,14 @@ const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/se
 // outside the directory; TestPortableWorks_ClientsReachThePortableCortexNotTheInstall
 // fails for one that is added without a case proving it (#2474).
 var portableWorks = []string{"exec", "observe", "update", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import", "server", "export-content", "tools"}
+	"pipeline", "import", "server", "export-content", "tools", "script", "doctor"}
 
 // portableClients are the commands that talk to a running Cortex, so Main resolves the
 // portable instance for them before dispatching (portableResolvePorts) -- this
 // directory's, or one it borrows and names -- and they read it through
 // clientSessionEndpoint or portableOrDefaultStatsURL. env is `exec --print`.
 var portableClients = []string{"exec", "env", "observe", "cost", "report", "export", "norecord", "pricing",
-	"pipeline", "import", "server", "export-content"}
+	"pipeline", "import", "server", "export-content", "script"}
 
 // portableRefusesCommand reports whether portable mode refuses a command by name.
 //
@@ -230,7 +231,7 @@ func portableLocalAction(cmd string, args []string) bool {
 	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
 	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
 	switch cmd {
-	case "server":
+	case "server", "script":
 		// --config names the file to read or change, so no Cortex is needed to find it
 		// (clawgenti on #2477): a change with no proxy running still applies at its next start.
 		// `server help` prints the usage, as `server --help` does (CodeRabbit on #2477).
@@ -327,10 +328,14 @@ var portableOwnDir = func() (portable.Paths, bool) {
 // since the editor writes through the link (CodeRabbit on #2477). An explicit --config may
 // still be a link: a path the user typed is one they chose. A missing config is fine; the
 // next start writes one.
+//
+// plugins/ too: script install copies into it and the proxy writes its SDK there, so a link
+// in its place sent both outside (clawgenti on #2478). A missing folder is fine, as for the
+// config.
 func portableOwnLinks(p portable.Paths) error {
-	for _, path := range []string{p.Dir, p.Config} {
+	for _, path := range []string{p.Dir, p.Config, p.Plugins} {
 		fi, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) && path == p.Config {
+		if errors.Is(err, os.ErrNotExist) && path != p.Dir {
 			continue
 		}
 		if err != nil {
@@ -1014,6 +1019,42 @@ func portableOrDefaultStatsURL() string {
 // run `cortex-portable ...` -- the command they actually have.
 func portableSpell(s string) string { return portable.Spell(os.Args[0], s) }
 
+// portableUsageWords are the commands a usage text may name that portable mode runs, so in
+// portable mode it names them as the portable command: portableClients, doctor, tools, rm and
+// update. Commands portable mode refuses (setup, service, ...) keep their install spelling.
+var portableUsageWords = regexp.MustCompile(`\bcortex (` + strings.Join(append(append([]string{},
+	portableClients...), "doctor", "tools", "rm", "update"), "|") + `)\b`)
+
+// portableUsageWriter is w with portableUsageText applied to each write: for a flag set's
+// Usage func, which prints its text, and its flag defaults, in whole writes.
+func portableUsageWriter(w io.Writer) io.Writer {
+	if !portableReq.On {
+		return w
+	}
+	return usageSpellWriter{w}
+}
+
+type usageSpellWriter struct{ w io.Writer }
+
+func (u usageSpellWriter) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(u.w, portableUsageText(string(b))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// portableUsageText is a command's usage or hint text as the portable user should read it: every
+// `cortex <command>` that portable mode runs spelled `cortex --portable <command>`, or with the
+// binary's own name when it is called cortex-portable. Unchanged with portable mode off. The
+// texts are written once, in the install's spelling; run as printed from a portable directory
+// they would act on an install (#2478's bingo run found report, cost and the rest doing it).
+func portableUsageText(s string) string {
+	if !portableReq.On {
+		return s
+	}
+	return portableSpell(portableUsageWords.ReplaceAllString(s, "cortex --portable $1"))
+}
+
 func portableSpellf(format string) string { return portable.SpellFormat(os.Args[0], format) }
 
 // portableUsage is `--help` in portable mode: the commands that work there, in place of
@@ -1041,26 +1082,31 @@ Usage:
   cortex --portable export-content   a session with its content, redacted (--help)
   cortex --portable server           its inference servers: add, use, remove (--help)
   cortex --portable tools scan       which tools agents use; --write CONFIG trims them
+  cortex --portable script list      script plugins: install, remove (--help)
+  cortex --portable doctor           check this directory's portable Cortex
   cortex --portable update           replace this binary with a newer release (--help)
   cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
 
 Serving flags (cortex --portable serve --help lists the rest):
   --yes                    create the directory without asking
   --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
+  --portable-scripts       run the scripts in ./` + portable.DirName + `/plugins without asking;
+                           without it a start that finds scripts lists them and asks
 
 In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env,
 observe and the read commands (cost to export-content) use the portable Cortex running on
 47800-47804, or else an installed one, and say which; only a Cortex of this user's is
-used. server needs the directory the portable Cortex was started in, or --config PATH.
+used. server, script and doctor need the directory the portable Cortex was started in
+(server can name a config with --config PATH instead).
 When the agent cannot read that Cortex's CA file, exec hands it a copy for its lifetime
 (the CA built into cortex, or else that Cortex's own), and env prints one the shell can
 keep.
 
-server, observe's e, r and y, and the content export's redaction lists use files in
+server, script, observe's e, r and y, and the content export's redaction lists use files in
 ./` + portable.DirName + `, not ~/.cortex.
 
-Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
-uninstall, configure, ...) are refused here; run them with cortex.
+Commands that manage an installed Cortex under ~/.cortex (setup, service, uninstall,
+configure, ...) are refused here; run them with cortex.
 `
 
 // portableHelpRequested reports whether args, as Main received them, ask for help in

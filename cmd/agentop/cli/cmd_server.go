@@ -123,7 +123,7 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return serverMove(args, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "cortex server: unknown action %q\n\n", action)
-	fmt.Fprint(stderr, serverUsage)
+	fmt.Fprint(stderr, portableServerUsage())
 	return 2
 }
 
@@ -133,15 +133,23 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // ok is false when the command should stop, with code its exit status: 0 for a help
 // request, which goes to stdout, and 2 for a bad flag.
 func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (pos []string, code int, ok bool) {
+	return actionFlags(flags, args, stdout, stderr, portableServerUsage)
+}
+
+// actionFlags is serverFlags for any command whose actions parse this way, with usage the
+// text a help request or a bad flag prints. `script` parses through here too and passes its
+// own usage, so `script list --help` describes script rather than server (clawgenti on
+// #2478).
+func actionFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer, usage func() string) (pos []string, code int, ok bool) {
 	flags.SetOutput(stderr)
 	flags.Usage = func() {}
 	for {
 		if err := flags.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				fmt.Fprint(stdout, portableServerUsage())
+				fmt.Fprint(stdout, usage())
 				return nil, 0, false
 			}
-			fmt.Fprint(stderr, serverUsage)
+			fmt.Fprint(stderr, usage())
 			return nil, 2, false
 		}
 		rest := flags.Args()
@@ -165,7 +173,12 @@ func portableServerUsage() string {
 	}
 	return portableSpell("In portable mode (cortex --portable server): every change is written to this\n"+
 		"directory's ./"+portable.DirName+"/config.yaml, or to --config PATH, and the portable\n"+
-		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") + serverUsage
+		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") +
+		// The body too, not only the paragraph above it: it named `cortex server ...` and said a
+		// session's server is kept in ~/.cortex, both of which are the install's (bingo run on
+		// #2478).
+		portableUsageText(strings.Replace(serverUsage, "a proxy restart moves none, since each session's server is kept in\n~/.cortex.",
+			"a session's server is kept in the portable\nproxy's memory, so a restart forgets it.", 1))
 }
 
 // serverCmd is a server command line for the user to run: `cortex server ARGS`, or in
@@ -182,6 +195,11 @@ func serverCommandName() string {
 	}
 	return "cortex server"
 }
+
+// observeCmdName is the viewer's command as the user should run it: `cortex observe`, or in
+// portable mode `cortex --portable observe`, spelled as the binary is named (bingo run on #2478:
+// "press S on cortex's agents pane" named the install's viewer).
+func observeCmdName() string { return portableUsageText("cortex observe") }
 
 // serverTarget is the config `agentop server` reads and writes, and the stats URL
 // whose /reload/status confirms a write — "" when no proxy answers there.
@@ -299,7 +317,7 @@ func agentsCell(c routerconfig.Config, server string) string {
 
 func serverList(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
 	if !ok {
 		return code

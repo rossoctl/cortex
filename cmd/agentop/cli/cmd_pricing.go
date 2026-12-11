@@ -36,7 +36,7 @@ func runPricing(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "emit the raw JSON from the proxy")
 	statsURL := fs.String("stats-url", portableOrDefaultStatsURL(), "base URL of the proxy's stat server")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex pricing — show the model rates Cortex is using
+		fmt.Fprint(portableUsageWriter(stderr), `cortex pricing — show the model rates Cortex is using
 
 Usage:
   cortex pricing                     every row in the table, unscaled

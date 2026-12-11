@@ -90,7 +90,7 @@ func readKey(name string, fromStdin bool, stdin io.Reader) (string, error) {
 
 func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server add", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	keyStdin := flags.Bool("key-stdin", false, "read the API key from stdin instead of a prompt")
 	yes := flags.Bool("yes", false, "replace an existing server without asking")
 	var models routerconfig.Server
@@ -241,7 +241,8 @@ func serverAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		done = "Replaced " + name + "."
 	}
 	if len(agentsOn(c, name)) == 0 {
-		done += " No agent uses it yet: press S on cortex's agents pane, or run\n  " + serverCmd("use "+name+" --agent claude-code")
+		done += " No agent uses it yet: press S on " + observeCmdName() + "'s agents pane (A), or run\n  " +
+			serverCmd("use "+name+" --agent claude-code")
 	}
 	return runServerWrite(stdout, stderr, path, statsURL, []edit.ConfigChange{ch}, writeReport{
 		done:      done,
@@ -321,7 +322,7 @@ func sortedMap(m map[string]string) *yaml.Node {
 
 func serverRemove(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server remove", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	yes := flags.Bool("yes", false, "take the router out with the only server without asking, though running sessions last used it")
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
 	if !ok {
@@ -490,7 +491,7 @@ func removeLastServer(stdout, stderr io.Writer, path, statsURL string, c routerc
 // written meanwhile for a session this moves would be lost.
 func serverRename(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server rename", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
 	if !ok {
 		return code
@@ -711,7 +712,7 @@ func runningSessions(n int) string {
 
 func serverUse(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server use", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	agent := flags.String("agent", "", "the agent whose new sessions go to the server, such as claude-code")
 	keyOf := flags.String("key-of", "", "the server whose key the new sessions send, such as team-b")
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
@@ -822,7 +823,7 @@ func sameKeyAs(c routerconfig.Config, name string) []string {
 
 func serverReset(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server reset", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	agent := flags.String("agent", "", "the agent to stop routing, such as claude-code")
 	keyOf := flags.String("key-of", "", "the server whose key the new sessions send, such as team-b")
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
@@ -961,7 +962,7 @@ const ownProvider = "own"
 // agent's next one.
 func serverMove(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server move", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
 	if !ok {
 		return code

@@ -34,7 +34,7 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "",
 		clientEndpointUsage())
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex import — import agent transcripts into Cortex
+		fmt.Fprint(portableUsageWriter(stderr), `cortex import — import agent transcripts into Cortex
 
 Usage:
   cortex import                          import every agent the proxy has a source for

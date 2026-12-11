@@ -9,3 +9,9 @@ func scriptSlotDir(string) (string, error) {
 }
 
 func scriptFingerprint([]string) string { return "" }
+
+func scriptSetRoot(string) {}
+
+func scriptFilesUnder(string) []string { return nil }
+
+func scriptLinksUnder(string) []string { return nil }

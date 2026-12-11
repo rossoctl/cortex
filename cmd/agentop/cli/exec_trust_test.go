@@ -594,6 +594,17 @@ func TestExecUnreadNote_SaysWhenTheBridgePassedTheChildThrough(t *testing.T) {
 		!strings.Contains(note, "passes every claude through until") {
 		t.Errorf("note = %q", note)
 	}
+	if !strings.Contains(note, "run `cortex doctor`") {
+		t.Errorf("the install's note does not name cortex doctor: %q", note)
+	}
+	// Portable mode names its own doctor, not the install's (bingo run on #2478).
+	prevReq := portableReq
+	t.Cleanup(func() { portableReq = prevReq })
+	portableReq = portable.Request{On: true}
+	if n := execUnreadNote("http://127.0.0.1:47802/", []string{"claude"}, started); !strings.Contains(n, "run `cortex --portable doctor`") {
+		t.Errorf("portable: note = %q, want it to name cortex --portable doctor", n)
+	}
+	portableReq = prevReq
 	if n := execUnreadNote("http://127.0.0.1:47802/", []string{"curl"}, started); n != "" {
 		t.Errorf("a refusal of another program was reported for curl: %q", n)
 	}

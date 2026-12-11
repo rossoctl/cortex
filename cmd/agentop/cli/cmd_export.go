@@ -63,7 +63,7 @@ func runExport(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "",
 		clientEndpointUsage())
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex export — the session archive as content-free records
+		fmt.Fprint(portableUsageWriter(stderr), `cortex export — the session archive as content-free records
 
 Usage:
   cortex export                       every archived event, one NDJSON line each, to stdout

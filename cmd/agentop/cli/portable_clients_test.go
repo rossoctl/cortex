@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -89,6 +90,10 @@ var portableClientCases = map[string][]string{
 	// reloads it is up: a request to the stats port.
 	"server":         nil,
 	"export-content": {"--list"},
+	// list reads the config's slots and, with Cortex running, how many scripts loaded.
+	"script": {"list"},
+	// doctor checks this directory's own instance: its ports from portable.json.
+	"doctor": nil,
 }
 
 // portableClientExempt are the commands in portableWorks the test cannot run, and why.
@@ -214,8 +219,14 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 	// pricing and exec keep their fixed default, the install's stats port. Without this, an
 	// install config that failed to load would also pass every case above for the wrong
 	// reason.
-	installReaders := []string{"cost", "export", "export-content", "import", "norecord", "pipeline", "report", "server"}
+	installReaders := []string{"cost", "export", "export-content", "import", "norecord", "pipeline", "report", "script", "server"}
+	// The install's doctor plans setup's steps against a real machine (launchd, the shell
+	// profile, agent settings); its own tests cover it, and it reads no portable Cortex.
+	offSkip := map[string]bool{"doctor": true}
 	for _, name := range names {
+		if offSkip[name] {
+			continue
+		}
 		args := portableClientCases[name]
 		t.Run("portable mode off: "+name, func(t *testing.T) {
 			portableReq, portableResolved = portable.Request{}, nil
@@ -246,7 +257,7 @@ func TestPortableWorks_ClientsReachThePortableCortexNotTheInstall(t *testing.T) 
 		}
 	})
 	for _, name := range names {
-		if !slices.Contains(installReaders, name) && name != "exec" && name != "pricing" {
+		if !slices.Contains(installReaders, name) && name != "exec" && name != "pricing" && !offSkip[name] {
 			t.Errorf("%q has no portable-mode-off control: add it to installReaders, or say why not", name)
 		}
 	}
@@ -303,6 +314,8 @@ func TestPortableNeedsNoInstance_LocalOnlyActions(t *testing.T) {
 		{"server", []string{"list", "--config=./x.yaml"}, true},
 		{"server", []string{"--config="}, false},
 		{"server", nil, false},
+		{"script", []string{"list", "--config", "./x.yaml"}, true},
+		{"script", []string{"list"}, false},
 	} {
 		if got := portableNeedsNoInstance(c.cmd, c.args); got != c.want {
 			t.Errorf("portableNeedsNoInstance(%q, %q) = %v, want %v", c.cmd, c.args, got, c.want)
@@ -554,8 +567,13 @@ func TestPortableServerUsage(t *testing.T) {
 		t.Error("portable mode off: server's usage changed")
 	}
 	portableReq = portable.Request{On: true}
-	if got := portableServerUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") || !strings.HasSuffix(got, serverUsage) {
+	got := portableServerUsage()
+	if !strings.Contains(got, portable.DirName+"/config.yaml") {
 		t.Errorf("portable mode: server's usage does not say it writes ./%s/config.yaml:\n%s", portable.DirName, got)
+	}
+	// The body too (bingo run on #2478): the portable command, and no "kept in ~/.cortex".
+	if !strings.Contains(got, "cortex --portable server add <name>") || strings.Contains(got, "kept in\n~/.cortex") {
+		t.Errorf("portable mode: server's usage body still reads as the install's:\n%s", got)
 	}
 }
 
@@ -596,5 +614,209 @@ func TestPortableReport_ReadsThePortableNicknames(t *testing.T) {
 	}
 	if o.Harvest != nil {
 		t.Error("portable report harvests Claude Code's transcripts into ~/.cortex")
+	}
+}
+
+// TestScriptRoot_PortableUsesItsOwnPluginsFolder: script install copies into
+// ./.cortex-portable/plugins in portable mode, where a portable proxy looks (#2474);
+// ~/.cortex/plugins with portable mode off; and refuses a Cortex borrowed from elsewhere.
+func TestScriptRoot_PortableUsesItsOwnPluginsFolder(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn })
+	home := t.TempDir()
+	testhome.Set(t, home)
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	portableReq = portable.Request{}
+	if got, err := scriptRoot(); err != nil || got != filepath.Join(home, ".cortex", "plugins") {
+		t.Errorf("portable mode off: scriptRoot() = %q, %v; want ~/.cortex/plugins", got, err)
+	}
+	portableReq = portable.Request{On: true}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	if got, err := scriptRoot(); err != nil || got != p.Plugins {
+		t.Errorf("this directory's Cortex: scriptRoot() = %q, %v; want %q", got, err, p.Plugins)
+	}
+	// A plugins/ that is a symlink is refused: install copies into it (clawgenti on #2478).
+	if err := os.Symlink(t.TempDir(), p.Plugins); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := scriptRoot(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("a symlinked plugins/: scriptRoot() = %q, %v; want a refusal", got, err)
+	}
+	portableOwnDir = func() (portable.Paths, bool) { return portable.Paths{}, false }
+	if got, err := scriptRoot(); err == nil {
+		t.Errorf("a borrowed Cortex: scriptRoot() = %q, want a refusal", got)
+	}
+}
+
+// TestScriptCmd: script's hints name the portable command in portable mode, and the
+// install's otherwise, as server's do.
+func TestScriptCmd(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if got := scriptCmd("list"); got != "cortex script list" {
+		t.Errorf("portable mode off: scriptCmd = %q", got)
+	}
+	portableReq = portable.Request{On: true}
+	if got := scriptCmd("list"); !strings.Contains(got, "--portable script list") && !strings.Contains(got, "cortex-portable script list") {
+		t.Errorf("portable mode: scriptCmd = %q", got)
+	}
+}
+
+// TestScriptAndConfigUsage_NameThePortableDirectory (clawgenti on #2478): script's --help and
+// the --config help of script and server name the portable directory in portable mode, and
+// are unchanged with it off.
+func TestScriptAndConfigUsage_NameThePortableDirectory(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if portableScriptUsage() != scriptUsage || !strings.Contains(configFlagUsage(), "~/.cortex/config.yaml") {
+		t.Error("portable mode off: script's usage or --config's help changed")
+	}
+	portableReq = portable.Request{On: true}
+	if got := portableScriptUsage(); !strings.Contains(got, portable.DirName+"/plugins/<name>/") ||
+		!strings.Contains(got, "cortex --portable script install <name>") || strings.Contains(got, "~/.cortex/plugins/<name>/") {
+		t.Errorf("portable: script's usage does not name ./%s/plugins:\n%s", portable.DirName, got)
+	}
+	if got := configFlagUsage(); !strings.Contains(got, portable.DirName+"/config.yaml") {
+		t.Errorf("portable: --config's help is %q", got)
+	}
+}
+
+// TestScriptActionHelp_IsScriptsUsage (clawgenti on #2478): an action's --help, and a bad
+// flag, print script's usage, not server's. They parsed through serverFlags, which printed
+// server's help, so in portable mode `script list --help` described server's config writes
+// and never named the plugins folder. Through runScript, the entry point, in both modes.
+func TestScriptActionHelp_IsScriptsUsage(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	for _, on := range []bool{false, true} {
+		portableReq = portable.Request{On: on}
+		for _, args := range [][]string{{"list", "--help"}, {"install", "-h"}, {"remove", "--help"}, {"list", "--bogus"}} {
+			var out, errb strings.Builder
+			code := runScript(args, &out, &errb)
+			got := out.String() + errb.String()
+			if !strings.HasSuffix(strings.TrimSpace(got), strings.TrimSpace(portableScriptUsage())) {
+				t.Errorf("portable=%v script %v (exit %d) did not print script's usage:\n%s", on, args, code, got)
+			}
+			if strings.Contains(got, strings.TrimSpace(strings.SplitN(serverUsage, "\n", 2)[0])) {
+				t.Errorf("portable=%v script %v printed server's usage:\n%s", on, args, got)
+			}
+			if on && !strings.Contains(got, portable.DirName+"/plugins/<name>/") {
+				t.Errorf("portable script %v does not name ./%s/plugins:\n%s", args, portable.DirName, got)
+			}
+		}
+	}
+}
+
+// TestLoadScriptTarget_PortableConfigMustBeThisDirectorys (CodeRabbit on #2478): in portable
+// mode the plugins folder is always this directory's, so --config naming another Cortex's
+// file (an install's) is refused rather than paired with it; this directory's own config is
+// accepted, named or not.
+func TestLoadScriptTarget_PortableConfigMustBeThisDirectorys(t *testing.T) {
+	prevReq, prevOwn := portableReq, portableOwnDir
+	t.Cleanup(func() { portableReq, portableOwnDir = prevReq, prevOwn; edit.SetTempDir("") })
+	portableReq = portable.Request{On: true}
+	p := portable.PathsFor(filepath.Join(t.TempDir(), portable.DirName))
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	portableOwnDir = func() (portable.Paths, bool) { return p, true }
+	body := "mode: proxy-sidecar\nstats:\n  address: \"127.0.0.1:1\"\n"
+	other := filepath.Join(t.TempDir(), "config.yaml")
+	for _, f := range []string{p.Config, other} {
+		if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The relative spelling of the same file is this directory's config too (CodeRabbit on
+	// #2478), and every accepted form checks its change in this directory's edits/.
+	t.Chdir(filepath.Dir(p.Dir))
+	for _, cfg := range []string{"", p.Config, filepath.Join(".", portable.DirName, portable.ConfigFile)} {
+		edit.SetTempDir("")
+		if tg, err := loadScriptTarget(cfg); err != nil || tg.root != p.Plugins {
+			t.Errorf("--config %q: root %q, err %v; want this directory's plugins", cfg, tg.root, err)
+		}
+		if got := edit.TempDir(); got != p.Edits {
+			t.Errorf("--config %q: a change is checked in %q, want %q", cfg, got, p.Edits)
+		}
+	}
+	if _, err := loadScriptTarget(other); err == nil || !strings.Contains(err.Error(), "not this directory's config") {
+		t.Errorf("--config naming another Cortex's file was accepted: %v", err)
+	}
+}
+
+// TestPortableUsageText (bingo run on #2478): in portable mode a usage or hint text names
+// each command portable mode runs as the portable command, and leaves the ones it refuses,
+// and words that only start like a command, alone. Unchanged with portable mode off.
+func TestPortableUsageText(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	in := "cortex report events --session ID; cortex export-content; cortex setup; cortex reports; cortex --portable rm"
+	portableReq = portable.Request{}
+	if got := portableUsageText(in); got != in {
+		t.Errorf("portable mode off: %q", got)
+	}
+	portableReq = portable.Request{On: true}
+	want := "cortex --portable report events --session ID; cortex --portable export-content; cortex setup; cortex reports; cortex --portable rm"
+	if got := portableUsageText(in); got != want {
+		t.Errorf("portable:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestPortableHelp_NamesThePortableCommand (bingo run on #2478): each portable command's
+// --help, run through its entry point, names itself as the portable command and never as
+// the install's `cortex <command>`, which run as printed would act on ~/.cortex.
+func TestPortableHelp_NamesThePortableCommand(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{On: true}
+	for _, c := range []struct {
+		cmd string
+		run func(args []string, stdout, stderr io.Writer) int
+		arg []string
+	}{
+		{"cost", runCost, []string{"--help"}},
+		{"export", runExport, []string{"--help"}},
+		{"import", runImport, []string{"--help"}},
+		{"export-content", runExportContent, []string{"--help"}},
+		{"pricing", runPricing, []string{"--help"}},
+		{"norecord", runNoRecord, []string{"--help"}},
+		{"report", runReport, []string{"--help"}},
+		{"report events", runReport, []string{"events", "--help"}},
+		{"report sessions", runReport, []string{"sessions", "--help"}},
+		{"tools", runTools, []string{"--help"}},
+		{"tools scan", runTools, []string{"scan", "--help"}},
+		{"pipeline", runPipeline, []string{"--help"}},
+		{"server", func(a []string, o, e io.Writer) int { return runServer(a, strings.NewReader(""), o, e) }, []string{"--help"}},
+	} {
+		var out, errb strings.Builder
+		c.run(c.arg, &out, &errb)
+		got := out.String() + errb.String()
+		if !strings.Contains(got, "cortex --portable "+c.cmd) {
+			t.Errorf("%s --help does not name cortex --portable %s:\n%s", c.cmd, c.cmd, got)
+		}
+		if regexp.MustCompile(`\bcortex ` + regexp.QuoteMeta(c.cmd) + `\b`).MatchString(got) {
+			t.Errorf("%s --help still names the install's cortex %s:\n%s", c.cmd, c.cmd, got)
+		}
+	}
+}
+
+// TestPortableScriptsHint (clawgenti on #2478): in portable mode a script that did not run is
+// explained by the consent a portable Cortex asks for at start; with it off there is no hint.
+func TestPortableScriptsHint(t *testing.T) {
+	prev := portableReq
+	t.Cleanup(func() { portableReq = prev })
+	portableReq = portable.Request{}
+	if h := portableScriptsHint(); h != "" {
+		t.Errorf("portable mode off: %q", h)
+	}
+	portableReq = portable.Request{On: true}
+	if h := portableScriptsHint(); !strings.Contains(h, "--portable-scripts") || !strings.Contains(h, "cortex --portable") {
+		t.Errorf("portable: %q", h)
 	}
 }

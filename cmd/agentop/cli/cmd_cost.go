@@ -59,7 +59,7 @@ func runCost(args []string, stdout, stderr io.Writer) int {
 		"break the total down by this `axis` and print a row each — "+costByAxes+
 			"; omit for a single total")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex cost — what your agents have spent
+		fmt.Fprint(portableUsageWriter(stderr), `cortex cost — what your agents have spent
 
 Usage:
   cortex cost                     today's spend, from local midnight

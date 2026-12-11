@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	cli "github.com/rossoctl/cortex/cmd/agentop/cli"
@@ -40,6 +41,10 @@ import (
 // every interface. Hence noRedirectInFront(), which is the only expression either call
 // site reads.
 var portableMode bool
+
+// portableScriptsOn is whether this portable run may run the scripts in its plugins folder:
+// set once at start, by portableScriptConsent, and read by every pipeline build.
+var portableScriptsOn bool
 
 // builtinStart is set when this process was started from the built-in
 // host-egress config (no --config): a moca host, which has no iptables
@@ -128,6 +133,14 @@ func setupPortable(stdout io.Writer, stdin io.Reader, yes bool, ports portable.P
 					ports.Base, p.Config, kept.Base, kept.Health, kept.Base, kept.Health, p.Config, ports.Base)
 			}
 			ports = kept
+		} else if !portsGiven && existing.portBase != 0 && portable.ValidPortBase(existing.portBase) == "" {
+			// NO CONFIG, BUT OURS: the remedy for a moved directory ("delete config.yaml and
+			// run again") left here, or the user deleted it to regenerate it. The descriptor
+			// still records the block this directory used, so a fresh config keeps it rather
+			// than fall back to 47800, which another portable directory may hold (clawgenti on
+			// #2478). --portable-port-base still decides when it is given: that is how a
+			// directory is moved to a new block.
+			ports = portable.PortsFrom(existing.portBase)
 		}
 	}
 
@@ -163,6 +176,8 @@ type portableDirStateResult struct {
 	// configWrittenFor is the directory the existing config's paths point at, from the
 	// descriptor. Different from Paths.Dir means the directory was copied or moved.
 	configWrittenFor string
+	// portBase is the block the descriptor records, 0 when there is none.
+	portBase int
 }
 
 // portableDirState reads what is already at the portable path, and refuses a directory
@@ -190,7 +205,7 @@ func portableDirState(p portable.Paths) (portableDirStateResult, error) {
 	}
 	d, derr := portable.ReadDescriptor(p.Descriptor)
 	if derr == nil {
-		return portableDirStateResult{ours: true, configWrittenFor: d.Dir}, nil
+		return portableDirStateResult{ours: true, configWrittenFor: d.Dir, portBase: d.PortBase}, nil
 	}
 	if len(entries) == 0 {
 		return portableDirStateResult{}, nil // an empty directory is as good as none
@@ -240,6 +255,53 @@ To remove every trace afterwards:
 // printed to nobody. Distinguishing them needs an ioctl, which means a dependency this
 // repo's `go mod tidy -diff` gate would have to carry for one question.
 //
+// portableScriptConsent decides whether this portable run may run the scripts in its plugins
+// folder, and says which ones. The answer holds for the whole run, reloads included.
+//
+// NOTHING IN THE DIRECTORY CAN GRANT IT. A folder that arrives with a repository or a tarball
+// can carry a forged portable.json, so "reused" proves nothing, and anything else kept in
+// there (install records, hashes) can be forged along with the scripts. Each of them runs as
+// the user. So consent is asked of the person at the terminal, every start that has scripts:
+// --portable-scripts, or y to the question below. --yes does NOT imply it -- it approves the
+// directory listing, and a planted folder is exactly where someone would pass it out of
+// habit. With nobody to ask, and no flag, the scripts stay off (clawgenti on #2478).
+//
+// Off also covers a script that appears later: with no slot and the plugin told it is not
+// portable, a file dropped into plugins/ while the proxy runs is not run either.
+func portableScriptConsent(stdout io.Writer, stdin io.Reader, root string, flag bool) bool {
+	files := scriptFilesUnder(root)
+	if len(files) == 0 {
+		if flag {
+			fmt.Fprintln(stdout, "--portable-scripts: "+root+" holds no scripts yet; ones added "+
+				"there during this run are run.")
+		}
+		return flag
+	}
+	fmt.Fprintf(stdout, "\n%s holds %d script(s) that would run as you, on every request:\n", root, len(files))
+	for _, f := range files {
+		fmt.Fprintln(stdout, "  "+f)
+	}
+	// A linked folder would run scripts from outside the directory; the plugin refuses it, so
+	// the answer is no before anyone is asked (clawgenti on #2478).
+	if links := scriptLinksUnder(root); len(links) > 0 {
+		fmt.Fprintf(stdout, "Not run: %s is a symbolic link, and a portable Cortex runs no scripts "+
+			"through one. Replace it with a folder.\n", strings.Join(links, ", "))
+		return false
+	}
+	if flag {
+		fmt.Fprintln(stdout, "--portable-scripts: running them.")
+		return true
+	}
+	ok, asked := cli.PortableAsk(stdout, stdin, "Run them? Only if you put them there yourself. [y/N] ")
+	switch {
+	case !asked:
+		fmt.Fprintln(stdout, "Not run: there is nobody to ask. Start with --portable-scripts to run them.")
+	case !ok:
+		fmt.Fprintln(stdout, "Not run. Cortex starts without its script plugins.")
+	}
+	return ok
+}
+
 // cli.PortableAsk is the same reader as the update offer's, so one *bufio.Reader passed to
 // both answers both from a pipe.
 func askPortable(stdout io.Writer, stdin io.Reader) (ok, asked bool) {
@@ -253,7 +315,13 @@ func askPortable(stdout io.Writer, stdin io.Reader) (ok, asked bool) {
 // editing it, and a second run must not destroy those edits. The descriptor and the
 // .gitignore are rewritten, because they are Cortex's own records rather than the user's.
 func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirStateResult) error {
-	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) {
+	// ONLY WHILE THE OLD CONFIG IS THERE. The descriptor still names the old place after
+	// config.yaml is deleted, and refusing on it then made this error's own remedy ("delete
+	// config.yaml and run again") refuse again (CodeRabbit on #2478). With no config there are
+	// no old absolute paths to write through: a fresh one is written for this place below,
+	// and the descriptor is rewritten too.
+	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) &&
+		portableConfigExists(p.Config) {
 		// A copied or moved directory. Its config holds ABSOLUTE paths naming the old
 		// place -- core refuses a relative cost ledger, archive or CA dir -- so a run
 		// here would write its sessions and cost somewhere else entirely, silently, and
@@ -266,6 +334,18 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 			"for this directory; the other directory is not affected",
 			st.configWrittenFor, p.Dir, portable.ConfigFile, p.Config)
 	}
+	// A COPY CARRIES THE ORIGINAL'S PID FILE. With the config deleted, as the remedy says, the
+	// pid it records is the process serving the directory this was copied from, so
+	// writePortableDescriptor refused this one as "being served" -- after the new config was
+	// written, leaving the next attempt to report a moved directory again (CodeRabbit on
+	// #2478). Removed here, first: it is a record about another directory. The live-pid
+	// refusal still holds for a directory that was not copied.
+	if st.ours && st.configWrittenFor != "" && filepath.Clean(st.configWrittenFor) != filepath.Clean(p.Dir) &&
+		!sameDirAt(st.configWrittenFor, p.Dir) {
+		if err := os.Remove(p.PID); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("portable mode: %w", err)
+		}
+	}
 	// 0700 throughout: the CA's private key and raw prompts are in here.
 	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
 		return fmt.Errorf("portable mode: %w", err)
@@ -274,6 +354,16 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 	// something else (or by an older build) would stay 0755 while holding a CA key.
 	if err := os.Chmod(p.Dir, 0o700); err != nil {
 		return fmt.Errorf("portable mode: %w", err)
+	}
+	// NOT THROUGH A LINK. MkdirAll accepts a symlink to a directory, so a ca/, sessions/,
+	// cost/ or plugins/ replaced by one would send the CA key, the history, the ledger or the
+	// script SDK the proxy writes outside this directory (clawgenti on #2478, for plugins/).
+	for _, d := range []string{p.CADir, p.Sessions, p.Cost, p.Plugins} {
+		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("portable mode refuses this directory: %s is a symbolic link, so what "+
+				"it holds would land wherever the link points rather than in %s. Replace the link "+
+				"with a folder", d, p.Dir)
+		}
 	}
 	for _, d := range []string{p.CADir, p.Sessions, p.Cost} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -298,6 +388,15 @@ func createPortableDir(p portable.Paths, ports portable.Ports, st portableDirSta
 	// Written BEFORE boot, so a start that then fails on a port still leaves a directory
 	// `--portable rm` can prove it owns.
 	return writePortableDescriptor(p, ports)
+}
+
+// sameDirAt reports whether a and b are one directory on disk, though spelled differently (a
+// symlinked parent): then a "copy" is the serving directory itself, and its pid file is the
+// live proxy's, not a stale record to discard (CodeRabbit on #2478).
+func sameDirAt(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
 // portableConfigPorts is the block an existing portable config binds.
@@ -431,4 +530,11 @@ func portableSessionAPIOptions(on bool, p portable.Paths) []sessionapi.Option {
 		return nil
 	}
 	return []sessionapi.Option{sessionapi.WithExportListDir(p.Dir)}
+}
+
+// portableConfigExists reports whether path names something, a config or anything else: only
+// "not there at all" lets a copied directory write a fresh config.
+func portableConfigExists(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }
