@@ -160,11 +160,11 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// goTop below). NOT `b`, which pages up on every other pane: one letter
 			// keeps one meaning wherever the pane allows it.
 			//
-			// Ignored while viewing latency: the aggregator holds no per-label
-			// latency, so there is no per-status or per-model mean to plot. The
-			// footer and the [?] overlay both say so, which is what keeps this from
-			// reading as a broken binding.
-			if m.usage.metric.isLatency() {
+			// Latency breaks down by server or server & model only, the axes with per-series
+			// latency, so with no router it is ignored, as the footer and the [?] overlay say.
+			_, routed := m.routerRoutes()
+			steps := usageGroups(m.usage.metric.isLatency(), routed)
+			if steps == nil {
 				break
 			}
 			// Inert under an agent or a project scope, which the footer and the [?] overlay both
@@ -177,7 +177,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// Refetch: the breakdown is a server-side query parameter, not a
 			// client-side filter, so the current snapshot has no series for the
 			// newly selected dimension.
-			m.usage.cycleGroup()
+			m.usage.cycleGroup(steps)
 			m.persistUsage()
 			return m.beginFetch()
 		}
@@ -1329,7 +1329,7 @@ func (m *model) helpView() string {
 		if m.agentScope != "" || m.projectScope != "" {
 			breakdownHint = ""
 		}
-		if m.usage.metric.isLatency() {
+		if _, routed := m.routerRoutes(); usageGroups(m.usage.metric.isLatency(), routed) == nil {
 			breakdownHint = ""
 		}
 		// No [r]: the pane polls every 20s on its own, so a manual refresh key

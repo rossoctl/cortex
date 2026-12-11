@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/core/cost/usage"
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
@@ -61,57 +62,150 @@ func TestServerSeries(t *testing.T) {
 	}
 }
 
-// labelsJSON is a /v1/usage answer in which glm fails half its requests beside a healthy ete.
-const labelsJSON = `{"window":"6h","bucketSeconds":1800,"group":"endpoint",
-  "buckets":[{"at":"2026-12-09T10:00:00Z","requests":838,"errors":28,
-    "series":{"ete.example.com":{"requests":823,"errors":23},"glm.example.com":{"requests":10,"errors":5},
-      "mcp.example.com":{"requests":5}}}],
-  "totals":{"requests":838,"errors":28}}`
+// serverJSON is a group=server answer: vpc-int fails half its requests beside a healthy cb, and
+// five requests, one failing, went to no server.
+const serverJSON = `{"window":"10m","bucketSeconds":60,"group":"server",
+  "buckets":[{"at":"2026-12-10T10:00:00Z","requests":25,"errors":6,"latMeanMs":800,"latSamples":20,
+    "series":{"vpc-int":{"requests":10,"errors":5},"cb":{"requests":10}},
+    "seriesLatency":{"vpc-int":{"meanMs":1200,"stdDevMs":300,"samples":10},"cb":{"meanMs":400,"samples":10}}}],
+  "totals":{"requests":25,"errors":6}}`
 
-// The host breakdown names a router's servers from the endpoint axis, so a failing one shows by
-// name. Without a router, or on another axis, the labels stay as they are.
+// endpointJSON is the same traffic from a proxy without group=server, by endpoint.
+const endpointJSON = `{"window":"10m","bucketSeconds":60,"group":"endpoint",
+  "buckets":[{"at":"2026-12-10T10:00:00Z","requests":25,"errors":5,
+    "series":{"glm.example.com":{"requests":10,"errors":5},"ete.example.com":{"requests":10},"mcp.example.com":{"requests":5}}}],
+  "totals":{"requests":25,"errors":5}}`
+
+// The server breakdown reads the proxy's group=server, so a failing server shows by name and the
+// unrouted rest as (no server); on latency it lists each server's. A proxy without group=server
+// gets its endpoints named by server, and without a router the host step keeps its hosts.
 func TestUsagePane_NamesEachServersErrors(t *testing.T) {
-	var asked string
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = r.URL.Query().Get("group")
-		_, _ = w.Write([]byte(labelsJSON))
-	}))
-	defer ts.Close()
 	for _, tc := range []struct {
-		pipeline   *apiclient.PipelineView
-		group      usage.Group
-		asked      usage.Group
-		want, none []string
+		name     string
+		pipeline *apiclient.PipelineView
+		group    usage.Group
+		metric   usageMetric
+		old      bool
+		asked    []string
+		want     []string
 	}{
-		{routerPipeline(routerRaw), usage.GroupHost, usage.GroupEndpoint,
-			[]string{"by server", "glm (5)", "ete (23)", noServerLabel}, nil},
-		{nil, usage.GroupHost, usage.GroupHost,
-			[]string{"by host", "glm.example.com (5)", "mcp.example.com"}, []string{noServerLabel}},
-		{routerPipeline(routerRaw), usage.GroupStatus, usage.GroupStatus,
-			[]string{"by status", "glm.example.com"}, []string{noServerLabel}},
+		{"server", routerPipeline(routerRaw), usage.GroupServer, metricErrors, false, []string{"server"},
+			[]string{"by server", "vpc-int (5)", "cb (0)", noServerLabel + " (1)"}},
+		{"latency", routerPipeline(routerRaw), usage.GroupServer, metricLatency, false, []string{"server"},
+			[]string{"latency — by server", "vpc-int  1.2s ±300ms  (10)", "cb  400ms ±0  (10)"}},
+		{"older proxy", routerPipeline(routerRaw), usage.GroupServer, metricErrors, true, []string{"server", "endpoint"},
+			[]string{"by server", "glm (5)", "ete (0)", noServerLabel}},
+		{"older proxy, server & model", routerPipeline(routerRaw), usage.GroupServerModel, metricErrors, true,
+			[]string{"server-model", "endpoint"}, []string{"errors — by server", "glm (5)"}},
+		{"older proxy, latency", routerPipeline(routerRaw), usage.GroupServer, metricLatency, true,
+			[]string{"server", "endpoint"}, []string{"no breakdown for latency"}},
+		{"no router", nil, usage.GroupHost, metricErrors, false, []string{"host"},
+			[]string{"by host", "glm.example.com (5)", "mcp.example.com"}},
 	} {
+		var asked []string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			g := r.URL.Query().Get("group")
+			asked = append(asked, g)
+			switch {
+			case serverAxis(usage.Group(g)) && tc.old:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"unknown group (want none, model or host)"}`))
+			case serverAxis(usage.Group(g)):
+				_, _ = w.Write([]byte(serverJSON))
+			default:
+				_, _ = w.Write([]byte(endpointJSON))
+			}
+		}))
 		m := fitModel(t, paneUsage, 120, 40, nil)
 		m.client, m.pipeline = apiclient.New(ts.URL), tc.pipeline
-		m.usage.group, m.usage.metric = tc.group, metricErrors
+		m.usage.group, m.usage.metric = tc.group, tc.metric
 		m.Update(m.beginFetch()().(usageLoadedMsg))
 		view := m.renderUsage(m.width, m.bodyHeight)
-		if asked != string(tc.asked) {
-			t.Errorf("router %v, %s: asked for group=%s, want %s", tc.pipeline != nil, tc.group, asked, tc.asked)
+		ts.Close()
+		if !slices.Equal(asked, tc.asked) {
+			t.Errorf("%s: asked for groups %q, want %q", tc.name, asked, tc.asked)
 		}
-		missing := slices.DeleteFunc(slices.Clone(tc.want), func(s string) bool { return strings.Contains(view, s) })
-		extra := slices.DeleteFunc(slices.Clone(tc.none), func(s string) bool { return !strings.Contains(view, s) })
-		if len(missing) > 0 || len(extra) > 0 {
-			t.Errorf("router %v, %s: the pane lacks %q and shows %q:\n%s", tc.pipeline != nil, tc.group, missing, extra, view)
+		if missing := slices.DeleteFunc(slices.Clone(tc.want), func(s string) bool { return strings.Contains(view, s) }); len(missing) > 0 {
+			t.Errorf("%s: the pane lacks %q:\n%s", tc.name, missing, view)
 		}
 	}
 }
 
-// The wire's "method" axis is the model series, so the header says so; other axes keep their names.
+// The wire's "method" axis is the model series, and the server-model axis names both halves.
 func TestUsageGroupName(t *testing.T) {
-	if got := usageGroupName(usage.GroupMethod, false); got != "model" {
-		t.Errorf("usageGroupName(method) = %q, want model", got)
+	for g, want := range map[usage.Group]string{usage.GroupMethod: "model", usage.GroupServerModel: "server & model", usage.GroupServer: "server"} {
+		if got := usageGroupName(g); got != want {
+			t.Errorf("usageGroupName(%q) = %q, want %q", g, got, want)
+		}
 	}
-	if got := usageGroupName(usage.GroupStatus, true); got != "status" {
-		t.Errorf("usageGroupName(status, by server) = %q, want status", got)
+}
+
+// The latency list gives each series a line when they fit the rows, else one line of each series'
+// mean, slowest first, within the width.
+func TestServerLatencyLines_FitsThePane(t *testing.T) {
+	lat := map[string]usage.Latency{}
+	for i, name := range []string{"a", "b", "c", "d", strings.Repeat("long-server-name-", 6)} {
+		lat[name] = usage.Latency{MeanMs: float64(100 * (i + 1)), Samples: 1}
+	}
+	b := []usage.Bucket{{SeriesLatency: lat}}
+	if lines := serverLatencyLines(b, 60, 5); len(lines) != 5 {
+		t.Errorf("five rows gave %d lines, want one per series", len(lines))
+	}
+	for _, width := range []int{40, 27} {
+		lines := serverLatencyLines(b, width, 3)
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "  long") || !strings.Contains(lines[0], "500ms") ||
+			len([]rune(lines[0])) > width {
+			t.Errorf("width %d, three rows gave %q, want one line of means, the slowest's shown first, within the width", width, lines)
+		}
+	}
+	if lines := serverLatencyLines(b, 40, 0); lines != nil {
+		t.Errorf("no rows left gave %q, want no lines", lines)
+	}
+}
+
+// Wherever the latency chart fits the pane, latency by server fits too and shows a server's figure,
+// keeping the blank row above the glyph key whenever each server has room for its own line.
+func TestUsagePane_LatencyByServerFitsEveryTerminal(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(serverJSON))
+	}))
+	defer ts.Close()
+	lines := func(view string) int { return strings.Count(strings.TrimSuffix(view, "\n"), "\n") + 1 }
+	checked := map[[2]int]bool{}
+	for _, size := range fitSizes {
+		m := fitModel(t, paneUsage, size[0], size[1], nil)
+		m.client, m.pipeline, m.usage.metric = apiclient.New(ts.URL), routerPipeline(routerRaw), metricLatency
+		m.Update(m.beginFetch()().(usageLoadedMsg))
+		if lines(m.renderUsage(m.width, m.bodyHeight)) > m.bodyHeight {
+			continue // the chart alone outgrows this pane
+		}
+		checked[size] = true
+		m.usage.group = usage.GroupServer
+		m.Update(m.beginFetch()().(usageLoadedMsg))
+		view := m.renderUsage(m.width, m.bodyHeight)
+		if n := lines(view); n > m.bodyHeight || !strings.Contains(view, "vpc-int") || !strings.Contains(view, "1.2s") {
+			t.Errorf("%dx%d: %d lines in a %d-row body, or no vpc-int figure:\n%s", size[0], size[1], n, m.bodyHeight, view)
+		}
+		if strings.Contains(view, "±") && !strings.Contains(view, "\n\n  ┼ mean") {
+			t.Errorf("%dx%d: each server has its own line, yet the blank row above the key is gone:\n%s", size[0], size[1], view)
+		}
+	}
+	if !checked[[2]int{80, 24}] {
+		t.Error("80x24 was skipped; it is the size this pins")
+	}
+}
+
+// With a router, [o] on latency moves to the server breakdown; without one it does nothing.
+func TestUsageKey_LatencyBreaksDownByServer(t *testing.T) {
+	for _, tc := range []struct {
+		pipeline *apiclient.PipelineView
+		want     usage.Group
+	}{{routerPipeline(routerRaw), usage.GroupServer}, {nil, usage.GroupNone}} {
+		m := fitModel(t, paneUsage, 120, 40, nil)
+		m.pipeline, m.usage.metric, m.usage.group = tc.pipeline, metricLatency, usage.GroupNone
+		m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+		if m.usage.group != tc.want {
+			t.Errorf("router %v: [o] on latency left group %q, want %q", tc.pipeline != nil, m.usage.group, tc.want)
+		}
 	}
 }

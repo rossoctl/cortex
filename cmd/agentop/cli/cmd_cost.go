@@ -1201,7 +1201,7 @@ func tokenSplit(t usage.Counts) string {
 
 // costByAxes names the values --by accepts, in one place so the flag's help and its error
 // message cannot list different sets.
-const costByAxes = "agent, project, model, endpoint, currency, session, status, plugin or host"
+const costByAxes = "agent, project, model, endpoint, currency, session, status, plugin, host, server or server-model"
 
 // ledgerServedAxes names the axes a ledger-backed window can break down, for the downgrade
 // message.

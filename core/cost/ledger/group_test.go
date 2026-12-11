@@ -11,7 +11,7 @@ import (
 var allGroups = []usage.Group{
 	usage.GroupNone, usage.GroupModel, usage.GroupMethod, usage.GroupEndpoint,
 	usage.GroupAgent, usage.GroupSession, usage.GroupStatus, usage.GroupPlugin,
-	usage.GroupProject, usage.GroupCurrency, usage.GroupHost,
+	usage.GroupProject, usage.GroupCurrency, usage.GroupHost, usage.GroupServer, usage.GroupServerModel,
 }
 
 // fullRow is a row with every label a ledger row HAS populated, and a dollar on it.
