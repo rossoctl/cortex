@@ -167,8 +167,10 @@ func hostEntry(e string) string {
 
 var hostEntryRe = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)*$`)
 
-// nameApostrophes are the apostrophes a name part may hold: ' ’ and the Hebrew geresh (ג׳ני).
-const nameApostrophes = "'’׳"
+// nameApostrophes are the apostrophes a name part may hold: ' ’ ‘ (U+2018, which some keyboards
+// and editors write; from the review of #2476: a listed "Rose O‘Neil" was split at it) and the
+// Hebrew geresh (ג׳ני).
+const nameApostrophes = "'’‘׳"
 
 // inNamePart reports whether r belongs in a name part: a letter, a digit (Mo3ed, R2D2), an
 // apostrophe or a combining mark (niqqud, a decomposed accent).
