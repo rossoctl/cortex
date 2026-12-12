@@ -718,9 +718,9 @@ func (a *Archive) write(id string, e *model.SessionEvent, c *model.RequestCaptur
 var newSegment = createSegment
 
 // maxSegmentEvents and maxSegmentBytes cap one segment's size. Events is the
-// binding cap on a chatty session (a 500-event page is the read unit, so
-// 10k events bounds a full Earlier sweep to two segments); bytes is the
-// backstop for large events.
+// binding cap on a chatty session: it bounds what NewestFirst holds at once,
+// one segment's events, and keeps one of Earlier's 500-event pages within two
+// segments. Bytes is the backstop for large events.
 const (
 	maxSegmentEvents = 10_000
 	maxSegmentBytes  = 128 << 20
