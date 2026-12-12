@@ -79,29 +79,13 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 // before it returns. It reads the captures with capture (a.Capture; a test counts the reads).
 func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, lab *labeler,
 	capture func(id string, seq uint64) (*model.RequestCapture, bool, error)) (SessionLabels, error) {
-	var events []model.SessionEvent
-	truncated := false
-	err := a.Earlier(id, 0, func(e *model.SessionEvent) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		if !f.Since.IsZero() && e.At.Before(f.Since) {
-			return false
-		}
-		if len(events) >= maxEvents {
-			truncated = true
-			return false
-		}
-		events = append(events, *e)
-		return true
-	})
+	events, truncated, err := a.Newest(ctx, id, f.Since, maxEvents)
 	if err != nil {
 		return SessionLabels{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return SessionLabels{}, err
 	}
-	slices.Reverse(events)
 	slices.SortStableFunc(events, func(x, y model.SessionEvent) int {
 		if c := x.At.Compare(y.At); c != 0 {
 			return c

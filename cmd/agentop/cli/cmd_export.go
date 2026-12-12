@@ -19,10 +19,10 @@ import (
 // exportTimeout bounds the one request this command makes, body read included.
 //
 // GENEROUS AGAINST THE WALK IT BOUNDS, deliberately: the server decodes every segment in
-// the archive single-threaded, which EXTRAPOLATES to ~10s for a 30-day archive — a figure
-// from a smaller fixture, not a measurement of one, and the walk re-decodes per page, so
-// the real number for a busy month may be well above it (#1830 review). Nothing benchmarks
-// the walk yet: #1895 covers measuring it, and the two paging fixes that would change it.
+// the window single-threaded, once each (Archive.NewestFirst), which EXTRAPOLATES to ~10s
+// for a 30-day archive — a figure from a smaller fixture, not a measurement of one, so the
+// real number for a busy month may be above it (#1830 review). Nothing benchmarks the walk
+// yet: #1895 covers measuring it.
 //
 // This budget exists to catch a live-but-pathologically-slow walk rather than to be tight
 // against a healthy one, so an optimistic estimate costs nothing here — but do not quote
