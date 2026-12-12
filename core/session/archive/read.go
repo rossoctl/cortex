@@ -251,14 +251,15 @@ var segmentReader = readSegment
 // reused, so its slots are cleared before each reuse: a slot left set would keep a segment
 // already passed, and its strings, alive while the next is decoded.
 //
-// SEQS ARE NOT CONSULTED, where Earlier pages by them: each segment is read whole, in file
-// order. For the seqs the archive writes, rising across a session's segments, the two pass the
-// same events. For an archive whose numbering restarted (one written before seqs were seeded
-// across restarts), Earlier skipped events whose seqs repeated an older segment's, and this
-// passes every one.
+// EACH SEQ IS PASSED ONCE, falling: an event is passed only when its seq is below every seq
+// already passed. For the seqs the archive writes, rising across a session's segments, that
+// passes every event, as Earlier did. An archive whose numbering restarted (one written before
+// seqs were seeded across restarts) holds a seq twice: the newest event of it is passed, the
+// one Capture resolves the seq to, so a caller that keys captures, responses or turns by seq
+// gets each event's own. Earlier passed such repeats in some pages and not in others.
 //
-// It runs on the caller's goroutine, and returns ctx's error when ctx has ended, before or
-// during the walk.
+// It runs on the caller's goroutine. When ctx has ended, before or during the walk or in an fn,
+// it passes nothing more and returns ctx's error.
 func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, fn func(*model.SessionEvent) bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -268,6 +269,7 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 		return nil
 	}
 	var kept []*model.SessionEvent
+	low, passed := uint64(0), false // the lowest seq passed, once one is
 	for i := len(e.segments) - 1; i >= 0; i-- {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -299,16 +301,24 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 			return err
 		}
 		for j := len(kept) - 1; j >= 0; j-- {
-			kept[j].SessionID = id
-			if !fn(kept[j]) {
-				return nil
+			ev := kept[j]
+			if passed && ev.Seq >= low {
+				continue // a seq a newer event already took
 			}
+			if err := ctx.Err(); err != nil {
+				return err // ended by an earlier fn
+			}
+			ev.SessionID = id
+			if !fn(ev) {
+				return ctx.Err()
+			}
+			low, passed = ev.Seq, true
 		}
 		if floor {
-			return nil
+			break
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 // Newest returns id's newest archived events, oldest first: what NewestFirst passes, at most

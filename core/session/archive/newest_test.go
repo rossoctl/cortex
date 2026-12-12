@@ -201,9 +201,9 @@ func TestNewestFirst_LetsAPassedSegmentGo(t *testing.T) {
 			}
 			if this == 2 && first {
 				first = false
-				for deadline := time.Now().Add(2 * time.Second); freed.Load() < 4 && time.Now().Before(deadline); {
+				// A hang is the failure: with a passed segment kept, its finalizers never run.
+				for freed.Load() < 4 {
 					runtime.GC()
-					time.Sleep(10 * time.Millisecond)
 				}
 				freedAtNext = freed.Load()
 			}
@@ -218,42 +218,82 @@ func TestNewestFirst_LetsAPassedSegmentGo(t *testing.T) {
 	}
 }
 
-// An archive whose numbering restarted, as one written before seqs were seeded across restarts
-// can be: two segments both numbered 1 to 6. NewestFirst passes all 12 events, newest first.
-// Earlier, paging by seq, skipped some of the older segment's.
-func TestNewestFirst_PassesEveryEventOfARestartedNumbering(t *testing.T) {
+// restartedNumbering archives s1 in two processes whose numbering overlaps, as an archive
+// written before seqs were seeded across restarts can: seqs 1 to 6, then first to first+5. Event
+// seq n of process p is stamped 10p+n minutes after base, so its time says which one it is.
+func restartedNumbering(t *testing.T, first uint64) (*Archive, time.Time) {
+	t.Helper()
 	root := t.TempDir()
 	clk := newClock()
 	base := clk.now()
 	var a *Archive
-	for p := 0; p < 2; p++ {
+	for p, start := range []uint64{1, first} {
 		if a != nil {
 			a.Close()
 			clk.advance(time.Second)
 		}
 		a = openTest(t, root, clk)
-		for i := 1; i <= 6; i++ {
-			e := pipeline.SessionEvent{At: base.Add(time.Duration(10*p+i) * time.Minute), Phase: pipeline.SessionResponse,
-				StatusCode: 200, Seq: uint64(i), SessionID: "s1"}
+		for seq := start; seq < start+6; seq++ {
+			e := pipeline.SessionEvent{At: base.Add(time.Duration(10*p+int(seq)) * time.Minute),
+				Phase: pipeline.SessionResponse, StatusCode: 200, Seq: seq, SessionID: "s1"}
 			a.Record("s1", &e)
 		}
 		settle(a)
 	}
 	tick(a)
 	t.Cleanup(func() { a.Close() })
-	var got []time.Duration
-	if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(e *model.SessionEvent) bool {
-		got = append(got, e.At.Sub(base))
-		return true
-	}); err != nil {
-		t.Fatal(err)
+	return a, base
+}
+
+// Where numbering restarted, each seq is passed once, from the newest event that has it: the
+// event Capture and Event resolve the seq to. So a caller keying captures, responses or turns by
+// seq gets each event's own (from the review of this change: passing the older repeats too gave
+// an older line a newer request's body).
+func TestNewestFirst_PassesEachSeqOnceFromTheEventItResolvesTo(t *testing.T) {
+	for _, c := range []struct {
+		first uint64
+		want  []uint64
+	}{
+		{1, []uint64{6, 5, 4, 3, 2, 1}},          // a full restart: every older seq repeats
+		{4, []uint64{9, 8, 7, 6, 5, 4, 3, 2, 1}}, // a partial one: the older 1 to 3 are its own
+	} {
+		a, base := restartedNumbering(t, c.first)
+		var got []uint64
+		if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(e *model.SessionEvent) bool {
+			got = append(got, e.Seq)
+			stored, ok, err := a.Event("s1", e.Seq)
+			if err != nil || !ok {
+				t.Errorf("first %d: seq %d does not resolve (ok=%v, %v)", c.first, e.Seq, ok, err)
+			} else if !stored.At.Equal(e.At) {
+				t.Errorf("first %d: seq %d passed at %v, but it resolves to the event at %v",
+					c.first, e.Seq, e.At.Sub(base), stored.At.Sub(base))
+			}
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !equalSeqs(got, c.want) {
+			t.Errorf("first %d: passed %v, want %v", c.first, got, c.want)
+		}
 	}
-	if len(got) != 12 {
-		t.Fatalf("passed %d events, want all 12: %v", len(got), got)
-	}
-	for i := 1; i < len(got); i++ {
-		if got[i] >= got[i-1] {
-			t.Fatalf("not newest first: %v", got)
+}
+
+// An fn that ends the context ends the walk: nothing more is passed, and ctx's error is returned.
+func TestNewestFirst_StopsWhenAnFnEndsTheContext(t *testing.T) {
+	a, _ := threeSegments(t)
+	for _, at := range []uint64{12, 10, 9} { // inside the newest segment, at its oldest event
+		ctx, cancel := context.WithCancel(context.Background())
+		var got []uint64
+		err := a.NewestFirst(ctx, "s1", time.Time{}, func(e *model.SessionEvent) bool {
+			got = append(got, e.Seq)
+			if e.Seq == at {
+				cancel()
+			}
+			return true
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || got[len(got)-1] != at {
+			t.Errorf("cancelled at %d: passed %v, returned %v; want the walk to end there with context.Canceled", at, got, err)
 		}
 	}
 }
