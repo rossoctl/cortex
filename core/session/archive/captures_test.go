@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -298,37 +299,84 @@ func TestCaptures_HoldsTheBudgetAndOneCapture(t *testing.T) {
 			seq, sha(body), pj)
 	}
 	blockOf := func(h, v string) string { return fmt.Sprintf(`{"k":"b","h":%q,"v":%q}`, h, `"`+v+`"`) }
-	var lines []string
+	// The blocks of 50 later requests, one each, together far more than any one capture's:
+	// before the first request's event, or after it (from the second review: once a request was
+	// reached, the blocks between two events were all held).
+	var repeated, others, laterEvents []string
 	for range 1000 {
-		lines = append(lines, blockOf(h1, v1))
+		repeated = append(repeated, blockOf(h1, v1))
 	}
-	// Before the first request's event, the blocks of 50 later requests, one each: together far
-	// more than any one capture's.
-	for i := range 50 {
-		lines = append(lines, blockOf(hashOf(other(i)), other(i)))
-	}
-	lines = append(lines, rec(1, `{"x":"`+v1+`"}`, h1))
 	seqs := []uint64{1}
 	for i := range 50 {
-		lines = append(lines, rec(2+i, `{"x":"`+other(i)+`"}`, hashOf(other(i))))
+		others = append(others, blockOf(hashOf(other(i)), other(i)))
+		laterEvents = append(laterEvents, rec(2+i, `{"x":"`+other(i)+`"}`, hashOf(other(i))))
 		seqs = append(seqs, uint64(2+i))
 	}
-	path := zstdFile(t, 1<<20, lines...)
-	defer func(n int) { captureBudget = n }(captureBudget)
-	captureBudget = 1
-	cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
-	s := cs.segs[path]
-	for _, seq := range seqs {
-		got, gotErr := cs.read(s, seq)
-		want, wantErr := readCapture(path, seq)
-		sameCapture(t, fmt.Sprintf("seq %d", seq), got, want, true, true, gotErr, wantErr)
-		if got == nil {
-			t.Fatalf("seq %d: no capture; the fixture no longer tests much", seq)
+	first := rec(1, `{"x":"`+v1+`"}`, h1)
+	largest := max(len(v1), len(other(49))) + 2
+	for _, c := range []struct {
+		name  string
+		lines [][]string
+	}{
+		{"before the first event", [][]string{repeated, others, {first}, laterEvents}},
+		{"after the first event", [][]string{repeated, {first}, others, laterEvents}},
+	} {
+		path := zstdFile(t, 1<<20, slices.Concat(c.lines...)...)
+		for _, budget := range []int{1, largest, 4 * largest} {
+			func() {
+				defer func(n int) { captureBudget = n }(captureBudget)
+				captureBudget = budget
+				cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
+				s := cs.segs[path]
+				for _, seq := range seqs {
+					got, gotErr := cs.read(s, seq)
+					want, wantErr := readCapture(path, seq)
+					sameCapture(t, fmt.Sprintf("%s, budget %d, seq %d", c.name, budget, seq), got, want, true, true, gotErr, wantErr)
+					if got == nil {
+						t.Fatalf("%s, seq %d: no capture; the fixture no longer tests much", c.name, seq)
+					}
+				}
+				// The budget, the block that passed it, and one capture's blocks.
+				if s.peak > budget+2*largest {
+					t.Errorf("%s: a pass held %d bytes of blocks with budget %d; a block and a capture's blocks are %d each at most",
+						c.name, s.peak, budget, largest)
+				}
+			}()
 		}
 	}
-	largest := max(len(v1), len(other(49))) + 2
-	if s.peak > captureBudget+2*largest {
-		t.Errorf("a pass held %d bytes of blocks with budget %d; one capture's blocks are at most %d", s.peak, captureBudget, largest)
+}
+
+// A block pass that fails is not kept as the answer: each seq it did not reach is read alone, as
+// Capture reads it, each time, so a failure that does not recur is not served again. From the
+// second review: one failed open answered every seq left in the segment with its error.
+func TestCaptures_ReadsAgainAfterABlockPassFails(t *testing.T) {
+	v1 := strings.Repeat("a block long enough to be cut out of the body ", 2)
+	h := hashOf(v1)
+	body := `{"x":"` + v1 + `"}`
+	event := func(seq int) string {
+		return fmt.Sprintf(`{"k":"e","e":{"seq":%d,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"},"f":{"o":{"s":%q,"p":["{\"x\":",%q,"}"]}}}`,
+			seq, sha(body), h)
+	}
+	path := zstdFile(t, 1<<20, fmt.Sprintf(`{"k":"b","h":%q,"v":%q}`, h, `"`+v1+`"`), event(1), event(2), event(3))
+	inner := recordReader
+	defer func() { recordReader = inner }()
+	calls := 0
+	recordReader = func(p string, want map[string]struct{}, blocks map[string]string, onBlock func(*record),
+		fn func(*model.SessionEvent, json.RawMessage) bool) (bool, error) {
+		if calls++; calls == 2 {
+			return false, errors.New("a read that fails once")
+		}
+		return inner(p, want, blocks, onBlock, fn)
+	}
+	seqs := []uint64{1, 2, 3}
+	cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
+	for _, seq := range seqs {
+		got, gotErr := cs.read(cs.segs[path], seq)
+		want, wantErr := readCapture(path, seq)
+		sameCapture(t, fmt.Sprintf("seq %d", seq), got, want, true, true, gotErr, wantErr)
+	}
+	if calls < 2 {
+		t.Fatalf("%d reads: the failure was never met", calls)
 	}
 }
 

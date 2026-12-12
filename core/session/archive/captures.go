@@ -147,7 +147,8 @@ func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, erro
 		s.reload(t.chunk)
 	}
 	if t.passErr != nil {
-		return nil, t.passErr
+		// The block pass failed before reaching it: read it alone, as Capture would, each time.
+		return readCapture(s.path, seq)
 	}
 	return t.rec.rebuild(s.blocksFor(t))
 }
@@ -224,8 +225,9 @@ func (s *segCaptures) drop() {
 // look like blocks and the first pass skipped them, so the two can see different events.
 //
 // With cut it stops once it holds captureBudget bytes and has reached a cand, returning those it
-// reached. Past the budget before reaching any, it keeps only the first cand's blocks from then
-// on, and returns only that cand: it holds the budget and one capture's blocks at most. Of a block
+// reached, and keeps no block past that. Past the budget before reaching any, it keeps only the
+// first cand's blocks from then on, and returns only that cand: it holds the budget, one block
+// and one capture's blocks at most. Of a block
 // written more than once, it keeps the copies a reached cand may use and the newest, not each.
 // s then holds the blocks of what it returned.
 func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
@@ -239,8 +241,9 @@ func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 	held, ord, next, stopped := 0, 0, 0, false
 	lastReached := -1 // the place of the last event a cand was reached at
 	only := false     // past the budget before any cand: only the first cand's blocks are kept
+	full := false     // past the budget after a cand: no more blocks are kept, and no more cands reached
 	_, err := recordReader(s.path, nil, nil, func(rec *record) {
-		if _, ok := want[rec.H]; !ok {
+		if _, ok := want[rec.H]; !ok || full {
 			return
 		}
 		if _, ok := cands[0].want[rec.H]; only && !ok {
@@ -271,8 +274,15 @@ func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 				}
 			}
 		}
+		// Past the budget with cands reached, whose blocks all came before them: the blocks from
+		// here are later cands', which a later pass reads.
+		full = cut && next > 0 && held > captureBudget
 		s.peak = max(s.peak, held)
 	}, func(e *model.SessionEvent, _ json.RawMessage) bool {
+		if full {
+			stopped = true
+			return false
+		}
 		o := ord
 		ord++
 		for next < len(cands) && cands[next].seq <= e.Seq && !(only && next > 0) {
@@ -290,7 +300,10 @@ func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 		// as readCapture's pass that ended there would. Only the first, when only its blocks were
 		// kept.
 		last := len(cands)
-		if only {
+		switch {
+		case full:
+			last = next
+		case only:
 			last = max(next, 1)
 		}
 		for _, t := range cands[next:last] {
