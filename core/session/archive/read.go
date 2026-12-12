@@ -251,12 +251,16 @@ var segmentReader = readSegment
 // reused, so its slots are cleared before each reuse: a slot left set would keep a segment
 // already passed, and its strings, alive while the next is decoded.
 //
-// EACH SEQ IS PASSED ONCE, falling: an event is passed only when its seq is below every seq
-// already passed. For the seqs the archive writes, rising across a session's segments, that
-// passes every event, as Earlier did. An archive whose numbering restarted (one written before
-// seqs were seeded across restarts) holds a seq twice: the newest event of it is passed, the
-// one Capture resolves the seq to, so a caller that keys captures, responses or turns by seq
-// gets each event's own. Earlier passed such repeats in some pages and not in others.
+// EACH SEQ IS PASSED AT MOST ONCE, and never as an event that Capture and Event would not
+// resolve it to. Those find a seq in the newest segment whose range holds it, and there at its
+// first record. So a seq that a newer segment holds is not passed again from an older one, and
+// a seq written twice in one segment is passed as its first record. For the seqs the archive
+// writes, unique and rising, that passes every event, as Earlier did. A session whose
+// numbering restarted (an archive written before seqs were seeded across restarts, or a
+// rename refused because its target had history) holds a seq twice, and only one of the two
+// is passed. A caller that keys captures, responses or turns by seq then gets each event's own,
+// or none when the lookup resolves the seq into a newer segment's range that lacks it: never
+// another event's. Earlier passed such repeats in some pages and not in others.
 //
 // It runs on the caller's goroutine. When ctx has ended, before or during the walk or in an fn,
 // it passes nothing more and returns ctx's error.
@@ -269,18 +273,22 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 		return nil
 	}
 	var kept []*model.SessionEvent
-	low, passed := uint64(0), false // the lowest seq passed, once one is
+	newer := map[uint64]struct{}{} // the seqs the segments read so far hold
+	seen := map[uint64]struct{}{}  // the seqs of the segment being read, so far
 	for i := len(e.segments) - 1; i >= 0; i-- {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		clear(kept)
 		kept = kept[:0]
+		clear(seen)
 		floor := false
 		_, err := segmentReader(filepath.Join(e.dir, e.segments[i].File), func(ev *model.SessionEvent) bool {
 			if ctx.Err() != nil {
 				return false
 			}
+			_, again := seen[ev.Seq]
+			seen[ev.Seq] = struct{}{}
 			if !since.IsZero() && ev.At.Before(since) {
 				// Only what follows it is passed. Cleared as below; only the used slots, since
 				// every slot past them is already clear.
@@ -288,7 +296,9 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 				kept, floor = kept[:0], true
 				return true
 			}
-			kept = append(kept, ev)
+			if !again { // a seq's later record in a segment is one no lookup returns
+				kept = append(kept, ev)
+			}
 			return true
 		})
 		if errors.Is(err, fs.ErrNotExist) {
@@ -302,8 +312,8 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 		}
 		for j := len(kept) - 1; j >= 0; j-- {
 			ev := kept[j]
-			if passed && ev.Seq >= low {
-				continue // a seq a newer event already took
+			if _, held := newer[ev.Seq]; held {
+				continue // a newer segment's event has this seq, and lookups find that one
 			}
 			if err := ctx.Err(); err != nil {
 				return err // ended by an earlier fn
@@ -312,10 +322,12 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 			if !fn(ev) {
 				return ctx.Err()
 			}
-			low, passed = ev.Seq, true
 		}
 		if floor {
 			break
+		}
+		for s := range seen {
+			newer[s] = struct{}{}
 		}
 	}
 	return ctx.Err()

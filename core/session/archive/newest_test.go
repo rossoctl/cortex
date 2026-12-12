@@ -218,62 +218,115 @@ func TestNewestFirst_LetsAPassedSegmentGo(t *testing.T) {
 	}
 }
 
-// restartedNumbering archives s1 in two processes whose numbering overlaps, as an archive
-// written before seqs were seeded across restarts can: seqs 1 to 6, then first to first+5. Event
-// seq n of process p is stamped 10p+n minutes after base, so its time says which one it is.
-func restartedNumbering(t *testing.T, first uint64) (*Archive, time.Time) {
+// numbered is an event of s1 numbered seq in run p, stamped 10p+seq minutes after base, so its
+// time says which run wrote it.
+func numbered(base time.Time, p int, seq uint64) pipeline.SessionEvent {
+	return pipeline.SessionEvent{At: base.Add(time.Duration(10*p+int(seq)) * time.Minute),
+		Phase: pipeline.SessionResponse, StatusCode: 200, Seq: seq, SessionID: "s1"}
+}
+
+// renumbered archives s1 in two processes whose numbering overlaps, as an archive written before
+// seqs were seeded across restarts can: seqs 1 to 6, then first to last. closed reopens the
+// archive after, so the newer segment is closed rather than open.
+func renumbered(t *testing.T, first, last uint64, closed bool) (*Archive, time.Time) {
 	t.Helper()
 	root := t.TempDir()
 	clk := newClock()
 	base := clk.now()
-	var a *Archive
-	for p, start := range []uint64{1, first} {
-		if a != nil {
-			a.Close()
-			clk.advance(time.Second)
-		}
-		a = openTest(t, root, clk)
-		for seq := start; seq < start+6; seq++ {
-			e := pipeline.SessionEvent{At: base.Add(time.Duration(10*p+int(seq)) * time.Minute),
-				Phase: pipeline.SessionResponse, StatusCode: 200, Seq: seq, SessionID: "s1"}
-			a.Record("s1", &e)
-		}
-		settle(a)
+	a := openTest(t, root, clk)
+	for seq := uint64(1); seq <= 6; seq++ {
+		e := numbered(base, 0, seq)
+		a.Record("s1", &e)
 	}
+	settle(a)
+	a.Close()
+	clk.advance(time.Second)
+	a = openTest(t, root, clk)
+	for seq := first; seq <= last; seq++ {
+		e := numbered(base, 1, seq)
+		a.Record("s1", &e)
+	}
+	settle(a)
 	tick(a)
+	if closed {
+		a.Close()
+		clk.advance(time.Second)
+		a = openTest(t, root, clk)
+	}
 	t.Cleanup(func() { a.Close() })
 	return a, base
 }
 
-// Where numbering restarted, each seq is passed once, from the newest event that has it: the
-// event Capture and Event resolve the seq to. So a caller keying captures, responses or turns by
-// seq gets each event's own (from the review of this change: passing the older repeats too gave
-// an older line a newer request's body).
-func TestNewestFirst_PassesEachSeqOnceFromTheEventItResolvesTo(t *testing.T) {
+// repeatedInOneSegment numbers s1 1 to 6 and then 1 to 3 in one open segment, as a rename
+// refused because its target had history does: the refusal drops s1's last seq, so its next
+// entry numbers from 1 again, into the same segment.
+func repeatedInOneSegment(t *testing.T) (*Archive, time.Time) {
+	t.Helper()
+	clk := newClock()
+	base := clk.now()
+	a := openTest(t, t.TempDir(), clk)
+	t.Cleanup(func() { a.Close() })
+	for seq := uint64(1); seq <= 6; seq++ {
+		e := numbered(base, 0, seq)
+		a.Record("s1", &e)
+	}
+	other := numbered(base, 0, 1)
+	other.SessionID = "s2"
+	a.Record("s2", &other)
+	settle(a)
+	a.Rekeyed("s1", "s2")
+	settle(a)
+	if n := a.LastSeq("s1"); n != 0 {
+		t.Fatalf("LastSeq(s1) after the refused rename = %d, want 0: the fixture no longer repeats seqs", n)
+	}
+	for seq := uint64(1); seq <= 3; seq++ {
+		e := numbered(base, 1, seq)
+		a.Record("s1", &e)
+	}
+	settle(a)
+	tick(a)
+	return a, base
+}
+
+// Where numbering repeats, each seq is passed at most once, and only as the event Event and
+// Capture resolve it to, or as one they resolve to nothing: never as another event's. So a
+// caller keying captures, responses or turns by seq gets each event's own. Seqs that occur once
+// are all passed. From two reviews of this change: passing every repeat gave an older line a
+// newer request's body, and passing only seqs below every seq passed dropped unique ones.
+func TestNewestFirst_PassesEachSeqAsTheEventItResolvesTo(t *testing.T) {
 	for _, c := range []struct {
-		first uint64
-		want  []uint64
+		name string
+		open func(*testing.T) (*Archive, time.Time)
+		want []uint64
 	}{
-		{1, []uint64{6, 5, 4, 3, 2, 1}},          // a full restart: every older seq repeats
-		{4, []uint64{9, 8, 7, 6, 5, 4, 3, 2, 1}}, // a partial one: the older 1 to 3 are its own
+		{"a full restart", func(t *testing.T) (*Archive, time.Time) { return renumbered(t, 1, 6, false) },
+			[]uint64{6, 5, 4, 3, 2, 1}},
+		{"a partial restart", func(t *testing.T) (*Archive, time.Time) { return renumbered(t, 4, 9, false) },
+			[]uint64{9, 8, 7, 6, 5, 4, 3, 2, 1}},
+		{"a restart to lower seqs, the newer segment open", func(t *testing.T) (*Archive, time.Time) { return renumbered(t, 1, 3, false) },
+			[]uint64{3, 2, 1, 6, 5, 4}},
+		{"a restart to lower seqs, the newer segment closed", func(t *testing.T) (*Archive, time.Time) { return renumbered(t, 1, 3, true) },
+			[]uint64{3, 2, 1, 6, 5, 4}},
+		{"seqs repeated in one segment", repeatedInOneSegment,
+			[]uint64{6, 5, 4, 3, 2, 1}},
 	} {
-		a, base := restartedNumbering(t, c.first)
+		a, base := c.open(t)
 		var got []uint64
 		if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(e *model.SessionEvent) bool {
 			got = append(got, e.Seq)
 			stored, ok, err := a.Event("s1", e.Seq)
-			if err != nil || !ok {
-				t.Errorf("first %d: seq %d does not resolve (ok=%v, %v)", c.first, e.Seq, ok, err)
-			} else if !stored.At.Equal(e.At) {
-				t.Errorf("first %d: seq %d passed at %v, but it resolves to the event at %v",
-					c.first, e.Seq, e.At.Sub(base), stored.At.Sub(base))
+			if err != nil {
+				t.Errorf("%s: Event(%d): %v", c.name, e.Seq, err)
+			} else if ok && !stored.At.Equal(e.At) {
+				t.Errorf("%s: seq %d passed as the event at %v, but it resolves to the one at %v",
+					c.name, e.Seq, e.At.Sub(base), stored.At.Sub(base))
 			}
 			return true
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if !equalSeqs(got, c.want) {
-			t.Errorf("first %d: passed %v, want %v", c.first, got, c.want)
+			t.Errorf("%s: passed %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -295,6 +348,14 @@ func TestNewestFirst_StopsWhenAnFnEndsTheContext(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || got[len(got)-1] != at {
 			t.Errorf("cancelled at %d: passed %v, returned %v; want the walk to end there with context.Canceled", at, got, err)
 		}
+	}
+	// An fn that stops the walk on a live context is a success.
+	var got []uint64
+	if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(e *model.SessionEvent) bool {
+		got = append(got, e.Seq)
+		return e.Seq != 10
+	}); err != nil || !equalSeqs(got, []uint64{12, 11, 10}) {
+		t.Errorf("stopped by fn at 10: passed %v, returned %v; want [12 11 10] and nil", got, err)
 	}
 }
 
