@@ -87277,7 +87277,2256 @@
         "linux_arm64": 1257,
         "windows_amd64": 1737,
         "windows_arm64": 35,
-        "checksums": 3036,
+        "checksums": 3040
+      }
+    },
+    {
+      "date": "2026-12-12",
+      "taken_at": "2026-12-12T18:26:42Z",
+      "smoke_runs": [
+        {
+          "id": 49005829455,
+          "created_at": "2026-12-12T17:46:36Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48957542615,
+          "created_at": "2026-12-12T09:25:06Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48860962083,
+          "created_at": "2026-12-11T19:41:59Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48847922898,
+          "created_at": "2026-12-11T18:30:00Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48828085665,
+          "created_at": "2026-12-11T16:43:01Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48825808359,
+          "created_at": "2026-12-11T16:30:53Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48715159705,
+          "created_at": "2026-12-11T04:41:50Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48711038097,
+          "created_at": "2026-12-11T04:08:56Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48704715212,
+          "created_at": "2026-12-11T03:17:53Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48659015687,
+          "created_at": "2026-12-10T22:07:50Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48621210031,
+          "created_at": "2026-12-10T18:51:38Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48609073473,
+          "created_at": "2026-12-10T17:50:45Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48596461290,
+          "created_at": "2026-12-10T16:44:14Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48583211368,
+          "created_at": "2026-12-10T15:40:07Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48445750383,
+          "created_at": "2026-12-10T01:07:39Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48414280425,
+          "created_at": "2026-12-09T21:54:07Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48413860509,
+          "created_at": "2026-12-09T21:51:45Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48411230988,
+          "created_at": "2026-12-09T21:37:31Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48406864565,
+          "created_at": "2026-12-09T21:14:41Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48404152934,
+          "created_at": "2026-12-09T21:00:35Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48396841876,
+          "created_at": "2026-12-09T20:22:08Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48394736666,
+          "created_at": "2026-12-09T20:11:25Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48390767018,
+          "created_at": "2026-12-09T19:51:13Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48384146902,
+          "created_at": "2026-12-09T19:17:40Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48368756262,
+          "created_at": "2026-12-09T18:01:22Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48365692183,
+          "created_at": "2026-12-09T17:46:18Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48365680475,
+          "created_at": "2026-12-09T17:46:14Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48365503836,
+          "created_at": "2026-12-09T17:45:24Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48137940639,
+          "created_at": "2026-12-08T19:05:33Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48137330607,
+          "created_at": "2026-12-08T19:02:31Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48125932025,
+          "created_at": "2026-12-08T18:05:00Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48122927795,
+          "created_at": "2026-12-08T17:49:45Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48111336569,
+          "created_at": "2026-12-08T16:52:30Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48091326482,
+          "created_at": "2026-12-08T15:15:34Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48051881048,
+          "created_at": "2026-12-08T11:39:34Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48043891205,
+          "created_at": "2026-12-08T10:51:02Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 48022322879,
+          "created_at": "2026-12-08T08:43:36Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47948535314,
+          "created_at": "2026-12-07T23:52:37Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47946208557,
+          "created_at": "2026-12-07T23:37:45Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47945877640,
+          "created_at": "2026-12-07T23:35:44Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47879318750,
+          "created_at": "2026-12-07T17:29:10Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47877043755,
+          "created_at": "2026-12-07T17:17:59Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47828224964,
+          "created_at": "2026-12-07T13:13:33Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47797485628,
+          "created_at": "2026-12-07T10:10:43Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47756691502,
+          "created_at": "2026-12-07T05:29:45Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47702057531,
+          "created_at": "2026-12-06T21:09:00Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47690454225,
+          "created_at": "2026-12-06T19:16:51Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47686451669,
+          "created_at": "2026-12-06T18:37:53Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47667960696,
+          "created_at": "2026-12-06T15:36:28Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47667035696,
+          "created_at": "2026-12-06T15:27:32Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47664602645,
+          "created_at": "2026-12-06T15:04:03Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47663082021,
+          "created_at": "2026-12-06T14:48:52Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47659556972,
+          "created_at": "2026-12-06T14:13:26Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47654989486,
+          "created_at": "2026-12-06T13:26:26Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47653540133,
+          "created_at": "2026-12-06T13:11:44Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47647596073,
+          "created_at": "2026-12-06T12:08:41Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47640232601,
+          "created_at": "2026-12-06T10:46:27Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47635102892,
+          "created_at": "2026-12-06T09:48:56Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47593467340,
+          "created_at": "2026-12-06T01:30:56Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47586484179,
+          "created_at": "2026-12-06T00:12:09Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47581353355,
+          "created_at": "2026-12-05T23:14:38Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47565634027,
+          "created_at": "2026-12-05T20:28:48Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47558833340,
+          "created_at": "2026-12-05T19:18:34Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47552109027,
+          "created_at": "2026-12-05T18:10:28Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47548237494,
+          "created_at": "2026-12-05T17:30:32Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47533709607,
+          "created_at": "2026-12-05T15:00:45Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47531724587,
+          "created_at": "2026-12-05T14:39:07Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47530466130,
+          "created_at": "2026-12-05T14:25:37Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47529182650,
+          "created_at": "2026-12-05T14:12:16Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47526385846,
+          "created_at": "2026-12-05T13:41:40Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47475102024,
+          "created_at": "2026-12-05T03:46:39Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47468681101,
+          "created_at": "2026-12-05T02:37:53Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47455020012,
+          "created_at": "2026-12-05T00:31:43Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47453210126,
+          "created_at": "2026-12-05T00:16:54Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47449457155,
+          "created_at": "2026-12-04T23:47:01Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47444185207,
+          "created_at": "2026-12-04T23:08:00Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47442312607,
+          "created_at": "2026-12-04T22:54:47Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47440184857,
+          "created_at": "2026-12-04T22:40:08Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47437729070,
+          "created_at": "2026-12-04T22:23:42Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47424232788,
+          "created_at": "2026-12-04T21:00:13Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47420993853,
+          "created_at": "2026-12-04T20:40:35Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47418273167,
+          "created_at": "2026-12-04T20:24:31Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47410696030,
+          "created_at": "2026-12-04T19:40:12Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47403058326,
+          "created_at": "2026-12-04T18:56:40Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47399612295,
+          "created_at": "2026-12-04T18:36:57Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47394926356,
+          "created_at": "2026-12-04T18:10:46Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47391562299,
+          "created_at": "2026-12-04T17:51:52Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47390646785,
+          "created_at": "2026-12-04T17:46:42Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47385025702,
+          "created_at": "2026-12-04T17:15:31Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47376579191,
+          "created_at": "2026-12-04T16:29:48Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47374244518,
+          "created_at": "2026-12-04T16:17:22Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47373885006,
+          "created_at": "2026-12-04T16:15:27Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47370997922,
+          "created_at": "2026-12-04T15:59:59Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47365304383,
+          "created_at": "2026-12-04T15:28:59Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47349880957,
+          "created_at": "2026-12-04T14:03:18Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47335681300,
+          "created_at": "2026-12-04T12:35:38Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47230586981,
+          "created_at": "2026-12-03T23:47:44Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47227836811,
+          "created_at": "2026-12-03T23:29:44Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47227798299,
+          "created_at": "2026-12-03T23:29:28Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 47221891088,
+          "created_at": "2026-12-03T22:52:34Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "linux"
+        },
+        {
+          "id": 49005829577,
+          "created_at": "2026-12-12T17:46:36Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48957542737,
+          "created_at": "2026-12-12T09:25:06Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48860961339,
+          "created_at": "2026-12-11T19:41:59Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48847922745,
+          "created_at": "2026-12-11T18:30:00Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48828085598,
+          "created_at": "2026-12-11T16:43:01Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48825808252,
+          "created_at": "2026-12-11T16:30:53Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48715159665,
+          "created_at": "2026-12-11T04:41:50Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48711038961,
+          "created_at": "2026-12-11T04:08:56Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48704715099,
+          "created_at": "2026-12-11T03:17:52Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48659015597,
+          "created_at": "2026-12-10T22:07:49Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48621209962,
+          "created_at": "2026-12-10T18:51:38Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48609073501,
+          "created_at": "2026-12-10T17:50:45Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48596461285,
+          "created_at": "2026-12-10T16:44:14Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48583211341,
+          "created_at": "2026-12-10T15:40:07Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48445750638,
+          "created_at": "2026-12-10T01:07:39Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48414280541,
+          "created_at": "2026-12-09T21:54:07Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48413860561,
+          "created_at": "2026-12-09T21:51:45Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48411231021,
+          "created_at": "2026-12-09T21:37:31Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48406864664,
+          "created_at": "2026-12-09T21:14:41Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48404152884,
+          "created_at": "2026-12-09T21:00:35Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48396841684,
+          "created_at": "2026-12-09T20:22:08Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48394736495,
+          "created_at": "2026-12-09T20:11:25Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48390766930,
+          "created_at": "2026-12-09T19:51:13Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48384146838,
+          "created_at": "2026-12-09T19:17:40Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48368756411,
+          "created_at": "2026-12-09T18:01:22Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48365692440,
+          "created_at": "2026-12-09T17:46:18Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48365680697,
+          "created_at": "2026-12-09T17:46:14Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48365502845,
+          "created_at": "2026-12-09T17:45:24Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48137940640,
+          "created_at": "2026-12-08T19:05:33Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48137330447,
+          "created_at": "2026-12-08T19:02:31Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48125931632,
+          "created_at": "2026-12-08T18:05:00Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48122927840,
+          "created_at": "2026-12-08T17:49:45Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48111336496,
+          "created_at": "2026-12-08T16:52:30Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48091326647,
+          "created_at": "2026-12-08T15:15:34Z",
+          "installs": 1,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48051880381,
+          "created_at": "2026-12-08T11:39:34Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48043891121,
+          "created_at": "2026-12-08T10:51:02Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 48022322954,
+          "created_at": "2026-12-08T08:43:36Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47948535288,
+          "created_at": "2026-12-07T23:52:37Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47946208652,
+          "created_at": "2026-12-07T23:37:45Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47945877609,
+          "created_at": "2026-12-07T23:35:44Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47879318751,
+          "created_at": "2026-12-07T17:29:10Z",
+          "installs": 1,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47877043655,
+          "created_at": "2026-12-07T17:17:59Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47828224872,
+          "created_at": "2026-12-07T13:13:33Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47797485735,
+          "created_at": "2026-12-07T10:10:43Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47756691530,
+          "created_at": "2026-12-07T05:29:45Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47702057578,
+          "created_at": "2026-12-06T21:09:00Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47690454197,
+          "created_at": "2026-12-06T19:16:51Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47686451668,
+          "created_at": "2026-12-06T18:37:53Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47667960639,
+          "created_at": "2026-12-06T15:36:28Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47667035808,
+          "created_at": "2026-12-06T15:27:32Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47664602869,
+          "created_at": "2026-12-06T15:04:03Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47663081994,
+          "created_at": "2026-12-06T14:48:52Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47659557002,
+          "created_at": "2026-12-06T14:13:26Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47654989484,
+          "created_at": "2026-12-06T13:26:26Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47653540178,
+          "created_at": "2026-12-06T13:11:44Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47647596186,
+          "created_at": "2026-12-06T12:08:41Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47640232640,
+          "created_at": "2026-12-06T10:46:27Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47635102798,
+          "created_at": "2026-12-06T09:48:56Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47593467329,
+          "created_at": "2026-12-06T01:30:56Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47586484102,
+          "created_at": "2026-12-06T00:12:09Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47581353372,
+          "created_at": "2026-12-05T23:14:38Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47565634056,
+          "created_at": "2026-12-05T20:28:48Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47558833337,
+          "created_at": "2026-12-05T19:18:34Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47552109102,
+          "created_at": "2026-12-05T18:10:28Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47548237495,
+          "created_at": "2026-12-05T17:30:32Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47533709698,
+          "created_at": "2026-12-05T15:00:46Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47531724493,
+          "created_at": "2026-12-05T14:39:07Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47530466103,
+          "created_at": "2026-12-05T14:25:37Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47529182697,
+          "created_at": "2026-12-05T14:12:16Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47526385838,
+          "created_at": "2026-12-05T13:41:40Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47475102004,
+          "created_at": "2026-12-05T03:46:39Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47468681117,
+          "created_at": "2026-12-05T02:37:53Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47455020124,
+          "created_at": "2026-12-05T00:31:43Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47453210343,
+          "created_at": "2026-12-05T00:16:55Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47449457008,
+          "created_at": "2026-12-04T23:47:01Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47444185031,
+          "created_at": "2026-12-04T23:08:00Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47442312413,
+          "created_at": "2026-12-04T22:54:47Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47440184949,
+          "created_at": "2026-12-04T22:40:08Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47437728958,
+          "created_at": "2026-12-04T22:23:42Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47424232684,
+          "created_at": "2026-12-04T21:00:13Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47420993880,
+          "created_at": "2026-12-04T20:40:35Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47418271131,
+          "created_at": "2026-12-04T20:24:30Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47410696065,
+          "created_at": "2026-12-04T19:40:12Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47403058225,
+          "created_at": "2026-12-04T18:56:40Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47399612135,
+          "created_at": "2026-12-04T18:36:57Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47394926346,
+          "created_at": "2026-12-04T18:10:46Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47391562135,
+          "created_at": "2026-12-04T17:51:52Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47390647066,
+          "created_at": "2026-12-04T17:46:42Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47385025762,
+          "created_at": "2026-12-04T17:15:31Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47376579255,
+          "created_at": "2026-12-04T16:29:48Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47374244416,
+          "created_at": "2026-12-04T16:17:22Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47373884775,
+          "created_at": "2026-12-04T16:15:27Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47370997763,
+          "created_at": "2026-12-04T15:59:59Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47365304405,
+          "created_at": "2026-12-04T15:28:59Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47349880888,
+          "created_at": "2026-12-04T14:03:18Z",
+          "installs": 2,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47335681208,
+          "created_at": "2026-12-04T12:35:38Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47230587094,
+          "created_at": "2026-12-03T23:47:45Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47227836867,
+          "created_at": "2026-12-03T23:29:44Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47227798245,
+          "created_at": "2026-12-03T23:29:28Z",
+          "installs": 0,
+          "installs_rule": "step",
+          "platform": "darwin"
+        },
+        {
+          "id": 47221891012,
+          "created_at": "2026-12-03T22:52:34Z",
+          "installs": 3,
+          "installs_rule": "step",
+          "platform": "darwin"
+        }
+      ],
+      "smoke_runs_total_count": 1056,
+      "latest_release": "v0.11.0",
+      "releases": [
+        {
+          "tag": "v0.11.0",
+          "published_at": "2026-12-09T21:53:59Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 33,
+            "darwin_arm64": 166,
+            "linux_amd64": 40,
+            "linux_arm64": 42,
+            "windows_amd64": 9,
+            "windows_arm64": 2,
+            "checksums": 184,
+            "other": 2
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.7",
+          "published_at": "2026-12-09T21:00:26Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 6,
+            "darwin_arm64": 10,
+            "linux_amd64": 6,
+            "linux_arm64": 6,
+            "windows_amd64": 2,
+            "windows_arm64": 2,
+            "checksums": 8,
+            "other": 2
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.6",
+          "published_at": "2026-12-09T19:51:05Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 11,
+            "linux_amd64": 6,
+            "linux_arm64": 8,
+            "windows_amd64": 2,
+            "windows_arm64": 2,
+            "checksums": 8
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.5",
+          "published_at": "2026-12-08T19:02:23Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 21,
+            "linux_amd64": 6,
+            "linux_arm64": 8,
+            "windows_amd64": 2,
+            "windows_arm64": 2,
+            "checksums": 12
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.4",
+          "published_at": "2026-12-08T15:15:24Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 5,
+            "darwin_arm64": 15,
+            "linux_amd64": 7,
+            "linux_arm64": 7,
+            "windows_amd64": 3,
+            "windows_arm64": 2,
+            "checksums": 14
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.3",
+          "published_at": "2026-12-06T14:48:46Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 9,
+            "linux_amd64": 6,
+            "linux_arm64": 6,
+            "windows_amd64": 2,
+            "windows_arm64": 2,
+            "checksums": 6
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.2",
+          "published_at": "2026-12-06T01:30:50Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 6,
+            "darwin_arm64": 7,
+            "linux_amd64": 6,
+            "linux_arm64": 6,
+            "windows_amd64": 2,
+            "windows_arm64": 2,
+            "checksums": 6
+          }
+        },
+        {
+          "tag": "v0.11.0-rc.1",
+          "published_at": "2026-12-04T20:40:27Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 16,
+            "linux_amd64": 6,
+            "linux_arm64": 7,
+            "windows_amd64": 2,
+            "windows_arm64": 2,
+            "checksums": 9
+          }
+        },
+        {
+          "tag": "v0.10.4",
+          "published_at": "2026-11-30T18:47:41Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 188,
+            "darwin_arm64": 478,
+            "linux_amd64": 217,
+            "linux_arm64": 206,
+            "windows_amd64": 22,
+            "windows_arm64": 4,
+            "checksums": 522
+          }
+        },
+        {
+          "tag": "v0.10.3",
+          "published_at": "2026-11-30T15:56:30Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 7,
+            "darwin_arm64": 24,
+            "linux_amd64": 9,
+            "linux_arm64": 14,
+            "windows_amd64": 6,
+            "windows_arm64": 2,
+            "checksums": 30
+          }
+        },
+        {
+          "tag": "v0.10.2",
+          "published_at": "2026-11-25T02:19:30Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 68,
+            "darwin_arm64": 162,
+            "linux_amd64": 71,
+            "linux_arm64": 71,
+            "windows_amd64": 6,
+            "windows_arm64": 4,
+            "checksums": 187
+          }
+        },
+        {
+          "tag": "v0.10.1",
+          "published_at": "2026-11-21T22:44:34Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 41,
+            "darwin_arm64": 92,
+            "linux_amd64": 55,
+            "linux_arm64": 56,
+            "windows_amd64": 1699,
+            "windows_arm64": 9,
+            "checksums": 950
+          }
+        },
+        {
+          "tag": "v0.10.0",
+          "published_at": "2026-11-21T14:10:12Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 7,
+            "darwin_arm64": 17,
+            "linux_amd64": 26,
+            "linux_arm64": 25,
+            "checksums": 19
+          }
+        },
+        {
+          "tag": "v0.10.0-rc.2",
+          "published_at": "2026-11-20T16:30:05Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 2,
+            "darwin_arm64": 7,
+            "linux_amd64": 5,
+            "linux_arm64": 5,
+            "checksums": 5
+          }
+        },
+        {
+          "tag": "v0.10.0-rc.1",
+          "published_at": "2026-11-19T18:59:19Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 2,
+            "darwin_arm64": 11,
+            "linux_amd64": 5,
+            "linux_arm64": 5,
+            "checksums": 7
+          }
+        },
+        {
+          "tag": "v0.9.5",
+          "published_at": "2026-11-06T17:38:50Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 11,
+            "darwin_arm64": 105,
+            "linux_amd64": 333,
+            "linux_arm64": 291,
+            "checksums": 387
+          }
+        },
+        {
+          "tag": "v0.9.4",
+          "published_at": "2026-10-30T16:44:25Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 11,
+            "darwin_arm64": 36,
+            "linux_amd64": 74,
+            "linux_arm64": 59,
+            "checksums": 82
+          }
+        },
+        {
+          "tag": "v0.9.3",
+          "published_at": "2026-10-27T11:29:50Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 23,
+            "linux_amd64": 97,
+            "linux_arm64": 92,
+            "checksums": 84
+          }
+        },
+        {
+          "tag": "v0.9.2",
+          "published_at": "2026-10-26T18:21:58Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 9,
+            "linux_amd64": 18,
+            "linux_arm64": 17,
+            "checksums": 13
+          }
+        },
+        {
+          "tag": "v0.9.1",
+          "published_at": "2026-10-16T20:08:59Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 34,
+            "linux_amd64": 75,
+            "linux_arm64": 58,
+            "checksums": 74
+          }
+        },
+        {
+          "tag": "v0.9.0",
+          "published_at": "2026-10-14T23:49:58Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 3,
+            "darwin_arm64": 16,
+            "linux_amd64": 40,
+            "linux_arm64": 24,
+            "checksums": 38
+          }
+        },
+        {
+          "tag": "v0.9.0-rc.4",
+          "published_at": "2026-10-14T18:31:15Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 16,
+            "linux_amd64": 8,
+            "linux_arm64": 4,
+            "checksums": 8
+          }
+        },
+        {
+          "tag": "v0.9.0-rc.3",
+          "published_at": "2026-10-07T23:08:44Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 7,
+            "linux_amd64": 14,
+            "linux_arm64": 4,
+            "checksums": 4
+          }
+        },
+        {
+          "tag": "v0.9.0-rc.2",
+          "published_at": "2026-10-05T12:36:46Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 12,
+            "darwin_arm64": 22,
+            "linux_amd64": 14,
+            "linux_arm64": 12,
+            "checksums": 7
+          }
+        },
+        {
+          "tag": "v0.9.0-rc.1",
+          "published_at": "2026-10-04T22:33:00Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 9,
+            "darwin_arm64": 10,
+            "linux_amd64": 18,
+            "linux_arm64": 8,
+            "checksums": 3
+          }
+        },
+        {
+          "tag": "v0.8.1",
+          "published_at": "2026-10-01T16:08:10Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 46,
+            "linux_amd64": 184,
+            "linux_arm64": 10,
+            "checksums": 110
+          }
+        },
+        {
+          "tag": "v0.8.0",
+          "published_at": "2026-10-01T14:14:38Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 30,
+            "linux_amd64": 20,
+            "linux_arm64": 10,
+            "checksums": 12
+          }
+        },
+        {
+          "tag": "v0.7.0",
+          "published_at": "2026-09-24T17:59:19Z",
+          "prerelease": false,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 31,
+            "linux_amd64": 16,
+            "linux_arm64": 18,
+            "checksums": 19
+          }
+        },
+        {
+          "tag": "v0.7.0-rc.3",
+          "published_at": "2026-09-23T18:10:03Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 18,
+            "linux_amd64": 17,
+            "linux_arm64": 9,
+            "checksums": 6
+          }
+        },
+        {
+          "tag": "v0.7.0-rc.2",
+          "published_at": "2026-09-18T12:48:28Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 7,
+            "darwin_arm64": 10,
+            "linux_amd64": 12,
+            "linux_arm64": 4,
+            "checksums": 5
+          }
+        },
+        {
+          "tag": "v0.7.0-rc.1",
+          "published_at": "2026-09-15T21:28:24Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 18,
+            "linux_amd64": 12,
+            "linux_arm64": 8,
+            "checksums": 7
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.10",
+          "published_at": "2026-09-15T14:01:37Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 10,
+            "linux_amd64": 12,
+            "linux_arm64": 8,
+            "checksums": 3
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.9",
+          "published_at": "2026-09-11T22:30:51Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 8,
+            "darwin_arm64": 16,
+            "linux_amd64": 14,
+            "linux_arm64": 8,
+            "checksums": 5
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.8",
+          "published_at": "2026-09-09T20:33:10Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 4,
+            "darwin_arm64": 38,
+            "linux_amd64": 8,
+            "linux_arm64": 4,
+            "checksums": 18
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.7",
+          "published_at": "2026-09-04T21:30:38Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 16,
+            "darwin_arm64": 66,
+            "linux_amd64": 24,
+            "linux_arm64": 16,
+            "checksums": 27
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.6",
+          "published_at": "2026-09-04T20:42:33Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 17,
+            "darwin_arm64": 18,
+            "linux_amd64": 28,
+            "linux_arm64": 16,
+            "checksums": 3
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.5",
+          "published_at": "2026-09-04T18:40:38Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 12,
+            "darwin_arm64": 16,
+            "linux_amd64": 24,
+            "linux_arm64": 12,
+            "checksums": 4
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.4",
+          "published_at": "2026-09-04T14:43:03Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 16,
+            "darwin_arm64": 42,
+            "linux_amd64": 28,
+            "linux_arm64": 16,
+            "checksums": 15
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.3",
+          "published_at": "2026-08-19T14:14:16Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 7,
+            "darwin_arm64": 62,
+            "linux_amd64": 12,
+            "linux_arm64": 4,
+            "checksums": 36
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.2",
+          "published_at": "2026-07-30T12:07:47Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 6,
+            "darwin_arm64": 12,
+            "linux_amd64": 10,
+            "linux_arm64": 6,
+            "checksums": 4
+          }
+        },
+        {
+          "tag": "v0.7.0-alpha.1",
+          "published_at": "2026-07-29T20:36:47Z",
+          "prerelease": true,
+          "platforms": {
+            "darwin_amd64": 6,
+            "darwin_arm64": 29,
+            "linux_amd64": 6,
+            "linux_arm64": 7,
+            "checksums": 14
+          }
+        },
+        {
+          "tag": "v0.6.0-alpha.12",
+          "published_at": "2026-07-22T17:10:06Z",
+          "prerelease": true,
+          "platforms": {}
+        },
+        {
+          "tag": "v0.6.0-alpha.4",
+          "published_at": "2026-05-23T12:14:27Z",
+          "prerelease": true,
+          "platforms": {}
+        },
+        {
+          "tag": "v0.5.0-rc.3",
+          "published_at": "2026-05-13T14:35:08Z",
+          "prerelease": true,
+          "platforms": {}
+        },
+        {
+          "tag": "v0.5.0-alpha.2",
+          "published_at": "2026-04-16T11:42:50Z",
+          "prerelease": true,
+          "platforms": {}
+        },
+        {
+          "tag": "v0.4.0-alpha.12",
+          "published_at": "2026-04-09T15:33:42Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 1,
+            "darwin_arm64": 1,
+            "linux_amd64": 3,
+            "linux_arm64": 1
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.13",
+          "published_at": "2026-04-09T18:25:09Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 4,
+            "darwin_arm64": 1,
+            "linux_amd64": 2,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.11",
+          "published_at": "2026-04-02T01:50:32Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 3,
+            "darwin_arm64": 3,
+            "linux_amd64": 5,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.10",
+          "published_at": "2026-03-30T18:21:22Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 5,
+            "darwin_amd64": 4,
+            "darwin_arm64": 3,
+            "linux_amd64": 4,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.9",
+          "published_at": "2026-03-18T14:32:48Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 5,
+            "darwin_arm64": 3,
+            "linux_amd64": 5,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.8",
+          "published_at": "2026-03-16T20:52:26Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 3,
+            "darwin_arm64": 4,
+            "linux_amd64": 5,
+            "linux_arm64": 4
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.7",
+          "published_at": "2026-03-11T02:16:35Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 2,
+            "darwin_arm64": 3,
+            "linux_amd64": 3,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.6",
+          "published_at": "2026-03-06T19:03:37Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 2,
+            "darwin_arm64": 2,
+            "linux_amd64": 5,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.5",
+          "published_at": "2026-02-25T15:51:10Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 3,
+            "darwin_arm64": 2,
+            "linux_amd64": 2,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.4",
+          "published_at": "2026-02-24T01:06:18Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 2,
+            "darwin_arm64": 2,
+            "linux_amd64": 3,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.3",
+          "published_at": "2026-02-12T14:50:55Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 5,
+            "darwin_amd64": 3,
+            "darwin_arm64": 3,
+            "linux_amd64": 4,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.2",
+          "published_at": "2026-02-06T21:25:51Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 2,
+            "darwin_arm64": 3,
+            "linux_amd64": 5,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.4.0-alpha.1",
+          "published_at": "2026-02-03T18:37:01Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 2,
+            "darwin_arm64": 2,
+            "linux_amd64": 7,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.3.1",
+          "published_at": "2026-01-30T18:07:21Z",
+          "prerelease": false,
+          "platforms": {
+            "checksums": 6,
+            "darwin_amd64": 6,
+            "darwin_arm64": 4,
+            "linux_amd64": 4,
+            "linux_arm64": 4
+          }
+        },
+        {
+          "tag": "v0.3.0",
+          "published_at": "2026-01-29T20:54:23Z",
+          "prerelease": false,
+          "platforms": {
+            "checksums": 7,
+            "darwin_amd64": 5,
+            "darwin_arm64": 5,
+            "linux_amd64": 7,
+            "linux_arm64": 5
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.9",
+          "published_at": "2025-12-19T20:36:43Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 5,
+            "darwin_amd64": 3,
+            "darwin_arm64": 3,
+            "linux_amd64": 4,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.8",
+          "published_at": "2025-12-19T20:06:48Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 5,
+            "darwin_amd64": 3,
+            "darwin_arm64": 3,
+            "linux_amd64": 6,
+            "linux_arm64": 3
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.7",
+          "published_at": "2025-12-19T16:33:48Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 5,
+            "darwin_amd64": 4,
+            "darwin_arm64": 5,
+            "linux_amd64": 8,
+            "linux_arm64": 4
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.6",
+          "published_at": "2025-11-20T21:28:48Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 4,
+            "darwin_arm64": 4,
+            "linux_amd64": 6,
+            "linux_arm64": 4
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.5",
+          "published_at": "2025-11-20T18:11:25Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 3,
+            "darwin_arm64": 3,
+            "linux_amd64": 5,
+            "linux_arm64": 2
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.4",
+          "published_at": "2025-11-20T17:42:50Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 3,
+            "darwin_arm64": 3,
+            "linux_amd64": 6,
+            "linux_arm64": 4
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.3",
+          "published_at": "2025-11-19T23:04:13Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 5,
+            "darwin_arm64": 5,
+            "linux_amd64": 6,
+            "linux_arm64": 5
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.2",
+          "published_at": "2025-11-19T21:53:15Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 4,
+            "darwin_amd64": 6,
+            "darwin_arm64": 5,
+            "linux_amd64": 8,
+            "linux_arm64": 5
+          }
+        },
+        {
+          "tag": "v0.1.0-alpha.1",
+          "published_at": "2025-11-19T20:54:54Z",
+          "prerelease": true,
+          "platforms": {
+            "checksums": 5,
+            "darwin_amd64": 5,
+            "darwin_arm64": 6,
+            "linux_amd64": 6,
+            "linux_arm64": 5
+          }
+        }
+      ],
+      "totals": {
+        "darwin_amd64": 681,
+        "darwin_arm64": 1864,
+        "linux_amd64": 1708,
+        "linux_arm64": 1273,
+        "windows_amd64": 1757,
+        "windows_arm64": 35,
+        "checksums": 3062,
         "other": 4
       }
     }
