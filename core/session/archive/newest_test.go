@@ -98,7 +98,44 @@ func TestNewest_HoldsWhatAWalkWithEarlierHeld(t *testing.T) {
 	}
 }
 
-// The reason Newest exists: a walk of a whole session reads each segment once. A walk with
+// NewestFirst passes exactly what Earlier passed to an fn that stops at the floor, in the same
+// order, for every floor and wherever fn says stop. The content-free export walks this way.
+func TestNewestFirst_PassesWhatEarlierPassed(t *testing.T) {
+	a, base := threeSegments(t)
+	floors := []time.Time{{}}
+	for n := 0; n <= 13; n++ {
+		at := base.Add(time.Duration(n) * time.Minute)
+		floors = append(floors, at, at.Add(30*time.Second))
+	}
+	for _, since := range floors {
+		for stopAt := uint64(0); stopAt <= 12; stopAt++ {
+			var want, got []uint64
+			if err := a.Earlier("s1", 0, func(e *model.SessionEvent) bool {
+				if !since.IsZero() && e.At.Before(since) {
+					return false
+				}
+				want = append(want, e.Seq)
+				return e.Seq != stopAt
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.NewestFirst(context.Background(), "s1", since, func(e *model.SessionEvent) bool {
+				if e.SessionID != "s1" {
+					t.Fatalf("an event reads as session %q, want s1", e.SessionID)
+				}
+				got = append(got, e.Seq)
+				return e.Seq != stopAt
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !equalSeqs(got, want) {
+				t.Errorf("since %v stop at %d: %v, want %v", since.Sub(base), stopAt, got, want)
+			}
+		}
+	}
+}
+
+// The reason NewestFirst exists: a walk of a whole session reads each segment once. A walk with
 // Earlier reads a segment again for every page of it, so a 10,000-event segment twenty times;
 // here, at 2 a page, that shows on 12 events.
 func TestNewest_ReadsEachSegmentOnce(t *testing.T) {
@@ -130,6 +167,13 @@ func TestNewest_ReadsEachSegmentOnce(t *testing.T) {
 	}
 	if reads != 1 {
 		t.Errorf("Newest since seq 10 read %d segments, want 1: the newest reaches back past since", reads)
+	}
+	reads = 0
+	if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(*model.SessionEvent) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 3 {
+		t.Errorf("NewestFirst of the whole session read %d segments, want 3, each once", reads)
 	}
 }
 

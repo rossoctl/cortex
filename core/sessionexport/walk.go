@@ -1,6 +1,7 @@
 package sessionexport
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -262,7 +263,7 @@ func Walk(a *archive.Archive, w *Writer, f Filter) (WalkStats, error) {
 		// actually asks for.
 		//
 		// THE NEWEST EVENTS ARE THE ONES KEPT, which is why a bound is sound rather than merely
-		// cheap: Earlier walks NEWEST FIRST, so the events this drops are the session's oldest.
+		// cheap: NewestFirst walks NEWEST FIRST, so the events this drops are the session's oldest.
 		// A dropped prefix costs the calls whose asking response is in it — the pairing sees
 		// their results with no call to close, and emits nothing for them, exactly as it does for
 		// a since floor that cuts mid-session (T33). It never mislabels a call it does emit.
@@ -271,19 +272,19 @@ func Walk(a *archive.Archive, w *Writer, f Filter) (WalkStats, error) {
 		if w.WantsToolCalls() {
 			paired = make([]model.SessionEvent, 0, min(maxPairedEvents, 256))
 		}
-		err := a.Earlier(s.ID, 0, func(e *model.SessionEvent) bool {
-			// STOP, NOT FILTER: Earlier walks newest first, and a session's events are
-			// appended in time order — approximately. At is stamped when an event is built
-			// and Append takes the store lock later, so two concurrent requests in one
-			// session can land with seq and At inverted by that build→append gap; the floor
-			// is therefore fuzzy by it, which for a relative since means the odd event
-			// within microseconds of the floor lands on the wrong side. The first event
-			// below the floor is still where every later one is below it too, and the
-			// alternative — filtering without stopping — costs decoding the whole session
-			// to carry its tail, which is the one thing a since exists to avoid.
-			if !f.Since.IsZero() && e.At.Before(f.Since) {
-				return false
-			}
+		// STOP, NOT FILTER: NewestFirst walks newest first and stops at the first event below
+		// the floor, and a session's events are appended in time order — approximately. At is
+		// stamped when an event is built and Append takes the store lock later, so two
+		// concurrent requests in one session can land with seq and At inverted by that
+		// build→append gap; the floor is therefore fuzzy by it, which for a relative since means
+		// the odd event within microseconds of the floor lands on the wrong side. The first
+		// event below the floor is still where every later one is below it too, and the
+		// alternative — filtering without stopping — costs decoding the whole session to carry
+		// its tail, which is the one thing a since exists to avoid.
+		//
+		// NewestFirst, not Earlier: Earlier reads a segment from its start for every page, so
+		// a long session's segments were each read about twenty times.
+		err := a.NewestFirst(context.Background(), s.ID, f.Since, func(e *model.SessionEvent) bool {
 			if err := w.WriteEvent(e, s.ID); err != nil {
 				writeErr = err
 				return false
@@ -299,7 +300,7 @@ func Walk(a *archive.Archive, w *Writer, f Filter) (WalkStats, error) {
 				} else {
 					// A SHALLOW copy, and worth being precise about what it buys: it owns the
 					// SessionEvent struct past the page that decoded it, which is what lets
-					// Earlier reuse its own page storage. It is NOT a content-retention
+					// NewestFirst reuse its own storage. It is NOT a content-retention
 					// boundary — Inference and Client are pointers, so each page's decoded
 					// messages and tool results stay reachable either way, and that payload is
 					// the large part. maxPairedEvents is what bounds the total.
@@ -325,7 +326,7 @@ func Walk(a *archive.Archive, w *Writer, f Filter) (WalkStats, error) {
 			continue
 		}
 		// ASCENDING SEQ, which toolpair.Calls requires ("events must be one session's, in seq
-		// order") and which Earlier does not give: it walks NEWEST FIRST. Reversing is not a
+		// order") and which NewestFirst does not give: it walks NEWEST FIRST. Reversing is not a
 		// tidiness step — a descending slice pairs nothing, because every result precedes the
 		// call it closes, so each call closes as still-open and T17 then drops every record.
 		// It fails silently and completely, which is why the tests assert the order rather
