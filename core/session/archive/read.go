@@ -2,10 +2,12 @@ package archive
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/session"
@@ -54,7 +56,7 @@ func (a *Archive) Page(id string, before uint64, limit int, fn func(*model.Sessi
 			continue
 		}
 		newest := newLastN(remaining)
-		_, err := readSegment(filepath.Join(e.dir, seg.File), func(ev *model.SessionEvent) bool {
+		_, err := segmentReader(filepath.Join(e.dir, seg.File), func(ev *model.SessionEvent) bool {
 			if before > 0 && ev.Seq >= before {
 				return false // a segment's seqs only rise: nothing after this qualifies
 			}
@@ -225,4 +227,74 @@ func (a *Archive) Earlier(id string, before uint64, fn func(*model.SessionEvent)
 		}
 		before = last
 	}
+}
+
+// segmentReader is readSegment for Page and Newest, a variable so a test can count the reads.
+var segmentReader = readSegment
+
+// Newest returns id's newest archived events, oldest first: at most limit of them, and none at or
+// before the newest event older than since (no floor when since is zero). That is what a walk
+// with Earlier that stops at the first event older than since, or past limit events, holds. more
+// reports that the limit, not since or the session's start, ended it.
+//
+// ONE READ OF EACH SEGMENT. Earlier reads a segment from its start for each page, so a walk
+// of a whole session reads a full segment twenty times (10,000 events, 500 a page), about ten
+// segments' worth of decoding: a content export or label check of a long session took
+// minutes, past the client's wait for an answer. Newest reads the segments newest first, each
+// once, and stops at the first that reaches back past since.
+//
+// Memory is what the caller keeps anyway: the events returned, and never more than limit.
+// It runs on the caller's goroutine, and stops with ctx's error when ctx ends.
+func (a *Archive) Newest(ctx context.Context, id string, since time.Time, limit int) (events []model.SessionEvent, more bool, err error) {
+	e, ok := a.entry(id)
+	if !ok || len(e.segments) == 0 || limit <= 0 {
+		return nil, false, nil
+	}
+	var newestFirst []*model.SessionEvent
+	remaining := limit
+	for i := len(e.segments) - 1; i >= 0 && !more; i-- {
+		// The segment's events after its newest one older than since, the newest remaining+1 of
+		// them: one more than fits says the limit ended the walk. A limit reached at a segment's
+		// end reads the next one too, keeping none, as Earlier reads on to the next event.
+		kept, n, floor := newLastN(remaining+1), 0, false
+		_, rerr := segmentReader(filepath.Join(e.dir, e.segments[i].File), func(ev *model.SessionEvent) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			if !since.IsZero() && ev.At.Before(since) {
+				// Emptied in place: a segment of old events must not allocate a buffer for each.
+				kept.next, kept.full, n, floor = 0, false, 0, true
+				return true
+			}
+			kept.push(ev)
+			n++
+			return true
+		})
+		if errors.Is(rerr, fs.ErrNotExist) {
+			continue // pruned or renamed since the snapshot, as in Page
+		}
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, false, cerr
+		}
+		evs := kept.items()
+		if n > remaining {
+			evs, more = evs[1:], true
+		}
+		for j := len(evs) - 1; j >= 0; j-- {
+			evs[j].SessionID = id
+			newestFirst = append(newestFirst, evs[j])
+		}
+		remaining -= len(evs)
+		if floor {
+			break
+		}
+	}
+	events = make([]model.SessionEvent, len(newestFirst))
+	for i, ev := range newestFirst {
+		events[len(events)-1-i] = *ev
+	}
+	return events, more, nil
 }
