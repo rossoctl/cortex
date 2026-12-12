@@ -257,6 +257,37 @@ func renumbered(t *testing.T, first, last uint64, closed bool) (*Archive, time.T
 	return a, base
 }
 
+// segmentsOf archives s1 as one segment per list of seqs, each in its own process, run p's
+// events stamped as numbered stamps them. closed reopens the archive after, so the newest
+// segment is closed rather than open.
+func segmentsOf(t *testing.T, closed bool, runs ...[]uint64) (*Archive, time.Time) {
+	t.Helper()
+	root := t.TempDir()
+	clk := newClock()
+	base := clk.now()
+	var a *Archive
+	for p, seqs := range runs {
+		if a != nil {
+			a.Close()
+			clk.advance(time.Second)
+		}
+		a = openTest(t, root, clk)
+		for _, seq := range seqs {
+			e := numbered(base, p, seq)
+			a.Record("s1", &e)
+		}
+		settle(a)
+	}
+	tick(a)
+	if closed {
+		a.Close()
+		clk.advance(time.Second)
+		a = openTest(t, root, clk)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a, base
+}
+
 // repeatedInOneSegment numbers s1 1 to 6 and then 1 to 3 in one open segment, as a rename
 // refused because its target had history does: the refusal drops s1's last seq, so its next
 // entry numbers from 1 again, into the same segment.
@@ -309,6 +340,20 @@ func TestNewestFirst_PassesEachSeqAsTheEventItResolvesTo(t *testing.T) {
 			[]uint64{3, 2, 1, 6, 5, 4}},
 		{"seqs repeated in one segment", repeatedInOneSegment,
 			[]uint64{6, 5, 4, 3, 2, 1}},
+		// From the review of #2489: a newer segment's repeats below its own first seq are read
+		// by the lookup from the older segment whose range holds them, so they are passed there.
+		{"repeats below a newer segment's first seq, open", func(t *testing.T) (*Archive, time.Time) {
+			return segmentsOf(t, false, []uint64{1, 2, 3}, []uint64{4, 5, 6, 1, 2, 3})
+		}, []uint64{6, 5, 4, 3, 2, 1}},
+		{"repeats below a newer segment's first seq, closed", func(t *testing.T) (*Archive, time.Time) {
+			return segmentsOf(t, true, []uint64{1, 2, 3}, []uint64{4, 5, 6, 1, 2, 3})
+		}, []uint64{6, 5, 4, 3, 2, 1}},
+		{"a newer segment going back into an older one's range, open", func(t *testing.T) (*Archive, time.Time) {
+			return segmentsOf(t, false, []uint64{1, 2, 3, 4, 5, 6}, []uint64{7, 8, 9, 1, 2})
+		}, []uint64{9, 8, 7, 6, 5, 4, 3, 2, 1}},
+		{"a newer segment going back into an older one's range, closed", func(t *testing.T) (*Archive, time.Time) {
+			return segmentsOf(t, true, []uint64{1, 2, 3, 4, 5, 6}, []uint64{7, 8, 9, 1, 2})
+		}, []uint64{9, 8, 7, 6, 5, 4, 3, 2, 1}},
 	} {
 		a, base := c.open(t)
 		var got []uint64
@@ -327,6 +372,42 @@ func TestNewestFirst_PassesEachSeqAsTheEventItResolvesTo(t *testing.T) {
 		}
 		if !equalSeqs(got, c.want) {
 			t.Errorf("%s: passed %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// What NewestFirst keeps of a segment it has read: a few runs for seqs that rise, gaps included,
+// and a set only once a seq goes back. From the review of #2489: a set of every seq walked grew
+// with the session.
+func TestHeldSeqs_RunsWhileRisingAndASetOnlyOnceTheyGoBack(t *testing.T) {
+	seen := map[uint64]struct{}{}
+	var h heldSeqs
+	for _, s := range []uint64{3, 4, 5, 9, 10, 20} {
+		h.add(s)
+		seen[s] = struct{}{}
+	}
+	h.done(seen)
+	if h.set != nil || len(h.runs) != 3 {
+		t.Fatalf("rising seqs with gaps: runs %v set %v, want 3 runs and no set", h.runs, h.set)
+	}
+	for s, want := range map[uint64]bool{2: false, 3: true, 5: true, 6: false, 9: true, 10: true, 11: false, 20: true, 21: false} {
+		if h.has(s) != want {
+			t.Errorf("rising: has(%d) = %v, want %v", s, !want, want)
+		}
+	}
+	h = heldSeqs{}
+	clear(seen)
+	for _, s := range []uint64{7, 8, 9, 1, 2} {
+		h.add(s)
+		seen[s] = struct{}{}
+	}
+	h.done(seen)
+	if h.set == nil {
+		t.Fatal("seqs that go back: no set")
+	}
+	for s, want := range map[uint64]bool{1: true, 2: true, 3: false, 6: false, 7: true, 9: true, 10: false} {
+		if h.has(s) != want {
+			t.Errorf("going back: has(%d) = %v, want %v", s, !want, want)
 		}
 	}
 }
