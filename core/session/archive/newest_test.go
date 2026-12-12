@@ -3,6 +3,8 @@ package archive
 import (
 	"context"
 	"errors"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +70,8 @@ func viaEarlier(t *testing.T, a *Archive, since time.Time, limit int) (seqs []ui
 // each event's own time, and between two events.
 func TestNewest_HoldsWhatAWalkWithEarlierHeld(t *testing.T) {
 	a, base := threeSegments(t)
+	defer func(n int) { earlierPage = n }(earlierPage)
+	earlierPage = 3 // so the walk with Earlier pages, within segments and across them
 	floors := []time.Time{{}}
 	for n := 0; n <= 13; n++ {
 		at := base.Add(time.Duration(n) * time.Minute)
@@ -102,6 +106,8 @@ func TestNewest_HoldsWhatAWalkWithEarlierHeld(t *testing.T) {
 // order, for every floor and wherever fn says stop. The content-free export walks this way.
 func TestNewestFirst_PassesWhatEarlierPassed(t *testing.T) {
 	a, base := threeSegments(t)
+	defer func(n int) { earlierPage = n }(earlierPage)
+	earlierPage = 3
 	floors := []time.Time{{}}
 	for n := 0; n <= 13; n++ {
 		at := base.Add(time.Duration(n) * time.Minute)
@@ -174,6 +180,81 @@ func TestNewest_ReadsEachSegmentOnce(t *testing.T) {
 	}
 	if reads != 3 {
 		t.Errorf("NewestFirst of the whole session read %d segments, want 3, each once", reads)
+	}
+}
+
+// A segment already passed to fn can be collected while the next one is decoded: the slice
+// NewestFirst reuses must not keep its events. From the review of this change: reslicing it to
+// zero length kept all of them.
+func TestNewestFirst_LetsAPassedSegmentGo(t *testing.T) {
+	a, _ := threeSegments(t)
+	defer func(f func(string, func(*model.SessionEvent) bool) (bool, error)) { segmentReader = f }(segmentReader)
+	inner := segmentReader
+	var freed atomic.Int64
+	read, freedAtNext := 0, int64(-1)
+	segmentReader = func(path string, fn func(*model.SessionEvent) bool) (bool, error) {
+		read++
+		this, first := read, true
+		return inner(path, func(ev *model.SessionEvent) bool {
+			if this == 1 {
+				runtime.SetFinalizer(ev, func(*model.SessionEvent) { freed.Add(1) })
+			}
+			if this == 2 && first {
+				first = false
+				for deadline := time.Now().Add(2 * time.Second); freed.Load() < 4 && time.Now().Before(deadline); {
+					runtime.GC()
+					time.Sleep(10 * time.Millisecond)
+				}
+				freedAtNext = freed.Load()
+			}
+			return fn(ev)
+		})
+	}
+	if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(*model.SessionEvent) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if freedAtNext != 4 {
+		t.Errorf("%d of the newest segment's 4 events could be collected while the next was read, want 4", freedAtNext)
+	}
+}
+
+// An archive whose numbering restarted, as one written before seqs were seeded across restarts
+// can be: two segments both numbered 1 to 6. NewestFirst passes all 12 events, newest first.
+// Earlier, paging by seq, skipped some of the older segment's.
+func TestNewestFirst_PassesEveryEventOfARestartedNumbering(t *testing.T) {
+	root := t.TempDir()
+	clk := newClock()
+	base := clk.now()
+	var a *Archive
+	for p := 0; p < 2; p++ {
+		if a != nil {
+			a.Close()
+			clk.advance(time.Second)
+		}
+		a = openTest(t, root, clk)
+		for i := 1; i <= 6; i++ {
+			e := pipeline.SessionEvent{At: base.Add(time.Duration(10*p+i) * time.Minute), Phase: pipeline.SessionResponse,
+				StatusCode: 200, Seq: uint64(i), SessionID: "s1"}
+			a.Record("s1", &e)
+		}
+		settle(a)
+	}
+	tick(a)
+	t.Cleanup(func() { a.Close() })
+	var got []time.Duration
+	if err := a.NewestFirst(context.Background(), "s1", time.Time{}, func(e *model.SessionEvent) bool {
+		got = append(got, e.At.Sub(base))
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 12 {
+		t.Fatalf("passed %d events, want all 12: %v", len(got), got)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i] >= got[i-1] {
+			t.Fatalf("not newest first: %v", got)
+		}
 	}
 }
 

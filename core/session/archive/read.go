@@ -247,16 +247,32 @@ var segmentReader = readSegment
 // IT HOLDS ONE SEGMENT'S EVENTS AT A TIME, the ones after its newest event older than since,
 // where Page holds a page: a segment's events can only be passed newest first once all of them
 // are read. A segment is at most 10,000 events (maxSegmentEvents), and their large strings are
-// the segment's own, which its read decodes whole either way.
+// the segment's own, which its read decodes whole either way. The slice that holds them is
+// reused, so its slots are cleared before each reuse: a slot left set would keep a segment
+// already passed, and its strings, alive while the next is decoded.
 //
-// It runs on the caller's goroutine, and stops with ctx's error when ctx ends.
+// SEQS ARE NOT CONSULTED, where Earlier pages by them: each segment is read whole, in file
+// order. For the seqs the archive writes, rising across a session's segments, the two pass the
+// same events. For an archive whose numbering restarted (one written before seqs were seeded
+// across restarts), Earlier skipped events whose seqs repeated an older segment's, and this
+// passes every one.
+//
+// It runs on the caller's goroutine, and returns ctx's error when ctx has ended, before or
+// during the walk.
 func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, fn func(*model.SessionEvent) bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	e, ok := a.entry(id)
 	if !ok {
 		return nil
 	}
 	var kept []*model.SessionEvent
 	for i := len(e.segments) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		clear(kept)
 		kept = kept[:0]
 		floor := false
 		_, err := segmentReader(filepath.Join(e.dir, e.segments[i].File), func(ev *model.SessionEvent) bool {
@@ -264,7 +280,10 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 				return false
 			}
 			if !since.IsZero() && ev.At.Before(since) {
-				kept, floor = kept[:0], true // only what follows it is passed
+				// Only what follows it is passed. Cleared as below; only the used slots, since
+				// every slot past them is already clear.
+				clear(kept)
+				kept, floor = kept[:0], true
 				return true
 			}
 			kept = append(kept, ev)

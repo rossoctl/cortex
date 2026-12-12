@@ -298,20 +298,20 @@ func Walk(a *archive.Archive, w *Writer, f Filter) (WalkStats, error) {
 					// only to what the pairing holds.
 					droppedEvents++
 				} else {
-					// A SHALLOW copy, and worth being precise about what it buys: it owns the
-					// SessionEvent struct past the page that decoded it, which is what lets
-					// NewestFirst reuse its own storage. It is NOT a content-retention
-					// boundary — Inference and Client are pointers, so each page's decoded
-					// messages and tool results stay reachable either way, and that payload is
-					// the large part. maxPairedEvents is what bounds the total.
+					// A SHALLOW copy, and worth being precise about what it buys: a SessionEvent
+					// struct of the pairing's own, in the slice it sorts. It is NOT a
+					// content-retention boundary — Inference and Client are pointers, so each
+					// segment's decoded messages and tool results stay reachable either way,
+					// and that payload is the large part. maxPairedEvents is what bounds the
+					// total.
 					paired = append(paired, *e)
 				}
 			}
 			return true
 		})
 		// Folded before the error checks, not after: the docs promise the stats report
-		// what was carried up to a failure, and a read error on a session's second page
-		// must not erase the 500 lines its first page already wrote.
+		// what was carried up to a failure, and a read error on a session's older segment
+		// must not erase the lines its newer segments already wrote.
 		if wrote > 0 {
 			stats.Sessions++
 			stats.Records += wrote
