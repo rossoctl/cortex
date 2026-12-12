@@ -182,7 +182,9 @@ func inNamePart(r rune) bool {
 // into a pattern, where it could match JSON's own. An apostrophe at a part's end is a quote, not
 // the name's: "‘bob’" is bob, "‘Rose O'Neil’" is Rose and O'Neil (from the review of #2486: with ‘
 // an apostrophe, "‘bob’" was no lowercase handle, so "ping bob" was kept). Not the geresh: a Hebrew
-// name part may end in one.
+// name part may end in one. A geresh typed as ' is trimmed, though, so it stays in the text beside
+// the redaction ("[REDACTED:name]'"), and so does the "D' " of a listed "D' Arcy": an apostrophe or
+// an initial, the price of reading "‘bob’" as bob.
 func splitName(s string) []string {
 	var out []string
 	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return !inNamePart(r) }) {

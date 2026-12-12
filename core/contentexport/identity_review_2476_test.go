@@ -24,6 +24,8 @@ func TestIdentity_Review2476(t *testing.T) {
 		`{"t":"/home/all users2/x"}`,
 		`{"t":"/home/all users-old/x"}`, // from the re-review of #2476
 		`{"t":"/home/all users.bak"}`,
+		`{"t":"/home/all users-élan/x"}`, // from the re-review of #2486
+		`{"t":"/home/all users.été"}`,
 	} {
 		if got := applyOne(t, cfg, in); strings.Contains(got, "/home/all") {
 			t.Errorf("%s -> %s, all stays", in, got)

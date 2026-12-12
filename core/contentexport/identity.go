@@ -801,11 +801,12 @@ func driveBefore(s string, k int) bool {
 func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 // wordEndsAt reports whether a word ends just before s[i]: the text ends there, or no letter,
-// digit or other byte of a name follows. A "-" or "." is a name's byte before a letter or digit
-// ("users-old", "users.bak"; from the re-review of #2476), and ends the word otherwise ("users.").
+// digit or other byte of a name follows. A "-" or "." is a name's byte before a letter or digit,
+// one beyond ASCII too ("users-old", "users.bak", "users-élan"; from the re-reviews of #2476 and
+// #2486), and ends the word otherwise ("users.").
 func wordEndsAt(s string, i int) bool {
 	if i < len(s) && (s[i] == '-' || s[i] == '.') {
-		return i+1 >= len(s) || !isAlnum(s[i+1])
+		return i+1 >= len(s) || !isAlnum(s[i+1]) && s[i+1] < 0x80
 	}
 	return i >= len(s) || !isLetter(s[i]) && (s[i] < '0' || s[i] > '9') && s[i] != '_' && s[i] < 0x80
 }
