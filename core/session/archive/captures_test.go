@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -172,6 +173,12 @@ func TestCaptures_AnswersAsCaptureDoesOnCraftedSegments(t *testing.T) {
 		{"torn after a block", []string{block(v1), event(1, body1), block(v1)}},
 		{"numbering that goes back", []string{block(v1), event(3, body1), block(v2), event(1, body2), event(2, body2)}},
 		{"a capture record with no body", []string{`{"k":"e","e":{"seq":1,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"},"f":{}}`}},
+		// From the hostile review: a line that begins as a block and decodes as an event (JSON's
+		// last key wins) is skipped by the first pass and read by the block pass, so the two see
+		// different events. Placed after it, seq 2's blocks were missed when the block pass
+		// counted events by place.
+		{"an event that looks like a block", []string{`{"k":"b","k":"e","e":{"seq":1,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"}}`,
+			block(v1), event(2, body1), block(v2), event(3, body2)}},
 	} {
 		path := zstdFile(t, 1<<20, c.lines...)
 		seqs := []uint64{1, 2, 3, 4}
@@ -246,6 +253,112 @@ func TestCaptures_ReadsEachSegmentOnceForAllItsEvents(t *testing.T) {
 		if *reads > old {
 			t.Errorf("%s with chunks of one: %d reads, more than Capture's %d", name, *reads, old)
 		}
+	}
+}
+
+// appendFrame appends lines to the segment at path as a further zstd frame, as an open segment
+// grows after a flush.
+func appendFrame(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	more := zstdFile(t, 1<<20, lines...)
+	b, err := os.ReadFile(more)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A pass holds at most the budget and one capture's blocks, whatever the segment repeats: a block
+// written again before any event uses it replaces its copy, and past the budget before the first
+// event only that event's blocks are kept. From the hostile review: a small file of one block
+// repeated (zstd makes repeats nearly free on disk) held every copy, and a pass held every
+// block before its first event, so a crafted file chose how much a read allocated.
+func TestCaptures_HoldsTheBudgetAndOneCapture(t *testing.T) {
+	v1 := strings.Repeat("a block long enough to be cut out of the body ", 2)
+	h1 := hashOf(v1)
+	other := func(i int) string { return fmt.Sprintf("block %d of a later request %s", i, strings.Repeat("z", 40)) }
+	rec := func(seq int, body string, hs ...string) string {
+		p := []string{`{"x":`}
+		for i, h := range hs {
+			if i > 0 {
+				p = append(p, `,"y":`)
+			}
+			p = append(p, h)
+		}
+		p = append(p, "}")
+		pj, _ := json.Marshal(p)
+		return fmt.Sprintf(`{"k":"e","e":{"seq":%d,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"},"f":{"o":{"s":%q,"p":%s}}}`,
+			seq, sha(body), pj)
+	}
+	blockOf := func(h, v string) string { return fmt.Sprintf(`{"k":"b","h":%q,"v":%q}`, h, `"`+v+`"`) }
+	var lines []string
+	for range 1000 {
+		lines = append(lines, blockOf(h1, v1))
+	}
+	// Before the first request's event, the blocks of 50 later requests, one each: together far
+	// more than any one capture's.
+	for i := range 50 {
+		lines = append(lines, blockOf(hashOf(other(i)), other(i)))
+	}
+	lines = append(lines, rec(1, `{"x":"`+v1+`"}`, h1))
+	seqs := []uint64{1}
+	for i := range 50 {
+		lines = append(lines, rec(2+i, `{"x":"`+other(i)+`"}`, hashOf(other(i))))
+		seqs = append(seqs, uint64(2+i))
+	}
+	path := zstdFile(t, 1<<20, lines...)
+	defer func(n int) { captureBudget = n }(captureBudget)
+	captureBudget = 1
+	cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
+	s := cs.segs[path]
+	for _, seq := range seqs {
+		got, gotErr := cs.read(s, seq)
+		want, wantErr := readCapture(path, seq)
+		sameCapture(t, fmt.Sprintf("seq %d", seq), got, want, true, true, gotErr, wantErr)
+		if got == nil {
+			t.Fatalf("seq %d: no capture; the fixture no longer tests much", seq)
+		}
+	}
+	largest := max(len(v1), len(other(49))) + 2
+	if s.peak > captureBudget+2*largest {
+		t.Errorf("a pass held %d bytes of blocks with budget %d; one capture's blocks are at most %d", s.peak, captureBudget, largest)
+	}
+}
+
+// A seq the first pass did not reach is read as Capture reads it, each time: the open segment may
+// hold it by then. From the hostile review: it was answered "none" for the life of the Captures.
+func TestCaptures_ReadsASeqWrittenAfterTheFirstPass(t *testing.T) {
+	v1 := strings.Repeat("a block long enough to be cut out of the body ", 2)
+	h := hashOf(v1)
+	body := `{"x":"` + v1 + `"}`
+	event := func(seq int) string {
+		return fmt.Sprintf(`{"k":"e","e":{"seq":%d,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"},"f":{"o":{"s":%q,"p":["{\"x\":",%q,"}"]}}}`,
+			seq, sha(body), h)
+	}
+	block := fmt.Sprintf(`{"k":"b","h":%q,"v":%q}`, h, `"`+v1+`"`)
+	path := zstdFile(t, 1<<20, block, event(1))
+	seqs := []uint64{1, 2}
+	cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
+	s := cs.segs[path]
+	if got, err := cs.read(s, 1); got == nil || err != nil {
+		t.Fatalf("seq 1: got %v, err %v", got != nil, err)
+	}
+	if got, err := cs.read(s, 2); got != nil || err != nil {
+		t.Fatalf("seq 2 before it is written: got %v, err %v", got != nil, err)
+	}
+	appendFrame(t, path, block, event(2))
+	got, gotErr := cs.read(s, 2)
+	want, wantErr := readCapture(path, 2)
+	sameCapture(t, "seq 2 once written", got, want, true, true, gotErr, wantErr)
+	if want == nil {
+		t.Fatal("readCapture finds no seq 2: the fixture no longer tests much")
 	}
 }
 

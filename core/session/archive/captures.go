@@ -31,8 +31,12 @@ var recordReader = readRecordsWith
 // asked for, not kept, so a chunk holds blocks, which an export's calls share, and not bodies,
 // which repeat them.
 //
-// A seq not planned, or one whose segment changed since (a lookup whose answer moved when the
-// open segment closed), is read by Capture's path, alone. Not safe for concurrent use.
+// A seq not planned, one whose segment changed since (a lookup whose answer moved when the open
+// segment closed), or one the first pass ended before (the open segment may hold it by now, or a
+// failed read may not fail again), is read by Capture's path, alone, each time it is asked for.
+// What a pass found is kept, as Capture would find it again in an append-only segment, until the
+// Captures is dropped: a segment pruned meanwhile still answers from it. Not safe for concurrent
+// use.
 type Captures struct {
 	a    *Archive
 	id   string
@@ -45,6 +49,8 @@ type segCaptures struct {
 	path    string
 	seqs    []uint64 // planned, ascending
 	read    bool     // the first pass ran
+	found   int      // seqs[:found] are the ones it reached an event at or past
+	peak    int      // the most bytes of blocks a pass held, for a test
 	targets map[uint64]*capTarget
 	rest    []*capTarget   // to read blocks for, in no chunk yet, in file order
 	chunks  [][]*capTarget // found so far
@@ -54,7 +60,8 @@ type segCaptures struct {
 
 // capTarget is one planned event whose capture record the first pass found.
 type capTarget struct {
-	stop  int // the ordinal of the event it was found at, among the segment's events
+	seq   uint64
+	stop  int // the place, among the events the last pass read, of the one it was reached at
 	rec   *captureRec
 	want  map[string]struct{}
 	chunk int // -1 until a pass reads its blocks
@@ -115,6 +122,11 @@ func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, erro
 	if !s.read {
 		s.firstPass()
 	}
+	if _, found := slices.BinarySearch(s.seqs[:s.found], seq); !found {
+		// The first pass ended before an event at or past seq: the open segment may hold it by
+		// now, or a read that failed may not fail again. Read it as Capture does, alone, each time.
+		return readCapture(s.path, seq)
+	}
 	t := s.targets[seq]
 	if t == nil {
 		return nil, nil // the segment does not hold it, or it carries no capture
@@ -146,31 +158,25 @@ func (s *segCaptures) firstPass() {
 	s.read = true
 	s.targets = map[uint64]*capTarget{}
 	raws := map[uint64]json.RawMessage{}
-	stops := map[uint64]int{}
-	next, ord := 0, 0
-	_, err := recordReader(s.path, nil, nil, nil, func(e *model.SessionEvent, f json.RawMessage) bool {
-		o := ord
-		ord++
+	next := 0
+	// An error ends the pass as the end of the segment does: the seqs it did not reach are read
+	// alone (read), and readCapture's first pass for a seq it reached never met the error.
+	recordReader(s.path, nil, nil, nil, func(e *model.SessionEvent, f json.RawMessage) bool {
 		for next < len(s.seqs) && s.seqs[next] <= e.Seq {
 			if s.seqs[next] == e.Seq && f != nil {
-				raws[e.Seq], stops[e.Seq] = f, o
+				raws[e.Seq] = f
 			}
 			next++
 		}
 		return next < len(s.seqs)
 	})
-	if err != nil {
-		// readCapture's first pass for an event found before the error never met it.
-		for _, seq := range s.seqs[next:] {
-			s.targets[seq] = &capTarget{chunk: -1, done: true, err: err}
-		}
-	}
+	s.found = next
 	for _, seq := range s.seqs[:next] {
 		raw, ok := raws[seq]
 		if !ok {
 			continue
 		}
-		t := &capTarget{stop: stops[seq], chunk: -1}
+		t := &capTarget{seq: seq, chunk: -1}
 		s.targets[seq] = t
 		rec, want, err := captureRecOf(raw)
 		switch {
@@ -184,7 +190,7 @@ func (s *segCaptures) firstPass() {
 			s.rest = append(s.rest, t)
 		}
 	}
-	slices.SortStableFunc(s.rest, func(x, y *capTarget) int { return x.stop - y.stop })
+	// s.rest is in seq order, the order a pass reaches the events in.
 }
 
 // discover reads the blocks of the next chunk of s: the events left, from the first, until the
@@ -211,10 +217,17 @@ func (s *segCaptures) drop() {
 	s.blocks, s.loaded = nil, -1
 }
 
-// pass reads the blocks cands name, as readCapture's second pass does for one, and returns the
-// cands whose blocks it read: each one whose event it reached, and when it ended before the
-// last one, every one left. With cut it stops once it holds captureBudget bytes and has reached
-// at least one event, returning those it reached. s then holds the blocks of what it returned.
+// pass reads the blocks cands (in seq order) name, as readCapture's second pass does for one, and
+// returns the cands whose blocks it read: each one it reached, and when it ended before the last
+// one, every one left. A cand is reached, as readCapture's second pass stops, at the first event
+// numbered at or past its seq: by seq and not by place, since this pass decodes the lines that
+// look like blocks and the first pass skipped them, so the two can see different events.
+//
+// With cut it stops once it holds captureBudget bytes and has reached a cand, returning those it
+// reached. Past the budget before reaching any, it keeps only the first cand's blocks from then
+// on, and returns only that cand: it holds the budget and one capture's blocks at most. Of a block
+// written more than once, it keeps the copies a reached cand may use and the newest, not each.
+// s then holds the blocks of what it returned.
 func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 	want := map[string]struct{}{}
 	for _, t := range cands {
@@ -224,24 +237,49 @@ func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 	}
 	s.blocks = map[string][]blockOcc{}
 	held, ord, next, stopped := 0, 0, 0, false
+	lastReached := -1 // the place of the last event a cand was reached at
+	only := false     // past the budget before any cand: only the first cand's blocks are kept
 	_, err := recordReader(s.path, nil, nil, func(rec *record) {
 		if _, ok := want[rec.H]; !ok {
+			return
+		}
+		if _, ok := cands[0].want[rec.H]; only && !ok {
 			return
 		}
 		v := rec.V
 		if rec.X != nil {
 			v = string(rec.X)
 		}
-		s.blocks[rec.H] = append(s.blocks[rec.H], blockOcc{pos: ord, v: v})
+		occ := s.blocks[rec.H]
+		if n := len(occ); n > 0 && occ[n-1].pos > lastReached {
+			// No cand was reached since that copy was written, so none will use it: this one
+			// replaces it.
+			held -= len(occ[n-1].v)
+			occ = occ[:n-1]
+		}
+		s.blocks[rec.H] = append(occ, blockOcc{pos: ord, v: v})
 		held += len(v)
+		if cut && next == 0 && !only && held > captureBudget {
+			only, held = true, 0
+			for h, occ := range s.blocks {
+				if _, ok := cands[0].want[h]; !ok {
+					delete(s.blocks, h)
+					continue
+				}
+				for _, o := range occ {
+					held += len(o.v)
+				}
+			}
+		}
+		s.peak = max(s.peak, held)
 	}, func(e *model.SessionEvent, _ json.RawMessage) bool {
 		o := ord
 		ord++
-		for next < len(cands) && cands[next].stop == o {
-			cands[next].passErr = nil
-			next++
+		for next < len(cands) && cands[next].seq <= e.Seq && !(only && next > 0) {
+			cands[next].stop, cands[next].passErr = o, nil
+			next, lastReached = next+1, o
 		}
-		if next == len(cands) || (cut && next > 0 && held > captureBudget) {
+		if next == len(cands) || (cut && next > 0 && (only || held > captureBudget)) {
 			stopped = true
 			return false
 		}
@@ -249,11 +287,16 @@ func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 	})
 	if !stopped {
 		// The segment ended first, or its read failed: what is left is rebuilt from what was read,
-		// as readCapture's pass that ended there would.
-		for _, t := range cands[next:] {
-			t.passErr = err
+		// as readCapture's pass that ended there would. Only the first, when only its blocks were
+		// kept.
+		last := len(cands)
+		if only {
+			last = max(next, 1)
 		}
-		next = len(cands)
+		for _, t := range cands[next:last] {
+			t.stop, t.passErr = ord, err
+		}
+		next = last
 	}
 	members := cands[:next]
 	keep := map[string]struct{}{}
