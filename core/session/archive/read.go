@@ -262,21 +262,24 @@ var segmentReader = readSegment
 // reused, so its slots are cleared before each reuse: a slot left set would keep a segment
 // already passed, and its strings, alive while the next is decoded.
 //
-// EACH SEQ IS PASSED AT MOST ONCE, and only as the event Capture and Event resolve it to.
-// Those read a seq from the newest segment whose range holds it (owner), and there its first
-// record. So an event is passed from that segment, as its seq's first record there. When that
-// segment lacks the seq (the open segment's range has no top, and a range can have gaps), no
-// lookup finds it, and it is passed once, as its newest event. For the seqs the archive writes,
-// unique and rising, that passes every event, as Earlier did. A session whose numbering
-// restarted (an archive written before seqs were seeded across restarts, or a rename refused
-// because its target had history) holds a seq twice, and one of the two is passed. A caller
-// that keys captures, responses or turns by seq then gets each event's own, or none: never
-// another event's. Earlier passed such repeats in some pages and not in others.
+// EACH SEQ IS PASSED AT MOST ONCE, and as the event Capture and Event resolve it to, or as one
+// they find nothing for. Those look in the newest segment whose range holds the seq (owner),
+// and there take the first record at or past it. So an event is passed from that segment, as
+// its seq's first record there. When that segment lacks the seq (the open segment's range has
+// no top, and a range can have gaps), no lookup finds it, and it is passed once, from the
+// newest segment that has it. For the seqs the archive writes, unique and rising, that passes
+// every event, as Earlier did. A session whose numbering restarted (an archive written before
+// seqs were seeded across restarts, or a rename refused because its target had history) holds
+// a seq twice, and one of the two is passed. A caller that keys captures, responses or turns by
+// seq then gets each event's own, or none. Earlier passed such repeats in some pages and not
+// in others, each with the capture of whichever one the lookup found.
 //
-// One shape loses an event: a seq written below its segment's first seq, inside an older
-// segment's range that lacks it. The lookup goes to the older segment, which never passes it.
-// No write path makes that shape. The ranges are the walk's snapshot; a lookup made later sees
-// the open segment closed at its last seq, which for the seqs it holds changes nothing.
+// Two shapes still go wrong, and no write path makes either alone. A seq written below its
+// segment's first seq, inside an older segment's range that lacks it, is lost: the lookup goes
+// to the older segment, which never passes it. And the ranges are the walk's snapshot: when the
+// open segment closes before a later lookup, its range ends at the last seq written, not the
+// highest. For a segment whose numbering went back inside it, a seq above that end, which an
+// older segment's range holds, then resolves to the older segment's event, not the one passed.
 //
 // What it keeps of a segment once read is its runs of rising seqs, a few numbers for a segment
 // the archive wrote, and a set only for one whose numbering went back.
@@ -345,7 +348,7 @@ func (a *Archive) NewestFirst(ctx context.Context, id string, since time.Time, f
 			default:
 				// The lookup finds this seq in no segment (none's range holds it, or the newer one
 				// whose range does lacks it): no event's capture is read for it, and it is passed
-				// once, as its newest event.
+				// once, from the newest segment that has it.
 				if _, done := orphans[ev.Seq]; done {
 					continue
 				}
@@ -383,7 +386,7 @@ type seqRun struct{ lo, hi uint64 }
 func (h *heldSeqs) add(seq uint64) {
 	switch n := len(h.runs); {
 	case h.back:
-	case n > 0 && seq == h.runs[n-1].hi+1:
+	case n > 0 && seq == h.runs[n-1].hi+1 && seq != 0: // seq 0 here is hi+1 wrapping
 		h.runs[n-1].hi = seq
 	case n == 0 || seq > h.runs[n-1].hi:
 		h.runs = append(h.runs, seqRun{seq, seq})
