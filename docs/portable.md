@@ -3,31 +3,47 @@
 **Portable mode: one binary, one directory.** Nothing goes in `$HOME`. No service runs,
 and no settings file changes. It asks before it writes, and one command removes all of it.
 
-You need no installer, only the `cortex` binary. Each
-[release](https://github.com/rossoctl/cortex/releases) has one archive per platform,
-named `cortex_<tag>_<os>_<arch>`: `.tar.gz` for macOS (`darwin`) and Linux, `.zip` for
-Windows. For example, `cortex_v0.11.0-rc.1_darwin_arm64.tar.gz` is for an Apple silicon
-Mac, and `cortex_v0.11.0-rc.1_linux_amd64.tar.gz` is for x86-64 Linux.
+You need no installer, only the `cortex` binary. Download the archive for your system
+from the [Releases page](https://github.com/rossoctl/cortex/releases/latest):
 
-On macOS or Linux, download it and unpack just the binary, in one line. It does not
-have to be on `PATH`: the commands below call it by its path, so put that path in
-`CORTEX`.
+| System | File |
+|---|---|
+| Mac, Apple silicon (M1 or newer) | `cortex_<version>_darwin_arm64.tar.gz` |
+| Mac, Intel | `cortex_<version>_darwin_amd64.tar.gz` |
+| Linux, x86-64 | `cortex_<version>_linux_amd64.tar.gz` |
+| Linux, Arm 64-bit | `cortex_<version>_linux_arm64.tar.gz` |
+| Windows, x86-64 (preview) | `cortex_<version>_windows_amd64.zip` |
+| Windows, Arm (preview) | `cortex_<version>_windows_arm64.zip` |
+
+Each archive holds the `cortex` binary (`cortex.exe` on Windows). The other archives on
+the page (`agentop`, `cortex-gateway`, `cortex-cpex`, `cortex-hostegress`) are not needed
+here.
+
+On macOS or Linux, download `checksums.txt` from the same release into the folder that holds
+the archive, check the archive, and unpack the binary from it. Set `f` to the name of the
+file you downloaded; the example is for an Apple silicon Mac. On Linux, use `sha256sum -c` in
+place of `shasum -a 256 -c`. `~/cortex` can be any folder you keep tools in. The binary does
+not have to be on `PATH`: the commands below call it by its path, in `CORTEX`.
 
 ```sh
-mkdir -p ~/cortex && cd ~/cortex       # anywhere you keep tools
-tag=v0.11.0-rc.1                       # the release you want
-os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-curl -fsSL "https://github.com/rossoctl/cortex/releases/download/$tag/cortex_${tag}_${os}_${arch}.tar.gz" | tar -xzf - cortex
+f=cortex_v0.11.0_darwin_arm64.tar.gz
+cd ~/Downloads
+grep "/$f\$" checksums.txt | shasum -a 256 -c &&
+  mkdir -p ~/cortex && tar -xzf "$f" -C ~/cortex cortex
 CORTEX=~/cortex/cortex
+"$CORTEX" --version
 ```
 
-`os` and `arch` pick this machine's archive: `darwin_arm64` on an Apple silicon Mac,
-`linux_amd64` on x86-64 Linux, and so on.
+The check must print `OK`, and only then is the binary unpacked. If it prints anything
+else, stop and download the file again. The last line checks that the binary runs: it
+prints `cortex` and the version.
 
-On Windows, download the `.zip` from the release page, open it with Explorer (or
-`Expand-Archive`), and take `cortex.exe` out of it. In PowerShell, set
-`$CORTEX = "$HOME\cortex\cortex.exe"`, and run each command below as
-`& $CORTEX --portable ...` rather than `"$CORTEX" --portable ...`.
+On a Mac, if it says it could not verify `cortex`, run
+`xattr -d com.apple.quarantine ~/cortex/cortex` once: the binaries are not notarized yet.
+
+On Windows, open the `.zip` you downloaded with Explorer (or `Expand-Archive`), and take
+`cortex.exe` out of it. In PowerShell, set `$CORTEX = "$HOME\cortex\cortex.exe"`, and run
+each command below as `& $CORTEX --portable ...` rather than `"$CORTEX" --portable ...`.
 
 Start it in the directory you want it to keep its files in. That can be any directory:
 your project, or one made for it.
