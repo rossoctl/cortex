@@ -152,6 +152,27 @@ T25, T27 and T37 now all say so. And **T32a adds `backgrounded`**, because §4.4
 the calls whose timing is least trustworthy. The background fact now has its own field and
 `endReason` keeps explaining the duration.
 
+**Eleventh revision**, recording a decision rather than correcting an error. T31's stranding
+route was the spec's last open requirement, and §10.2 held it as a choice between the pairing
+and the export. The pairing decides `stranded`; §10.1 holds the decision and the reason, and
+§4.4a's implementation note holds its six consequences. One of them changes the route's cost:
+the export calls `toolpair.Calls` with an empty `Options` and holds no `Hosts` and no agent
+tree, so an `Options` field cannot carry the failed dials to it. The pairing derives them from
+the events it already walks. T31 is now normative. The §10.2 tier-table embargo stays in force,
+because the decision is not the code — the three interim errors are still in the export until
+#2046 merges.
+
+Review (@clawgenti, @coderabbitai) corrected one claim and added three gaps, all against
+`main`. The claim: this revision first said `stranded` already ranked before `abandoned`. It
+does not. `lostFor` is `r != "" && !r.HasEnd()`, so `abandoned` is `Lost` and the pass's
+`!x.Lost` gate skips it — today's order is `ended_run > stopped > abandoned > stranded`. The
+spec now reverses the last pair as a stated choice, with the behaviour change and its missing
+test named, rather than claiming to preserve an order that runs the other way. The gaps: the
+failed-dial rule needs the model-host condition (without it a 502 to a package registry would
+strand a call), `endStrandedTools`'s job loop has to move with its tool loop, and the export's
+`resultBytes` gate breaks when `HasEnd` grows — a resultless stranded call would ship
+`resultBytes: 0`, which T14 reserves for "not measured".
+
 **Code references name symbols, not line numbers.** Every `agents.go:NNN` pin in the first
 four revisions was correct when written and wrong a day later: #2041 moves all of them into
 `core/session/toolpair`. A spec that cites `toolpair.Calls`, `closeCalls`, `preview` or
@@ -279,10 +300,12 @@ stated here rather than summarised:
   (the `Job` the pairing records, closed by its `<task-notification>` or by `TaskStop`). An earlier draft of this bullet
   said the span is extended, which contradicted T32 and would send an implementer of §6 looking
   for code that does not exist.
-- **A fifth case runs after the pairing, not inside it.** `Build` calls `buildAgents` and then
-  `endStrandedTools`, which closes a tool whose agent could not reach the model to report back
-  (§4.4a, T31). It is the one case this spec missed until review, and the one whose route is
-  still open — §4.4a holds both options and §10.2 tracks it as #2046.
+- **A fifth case runs after the pairing today, and moves inside it.** `Build` calls
+  `buildAgents` and then `endStrandedTools`, which closes a tool whose agent could not reach
+  the model to report back (§4.4a, T31). It is the one case this spec missed until review. Its
+  route is now decided: the pairing decides `stranded` beside the other four reasons, and
+  `endStrandedTools` is removed. See §10.1 for the decision and #2046 for the work. Until that
+  work merges, this bullet describes the code as it stands.
 
 ### 2.3 The gap, and why it is structural
 
@@ -521,9 +544,10 @@ second of the tool's real end on the sessions checked against Claude Code's tran
 duration", not "no result, no duration": `durationMs` is present exactly when
 `endReason.HasEnd()`, which is `result`, `background` and `stranded`.
 
-**Note for #2041:** `toolpair.EndReason.HasEnd()` there is `result || background`. Whichever of
-§4.4a's two options lands, `HasEnd` has to include `stranded`, or `omitempty` drops the duration
-of a stranded call that measured 0 ms.
+**Note for #2041:** `toolpair.EndReason.HasEnd()` there is `result || background`. `HasEnd` has
+to include `stranded` before the export writes such a record, or `omitempty` drops the duration
+of a stranded call that measured 0 ms. A consumer maps `stranded` to an end reason that requires
+a duration, so the dropped value cannot be recovered downstream.
 T17. A span still open when the walk reads it is not exported. An unfinished call has no
 duration to report, and a record that appears with one later would make the export
 non-reproducible.
@@ -715,8 +739,8 @@ export. Concretely, for a stranded call whose result arrived late:
 - `durationMs` ends at the **dial**, not at `resultSeq`. This is the one case where the two
   disagree, and the `callSeq`/`resultSeq` row would otherwise imply the latter.
 
-So whichever option below is chosen must apply the stranding cut to a call **with** a result as
-well as one without. **Open** with the rest of this case.
+So the stranding cut applies to a call **with** a result as well as one without. The pairing
+holds the result when it closes a call, so it can apply the cut to both.
 
 **The cut is matched by host, not by agent, and that bounds how precisely `stranded` explains a
 duration.** `endStrandedTools` names no agent: its documented `shortcut:` is that a blip in any
@@ -731,9 +755,74 @@ revisit if CONNECTs ever carry the agent id.
 Implementation note: the pairing package must therefore learn this case, which it does **not**
 do today — `core/session/toolpair` was extracted from `buildAgents` only, and
 `endStrandedTools` needs `t.Agents`, `t.Turns` and `t.Hosts`, which the pairing has none of.
-Two ways out, and this is **Open**: carry the host-failure times into the pairing, or let the
-export apply the stranding pass itself over the records it is about to write. The second keeps
-the pairing's inputs as they are; the first keeps the reason where the other four live.
+**Decided (§10.1): the pairing decides `stranded`**, and `endStrandedTools` is removed rather
+than kept as a second copy of the rule. The export keeps calling `toolpair.Calls` and gets the
+reason without adding a pass of its own.
+
+Six things follow for whoever implements it, each one checked against the code. Item 2 is the
+one that changes behaviour; the rest are plumbing the rule already depends on:
+
+1. **The pairing derives the failed dials from its own events.** An `Options` field cannot
+   carry them, because `core/sessionexport` calls `toolpair.Calls(events, toolpair.Options{})`
+   and holds no `Timeline`, no `Hosts` and no agent tree, so it has nothing to compute them
+   from. Both callers then get `stranded` from one source. Do not also accept an `Options`
+   override: the timeline would be its only setter, so that path would stay untested, and two
+   inputs to one decision is the duplication this decision removes.
+
+   A failed dial has **three** conditions, not one, and all three have to be rebuilt in the
+   pairing — `endStrandedTools` reads them off `t.Hosts`, which the pairing does not have:
+   an outbound `Tunnel` request, a paired response with `StatusCode == 502`, **and a host that
+   carried a turn** (`model[h.Host]`, every host whose `Seq` is a turn request). Without the
+   third, a 502 CONNECT to any host — a package registry included — would strand a call. Two
+   further details: the cut is the CONNECT request's own time (`h.Start`), and a bridged
+   tunnel open is not a dial, because `buildHosts` blanks its `Host`.
+2. **`stranded` ranks after `ended_run` and `stopped`, and BEFORE `abandoned` — and that last
+   part is a behaviour change, not today's order.** Today's pass runs only on calls whose
+   reason is `result`, `background` or empty, because `timeline.go` gates it on `!x.Lost` and
+   `lostFor` is `r != "" && !r.HasEnd()` (`agents.go`). `abandoned` has no end, so it is `Lost`
+   like `ended_run` and `stopped`, and the gate skips it. **Today's order is therefore
+   `ended_run > stopped > abandoned > stranded`.**
+
+   The spec chooses to reverse the last pair, because §10.2's interim table calls `abandoned`
+   an error for exactly these calls: it drops the measured timing of a call that did finish.
+   `stranded` beating `abandoned` is what fixes that row, so ranking `abandoned` first would
+   leave the row permanent and keep the embargo's second error after #2046 merges.
+
+   **What the implementer must do with it.** An abandoned-and-stranded call changes from a tick
+   at its start to an end at the failed dial, in the timeline as well as the export. That needs
+   a test pinning the combination; nothing in `timeline_test.go` covers it today. `ended_run`
+   and `stopped` keep their precedence over `stranded`, because both are properties of the run
+   rather than of the network.
+3. **Turn success and agent parentage move into the pairing with it.** The rule reads each
+   agent's successful turns and walks the agent parent chain, because an agent's success counts
+   for every agent above it. `toolpair.Turn` carries neither `Error` nor `Lost`, and the pairing
+   has no parent concept. Both have to move. A parent and the spawning call are halves of one
+   decision, so the pairing must return the spawning tool-use id together with the parent id;
+   if the two are matched twice, a tree's parent and its `spawnTool` can disagree.
+4. **`endStrandedTools` ends JOBS as well as tools, and that half has to move with it.** Its
+   second loop closes an open `Job` at the first failed dial after its agent's last turn, from
+   a per-agent `lastTurn` map, and `TestStrandedJobEndsAtTheAgentsLastFailure` pins it. The
+   pairing already returns `Jobs`, so the cut can move there — but an implementer who reads
+   "`endStrandedTools` is removed" and ports only the tool loop deletes working behaviour and
+   leaves those jobs with `End` unset.
+
+   The job cut needs each agent's **last turn start**, which is not the tool cut's input: the
+   tool loop uses per-agent successful turns, while the job loop counts every turn whatever its
+   outcome. `toolpair`'s `lastAsk` is also not a substitute, because `canAnswer` must hold for
+   it to advance.
+   Keeping the two inputs distinct is what that test checks.
+5. **The export's `resultBytes` gate has to change in the same PR that extends `HasEnd`.**
+   `toolcall.go` writes `resultBytes` when `c.ResultSeq != 0 || c.EndReason.HasEnd()`. A
+   stranded call whose result never arrived has `ResultSeq == 0` and now answers `HasEnd`, so
+   it would ship `resultBytes: 0` — which T14 reserves for "not measured", and the field's own
+   comment already says a call with no result must omit it. Gate result size on the result
+   being present, not on the reason having an end. `durationMs` is unaffected: it is a non-nil
+   pointer, so `omitempty` keeps a measured zero.
+6. **Keep the reason's measured basis.** `endStrandedTools`'s doc comment records why the rule
+   has this shape: one 9-minute `Bash` drew as 8 hours before the pass existed, the dial it cuts
+   at measured within a fraction of a second of the tool's real end against Claude Code's
+   transcripts, and the cut is matched by host. Move that comment to the `stranded` reason
+   rather than deleting it.
 
 **No `lost` value.** An earlier draft had one for "open with no reason established", and no
 case produces it: a call with none of the five reasons above still has `End == nil`, which
@@ -996,6 +1085,7 @@ its frequency — but the *rate* is not a constant to design against.
 | T32 | **`endReason: "background"`** now, marking the undercount per call; a job record later. A consumer must not add job time to `durationMs` totals, since a backgrounded command overlaps later calls. |
 | §7.1b | **Cortex specifies no sandbox-side record.** It guarantees stable join keys (T34) and a consumer joins its own host's records. |
 | §3.3 / T3 | **Banding is the analyzer's policy.** The export carries raw timings; the spec names no bands, so the naming collision is not the export's to settle. |
+| T31 / §4.4a | **The pairing decides `stranded`**, and `endStrandedTools` is removed. The rejected alternative was to apply the cut in the export, over the records it is about to write. §6 settled the same question one level up, for the same reason: §2.2's closing cases must not exist twice. `stranded` is the fifth such case, and the one where a second copy is hardest to keep in step, because it overrides `result` and `background` rather than filling a gap. The export also cannot apply the cut: it holds no `Hosts` and no agent tree, so it has nothing to compute a failed dial from. §4.4a's implementation note carries the six consequences, one of which — `stranded` beating `abandoned` — is a deliberate behaviour change that needs its own test. Decided 2026-12-03; the work is #2046. |
 
 ### 10.2 Still open
 
@@ -1004,16 +1094,20 @@ its frequency — but the *rate* is not a constant to design against.
 | §7.1a | Whether to quantify the approval-wait error against local Claude Code transcripts before publishing any density figure. Author's view: yes, and it is cheap. |
 | T32 | Whether the job record gets specified in this cycle or a later one. The undercount is marked either way. |
 | §7.1b | Whether an optional client-stated execution site is worth a field, for a client that knows where its tools ran. Not a proxy-side inference under any circumstance. |
-| T31 / §4.4a | **Where the stranding cut runs** — carry the host-failure times into the pairing, or apply the cut in the export over the records it is about to write. Author leans the former, for §6's reason: a closing case that exists twice drifts. Tracked as #2046 so it does not block the record. |
 
-**T31 is the one requirement in T28–T37 that is NOT ready to implement** (T32's open row is the
-job record it deliberately defers, not an unimplementable requirement), and §10.2's row says
-why: `stranded` is specified, but where its cut runs is not, and the pairing package cannot see
-the case at all today. Everything else is settled — §6 Option A, T10a/T11/T11a's hashing,
-T20's per-item switch, §6.4's marker record — and T28–T30 and T32–T37, T32a included, are
-normative.
+**Every requirement in T28–T37 is now ready to implement.** T31 was the last one that was not,
+because `stranded` was specified while the place its cut runs was not. §10.1 now records that
+place, so T31 is normative and implementable: the pairing decides the reason, and §4.4a's
+implementation note states what that needs. T32's open row is the job record it defers, not an
+unimplementable requirement. Everything else was already settled — §6 Option A, T10a/T11/T11a's
+hashing, T20's per-item switch, §6.4's marker record — and T28–T30 and T32–T37, T32a included,
+are normative.
 
-**Interim behaviour, until T31's route is decided:** the pairing has no stranding pass, so a
+**A decided route is not merged code.** The interim behaviour below describes what the export
+ships today and stays accurate until #2046 merges. The embargo at the end of this section holds
+until then.
+
+**Interim behaviour, until #2046 merges:** the pairing has no stranding pass, so a
 stranded call exports as whichever of its other cases applies — and there are three, not one.
 `closeCalls` checks for a result before every no-result reason ("a result wins over every
 no-result reason"), and a failed dial is a CONNECT with no `Inference`, which `pairCalls` skips,
@@ -1029,6 +1123,7 @@ The first is the dangerous one for a tier table, because it inflates the tail ra
 shrinking it. A closed laptop lid strands the long call rather than the short one, so all three
 errors land in the heavy tail — the part §3.3's bands and any density figure turn on — one
 inflating it, one dropping a duration from it, and one hiding the call entirely.
-Do not publish a tier table from `toolCall` records until this is closed.
+Do not publish a tier table from `toolCall` records until #2046 merges. Deciding the route does
+not lift this: all three errors above are still in the export today.
 
 Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>
