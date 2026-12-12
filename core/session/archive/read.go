@@ -115,7 +115,11 @@ func (a *Archive) Capture(id string, seq uint64) (*model.RequestCapture, bool, e
 	if !ok {
 		return nil, false, nil
 	}
-	c, err := readCapture(path, seq)
+	return captureResult(readCapture(path, seq))
+}
+
+// captureResult is Capture's answer for readCapture's: a segment gone (pruned) holds nothing.
+func captureResult(c *model.RequestCapture, err error) (*model.RequestCapture, bool, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}

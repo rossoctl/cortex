@@ -40,7 +40,7 @@ func readSegment(path string, fn func(e *model.SessionEvent) bool) (truncated bo
 // and does not even decode them: a read that does not rebuild a body holds no blocks.
 func readRecords(path string, want map[string]struct{}, blocks map[string]string,
 	fn func(e *model.SessionEvent, c json.RawMessage) bool) (truncated bool, err error) {
-	return readRecordsWith(path, want, blocks, nil, fn)
+	return recordReader(path, want, blocks, nil, fn)
 }
 
 // readRecordsWith is readRecords that also hands onBlock each block record, in file order, when
