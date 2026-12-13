@@ -299,12 +299,30 @@ func readCapture(path string, seq uint64) (*model.RequestCapture, error) {
 	}); err != nil || raw == nil {
 		return nil, err
 	}
+	f, want, err := captureRecOf(raw)
+	if err != nil {
+		return nil, err
+	}
+	blocks := map[string]string{}
+	if len(want) > 0 {
+		if _, err := readRecords(path, want, blocks, func(e *model.SessionEvent, _ json.RawMessage) bool {
+			return e.Seq < seq
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return f.rebuild(blocks)
+}
+
+// captureRecOf decodes an event's capture record, and names the blocks its bodies are rebuilt
+// from.
+func captureRecOf(raw json.RawMessage) (*captureRec, map[string]struct{}, error) {
 	var f captureRec
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("archive: capture record: %w", err)
+		return nil, nil, fmt.Errorf("archive: capture record: %w", err)
 	}
 	if f.O == nil && f.R == nil {
-		return nil, errors.New("archive: capture record has no body")
+		return nil, nil, errors.New("archive: capture record has no body")
 	}
 	want := map[string]struct{}{}
 	if f.R != nil {
@@ -321,14 +339,12 @@ func readCapture(path string, seq uint64) (*model.RequestCapture, error) {
 			}
 		}
 	}
-	blocks := map[string]string{}
-	if len(want) > 0 {
-		if _, err := readRecords(path, want, blocks, func(e *model.SessionEvent, _ json.RawMessage) bool {
-			return e.Seq < seq
-		}); err != nil {
-			return nil, err
-		}
-	}
+	return &f, want, nil
+}
+
+// rebuild is the capture f records, its bodies rebuilt from blocks and checked against their
+// hashes.
+func (f *captureRec) rebuild(blocks map[string]string) (*model.RequestCapture, error) {
 	if r := f.R; r != nil {
 		body := []byte(blocks[r.B])
 		sum := sha256.Sum256(body)

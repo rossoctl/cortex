@@ -65,7 +65,9 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		sl, err := scanSession(ctx, a, id, f, lab, a.Capture)
+		sl, err := scanSession(ctx, a, id, f, lab, func(id string, seqs []uint64) captureFunc {
+			return sessionCaptures(a, id, seqs)
+		})
 		if err != nil {
 			return res, err
 		}
@@ -76,9 +78,10 @@ func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error)
 
 // scanSession labels one session's model calls as buildLine does, without building lines. It
 // stops with ctx's error when ctx ends: while reading the events, before each capture read, and
-// before it returns. It reads the captures with capture (a.Capture; a test counts the reads).
+// before it returns. It reads the captures with what open returns, planned with every event it
+// may read the capture of (sessionCaptures; a test counts the reads).
 func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, lab *labeler,
-	capture func(id string, seq uint64) (*model.RequestCapture, bool, error)) (SessionLabels, error) {
+	open func(id string, seqs []uint64) captureFunc) (SessionLabels, error) {
 	events, truncated, err := a.Newest(ctx, id, f.Since, maxEvents)
 	if err != nil {
 		return SessionLabels{}, err
@@ -93,6 +96,10 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 		return int(x.Seq) - int(y.Seq)
 	})
 	responses := responsesByRequest(events, toolpair.Calls(events, toolpair.Options{}).Turns)
+	var capture captureFunc
+	if lab.markers != nil || lab.clients != nil {
+		capture = open(id, captureSeqs(events, responses))
+	}
 	labels := map[string]bool{}
 	var out SessionLabels
 	for i := range events {
@@ -117,7 +124,7 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 			// The recorded host, as Write labels it: before the content, which may be missing.
 			lab.host(sessionexport.FromEvent(req, id).Host, labels)
 		}
-		rq, ok, err := capture(id, req.Seq)
+		rq, ok, err := capture(req.Seq)
 		if err != nil || !ok || rq == nil {
 			continue // no content to check: Write marks such a line missing
 		}
@@ -135,7 +142,7 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 		}
 		r := rq.Response
 		if resp := responses[req.Seq]; resp != nil {
-			if rc, ok, err := capture(id, resp.Seq); err == nil && ok && rc != nil && rc.Response != nil {
+			if rc, ok, err := capture(resp.Seq); err == nil && ok && rc != nil && rc.Response != nil {
 				r = rc.Response
 			}
 		}

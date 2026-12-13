@@ -127,11 +127,14 @@ func TestScan_EndsAfterACaptureRead(t *testing.T) {
 	for k := 0; k <= 2; k++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		reads := 0
-		read := func(id string, seq uint64) (*model.RequestCapture, bool, error) {
-			if reads++; reads == k {
-				cancel()
+		read := func(id string, seqs []uint64) captureFunc {
+			c := a.Captures(id, seqs)
+			return func(seq uint64) (*model.RequestCapture, bool, error) {
+				if reads++; reads == k {
+					cancel()
+				}
+				return c.Capture(seq)
 			}
-			return a.Capture(id, seq)
 		}
 		_, err := scanSession(ctx, a, sessA, f, lab, read)
 		cancel()
