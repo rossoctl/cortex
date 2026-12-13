@@ -478,6 +478,68 @@ func TestCaptures_ReadsAgainAfterABlockPassFails(t *testing.T) {
 	}
 }
 
+// A block pass that ends early with no error (readRecordsWith reports most read errors as a torn
+// tail) puts in no chunk an event it did not reach: that one is read alone, as Capture reads it.
+// From the review of #2491: it was rebuilt without the blocks past the cut, and answered with a
+// hash mismatch, which an export marks missing; and a reload of its chunk kept blocks unbudgeted.
+func TestCaptures_ReadsAloneWhatAShortBlockPassMissed(t *testing.T) {
+	ev := func(seq int, v string) (string, string) {
+		h := hashOf(v)
+		body := `{"x":"` + v + `"}`
+		return fmt.Sprintf(`{"k":"b","h":%q,"v":%q}`, h, `"`+v+`"`),
+			fmt.Sprintf(`{"k":"e","e":{"seq":%d,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"},"f":{"o":{"s":%q,"p":["{\"x\":",%q,"}"]}}}`,
+				seq, sha(body), h)
+	}
+	b1, e1 := ev(1, strings.Repeat("the first call's block, cut out of its body ", 2))
+	b2, e2 := ev(2, strings.Repeat("the second call's block, cut out of its body ", 2))
+	path := zstdFile(t, 1<<20, b1, e1, b2, e2)
+	inner := recordReader
+	defer func() { recordReader = inner }()
+	calls, cut := 0, 0
+	recordReader = func(p string, want map[string]struct{}, blocks map[string]string, onBlock func(*record),
+		fn func(*model.SessionEvent, json.RawMessage) bool) (bool, error) {
+		if calls++; calls != 2 || onBlock == nil {
+			return inner(p, want, blocks, onBlock, fn)
+		}
+		// The first block pass: a read that fails after the first event, reported as a torn tail.
+		cut++
+		seen := false
+		inner(p, want, blocks, func(rec *record) {
+			if !seen {
+				onBlock(rec)
+			}
+		}, func(e *model.SessionEvent, c json.RawMessage) bool {
+			if seen {
+				return false
+			}
+			seen = true
+			return fn(e, c)
+		})
+		return true, nil
+	}
+	seqs := []uint64{1, 2}
+	cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
+	s := cs.segs[path]
+	for _, seq := range seqs {
+		got, gotErr := cs.read(s, seq)
+		want, wantErr := readCapture(path, seq)
+		sameCapture(t, fmt.Sprintf("seq %d", seq), got, want, true, true, gotErr, wantErr)
+		if wantErr != nil || want == nil {
+			t.Fatalf("seq %d: readCapture gave %v, %v: the fixture is wrong", seq, want != nil, wantErr)
+		}
+	}
+	if cut != 1 {
+		t.Fatalf("%d short block passes, want 1", cut)
+	}
+	for k, chunk := range s.chunks {
+		for _, m := range chunk {
+			if m.seq == 2 {
+				t.Errorf("chunk %d holds seq 2, which its pass did not reach", k)
+			}
+		}
+	}
+}
+
 // A seq the first pass did not reach is read as Capture reads it, each time: the open segment may
 // hold it by then. From the hostile review: it was answered "none" for the life of the Captures.
 func TestCaptures_ReadsASeqWrittenAfterTheFirstPass(t *testing.T) {

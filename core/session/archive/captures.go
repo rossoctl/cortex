@@ -2,6 +2,7 @@ package archive
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/rossoctl/cortex/core/model"
@@ -12,13 +13,16 @@ import (
 // passes it. A var so a test can make it small.
 var captureBudget = 64 << 20
 
+// errPassEnded marks a cand a block pass ended before, at the segment's end or a short read.
+var errPassEnded = errors.New("archive: the block pass ended before this event")
+
 // recordReader reads a segment's records (readRecordsWith). A var so a test can count the reads.
 var recordReader = readRecordsWith
 
 // Captures reads the captures of a set of one session's events, each segment twice for all of
-// them (more when its records or blocks pass the budget), where Capture reads it twice for each: an
-// export reads every model call's request and response, so a session of n calls in one segment
-// cost 4n reads of that segment, each from its start.
+// them (more when its records or blocks pass the budget), where Capture reads it twice for
+// each: an export reads every model call's request and response, so a session of n calls in
+// one segment cost 4n reads of that segment, each from its start.
 //
 // THE SAME TWO PASSES AS readCapture, over a segment instead of an event. The first finds the
 // capture records of the planned events from the one asked for on, and stops when it holds
@@ -28,7 +32,8 @@ var recordReader = readRecordsWith
 // the window starts a new one, from it. An export asks for the events in about the order they
 // were written, so it reads each window and chunk once. In any order, an event costs no more
 // reads than Capture's two: a first pass and a block pass when it starts a window, one block
-// pass at most when it starts a chunk, none when its chunk is held.
+// pass at most when it starts a chunk, none when its chunk is held. Except after a block pass
+// that ended early: each event it did not reach is then read alone, by Capture's two reads.
 //
 // THE SAME ANSWER AS Capture, for each event: the record of the first event at or past the seq,
 // and each block as it was last written before that event. A capture is rebuilt when it is
@@ -41,12 +46,15 @@ var recordReader = readRecordsWith
 //
 // A seq not planned, or one whose segment changed since (a lookup whose answer moved when the
 // open segment closed), is read by Capture's path, alone. So is one already handed out, or one
-// whose block pass failed (a failed read may not fail again). A seq the first pass just ended
+// a block pass ended before, by an error or a short read (a failed read may not fail again,
+// and a chunk holds only events a pass reached). A seq the first pass just ended
 // before (the end of the segment, or an error) is answered as Capture's first pass would answer
 // it then; asked again, it starts a new window, so a segment that grew meanwhile is read again.
 // What the window found is kept while it is held, as Capture would find it again in an
-// append-only segment: a segment pruned meanwhile still answers from it. Not safe for
-// concurrent use.
+// append-only segment: a segment pruned meanwhile still answers from it, and so does one
+// deleted and written again at the same path (the same session and opening second) while
+// the window is held; an export of that session then reads a walk already gone too. Not safe
+// for concurrent use.
 type Captures struct {
 	a    *Archive
 	id   string
@@ -84,7 +92,7 @@ type capTarget struct {
 
 	answered bool // handed out once, and let go (answer)
 
-	passErr error // the error of the pass that last read its blocks, when that pass ended first
+	passErr error // the last block pass to look for it ended first: its error, or errPassEnded
 }
 
 // blockOcc is a block as written at one place: after pos of the segment's events.
@@ -161,8 +169,12 @@ func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, erro
 	if t.done {
 		return t.res, t.err
 	}
-	if t.chunk < 0 {
+	if t.chunk < 0 && t.passErr == nil {
 		s.discover(t)
+	}
+	if t.chunk < 0 {
+		// A block pass ended before reaching it: read it alone, as Capture would, each time.
+		return readCapture(s.path, seq)
 	}
 	if s.loaded != t.chunk {
 		s.reload(t.chunk)
@@ -225,8 +237,9 @@ func (s *segCaptures) plan(seq uint64, raw json.RawMessage) {
 }
 
 // discover reads the blocks of a new chunk of s that starts at t: the events left from t on, until
-// the blocks read pass captureBudget. t is always in it, as a pass returns its first cand, so an
-// event costs one pass at most, where Capture reads its segment twice for each.
+// the blocks read pass captureBudget. t is in it unless the pass ended before t, as a pass that
+// stops has reached its first cand, so an event costs one pass at most, where Capture reads its
+// segment twice for each. A t the pass ended before is read alone (read).
 func (s *segCaptures) discover(t *capTarget) {
 	i := slices.Index(s.rest, t)
 	members := slices.Clone(s.pass(s.rest[i:], true))
@@ -235,7 +248,8 @@ func (s *segCaptures) discover(t *capTarget) {
 		m.chunk = k
 	}
 	s.chunks = append(s.chunks, members)
-	s.rest = slices.Delete(s.rest, i, i+len(members))
+	// The pass's members, and the ones it ended before, which are read alone from now on.
+	s.rest = slices.DeleteFunc(s.rest, func(t *capTarget) bool { return t.chunk >= 0 || t.passErr != nil })
 	s.loaded = k
 }
 
@@ -255,8 +269,9 @@ func (s *segCaptures) drop() {
 }
 
 // pass reads the blocks cands (in seq order) name, as readCapture's second pass does for one, and
-// returns the cands whose blocks it read: each one it reached, and when it ended before the last
-// one, every one left. A cand is reached, as readCapture's second pass stops, at the first event
+// returns the cands it reached. When it ended at the segment's end or a failed read, it sets the
+// passErr of each cand it did not reach (only the first, when only its blocks were kept). A cand
+// is reached, as readCapture's second pass stops, at the first event
 // numbered at or past its seq: by seq and not by place, since this pass decodes the lines that
 // look like blocks and the first pass skipped them, so the two can see different events.
 //
@@ -331,20 +346,21 @@ func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 		return true
 	})
 	if !stopped {
-		// The segment ended first, or its read failed: what is left is rebuilt from what was read,
-		// as readCapture's pass that ended there would. Only the first, when only its blocks were
-		// kept.
+		// The segment ended first, or its read failed. readRecordsWith reports most read errors as
+		// a torn tail, with no error, and a read that failed once may not fail again. So a cand
+		// not reached is in no chunk, and is read alone with Capture's path, each time it is asked
+		// for (from the review of #2491). When only the first cand's blocks were kept, the others
+		// were not looked for, and a later pass reads them.
 		last := len(cands)
-		switch {
-		case full:
-			last = next
-		case only:
+		if only {
 			last = max(next, 1)
 		}
 		for _, t := range cands[next:last] {
-			t.stop, t.passErr = ord, err
+			t.passErr = err
+			if t.passErr == nil {
+				t.passErr = errPassEnded
+			}
 		}
-		next = last
 	}
 	members := cands[:next]
 	keep := map[string]struct{}{}
