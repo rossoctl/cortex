@@ -102,13 +102,26 @@ func sameCapture(t *testing.T, what string, got, want *model.RequestCapture, got
 	}
 }
 
-// orders are the orders a test asks for seqs in: as written, newest first, and shuffled.
+// orders are the orders a test asks for seqs in: as written, newest first, shuffled, all of them
+// twice, each twice in a row, and from both ends inward, which goes back and forth between the
+// oldest segment and the newest on every ask.
 func orders(seqs []uint64) map[string][]uint64 {
 	rev := slices.Clone(seqs)
 	slices.Reverse(rev)
 	mixed := slices.Clone(seqs)
 	rand.New(rand.NewSource(7)).Shuffle(len(mixed), func(i, j int) { mixed[i], mixed[j] = mixed[j], mixed[i] })
-	return map[string][]uint64{"in order": seqs, "newest first": rev, "shuffled": mixed}
+	var doubled, inward []uint64
+	for _, s := range seqs {
+		doubled = append(doubled, s, s)
+	}
+	for i, j := 0, len(seqs)-1; i <= j; i, j = i+1, j-1 {
+		inward = append(inward, seqs[i])
+		if i != j {
+			inward = append(inward, seqs[j])
+		}
+	}
+	return map[string][]uint64{"in order": seqs, "newest first": rev, "shuffled": mixed,
+		"all twice": slices.Concat(seqs, seqs), "each twice": doubled, "back and forth": inward}
 }
 
 // THE POINT: Captures answers each event as Capture does, byte for byte, whatever the order it is
@@ -223,8 +236,10 @@ func countReads(t *testing.T) *int {
 
 // Captures reads each segment twice for all its events, where Capture reads it twice for each
 // event with a capture: a session of n calls in one segment cost 4n reads of it, each from its
-// start. With a budget
-// that cuts chunks, it reads more, but never more than Capture, in any order.
+// start. With a budget that cuts windows and chunks it reads more, but never more than Capture
+// for the same asks, in any order: re-asks, back and forth between segments, and a seq the open
+// segment does not hold yet. From the review of #2491: a seq not reached, then another
+// segment, then back, read once more than Capture.
 func TestCaptures_ReadsEachSegmentOnceForAllItsEvents(t *testing.T) {
 	a, seqs := capturedSession(t, true)
 	reads := countReads(t)
@@ -243,17 +258,100 @@ func TestCaptures_ReadsEachSegmentOnceForAllItsEvents(t *testing.T) {
 	if old < len(seqs) {
 		t.Fatalf("Capture read %d segments for %d seqs: the test needs it to read them again and again", old, len(seqs))
 	}
-	defer func(n int) { captureBudget = n }(captureBudget)
-	captureBudget = 1
-	for name, order := range orders(seqs) {
-		*reads = 0
-		c := a.Captures("s", seqs)
-		for _, seq := range order {
-			c.Capture(seq)
+	for _, closed := range []bool{true, false} {
+		a, seqs := capturedSession(t, closed)
+		absent := seqs[len(seqs)-1]
+		asks := orders(seqs)
+		asks["absent, another segment, back"] = []uint64{absent, seqs[0], seqs[len(seqs)-2]}
+		for _, budget := range []int{captureBudget, 4 << 10, 1} {
+			for name, order := range asks {
+				func() {
+					defer func(n int) { captureBudget = n }(captureBudget)
+					captureBudget = budget
+					*reads = 0
+					for _, seq := range order {
+						a.Capture("s", seq)
+					}
+					want := *reads
+					*reads = 0
+					c := a.Captures("s", seqs)
+					for _, seq := range order {
+						c.Capture(seq)
+					}
+					if *reads > want {
+						t.Errorf("closed %v, budget %d, %s: %d reads, more than Capture's %d", closed, budget, name, *reads, want)
+					}
+				}()
+			}
 		}
-		if *reads > old {
-			t.Errorf("%s with chunks of one: %d reads, more than Capture's %d", name, *reads, old)
+	}
+}
+
+// Over a long segment, a window holds at most captureBudget bytes of capture records and one
+// record more, and a pass at most the budget, one block and one capture's blocks, while every
+// answer stays Capture's. From the review of #2491: a segment's records were all held at once,
+// a few strings for each block of each request, so they grew with calls times context, past
+// the budget.
+func TestCaptures_HoldsTheBudgetOverALongSegment(t *testing.T) {
+	block := func(i int) string {
+		return fmt.Sprintf("message %d of a long conversation %s", i, strings.Repeat("w", 40))
+	}
+	var lines []string
+	var seqs []uint64
+	largestRec, largestCapture, records := 0, 0, 0
+	for call := range 120 {
+		// Call n's request holds every message so far: its record names call+1 blocks, as an
+		// agent's context grows, and only the newest block is new.
+		lines = append(lines, fmt.Sprintf(`{"k":"b","h":%q,"v":%q}`, hashOf(block(call)), `"`+block(call)+`"`))
+		p := []string{"["}
+		body := "["
+		size := 0
+		for i := 0; i <= call; i++ {
+			if i > 0 {
+				p = append(p, ",")
+				body += ","
+			}
+			p = append(p, hashOf(block(i)))
+			body += `"` + block(i) + `"`
+			size += len(block(i)) + 2
 		}
+		p = append(p, "]")
+		body += "]"
+		pj, _ := json.Marshal(p)
+		f := fmt.Sprintf(`{"o":{"s":%q,"p":%s}}`, sha(body), pj)
+		lines = append(lines, fmt.Sprintf(`{"k":"e","e":{"seq":%d,"at":"2026-10-01T00:00:00Z","direction":"outbound","phase":"request"},"f":%s}`, call+1, f))
+		seqs = append(seqs, uint64(call+1))
+		largestRec, largestCapture = max(largestRec, len(f)), max(largestCapture, size)
+		records += len(f)
+	}
+	path := zstdFile(t, 1<<20, lines...)
+	all := orders(seqs)
+	for _, budget := range []int{4 << 10, 32 << 10} {
+		for _, name := range []string{"in order", "shuffled", "back and forth"} {
+			order := all[name]
+			func() {
+				defer func(n int) { captureBudget = n }(captureBudget)
+				captureBudget = budget
+				cs := &Captures{segs: map[string]*segCaptures{path: {path: path, seqs: seqs, loaded: -1}}}
+				s := cs.segs[path]
+				for _, seq := range order {
+					got, gotErr := cs.read(s, seq)
+					want, wantErr := readCapture(path, seq)
+					sameCapture(t, fmt.Sprintf("budget %d, %s, seq %d", budget, name, seq), got, want, true, true, gotErr, wantErr)
+				}
+				if s.recPeak > budget+largestRec {
+					t.Errorf("budget %d, %s: a window held %d bytes of records, past the budget and one record (%d)",
+						budget, name, s.recPeak, budget+largestRec)
+				}
+				if s.peak > budget+2*largestCapture {
+					t.Errorf("budget %d, %s: a pass held %d bytes of blocks, past the budget, a block and a capture (%d)",
+						budget, name, s.peak, budget+2*largestCapture)
+				}
+			}()
+		}
+	}
+	if records < 4*(32<<10) {
+		t.Fatalf("the records are %d bytes: too few to need several windows at both budgets", records)
 	}
 }
 

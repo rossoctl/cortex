@@ -8,40 +8,45 @@ import (
 )
 
 // captureBudget is how many bytes of blocks a Captures holds at once, past the blocks of the one
-// capture that needs more. A var so a test can make it small.
+// capture that needs more, and how many bytes of capture records, past the one record that
+// passes it. A var so a test can make it small.
 var captureBudget = 64 << 20
 
 // recordReader reads a segment's records (readRecordsWith). A var so a test can count the reads.
 var recordReader = readRecordsWith
 
 // Captures reads the captures of a set of one session's events, each segment twice for all of
-// them (more when its blocks take several chunks), where Capture reads it twice for each: an
+// them (more when its records or blocks pass the budget), where Capture reads it twice for each: an
 // export reads every model call's request and response, so a session of n calls in one segment
 // cost 4n reads of that segment, each from its start.
 //
 // THE SAME TWO PASSES AS readCapture, over a segment instead of an event. The first finds the
-// capture records of every planned event in the segment; the second keeps the blocks they name,
-// and stops when it holds captureBudget bytes of them: the events whose blocks it has read are
-// one chunk, and a later chunk is read by a later pass. An export asks for the events in about
-// the order they were written, so it reads each chunk once; one that asks in another order reads
-// a chunk again, never more often than Capture would.
+// capture records of the planned events from the one asked for on, and stops when it holds
+// captureBudget bytes of them: those events are the window. The second keeps the blocks the
+// window's records name, and stops when it holds captureBudget bytes of them: the events whose
+// blocks it has read are one chunk, and a later chunk is read by a later pass. An event outside
+// the window starts a new one, from it. An export asks for the events in about the order they
+// were written, so it reads each window and chunk once. In any order, an event costs no more
+// reads than Capture's two: a first pass and a block pass when it starts a window, one block
+// pass at most when it starts a chunk, none when its chunk is held.
 //
 // THE SAME ANSWER AS Capture, for each event: the record of the first event at or past the seq,
 // and each block as it was last written before that event. A capture is rebuilt when it is
 // asked for, not kept, so a chunk holds blocks, which an export's calls share, and not bodies,
 // which repeat them.
 //
-// WHAT IT HOLDS: one segment's at a time. Of its blocks, captureBudget bytes, one block and one
-// capture's at most; and the capture records of its planned events not yet asked for, a few
-// strings for each block of a request, let go as each is handed out. An event asked for again,
-// or one of a segment it has moved on from, is read alone, as Capture reads it.
+// WHAT IT HOLDS: one window of one segment at a time. Of its blocks, captureBudget bytes, one
+// block and one capture's at most; of its capture records, captureBudget bytes and one record,
+// each let go as its capture is handed out. Moving to another segment lets the last one's go.
 //
-// A seq not planned, one whose segment changed since (a lookup whose answer moved when the open
-// segment closed), or one the first pass ended before (the open segment may hold it by now, or a
-// failed read may not fail again), is read by Capture's path, alone, each time it is asked for.
-// What a pass found is kept, as Capture would find it again in an append-only segment, until the
-// Captures is dropped: a segment pruned meanwhile still answers from it. Not safe for concurrent
-// use.
+// A seq not planned, or one whose segment changed since (a lookup whose answer moved when the
+// open segment closed), is read by Capture's path, alone. So is one already handed out, or one
+// whose block pass failed (a failed read may not fail again). A seq the first pass just ended
+// before (the end of the segment, or an error) is answered as Capture's first pass would answer
+// it then; asked again, it starts a new window, so a segment that grew meanwhile is read again.
+// What the window found is kept while it is held, as Capture would find it again in an
+// append-only segment: a segment pruned meanwhile still answers from it. Not safe for
+// concurrent use.
 type Captures struct {
 	a    *Archive
 	id   string
@@ -53,10 +58,11 @@ type Captures struct {
 type segCaptures struct {
 	path    string
 	seqs    []uint64 // planned, ascending
-	read    bool     // the first pass ran
-	dropped bool     // its records were let go (drop): its events are read alone
-	found   int      // seqs[:found] are the ones it reached an event at or past
-	peak    int      // the most bytes of blocks a pass held, for a test
+	read    bool     // a window is held: seqs[lo:hi], the ones its first pass reached
+	lo, hi  int
+	err     error // the error the window's first pass ended with, if one did
+	peak    int   // the most bytes of blocks a pass held, for a test
+	recPeak int   // the most bytes of capture records a window held, for a test
 	targets map[uint64]*capTarget
 	rest    []*capTarget   // to read blocks for, in no chunk yet, in file order
 	chunks  [][]*capTarget // found so far
@@ -127,24 +133,21 @@ func (c *Captures) Capture(seq uint64) (*model.RequestCapture, bool, error) {
 
 // read is readCapture of seq, a planned event of s.
 func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, error) {
-	if s.dropped {
-		// Its records were let go when another segment was read: read it alone, as Capture does,
-		// rather than plan the segment again for each switch back.
-		return readCapture(s.path, seq)
-	}
 	if c.cur != s {
 		if c.cur != nil {
 			c.cur.drop()
 		}
 		c.cur = s
 	}
-	if !s.read {
-		s.firstPass()
-	}
-	if _, found := slices.BinarySearch(s.seqs[:s.found], seq); !found {
-		// The first pass ended before an event at or past seq: the open segment may hold it by
-		// now, or a read that failed may not fail again. Read it as Capture does, alone, each time.
-		return readCapture(s.path, seq)
+	j, _ := slices.BinarySearch(s.seqs, seq)
+	if !s.read || j < s.lo || j >= s.hi {
+		s.drop()
+		s.firstPass(j)
+		if j >= s.hi {
+			// The pass just made ended before an event at or past seq, at the segment's end or an
+			// error: what readCapture's first pass, which this one was for seq, answers.
+			return nil, s.err
+		}
 	}
 	t := s.targets[seq]
 	if t == nil {
@@ -179,25 +182,28 @@ func (t *capTarget) answer() {
 	t.rec, t.want, t.res, t.err = nil, nil, nil, nil
 }
 
-// firstPass finds the capture record of each planned event of s, as readCapture's first pass
-// does for one: at the first event, in file order, numbered at or past it.
-func (s *segCaptures) firstPass() {
-	s.read = true
+// firstPass makes the window of s that starts at seqs[i]: it finds the capture record of each
+// planned event from there on, as readCapture's first pass does for one (at the first event, in
+// file order, numbered at or past it), until the records it holds pass captureBudget bytes. A
+// record is decoded as it is met, so the pass holds no raw record past its event. An error ends
+// the pass as the end of the segment does: readCapture's first pass for a seq reached before it
+// never met it, and one not reached is answered with it.
+func (s *segCaptures) firstPass(i int) {
+	s.read, s.lo = true, i
 	s.targets = map[uint64]*capTarget{}
-	next := 0
-	// An error ends the pass as the end of the segment does: the seqs it did not reach are read
-	// alone (read), and readCapture's first pass for a seq it reached never met the error. A
-	// record is decoded as it is met, so the pass holds no raw record past its event.
-	recordReader(s.path, nil, nil, nil, func(e *model.SessionEvent, f json.RawMessage) bool {
+	next, held := i, 0
+	_, s.err = recordReader(s.path, nil, nil, nil, func(e *model.SessionEvent, f json.RawMessage) bool {
 		for next < len(s.seqs) && s.seqs[next] <= e.Seq {
 			if s.seqs[next] == e.Seq && f != nil {
 				s.plan(e.Seq, f)
+				held += len(f)
+				s.recPeak = max(s.recPeak, held)
 			}
 			next++
 		}
-		return next < len(s.seqs)
+		return next < len(s.seqs) && held <= captureBudget
 	})
-	s.found = next
+	s.hi = next
 	// s.rest is in seq order, the order a pass reaches the events in.
 }
 
@@ -239,13 +245,11 @@ func (s *segCaptures) reload(k int) {
 	s.loaded = k
 }
 
-// drop lets go of all s holds: its blocks, and the records of its events, so a Captures holds
-// one segment's at a time (from the review of #2491: each segment's records stayed until the
-// Captures was dropped). An event of s asked for after that is read alone, as Capture reads it:
-// an export reads its segments one after another, and a caller that switches back and forth
-// costs no more than Capture.
+// drop lets go of the window s holds: its records and its blocks, so a Captures holds one window
+// of one segment at a time (from the review of #2491: every segment's records stayed until the
+// Captures was dropped). An event of s asked for after that starts a new window.
 func (s *segCaptures) drop() {
-	s.dropped = true
+	s.read, s.lo, s.hi, s.err = false, 0, 0, nil
 	s.targets, s.rest, s.chunks = nil, nil, nil
 	s.blocks, s.loaded = nil, -1
 }
