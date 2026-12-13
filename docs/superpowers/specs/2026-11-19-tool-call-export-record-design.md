@@ -155,7 +155,7 @@ the calls whose timing is least trustworthy. The background fact now has its own
 **Eleventh revision**, recording a decision rather than correcting an error. T31's stranding
 route was the spec's last open requirement, and §10.2 held it as a choice between the pairing
 and the export. The pairing decides `stranded`; §10.1 holds the decision and the reason, and
-§4.4a's implementation note holds its seven consequences. One of them changes the route's cost:
+§4.4a's implementation note holds its eight consequences. One of them changes the route's cost:
 the export calls `toolpair.Calls` with an empty `Options` and holds no `Hosts` and no agent
 tree, so an `Options` field cannot carry the failed dials to it. The pairing derives them from
 the events it already walks. T31 is now normative. The §10.2 tier-table embargo stays in force,
@@ -180,12 +180,22 @@ the strand search, so an abandoned call is cut at the first unrecovered dial at 
 probed at 83 minutes for a main-agent `Bash` and 50 minutes for a finished subagent cut by
 another agent's one-second blip. Meanwhile the row-2 call stays `abandoned`, because its
 successful re-ask counts as recovery. The reversal therefore needs a bound: the agent's first
-ask after the call started, used for the dial search and the recovery check, which closes row 2
-and leaves the two overcounting cases `abandoned`. `toolpair`'s `lastAsk` is the latest ask, not
-this one, so the bound needs its own per-call value. Round two also added that both sides of the
-dial's host comparison need `HostKey` normalisation, and a seventh consequence: `backgrounded`
-must stop being derived from the reason in the same PR, or T32a's fact disappears for a call
-that is both stranded and backgrounded.
+**answerable** ask after the call started, used for the dial search and the recovery check,
+which closes row 2 and leaves the two overcounting cases `abandoned`. Round two also added that
+both sides of the dial's host comparison need `HostKey` normalisation, and a seventh
+consequence: `backgrounded` must stop being derived from the reason in the same PR, or T32a's
+fact disappears for a call that is both stranded and backgrounded.
+
+Round three fixed one word in that bound, and it is the word the fix depends on. "First ask"
+read literally means the first request of any kind, and a tool-less side call is one: Bob's
+security classifier asks in the same agent after every tool call, so the bound would land a
+second after the call started and row 2 would stay open for Bob while closing for Claude Code.
+The bound is the first ask that could **carry the result** — the `canAnswer` test that advances
+`lastAsk` and proves the call abandoned in the first place. Item 4's job cut deliberately does
+*not* use that test, so the two rules now say so explicitly, and the case table gains a
+tool-less-side-call row. Round three also recorded that the job cut keeps its recovery check,
+and that `lostFor` returning false for a stranded call makes agentop's tool row read `ok` where
+it reads `lost` today — the timeline's resultless fact needs its own carrier.
 
 **Code references name symbols, not line numbers.** Every `agents.go:NNN` pin in the first
 four revisions was correct when written and wrong a day later: #2041 moves all of them into
@@ -773,7 +783,7 @@ do today — `core/session/toolpair` was extracted from `buildAgents` only, and
 than kept as a second copy of the rule. The export keeps calling `toolpair.Calls` and gets the
 reason without adding a pass of its own.
 
-Seven things follow for whoever implements it, each one checked against the code. Item 2 is the
+Eight things follow for whoever implements it, each one checked against the code. Item 2 is the
 one that changes behaviour; the rest are plumbing the rule already depends on:
 
 1. **The pairing derives the failed dials from its own events.** An `Options` field cannot
@@ -815,26 +825,40 @@ one that changes behaviour; the rest are plumbing the rule already depends on:
    the gate and leave the search unbounded, and the heavy tail gains exactly the error the
    embargo exists for:
 
-   | Case | Unbounded | Bounded by the first ask |
+   | Case | Unbounded | Bounded by the first answerable ask |
    |---|---|---|
    | Main agent asks for `Bash` at 0 s, moves on at 10 s, session ends on an unrecovered dial at 5000 s | `stranded`, end 5000 s — an 83-minute `Bash` | `abandoned`: no dial before the re-ask |
    | Dial fails at 300 s while the tool runs; the agent re-asks at 600 s without the result, and that ask succeeds | **still `abandoned`** — the re-ask counts as recovery | `stranded` at 300 s |
    | A subagent abandons a `Bash` at 10 s and returns; the main agent has a 1-second blip at 3000 s | `stranded`, end 3000 s — 50 minutes from another agent's blip | `abandoned`: no dial before the re-ask |
+   | Bob: `execute_command` at 1 s, a tool-less classifier ask at 2 s, a dial fails at 300 s, and an answerable re-ask at 600 s succeeds without the result | `abandoned` under a literal "first ask" bound — `until` is 2 s, and no dial falls in (1 s, 2 s) | `stranded` at 300 s |
 
    So **bound an abandoned call the way a result bounds a call that got one**: use the agent's
-   **first ask after the call's start** as the `until` for the dial search and for the recovery
-   check. That closes row 2 — the middle case becomes `stranded` at the dial, because the
-   re-ask at 600 s is not a success *before* 600 s — and leaves the other two `abandoned`,
-   which is what they are.
+   **first ANSWERABLE ask after the call's start** as the `until` for the dial search and for
+   the recovery check. Answerable is the `canAnswer` test — the request offers tools
+   (`len(inf.Tools) > 0 || inf.ToolCount > 0 || c.req.Imported()`) — which is the same test that
+   advances `lastAsk` and therefore the same one that proved the call `abandoned`.
 
-   `toolpair`'s `lastAsk` is **not** this value: it holds the agent's *latest* request, not the
-   first one after a given call started. The bound needs its own per-call value.
+   **The word "answerable" is doing the work.** A tool-less ask cannot carry a tool's result, so
+   it cannot prove abandonment and must not bound the search either. `toolpair`'s own comment
+   names the case: *"Bob's security classifier and router calls offer none, and they follow
+   every tool call"*, and `TestToolLessCallDoesNotAbandon` pins it in the same agent while the
+   command runs. Bound on the first ask of any kind and row 4 above stays `abandoned` — the
+   fix would close row 2 for Claude Code and leave it open for Bob.
+
+   Note the contrast with item 4, and do not generalise from it: the **job** cut counts every
+   turn whatever its outcome, while this bound counts only answerable asks. The two rules differ
+   on purpose.
+
+   `toolpair`'s `lastAsk` is **not** this value: it holds the agent's *latest* answerable
+   request, not the first one after a given call started. The bound needs its own per-call
+   value, computed with the same `canAnswer` test.
 
    **What the implementer must do with it.** An abandoned-and-stranded call changes from a tick
    at its start to an end at the failed dial, in the timeline as well as the export. Pin all
-   three rows of the table above, not just the one that becomes `stranded`: the two that must
-   stay `abandoned` are what stops the overcount, and `timeline_test.go` covers none of them
-   today. `ended_run` and `stopped` keep their precedence over `stranded`, because both are
+   **four** rows of the table above, not just the two that become `stranded`: the two that must
+   stay `abandoned` are what stops the overcount, and the Bob row is what stops a bound that
+   only works for clients whose every ask carries a manifest. `timeline_test.go` covers none of
+   them today. `ended_run` and `stopped` keep their precedence over `stranded`, because both are
    properties of the run rather than of the network.
 3. **Turn success and agent parentage move into the pairing with it.** The rule reads each
    agent's successful turns and walks the agent parent chain, because an agent's success counts
@@ -852,7 +876,14 @@ one that changes behaviour; the rest are plumbing the rule already depends on:
    The job cut needs each agent's **last turn start**, which is not the tool cut's input: the
    tool loop uses per-agent successful turns, while the job loop counts every turn whatever its
    outcome. `toolpair`'s `lastAsk` is also not a substitute, because `canAnswer` must hold for
-   it to advance.
+   it to advance — and note that item 2's bound uses `canAnswer` deliberately, so the two rules
+   differ rather than one being a copy of the other.
+
+   **The job cut keeps the recovery check.** It calls the same search the tool cut does, so it
+   inherits `recovered` and the ancestor rule with it: a parent with an open job whose child
+   later succeeds keeps that job open, because the child's success counts for the parent. A
+   plain "first failed dial after the agent's last turn" would close it early. Move the search,
+   not a simplified restatement of it.
    Keeping the two inputs distinct is what that test checks.
 5. **The export's `resultBytes` gate has to change in the same PR that extends `HasEnd`.**
    `toolcall.go` writes `resultBytes` when `c.ResultSeq != 0 || c.EndReason.HasEnd()`. A
@@ -870,7 +901,20 @@ one that changes behaviour; the rest are plumbing the rule already depends on:
    reason, and have the export read it. T32a has no test coverage anywhere in
    `core/sessionexport` today, which is why this went unnoticed; a call that is both stranded
    and backgrounded is the case to pin.
-7. **Keep the reason's measured basis.** `endStrandedTools`'s doc comment records why the rule
+7. **`Lost` stops meaning "no result" for a stranded call, and agentop reads it.** `lostFor` is
+   `r != "" && !r.HasEnd()`, so extending `HasEnd` makes it return **false** for `stranded` —
+   including the abandoned-and-stranded call of item 2, which never got a result. The timeline
+   row then has an end and `Lost == false`, and agentop's status cell falls through its `Lost`
+   case to `"ok"`: a call the agent gave up on would display as successful. Today that call
+   shows `lost`.
+
+   Decide where the resultless fact lives before item 2 ships. `resultSeq` already carries it on
+   the export record, so the export is fine; the gap is `timeline.Tool`, which has no reason
+   field — the same gap §4.4a's closing note defers to an agentop story. The options are to keep
+   `Lost` true for a stranded call with no result (then `Lost` no longer means "no end"), or to
+   give the span its reason and have agentop switch on that. This is the one consequence that
+   reaches outside `core`, so it needs the agentop decision rather than a spec sentence alone.
+8. **Keep the reason's measured basis.** `endStrandedTools`'s doc comment records why the rule
    has this shape: one 9-minute `Bash` drew as 8 hours before the pass existed, the dial it cuts
    at measured within a fraction of a second of the tool's real end against Claude Code's
    transcripts, and the cut is matched by host. Move that comment to the `stranded` reason
@@ -1137,7 +1181,7 @@ its frequency — but the *rate* is not a constant to design against.
 | T32 | **`endReason: "background"`** now, marking the undercount per call; a job record later. A consumer must not add job time to `durationMs` totals, since a backgrounded command overlaps later calls. |
 | §7.1b | **Cortex specifies no sandbox-side record.** It guarantees stable join keys (T34) and a consumer joins its own host's records. |
 | §3.3 / T3 | **Banding is the analyzer's policy.** The export carries raw timings; the spec names no bands, so the naming collision is not the export's to settle. |
-| T31 / §4.4a | **The pairing decides `stranded`**, and `endStrandedTools` is removed. The rejected alternative was to apply the cut in the export, over the records it is about to write. §6 settled the same question one level up, for the same reason: §2.2's closing cases must not exist twice. `stranded` is the fifth such case, and the one where a second copy is hardest to keep in step, because it overrides `result` and `background` rather than filling a gap. The export also cannot apply the cut: it holds no `Hosts` and no agent tree, so it has nothing to compute a failed dial from. §4.4a's implementation note carries the seven consequences, one of which — `stranded` beating `abandoned`, bounded by the agent's first ask after the call started — is a deliberate behaviour change that needs its own tests. Decided 2026-12-03; the work is #2046. |
+| T31 / §4.4a | **The pairing decides `stranded`**, and `endStrandedTools` is removed. The rejected alternative was to apply the cut in the export, over the records it is about to write. §6 settled the same question one level up, for the same reason: §2.2's closing cases must not exist twice. `stranded` is the fifth such case, and the one where a second copy is hardest to keep in step, because it overrides `result` and `background` rather than filling a gap. The export also cannot apply the cut: it holds no `Hosts` and no agent tree, so it has nothing to compute a failed dial from. §4.4a's implementation note carries the eight consequences, one of which — `stranded` beating `abandoned`, bounded by the agent's first *answerable* ask after the call started (the `canAnswer` test, so a tool-less side call cannot bound it) — is a deliberate behaviour change that needs its own tests. Decided 2026-12-03; the work is #2046. |
 
 ### 10.2 Still open
 
