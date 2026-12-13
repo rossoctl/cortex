@@ -190,6 +190,7 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		asked[c.CallSeq] = append(asked[c.CallSeq], tc)
 	}
 	responses := responsesByRequest(events, paired.Turns)
+	capture := sessionCaptures(a, id, captureSeqs(events, responses))
 	n := 0
 	sessionLabels := map[string]bool{}
 	defer func() {
@@ -207,7 +208,7 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		if req.Inference == nil || req.Phase != model.SessionRequest {
 			continue // a model call is one line: its request, with its response (C5)
 		}
-		line, err := buildLine(a, id, req, responses[req.Seq], asked, f, red, ps, st)
+		line, err := buildLine(capture, id, req, responses[req.Seq], asked, f, red, ps, st)
 		if err != nil {
 			return n, err
 		}
@@ -231,6 +232,33 @@ func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red 
 		st.Lines++
 	}
 	return n, nil
+}
+
+// captureFunc reads the capture of one of a session's events, as archive.Archive.Capture does.
+type captureFunc func(seq uint64) (*model.RequestCapture, bool, error)
+
+// sessionCaptures is how an export reads a session's captures: an archive.Captures planned with
+// every event the export reads one of, so each segment is read once for all of them, where
+// Capture reads it twice for each. A var so a test can see the reads go through it.
+var sessionCaptures = func(a *archive.Archive, id string, seqs []uint64) captureFunc {
+	return a.Captures(id, seqs).Capture
+}
+
+// captureSeqs is the events an export of events reads the captures of: each model call's request,
+// and its response.
+func captureSeqs(events []model.SessionEvent, responses map[uint64]*model.SessionEvent) []uint64 {
+	var seqs []uint64
+	for i := range events {
+		req := &events[i]
+		if req.Inference == nil || req.Phase != model.SessionRequest {
+			continue
+		}
+		seqs = append(seqs, req.Seq)
+		if resp := responses[req.Seq]; resp != nil {
+			seqs = append(seqs, resp.Seq)
+		}
+	}
+	return seqs
 }
 
 // responsesByRequest maps each model call's request seq to its response row.

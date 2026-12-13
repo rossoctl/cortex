@@ -115,7 +115,11 @@ func (a *Archive) Capture(id string, seq uint64) (*model.RequestCapture, bool, e
 	if !ok {
 		return nil, false, nil
 	}
-	c, err := readCapture(path, seq)
+	return captureResult(readCapture(path, seq))
+}
+
+// captureResult is Capture's answer for readCapture's: a segment gone (pruned) holds nothing.
+func captureResult(c *model.RequestCapture, err error) (*model.RequestCapture, bool, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -270,16 +274,21 @@ var segmentReader = readSegment
 // newest segment that has it. For the seqs the archive writes, unique and rising, that passes
 // every event, as Earlier did. A session whose numbering restarted (an archive written before
 // seqs were seeded across restarts, or a rename refused because its target had history) holds
-// a seq twice, and one of the two is passed. A caller that keys captures, responses or turns by
-// seq then gets each event's own, or none. Earlier passed such repeats in some pages and not
-// in others, each with the capture of whichever one the lookup found.
+// a seq twice, and at most one of the two is passed. A caller that keys captures, responses or
+// turns by seq then gets each event's own, or none. Earlier passed such repeats in some pages
+// and not in others, each with the capture of whichever one the lookup found.
 //
-// Two shapes still go wrong, and no write path makes either alone. A seq written below its
+// Three shapes still go wrong, and no write path makes any alone. A seq written below its
 // segment's first seq, inside an older segment's range that lacks it, is lost: the lookup goes
 // to the older segment, which never passes it. And the ranges are the walk's snapshot: when the
 // open segment closes before a later lookup, its range ends at the last seq written, not the
 // highest. For a segment whose numbering went back inside it, a seq above that end, which an
 // older segment's range holds, then resolves to the older segment's event, not the one passed.
+// And the since floor can end the walk before the segment that owns a repeat: a newer segment's
+// copy is skipped, because the lookup goes to the older segment, and the walk stops at the floor
+// before reaching it, so neither copy is passed. Earlier passed the newer copy with the older one's
+// capture, so a content export now loses that line rather than pair it with another request's
+// body.
 //
 // What it keeps of a segment once read is its runs of rising seqs, a few numbers for a segment
 // the archive wrote, and a set only for one whose numbering went back.
