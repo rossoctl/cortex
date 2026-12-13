@@ -14,10 +14,10 @@ var captureBudget = 64 << 20
 // recordReader reads a segment's records (readRecordsWith). A var so a test can count the reads.
 var recordReader = readRecordsWith
 
-// Captures reads the captures of a set of one session's events, each segment ONCE for all of
-// them, where Capture reads it twice for each: an export reads every model call's request and
-// response, so a session of n calls in one segment cost 4n reads of that segment, each from its
-// start.
+// Captures reads the captures of a set of one session's events, each segment twice for all of
+// them (more when its blocks take several chunks), where Capture reads it twice for each: an
+// export reads every model call's request and response, so a session of n calls in one segment
+// cost 4n reads of that segment, each from its start.
 //
 // THE SAME TWO PASSES AS readCapture, over a segment instead of an event. The first finds the
 // capture records of every planned event in the segment; the second keeps the blocks they name,
@@ -30,6 +30,11 @@ var recordReader = readRecordsWith
 // and each block as it was last written before that event. A capture is rebuilt when it is
 // asked for, not kept, so a chunk holds blocks, which an export's calls share, and not bodies,
 // which repeat them.
+//
+// WHAT IT HOLDS: one segment's at a time. Of its blocks, captureBudget bytes, one block and one
+// capture's at most; and the capture records of its planned events not yet asked for, a few
+// strings for each block of a request, let go as each is handed out. An event asked for again,
+// or one of a segment it has moved on from, is read alone, as Capture reads it.
 //
 // A seq not planned, one whose segment changed since (a lookup whose answer moved when the open
 // segment closed), or one the first pass ended before (the open segment may hold it by now, or a
@@ -49,6 +54,7 @@ type segCaptures struct {
 	path    string
 	seqs    []uint64 // planned, ascending
 	read    bool     // the first pass ran
+	dropped bool     // its records were let go (drop): its events are read alone
 	found   int      // seqs[:found] are the ones it reached an event at or past
 	peak    int      // the most bytes of blocks a pass held, for a test
 	targets map[uint64]*capTarget
@@ -69,6 +75,8 @@ type capTarget struct {
 	done bool // answered without blocks: res and err are the answer
 	res  *model.RequestCapture
 	err  error
+
+	answered bool // handed out once, and let go (answer)
 
 	passErr error // the error of the pass that last read its blocks, when that pass ended first
 }
@@ -119,6 +127,17 @@ func (c *Captures) Capture(seq uint64) (*model.RequestCapture, bool, error) {
 
 // read is readCapture of seq, a planned event of s.
 func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, error) {
+	if s.dropped {
+		// Its records were let go when another segment was read: read it alone, as Capture does,
+		// rather than plan the segment again for each switch back.
+		return readCapture(s.path, seq)
+	}
+	if c.cur != s {
+		if c.cur != nil {
+			c.cur.drop()
+		}
+		c.cur = s
+	}
 	if !s.read {
 		s.firstPass()
 	}
@@ -131,17 +150,16 @@ func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, erro
 	if t == nil {
 		return nil, nil // the segment does not hold it, or it carries no capture
 	}
+	if t.answered {
+		// Its record was let go once answered: an export asks for each event once.
+		return readCapture(s.path, seq)
+	}
+	defer t.answer()
 	if t.done {
 		return t.res, t.err
 	}
-	if c.cur != s {
-		if c.cur != nil {
-			c.cur.drop()
-		}
-		c.cur = s
-	}
-	for t.chunk < 0 {
-		s.discover()
+	if t.chunk < 0 {
+		s.discover(t)
 	}
 	if s.loaded != t.chunk {
 		s.reload(t.chunk)
@@ -153,57 +171,65 @@ func (c *Captures) read(s *segCaptures, seq uint64) (*model.RequestCapture, erro
 	return t.rec.rebuild(s.blocksFor(t))
 }
 
+// answer lets go of what t holds once its capture has been handed out: its record and the names
+// of its blocks, a few strings for each block of a request, which over a segment's thousands of
+// calls add up past the blocks themselves (from the review of #2491).
+func (t *capTarget) answer() {
+	t.answered = true
+	t.rec, t.want, t.res, t.err = nil, nil, nil, nil
+}
+
 // firstPass finds the capture record of each planned event of s, as readCapture's first pass
 // does for one: at the first event, in file order, numbered at or past it.
 func (s *segCaptures) firstPass() {
 	s.read = true
 	s.targets = map[uint64]*capTarget{}
-	raws := map[uint64]json.RawMessage{}
 	next := 0
 	// An error ends the pass as the end of the segment does: the seqs it did not reach are read
-	// alone (read), and readCapture's first pass for a seq it reached never met the error.
+	// alone (read), and readCapture's first pass for a seq it reached never met the error. A
+	// record is decoded as it is met, so the pass holds no raw record past its event.
 	recordReader(s.path, nil, nil, nil, func(e *model.SessionEvent, f json.RawMessage) bool {
 		for next < len(s.seqs) && s.seqs[next] <= e.Seq {
 			if s.seqs[next] == e.Seq && f != nil {
-				raws[e.Seq] = f
+				s.plan(e.Seq, f)
 			}
 			next++
 		}
 		return next < len(s.seqs)
 	})
 	s.found = next
-	for _, seq := range s.seqs[:next] {
-		raw, ok := raws[seq]
-		if !ok {
-			continue
-		}
-		t := &capTarget{seq: seq, chunk: -1}
-		s.targets[seq] = t
-		rec, want, err := captureRecOf(raw)
-		switch {
-		case err != nil:
-			t.done, t.err = true, err
-		case len(want) == 0:
-			t.done = true
-			t.res, t.err = rec.rebuild(map[string]string{})
-		default:
-			t.rec, t.want = rec, want
-			s.rest = append(s.rest, t)
-		}
-	}
 	// s.rest is in seq order, the order a pass reaches the events in.
 }
 
-// discover reads the blocks of the next chunk of s: the events left, from the first, until the
-// blocks read pass captureBudget.
-func (s *segCaptures) discover() {
-	members := s.pass(s.rest, true)
+// plan decodes the capture record raw of the planned event numbered seq.
+func (s *segCaptures) plan(seq uint64, raw json.RawMessage) {
+	t := &capTarget{seq: seq, chunk: -1}
+	s.targets[seq] = t
+	rec, want, err := captureRecOf(raw)
+	switch {
+	case err != nil:
+		t.done, t.err = true, err
+	case len(want) == 0:
+		t.done = true
+		t.res, t.err = rec.rebuild(map[string]string{})
+	default:
+		t.rec, t.want = rec, want
+		s.rest = append(s.rest, t)
+	}
+}
+
+// discover reads the blocks of a new chunk of s that starts at t: the events left from t on, until
+// the blocks read pass captureBudget. t is always in it, as a pass returns its first cand, so an
+// event costs one pass at most, where Capture reads its segment twice for each.
+func (s *segCaptures) discover(t *capTarget) {
+	i := slices.Index(s.rest, t)
+	members := slices.Clone(s.pass(s.rest[i:], true))
 	k := len(s.chunks)
-	for _, t := range members {
-		t.chunk = k
+	for _, m := range members {
+		m.chunk = k
 	}
 	s.chunks = append(s.chunks, members)
-	s.rest = s.rest[len(members):]
+	s.rest = slices.Delete(s.rest, i, i+len(members))
 	s.loaded = k
 }
 
@@ -213,8 +239,14 @@ func (s *segCaptures) reload(k int) {
 	s.loaded = k
 }
 
-// drop lets the blocks s holds go.
+// drop lets go of all s holds: its blocks, and the records of its events, so a Captures holds
+// one segment's at a time (from the review of #2491: each segment's records stayed until the
+// Captures was dropped). An event of s asked for after that is read alone, as Capture reads it:
+// an export reads its segments one after another, and a caller that switches back and forth
+// costs no more than Capture.
 func (s *segCaptures) drop() {
+	s.dropped = true
+	s.targets, s.rest, s.chunks = nil, nil, nil
 	s.blocks, s.loaded = nil, -1
 }
 
@@ -227,9 +259,8 @@ func (s *segCaptures) drop() {
 // With cut it stops once it holds captureBudget bytes and has reached a cand, returning those it
 // reached, and keeps no block past that. Past the budget before reaching any, it keeps only the
 // first cand's blocks from then on, and returns only that cand: it holds the budget, one block
-// and one capture's blocks at most. Of a block
-// written more than once, it keeps the copies a reached cand may use and the newest, not each.
-// s then holds the blocks of what it returned.
+// and one capture's blocks at most. Of a block written more than once, it keeps the copies a
+// reached cand may use and the newest, not each. s then holds the blocks of what it returned.
 func (s *segCaptures) pass(cands []*capTarget, cut bool) []*capTarget {
 	want := map[string]struct{}{}
 	for _, t := range cands {

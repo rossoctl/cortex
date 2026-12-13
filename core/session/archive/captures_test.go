@@ -410,6 +410,35 @@ func TestCaptures_ReadsASeqWrittenAfterTheFirstPass(t *testing.T) {
 	}
 }
 
+// A Captures lets go of a capture record once it hands the capture out, and of a segment's
+// records once it moves to another segment, so what it holds besides blocks is one segment's
+// records not yet asked for. Asked again, an event is read alone and answers as Capture does.
+// From the review of #2491: every planned record of the session stayed until the Captures went.
+func TestCaptures_LetsGoOfWhatItHandedOut(t *testing.T) {
+	a, seqs := capturedSession(t, true)
+	c := a.Captures("s", seqs)
+	for _, seq := range seqs {
+		got, gotOK, gotErr := c.Capture(seq)
+		want, wantOK, wantErr := a.Capture("s", seq)
+		sameCapture(t, fmt.Sprintf("seq %d", seq), got, want, gotOK, wantOK, gotErr, wantErr)
+		for path, s := range c.segs {
+			if s != c.cur && (s.targets != nil || s.rest != nil || s.chunks != nil) {
+				t.Errorf("after seq %d, segment %s, not the one read, still holds its records", seq, path)
+			}
+			for tseq, tg := range s.targets {
+				if tseq <= seq && (tg.rec != nil || tg.want != nil || tg.res != nil) {
+					t.Errorf("after seq %d, seq %d still holds its record, handed out already", seq, tseq)
+				}
+			}
+		}
+	}
+	for _, seq := range seqs {
+		got, gotOK, gotErr := c.Capture(seq)
+		want, wantOK, wantErr := a.Capture("s", seq)
+		sameCapture(t, fmt.Sprintf("seq %d asked again", seq), got, want, gotOK, wantOK, gotErr, wantErr)
+	}
+}
+
 // A Captures holds the blocks of one segment's chunk at a time: asked for another segment's
 // event, it lets the last one's go.
 func TestCaptures_HoldsOneSegmentsBlocks(t *testing.T) {
