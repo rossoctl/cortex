@@ -14,7 +14,6 @@ import (
 
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/redact/content"
-	"github.com/rossoctl/cortex/core/session/archive"
 	"github.com/rossoctl/cortex/core/sessionexport"
 )
 
@@ -111,8 +110,9 @@ type ToolCall struct {
 	IsError bool `json:"isError,omitempty"`
 }
 
-// buildLine makes the wire line of the model call whose request event is req.
-func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, asked map[uint64][]ToolCall,
+// buildLine makes the wire line of the model call whose request event is req. It reads the
+// captures with capture.
+func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, asked map[uint64][]ToolCall,
 	f Filter, red *content.Redactor, ps *pseudonyms, st *Stats) (Line, error) {
 	rec := sessionexport.FromEvent(req, id)
 	if resp != nil {
@@ -176,20 +176,20 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 			line.Cortex.ToolCalls = calls
 		}
 	}
-	capture, ok, err := a.Capture(id, req.Seq)
-	if err != nil || !ok || capture == nil {
+	rq, ok, err := capture(req.Seq)
+	if err != nil || !ok || rq == nil {
 		// Never left out (C24): a capture dropped for the budget, an imported event, or one that
 		// cannot be rebuilt exactly is a marked line with empty content.
 		line.Cortex.Capture = "missing"
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
-	body := capture.Forwarded
+	body := rq.Forwarded
 	if len(body) == 0 {
-		body = capture.Original
+		body = rq.Original
 	}
 	// A compressed request body, rare, is decoded first or withheld, as a response's is.
-	body, decoded := decodedBody(&model.ResponseCapture{Header: capture.Header, Body: body})
+	body, decoded := decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body})
 	if !decoded {
 		line.Cortex.Capture = "undecodable"
 		st.MissingCapture++
@@ -231,9 +231,9 @@ func buildLine(a *archive.Archive, id string, req, resp *model.SessionEvent, ask
 	}
 	line.Request = jsonValue(reqOut)
 	// The response is captured on the response event; an older capture holds it on the request's.
-	r := capture.Response
+	r := rq.Response
 	if resp != nil {
-		if rc, ok, err := a.Capture(id, resp.Seq); err == nil && ok && rc != nil && rc.Response != nil {
+		if rc, ok, err := capture(resp.Seq); err == nil && ok && rc != nil && rc.Response != nil {
 			r = rc.Response
 		}
 	}
