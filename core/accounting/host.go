@@ -750,15 +750,11 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 		f.Provider.ReadSetsTTL = rst(provider, endpoint, route, meta.Model, p.pinged)
 	}
 	// The prefix another thread of the session kept warm: the ping did not keep it alive, so
-	// the rescue leaves it out (accountant R54, #2138). Every request is recorded; f.SharedWarm
-	// is read from the result only when this one carries ping facts, the only time the library
-	// reads it (accountant/host/record.SiblingStore.Enter, unlike this host's own former enter,
-	// has no want gate and always compares bodies -- a request with no ping now pays that
-	// comparison too, same as every other request, which only costs CPU, not correctness: the
-	// position it returns is simply never looked at). p.siblingRef lets compute correct or
-	// release this request's own entry once its usage is known (overruleSibling, billedOneHour;
-	// context-guru#1603).
-	pos, ref := h.siblings.Enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs)
+	// the rescue leaves it out (accountant R54, #2138). accountant/host/record.SiblingStore.Enter
+	// takes this as its want argument (accountant#188) and skips the scan entirely when false,
+	// matching this host's own former enter. p.siblingRef lets compute correct or release this
+	// request's own entry once its usage is known (overruleSibling, billedOneHour; context-guru#1603).
+	pos, ref := h.siblings.Enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
 	p.siblingRef = ref
 	if p.pinged {
 		f.SharedWarm = pos

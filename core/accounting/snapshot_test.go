@@ -154,7 +154,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	now := pingT0.Add(time.Minute)
 	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB)
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, true)
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
+	if got := again.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
 		t.Error("a restart lost b's sibling entry")
 	}
 }
@@ -179,7 +179,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 		t.Fatal(err)
 	}
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.Enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps)
+	h.siblings.Enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps, true)
 
 	prev := snapshotMaxBytes
 	// A file cap whose state budget, by itself, is a couple of threads short of the full state:
@@ -193,7 +193,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: h.now})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.SharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA); got == nil {
+	if got := again.siblings.SharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
 		t.Error("the sibling was starved by an over-cap tracker state")
 	}
 }
@@ -210,7 +210,7 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	fwd, bps := parsed(t, subagentBody("task"))
 	for i := range 20 {
-		h.siblings.Enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps)
+		h.siblings.Enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, true)
 	}
 	full, err := json.Marshal(h.siblings.Export(now))
 	if err != nil {
@@ -260,7 +260,7 @@ func TestSnapshot_FileUsesHostSnapshotFormat(t *testing.T) {
 	now := pingT0.Add(time.Minute)
 	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps)
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps, true)
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestSnapshot_UpgradeFromOldFormatKeepsStateLosesSiblings(t *testing.T) {
 		t.Fatal(err)
 	}
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps)
+	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps, true)
 	if err := h.save(); err != nil {
 		t.Fatalf("save: %v", err)
 	}
