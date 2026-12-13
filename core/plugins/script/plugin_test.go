@@ -2,13 +2,16 @@ package script
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1212,5 +1215,198 @@ func TestResponse_StreamedCopySurvivesAReload(t *testing.T) {
 	rebuilt.OnResponseFrame(context.Background(), pctx, nil, true)
 	if invs := invocations(pctx); len(invs) != 1 || invs[0].Details["frames"] != "f1|f2" {
 		t.Errorf("invocations = %+v, want one that saw f1|f2", invs)
+	}
+}
+
+// TestSetRoot: a portable proxy moves the plugins' folder into its own directory (#2474).
+// The slot-name rules are the same there, and "" restores ~/.cortex/plugins.
+func TestSetRoot(t *testing.T) {
+	def := home(t)
+	dir := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	SetRoot(dir)
+	t.Cleanup(func() { SetRoot("") })
+	if d, _ := SlotDir(""); d != dir {
+		t.Errorf("SlotDir(\"\") = %q, want the root SetRoot named, %q", d, dir)
+	}
+	if d, _ := SlotDir("early"); d != filepath.Join(dir, "early") {
+		t.Errorf("SlotDir(early) = %q", d)
+	}
+	if _, err := SlotDir("../x"); err == nil {
+		t.Error("SlotDir(../x) accepted under a moved root")
+	}
+	SetRoot("")
+	if d, _ := SlotDir(""); d != def {
+		t.Errorf("after SetRoot(\"\"): SlotDir(\"\") = %q, want %q", d, def)
+	}
+}
+
+// TestConfigure_PortableRunsItsOwnFolder: a portable proxy is not a local install, yet runs
+// the scripts in its own directory's plugins folder (SetRoot, SetPortable, #2474). Neither
+// local nor portable still runs nothing, as TestConfigure_NotALocalInstallRunsNothing holds.
+func TestConfigure_PortableRunsItsOwnFolder(t *testing.T) {
+	home(t) // an empty ~/.cortex/plugins, which a portable proxy must not use
+	root := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetRoot(root)
+	t.Cleanup(func() { SetRoot("") })
+	script(t, root, "deny", "deny")
+
+	s := New()
+	s.SetLocalInstall(false)
+	s.SetPortable(true)
+	if err := s.Configure(json.RawMessage(``)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := s.Init(context.Background()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if len(s.loaded) != 1 {
+		t.Errorf("a portable proxy loaded %d scripts from its own folder, want 1", len(s.loaded))
+	}
+}
+
+// TestConfigure_PortableRunsNoLoginShell (CodeRabbit on #2478): a portable proxy's script workers
+// are configured without running the login shell, whose profile can write outside the portable
+// directory. Through Configure and Init, not the helper alone: Configure once called Environ
+// first, which ran the profile, and only then replaced its result.
+//
+// IN A FRESH PROCESS. worker's loginPath remembers a failed attempt for a minute, so an
+// earlier test in this process that called Environ with no SHELL would keep it from running
+// this SHELL at all, and the check would pass with the early Environ call put back
+// (CodeRabbit on #2478). The test re-runs itself as a child, whose cache is empty.
+func TestConfigure_PortableRunsNoLoginShell(t *testing.T) {
+	if os.Getenv("SCRIPT_TEST_LOGIN_SHELL_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestConfigure_PortableRunsNoLoginShell$", "-test.count=1") //nolint:gosec // this test binary
+		cmd.Env = append(os.Environ(), "SCRIPT_TEST_LOGIN_SHELL_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "PASS") {
+			t.Fatalf("the check in a fresh process failed (%v):\n%s", err, out)
+		}
+		return
+	}
+	home(t)
+	dir := t.TempDir()
+	stamp := filepath.Join(dir, "profile-stamp")
+	shell := filepath.Join(dir, "sh")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho ran >> '"+stamp+"'\necho PATH=/from/login\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	root := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetRoot(root)
+	t.Cleanup(func() { SetRoot("") })
+	script(t, root, "deny", "deny")
+
+	s := New()
+	s.SetLocalInstall(false)
+	s.SetPortable(true)
+	if err := s.Configure(json.RawMessage(``)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := s.Init(context.Background()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	if _, err := os.Stat(stamp); err == nil {
+		t.Error("configuring a portable script plugin ran the login shell: its profile wrote " + stamp)
+	}
+}
+
+// TestSlotDir_PortableRefusesALink (clawgenti on #2478): under a portable Cortex's root
+// (SetRoot), a slot folder or the _sdk folder that is a symbolic link is refused, since it ran
+// scripts, or wrote the SDK, outside the portable directory. An install's root still follows
+// links: it is the user's own ~/.cortex/plugins.
+func TestSlotDir_PortableRefusesALink(t *testing.T) {
+	home(t)
+	outside := t.TempDir()
+	makeLinks := func(root string) {
+		t.Helper()
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"linked", "_sdk"} {
+			if err := os.Symlink(outside, filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	installRoot, err := SlotDir("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeLinks(installRoot)
+	if _, err := SlotDir("linked"); err != nil {
+		t.Errorf("an install's linked slot was refused: %v", err)
+	}
+
+	portableRoot := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	makeLinks(portableRoot)
+	SetRoot(portableRoot)
+	t.Cleanup(func() { SetRoot("") })
+	if _, err := SlotDir("linked"); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a portable linked slot was accepted: %v", err)
+	}
+	if _, err := installSDK(); err == nil {
+		t.Error("a portable linked _sdk was written through")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("something was written outside: %v", entries)
+	}
+}
+
+// TestConfigure_PortableWithoutConsentSaysWhy (clawgenti on #2478): a portable Cortex whose
+// user did not agree to its scripts at start logs that reason, which script install's hint
+// sends the user to, rather than "not a local install".
+func TestConfigure_PortableWithoutConsentSaysWhy(t *testing.T) {
+	home(t)
+	SetRoot(filepath.Join(t.TempDir(), ".cortex-portable", "plugins"))
+	t.Cleanup(func() { SetRoot("") })
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	s := New()
+	s.SetLocalInstall(false)
+	s.SetPortable(false) // what cmd/cortex passes without consent
+	if err := s.Configure(json.RawMessage(``)); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); !strings.Contains(got, "--portable-scripts") || strings.Contains(got, "not a local install") {
+		t.Errorf("the log does not give the portable reason:\n%s", got)
+	}
+}
+
+// TestInstallSDK_DoesNotWriteThroughALinkedTempFile (CodeRabbit on #2478): a link planted at
+// _sdk/cortex.py.tmp would take the SDK's write elsewhere. It is removed and the file created
+// exclusively, so the write lands here and the link's target is untouched.
+func TestInstallSDK_DoesNotWriteThroughALinkedTempFile(t *testing.T) {
+	home(t)
+	root := filepath.Join(t.TempDir(), ".cortex-portable", "plugins")
+	if err := os.MkdirAll(filepath.Join(root, "_sdk"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetRoot(root)
+	t.Cleanup(func() { SetRoot("") })
+	target := filepath.Join(t.TempDir(), "elsewhere.py")
+	if err := os.WriteFile(target, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "_sdk", "cortex.py.tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installSDK(); err != nil {
+		t.Fatalf("installSDK: %v", err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "untouched" {
+		t.Errorf("the SDK was written through the link: %q", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "_sdk", "cortex.py")); err != nil || !bytes.Equal(b, sdkSource) {
+		t.Errorf("the SDK is not in place: %v", err)
 	}
 }

@@ -57,6 +57,10 @@ To watch a cluster, read [Choosing between a cluster and a local Cortex](../cmd/
 When two or more agents have traffic, the viewer opens on the Agents pane first.
 Press `Enter` on `All agents` to see all sessions.
 
+Send one prompt to a connected agent, and look for a new row.
+When no row appears, run `cortex doctor`: it prints the problem and the command
+that repairs it. Read [Troubleshooting](troubleshooting.md).
+
 ## The screen
 
 This is the Sessions pane:
@@ -208,7 +212,7 @@ On Sessions, the charts show all sessions. On Events or Detail, they show the se
 |---|---|
 | `m` | Change the metric: tokens, requests, errors, latency or cost |
 | `w` | Change the window: 10m, 1h or 6h |
-| `o` | Change the breakdown: none, status, method, plugin or host. Not for latency, or when the view is scoped to an agent or a project |
+| `o` | Change the breakdown: none, status, model, plugin or host, and with the inference router on, server and server & model, where unrouted traffic is `(no server)`. Latency breaks down by server or server & model only. Not when the view is scoped to an agent or a project |
 
 ## Change the inference server
 
@@ -320,3 +324,6 @@ For more detail, read [Keybindings](../cmd/agentop/README.md#keybindings).
 | `import` | Imports agent transcripts into Cortex | `cortex import --dry-run` | [import](../cmd/agentop/README.md#importing-agent-history-cortex-import) |
 
 Run a command with `--help` for its full usage.
+
+To run Cortex without a service, read [Without a service](no-service.md).
+To remove Cortex, read [Remove it](laptop-service.md#remove-it).

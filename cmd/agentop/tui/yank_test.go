@@ -456,3 +456,149 @@ func newTestDetailModel(t *testing.T) *model {
 	}
 	return m
 }
+
+// TestYankPortable_ChangesNothingAboveThePortableDirectory is clawgenti's must-fix on
+// #2477: in portable mode checkYankDir walked from $HOME to the portable directory and
+// chmodded every 0755 directory on the way, the user's own project folders included, and
+// for a directory outside $HOME it climbed through ".." (as root, to /). It now checks
+// from the portable directory down, so nothing above it changes, inside $HOME or outside.
+func TestYankPortable_ChangesNothingAboveThePortableDirectory(t *testing.T) {
+	t.Cleanup(func() { SetStateDir("") })
+	for _, c := range []struct {
+		name  string
+		under func(base string) string // where the project sits
+	}{
+		{"outside $HOME", func(base string) string { return filepath.Join(base, "srv", "proj") }},
+		{"under $HOME", func(base string) string { return filepath.Join(base, "home", "u", "work", "proj") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			home := filepath.Join(base, "home", "u")
+			proj := c.under(base)
+			pdir := filepath.Join(proj, ".cortex-portable")
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(pdir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Every directory above the portable one is an ordinary 0755 directory.
+			var above []string
+			for d := proj; d != filepath.Dir(base); d = filepath.Dir(d) {
+				if err := os.Chmod(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				above = append(above, d)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			SetStateDir(pdir)
+
+			path, err := yankEventToFile(sampleEvent())
+			if err != nil {
+				t.Fatalf("yank in portable mode: %v", err)
+			}
+			if !strings.HasPrefix(path, pdir+string(filepath.Separator)) {
+				t.Errorf("yanked to %s, outside the portable directory %s", path, pdir)
+			}
+			for _, d := range above {
+				fi, err := os.Stat(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := fi.Mode().Perm(); got != 0o755 {
+					t.Errorf("%s went from 0755 to %v: the yank changed a directory above the portable one", d, got)
+				}
+			}
+		})
+	}
+}
+
+// TestSetStateDir_HelpNamesWhereYWrites: the help overlay's `y` line names the portable
+// directory once SetStateDir points there, and ~/.cortex again after (clawgenti on #2477).
+func TestSetStateDir_HelpNamesWhereYWrites(t *testing.T) {
+	t.Cleanup(func() { SetStateDir("") })
+	desc := func() string {
+		for _, b := range paneKeys[paneDetail].bindings {
+			if b.keys == "y" {
+				return b.desc
+			}
+		}
+		return ""
+	}
+	SetStateDir("/work/.cortex-portable")
+	if got := desc(); !strings.Contains(got, filepath.Join("/work/.cortex-portable", "agentop-events")) {
+		t.Errorf("portable: y's help reads %q", got)
+	}
+	SetStateDir("")
+	if got := desc(); got != yankHelpText {
+		t.Errorf("after SetStateDir(\"\"): y's help reads %q, want %q", got, yankHelpText)
+	}
+}
+
+// TestSetServerCommand_HintsNameThePortableCommand (clawgenti on #2477): the viewer's server
+// hints name the command a portable user runs, and `cortex server` again after.
+func TestSetServerCommand_HintsNameThePortableCommand(t *testing.T) {
+	t.Cleanup(func() { SetServerCommand("") })
+	m := localConnected(t, sessionAPIStub(t).URL)
+	m.localEndpoint, m.localConfigPath, m.localStatsURL = m.client.Endpoint(), "/x/config.yaml", "http://127.0.0.1:47602"
+	SetServerCommand("cortex --portable server")
+	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "cortex --portable server use <server> --agent <agent>") {
+		t.Errorf("portable: the hint reads %q", got)
+	}
+	SetServerCommand("")
+	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "with cortex server use <server>") {
+		t.Errorf("after SetServerCommand(\"\"): the hint reads %q", got)
+	}
+	// Not attached, with an install: the hint is unchanged, since cortex server edits the
+	// config that applies anyway (clawgenti on #2477).
+	m.localConfigPath = ""
+	if got := m.serverKeyRefusal(otherAgents); !strings.HasPrefix(got, "Other pools") || !strings.Contains(got, "with cortex server use <server>") {
+		t.Errorf("an install, not attached: the hint reads %q", got)
+	}
+	// A portable Cortex borrowed from another directory: the hint says to run it there
+	// (CodeRabbit on #2477).
+	t.Cleanup(func() { SetServerBorrowed(false) })
+	SetServerCommand("cortex --portable server")
+	SetServerBorrowed(true)
+	if got := m.serverKeyRefusal(otherAgents); !strings.Contains(got, "started in another directory") {
+		t.Errorf("borrowed: the hint reads %q", got)
+	}
+}
+
+// TestCheckStateDirLinks (CodeRabbit on #2478): in portable mode a nickname is not saved through
+// a symlinked portable directory or a symlinked lock, which SetNickname would follow and create
+// outside the directory. A missing lock is fine, and ~/.cortex is not checked, as before.
+func TestCheckStateDirLinks(t *testing.T) {
+	t.Cleanup(func() { SetStateDir("") })
+	base := t.TempDir()
+	pdir := filepath.Join(base, ".cortex-portable")
+	if err := os.MkdirAll(pdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	meta := filepath.Join(pdir, "session-metadata.json")
+	lock := filepath.Join(pdir, ".session-metadata.json.lock")
+
+	SetStateDir("")
+	if err := checkStateDirLinks(meta); err != nil {
+		t.Errorf("not portable: %v", err)
+	}
+	SetStateDir(pdir)
+	if err := checkStateDirLinks(meta); err != nil {
+		t.Errorf("no lock yet: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(base, "outside.lock"), lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStateDirLinks(meta); err == nil {
+		t.Error("a symlinked lock was accepted")
+	}
+	link := filepath.Join(base, "linked-portable")
+	if err := os.Symlink(pdir, link); err != nil {
+		t.Fatal(err)
+	}
+	SetStateDir(link)
+	if err := checkStateDirLinks(filepath.Join(link, "session-metadata.json")); err == nil {
+		t.Error("a symlinked portable directory was accepted")
+	}
+}

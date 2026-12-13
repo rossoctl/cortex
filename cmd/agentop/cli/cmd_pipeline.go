@@ -55,12 +55,12 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "-h", "--help", "help":
-			fmt.Fprint(stdout, pipelineUsage)
+			fmt.Fprint(stdout, portableUsageText(pipelineUsage))
 			return 0
 		}
 	}
 	if len(args) == 0 || args[0] != "get" {
-		fmt.Fprint(stderr, pipelineUsage)
+		fmt.Fprint(stderr, portableUsageText(pipelineUsage))
 		return 2
 	}
 
@@ -69,7 +69,7 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false,
 		"emit the pipeline as JSON, in /v1/pipeline's own shape and field names")
 	endpoint := fs.String("endpoint", "",
-		"session API URL of the proxy (default: the Cortex installed on this machine)")
+		clientEndpointUsage())
 	// SILENCED, and printed from the Parse result instead — the shape cmd_tools.go uses and
 	// the reason it uses it. Left to write the usage itself, fs.Usage fires on BOTH a help
 	// request and a parse error, and it has only one stream to write to: pointing it at
@@ -101,10 +101,10 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 
 	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
-		if why := localConfigProblem(); why != "" {
+		if why := clientConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "cortex pipeline get: no --endpoint given, and %s\n", why)
 			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1
@@ -144,7 +144,7 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 // The flag list comes from the FlagSet that parsed the arguments, so it cannot drift from
 // the flags actually accepted.
 func writeGetUsage(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprint(w, pipelineUsage)
+	fmt.Fprint(w, portableUsageText(pipelineUsage))
 	out := fs.Output()
 	fs.SetOutput(w)
 	fs.PrintDefaults()

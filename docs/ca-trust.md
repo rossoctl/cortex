@@ -83,7 +83,7 @@ After the trust:
 - **Go programs:** Cortex sees the trust within a minute, without a restart.
 - **Chromium apps:** a Chromium app that Cortex already passes through stays passed
   through until Cortex restarts. Run `cortex service restart`, or restart it yourself
-  [without a service](getting-started.md#restart-cortex-without-a-service). That restart cuts the
+  [without a service](no-service.md#restart-cortex-without-a-service). That restart cuts the
   connections of every agent that uses Cortex.
 
 ### Remove the trust

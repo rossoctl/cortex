@@ -99,6 +99,9 @@ func stubOpenCodeCLI(t *testing.T, f *openCodeCLI) string {
 // stubOpenCodeSeams is stubOpenCodeCLI under the HOME the test already has.
 func stubOpenCodeSeams(t *testing.T, f *openCodeCLI) {
 	t.Helper()
+	// Not run by an OpenCode session, whatever runs the tests (openCodeRunsThis). A test
+	// that wants one sets it again after this.
+	t.Setenv("OPENCODE_SESSION_ID", "")
 	if f.env == nil {
 		f.env = map[string]string{}
 	}
@@ -1614,5 +1617,65 @@ func TestConfigureUsage_OpenCodePersists(t *testing.T) {
 		if strings.Contains(prose, stale) {
 			t.Errorf("configureUsage still says %q", stale)
 		}
+	}
+}
+
+// OpenCode's CLI stops a running service on every set env and unset env, and the
+// service's processes with it, so a change run by an OpenCode session would end that
+// session, and the command partway through its writes. enable and disable run by one
+// change nothing while the service runs, or may, and name the command to run in a
+// terminal (#1530).
+func TestOpenCodeChange_FromInsideAnOpenCodeSessionChangesNothing(t *testing.T) {
+	for _, state := range []string{"running", "cannot tell"} {
+		for _, action := range []string{"enable", "disable"} {
+			t.Run(state+"/"+action, func(t *testing.T) {
+				f := &openCodeCLI{}
+				stubOpenCodeCLI(t, f)
+				if action == "disable" {
+					if code, _, errOut := runOC("enable", "--yes"); code != 0 {
+						t.Fatalf("fixture: enable exit %d: %s", code, errOut)
+					}
+				}
+				f.calls, f.running = nil, state == "running"
+				if state == "cannot tell" {
+					f.statusErr = errors.New("opencode service status: exit status 1")
+				}
+				t.Setenv("OPENCODE_SESSION_ID", "ses_1")
+				code, out, errOut := runOC(action, "--yes")
+				if code != 1 {
+					t.Fatalf("exit %d, want 1:\n%s%s", code, out, errOut)
+				}
+				wantAll(t, "stderr", errOut, "cortex: Nothing was changed.\n"+
+					"  OpenCode itself is running this command, and saving the settings stops OpenCode's background service,\n"+
+					"  which is running this session and this command.\n"+
+					"  To finish, run this in a terminal outside OpenCode:\n"+
+					"    cortex configure opencode "+action+"\n")
+				if w := f.writes(); len(w) != 0 || f.restarts() != 0 {
+					t.Errorf("changed the service environment %v and restarted it %d times, want neither", w, f.restarts())
+				}
+			})
+		}
+	}
+}
+
+// With the service stopped, the CLI stops nothing, so an OpenCode session may change the
+// service environment: enable runs as it does from a terminal.
+func TestOpenCodeEnable_FromInsideAnOpenCodeSessionWithTheServiceStopped(t *testing.T) {
+	f := &openCodeCLI{}
+	stubOpenCodeCLI(t, f)
+	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
+	if code, out, errOut := runOC("enable", "--yes"); code != 0 || len(f.writes()) != len(openCodeKeyOrder) {
+		t.Errorf("exit %d after %d writes, want 0 after %d:\n%s%s", code, len(f.writes()), len(openCodeKeyOrder), out, errOut)
+	}
+}
+
+// Another agent's variables do not count: Codex running cortex configure opencode enable
+// is not inside OpenCode's service, so its service is restarted as usual.
+func TestOpenCodeEnable_RestartsWhenAnotherAgentRunsIt(t *testing.T) {
+	f := &openCodeCLI{running: true}
+	stubOpenCodeCLI(t, f)
+	t.Setenv("CODEX_THREAD_ID", "019a-thread")
+	if code, out, errOut := runOC("enable", "--yes"); code != 0 || f.restarts() != 1 {
+		t.Errorf("exit %d after %d restarts, want 0 after 1:\n%s%s", code, f.restarts(), out, errOut)
 	}
 }

@@ -32,9 +32,9 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	since := fs.String("since", "", "import only sessions changed after this `date`: YYYY-MM-DD (local midnight) or <N>d")
 	dryRun := fs.Bool("dry-run", false, "count what an import does, and write nothing")
 	endpoint := fs.String("endpoint", "",
-		"session API URL of the proxy (default: the Cortex installed on this machine)")
+		clientEndpointUsage())
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex import — import agent transcripts into Cortex
+		fmt.Fprint(portableUsageWriter(stderr), `cortex import — import agent transcripts into Cortex
 
 Usage:
   cortex import                          import every agent the proxy has a source for
@@ -76,10 +76,10 @@ Flags:
 
 	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
-		if why := localConfigProblem(); why != "" {
+		if why := clientConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "cortex import: no --endpoint given, and %s\n", why)
 			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1

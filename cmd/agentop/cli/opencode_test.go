@@ -42,6 +42,7 @@ type fakeOpenCode struct {
 func stubOpenCode(t *testing.T, f *fakeOpenCode) {
 	t.Helper()
 	testhome.Set(t, t.TempDir())
+	t.Setenv("OPENCODE_SESSION_ID", "") // not run by an OpenCode session (openCodeRunsThis)
 	run, listener, environ := openCodeRun, openCodeListener, openCodeEnviron
 	t.Cleanup(func() { openCodeRun, openCodeListener, openCodeEnviron = run, listener, environ })
 	openCodeRun = func(bin string, args ...string) (string, error) {

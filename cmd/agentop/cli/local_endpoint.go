@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // localProbeTimeout bounds the "is a local Cortex actually up?" check. It runs
@@ -48,6 +49,53 @@ func localSessionEndpoint() string {
 		return ""
 	}
 	return dialURL(cfg.Listener.SessionAPIAddr)
+}
+
+// clientSessionEndpoint is the session API a client command (cost, report, export,
+// norecord, pipeline, import) reads when it is given no --endpoint.
+//
+// In portable mode it is the instance Main resolved for the command before dispatching
+// it (portableResolvePorts): this directory's, or the Cortex it borrowed and named. NEVER
+// localSessionEndpoint there: that reads ~/.cortex/config.yaml, so it names an installed
+// Cortex, and a portable user would read the install's sessions and spend while looking
+// at a directory of their own (#2474). localCortexConfig itself is left alone because
+// installedPorts needs exactly that file to find an install to borrow.
+//
+// "" in portable mode when Main resolved nothing, which it does only for a command that
+// named its endpoint or asked for help, so a caller never falls back to the install.
+func clientSessionEndpoint() string {
+	if portableReq.On {
+		return portableClientSessionAPI()
+	}
+	return localSessionEndpoint()
+}
+
+// clientEndpointUsage is --endpoint's help for a client command: which Cortex it reads when
+// --endpoint is not given. Unchanged with portable mode off (clawgenti on #2475).
+func clientEndpointUsage() string {
+	if portableReq.On {
+		return "session API URL of the proxy (default: this directory's portable Cortex, or the one it finds running)"
+	}
+	return "session API URL of the proxy (default: the Cortex installed on this machine)"
+}
+
+// configFlagUsage is --config's help for server and script: which config they change when
+// --config is not given. Unchanged with portable mode off (clawgenti on #2478).
+func configFlagUsage() string {
+	if portableReq.On {
+		return "Cortex config file (default this directory's ./" + portable.DirName + "/config.yaml)"
+	}
+	return "Cortex config file (default ~/.cortex/config.yaml)"
+}
+
+// clientConfigProblem is localConfigProblem for a client command: "" in portable mode,
+// where ~/.cortex/config.yaml is not what the command reads, so a broken one there is not
+// the reason it found no Cortex.
+func clientConfigProblem() string {
+	if portableReq.On {
+		return ""
+	}
+	return localConfigProblem()
 }
 
 // localCortexConfig loads ~/.cortex/config.yaml and returns it with the path it

@@ -29,10 +29,10 @@ import (
 // three lines long and sits beside the format string it feeds.
 func TestUsageScopeMax_CoversTheWidestHeader(t *testing.T) {
 	// The strings renderUsage's grouping switch can produce. "no breakdown for latency" is the
-	// literal it emits for the latency metric; the rest are "by " + the group name.
+	// literal it emits for the latency metric; the rest are "by " + usageGroupName of each step.
 	groupings := []string{"ungrouped", "no breakdown for latency"}
-	for _, g := range []usage.Group{usage.GroupStatus, usage.GroupModel, usage.GroupPlugin, usage.GroupHost} {
-		groupings = append(groupings, "by "+string(g))
+	for _, g := range usageGroups(false, true)[1:] {
+		groupings = append(groupings, "by "+usageGroupName(g))
 	}
 
 	widest, worst := 0, ""

@@ -522,7 +522,11 @@ func renderLegendIn(series []seriesKey, group usage.Group, m usageMetric,
 	for _, s := range named {
 		mark := seriesStyle(rank[s.label], isErrorSeries(s.label, group)).
 			Render(string(letters[s.label]))
-		text := fmt.Sprintf(" %s (%s)", s.label, m.labelIn(s.total, unit))
+		name := s.label
+		if name == unlabelledLabel {
+			name = remainderLabel(group)
+		}
+		text := fmt.Sprintf(" %s (%s)", name, m.labelIn(s.total, unit))
 		// Measured on the plain text: the mark is one column however many bytes of
 		// escape sequence it carries.
 		cost := 1 + len([]rune(text))

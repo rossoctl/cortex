@@ -50,7 +50,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	}
 	switch action {
 	case "help":
-		fmt.Fprint(stdout, reportUsage)
+		fmt.Fprint(stdout, portableUsageText(reportUsage))
 		return 0
 	case "sessions":
 		return reportSessions(args, stdout, stderr)
@@ -58,13 +58,13 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return reportEvents(args, stdout, stderr)
 	case "":
 		if len(args) > 0 && isHelpFlag(args[0]) {
-			fmt.Fprint(stdout, reportUsage)
+			fmt.Fprint(stdout, portableUsageText(reportUsage))
 			return 0
 		}
 	default:
 		fmt.Fprintf(stderr, "cortex report: unknown action %q\n\n", action)
 	}
-	fmt.Fprint(stderr, reportUsage)
+	fmt.Fprint(stderr, portableUsageText(reportUsage))
 	return 2
 }
 
@@ -86,7 +86,7 @@ type reportFlags struct {
 func addReportFlags(fs *flag.FlagSet) reportFlags {
 	return reportFlags{
 		endpoint: fs.String("endpoint", "",
-			"session API URL of the proxy (default: the Cortex installed on this machine)"),
+			clientEndpointUsage()),
 		skipMetadata: fs.Bool("skip-claude-metadata", false,
 			"do not read Claude Code's transcripts for session titles; titles already in "+
 				"~/.cortex/session-metadata.json and the ones the proxy serves still show"),
@@ -98,10 +98,10 @@ func addReportFlags(fs *flag.FlagSet) reportFlags {
 func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, int) {
 	target := *f.endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
-		if why := localConfigProblem(); why != "" {
+		if why := clientConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "%s: no --endpoint given, and %s\n", name, why)
 			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return tui.ReportOptions{}, 1
@@ -111,7 +111,16 @@ func (f reportFlags) options(name string, stderr io.Writer) (tui.ReportOptions, 
 		return tui.ReportOptions{}, 1
 	}
 	o := tui.ReportOptions{Client: apiclient.New(target)}
-	if !*f.skipMetadata {
+	// Not in portable mode: naming sessions from Claude Code's transcripts writes
+	// ~/.cortex/session-metadata.json, outside the portable directory, which is why
+	// portable observe turns it off too (portableObserveOptions).
+	// This directory's own portable Cortex keeps the nicknames `r` saves in its own
+	// directory (tui.SetStateDir), so its report reads them from there, as observe does
+	// (CodeRabbit on #2478). Harvest stays off below.
+	if own, ok := portableOwnDir(); portableReq.On && ok {
+		tui.SetStateDir(own.Dir)
+	}
+	if !*f.skipMetadata && !portableReq.On {
 		o.Harvest = claudeHarvester(stderr)
 	}
 	return o, 0
@@ -132,7 +141,7 @@ func reportSessions(args []string, stdout, stderr io.Writer) int {
 	sortBy := fs.String("sort", "",
 		"order rows by this `column`, ascending, or COLUMN:desc (default: the viewer's order)")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex report sessions — the sessions pane as plain text
+		fmt.Fprint(portableUsageWriter(stderr), `cortex report sessions — the sessions pane as plain text
 
 Usage:
   cortex report sessions [--agent NAME] [--columns LIST] [--sort COLUMN[:asc|:desc]]
@@ -203,7 +212,7 @@ func reportEvents(args []string, stdout, stderr io.Writer) int {
 	skipSummary := fs.Bool("skip-summary", false,
 		"print the table alone, without the first line that names the session, its cost and the read time")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex report events — a session's events pane as plain text
+		fmt.Fprint(portableUsageWriter(stderr), `cortex report events — a session's events pane as plain text
 
 Usage:
   cortex report events --session ID [--columns LIST] [--sort COLUMN[:asc|:desc]]

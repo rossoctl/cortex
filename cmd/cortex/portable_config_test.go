@@ -250,6 +250,82 @@ func TestSetupPortable_AReusedDirectoryKeepsItsPortBlock(t *testing.T) {
 	}
 }
 
+// TestSetupPortable_ADeletedConfigKeepsTheDescriptorsPortBlock (clawgenti on #2478): the
+// remedy for a moved directory is to delete config.yaml and start again. setupPortable read
+// the block only from the config, so with it gone a directory made on 49200 fell back to the
+// default 47800 -- which another portable directory may hold -- and rewrote its descriptor
+// with that block. The descriptor's block is kept, and --portable-port-base still decides.
+func TestSetupPortable_ADeletedConfigKeepsTheDescriptorsPortBlock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	moved := portable.PortsFrom(49200)
+	var out strings.Builder
+	first, err := setupPortable(&out, strings.NewReader(""), true, moved, true, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("first run: %v\n%s", err, out.String())
+	}
+	if err := os.Remove(first.Paths.Config); err != nil {
+		t.Fatal(err)
+	}
+	again, err := setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("restart without config.yaml: %v\n%s", err, out.String())
+	}
+	if again.Ports != moved {
+		t.Errorf("with config.yaml deleted the directory runs on %+v, want the block its descriptor records, %+v",
+			again.Ports, moved)
+	}
+	if kept, err := portableConfigPorts(again.Paths.Config); err != nil || kept != moved {
+		t.Errorf("the regenerated config binds %+v (%v), want %+v", kept, err, moved)
+	}
+
+	// The flag still moves it.
+	if err := os.Remove(first.Paths.Config); err != nil {
+		t.Fatal(err)
+	}
+	other := portable.PortsFrom(49300)
+	third, err := setupPortable(&out, strings.NewReader(""), true, other, true, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("restart with a new --portable-port-base: %v", err)
+	}
+	if third.Ports != other {
+		t.Errorf("--portable-port-base 49300 with no config ran on %+v", third.Ports)
+	}
+}
+
+// TestSetupPortable_EditedListenersMoveTheBlock: the doctor's remedy for a port block held by
+// another directory is to edit the five listener addresses in config.yaml, which keeps the
+// servers, script slots and pipeline edits that deleting the file would drop (clawgenti on
+// #2478). A restart then runs on the edited block and records it in the descriptor.
+func TestSetupPortable_EditedListenersMoveTheBlock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	var out strings.Builder
+	first, err := setupPortable(&out, strings.NewReader(""), true, portable.PortsFrom(49200), true, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("first run: %v\n%s", err, out.String())
+	}
+	body, err := os.ReadFile(first.Paths.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := string(body)
+	for i := 0; i < portable.PortBlockSize; i++ {
+		edited = strings.ReplaceAll(edited, portable.Addr(49200+i), portable.Addr(49300+i))
+	}
+	if err := os.WriteFile(first.Paths.Config, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := setupPortable(&out, strings.NewReader(""), true, portable.DefaultPorts(), false, portable.Request{On: true})
+	if err != nil {
+		t.Fatalf("restart after editing the listeners: %v\n%s", err, out.String())
+	}
+	if want := portable.PortsFrom(49300); again.Ports != want {
+		t.Errorf("after editing the five listeners the directory runs on %+v, want %+v", again.Ports, want)
+	}
+	if d, err := portable.ReadDescriptor(again.Paths.Descriptor); err != nil || d.PortBase != 49300 {
+		t.Errorf("the descriptor records port_base %d (%v), want 49300", d.PortBase, err)
+	}
+}
+
 // TestPortableConfig_TheEnvironmentDoesNotTurnTheMetricsPushOn. Resolve applies the
 // METRICS_PUSH* environment after the file, so an exported METRICS_PUSH=true -- left in a
 // shell rc for an install -- overrode the generated `enabled: false` and started a push

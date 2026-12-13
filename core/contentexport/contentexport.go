@@ -19,6 +19,7 @@ package contentexport
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -154,26 +155,13 @@ func Write(a *archive.Archive, w io.Writer, f Filter) (Stats, error) {
 
 // writeSession writes one session's lines and returns how many.
 func writeSession(a *archive.Archive, w *bufio.Writer, id string, f Filter, red *content.Redactor, ps *pseudonyms, st *Stats) (int, error) {
-	var events []model.SessionEvent
-	truncated := false
-	err := a.Earlier(id, 0, func(e *model.SessionEvent) bool {
-		if !f.Since.IsZero() && e.At.Before(f.Since) {
-			return false
-		}
-		if len(events) >= maxEvents {
-			truncated = true
-			return false
-		}
-		events = append(events, *e)
-		return true
-	})
+	events, truncated, err := a.Newest(context.Background(), id, f.Since, maxEvents)
 	if err != nil {
 		return 0, err
 	}
 	if truncated {
 		st.Truncated = append(st.Truncated, id)
 	}
-	slices.Reverse(events) // Earlier walks newest first
 	// Each call's prompt, from the timeline, which wants the events in seq order: before the
 	// sort by time below.
 	prompts := map[uint64]int{} // by request seq

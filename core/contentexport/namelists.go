@@ -167,8 +167,10 @@ func hostEntry(e string) string {
 
 var hostEntryRe = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)*$`)
 
-// nameApostrophes are the apostrophes a name part may hold: ' ’ and the Hebrew geresh (ג׳ני).
-const nameApostrophes = "'’׳"
+// nameApostrophes are the apostrophes a name part may hold: ' ’ ‘ (U+2018, which some keyboards
+// and editors write; from the review of #2476: a listed "Rose O‘Neil" was split at it) and the
+// Hebrew geresh (ג׳ני).
+const nameApostrophes = "'’‘׳"
 
 // inNamePart reports whether r belongs in a name part: a letter, a digit (Mo3ed, R2D2), an
 // apostrophe or a combining mark (niqqud, a decomposed accent).
@@ -177,9 +179,20 @@ func inNamePart(r rune) bool {
 }
 
 // splitName splits a name into its parts on everything else, so a quote or a backslash never gets
-// into a pattern, where it could match JSON's own.
+// into a pattern, where it could match JSON's own. An apostrophe at a part's end is a quote, not
+// the name's: "‘bob’" is bob, "‘Rose O'Neil’" is Rose and O'Neil (from the review of #2486: with ‘
+// an apostrophe, "‘bob’" was no lowercase handle, so "ping bob" was kept). Not the geresh: a Hebrew
+// name part may end in one. A geresh typed as ' is trimmed, though, so it stays in the text beside
+// the redaction ("[REDACTED:name]'"), and so does the "D' " of a listed "D' Arcy": an apostrophe or
+// an initial, the price of reading "‘bob’" as bob.
 func splitName(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return !inNamePart(r) })
+	var out []string
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return !inNamePart(r) }) {
+		if f = strings.Trim(f, "'’‘"); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 var nameNotes = regexp.MustCompile(`\([^)]*(?:\)|$)|<[^>]*(?:>|$)`)
@@ -200,23 +213,31 @@ func namePartLists(name string) [][]string {
 }
 
 // nameSeparators join a full name's parts: space, "-", ".", "_", the Hebrew maqaf, a space as a
-// URL writes it ("+", "%20", and "%2520" encoded twice), or nothing.
-var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", "%2520", ""}
+// URL writes it ("+", "%20", and "%2520" encoded twice), a "+" as a URL writes it ("%2B", as in
+// "dana%2Blevi"; from the review of #2476), or nothing.
+var nameSeparators = []string{" ", "-", ".", "_", "־", "+", "%20", "%2520", "%2B", ""}
 
 // urlCommaSeparators join "Last, First" as a URL writes it ("levi%2C+dana"), matched in any
 // case. Not as text writes it: in any case, "a rose is green, Rose agreed" would hold "Rose
-// Green", and "Levi, Dana" is matched already, each part Capitalized on its own.
-var urlCommaSeparators = []string{",+", ",%20", "%2C", "%2C+", "%2C%20"}
+// Green", and "Levi, Dana" is matched already, each part Capitalized on its own. A URL in a
+// URL's query encodes its comma twice ("levi%252C+dana", "Levi%252C%2520Dana"), from the review
+// of #2425.
+var urlCommaSeparators = []string{",+", ",%20", "%2C", "%2C+", "%2C%20",
+	"%252C", "%252C+", "%252C%20", "%252C%2520"}
 
-// apostropheForms are a part with its apostrophes as ' or ’, or left out, or URL-encoded
-// ("o%27neil", "o%E2%80%99neil").
+// apostropheForms are a part with its apostrophes as ', ’ or ‘ (U+2018, which some keyboards
+// and editors write), or left out, or URL-encoded ("o%27neil", "o%E2%80%99neil"), the plain one
+// twice too ("o%2527neil"; that and ‘ from the review of #2425). Not ’ encoded twice
+// ("o%25E2%2580%2599neil"): every form is written into each pattern that holds the part, and
+// that one would take a name's patterns past 10 KB.
 func apostropheForms(p string) []string {
-	if !strings.ContainsAny(p, "'’") {
+	if !strings.ContainsAny(p, "'’‘") {
 		return []string{p}
 	}
-	base := strings.ReplaceAll(p, "’", "'")
-	return []string{base, strings.ReplaceAll(base, "'", "’"), strings.ReplaceAll(base, "'", ""),
-		strings.ReplaceAll(base, "'", "%27"), strings.ReplaceAll(base, "'", "%E2%80%99")}
+	base := strings.NewReplacer("’", "'", "‘", "'").Replace(p)
+	return []string{base, strings.ReplaceAll(base, "'", "’"), strings.ReplaceAll(base, "'", "‘"),
+		strings.ReplaceAll(base, "'", ""), strings.ReplaceAll(base, "'", "%27"),
+		strings.ReplaceAll(base, "'", "%E2%80%99"), strings.ReplaceAll(base, "'", "%2527")}
 }
 
 // formTemplate is a set of a full name's forms: pieces in order, each the strings that may stand

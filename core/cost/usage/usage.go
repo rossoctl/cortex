@@ -555,6 +555,8 @@ type Bucket struct {
 	// Series is the requested grouping, keyed by model / status / plugin name.
 	// Nil when group=none.
 	Series map[string]Counts `json:"series,omitempty"`
+	// SeriesLatency is each series' latency, on the server axes only.
+	SeriesLatency map[string]Latency `json:"seriesLatency,omitempty"`
 }
 
 // bucket is the internal accumulator. It keeps all four groupings at once so
@@ -623,6 +625,8 @@ type bucket struct {
 	byStatus  map[string]Counts
 	byPlugin  map[string]Counts
 	byHost    map[string]Counts
+	// servers tallies routed traffic by server; nil until the bucket holds some.
+	servers *serverTally
 	// byProvenance tallies priced requests by where their figure came from, so a
 	// total can disclose how much of it is a gateway's own number versus modelled
 	// from a rate table. Like byUnpriced, kept outside the Group machinery: it
@@ -979,6 +983,7 @@ type Aggregator struct {
 // the same bucket with the same tokens and latency.
 type pendingRequest struct {
 	plugins []string
+	server  string    // the server the inference-router sent the request to
 	at      time.Time // for expiry when no response ever arrives
 }
 
@@ -1189,18 +1194,20 @@ func (a *Aggregator) Record(sessionID string, e *model.SessionEvent) {
 
 	// Claim the request half, if it is still waiting.
 	var requestPlugins []string
+	var pendingServer string
 	if e.RequestID != "" {
 		if p, ok := a.pending[e.RequestID]; ok {
-			requestPlugins = p.plugins
+			requestPlugins, pendingServer = p.plugins, p.server
 			delete(a.pending, e.RequestID)
 		}
 	}
+	server := routedServer(e, pendingServer)
 
 	if detached && avoided.IsZero() {
 		return // a refused or dry-run detached spend counts in no total
 	}
 	t := at.Truncate(BucketWidth)
-	a.foldInto(a.all, t, sessionID, e, requestPlugins, ec, avoided, keepAlive, detached)
+	a.foldInto(a.all, t, sessionID, e, requestPlugins, server, ec, avoided, keepAlive, detached)
 
 	// The agent and project rings come BEFORE the session ring, whose branch below returns early
 	// on both of its paths. See the agents field for why only a recognised agent gets a ring.
@@ -1212,12 +1219,12 @@ func (a *Aggregator) Record(sessionID string, e *model.SessionEvent) {
 			ring = make([]bucket, NumBuckets)
 			a.agents[agent] = ring
 		}
-		a.foldInto(ring, t, sessionID, e, requestPlugins, ec, avoided, keepAlive, detached)
+		a.foldInto(ring, t, sessionID, e, requestPlugins, server, ec, avoided, keepAlive, detached)
 	}
 	project := projectLabel(e)
-	a.foldInto(a.projectRingLocked(projectKey{"", project}, at), t, sessionID, e, requestPlugins, ec, avoided, keepAlive, detached)
+	a.foldInto(a.projectRingLocked(projectKey{"", project}, at), t, sessionID, e, requestPlugins, server, ec, avoided, keepAlive, detached)
 	if knownAgent {
-		a.foldInto(a.projectRingLocked(projectKey{agent, project}, at), t, sessionID, e, requestPlugins, ec, avoided, keepAlive, detached)
+		a.foldInto(a.projectRingLocked(projectKey{agent, project}, at), t, sessionID, e, requestPlugins, server, ec, avoided, keepAlive, detached)
 	}
 
 	// A KEEP-ALIVE PING OR A DETACHED SPEND IS NOT AGENT ACTIVITY, so it neither creates a session ring nor refreshes
@@ -1228,7 +1235,7 @@ func (a *Aggregator) Record(sessionID string, e *model.SessionEvent) {
 	}
 	if ring, ok := a.sessions[sessionID]; ok {
 		ring.lastSeen = at
-		a.foldInto(ring.buckets, t, sessionID, e, requestPlugins, ec, avoided, keepAlive, detached)
+		a.foldInto(ring.buckets, t, sessionID, e, requestPlugins, server, ec, avoided, keepAlive, detached)
 		return
 	}
 	// maxSess == 0 means no per-session rings at all — see WithMaxSessions. The
@@ -1246,7 +1253,7 @@ func (a *Aggregator) Record(sessionID string, e *model.SessionEvent) {
 	}
 	ring := &sessionRing{buckets: make([]bucket, NumBuckets), lastSeen: at}
 	a.sessions[sessionID] = ring
-	a.foldInto(ring.buckets, t, sessionID, e, requestPlugins, ec, avoided, keepAlive, detached)
+	a.foldInto(ring.buckets, t, sessionID, e, requestPlugins, server, ec, avoided, keepAlive, detached)
 }
 
 // holdRequestPluginsLocked stashes a request event's plugin names until its
@@ -1281,7 +1288,7 @@ func (a *Aggregator) holdRequestPluginsLocked(e *model.SessionEvent, at time.Tim
 		// on the synchronous append path.
 		return
 	}
-	a.pending[e.RequestID] = &pendingRequest{plugins: names, at: at}
+	a.pending[e.RequestID] = &pendingRequest{plugins: names, server: model.RoutedServer(e.Invocations), at: at}
 }
 
 // expirePendingLocked drops request halves whose response never arrived. Caller
@@ -1393,7 +1400,7 @@ func PriceableRequest(e *model.SessionEvent) bool {
 // which session it belongs to: a.all is shared and a sessionRing holds only
 // buckets. Both call sites pass the same id, which is what lets the bySession
 // label be recorded uniformly instead of only on the all-sessions ring.
-func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *model.SessionEvent, requestPlugins []string, ec eventCost, avoided event.Figures, keepAlive, detached bool) {
+func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *model.SessionEvent, requestPlugins []string, server string, ec eventCost, avoided event.Figures, keepAlive, detached bool) {
 	b := &ring[slot(t)]
 	if !b.start.Equal(t) {
 		*b = bucket{start: t} // stale lap: reset rather than accumulate onto old data
@@ -1437,7 +1444,7 @@ func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *m
 		var one Counts
 		one.AddFigures(avoided)
 		b.Counts.Add(one)
-		a.labelOne(b, sessionID, e, modelName, nil, one, ec, true)
+		a.labelOne(b, sessionID, e, modelName, nil, server, one, ec, true)
 		return
 	}
 	if keepAlive {
@@ -1448,7 +1455,7 @@ func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *m
 		one := Counts{KeepAlivePings: 1}
 		one.AddFigures(avoided)
 		b.Counts.Add(one)
-		a.labelOne(b, sessionID, e, modelName, nil, one, ec, !avoided.IsZero() || ec.priced > 0)
+		a.labelOne(b, sessionID, e, modelName, nil, server, one, ec, !avoided.IsZero() || ec.priced > 0)
 		return
 	}
 	one := Counts{
@@ -1498,19 +1505,24 @@ func (a *Aggregator) foldInto(ring []bucket, t time.Time, sessionID string, e *m
 
 	// Latency: only from events that actually carry one. A zero duration is
 	// "not measured", not "instant", and folding it in would drag the mean down.
-	if ms := float64(e.Duration.Milliseconds()); ms > 0 {
+	ms := float64(e.Duration.Milliseconds())
+	if ms > 0 {
 		b.latSum += ms
 		b.latSumSq += ms * ms
 		b.latN++
 	}
 
-	a.labelOne(b, sessionID, e, modelName, requestPlugins, one, ec, ec.priced > 0 || !avoided.IsZero())
+	a.labelOne(b, sessionID, e, modelName, requestPlugins, server, one, ec, ec.priced > 0 || !avoided.IsZero())
+	if ms > 0 {
+		b.timeServer(server, modelName, ms)
+	}
 }
 
 // labelOne folds one event's Counts into each of the bucket's label breakdowns. hasMoney says
 // the event carries a figure in a unit, so its unit is noted on the model, endpoint, agent and
 // project series.
-func (a *Aggregator) labelOne(b *bucket, sessionID string, e *model.SessionEvent, modelName string, requestPlugins []string, one Counts, ec eventCost, hasMoney bool) {
+func (a *Aggregator) labelOne(b *bucket, sessionID string, e *model.SessionEvent, modelName string, requestPlugins []string, server string, one Counts, ec eventCost, hasMoney bool) {
+	b.labelServer(server, modelName, one)
 	unit := pricing.CurrencyUSD
 	if ec.unit != "" {
 		unit = ringLabel(ec.unit)

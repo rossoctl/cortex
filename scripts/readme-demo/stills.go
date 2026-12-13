@@ -1,6 +1,6 @@
 package main
 
-// stills renders stills.yaml: one still SVG for each beat, for docs/using-agentop.md.
+// stills renders stills.yaml: one still SVG for each beat, for docs/using-cortex.md.
 // The screens come from the same real agentop as the animated demo, so they cannot
 // drift from the product either: TestCommittedStillsAreCurrent regenerates them.
 

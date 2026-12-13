@@ -143,8 +143,8 @@ func execUnreadNote(statsURL string, argv []string, started time.Time) string {
 		}
 		return fmt.Sprintf("Cortex did not read %s's traffic: %s refused the bridge's certificate, so the bridge "+
 			"passed %d connection(s) through unread%s. Nothing of it was recorded. The usual cause is a CA "+
-			"file the agent cannot read: see the notes above, or run `cortex doctor`.",
-			base, base, p.Connections, until)
+			"file the agent cannot read: see the notes above, or run `%s`.",
+			base, base, p.Connections, until, portableUsageText("cortex doctor"))
 	}
 	return ""
 }

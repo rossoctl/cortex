@@ -64,12 +64,12 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "-h", "--help", "help":
-			fmt.Fprint(stdout, toolsUsage)
+			fmt.Fprint(stdout, portableUsageText(toolsUsage))
 			return 0
 		}
 	}
 	if len(args) == 0 || args[0] != "scan" {
-		fmt.Fprint(stderr, toolsUsage)
+		fmt.Fprint(stderr, portableUsageText(toolsUsage))
 		return 2
 	}
 
@@ -96,10 +96,10 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 		// on stdout at exit 0. Every other parse failure is a usage error: Parse has
 		// already written its own line to stderr, so the usage joins it there.
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, toolsScanUsage)
+			fmt.Fprint(stdout, portableUsageText(toolsScanUsage))
 			return 0
 		}
-		fmt.Fprint(stderr, toolsScanUsage)
+		fmt.Fprint(stderr, portableUsageText(toolsScanUsage))
 		return 2
 	}
 	// --days 0 is rejected rather than read as "everything": a zero-width window

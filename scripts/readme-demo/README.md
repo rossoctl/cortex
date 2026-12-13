@@ -11,7 +11,7 @@ go test ./...               # includes the staleness checks
 
 ## The stills
 
-`stills.yaml` makes the screens of [Using cortex](../../docs/using-agentop.md): one
+`stills.yaml` makes the screens of [Using cortex](../../docs/using-cortex.md): one
 still SVG for each beat, named for its label, in `docs/assets/agentop/`. They come from
 the same capture as the demo, with the same fixture. Each beat needs `alt`, the
 image's description. Keys accumulate from beat to beat, as in the demo. Its

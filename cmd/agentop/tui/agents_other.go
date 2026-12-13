@@ -68,12 +68,31 @@ func foldOtherAgents(snap *usage.Snapshot) *usage.Snapshot {
 // foldSeriesInto is foldOtherAgents for any series axis: every series that keep refuses merges into
 // one series named into, with the same SeriesCurrencies rule.
 func foldSeriesInto(snap *usage.Snapshot, keep func(label string) bool, into string) *usage.Snapshot {
+	return regroupSeries(snap, func(label string) string {
+		if keep(label) {
+			return label
+		}
+		return into
+	})
+}
+
+// regroupSeries returns a copy of snap with each series renamed to key(label), merging the series
+// that share a name. A series that keeps its own name alone keeps its units; a renamed or merged
+// one takes its members' union, or the window's units when a member has none.
+func regroupSeries(snap *usage.Snapshot, key func(label string) string) *usage.Snapshot {
 	if snap == nil {
 		return nil
 	}
 	out := *snap
 	out.Buckets = make([]usage.Bucket, len(snap.Buckets))
-	var members []string
+	members := map[string][]string{}
+	join := func(label string) string {
+		k := key(label)
+		if !slices.Contains(members[k], label) {
+			members[k] = append(members[k], label)
+		}
+		return k
+	}
 	for i, b := range snap.Buckets {
 		out.Buckets[i] = b
 		if b.Series == nil {
@@ -81,27 +100,33 @@ func foldSeriesInto(snap *usage.Snapshot, keep func(label string) bool, into str
 		}
 		series := make(map[string]usage.Counts, len(b.Series))
 		for label, c := range b.Series {
-			key := label
-			if !keep(label) {
-				key = into
-				if !slices.Contains(members, label) {
-					members = append(members, label)
-				}
-			}
-			cur := series[key]
+			k := join(label)
+			cur := series[k]
 			cur.Add(c)
-			series[key] = cur
+			series[k] = cur
 		}
 		out.Buckets[i].Series = series
 	}
-	if snap.SeriesCurrencies != nil {
-		out.SeriesCurrencies = make(map[string][]string, len(snap.SeriesCurrencies))
+	if snap.SeriesCurrencies == nil {
+		return &out
+	}
+	for label := range snap.SeriesCurrencies {
+		join(label)
+	}
+	out.SeriesCurrencies = make(map[string][]string, len(members))
+	for k, from := range members {
+		if len(from) == 1 && from[0] == k {
+			if u, ok := snap.SeriesCurrencies[k]; ok {
+				out.SeriesCurrencies[k] = u
+			}
+			continue
+		}
 		var units []string
-		unknown := false
-		for _, label := range members {
+		for _, label := range from {
 			u, ok := snap.SeriesCurrencies[label]
 			if !ok {
-				unknown = true
+				units = append([]string(nil), snap.Currencies...)
+				break
 			}
 			for _, unit := range u {
 				if !slices.Contains(units, unit) {
@@ -109,18 +134,8 @@ func foldSeriesInto(snap *usage.Snapshot, keep func(label string) bool, into str
 				}
 			}
 		}
-		for label, u := range snap.SeriesCurrencies {
-			if keep(label) {
-				out.SeriesCurrencies[label] = u
-			}
-		}
-		if len(members) > 0 {
-			if unknown {
-				units = append([]string(nil), snap.Currencies...)
-			}
-			slices.Sort(units)
-			out.SeriesCurrencies[into] = units
-		}
+		slices.Sort(units)
+		out.SeriesCurrencies[k] = units
 	}
 	return &out
 }

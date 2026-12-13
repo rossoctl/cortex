@@ -51,7 +51,7 @@ func runCost(args []string, stdout, stderr io.Writer) int {
 	window := fs.String("window", usage.WindowToday,
 		"window to report: today, month, 7d, or a duration such as 1h or 6h")
 	endpoint := fs.String("endpoint", "",
-		"session API URL of the proxy (default: the Cortex installed on this machine)")
+		clientEndpointUsage())
 	agent := fs.String("agent", "",
 		"report only this `agent`, spelled as the AGENTS pane in \"cortex observe\" shows it "+
 			"(e.g. bob); omit for every agent together")
@@ -59,7 +59,7 @@ func runCost(args []string, stdout, stderr io.Writer) int {
 		"break the total down by this `axis` and print a row each — "+costByAxes+
 			"; omit for a single total")
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `cortex cost — what your agents have spent
+		fmt.Fprint(portableUsageWriter(stderr), `cortex cost — what your agents have spent
 
 Usage:
   cortex cost                     today's spend, from local midnight
@@ -145,10 +145,10 @@ Flags:
 
 	target := *endpoint
 	if target == "" {
-		target = localSessionEndpoint()
+		target = clientSessionEndpoint()
 	}
 	if target == "" {
-		if why := localConfigProblem(); why != "" {
+		if why := clientConfigProblem(); why != "" {
 			fmt.Fprintf(stderr, "cortex cost: no --endpoint given, and %s\n", why)
 			fmt.Fprintln(stderr, "  fix the file; `cortex service status` says whether Cortex is still serving")
 			return 1
@@ -1201,7 +1201,7 @@ func tokenSplit(t usage.Counts) string {
 
 // costByAxes names the values --by accepts, in one place so the flag's help and its error
 // message cannot list different sets.
-const costByAxes = "agent, project, model, endpoint, currency, session, status, plugin or host"
+const costByAxes = "agent, project, model, endpoint, currency, session, status, plugin, host, server or server-model"
 
 // ledgerServedAxes names the axes a ledger-backed window can break down, for the downgrade
 // message.

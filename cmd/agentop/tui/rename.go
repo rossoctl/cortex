@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/rossoctl/cortex/core/observe/claude"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // SESSION NICKNAMES. `r` on the sessions pane opens a prompt over the table, filled with the
@@ -25,7 +29,34 @@ var saveNickname = func(id, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkStateDirLinks(path); err != nil {
+		return err
+	}
 	return claude.SetNickname(path, id, name)
+}
+
+// checkStateDirLinks refuses to save a nickname in a portable directory (SetStateDir) through
+// a symlink: the directory itself, or the lock SetNickname opens beside the file, which it
+// creates with O_CREATE and so would follow to a file anywhere (CodeRabbit on #2478). Missing
+// is fine: SetNickname creates the lock. Nothing to check with ~/.cortex, as before.
+func checkStateDirLinks(path string) error {
+	if stateDir == "" {
+		return nil
+	}
+	lock := filepath.Join(filepath.Dir(path), portable.SessionMetadataLockFile)
+	for _, p := range []string{stateDir, lock} {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) && p == lock {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symlink; refusing to save a nickname through it", p)
+		}
+	}
+	return nil
 }
 
 // openRename opens the rename prompt for session id.

@@ -118,3 +118,14 @@ func Fingerprint(dir string) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// Scripts are the paths of the files a slot on dir would load, in load order: what a
+// portable Cortex names, and asks about, before it runs any of them (#2478).
+func Scripts(dir string) []string {
+	files, _ := scan(dir)
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		out = append(out, f.path)
+	}
+	return out
+}

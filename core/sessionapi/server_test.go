@@ -821,3 +821,16 @@ func TestHandlePipeline_ResponseReaderReadsBody(t *testing.T) {
 		t.Errorf("a response reader's view = %+v, want readsBody", views[0])
 	}
 }
+
+// TestWithExportListDir: a portable proxy reads the content export's lists from its own
+// directory (#2474); with no option, the default ~/.cortex stays.
+func TestWithExportListDir(t *testing.T) {
+	s := &Server{}
+	if s.exportIdentity.ListDir != "" {
+		t.Fatalf("the default ListDir is %q, want empty (~/.cortex)", s.exportIdentity.ListDir)
+	}
+	WithExportListDir("/work/.cortex-portable")(s)
+	if got := s.exportIdentity.ListDir; got != "/work/.cortex-portable" {
+		t.Errorf("ListDir = %q, want the portable directory", got)
+	}
+}

@@ -14,9 +14,10 @@
 // crash, a timeout, a malformed reply) or does not start lets the request through
 // unless its slot is fail_closed.
 //
-// Scripts run only on a local install (plugins.Deps.LocalInstall). Anywhere else a
-// `script` entry loads nothing, so a config that names one cannot run commands
-// in a sidecar.
+// Scripts run only on a local install (plugins.Deps.LocalInstall), from ~/.cortex/plugins,
+// and on a portable Cortex whose user agreed to run them at start (plugins.Deps.Portable),
+// from its own directory's plugins folder (SetRoot). Anywhere else a `script` entry loads
+// nothing, so a config that names one cannot run commands in a sidecar.
 package script
 
 import (
@@ -54,7 +55,7 @@ var pool = worker.NewPool()
 var startTimeout time.Duration
 
 type config struct {
-	Dir        string `json:"dir" description:"Folder of scripts, relative to ~/.cortex/plugins. Empty: that folder itself." default:""`
+	Dir        string `json:"dir" description:"Folder of scripts, relative to the plugins folder (~/.cortex/plugins, or a portable Cortex's ./.cortex-portable/plugins). Empty: that folder itself." default:""`
 	Timeout    string `json:"timeout" description:"How long one script may take to answer one hook." default:"2s"`
 	FailClosed bool   `json:"fail_closed" description:"Deny the request when a script errors or did not start, instead of letting it through." default:"false"`
 }
@@ -65,6 +66,7 @@ type Script struct {
 	dir        string
 	timeout    time.Duration
 	local      bool
+	portable   bool // a portable Cortex's own plugins folder (SetPortable)
 	configured bool
 	// holder is this build's hold on its workers in the pool; zero for a slot that
 	// runs nothing.
@@ -106,13 +108,13 @@ func (s *Script) Capabilities() pipeline.PluginCapabilities {
 		ReadsBody:          true,
 		WritesRequestBody:  true,
 		WritesResponseBody: true,
-		Description:        "Runs the scripts in ~/.cortex/plugins (laptop only)",
+		Description:        "Runs the scripts in ~/.cortex/plugins, or a portable Cortex's plugins folder (laptop only)",
 	}
 	if !s.configured {
 		return caps
 	}
 	caps.ReadsBody, caps.WritesRequestBody, caps.WritesResponseBody = false, false, false
-	if s.local {
+	if s.runs() {
 		// The floor: which scripts load depends on the folder, and a slot that
 		// runs them is a request writer whatever their hooks. Holding that back
 		// until a script loads would let a slot build before a body reader while
@@ -138,6 +140,14 @@ func (s *Script) ConfigSchema() []pipeline.FieldSchema { return pipeline.SchemaO
 
 // SetLocalInstall is how plugins.BuildWithDeps tells the plugin it may run scripts.
 func (s *Script) SetLocalInstall(local bool) { s.local = local }
+
+// SetPortable lets a portable proxy run the scripts in its own directory's plugins folder
+// (SetRoot), as a local install runs ~/.cortex/plugins (#2474).
+func (s *Script) SetPortable(portable bool) { s.portable = portable }
+
+// runs reports whether this proxy runs the user's scripts: a local install's, or a
+// portable Cortex's own.
+func (s *Script) runs() bool { return s.local || s.portable }
 
 // Configure loads the slot's scripts and starts their workers. A script that will
 // not start is skipped with a WARN, never failing the build: one broken file must
@@ -167,7 +177,14 @@ func (s *Script) Configure(raw json.RawMessage) error {
 	}
 	s.dir = dir
 	s.stateKey = Name + "#" + dir
-	if !s.local {
+	if !s.runs() {
+		if root != "" {
+			// A portable Cortex whose user did not agree to its scripts at start. The CLI's
+			// script install points here for the reason, so this is it (clawgenti on #2478).
+			slog.Warn("script plugin: portable mode, and running these scripts was not agreed to at start; "+
+				"restart and answer y, or start with --portable-scripts", "dir", dir)
+			return nil
+		}
 		slog.Warn("script plugin: not a local install, so no scripts are run", "dir", dir)
 		return nil
 	}
@@ -183,7 +200,13 @@ func (s *Script) Configure(raw json.RawMessage) error {
 	if err != nil {
 		slog.Warn("script plugin: cannot write the Python SDK; `import cortex` will fail", "error", err)
 	}
-	env := worker.Environ(os.Environ(), sdk)
+	// No login shell for a portable Cortex: its profiles may write outside the directory. The
+	// helper is chosen BEFORE it runs, since Environ itself is what starts the login shell.
+	environ := worker.Environ
+	if s.portable && !s.local {
+		environ = worker.EnvironInherited
+	}
+	env := environ(os.Environ(), sdk)
 	s.holder = pool.NewHolder()
 	// Started together, so a slot of slow starters costs one start timeout, not one
 	// per script. Results are kept in file order.
@@ -240,21 +263,53 @@ func (s *Script) Shutdown(context.Context) error {
 	return nil
 }
 
-// SlotDir is the folder a slot's dir config names: ~/.cortex/plugins, or a folder
-// directly inside it.
+// root is the folder SlotDir resolves under in place of ~/.cortex/plugins, "" for the
+// default. SetRoot sets it.
+var root string
+
+// SetRoot makes every slot's folder, and the SDK's, live under dir instead of
+// ~/.cortex/plugins. A portable Cortex sets it to its own directory's plugins folder, so
+// it reads and writes nothing under an install's ~/.cortex (#2474). Set it before any
+// script plugin is configured; "" restores the default.
+func SetRoot(dir string) { root = dir }
+
+// SlotDir is the folder a slot's dir config names: the plugins root (~/.cortex/plugins,
+// or the folder SetRoot named), or a folder directly inside it.
 func SlotDir(dir string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("script: cannot find the home directory: %w", err)
+	root := root
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("script: cannot find the home directory: %w", err)
+		}
+		root = filepath.Join(home, ".cortex", "plugins")
 	}
-	root := filepath.Join(home, ".cortex", "plugins")
 	if dir == "" {
 		return root, nil
 	}
 	if filepath.IsAbs(dir) || strings.ContainsAny(dir, `/\`) || dir == "." || dir == ".." {
 		return "", fmt.Errorf("script: dir %q must be the name of a folder inside %s", dir, root)
 	}
-	return filepath.Join(root, dir), nil
+	slot := filepath.Join(root, dir)
+	if err := refusePortableLink(slot); err != nil {
+		return "", err
+	}
+	return slot, nil
+}
+
+// refusePortableLink refuses path when it is a symbolic link and the plugins root is a
+// portable Cortex's (SetRoot): a linked slot folder ran scripts from outside the portable
+// directory, and a linked _sdk sent the SDK's write there (clawgenti on #2478). An install's
+// ~/.cortex/plugins is the user's own, under their home, and keeps following links.
+func refusePortableLink(path string) error {
+	if root == "" {
+		return nil
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("script: %s is a symbolic link; a portable Cortex runs no scripts, and "+
+			"writes nothing, through one. Replace it with a folder", path)
+	}
+	return nil
 }
 
 // OnRequest runs every loaded script's request hook, in order. Each sees the

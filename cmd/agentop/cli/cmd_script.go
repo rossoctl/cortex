@@ -24,6 +24,7 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/fsutil"
 	"github.com/rossoctl/cortex/core/plugins/script/catalog"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 const scriptUsage = `cortex script — the script plugins Cortex ships
@@ -105,7 +106,7 @@ func runScript(args []string, stdout, stderr io.Writer) int {
 	}
 	switch action {
 	case "", "help":
-		fmt.Fprint(stdout, scriptUsage)
+		fmt.Fprint(stdout, portableScriptUsage())
 		if action == "" {
 			return 2
 		}
@@ -118,25 +119,25 @@ func runScript(args []string, stdout, stderr io.Writer) int {
 		return scriptRemove(args, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "cortex script: unknown action %q\n\n", action)
-	fmt.Fprint(stderr, scriptUsage)
+	fmt.Fprint(stderr, portableScriptUsage())
 	return 2
 }
 
 // scriptFlags parses an action's flags around at most one positional name.
 func scriptFlags(name string, args []string, stdout, stderr io.Writer, wantName bool) (cfgPath, entry string, asJSON bool, code int, ok bool) {
 	flags := flag.NewFlagSet("script "+name, flag.ContinueOnError)
-	p := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	p := flags.String("config", "", configFlagUsage())
 	j := new(bool)
 	if name == "list" {
 		j = flags.Bool("json", false, "print JSON for another program to read")
 	}
-	pos, code, ok := serverFlags(flags, args, stdout, stderr)
+	pos, code, ok := actionFlags(flags, args, stdout, stderr, portableScriptUsage)
 	if !ok {
 		return "", "", false, code, false
 	}
 	if wantName != (len(pos) == 1) || len(pos) > 1 {
 		if wantName {
-			fmt.Fprintf(stderr, "cortex script %s: want one name: cortex script %s <name>\n", name, name)
+			fmt.Fprintf(stderr, "cortex script %s: want one name: %s\n", name, scriptCmd(name+" <name>"))
 		} else {
 			fmt.Fprintf(stderr, "cortex script %s: takes no arguments\n", name)
 		}
@@ -153,15 +154,103 @@ func loadScriptTarget(cfgPath string) (scriptTarget, error) {
 	if err != nil {
 		return scriptTarget{}, err
 	}
-	home, err := os.UserHomeDir()
+	root, err := scriptRoot()
 	if err != nil {
 		return scriptTarget{}, err
 	}
-	t := scriptTarget{cfg: cfg, path: path, statsURL: statsURL, root: filepath.Join(home, ".cortex", "plugins")}
+	// ONE TARGET. In portable mode the plugins folder is always this directory's, so a
+	// --config naming another Cortex's file (an install's, say) would get a slot pointing at
+	// scripts that Cortex never looks for (CodeRabbit on #2478). Only this directory's own
+	// config pairs with its folder.
+	if portableReq.On {
+		if own, ok := portableOwnDir(); ok {
+			// By file, not by spelling: ./.cortex-portable/config.yaml is this directory's
+			// config as much as its absolute path is (CodeRabbit on #2478).
+			if cfgPath != "" && !sameFileAt(path, own.Config) {
+				return scriptTarget{}, errors.New(portableSpell("cortex --portable script: --config " + path +
+					" is not this directory's config, and portable scripts go only in ./" + portable.DirName +
+					"/plugins, which that Cortex does not read. Drop --config, or run cortex script for an install"))
+			}
+			// The change is checked in this directory's edits/, however the config was named:
+			// serverTarget sets it only when --config is omitted (CodeRabbit on #2478).
+			edit.SetTempDir(own.Edits)
+		}
+	}
+	t := scriptTarget{cfg: cfg, path: path, statsURL: statsURL, root: root}
 	if statsURL != "" {
 		t.apiURL = dialURL(cfg.Listener.SessionAPIAddr)
 	}
 	return t, nil
+}
+
+// portableScriptUsage is scriptUsage, with a first paragraph in portable mode saying where
+// scripts are copied instead of ~/.cortex/plugins (clawgenti on #2478).
+func portableScriptUsage() string {
+	if !portableReq.On {
+		return scriptUsage
+	}
+	return portableSpell("In portable mode (cortex --portable script): installing copies the folder to\n"+
+		"this directory's ./"+portable.DirName+"/plugins/<name>/ and adds its slot to\n"+
+		"./"+portable.DirName+"/config.yaml (or --config PATH), not ~/.cortex.\n\n") +
+		// The body too: it named `cortex script ...` and ~/.cortex/plugins (CodeRabbit on #2478).
+		portableUsageText(strings.ReplaceAll(scriptUsage, "~/.cortex/plugins/<name>/",
+			"./"+portable.DirName+"/plugins/<name>/"))
+}
+
+// sameFileAt reports whether a and b name one file, by identity (os.SameFile), so a relative
+// and an absolute spelling of the same path agree; samePath, when either cannot be stat'd.
+func sameFileAt(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	if errA != nil || errB != nil {
+		return samePath(a, b)
+	}
+	return os.SameFile(fa, fb)
+}
+
+// portableScriptsHint is what a portable user needs to know about a script that did not run:
+// a portable Cortex runs the scripts in its folder only when the user agreed at its start
+// (clawgenti on #2478). "" with portable mode off.
+func portableScriptsHint() string {
+	if !portableReq.On {
+		return ""
+	}
+	return portableSpell(" A portable Cortex runs scripts only when you agree as it starts: restart it " +
+		"(cortex --portable) and answer y, or start it with --portable-scripts.")
+}
+
+// scriptCmd is a script command line for the user to run: `cortex script ARGS`, or in
+// portable mode `cortex --portable script ARGS` (spelled as the binary is named), so a hint
+// keeps the user in this directory's plugins folder. Unchanged with portable mode off.
+func scriptCmd(args string) string {
+	if portableReq.On {
+		return portableSpell("cortex --portable script " + args)
+	}
+	return "cortex script " + args
+}
+
+// scriptRoot is the folder script plugins are copied into: ~/.cortex/plugins, or in portable
+// mode this directory's ./.cortex-portable/plugins, where a portable proxy looks for them
+// (script.SetRoot, #2474). A Cortex borrowed from another directory has no folder here, so
+// portable mode refuses then, as server does.
+func scriptRoot() (string, error) {
+	if portableReq.On {
+		own, ok := portableOwnDir()
+		if !ok {
+			return "", errors.New(portableSpellf("no portable Cortex was started in this directory, " +
+				"so there is no plugins folder here. Start one with `cortex --portable`"))
+		}
+		// Even with --config, which skips serverTarget's check: the copy goes in here.
+		if err := portableOwnLinks(own); err != nil {
+			return "", err
+		}
+		return own.Plugins, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".cortex", "plugins"), nil
 }
 
 // findCatalogEntry is the catalog entry named name, or an error listing the names.
@@ -613,7 +702,7 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			return fail("%s already exists and was not written by install (%s); move it out first",
 				homeTilde(dir), strings.Join(unrecorded(dir, installRecord{}), ", "))
 		}
-		return fail("%s holds files that were edited since it was installed; run `cortex script remove %s` first", homeTilde(dir), e.Name)
+		return fail("%s holds files that were edited since it was installed; run `%s` first", homeTilde(dir), scriptCmd("remove "+e.Name))
 	}
 	old, hadFolder, accounted := folderRecord(dir, e)
 	if !accounted {
@@ -652,12 +741,12 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 			undoFiles()
 			return fail("Cortex did not take the slot, so %s was put back as it was:\n  %s", homeTilde(t.path), res.ReloadError)
 		case edit.WriteReloadTimedOut:
-			fmt.Fprintf(stdout, "Added the slot, but Cortex has not reported the reload yet; check with `cortex script list`.\n")
+			fmt.Fprintf(stdout, "Added the slot, but Cortex has not reported the reload yet; check with `%s`.\n", scriptCmd("list"))
 			return 0
 		}
 		addedSlot = res.Outcome != edit.WriteUnchanged
 		if res.Outcome == edit.WriteNotRunning {
-			fmt.Fprintf(stdout, "Installed %s. Cortex is not running; the slot loads when it starts.\n", e.Name)
+			fmt.Fprintf(stdout, "Installed %s. Cortex is not running; the slot loads when it starts.%s\n", e.Name, portableScriptsHint())
 			return 0
 		}
 	}
@@ -701,7 +790,8 @@ func scriptInstall(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 			undoFiles()
-			return fail("%s did not load: %s. The Cortex log says why; for a Python script, check that python3 runs.", e.Name, why)
+			return fail("%s did not load: %s. The Cortex log says why; for a Python script, check that python3 runs.%s",
+				e.Name, why, portableScriptsHint())
 		}
 	}
 	verb := "Installed"

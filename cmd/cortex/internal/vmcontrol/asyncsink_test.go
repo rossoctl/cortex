@@ -46,14 +46,17 @@ func (s *blockingSink) snapshot() []Event {
 	return append([]Event(nil), s.events...)
 }
 
-// waitEvents blocks until inner holds at least n events, then returns them.
+// waitEvents blocks until inner holds at least n events, then returns them. The count and the
+// channel it waits on are read under one lock, so an event cannot land between them unseen.
 func waitEvents(t *testing.T, inner *blockingSink, n int) []Event {
 	t.Helper()
 	for {
-		if evs := inner.snapshot(); len(evs) >= n {
+		inner.mu.Lock()
+		if len(inner.events) >= n {
+			evs := append([]Event(nil), inner.events...)
+			inner.mu.Unlock()
 			return evs
 		}
-		inner.mu.Lock()
 		if inner.recorded == nil {
 			inner.recorded = make(chan struct{})
 		}

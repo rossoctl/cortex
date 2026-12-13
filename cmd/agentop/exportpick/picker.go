@@ -65,7 +65,13 @@ func (m Model) WithHint(line string) Model {
 // the list from the ~/.cortex folder of the account it runs as, which need not be the account
 // that runs the picker, so the hint names that folder and no path from this account's home.
 func ClientHint() string {
-	return "No client names set; add yours to export-clients.txt in the ~/.cortex folder of the account Cortex runs as (one per line; it stays on this machine)."
+	return ClientHintIn("the ~/.cortex folder of the account Cortex runs as")
+}
+
+// ClientHintIn is ClientHint naming where the list goes: a portable Cortex reads it from its own
+// directory (#2474).
+func ClientHintIn(folder string) string {
+	return "No client names set; add yours to export-clients.txt in " + folder + " (one per line; it stays on this machine)."
 }
 
 // SinceWarning is the review's warning for --since: the call counts and labels cover the window,

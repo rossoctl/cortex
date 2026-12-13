@@ -107,7 +107,7 @@ func ValidPortBase(base int) string {
 		return "a port base must be positive"
 	case base < 1024:
 		return "a port base below 1024 needs root on Unix, which portable mode never asks for"
-	case base+PortBlockSize-1 > 65535:
+	case base > 65535-(PortBlockSize-1): // not base+4 > 65535, which overflows for a huge base
 		return "the base is too high: portable mode needs " + strconv.Itoa(PortBlockSize) +
 			" consecutive ports and this one would run past 65535"
 	}

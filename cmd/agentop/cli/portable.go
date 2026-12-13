@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +45,19 @@ const portableNoRename = "rename is off in portable mode: it writes ~/.cortex/se
 // portableWorks are the ordinary commands that know about portable mode: each reads the
 // portable instance's addresses from the descriptor and writes nothing outside the
 // directory. serve is not here because it is dispatched before this list is consulted.
-var portableWorks = []string{"exec", "observe", "update"}
+//
+// A command is added here only once it reads the portable instance and writes nothing
+// outside the directory; TestPortableWorks_ClientsReachThePortableCortexNotTheInstall
+// fails for one that is added without a case proving it (#2474).
+var portableWorks = []string{"exec", "observe", "update", "cost", "report", "export", "norecord", "pricing",
+	"pipeline", "import", "server", "export-content", "tools", "script", "doctor"}
+
+// portableClients are the commands that talk to a running Cortex, so Main resolves the
+// portable instance for them before dispatching (portableResolvePorts) -- this
+// directory's, or one it borrows and names -- and they read it through
+// clientSessionEndpoint or portableOrDefaultStatsURL. env is `exec --print`.
+var portableClients = []string{"exec", "env", "observe", "cost", "report", "export", "norecord", "pricing",
+	"pipeline", "import", "server", "export-content", "script"}
 
 // portableRefusesCommand reports whether portable mode refuses a command by name.
 //
@@ -160,7 +173,7 @@ func portableExplicitEndpoint(args []string) bool {
 		switch n {
 		case "h", "help":
 			return true
-		case "cortex-stats-url", "endpoint":
+		case "cortex-stats-url", "endpoint", "stats-url": // stats-url: pricing's
 			v := ""
 			if len(parts) == 2 {
 				v = parts[1]
@@ -192,7 +205,7 @@ func portableExplicitEndpoint(args []string) bool {
 // argument before it, so a flag after a positional never runs there.
 func portableNeedsNoInstance(cmd string, args []string) bool {
 	if cmd != "observe" {
-		return portableExplicitEndpoint(args)
+		return portableExplicitEndpoint(args) || portableLocalAction(cmd, args)
 	}
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -202,6 +215,70 @@ func portableNeedsNoInstance(cmd string, args []string) bool {
 		return true // --help, or an error observe itself reports
 	}
 	return strings.TrimSpace(*f.endpoint) != "" || *f.kubernetes
+}
+
+// portableLocalAction reports whether args ask a command for output that is local only and
+// needs no Cortex: pipeline's help and usage (any action but get), and report's help, usage
+// or column list (--columns list). Main then does not go looking for a Cortex, so
+// these print in a directory with no portable instance, as -h already did. pipeline get,
+// report sessions and report events otherwise fetch from the proxy and still resolve one.
+func portableLocalAction(cmd string, args []string) bool {
+	action := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+	}
+	// Only pipeline and report read a positional `help` as help (clawgenti on #2475): cost
+	// ignores it, norecord takes it for a session id, export and import refuse it. For those,
+	// skipping the lookup would only trade "no portable Cortex has run here" for a worse error.
+	switch cmd {
+	case "server", "script":
+		// --config names the file to read or change, so no Cortex is needed to find it
+		// (clawgenti on #2477): a change with no proxy running still applies at its next start.
+		// `server help` prints the usage, as `server --help` does (CodeRabbit on #2477).
+		return action == "help" || portableNamesConfig(args)
+	case "pipeline":
+		return action != "get" // help, or pipeline's usage
+	case "report":
+		if action != "sessions" && action != "events" {
+			return true // help, the usage, or report's own error for an unknown action
+		}
+		// The LAST --columns decides, as the flag parser's does (CodeRabbit on #2478):
+		// `--columns=list --columns=TOKENS` fetches, so it needs a Cortex.
+		columns := ""
+		for i, a := range args {
+			if a == "--" {
+				break
+			}
+			switch {
+			case strings.HasPrefix(a, "--columns=") || strings.HasPrefix(a, "-columns="):
+				_, columns, _ = strings.Cut(a, "=")
+			case (a == "--columns" || a == "-columns") && i+1 < len(args):
+				columns = args[i+1]
+			}
+		}
+		if columns == "list" {
+			return true
+		}
+	}
+	return false
+}
+
+// portableNamesConfig reports whether args give server a non-empty --config.
+func portableNamesConfig(args []string) bool {
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		switch {
+		case strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config="):
+			if _, v, _ := strings.Cut(a, "="); strings.TrimSpace(v) != "" {
+				return true
+			}
+		case (a == "--config" || a == "-config") && i+1 < len(args) && strings.TrimSpace(args[i+1]) != "":
+			return true
+		}
+	}
+	return false
 }
 
 // portableRMAsk is the question rm puts, a var so a test can act while it waits -- which
@@ -217,6 +294,60 @@ func portableObserveLocal() string {
 		return ""
 	}
 	return portableSessionAPIURL()
+}
+
+// portableClientSessionAPI is the session API a portable client command reads when it is
+// given no --endpoint: the instance Main resolved for it, with no trailing slash (the
+// commands append /v1/...), or "" when Main resolved none -- never the default block,
+// for portableObserveLocal's reason.
+func portableClientSessionAPI() string {
+	return strings.TrimSuffix(portableObserveLocal(), "/")
+}
+
+// portableOwnDir is this directory's portable directory, when the instance Main resolved
+// for the command is this directory's own: its files may then be written, the config
+// edited. ok is false when Main resolved none, or borrowed a Cortex that runs elsewhere
+// (portableBorrowed), whose directory is not this one.
+var portableOwnDir = func() (portable.Paths, bool) {
+	if portableResolved == nil || portableBorrowed != "" {
+		return portable.Paths{}, false
+	}
+	p, err := portableDir()
+	if err != nil {
+		return portable.Paths{}, false
+	}
+	if _, err := portable.ReadDescriptor(p.Descriptor); err != nil {
+		return portable.Paths{}, false
+	}
+	return p, true
+}
+
+// portableOwnLinks refuses a portable directory, or its config, that is a symlink. A
+// descriptor proves the directory is ours, not that its config is in it: a config.yaml
+// linked to an installed Cortex's would let a default portable command rewrite that file,
+// since the editor writes through the link (CodeRabbit on #2477). An explicit --config may
+// still be a link: a path the user typed is one they chose. A missing config is fine; the
+// next start writes one.
+//
+// plugins/ too: script install copies into it and the proxy writes its SDK there, so a link
+// in its place sent both outside (clawgenti on #2478). A missing folder is fine, as for the
+// config.
+func portableOwnLinks(p portable.Paths) error {
+	for _, path := range []string{p.Dir, p.Config, p.Plugins} {
+		fi, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) && path != p.Dir {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf(portableSpellf("%s is a symlink; portable mode changes only files inside "+
+				"./%s, so it will not write through it. Replace the link with what it points at"),
+				path, portable.DirName)
+		}
+	}
+	return nil
 }
 
 // portableResolved is the block portableResolvePorts settled on for this command, or nil
@@ -253,6 +384,7 @@ func portableResolvePorts(discover bool) (portable.Ports, error) {
 		ports, note, ok, refused := portableDiscover()
 		if ok {
 			portableBorrowed = note
+			portableBorrowedInstall = ports.Stats != portable.DefaultPorts().Stats
 			return ports, nil
 		}
 		if refused != "" {
@@ -278,6 +410,11 @@ func portableResolvePorts(discover bool) (portable.Ports, error) {
 // portableBorrowed is what Main tells the user when portableResolvePorts found a Cortex
 // running elsewhere because none was started here, or "".
 var portableBorrowed string
+
+// portableBorrowedInstall is whether the Cortex portableResolvePorts found is an
+// installed one, because no portable Cortex answered on the default ports. An error about
+// that Cortex says so: it is the Cortex the user may not have meant to use (#2463).
+var portableBorrowedInstall bool
 
 // portableProbe reports whether a Cortex answers /config at statsURL, and that config.
 // A var so a test can stand in for one.
@@ -882,6 +1019,42 @@ func portableOrDefaultStatsURL() string {
 // run `cortex-portable ...` -- the command they actually have.
 func portableSpell(s string) string { return portable.Spell(os.Args[0], s) }
 
+// portableUsageWords are the commands a usage text may name that portable mode runs, so in
+// portable mode it names them as the portable command: portableClients, doctor, tools, rm and
+// update. Commands portable mode refuses (setup, service, ...) keep their install spelling.
+var portableUsageWords = regexp.MustCompile(`\bcortex (` + strings.Join(append(append([]string{},
+	portableClients...), "doctor", "tools", "rm", "update"), "|") + `)\b`)
+
+// portableUsageWriter is w with portableUsageText applied to each write: for a flag set's
+// Usage func, which prints its text, and its flag defaults, in whole writes.
+func portableUsageWriter(w io.Writer) io.Writer {
+	if !portableReq.On {
+		return w
+	}
+	return usageSpellWriter{w}
+}
+
+type usageSpellWriter struct{ w io.Writer }
+
+func (u usageSpellWriter) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(u.w, portableUsageText(string(b))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// portableUsageText is a command's usage or hint text as the portable user should read it: every
+// `cortex <command>` that portable mode runs spelled `cortex --portable <command>`, or with the
+// binary's own name when it is called cortex-portable. Unchanged with portable mode off. The
+// texts are written once, in the install's spelling; run as printed from a portable directory
+// they would act on an install (#2478's bingo run found report, cost and the rest doing it).
+func portableUsageText(s string) string {
+	if !portableReq.On {
+		return s
+	}
+	return portableSpell(portableUsageWords.ReplaceAllString(s, "cortex --portable $1"))
+}
+
 func portableSpellf(format string) string { return portable.SpellFormat(os.Args[0], format) }
 
 // portableUsage is `--help` in portable mode: the commands that work there, in place of
@@ -899,21 +1072,41 @@ Usage:
   cortex --portable env              print the proxy and CA variables for a shell:
                                      eval "$(cortex --portable env)"
   cortex --portable observe          open the traffic viewer on this directory's Cortex
+  cortex --portable cost             what it spent: --window 7d, --by model (--help)
+  cortex --portable report sessions  the sessions table as text (--help)
+  cortex --portable export           its sessions as JSONL, without their content (--help)
+  cortex --portable norecord ID      erase one session; --yes to do it (--help)
+  cortex --portable pricing          the rates it charges with (--help)
+  cortex --portable pipeline get     the plugins it runs, in order (--help)
+  cortex --portable import           import agent transcripts into it (--help)
+  cortex --portable export-content   a session with its content, redacted (--help)
+  cortex --portable server           its inference servers: add, use, remove (--help)
+  cortex --portable tools scan       which tools agents use; --write CONFIG trims them
+  cortex --portable script list      script plugins: install, remove (--help)
+  cortex --portable doctor           check this directory's portable Cortex
   cortex --portable update           replace this binary with a newer release (--help)
   cortex --portable rm               delete ./` + portable.DirName + ` and nothing else (--help)
 
 Serving flags (cortex --portable serve --help lists the rest):
   --yes                    create the directory without asking
   --portable-port-base N   use ports N..N+4 instead of 47800-47804 (first run only)
+  --portable-scripts       run the scripts in ./` + portable.DirName + `/plugins without asking;
+                           without it a start that finds scripts lists them and asks
 
-In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env
-and observe use the portable Cortex running on 47800-47804, or else an installed one,
-and say which; only a Cortex of this user's is used. When the agent cannot read that
-Cortex's CA file, exec hands it a copy for its lifetime (the CA built into cortex, or
-else that Cortex's own), and env prints one the shell can keep.
+In a directory where no portable Cortex was started (an agent's sandbox, say), exec, env,
+observe and the read commands (cost to export-content) use the portable Cortex running on
+47800-47804, or else an installed one, and say which; only a Cortex of this user's is
+used. server, script and doctor need the directory the portable Cortex was started in
+(server can name a config with --config PATH instead).
+When the agent cannot read that Cortex's CA file, exec hands it a copy for its lifetime
+(the CA built into cortex, or else that Cortex's own), and env prints one the shell can
+keep.
 
-Commands that manage an installed Cortex under ~/.cortex (setup, doctor, service,
-uninstall, configure, ...) are refused here; run them with cortex.
+server, script, observe's e, r and y, and the content export's redaction lists use files in
+./` + portable.DirName + `, not ~/.cortex.
+
+Commands that manage an installed Cortex under ~/.cortex (setup, service, uninstall,
+configure, ...) are refused here; run them with cortex.
 `
 
 // portableHelpRequested reports whether args, as Main received them, ask for help in

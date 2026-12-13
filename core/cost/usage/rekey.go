@@ -84,6 +84,11 @@ func (b *bucket) add(o *bucket) {
 	addLabels(&b.byUnpriced, o.byUnpriced, nil)
 	addLabels(&b.byIncomplete, o.byIncomplete, nil)
 	addLabels(&b.byCurrency, o.byCurrency, nil)
+	if o.servers != nil {
+		s := b.tally()
+		addLabels(&s.byServer, o.servers.byServer, latencyInto(&s.serverLat, o.servers.serverLat))
+		addLabels(&s.byServerModel, o.servers.byServerModel, latencyInto(&s.serverModelLat, o.servers.serverModelLat))
+	}
 }
 
 // unitsFrom notes on b, under the key a label was filed at, the units o held for it on axis g.

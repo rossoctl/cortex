@@ -11,7 +11,9 @@ package servers
 import (
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strings"
 
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/config"
@@ -170,16 +172,73 @@ func Mapping(s routerconfig.Server) string {
 // With two servers on one host, ForHost returns the first name in sorted order. To name a
 // session's server, use ForSession.
 func ForHost(c routerconfig.Config, hostport string) (name string, ok bool) {
-	if hostport == "" {
-		return "", false
-	}
-	h := routerconfig.Key(hostport)
-	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
-		if ep, err := routerconfig.ParseURL(c.Servers[name].URL); err == nil && ep.Key() == h {
-			return name, true
-		}
+	if names := OnHost(c, hostport); len(names) > 0 {
+		return names[0], true
 	}
 	return "", false
+}
+
+// OnHost is every server on hostport's host, compared as the plugin matches a request, in sorted
+// order. Servers share a host when they differ by key or by path on one gateway.
+func OnHost(c routerconfig.Config, hostport string) []string {
+	if hostport == "" {
+		return nil
+	}
+	h := routerconfig.Key(hostport)
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(c.Servers)) {
+		if ep, err := routerconfig.ParseURL(c.Servers[name].URL); err == nil && ep.Key() == h {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// OnEndpoint is OnHost narrowed to the servers on hostport's port, where that port tells them
+// apart. A usage endpoint keeps the port that the plugin's match drops on a remote host; no port,
+// or a scheme's default, names the servers on their default port.
+func OnEndpoint(c routerconfig.Config, hostport string) []string {
+	names := OnHost(c, hostport)
+	if len(names) < 2 {
+		return names
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]"), ""
+	}
+	want := strings.ToLower(host)
+	if port != "" {
+		want = net.JoinHostPort(want, port)
+	}
+	if exact := serversWhere(c, names, func(ep routerconfig.Endpoint) bool { return ep.Host == want }); len(exact) > 0 {
+		return exact
+	}
+	if onDefault := serversWhere(c, names, func(ep routerconfig.Endpoint) bool {
+		_, _, err := net.SplitHostPort(ep.Host)
+		return err != nil && (port == "" || port == defaultPort(ep.Scheme)) // Host carries only a non-default port
+	}); len(onDefault) > 0 {
+		return onDefault
+	}
+	return names
+}
+
+// defaultPort is the port scheme uses when a URL names none.
+func defaultPort(scheme string) string {
+	if scheme == "http" {
+		return "80"
+	}
+	return "443"
+}
+
+// serversWhere is the names whose server endpoint satisfies keep.
+func serversWhere(c routerconfig.Config, names []string, keep func(routerconfig.Endpoint) bool) []string {
+	var out []string
+	for _, name := range names {
+		if ep, err := routerconfig.ParseURL(c.Servers[name].URL); err == nil && keep(ep) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // ForSession is the server of session s. It is s.InferenceServer when the config has a server of

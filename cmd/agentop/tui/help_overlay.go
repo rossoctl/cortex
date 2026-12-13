@@ -329,7 +329,7 @@ var paneKeys = map[paneID]keyGroup{
 			{"↑↓ / jk", "move the cursor"},
 			{"↵", "open or close the fold at the cursor"},
 			{"tab", "jump to the other half: request or response"},
-			{"y", "yank the half the cursor is in to ~/.cortex/agentop-events"},
+			{"y", yankHelpText},
 			{"esc / ← / h", "back to events"},
 		},
 	},
@@ -357,7 +357,7 @@ var paneKeys = map[paneID]keyGroup{
 		bindings: []keyBinding{
 			{"m", "cycle metric (tokens/requests/errors/latency/cost)"},
 			{"w", "cycle window (10m/1h/6h)"},
-			{"o", "cycle breakdown (none/status/method/plugin/host; not for latency or a scope)"},
+			{"o", "cycle breakdown (none/status/model/plugin/host/server; not with a scope)"},
 			{"esc", "back"},
 		},
 	},

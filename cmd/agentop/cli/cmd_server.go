@@ -17,10 +17,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/cmd/agentop/servers"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins/inferencerouter/routerconfig"
+	"github.com/rossoctl/cortex/core/portable"
 )
 
 // routerName is the inference-router plugin's registered name: the outbound entry
@@ -105,7 +107,7 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "":
 		return serverList(args, stdout, stderr)
 	case "help":
-		fmt.Fprint(stdout, serverUsage)
+		fmt.Fprint(stdout, portableServerUsage())
 		return 0
 	case "add":
 		return serverAdd(args, stdin, stdout, stderr)
@@ -121,7 +123,7 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return serverMove(args, stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "cortex server: unknown action %q\n\n", action)
-	fmt.Fprint(stderr, serverUsage)
+	fmt.Fprint(stderr, portableServerUsage())
 	return 2
 }
 
@@ -131,15 +133,23 @@ func runServer(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // ok is false when the command should stop, with code its exit status: 0 for a help
 // request, which goes to stdout, and 2 for a bad flag.
 func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (pos []string, code int, ok bool) {
+	return actionFlags(flags, args, stdout, stderr, portableServerUsage)
+}
+
+// actionFlags is serverFlags for any command whose actions parse this way, with usage the
+// text a help request or a bad flag prints. `script` parses through here too and passes its
+// own usage, so `script list --help` describes script rather than server (clawgenti on
+// #2478).
+func actionFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer, usage func() string) (pos []string, code int, ok bool) {
 	flags.SetOutput(stderr)
 	flags.Usage = func() {}
 	for {
 		if err := flags.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				fmt.Fprint(stdout, serverUsage)
+				fmt.Fprint(stdout, usage())
 				return nil, 0, false
 			}
-			fmt.Fprint(stderr, serverUsage)
+			fmt.Fprint(stderr, usage())
 			return nil, 2, false
 		}
 		rest := flags.Args()
@@ -155,6 +165,42 @@ func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (
 	}
 }
 
+// portableServerUsage is serverUsage, with a first paragraph in portable mode saying where
+// the changes go instead of ~/.cortex (clawgenti on #2477).
+func portableServerUsage() string {
+	if !portableReq.On {
+		return serverUsage
+	}
+	return portableSpell("In portable mode (cortex --portable server): every change is written to this\n"+
+		"directory's ./"+portable.DirName+"/config.yaml, or to --config PATH, and the portable\n"+
+		"proxy keeps each session's server in memory, not in ~/.cortex.\n\n") +
+		// The body too, not only the paragraph above it: it named `cortex server ...` and said a
+		// session's server is kept in ~/.cortex, both of which are the install's (bingo run on
+		// #2478).
+		portableUsageText(strings.Replace(serverUsage, "a proxy restart moves none, since each session's server is kept in\n~/.cortex.",
+			"a session's server is kept in the portable\nproxy's memory, so a restart forgets it.", 1))
+}
+
+// serverCmd is a server command line for the user to run: `cortex server ARGS`, or in
+// portable mode `cortex --portable server ARGS` (spelled as the binary is named), so a hint
+// keeps the user in this directory's config instead of sending them to ~/.cortex
+// (clawgenti on #2477). Unchanged with portable mode off.
+func serverCmd(args string) string { return serverCommandName() + " " + args }
+
+// serverCommandName is the server command itself: `cortex server`, or in portable mode
+// `cortex --portable server`, spelled as the binary is named.
+func serverCommandName() string {
+	if portableReq.On {
+		return portableSpell("cortex --portable server")
+	}
+	return "cortex server"
+}
+
+// observeCmdName is the viewer's command as the user should run it: `cortex observe`, or in
+// portable mode `cortex --portable observe`, spelled as the binary is named (bingo run on #2478:
+// "press S on cortex's agents pane" named the install's viewer).
+func observeCmdName() string { return portableUsageText("cortex observe") }
+
 // serverTarget is the config `agentop server` reads and writes, and the stats URL
 // whose /reload/status confirms a write — "" when no proxy answers there.
 //
@@ -162,6 +208,25 @@ func serverFlags(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) (
 // the proxy is down, and a write with no proxy running is still worth making, since
 // it applies at the next start. And --config names a file localEditTargets cannot.
 func serverTarget(configPath string) (cfg *config.Config, path, statsURL string, err error) {
+	if configPath == "" && portableReq.On {
+		// Portable mode: this directory's own config, which its proxy watches and reloads
+		// (#2474). Never ~/.cortex/config.yaml, which would change an install from inside a
+		// portable directory; and not a borrowed Cortex's, whose directory is not this one.
+		own, ok := portableOwnDir()
+		if !ok {
+			return nil, "", "", errors.New(portableSpellf("no portable Cortex was started in this " +
+				"directory, so there is no config here to change. Start one with `cortex --portable`, " +
+				"or name a config with --config"))
+		}
+		if err := portableOwnLinks(own); err != nil {
+			return nil, "", "", err
+		}
+		configPath = own.Config
+		// A change is checked by loading the whole config from a temporary file: in this
+		// directory's edits/, as observe's e does, not the system temp directory (CodeRabbit
+		// on #2477).
+		edit.SetTempDir(own.Edits)
+	}
 	if configPath == "" {
 		cfg, path, err = localCortexConfig()
 		if errors.Is(err, fs.ErrNotExist) {
@@ -252,13 +317,13 @@ func agentsCell(c routerconfig.Config, server string) string {
 
 func serverList(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("server", flag.ContinueOnError)
-	cfgPath := flags.String("config", "", "Cortex config file (default ~/.cortex/config.yaml)")
+	cfgPath := flags.String("config", "", configFlagUsage())
 	pos, code, ok := serverFlags(flags, args, stdout, stderr)
 	if !ok {
 		return code
 	}
 	if len(pos) > 0 {
-		fmt.Fprintf(stderr, "cortex server: unexpected argument %q; the action comes first: cortex server <action> [flags]\n", pos[0])
+		fmt.Fprintf(stderr, "cortex server: unexpected argument %q; the action comes first: %s\n", pos[0], serverCmd("<action> [flags]"))
 		return 2
 	}
 	cfg, path, statsURL, err := serverTarget(*cfgPath)
@@ -273,11 +338,11 @@ func serverList(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(c.Servers) == 0 {
 		if praxisRefusal(cfg, path, statsURL) != nil {
-			fmt.Fprintln(stdout, "No inference servers yet. Praxis mode is on, so `cortex server add` has no effect.")
+			fmt.Fprintln(stdout, "No inference servers yet. Praxis mode is on, so `"+serverCmd("add")+"` has no effect.")
 			return 0
 		}
 		fmt.Fprintln(stdout, "No inference servers yet. Add one:")
-		fmt.Fprintln(stdout, "  cortex server add <name> <url> --main WORD --helper WORD")
+		fmt.Fprintln(stdout, "  "+serverCmd("add <name> <url> --main WORD --helper WORD"))
 		return 0
 	}
 

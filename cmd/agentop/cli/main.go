@@ -32,6 +32,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -312,8 +313,7 @@ func Main(prefix, args []string) int {
 		// changes. Everything else falls through to the ordinary dispatch, where an
 		// installed-Cortex command in portable mode is refused by name rather than
 		// quietly acting on the install.
-		switch args[0] {
-		case "exec", "env", "observe":
+		if slices.Contains(portableClients, args[0]) {
 			// These find the proxy through the descriptor; one that exists and cannot be
 			// read must not quietly become the default block. Read once, here, and the
 			// answer kept: a second read later could fail or see another start's rewrite.
@@ -340,6 +340,9 @@ func Main(prefix, args []string) int {
 			return runPortableRM(args[1:], os.Stdout, os.Stderr)
 		case "update":
 			return runPortableUpdate(args[1:], os.Stdout, os.Stderr)
+		case "doctor":
+			// This directory's portable Cortex, not an install's setup (#2474).
+			return runPortableDoctor(args[1:], os.Stdout, os.Stderr)
 		case "env":
 			// `exec --print` under the name the thing it prints has. Portable mode only:
 			// an installed Cortex spells it `cortex exec --print`, and adding a second
@@ -950,11 +953,13 @@ func observeRunOptions(f observeFlags, endpoint, local string, localUp bool, pre
 //   - LocalConfigPath and LocalStatsURL are an INSTALL's config and stats server
 //     (localEditTargets reads ~/.cortex/config.yaml), so `e` would edit and reload the
 //     install's pipeline while the screen showed the portable instance's sessions.
-//     Cleared, the viewer does not offer the edit at all.
-//   - `y` writes the focused event to ~/.cortex/agentop-events. That writer is inside
-//     the TUI rather than passed in, so NoYank turns it off by name.
-//   - `r` saves a session nickname to ~/.cortex/session-metadata.json, also from inside
-//     the TUI (saveNickname), so NoRename turns it off by name.
+//     Cleared; for this directory's own instance they are set again to ITS config and
+//     stats server, once that answers, so `e` edits ./.cortex-portable/config.yaml.
+//   - `y` writes the focused event to ~/.cortex/agentop-events, and `r` saves a session
+//     nickname to ~/.cortex/session-metadata.json, both from inside the TUI. NoYank and
+//     NoRename turn them off by name; for this directory's own instance they are turned
+//     back on, and tui.SetStateDir makes them write inside ./.cortex-portable instead.
+//     A Cortex borrowed from elsewhere has no directory here, so all three stay off.
 func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 	if !portableReq.On {
 		return
@@ -963,9 +968,36 @@ func portableObserveOptions(opts *tui.RunOptions, prefsGiven bool) {
 		opts.Save = nil
 	}
 	opts.Harvest = nil
+	tui.SetServerCommand(serverCommandName()) // the viewer's hints name the portable command
+	if portableBorrowedInstall {
+		// Portable mode fell back to the INSTALLED Cortex: what changes its servers is the
+		// install's `cortex server`, which edits ~/.cortex/config.yaml. The portable command
+		// changes only some directory's ./.cortex-portable (clawgenti on #2477).
+		tui.SetServerCommand("")
+	}
 	opts.LocalConfigPath, opts.LocalStatsURL = "", ""
 	opts.NoYank = portableNoYank
 	opts.NoRename = portableNoRename
+	// This directory's own portable Cortex: `r`, `y` and the pipeline edit (`e`) work on
+	// files inside ./.cortex-portable instead of ~/.cortex (#2474). A Cortex borrowed
+	// from elsewhere has no directory here to write into, so they stay off for it.
+	p, ok := portableOwnDir()
+	tui.SetServerBorrowed(!ok && portableBorrowed != "" && !portableBorrowedInstall)
+	if !ok {
+		return
+	}
+	if err := portableOwnLinks(p); err != nil {
+		// e would write the config through the link, and r and y the directory: all three stay
+		// off, as for a borrowed Cortex (CodeRabbit on #2477).
+		fmt.Fprintf(os.Stderr, portableSpellf("cortex --portable observe: e, r and y are off: %v\n"), err)
+		return
+	}
+	tui.SetStateDir(p.Dir)
+	edit.SetTempDir(p.Edits) // e's recovery copy stays inside ./.cortex-portable (CodeRabbit on #2478)
+	opts.NoYank, opts.NoRename = "", ""
+	if stats := portableStatsURL(); localStatsUp(strings.TrimSuffix(stats, "/")) {
+		opts.LocalConfigPath, opts.LocalStatsURL = p.Config, strings.TrimSuffix(stats, "/")
+	}
 }
 
 // updateNoticeInputs gives the update status file and whether the service unit

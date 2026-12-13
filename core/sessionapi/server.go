@@ -177,6 +177,14 @@ func WithCostLedger(l *ledger.Writer) Option {
 	return func(s *Server) { s.ledger = l }
 }
 
+// WithExportListDir reads the content export's lists (redact-names.txt, redact-hosts.txt,
+// redact-terms.txt, the markers and clients lists) from dir instead of ~/.cortex. A portable
+// proxy passes its own directory, so it reads nothing under an install's ~/.cortex (#2474).
+// "" keeps the default.
+func WithExportListDir(dir string) Option {
+	return func(s *Server) { s.exportIdentity.ListDir = dir }
+}
+
 // WithArchive lets the session API serve history from the session archive: pages read on past
 // the store's resident events, a single event can be found on disk, and ?archived=true lists
 // sessions the store no longer holds. nil is today's behaviour exactly.
@@ -449,10 +457,14 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	sessions, usage := s.store.ListSessions(), (*pipeline.ArchiveUsage)(nil)
 	if s.archive != nil && r.URL.Query().Get("archived") == "true" {
 		sessions, usage = s.withArchivedRows(sessions)
+		// After the archive's rows are in: a bucket only the archive holds links to a resident
+		// session, and the other way round.
+		sessions = session.Link(sessions)
+	} else if s.archive != nil {
+		sessions = s.linkResident(sessions)
+	} else {
+		sessions = session.Link(sessions)
 	}
-	// After the archive's rows are in: a bucket only the archive holds links to a resident
-	// session, and the other way round.
-	sessions = session.Link(sessions)
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(struct {
 		Sessions []session.SessionSummary `json:"sessions"`
