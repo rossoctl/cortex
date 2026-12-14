@@ -42,4 +42,3 @@ Not every model call is one that you asked for. Agents also make calls on their 
 When your agent hands work to subagents, Cortex shows what each one did and what it cost, apart from the main agent. Events groups each subagent's calls under one header row with the subagent's task, its messages, tokens and cost. `Enter` on the header opens or closes the block.
 
 ![The Events pane: two open subagent blocks, with their headers circled](../assets/walkthrough/subagent-block.png)
-

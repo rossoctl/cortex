@@ -24,4 +24,3 @@ You can sort the events by any column, which is a quick way to find the slowest 
 The slowest calls then come first, and the footer shows `[sort: DURATION▼]`.
 
 ![The Events pane sorted by duration, with the sort circled in the footer](../assets/walkthrough/sort-duration.png)
-
