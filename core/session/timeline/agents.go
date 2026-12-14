@@ -93,7 +93,10 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 	// the same events, in core/session/toolpair — shared with the export, which needs the same
 	// pairing and the same five closing cases. Everything below is what only a timeline wants:
 	// turns, the agent tree, and the spans' previews.
-	paired := toolpair.Calls(events, toolpair.Options{Returns: true, Arguments: true, AgentResults: true})
+	// NO AgentResults: the agent id it was read for is now extracted inside the pairing, which
+	// returns the id alone (Result.SpawnTool). Asking for it again would copy the text of every
+	// Agent and Task result out of that package for nobody to read.
+	paired := toolpair.Calls(events, toolpair.Options{Returns: true, Arguments: true})
 	if len(paired.Turns) == 0 {
 		return
 	}
@@ -141,7 +144,14 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 			// KEYED BY TOOL-USE ID, NOT MATCHED HERE. toolpair decided which spawn started which
 			// subagent (Result.Parents and Result.SpawnTool); this only remembers what a ROW
 			// needs from the call, to be looked up once that answer is in.
-			spawns[k.ToolUseID] = &spawn{desc: a.Description, typ: a.SubagentType, tool: &t.Tools[len(t.Tools)-1]}
+			//
+			// FIRST ONE WINS, matching toolpair's own choice for a repeated id. Replayed or
+			// merged traffic can carry the same Agent tool-use id in two responses, and the
+			// pairing keeps the earlier spawn — so keeping the later one here would label the
+			// child from one call and date it from another.
+			if _, dup := spawns[k.ToolUseID]; !dup {
+				spawns[k.ToolUseID] = &spawn{desc: a.Description, typ: a.SubagentType, tool: &t.Tools[len(t.Tools)-1]}
+			}
 		}
 	}
 
@@ -265,10 +275,10 @@ func linkAgents(order []string, first map[string]time.Time, calls []call, spawns
 			out = append(out, a)
 			continue
 		}
+		// Always set: order comes from the same calls the pairing walked, and Parents holds every
+		// agent it saw, defaulting to MainAgent. No local default, so the two cannot disagree
+		// about what "no parent found" means.
 		parent := parents[id]
-		if parent == "" {
-			parent = MainAgent
-		}
 		sp := spawns[spawnTool[id]]
 		a.Label = "subagent " + shortID(id)
 		if subtask[id] {

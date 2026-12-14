@@ -42,7 +42,6 @@ package toolpair
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -306,9 +305,14 @@ type Result struct {
 	// Returns is every subagent result delivered into another agent's context. Empty unless
 	// Options.Returns.
 	Returns []Return
-	// AgentResults maps an Agent-or-Task call's tool-use id to its result text, for a caller
-	// that links a spawned subagent to the call that started it. Empty unless
-	// Options.AgentResults. CONTENT: only the timeline asks for this.
+	// AgentResults maps an Agent-or-Task call's tool-use id to its result text. Empty unless
+	// Options.AgentResults. CONTENT.
+	//
+	// NO CALLER IN THIS REPO ASKS FOR IT. The timeline was the only one: it read the result to
+	// find the "agentId: …" of the subagent a call started, and that extraction now happens here
+	// (Result.SpawnTool), which returns the id without the text. The option is kept because
+	// Options is exported API of a package consumed outside this repo; a new caller wanting the
+	// text can still ask, and pays for it knowingly.
 	AgentResults map[string]string
 
 	// Parents maps a subagent's id to the id of the agent that started it, and SpawnTool maps
@@ -319,8 +323,11 @@ type Result struct {
 	// matching to find the call could pick a different spawn and end up reporting a parent and
 	// a spawning call that disagree — a tree agentop renders. Read both or neither.
 	//
-	// Neither names the main agent: it has no parent and no spawning call. An agent absent from
-	// Parents had no parent hint and no spawn to match, so its caller decides the default.
+	// Neither names the two synthetic keys, MainAgent and UnseparatedAgent: neither has a parent
+	// or a spawning call. EVERY OTHER AGENT IS IN Parents, defaulting to MainAgent when no header
+	// named one and no spawn matched — a subagent is the main agent's until something says
+	// otherwise. SpawnTool holds only the ones a spawn was found for, so a missing entry there
+	// means "no Agent/Task call could be attributed", not "no parent".
 	Parents   map[string]string
 	SpawnTool map[string]string
 	// FirstSeen maps an agent to the time of its first accepted request. It is the tie-breaker
@@ -411,6 +418,7 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 	var spawns []*spawnCall
 	spawnByID := map[string]*spawnCall{} // tool-use id → its spawn, to attach the result's agentId
 	parentHint := map[string]string{}
+	var seenOrder []string // agents in first-request order; see the append below
 	res.FirstSeen = map[string]time.Time{}
 	if opts.AgentResults {
 		res.AgentResults = map[string]string{}
@@ -422,8 +430,13 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 		delete(delivered, c.agent)
 
 		// calls is in request order, so the first sighting of an agent is its first request.
+		// seenOrder KEEPS THAT ORDER, which is seq order: pairCalls walks events as the store
+		// numbered them. Do not re-derive it by sorting FirstSeen — At is stamped by the
+		// listener when it builds the row and Seq later at append, so the two can cross, and
+		// two subagents of one response racing their first request is exactly when they do.
 		if _, seen := res.FirstSeen[c.agent]; !seen {
 			res.FirstSeen[c.agent] = c.req.At
+			seenOrder = append(seenOrder, c.agent)
 		}
 		// The client's own statement of who started this agent. FIRST ONE WINS, matching the
 		// timeline's behaviour: a later request of the same agent cannot rename its parent.
@@ -565,7 +578,7 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 		res.Turns[i] = Turn{Req: c.req, Resp: c.resp, Agent: c.agent}
 	}
 	closeCalls(res.Calls, ends, bgAck, stopped, lastAsk)
-	res.Parents, res.SpawnTool = linkParents(spawns, parentHint, res.FirstSeen)
+	res.Parents, res.SpawnTool = linkParents(spawns, parentHint, seenOrder, res.FirstSeen)
 	return res
 }
 
@@ -575,7 +588,7 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 //
 // Both maps come from the SAME matched spawn, which is the reason this returns a pair rather
 // than letting a caller re-derive the second from the first. See Result.Parents.
-func linkParents(spawns []*spawnCall, parentHint map[string]string, firstSeen map[string]time.Time) (parents, spawnTool map[string]string) {
+func linkParents(spawns []*spawnCall, parentHint map[string]string, seenOrder []string, firstSeen map[string]time.Time) (parents, spawnTool map[string]string) {
 	parents, spawnTool = map[string]string{}, map[string]string{}
 	// A result that named its child is the strong match: take those first, so an ordering match
 	// cannot consume a spawn that already knows which agent it started. FIRST ONE WINS for a
@@ -586,22 +599,14 @@ func linkParents(spawns []*spawnCall, parentHint map[string]string, firstSeen ma
 			byChild[sp.childID], sp.matched = sp, true
 		}
 	}
-	// Deciding in first-request order keeps the ordering match deterministic: the earliest
-	// subagent takes the earliest unmatched candidate. Ranging over firstSeen directly would
-	// make the result depend on Go's map order.
-	ids := make([]string, 0, len(firstSeen))
-	for id := range firstSeen {
-		if id != MainAgent && id != UnseparatedAgent {
-			ids = append(ids, id)
+	// IN THE ORDER THE WALK SAW THEM, which is seq order. The fallback below consumes
+	// candidates, so which subagent is decided first changes which spawn it takes. Sorting by
+	// firstSeen TIME instead would not be the same order: At is the listener's clock and Seq is
+	// stamped later at append, so two subagents of one response can arrive in either relation.
+	for _, id := range seenOrder {
+		if id == MainAgent || id == UnseparatedAgent {
+			continue
 		}
-	}
-	slices.SortFunc(ids, func(a, b string) int {
-		if c := firstSeen[a].Compare(firstSeen[b]); c != 0 {
-			return c
-		}
-		return strings.Compare(a, b)
-	})
-	for _, id := range ids {
 		// The hinted parent, or the main agent: a subagent with no header is the main agent's
 		// until a spawn says otherwise. This is the candidate filter as well as the answer.
 		parent := parentHint[id]
