@@ -60,4 +60,4 @@ off.
 - [Prerequisites](prerequisites.md): what you need before you install.
 - [Get started](get-started.md): install Cortex and watch your first session, in about
   five minutes.
-- [Walkthrough](walkthrough/index.md): a tour of the viewer, with screenshots from real sessions.
+- [A walkthrough of Cortex](../walkthrough.md): a tour of the viewer, with screenshots from real sessions.

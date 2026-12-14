@@ -79,6 +79,6 @@ problem it finds with the command that fixes it.
 
 ## Next
 
-- [Walkthrough](walkthrough/index.md): what each screen of the viewer shows, with screenshots.
+- [A walkthrough of Cortex](../walkthrough.md): what each screen of the viewer shows, with screenshots.
 - [Using cortex](../using-cortex.md): every task, key and command.
 - [Troubleshooting](../troubleshooting.md): what to do when something doesn't work.

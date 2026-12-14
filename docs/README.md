@@ -9,7 +9,7 @@ holds the repo-level pieces; this file is the index.
 |---|---|
 | Install and run Cortex on Windows (preview) | [Cortex on Windows](windows.md) |
 | Route your agent through Cortex | [Claude Code](agents/claude-code.md), [Codex](agents/codex.md), [OpenCode](agents/opencode.md), [IBM Bob](agents/bob.md), [Pi](agents/pi.md), [any other agent](agents/any-agent.md) |
-| See what using Cortex looks like, with screenshots from real sessions | [A walkthrough of Cortex](site/walkthrough/index.md) |
+| See what using Cortex looks like, with screenshots from real sessions | [A walkthrough of Cortex](walkthrough.md) |
 | See what `cortex` can do, with a screen for each task — start here after the README quick start | [Using cortex](using-cortex.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
 | Know what Cortex records, and what it sends | [Your data](your-data.md) |
@@ -117,8 +117,8 @@ Per-plugin reference docs: [a2a-parser](a2a-parser-plugin.md),
 - [`proposals/`](proposals/) — design records for work that has since shipped.
   They are kept for the reasoning, not as current documentation; each carries a
   status line pointing at the doc that describes present behaviour.
-- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-cortex.md), made by `scripts/readme-demo`.
-- `site/` — the short Cortex Docs section that rossoctl.dev publishes at `/cortex/`: overview, prerequisites, get started and [the walkthrough](site/walkthrough/index.md). `site/assets/walkthrough/` holds the walkthrough's screenshots, taken by hand from real sessions.
+- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-cortex.md), made by `scripts/readme-demo`. `assets/walkthrough/` holds the screenshots of [A walkthrough of Cortex](walkthrough.md), taken by hand from real sessions.
+- `site/` — the short Cortex Docs section that rossoctl.dev publishes at `/cortex/`: overview, prerequisites and get started.
 
 Dated implementation plans and design specs live in
 [`docs/superpowers/`](../docs/superpowers/).
