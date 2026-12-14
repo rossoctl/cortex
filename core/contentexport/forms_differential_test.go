@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -101,6 +102,36 @@ func refAlternation(words map[string]bool) *regexp.Regexp {
 	return regexp.MustCompile(`^(?:(?i)(?:` + strings.Join(ws, "|") + `))$`)
 }
 
+// refMatcher answers what refAlternation matches, by lookup: the alternation is anchored and
+// case-insensitive, so a string matches when it equals a written-out string up to case. Matching
+// against the alternation is slow at this size; TestRefMatcher_MatchesTheAlternation holds the two
+// to the same answers.
+type refMatcher map[string]bool
+
+func newRefMatcher(words map[string]bool) refMatcher {
+	m := refMatcher{}
+	for s := range refWritten(words) {
+		m[foldKey(s)] = true
+	}
+	return m
+}
+
+func (m refMatcher) MatchString(s string) bool { return m[foldKey(s)] }
+
+// foldKey replaces each rune of s with the smallest rune of its unicode.SimpleFold orbit, the
+// equivalence (?i) matches a literal by.
+func foldKey(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
 // newWritten are the strings the grouped patterns stand for, written out: each template's forms
 // with one normalization and one escape applied to every piece.
 func newWritten(words map[string]bool, groups []formTemplate) map[string]bool {
@@ -144,28 +175,34 @@ var diffCorpus = []string{
 	"Dana " + string(rune(0x316)) + " " + string(rune(0x301)),
 }
 
+// nameWords are a name's written-out words, the old way, and its patterns and templates, the
+// grouped way.
+func nameWords(name string) (oldWords, newWords map[string]bool, groups []formTemplate) {
+	oldWords, newWords = map[string]bool{}, map[string]bool{}
+	for _, parts := range namePartLists(name) {
+		if len(parts) < 2 {
+			continue
+		}
+		for _, f := range refJoinedForms(parts) {
+			oldWords[f] = true
+		}
+		for _, f := range refLastFirstForms(parts, urlCommaSeparators) {
+			oldWords[f] = true
+		}
+		addTemplates(joinedTemplates(parts), newWords, &groups)
+		addTemplates(lastFirstTemplates(parts, urlCommaSeparators), newWords, &groups)
+	}
+	return oldWords, newWords, groups
+}
+
 func TestNames_GroupedPatternsMatchExactlyTheWrittenOutForms(t *testing.T) {
 	kinds := map[string]int{}
 	for _, name := range diffCorpus {
-		oldWords, newWords := map[string]bool{}, map[string]bool{}
-		var groups []formTemplate
-		for _, parts := range namePartLists(name) {
-			if len(parts) < 2 {
-				continue
-			}
-			for _, f := range refJoinedForms(parts) {
-				oldWords[f] = true
-			}
-			for _, f := range refLastFirstForms(parts, urlCommaSeparators) {
-				oldWords[f] = true
-			}
-			addTemplates(joinedTemplates(parts), newWords, &groups)
-			addTemplates(lastFirstTemplates(parts, urlCommaSeparators), newWords, &groups)
-		}
+		oldWords, newWords, groups := nameWords(name)
 		if len(oldWords) == 0 {
 			continue
 		}
-		oldRe := refAlternation(oldWords)
+		old := newRefMatcher(oldWords)
 		newRe := alternation(newWords, groups, true)
 		if newRe == nil {
 			t.Fatalf("%q: no pattern", name)
@@ -178,7 +215,7 @@ func TestNames_GroupedPatternsMatchExactlyTheWrittenOutForms(t *testing.T) {
 			}
 		}
 		for s := range newSet {
-			if !oldRe.MatchString(s) {
+			if !old.MatchString(s) {
 				t.Errorf("%q: the grouped pattern matches %q, which the written-out forms did not", name, s)
 			}
 		}
@@ -215,7 +252,7 @@ func TestNames_GroupedPatternsMatchExactlyTheWrittenOutForms(t *testing.T) {
 			}
 		}
 		for _, s := range near {
-			if o, n := oldRe.MatchString(s), newWhole.MatchString(s); o || n {
+			if o, n := old.MatchString(s), newWhole.MatchString(s); o || n {
 				t.Errorf("%q: near miss %+q: written out %v, grouped %v; want both false", name, s, o, n)
 			}
 		}
@@ -241,7 +278,7 @@ func TestTerms_GroupedPatternsMatchExactlyTheWrittenOutForms(t *testing.T) {
 			oldWords[f] = true
 		}
 		addTemplates(joinedTemplates(parts), newWords, &groups)
-		oldRe, newRe := refAlternation(oldWords), alternation(newWords, groups, true)
+		old, newRe := newRefMatcher(oldWords), alternation(newWords, groups, true)
 		newWhole := regexp.MustCompile(`^(?:` + newRe.String() + `)$`)
 		for s := range refWritten(oldWords) {
 			if !newWhole.MatchString(s) {
@@ -249,9 +286,37 @@ func TestTerms_GroupedPatternsMatchExactlyTheWrittenOutForms(t *testing.T) {
 			}
 		}
 		for s := range newWritten(newWords, groups) {
-			if !oldRe.MatchString(s) {
+			if !old.MatchString(s) {
 				t.Errorf("%q: the grouped pattern matches %q, which the written-out forms did not", term, s)
 			}
+		}
+	}
+}
+
+// refMatcher answers as refAlternation does, on names with curly apostrophes and accents composed
+// and not: over the grouped forms in either case, with ſ for s and İ for i, which fold unlike
+// lowercasing, and with a letter added or a space replaced.
+func TestRefMatcher_MatchesTheAlternation(t *testing.T) {
+	for _, name := range []string{"Rose O’Neil", "Seán Ó'Briain", "Zoë D’Arcy-Smith", "Levi, Dana"} {
+		oldWords, newWords, groups := nameWords(name)
+		re, m := refAlternation(oldWords), newRefMatcher(oldWords)
+		var probes []string
+		for s := range newWritten(newWords, groups) {
+			probes = append(probes, s, strings.ToUpper(s), strings.ToLower(s), strings.ReplaceAll(s, "s", "ſ"),
+				strings.ReplaceAll(s, "i", "İ"), s+"x", strings.Replace(s, " ", "~", 1))
+		}
+		matched := 0
+		for _, s := range probes {
+			want := re.MatchString(s)
+			if got := m.MatchString(s); got != want {
+				t.Errorf("%q: %+q: lookup %v, alternation %v", name, s, got, want)
+			}
+			if want {
+				matched++
+			}
+		}
+		if matched == 0 || matched == len(probes) {
+			t.Errorf("%q: %d of %d probes matched; want both outcomes tried", name, matched, len(probes))
 		}
 	}
 }
