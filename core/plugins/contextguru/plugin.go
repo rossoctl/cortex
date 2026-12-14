@@ -324,6 +324,10 @@ type ContextGuru struct {
 	// accounted through it (ping.go).
 	acct *accounting.Host
 
+	// effortKV holds the effort offer's per-thread refusal flag (effortoffer.Refused). In memory,
+	// so the flag lasts for the process.
+	effortKV memKV
+
 	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
 	// the last forwarded body the summarizer's prefix ask appends to; see incoming_anthropic.go.
 	// Separate from disp, which belongs to the keep-alive. subagentStash is the matching store
@@ -846,6 +850,8 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
+	// TODO(context-guru#1696): pass Client: agent.Identify(pctx.Headers) in apply.Opts. The field
+	// does not exist at context-guru a1e30f9b; it comes with #1696 (cg_skills).
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider:    provider,
 		Body:        pctx.Body,
@@ -893,6 +899,9 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		res.Body, res.Changed = body, true
 	}
 	out, changed, ops := reportResult(pctx, res, pre)
+	// The effort offer runs last, on the body that goes upstream (effortoffer.go). It is skipped
+	// when SetBody does not apply this plugin's own rewrite: the body is then another writer's.
+	effortOK := true
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
@@ -903,6 +912,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// observe) is a different, narrower case — see pipeline.Context.ReportOps's doc comment —
 		// and stampDryRun's OR leaves it untouched when it already applies.
 		applied := pctx.SetBody(out)
+		effortOK = applied
 		if !applied {
 			// The deferral this body carries did not go upstream, so the accountant reads what did.
 			pctx.SetBilledBody(nil)
@@ -923,6 +933,13 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		slog.Info(msg,
 			"provider", provider, "path", pipeline.SanitizeLogValue(pctx.Path), "session", sid,
 			"bytesBefore", before, "bytesAfter", len(out), "pctSaved", pct(before, len(out)))
+	}
+	if effortOK && res.Trace.Session != "" {
+		// The same key lifecycle.Prepare uses for the refusal flag: thread.Key(session, thread id).
+		th, _ := requestThread(pctx)
+		if marked := p.applyEffort(pctx, pipe, mode, provider, api, thread.Key(res.Trace.Session, th.ID), pctx.Body); !bytes.Equal(marked, pctx.Body) {
+			pctx.SetBody(marked)
+		}
 	}
 	return cont
 }
@@ -1127,6 +1144,7 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 		}
 	}
 	p.finishDefer(pctx)
+	p.finishEffort(pctx)
 	if p.keeper == nil || pipeline.GetState[kaShadow](pctx, kaShadowStateKey) != nil {
 		return
 	}

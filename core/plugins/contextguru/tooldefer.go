@@ -250,7 +250,8 @@ func deferOps(pctx *pipeline.Context, in, pre, out []byte) []accountant.Operatio
 	ops := accwire.For(pre).MessageOps(accwire.OpToolDefer, pre, out)
 	billed, noResult := accrec.BilledForwarded(out, pre)
 	pctx.SetBilledBody(func(forwarded []byte) ([]byte, bool) {
-		b, why := accrec.BilledForwarded(forwarded, pre)
+		// The effort offer's marker is not billed (effortoffer.go).
+		b, why := accrec.BilledForwarded(withoutEffort(pctx, forwarded), pre)
 		return b, why != ""
 	})
 	if noResult != "" {
@@ -309,6 +310,11 @@ func deferEnvelopeOps(in, billed, pre []byte) []accountant.Operation {
 // body this costs nothing measurable; a follow-up could add a pctx-level opt-in that
 // resendIfAsked checks before peeking, so an unrelated chain pays nothing at all.
 func (p *ContextGuru) Resend(_ context.Context, pctx *pipeline.Context, status int, body []byte) bool {
+	// The effort marker goes first: it is the last step on the body. The body from before it still
+	// carries deferral, so a second refusal reaches deferral's own resend below.
+	if p.resendEffort(pctx, status) {
+		return true
+	}
 	st := pipeline.GetState[deferState](pctx, deferStateKey)
 	if st == nil || st.di == nil {
 		return false

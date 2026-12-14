@@ -1,0 +1,428 @@
+package contextguru
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rossoctl/context-guru/effortoffer"
+	"github.com/rossoctl/context-guru/tooldefer"
+	"github.com/tidwall/gjson"
+
+	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/pipeline"
+)
+
+// The effort offer (rossoctl/context-guru#1695): an answered offer becomes a per-message effort
+// marker, with the beta header, and a refusal sends the body from before the marker.
+
+const effortModel = "claude-opus-5-5"
+
+// effortBody is an Anthropic request: the effort-offer question, then the person's answer.
+func effortBody(t *testing.T, answer string) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{
+		"model": effortModel, "max_tokens": 1024, "thinking": map[string]any{"type": "adaptive"},
+		"messages": []map[string]any{
+			{"role": "user", "content": "start"},
+			{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "Raise the effort? [cg:effort-offer=high]"}}},
+			{"role": "user", "content": answer},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// effortPlugin is the plugin with the effort offer on, and the host's own threads on a session.
+func effortPlugin(t *testing.T, on bool) *ContextGuru {
+	t.Helper()
+	flag := "false"
+	if on {
+		flag = "true"
+	}
+	p := configured(t, `{`+offline+`},"engine":{"effort_offer":{"enabled":`+flag+`}}}`)
+	if err := p.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	if p.pipe.EffortOffer() != on {
+		t.Fatalf("pipe.EffortOffer() = %v, want %v", p.pipe.EffortOffer(), on)
+	}
+	return p
+}
+
+func effortPctx(body []byte, session string, resendable bool) *pipeline.Context {
+	pctx := inferencePctx("/v1/messages", body)
+	pctx.Host = "gw"
+	pctx.Session, pctx.SessionID = &pipeline.SessionView{ID: session}, session
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: effortModel}
+	if resendable {
+		pctx.SetResendable()
+	}
+	return pctx
+}
+
+func hasMarker(body []byte) bool {
+	for _, m := range gjson.GetBytes(body, "messages").Array() {
+		if m.Get("role").String() == "system" && m.Get("output_config.effort").Exists() {
+			return true
+		}
+	}
+	return false
+}
+
+func betaOf(pctx *pipeline.Context) []string { return pctx.Headers.Values("Anthropic-Beta") }
+
+// An offer and a "yes": the marker goes in right after the "yes", and the beta goes with it, next to
+// the client's own beta values.
+func TestEffortOffer_YesGetsTheMarkerAndTheBeta(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "yes"), "e1", true)
+	pctx.Headers.Set("Anthropic-Beta", "claude-code-20250219")
+	orig := pctx.Body
+	invokeReq(p, pctx)
+
+	msgs := gjson.GetBytes(pctx.Body, "messages").Array()
+	if len(msgs) != 4 || msgs[3].Get("role").String() != "system" || msgs[3].Get("output_config.effort").String() != "high" {
+		t.Fatalf("messages = %s", gjson.GetBytes(pctx.Body, "messages").Raw)
+	}
+	if got, want := betaOf(pctx), []string{"claude-code-20250219," + effortoffer.Beta}; !slices.Equal(got, want) {
+		t.Fatalf("Anthropic-Beta = %v, want %v", got, want)
+	}
+	// The accountant prices the body from before the marker.
+	billed, unplaced := pctx.BilledBody(pctx.Body)
+	if unplaced || string(billed) != string(orig) {
+		t.Fatalf("billed %d bytes (want %d), unplaced %v", len(billed), len(orig), unplaced)
+	}
+}
+
+// An offer and a "no": nothing changes, and no beta goes out.
+func TestEffortOffer_NoGetsNoMarker(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "no"), "e2", true)
+	invokeReq(p, pctx)
+	if hasMarker(pctx.Body) || len(betaOf(pctx)) != 0 {
+		t.Fatalf("marker %v, beta %v", hasMarker(pctx.Body), betaOf(pctx))
+	}
+}
+
+// The feature is off unless the config turns it on.
+func TestEffortOffer_OffByDefault(t *testing.T) {
+	p := effortPlugin(t, false)
+	pctx := effortPctx(effortBody(t, "yes"), "e3", true)
+	invokeReq(p, pctx)
+	if hasMarker(pctx.Body) || len(betaOf(pctx)) != 0 {
+		t.Fatal("a marker went in with the effort offer off")
+	}
+}
+
+// Under on_error: observe nothing is sent, so no marker and no header.
+func TestEffortOffer_ObserveModeAddsNoMarker(t *testing.T) {
+	p := effortPlugin(t, true)
+	pl, err := pipeline.New([]pipeline.Plugin{noReq{p}}, pipeline.WithPolicies(pipeline.ErrorPolicyObserve))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pctx := effortPctx(effortBody(t, "yes"), "e4", true)
+	orig := pctx.Body
+	pl.Run(context.Background(), pctx)
+	if hasMarker(pctx.Body) || string(pctx.Body) != string(orig) || len(betaOf(pctx)) != 0 {
+		t.Fatalf("marker %v, body changed %v, beta %v", hasMarker(pctx.Body), string(pctx.Body) != string(orig), betaOf(pctx))
+	}
+}
+
+// A bypassed request is forwarded as it came.
+func TestEffortOffer_BypassAddsNoMarker(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "yes"), "e5", true)
+	pctx.Headers.Set("X-Context-Guru-Bypass", "1")
+	invokeReq(p, pctx)
+	if hasMarker(pctx.Body) || len(betaOf(pctx)) != 0 {
+		t.Fatal("a bypassed request got a marker")
+	}
+}
+
+// A listener that cannot resend would show the client the refusal on every request of the thread,
+// so it gets no marker.
+func TestEffortOffer_NoMarkerOnAListenerThatCannotResend(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "yes"), "e6", false)
+	invokeReq(p, pctx)
+	if hasMarker(pctx.Body) || len(betaOf(pctx)) != 0 {
+		t.Fatal("a marker went to a listener that cannot resend")
+	}
+}
+
+// A 400 sends the body from before the marker, with the client's own beta. The thread keeps the
+// marker off from then on, once the request without the marker is accepted.
+func TestEffortOffer_RefusalRestoresTheBodyAndTheThreadStaysOff(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "yes"), "e7", true)
+	pctx.Headers.Set("Anthropic-Beta", "claude-code-20250219")
+	orig := pctx.Body
+	invokeReq(p, pctx)
+	if !hasMarker(pctx.Body) {
+		t.Fatal("premise: no marker")
+	}
+	before := effortoffer.Stats()
+
+	if resend(p, pctx, http.StatusTooManyRequests, `{}`) {
+		t.Fatal("a 429 is not the marker's refusal, but it was resent")
+	}
+	if !resend(p, pctx, http.StatusBadRequest, `{"error":{"message":"unknown beta"}}`) {
+		t.Fatal("a 400 to a marked request was not resent")
+	}
+	if string(pctx.Body) != string(orig) || hasMarker(pctx.Body) {
+		t.Fatal("the resent body is not the body from before the marker")
+	}
+	if got, want := betaOf(pctx), []string{"claude-code-20250219"}; !slices.Equal(got, want) {
+		t.Fatalf("Anthropic-Beta after the resend = %v, want the client's own %v", got, want)
+	}
+	if !slices.Equal(pctx.ResendReasons(), []string{effortResendReason}) {
+		t.Fatalf("reasons = %v", pctx.ResendReasons())
+	}
+	if after := effortoffer.Stats(); after.Applied != before.Applied-1 {
+		t.Fatalf("Applied total %d -> %d: the marker was not retracted", before.Applied, after.Applied)
+	}
+	if resend(p, pctx, http.StatusBadRequest, `{}`) {
+		t.Fatal("the same refusal was answered twice")
+	}
+	pctx.StatusCode = http.StatusOK
+	p.OnFinish(context.Background(), pctx)
+
+	// The next request of the thread, with the same answer in its history: no marker.
+	next := effortPctx(effortBody(t, "yes"), "e7", true)
+	invokeReq(p, next)
+	if hasMarker(next.Body) || len(betaOf(next)) != 0 {
+		t.Fatal("the thread got a marker after the upstream refused one")
+	}
+	// Another session still gets one.
+	other := effortPctx(effortBody(t, "yes"), "e7-other", true)
+	invokeReq(p, other)
+	if !hasMarker(other.Body) {
+		t.Fatal("a refusal on one thread turned the marker off for another")
+	}
+}
+
+// With no client beta of its own, the resend sends none.
+func TestEffortOffer_RefusalWithNoClientBetaSendsNone(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "yes"), "e8", true)
+	invokeReq(p, pctx)
+	if got := betaOf(pctx); !slices.Equal(got, []string{effortoffer.Beta}) {
+		t.Fatalf("premise: beta = %v", got)
+	}
+	if !resend(p, pctx, http.StatusUnprocessableEntity, `{}`) {
+		t.Fatal("a 422 to a marked request was not resent")
+	}
+	if len(betaOf(pctx)) != 0 {
+		t.Fatalf("beta after the resend = %v", betaOf(pctx))
+	}
+}
+
+// Parity with effortoffer.RetryRefused: the flag is set only when the request without the marker
+// is accepted. A refusal that the retry shares was not the marker's.
+func TestEffortOffer_NoFlagWhenTheRetryFailsToo(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		flag   bool
+	}{
+		{"retry accepted", http.StatusOK, true},
+		{"retry refused too", http.StatusBadRequest, false},
+		{"retry overloaded", http.StatusServiceUnavailable, false},
+		{"no answer", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := effortPlugin(t, true)
+			pctx := effortPctx(effortBody(t, "yes"), "e9", true)
+			invokeReq(p, pctx)
+			if !resend(p, pctx, http.StatusBadRequest, `{}`) {
+				t.Fatal("premise: not resent")
+			}
+			pctx.StatusCode = tc.status
+			p.OnFinish(context.Background(), pctx)
+			next := effortPctx(effortBody(t, "yes"), "e9", true)
+			invokeReq(p, next)
+			if got := !hasMarker(next.Body); got != tc.flag {
+				t.Fatalf("thread marked off = %v, want %v", got, tc.flag)
+			}
+		})
+	}
+}
+
+// A request with no marker is never resent for one.
+func TestEffortOffer_NoResendWithoutAMarker(t *testing.T) {
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "no"), "e10", true)
+	invokeReq(p, pctx)
+	if resend(p, pctx, http.StatusBadRequest, `{}`) {
+		t.Fatal("a request with no marker was resent")
+	}
+}
+
+// effortDeferPlugin is the plugin at ultrahigh (tool deferral on) with the effort offer on.
+func effortDeferPlugin(t *testing.T, host string) *ContextGuru {
+	t.Helper()
+	cfg, err := json.Marshal(map[string]any{"engine": map[string]any{
+		"preset":       "ultrahigh",
+		"effort_offer": map[string]any{"enabled": true},
+		"components":   map[string]any{"toolfilter": map[string]any{"defer": "auto", "always_defer": deferAlways}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := configured(t, string(cfg))
+	if err := p.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	if p.defer_ == nil || !p.pipe.EffortOffer() {
+		t.Fatal("premise: ultrahigh with effort_offer builds no deferral or no effort offer")
+	}
+	// Deferral probes the model, so seed a verdict for it.
+	p.defer_.prober.Seed(tooldefer.ProbeKey{Upstream: "http://" + host, Model: effortModel, Route: "/v1/messages"},
+		tooldefer.Pass, time.Now())
+	return p
+}
+
+// effortDeferBody is deferBody with the effort offer's question and answer, on an effort model.
+func effortDeferBody(t *testing.T) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(deferBody(t), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["model"] = effortModel
+	doc["thinking"] = map[string]any{"type": "adaptive"}
+	doc["messages"] = []map[string]any{
+		{"role": "user", "content": "start"},
+		{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "Raise the effort? [cg:effort-offer=high]"}}},
+		{"role": "user", "content": "yes"},
+	}
+	b, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A request with both a marker and deferred tools. The marker goes first on a refusal. When that
+// is refused too, deferral's own resend sends its original. The tool-deferral resend works as
+// before, and the marker's flag is not set (the retry without it was refused).
+func TestEffortOffer_TheToolDeferralResendStillWorks(t *testing.T) {
+	p := effortDeferPlugin(t, "h-effort")
+	pctx := effortPctx(effortDeferBody(t), "e11", true)
+	pctx.Host = "h-effort"
+	orig := pctx.Body
+	invokeReq(p, pctx)
+	if !hasMarker(pctx.Body) || len(deferredTools(pctx.Body)) == 0 {
+		t.Fatalf("premise: marker %v, deferred %v", hasMarker(pctx.Body), deferredTools(pctx.Body))
+	}
+	if len(betaOf(pctx)) != 1 {
+		t.Fatalf("premise: beta = %v", betaOf(pctx))
+	}
+
+	// The accountant prices the body with neither: no marker, deferral stubbed.
+	if billed, unplaced := pctx.BilledBody(pctx.Body); unplaced || hasMarker(billed) {
+		t.Fatalf("billed body: marker %v, unplaced %v", hasMarker(billed), unplaced)
+	}
+
+	// First refusal: the marker comes out, deferral stays.
+	if !resend(p, pctx, http.StatusBadRequest, `{}`) {
+		t.Fatal("first 400 was not resent")
+	}
+	if hasMarker(pctx.Body) || len(deferredTools(pctx.Body)) == 0 || len(betaOf(pctx)) != 0 {
+		t.Fatalf("after the first resend: marker %v, deferred %v, beta %v",
+			hasMarker(pctx.Body), deferredTools(pctx.Body), betaOf(pctx))
+	}
+	// Second refusal: deferral's original.
+	if !resend(p, pctx, http.StatusBadRequest, `{}`) {
+		t.Fatal("second 400 was not resent")
+	}
+	if len(deferredTools(pctx.Body)) != 0 || hasMarker(pctx.Body) || string(pctx.Body) != string(orig) {
+		t.Fatalf("after the second resend: marker %v, deferred %v, original restored %v",
+			hasMarker(pctx.Body), deferredTools(pctx.Body), string(pctx.Body) == string(orig))
+	}
+	if !slices.Equal(pctx.ResendReasons(), []string{effortResendReason, "tool_defer_refused"}) {
+		t.Fatalf("reasons = %v", pctx.ResendReasons())
+	}
+	pctx.StatusCode = http.StatusOK
+	p.OnFinish(context.Background(), pctx)
+	if !p.defer_.gate.Broken("", effortModel) {
+		t.Fatal("the original went through, but deferral stays on for the model")
+	}
+	// The effort-less attempt was refused too: the marker was not the cause.
+	next := effortPctx(effortDeferBody(t), "e11", true)
+	next.Host = "h-effort"
+	invokeReq(p, next)
+	if !hasMarker(next.Body) {
+		t.Fatal("the thread lost its marker, but the retry without the marker was refused too")
+	}
+}
+
+// The accountant books a marked request with no sum failure: it prices the body from before the
+// marker.
+func TestEffortOffer_AccountantPricesTheBodyWithoutTheMarker(t *testing.T) {
+	p := effortPlugin(t, true)
+	h := accounting.New(accounting.Options{})
+	t.Cleanup(func() { _ = h.Close() })
+	pipe, err := pipeline.New([]pipeline.Plugin{noReq{p}}, pipeline.WithAccountant(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pctx := effortPctx(effortBody(t, "yes"), "e13", true)
+	if act := pipe.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("action = %v", act.Type)
+	}
+	if !hasMarker(pctx.Body) {
+		t.Fatal("premise: no marker")
+	}
+	pctx.StatusCode = http.StatusOK
+	pctx.Extensions.Inference.InputTokens = 3
+	pctx.Extensions.Inference.CacheWriteTokens = len(pctx.Body) / 4
+	res, ok := h.Compute(pctx)
+	if !ok {
+		t.Fatal("Compute returned no Result")
+	}
+	noSumFailure(t, res)
+}
+
+// A body another writer changed after the marker is not placed against the ops: no figure.
+func TestEffortOffer_ABodyChangedAfterTheMarkerBooksNoFigure(t *testing.T) {
+	st := &effortState{before: []byte("a"), after: []byte("ab")}
+	if b, un := effortBilled(st, []byte("ab")); string(b) != "a" || un {
+		t.Fatalf("marked body: %q, unplaced %v", b, un)
+	}
+	if b, un := effortBilled(st, []byte("a")); string(b) != "a" || un {
+		t.Fatalf("restored body: %q, unplaced %v", b, un)
+	}
+	if _, un := effortBilled(st, []byte("xyz")); !un {
+		t.Fatal("a changed body was placed")
+	}
+}
+
+// memKV is shared by the requests of the process, which run in parallel.
+func TestEffortOffer_MemKVIsSafeForConcurrentUse(t *testing.T) {
+	var kv memKV
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key := "s" + strings.Repeat("k", i)
+			effortoffer.NoteRefused(&kv, key)
+			if !effortoffer.Refused(&kv, key) {
+				t.Errorf("thread %d: flag not read back", i)
+			}
+		}()
+	}
+	wg.Wait()
+}
