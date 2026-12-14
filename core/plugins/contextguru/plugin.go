@@ -906,6 +906,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		if !applied {
 			// The deferral this body carries did not go upstream, so the accountant reads what did.
 			pctx.SetBilledBody(nil)
+		} else if n := res.Trace.CGSkills.Removed; n > 0 {
+			// The engine took n cg-skills lines out of the listing and reports no operation for them
+			// (they are no saving). The accountant reads the client body without the same lines, so
+			// the two bodies tie, as the proxy does (apply.ClientForAccountant).
+			pctx.SetClientView(func(client []byte) []byte { return apply.ClientForAccountant(client, n) })
 		}
 		stampDryRun(ops, !applied)
 		pctx.ReportOps(ops...)
