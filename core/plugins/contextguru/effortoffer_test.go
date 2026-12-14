@@ -316,57 +316,72 @@ func effortDeferBody(t *testing.T) []byte {
 	return b
 }
 
-// A request with both a marker and deferred tools. The marker goes first on a refusal. When that
-// is refused too, deferral's own resend sends its original. The tool-deferral resend works as
-// before, and the marker's flag is not set (the retry without it was refused).
-func TestEffortOffer_TheToolDeferralResendStillWorks(t *testing.T) {
+// A request with both a marker and deferred tools. The first refusal sends deferral's original, which
+// has neither: one resend, not two, so deferral's stub repair keeps the second round. The marker's
+// flag is not set (the cause is unknown), and deferral turns off for the model when the original
+// is accepted, as it does without a marker.
+func TestEffortOffer_ACombinedResendTakesOutTheMarkerAndDeferral(t *testing.T) {
 	p := effortDeferPlugin(t, "h-effort")
 	pctx := effortPctx(effortDeferBody(t), "e11", true)
 	pctx.Host = "h-effort"
+	pctx.Headers.Set("Anthropic-Beta", "claude-code-20250219")
 	orig := pctx.Body
 	invokeReq(p, pctx)
 	if !hasMarker(pctx.Body) || len(deferredTools(pctx.Body)) == 0 {
 		t.Fatalf("premise: marker %v, deferred %v", hasMarker(pctx.Body), deferredTools(pctx.Body))
 	}
-	if len(betaOf(pctx)) != 1 {
-		t.Fatalf("premise: beta = %v", betaOf(pctx))
-	}
-
 	// The accountant prices the body with neither: no marker, deferral stubbed.
 	if billed, unplaced := pctx.BilledBody(pctx.Body); unplaced || hasMarker(billed) {
 		t.Fatalf("billed body: marker %v, unplaced %v", hasMarker(billed), unplaced)
 	}
 
-	// First refusal: the marker comes out, deferral stays.
 	if !resend(p, pctx, http.StatusBadRequest, `{}`) {
 		t.Fatal("first 400 was not resent")
 	}
-	if hasMarker(pctx.Body) || len(deferredTools(pctx.Body)) == 0 || len(betaOf(pctx)) != 0 {
-		t.Fatalf("after the first resend: marker %v, deferred %v, beta %v",
-			hasMarker(pctx.Body), deferredTools(pctx.Body), betaOf(pctx))
+	if len(deferredTools(pctx.Body)) != 0 || hasMarker(pctx.Body) || string(pctx.Body) != string(orig) ||
+		!slices.Equal(betaOf(pctx), []string{"claude-code-20250219"}) {
+		t.Fatalf("after the resend: marker %v, deferred %v, original restored %v, beta %v",
+			hasMarker(pctx.Body), deferredTools(pctx.Body), string(pctx.Body) == string(orig), betaOf(pctx))
 	}
-	// Second refusal: deferral's original.
-	if !resend(p, pctx, http.StatusBadRequest, `{}`) {
-		t.Fatal("second 400 was not resent")
-	}
-	if len(deferredTools(pctx.Body)) != 0 || hasMarker(pctx.Body) || string(pctx.Body) != string(orig) {
-		t.Fatalf("after the second resend: marker %v, deferred %v, original restored %v",
-			hasMarker(pctx.Body), deferredTools(pctx.Body), string(pctx.Body) == string(orig))
-	}
-	if !slices.Equal(pctx.ResendReasons(), []string{effortResendReason, "tool_defer_refused"}) {
+	if !slices.Equal(pctx.ResendReasons(), []string{effortDeferResendReason}) {
 		t.Fatalf("reasons = %v", pctx.ResendReasons())
+	}
+	// Neither feature answers the same refusal twice, and the next one reaches deferral's stub step.
+	if resend(p, pctx, http.StatusBadRequest, `{"error":{"message":"bad"}}`) {
+		t.Fatal("a refusal that names no tool was resent")
 	}
 	pctx.StatusCode = http.StatusOK
 	p.OnFinish(context.Background(), pctx)
 	if !p.defer_.gate.Broken("", effortModel) {
 		t.Fatal("the original went through, but deferral stays on for the model")
 	}
-	// The effort-less attempt was refused too: the marker was not the cause.
+	// The cause is unknown: the marker is not flagged.
 	next := effortPctx(effortDeferBody(t), "e11", true)
 	next.Host = "h-effort"
 	invokeReq(p, next)
 	if !hasMarker(next.Body) {
-		t.Fatal("the thread lost its marker, but the retry without the marker was refused too")
+		t.Fatal("the thread lost its marker, but the cause of the refusal is unknown")
+	}
+}
+
+// After a combined resend, a refusal that names a missing tool reaches deferral's stub step.
+func TestEffortOffer_ACombinedResendStillAllowsTheStubRepair(t *testing.T) {
+	p := effortDeferPlugin(t, "h-effort")
+	pctx := effortPctx(effortDeferBody(t), "e12", true)
+	pctx.Host = "h-effort"
+	invokeReq(p, pctx)
+	if !resend(p, pctx, http.StatusBadRequest, `{}`) {
+		t.Fatal("premise: the first 400 was not resent")
+	}
+	missing := `{"type":"error","error":{"type":"invalid_request_error","message":"Tool reference 'mcp__gone__x' not found in available tools"}}`
+	if !resend(p, pctx, http.StatusBadRequest, missing) {
+		t.Fatal("the missing-tool refusal was not resent with a stub")
+	}
+	if !strings.Contains(string(pctx.Body), "mcp__gone__x") || hasMarker(pctx.Body) {
+		t.Fatal("the resent body must have the stub and no marker")
+	}
+	if !slices.Equal(pctx.ResendReasons(), []string{effortDeferResendReason, "tool_defer_stub"}) {
+		t.Fatalf("reasons = %v", pctx.ResendReasons())
 	}
 }
 
@@ -472,7 +487,7 @@ func TestEffortOffer_LogLineHasTheFieldsAndNoContent(t *testing.T) {
 	rec := lines[0]
 	want := map[string]any{
 		"level": "INFO", "applied": float64(1), "fresh": true, "model": effortModel, "beta_set": true,
-		"resent": false, "refused_flagged": false, "final_status": float64(200),
+		"resent": false, "combined_resend": false, "refused_flagged": false, "final_status": float64(200),
 		"cache_read_tokens": float64(1234), "cache_write_tokens": float64(56),
 	}
 	for k, v := range want {
@@ -489,7 +504,7 @@ func TestEffortOffer_LogLineHasTheFieldsAndNoContent(t *testing.T) {
 		t.Errorf("thread_hash = %q, want 12 hex chars", h)
 	}
 	// Only these keys: a new field must be a decision, not an accident.
-	allowed := []string{"time", "level", "msg", "applied", "fresh", "model", "beta_set", "resent", "refused_flagged",
+	allowed := []string{"time", "level", "msg", "applied", "fresh", "model", "beta_set", "resent", "combined_resend", "refused_flagged",
 		"final_status", "cache_read_tokens", "cache_write_tokens", "prefix_tokens_kept", "prefix_bytes", "thread_hash"}
 	for k := range rec {
 		if !slices.Contains(allowed, k) {

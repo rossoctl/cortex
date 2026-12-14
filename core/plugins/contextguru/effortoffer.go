@@ -35,6 +35,11 @@ const effortStateKey = "context-guru-effortoffer"
 // effortResendReason is the reason Resend names when it takes the marker out.
 const effortResendReason = "effort_offer_refused"
 
+// effortDeferResendReason is the reason Resend names when one resend takes out the marker AND
+// deferral. It is one reason, because the accountant counts the rounds of a request from the
+// number of reasons (upstream_rounds).
+const effortDeferResendReason = "effort_offer_tool_defer_refused"
+
 // effortState is one request's marker, kept on pctx for Resend, the billed-body hook and OnFinish.
 type effortState struct {
 	res effortoffer.Result
@@ -47,6 +52,9 @@ type effortState struct {
 	beta    []string
 	// resent says Resend took the marker out.
 	resent bool
+	// combined says that resend also took deferral out (resendEffort). Then the refusal has two
+	// possible causes, and the thread gets no refusal flag.
+	combined bool
 }
 
 // memKV is the refusal flag's store: in memory, safe for concurrent use, alive for the process.
@@ -133,15 +141,26 @@ func withoutEffort(pctx *pipeline.Context, forwarded []byte) []byte {
 }
 
 // resendEffort is the effort offer's part of Resend. On a 400 or 422 to a request that carries a
-// marker, it sends the body from before the marker, with the client's own Anthropic-Beta header,
-// once. It runs before tool deferral's resend: the body from before the marker still carries
-// deferral, and deferral's original has no marker either, so a second refusal reaches deferral's.
-func (p *ContextGuru) resendEffort(pctx *pipeline.Context, status int) bool {
+// marker, it sends a body without the marker, with the client's own Anthropic-Beta header, once. It
+// runs before tool deferral's resend. body is the refused answer.
+//
+//   - A marker alone: the body from before the marker.
+//   - A marker and deferred tools: one resend takes out both. It sends deferral's original
+//     (tooldefer.Info.Orig, which has no marker). We cannot tell which of the two caused the 400,
+//     and two resends would use both of the request's rounds (pipeline.MaxResends), so deferral's
+//     missing-tool stub repair would have none left. The next refusal reaches deferral's own
+//     resend, which still knows it is on its original (deferState.resent).
+func (p *ContextGuru) resendEffort(pctx *pipeline.Context, status int, body []byte) bool {
 	st := pipeline.GetState[effortState](pctx, effortStateKey)
 	if st == nil || st.resent || (status != http.StatusBadRequest && status != http.StatusUnprocessableEntity) {
 		return false
 	}
-	if !pctx.SetBody(st.before) {
+	reason, next := effortResendReason, st.before
+	d := pipeline.GetState[deferState](pctx, deferStateKey)
+	if d != nil && d.di != nil && !d.resent {
+		reason, next = effortDeferResendReason, d.di.Orig
+	}
+	if !pctx.SetBody(next) {
 		return false
 	}
 	if st.hadBeta {
@@ -151,7 +170,12 @@ func (p *ContextGuru) resendEffort(pctx *pipeline.Context, status int) bool {
 	}
 	st.resent = true
 	effortoffer.Retract(st.res)
-	pctx.MarkResend(effortResendReason)
+	if reason == effortDeferResendReason {
+		// Deferral's own state, as its Resend sets it for a first refusal (tooldefer.go).
+		st.combined = true
+		d.resent, d.refused, d.errBody = true, status, bytes.Clone(body)
+	}
+	pctx.MarkResend(reason)
 	return true
 }
 
@@ -160,13 +184,18 @@ func (p *ContextGuru) resendEffort(pctx *pipeline.Context, status int) bool {
 // was the cause. Here that is: the effort resend was the LAST resend of the request, and the final
 // answer is a success. A later resend (tool deferral's) means the effort-less attempt was refused
 // too, so the marker was not shown to be the cause and nothing is recorded.
+//
+// A combined resend (st.combined) took out the marker and deferral together. Nobody can tell which
+// of the two the provider refused, so the thread gets NO refusal flag. Deferral keeps its own
+// behavior (finishDefer): when the original is accepted it turns deferral off for the model, as it
+// does for a request with no marker.
 func (p *ContextGuru) finishEffort(pctx *pipeline.Context) {
 	st := pipeline.GetState[effortState](pctx, effortStateKey)
 	if st == nil {
 		return
 	}
 	flagged := false
-	if st.resent {
+	if st.resent && !st.combined {
 		reasons := pctx.ResendReasons()
 		if len(reasons) > 0 && reasons[len(reasons)-1] == effortResendReason &&
 			pctx.StatusCode > 0 && pctx.StatusCode < http.StatusBadRequest {
@@ -189,7 +218,7 @@ func logEffort(pctx *pipeline.Context, st *effortState, flagged bool) {
 	slog.Info("cg.effort_offer",
 		"applied", st.res.Applied, "fresh", st.res.Fresh, "model", st.res.Model,
 		"beta_set", hasEffortBeta(pctx.Headers),
-		"resent", st.resent, "refused_flagged", flagged, "final_status", pctx.StatusCode,
+		"resent", st.resent, "combined_resend", st.combined, "refused_flagged", flagged, "final_status", pctx.StatusCode,
 		"cache_read_tokens", cacheRead, "cache_write_tokens", cacheWrite,
 		"prefix_tokens_kept", st.res.PrefixTokensKept, "prefix_bytes", st.res.PrefixBytes,
 		"thread_hash", hex.EncodeToString(sum[:6]))

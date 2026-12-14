@@ -57,6 +57,8 @@ type attempt struct {
 // and to one that carries a deferred tool when refuseDefer is set. Otherwise it answers 200.
 type effortUpstream struct {
 	refuseMarker, refuseDefer bool
+	// refuseWith, when set, runs after those two: a non-empty return is the message of a 400.
+	refuseWith func(body []byte, a attempt) string
 
 	mu   sync.Mutex
 	seen []attempt
@@ -69,9 +71,16 @@ func (u *effortUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.seen = append(u.seen, a)
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	if (u.refuseMarker && a.marker) || (u.refuseDefer && a.deferred > 0) {
+	msg := ""
+	switch {
+	case u.refuseMarker && a.marker, u.refuseDefer && a.deferred > 0:
+		msg = "refused"
+	case u.refuseWith != nil:
+		msg = u.refuseWith(body, a)
+	}
+	if msg != "" {
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"refused"}}`)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"`+msg+`"}}`)
 		return
 	}
 	_, _ = io.WriteString(w, `{"id":"m1","type":"message","role":"assistant","model":"`+effortModel+
@@ -192,33 +201,100 @@ func TestEffortOfferListener_RefusedMarkerIsResentAndTheThreadStaysOff(t *testin
 	}
 }
 
-// A request with a marker and deferred tools, and an upstream that refuses both. The listener sends
-// it twice more (MaxResends = 2): first without the marker, then without deferral. The last resend
-// is deferral's, so the marker is not flagged: the marker was not shown to be the cause.
-func TestEffortOfferListener_BothRefusedLastResendIsDeferrals(t *testing.T) {
-	recs := effortRecords(t)
-	p := effortDeferPlugin(t, "unused")
-	up := &effortUpstream{refuseMarker: true, refuseDefer: true}
-	post, host := effortListener(t, p, up, "")
-	// The probe key is the route's own host.
+// seedProbe gives deferral a passing probe verdict for the route, so no probe goes out.
+func seedProbe(p *ContextGuru, host string) {
 	for _, h := range []string{"api.anthropic.example", host} {
 		p.defer_.prober.Seed(tooldefer.ProbeKey{Upstream: "http://" + h, Model: effortModel, Route: "/v1/messages"},
 			tooldefer.Pass, time.Now())
 	}
+}
+
+// A request with a marker and deferred tools, and an upstream that refuses the deferred body. One
+// resend takes out both the marker and deferral (deferral's original), and the original is
+// accepted: 2 attempts. Nobody can tell which of the two caused the 400, so the thread gets no
+// refusal flag. Deferral keeps its own behavior: it turns off for the model.
+func TestEffortOfferListener_MarkerAndDeferralRefusedOneCombinedResend(t *testing.T) {
+	recs := effortRecords(t)
+	p := effortDeferPlugin(t, "unused")
+	up := &effortUpstream{refuseDefer: true}
+	post, host := effortListener(t, p, up, "claude-code-20250219")
+	seedProbe(p, host)
 
 	if got := post(effortDeferBody(t)); got != http.StatusOK {
-		t.Fatalf("the client got %d, want the 200 of the last resend", got)
+		t.Fatalf("the client got %d, want the 200 of the combined resend", got)
+	}
+	got := up.attempts()
+	if len(got) != 2 {
+		t.Fatalf("upstream attempts = %+v, want 2 (marker and deferral, then neither)", got)
+	}
+	if !got[0].marker || got[0].deferred == 0 || !slices.Contains(got[0].beta, "claude-code-20250219,"+effortoffer.Beta) {
+		t.Fatalf("first attempt = %+v", got[0])
+	}
+	if got[1].marker || got[1].deferred != 0 || !slices.Equal(got[1].beta, []string{"claude-code-20250219"}) {
+		t.Fatalf("second attempt = %+v, want no marker, no deferral and the client's own beta", got[1])
+	}
+	rec := nextEffortRecord(t, recs)
+	if rec["resent"] != true || rec["combined_resend"] != true || rec["refused_flagged"] != false || rec["final_status"] != int64(200) {
+		t.Fatalf("record = %v", rec)
+	}
+	if !p.defer_.gate.Broken("", effortModel) {
+		t.Fatal("the original went through, but deferral stays on for the model")
+	}
+}
+
+// The same request, and the original is refused too: its transcript names a tool that `tools`
+// lacks. The combined resend used 1 of the 2 resends, so deferral's stub repair has the second:
+// 3 attempts (marker and deferral, deferral's original, the original with a stub) and a 200. This
+// is the sequence that two separate resends (marker out, then deferral out) lost.
+func TestEffortOfferListener_CombinedResendLeavesARoundForTheStubRepair(t *testing.T) {
+	recs := effortRecords(t)
+	p := effortDeferPlugin(t, "unused")
+	const gone = "mcp__gone__x"
+	// The fake refuses the marker, and every deferred tool but the stub for `gone`. It refuses a body
+	// whose `tools` lacks `gone`, with the error text deferral's repair reads. So the original is
+	// refused, and the original with a stub is accepted.
+	up := &effortUpstream{}
+	up.refuseWith = func(body []byte, a attempt) string {
+		if a.marker {
+			return "refused"
+		}
+		for _, n := range deferredTools(body) {
+			if n != gone {
+				return "refused"
+			}
+		}
+		for _, tl := range gjson.GetBytes(body, "tools").Array() {
+			if tl.Get("name").String() == gone {
+				return ""
+			}
+		}
+		return "Tool reference '" + gone + "' not found in available tools"
+	}
+	post, host := effortListener(t, p, up, "")
+	seedProbe(p, host)
+
+	if got := post(effortDeferBody(t)); got != http.StatusOK {
+		t.Fatalf("the client got %d, want the 200 of the stub repair", got)
 	}
 	got := up.attempts()
 	if len(got) != 3 {
-		t.Fatalf("upstream attempts = %+v, want 3 (marker and deferral, deferral only, neither)", got)
+		t.Fatalf("upstream attempts = %+v, want 3", got)
 	}
-	if !got[0].marker || got[0].deferred == 0 || got[1].marker || got[1].deferred == 0 || got[2].marker || got[2].deferred != 0 {
-		t.Fatalf("attempts = %+v", got)
+	if !got[0].marker || got[0].deferred == 0 {
+		t.Fatalf("first attempt = %+v, want marker and deferral", got[0])
+	}
+	if got[1].marker || got[1].deferred != 0 {
+		t.Fatalf("second attempt = %+v, want deferral's original", got[1])
+	}
+	if got[2].marker || got[2].deferred != 1 {
+		t.Fatalf("third attempt = %+v, want the original with one deferred stub", got[2])
 	}
 	rec := nextEffortRecord(t, recs)
-	if rec["resent"] != true || rec["refused_flagged"] != false || rec["final_status"] != int64(200) {
-		t.Fatalf("record = %v: the last resend was deferral's, so the marker is not flagged", rec)
+	if rec["combined_resend"] != true || rec["refused_flagged"] != false || rec["final_status"] != int64(200) {
+		t.Fatalf("record = %v", rec)
+	}
+	if p.defer_.gate.Broken("", effortModel) {
+		t.Fatal("a refusal that was not deferral's turned deferral off")
 	}
 }
 

@@ -310,9 +310,10 @@ func deferEnvelopeOps(in, billed, pre []byte) []accountant.Operation {
 // body this costs nothing measurable; a follow-up could add a pctx-level opt-in that
 // resendIfAsked checks before peeking, so an unrelated chain pays nothing at all.
 func (p *ContextGuru) Resend(_ context.Context, pctx *pipeline.Context, status int, body []byte) bool {
-	// The effort marker goes first: it is the last step on the body. The body from before it still
-	// carries deferral, so a second refusal reaches deferral's own resend below.
-	if p.resendEffort(pctx, status) {
+	// The effort marker goes first: it is the last step on the body. On a request with both a marker
+	// and deferral, that one resend takes out both (resendEffort), so the refusal after it reaches
+	// deferral's own steps below: its stub repair still has a round.
+	if p.resendEffort(pctx, status, body) {
 		return true
 	}
 	st := pipeline.GetState[deferState](pctx, deferStateKey)
