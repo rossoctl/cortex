@@ -19,10 +19,14 @@ import (
 
 const cgSkillsLine = "cg-skills:effort-offer"
 
+// cgSkillsBody is a Claude Code request: one system-reminder with the agent types above the skills
+// listing (the same `- name: description` shape), two cg-skills and one skill of the user's.
 func cgSkillsBody(t *testing.T) []byte {
 	t.Helper()
-	listing := "<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n" +
+	listing := "<system-reminder>\nAvailable agent types:\n\n- general-purpose: " + strings.Repeat("agent ", 20) + "\n</system-reminder>\n" +
+		"<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n" +
 		"- " + cgSkillsLine + ": " + strings.Repeat("offer effort ", 40) + "\n" +
+		"- cg-skills:other: " + strings.Repeat("other ", 30) + "\n" +
 		"- update-config: " + strings.Repeat("config ", 40) + "\n</system-reminder>"
 	b, err := json.Marshal(map[string]any{
 		"model": "claude-sonnet-4-5", "max_tokens": 1024,
@@ -84,8 +88,9 @@ func TestCGSkills_RemovedBelowUltrahighAndTheAccountantStillTies(t *testing.T) {
 	for _, preset := range []string{"conservative", "medium", "high", "xhigh"} {
 		t.Run(preset, func(t *testing.T) {
 			pctx, in := runCGSkills(t, preset, "")
-			if strings.Contains(string(pctx.Body), cgSkillsLine) || !strings.Contains(string(pctx.Body), "update-config") {
-				t.Fatalf("premise: the cg-skills line must go and the user's skill stay:\n%s", pctx.Body)
+			if strings.Contains(string(pctx.Body), cgSkillsLine) || strings.Contains(string(pctx.Body), "cg-skills:other") ||
+				!strings.Contains(string(pctx.Body), "update-config") || !strings.Contains(string(pctx.Body), "general-purpose") {
+				t.Fatalf("premise: both cg-skills lines must go, the user's skill and the agent types stay:\n%s", pctx.Body)
 			}
 			if !strings.Contains(string(pctx.ClientBody()), cgSkillsLine) || string(pctx.ClientBody()) != string(in) {
 				t.Fatal("the client body must stay as the client sent it")
