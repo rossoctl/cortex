@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 352" width="700" height="352" role="img" aria-label="Your agent sends every request through Cortex, which runs four steps: intercept, in the request path; understand the model calls, tool calls and cost; act, with plugins for savings and policy; and record history, cost and a live view. The request then goes on to the models, or to the tools and APIs.">
+<title>Your agent sends every request through Cortex, which runs four steps: intercept, in the request path; understand the model calls, tool calls and cost; act, with plugins for savings and policy; and record history, cost and a live view. The request then goes on to the models, or to the tools and APIs.</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#8d8d8d"/></marker></defs>
+<rect x="14" y="92" width="672" height="156" rx="10" fill="#221416" stroke="#ff4d4d" stroke-width="1"/>
+<text x="30.0" y="114.0" font-family="'IBM Plex Mono', 'SFMono-Regular', Menlo, monospace" font-size="11" font-weight="500" fill="#ff4d4d" text-anchor="start" letter-spacing="1.2">CORTEX · ON EVERY CALL</text>
+<polyline points="350.0,58.0 350.0,90.0" fill="none" stroke="#8d8d8d" stroke-width="1.4" marker-end="url(#a)"/>
+<polyline points="172.0,180.0 194.0,180.0" fill="none" stroke="#8d8d8d" stroke-width="1.4" marker-end="url(#a)"/>
+<polyline points="336.0,180.0 358.0,180.0" fill="none" stroke="#8d8d8d" stroke-width="1.4" marker-end="url(#a)"/>
+<polyline points="500.0,180.0 522.0,180.0" fill="none" stroke="#8d8d8d" stroke-width="1.4" marker-end="url(#a)"/>
+<polyline points="230.0,248.0 230.0,296.0" fill="none" stroke="#8d8d8d" stroke-width="1.4" marker-end="url(#a)"/>
+<polyline points="470.0,248.0 470.0,296.0" fill="none" stroke="#8d8d8d" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="200" y="8" width="300" height="50" rx="6" fill="none" stroke="#6f6f6f" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="350.0" y="29.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Your agent</text>
+<text x="350.0" y="47.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">Claude Code, Codex, OpenCode, IBM Bob, Pi</text>
+<rect x="32" y="134" width="140" height="92" rx="6" fill="#1c1c1c" stroke="#525252" stroke-width="1"/>
+<text x="102.0" y="168.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Intercept</text>
+<text x="102.0" y="186.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">sits in the</text>
+<text x="102.0" y="202.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">request path</text>
+<rect x="196" y="134" width="140" height="92" rx="6" fill="#1c1c1c" stroke="#525252" stroke-width="1"/>
+<text x="266.0" y="168.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Understand</text>
+<text x="266.0" y="186.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">model calls,</text>
+<text x="266.0" y="202.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">tool calls, cost</text>
+<rect x="360" y="134" width="140" height="92" rx="6" fill="#1c1c1c" stroke="#525252" stroke-width="1"/>
+<text x="430.0" y="168.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Act</text>
+<text x="430.0" y="186.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">plugins for savings</text>
+<text x="430.0" y="202.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">and policy</text>
+<rect x="524" y="134" width="140" height="92" rx="6" fill="#1c1c1c" stroke="#525252" stroke-width="1"/>
+<text x="594.0" y="168.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Record</text>
+<text x="594.0" y="186.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">history, cost,</text>
+<text x="594.0" y="202.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#a8a8a8" text-anchor="middle">live view</text>
+<rect x="130" y="298" width="200" height="46" rx="6" fill="none" stroke="#6f6f6f" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="230.0" y="325.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Models</text>
+<rect x="370" y="298" width="200" height="46" rx="6" fill="none" stroke="#6f6f6f" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="470.0" y="325.0" font-family="'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="600" fill="#f4f4f4" text-anchor="middle">Tools and APIs</text>
+</svg>
