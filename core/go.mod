@@ -13,7 +13,7 @@ require (
 	github.com/open-policy-agent/opa v1.23.0
 	github.com/rossoctl/accountant v0.20.0
 	github.com/rossoctl/accountant/metrics v0.20.0
-	github.com/rossoctl/context-guru v0.7.18
+	github.com/rossoctl/context-guru v0.7.19
 	github.com/spiffe/go-spiffe/v2 v2.10.0
 	github.com/tidwall/gjson v1.21.2
 	github.com/tidwall/sjson v1.2.12
@@ -37,6 +37,8 @@ require (
 require (
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
+	github.com/rossoctl/accountant/events v0.20.0 // indirect
+	github.com/rossoctl/accountant/host v0.20.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 )
