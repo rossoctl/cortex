@@ -169,6 +169,16 @@ The default config that `cortex --local` and `cortex setup` write has no `toolfi
 
 **A side effect, at every preset.** The plugin implements `pipeline.Resender` so it can retry a refused deferred request, but that makes it a `Resender` in every chain it runs in, whatever the preset. On a chain with this plugin, the forward proxy now reads up to 64 KiB of every non-2xx upstream answer before relaying it (`Resendable`'s own cost), even for a request `ultrahigh` never touches. This is unmeasurable for an ordinary error body, but a slow-streaming or open-ended error body is now held back until it ends or that limit is hit, where before it streamed straight through.
 
+## The cg-skills listing lines (`engine.cg_skills`)
+
+Since context-guru v0.7.19 (#1696), the engine takes its own skills out of the skills listing of a request. A cg-skill is a listed skill whose name starts with `cg-skills:`, from the `cg-skills` plugin of Claude Code. Each one added one listing line to every request.
+
+- **Who:** Claude Code users who installed the `cg-skills` plugin, on the presets `conservative`, `medium`, `high` and `xhigh`. `ultrahigh` keeps the lines. `off` edits nothing.
+- **What it reads:** the skill names in the listing only. No text is read and nothing is stored.
+- **`engine.cg_skills`:** `auto` (default), `keep` or `remove`. `auto` keeps the lines while tool deferral is on. `keep` leaves them in every preset. `remove` takes them out in `ultrahigh` too.
+- **Turn it off:** set `engine.cg_skills: keep`. A change of the value breaks the prompt cache once, in a session that is already running.
+- **What the accountant books:** nothing for the removal, because the lines exist only because Context Guru ships them. The plugin gives the accountant host the client body without the same lines (`pipeline.Context.SetClientView`), so the library's sum check ties and the request's other savings are booked.
+
 ## Where its own model calls go
 
 The plugin sends two kinds of request itself, outside the pipeline: the `cheap_model` calls of the

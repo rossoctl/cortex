@@ -486,6 +486,9 @@ type Context struct {
 	// clientBody is the request body before the first plugin, kept by Pipeline.Run only when
 	// the pipeline has an accountant. See ClientBody.
 	clientBody []byte
+	// clientView maps the client body to the body the accountant reads as the client's. See
+	// SetClientView.
+	clientView func(client []byte) []byte
 	// billed maps the forwarded body to the body the provider bills. See SetBilledBody.
 	billed func(forwarded []byte) (billed []byte, unplaced bool)
 	// opsMu guards reportedOps and opsSealed: an engine's model calls report from goroutines

@@ -44,6 +44,25 @@ func WithAccountant(a RequestAccountant) Option {
 // A plugin must not write into pctx.Body in place; none does.
 func (c *Context) ClientBody() []byte { return c.clientBody }
 
+// SetClientView sets how the accountant host reads the client body. The host calls f once, off
+// the request goroutine, with ClientBody, and reads the body f returns as the client's.
+//
+// A plugin that takes bytes out of a request and reports no operation for them needs it: the
+// library ties the client body to the forwarded body by section sizes (the sum check), and an
+// edit no operation describes breaks the tie, so the request books no saving. context-guru's
+// removal of its own cg-skills lines is one (apply.ClientForAccountant). f must return the client
+// body itself when it cannot place the change. Under on_error: observe the call does nothing,
+// because the change was not sent.
+func (c *Context) SetClientView(f func(client []byte) []byte) {
+	if f != nil && c.Observing() {
+		return
+	}
+	c.clientView = f
+}
+
+// ClientView returns the function SetClientView set, or nil when no plugin set one.
+func (c *Context) ClientView() func(client []byte) []byte { return c.clientView }
+
 // SetBilledBody sets how the accountant host reads the forwarded body as the provider bills
 // it (accountant R56). The host calls f once, in RequestEnd, with the body that goes upstream,
 // and records the body f returns. unplaced true means the change cannot be described to the

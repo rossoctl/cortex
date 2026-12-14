@@ -561,7 +561,28 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	}
 	p := &pending{done: make(chan struct{}), meta: meta, firstOnThread: !seen, unplaced: unplaced}
 	pipeline.SetState(pctx, pendingKey, p)
-	go h.end(p, format, meta, client, forwarded, pctx.Body, ops, thread, facts.Classify(pctx.Path), pctx.Host, pctx.Path)
+	view, sent, provider, host, path := pctx.ClientView(), pctx.Body, facts.Classify(pctx.Path), pctx.Host, pctx.Path
+	go func() {
+		// The plugin's reading of the client body (pipeline.Context.SetClientView) is built here,
+		// off the request goroutine.
+		h.end(p, format, meta, viewed(view, client), forwarded, sent, ops, thread, provider, host, path)
+	}()
+}
+
+// viewed returns client as view reads it, or client itself when there is no view or it panics.
+func viewed(view func([]byte) []byte, client []byte) (out []byte) {
+	if view == nil {
+		return client
+	}
+	defer func() {
+		if recover() != nil {
+			out = client
+		}
+	}()
+	if v := view(client); len(v) > 0 {
+		return v
+	}
+	return client
 }
 
 // ThreadBilling returns the billing mode of the given thread's last request, for a keep-alive
