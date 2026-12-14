@@ -72,7 +72,7 @@ var noEffortResendOnce sync.Once
 // Only a listener that resends a refused answer (pctx.Resendable) gets a marker: a gateway that
 // strips the beta answers 400, and the marker comes back on every request of the thread. Without
 // the resend the client would see that 400 each time.
-func (p *ContextGuru) applyEffort(pctx *pipeline.Context, pipe *cgcomponents.Pipeline, mode cgcomponents.Mode,
+func (p *ContextGuru) applyEffort(pctx *pipeline.Context, pipe *cgcomponents.Pipeline, mode cgcomponents.Mode, client agent.Client,
 	provider bschemas.ModelProvider, api, threadKey string, body []byte) []byte {
 	if threadKey == "" || !lifecycle.Enforcing(mode, false) || !pipe.EffortOffer() ||
 		effortoffer.Refused(&p.effortKV, threadKey) {
@@ -86,7 +86,7 @@ func (p *ContextGuru) applyEffort(pctx *pipeline.Context, pipe *cgcomponents.Pip
 		return body
 	}
 	// effortoffer.Apply fails open: a body it cannot read comes back unchanged.
-	out, res := effortoffer.Apply(schema.WireFor(string(provider), api), agent.Identify(pctx.Headers), body)
+	out, res := effortoffer.Apply(schema.WireFor(string(provider), api), client, body)
 	if res.Applied == 0 {
 		return body
 	}

@@ -850,10 +850,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
-	// TODO(context-guru#1696): pass Client: agent.Identify(pctx.Headers) in apply.Opts. The field
-	// does not exist at context-guru a1e30f9b; it comes with #1696 (cg_skills).
+	// Found once: apply reads it, and so does the effort offer below.
+	client := agent.Identify(pctx.Headers)
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider:    provider,
+		Client:      client,
 		Body:        pctx.Body,
 		API:         api,
 		Session:     sid,
@@ -937,7 +938,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	if effortOK && res.Trace.Session != "" {
 		// The same key lifecycle.Prepare uses for the refusal flag: thread.Key(session, thread id).
 		th, _ := requestThread(pctx)
-		if marked := p.applyEffort(pctx, pipe, mode, provider, api, thread.Key(res.Trace.Session, th.ID), pctx.Body); !bytes.Equal(marked, pctx.Body) {
+		if marked := p.applyEffort(pctx, pipe, mode, client, provider, api, thread.Key(res.Trace.Session, th.ID), pctx.Body); !bytes.Equal(marked, pctx.Body) {
 			pctx.SetBody(marked)
 		}
 	}
