@@ -546,3 +546,25 @@ func TestEffortOffer_NoLineWithoutAMarker(t *testing.T) {
 		t.Fatalf("%d lines for a request with no marker", len(lines))
 	}
 }
+
+// docs/context-guru-plugin.md: ultrahigh turns the offer on, a lower preset leaves it off, and a
+// value in the document wins either way.
+func TestEffortOffer_PresetAndDocumentValue(t *testing.T) {
+	for _, c := range []struct {
+		name, engine string
+		want         bool
+	}{
+		{"ultrahigh", `{"preset":"ultrahigh"}`, true},
+		{"xhigh", `{"preset":"xhigh"}`, false},
+		{"default preset", `{}`, false},
+		{"ultrahigh, document off", `{"preset":"ultrahigh","effort_offer":{"enabled":false}}`, false},
+		{"xhigh, document on", `{"preset":"xhigh","effort_offer":{"enabled":true}}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := configured(t, `{`+offline+`},"engine":`+c.engine+`}`)
+			if got := p.pipe.EffortOffer(); got != c.want {
+				t.Fatalf("EffortOffer() = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
