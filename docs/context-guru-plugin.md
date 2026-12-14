@@ -179,6 +179,28 @@ Since context-guru v0.7.19 (#1696), the engine takes its own skills out of the s
 - **Turn it off:** set `engine.cg_skills: keep`. A change of the value breaks the prompt cache once, in a session that is already running.
 - **What the accountant books:** nothing for the removal, because the lines exist only because Context Guru ships them. The plugin gives the accountant host the client body without the same lines (`pipeline.Context.SetClientView`), so the library's sum check ties and the request's other savings are booked.
 
+## Effort offer (`engine.effort_offer`)
+
+An effort offer lets the person change the model's effort level with no break of the prompt cache. The `effort-offer` skill (from the `cg-skills` plugin, context-guru #1695) asks the question and ends its message with an offer marker. The person answers with a short "yes". The plugin then adds an effort-only `system` message right after the answer. The cached prefix stays valid. Without the skill, no offer exists and nothing happens.
+
+- **Who gets it:** `preset: ultrahigh`, or `engine.effort_offer.enabled: true`. Every other preset is off. A value in the document wins over the preset: `enabled: false` turns it off in `ultrahigh`, and `enabled: true` turns it on in a lower preset.
+- **What it adds:** the effort-only `system` message and the header `Anthropic-Beta: mid-conversation-output-config-2026-07-01` (added to the client's own beta values). A keep-alive ping of the thread sends the same header.
+- **What it reads (an exception to "metadata first"):** the offer marker at the end of an assistant message, and the one short reply after it. It keeps no text and no hash.
+- **What it stores:** one flag for each thread, in memory, for the life of the process. It is set when the upstream refused a marker and accepted the same request without it. A thread with the flag gets no marker. A restart clears the flags.
+- **Fail open:** it skips models without per-message effort, requests with thinking off, `on_error: observe`, a bypassed request and any wire but Anthropic Messages.
+- **Only on a listener that can resend** (`pipeline.Context.Resendable`: the forward proxy and `transparentproxy`). On `reverseproxy` and `extproc` there is no marker, and the plugin logs one WARN. A gateway that strips the beta would otherwise answer 400 on every request of the thread, and the client would see each one.
+- **When the provider refuses:** on a 400 or 422 to a request with a marker, the forward proxy sends the body from before the marker, with the client's own `Anthropic-Beta` (`Resend`, reason `effort_offer_refused`). The client never sees the refusal. This resend runs before tool deferral's. If it is the last resend of the request and the final status is below 400, the thread gets the flag.
+- **What the accountant books:** the body from before the marker. The marker is not a saving and not a cost the plugin books.
+- **What it logs:** one `cg.effort_offer` line at INFO for each request that carried a marker. It holds counts, sizes, flags and `thread_hash` (12 hex characters of a hash of the thread key). It holds no text, no session id and no user id.
+- **Turn it off:** `engine.effort_offer.enabled: false`, or use a preset below `ultrahigh`.
+
+```yaml
+engine:
+  preset: ultrahigh
+  effort_offer:
+    enabled: false           # ultrahigh turns the offer on; a value here wins
+```
+
 ## Where its own model calls go
 
 The plugin sends two kinds of request itself, outside the pipeline: the `cheap_model` calls of the
