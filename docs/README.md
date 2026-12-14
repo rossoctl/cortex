@@ -117,7 +117,8 @@ Per-plugin reference docs: [a2a-parser](a2a-parser-plugin.md),
 - [`proposals/`](proposals/) — design records for work that has since shipped.
   They are kept for the reasoning, not as current documentation; each carries a
   status line pointing at the doc that describes present behaviour.
-- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-cortex.md), made by `scripts/readme-demo`. `site/assets/walkthrough/` holds the screenshots of [A walkthrough of Cortex](site/walkthrough/index.md), taken by hand from real sessions.
+- `assets/` — images used by the root README. `assets/agentop/` holds the screens of [Using cortex](using-cortex.md), made by `scripts/readme-demo`.
+- `site/` — the short Cortex Docs section that rossoctl.dev publishes at `/cortex/`: overview, prerequisites, get started and [the walkthrough](site/walkthrough/index.md). `site/assets/walkthrough/` holds the walkthrough's screenshots, taken by hand from real sessions.
 
 Dated implementation plans and design specs live in
 [`docs/superpowers/`](../docs/superpowers/).

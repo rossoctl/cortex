@@ -11,10 +11,11 @@ description: Cortex sits between an AI agent and the services it calls, so you c
 **See and control every call your AI agents make.**
 
 Cortex is a small program that sits between an AI agent and the services the agent calls:
-the model it talks to, and the tools and APIs it uses. Every request passes through Cortex
-on its way out. Cortex sees each one, so it can show you what the agent did and what it cost,
+the model it talks to, and the tools and APIs it uses. The agent's requests pass through Cortex
+on their way out. Cortex reads them, so it can show you what the agent did and what it cost,
 make the request cheaper, and stop requests the agent should not make. The agent itself does
-not change.
+not change. (A few programs an agent runs keep their encrypted traffic unread unless you trust
+Cortex's certificate authority: [which ones, and why](../ca-trust.md).)
 
 ![Your agent sends every request through Cortex, which intercepts it, understands the model calls, tool calls and cost, acts with plugins for savings and policy, and records it, before the request goes on to the models or tools.](assets/cortex-pipeline-light.svg#gh-light-mode-only)
 ![Your agent sends every request through Cortex, which intercepts it, understands the model calls, tool calls and cost, acts with plugins for savings and policy, and records it, before the request goes on to the models or tools.](assets/cortex-pipeline-dark.svg#gh-dark-mode-only)
@@ -45,14 +46,14 @@ Cortex opens the box:
 | **Kubernetes** | A sidecar next to each agent workload. It gives each workload an identity and the right credentials for each call, and adds guardrails, egress control and spend caps. |
 
 This section covers the laptop, which is where most people start. For a remote machine or
-Kubernetes, see [the full reference](https://github.com/rossoctl/cortex/blob/main/docs/README.md).
+Kubernetes, see [the full reference](../README.md).
 
 ## Status
 
-Cortex is open source under Apache-2.0. Its data stays on your machine: Cortex listens
-only on `127.0.0.1`, and it keeps its history in `~/.cortex`.
-[Your data](https://github.com/rossoctl/cortex/blob/main/docs/your-data.md) says what Cortex
-records, what it sends, and how to turn that off.
+Cortex is open source under Apache-2.0. Your sessions and their content stay on your
+machine: Cortex listens only on `127.0.0.1`, and it keeps its history in `~/.cortex`.
+[Your data](../your-data.md) says what Cortex records, what it sends, and how to turn that
+off.
 
 ## Next
 

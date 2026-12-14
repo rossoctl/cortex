@@ -20,8 +20,9 @@ You don't need:
 - **Administrator rights.** Cortex installs into your home directory (`~/.local/bin` and
   `~/.cortex`) and runs as a user service.
 - **Kubernetes, a cloud account, or a sign-up.**
-- **Any change to your agent's code.** Cortex changes only the agent's settings file, so that the
-  agent sends its traffic through Cortex. One command undoes the change.
+- **Any change to your agent's code.** Cortex changes only the agent's configuration, so that the
+  agent sends its traffic through Cortex. For IBM Bob and Pi it also adds a shell function to
+  `~/.zshrc` or `~/.bashrc`. One command undoes the change.
 
 ## Good to know
 

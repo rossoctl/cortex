@@ -35,13 +35,18 @@ Open a **new** terminal, so that it finds the `cortex` command, and run:
 cortex configure claude-code enable
 ```
 
-For another agent, use `codex`, `opencode`, `bob` or `pi` in place of `claude-code`. This
-step changes only the agent's settings, so that its requests go through Cortex.
+For Codex or OpenCode, use `codex` or `opencode` in place of `claude-code`. This step changes
+only the agent's configuration, so that its requests go through Cortex.
+
+For IBM Bob or Pi, follow the agent's own page instead: [IBM Bob](../agents/bob.md) or
+[Pi](../agents/pi.md). Their `enable` also adds a shell function to `~/.zshrc` or `~/.bashrc`,
+and IBM Bob off macOS needs `--settings PATH` and a CA trust step.
 
 ## 3. Use your agent as usual
 
 Start your agent, or restart it if it is already running. An agent reads its settings only
-when it starts.
+when it starts. For IBM Bob or Pi, open a **new** terminal first: the shell function that routes
+them through Cortex loads only in a terminal opened after `enable`.
 
 ```sh
 claude
@@ -68,8 +73,8 @@ problem it finds with the command that fixes it.
 
 | To… | Run |
 | --- | --- |
-| Stop routing one agent through Cortex | `cortex configure claude-code disable`, then restart the agent |
-| Stop routing every agent | `cortex configure all disable`, then restart the agents |
+| Stop routing one agent through Cortex | `cortex configure claude-code disable`, then restart the agent. For IBM Bob or Pi, open a new terminal: one that is already open keeps the routing function |
+| Stop routing every agent | `cortex configure all disable`, then restart the agents (a new terminal for IBM Bob and Pi) |
 | Remove Cortex and its data | `cortex uninstall --purge` |
 
 ## Next
