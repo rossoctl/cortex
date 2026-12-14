@@ -1,8 +1,10 @@
 package contextguru
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -425,4 +427,122 @@ func TestEffortOffer_MemKVIsSafeForConcurrentUse(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// captureLogs routes slog to a JSON buffer for the test, and puts the old default back.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+// effortLines are the "cg.effort_offer" records in the captured log.
+func effortLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec map[string]any
+		if line == "" || json.Unmarshal([]byte(line), &rec) != nil || rec["msg"] != "cg.effort_offer" {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+// A marked request writes one line when it finishes: the numbers, the flags, a hash of the thread.
+// It holds no text of the conversation and no session id.
+func TestEffortOffer_LogLineHasTheFieldsAndNoContent(t *testing.T) {
+	buf := captureLogs(t)
+	p := effortPlugin(t, true)
+	const session = "e14-secret-session-id"
+	pctx := effortPctx(effortBody(t, "yes"), session, true)
+	invokeReq(p, pctx)
+	pctx.StatusCode = http.StatusOK
+	pctx.Extensions.Inference.CacheReadTokens, pctx.Extensions.Inference.CacheWriteTokens = 1234, 56
+	p.OnFinish(context.Background(), pctx)
+
+	lines := effortLines(t, buf)
+	if len(lines) != 1 {
+		t.Fatalf("%d cg.effort_offer lines, want 1:\n%s", len(lines), buf.String())
+	}
+	rec := lines[0]
+	want := map[string]any{
+		"level": "INFO", "applied": float64(1), "fresh": true, "model": effortModel, "beta_set": true,
+		"resent": false, "refused_flagged": false, "final_status": float64(200),
+		"cache_read_tokens": float64(1234), "cache_write_tokens": float64(56),
+	}
+	for k, v := range want {
+		if rec[k] != v {
+			t.Errorf("%s = %v (%T), want %v", k, rec[k], rec[k], v)
+		}
+	}
+	for _, k := range []string{"prefix_tokens_kept", "prefix_bytes"} {
+		if n, _ := rec[k].(float64); n <= 0 {
+			t.Errorf("%s = %v, want > 0", k, rec[k])
+		}
+	}
+	if h, _ := rec["thread_hash"].(string); len(h) != 12 {
+		t.Errorf("thread_hash = %q, want 12 hex chars", h)
+	}
+	// Only these keys: a new field must be a decision, not an accident.
+	allowed := []string{"time", "level", "msg", "applied", "fresh", "model", "beta_set", "resent", "refused_flagged",
+		"final_status", "cache_read_tokens", "cache_write_tokens", "prefix_tokens_kept", "prefix_bytes", "thread_hash"}
+	for k := range rec {
+		if !slices.Contains(allowed, k) {
+			t.Errorf("unexpected field %q", k)
+		}
+	}
+	for _, secret := range []string{session, "Raise the effort", "cg:effort-offer", "start", `"yes"`, "sk-"} {
+		if line := string(mustJSON(t, rec)); strings.Contains(line, secret) {
+			t.Errorf("the line holds %q", secret)
+		}
+	}
+	t.Logf("sample line: %s", mustJSON(t, rec))
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// After a refusal the line says so: resent, the flag, no beta, the final status.
+func TestEffortOffer_LogLineAfterARefusal(t *testing.T) {
+	buf := captureLogs(t)
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "yes"), "e15", true)
+	invokeReq(p, pctx)
+	if !resend(p, pctx, http.StatusBadRequest, `{}`) {
+		t.Fatal("premise: not resent")
+	}
+	pctx.StatusCode = http.StatusOK
+	p.OnFinish(context.Background(), pctx)
+	lines := effortLines(t, buf)
+	if len(lines) != 1 {
+		t.Fatalf("%d lines, want 1", len(lines))
+	}
+	rec := lines[0]
+	if rec["resent"] != true || rec["refused_flagged"] != true || rec["beta_set"] != false || rec["final_status"] != float64(200) {
+		t.Fatalf("line = %v", rec)
+	}
+}
+
+// A request with no marker writes no line.
+func TestEffortOffer_NoLineWithoutAMarker(t *testing.T) {
+	buf := captureLogs(t)
+	p := effortPlugin(t, true)
+	pctx := effortPctx(effortBody(t, "no"), "e16", true)
+	invokeReq(p, pctx)
+	pctx.StatusCode = http.StatusOK
+	p.OnFinish(context.Background(), pctx)
+	if lines := effortLines(t, buf); len(lines) != 0 {
+		t.Fatalf("%d lines for a request with no marker", len(lines))
+	}
 }

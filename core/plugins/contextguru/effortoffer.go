@@ -2,9 +2,12 @@ package contextguru
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
@@ -152,21 +155,54 @@ func (p *ContextGuru) resendEffort(pctx *pipeline.Context, status int) bool {
 	return true
 }
 
-// finishEffort records the refusal. The library notes it only when the request without the marker
-// is accepted (effortoffer.RetryRefused): then the marker was the cause. Here that is: the
-// effort resend was the LAST resend of the request, and the final answer is a success. A later
-// resend (tool deferral's) means the effort-less attempt was refused too, so the marker was not
-// shown to be the cause and nothing is recorded.
+// finishEffort records the refusal and writes the measurement line. The library notes a refusal
+// only when the request without the marker is accepted (effortoffer.RetryRefused): then the marker
+// was the cause. Here that is: the effort resend was the LAST resend of the request, and the final
+// answer is a success. A later resend (tool deferral's) means the effort-less attempt was refused
+// too, so the marker was not shown to be the cause and nothing is recorded.
 func (p *ContextGuru) finishEffort(pctx *pipeline.Context) {
 	st := pipeline.GetState[effortState](pctx, effortStateKey)
-	if st == nil || !st.resent {
+	if st == nil {
 		return
 	}
-	reasons := pctx.ResendReasons()
-	if len(reasons) == 0 || reasons[len(reasons)-1] != effortResendReason {
-		return
+	flagged := false
+	if st.resent {
+		reasons := pctx.ResendReasons()
+		if len(reasons) > 0 && reasons[len(reasons)-1] == effortResendReason &&
+			pctx.StatusCode > 0 && pctx.StatusCode < http.StatusBadRequest {
+			effortoffer.NoteRefused(&p.effortKV, st.key)
+			flagged = true
+		}
 	}
-	if pctx.StatusCode > 0 && pctx.StatusCode < http.StatusBadRequest {
-		effortoffer.NoteRefused(&p.effortKV, st.key)
+	logEffort(pctx, st, flagged)
+}
+
+// logEffort writes one line for a request that carried a marker: the measurement of the effort
+// offer (what the marker kept, what the cache did) and the refusal path. Metadata only: counts,
+// sizes, flags and a short hash of the thread key. No body text, no session id, no user id.
+func logEffort(pctx *pipeline.Context, st *effortState, flagged bool) {
+	var cacheRead, cacheWrite int
+	if inf := pctx.Extensions.Inference; inf != nil {
+		cacheRead, cacheWrite = inf.CacheReadTokens, inf.CacheWriteTokens
 	}
+	sum := sha256.Sum256([]byte(st.key))
+	slog.Info("cg.effort_offer",
+		"applied", st.res.Applied, "fresh", st.res.Fresh, "model", st.res.Model,
+		"beta_set", hasEffortBeta(pctx.Headers),
+		"resent", st.resent, "refused_flagged", flagged, "final_status", pctx.StatusCode,
+		"cache_read_tokens", cacheRead, "cache_write_tokens", cacheWrite,
+		"prefix_tokens_kept", st.res.PrefixTokensKept, "prefix_bytes", st.res.PrefixBytes,
+		"thread_hash", hex.EncodeToString(sum[:6]))
+}
+
+// hasEffortBeta says whether the request, as it last went upstream, carries the effort beta.
+func hasEffortBeta(h http.Header) bool {
+	for _, v := range h.Values("Anthropic-Beta") {
+		for _, f := range strings.Split(v, ",") {
+			if strings.TrimSpace(f) == effortoffer.Beta {
+				return true
+			}
+		}
+	}
+	return false
 }
