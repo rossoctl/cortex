@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,11 +332,31 @@ func silentOrigin(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// TestIdleOpaqueTunnelCloses: an idle opaque tunnel is closed by the proxy at
-// the idle limit. Awaited on the read, not on a sleep.
+// fakeIdleTimer is a connection's idle timer that the test fires. It counts its resets.
+type fakeIdleTimer struct {
+	fire   func()
+	resets atomic.Int64
+}
+
+func (f *fakeIdleTimer) Reset(time.Duration) bool { f.resets.Add(1); return true }
+func (f *fakeIdleTimer) Stop() bool               { return true }
+
+// fakeIdleTimers gives reg's VM connections fake idle timers, each sent on the channel as its
+// connection is accepted. Call it before the VM registers.
+func fakeIdleTimers(reg *Registry) <-chan *fakeIdleTimer {
+	timers := make(chan *fakeIdleTimer, 8)
+	reg.afterFunc = func(_ time.Duration, f func()) idleTimer {
+		ft := &fakeIdleTimer{fire: f}
+		timers <- ft
+		return ft
+	}
+	return timers
+}
+
+// TestIdleOpaqueTunnelCloses: an opaque tunnel whose idle timer fires is closed by the proxy.
 func TestIdleOpaqueTunnelCloses(t *testing.T) {
-	// timing: the idle limit itself is under test; the close is awaited on the read
-	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: 100 * time.Millisecond})
+	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: time.Hour})
+	timers := fakeIdleTimers(reg)
 	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
 	up := silentOrigin(t)
 
@@ -346,13 +367,14 @@ func TestIdleOpaqueTunnelCloses(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
 	}
+	(<-timers).fire()
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("idle tunnel read succeeded; the proxy did not close it")
 	}
 }
 
-// TestActiveTunnelStaysOpen: a tunnel that moves one byte every 50 ms stays
-// open past the 100 ms idle limit.
+// TestActiveTunnelStaysOpen: each byte a tunnel moves resets its idle timer, so a tunnel in use
+// is never idle.
 func TestActiveTunnelStaysOpen(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -365,21 +387,12 @@ func TestActiveTunnelStaysOpen(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer c.Close()
-				tick := time.NewTicker(50 * time.Millisecond) // timing: one byte per 50 ms is the input under test
-				defer tick.Stop()
-				for i := 0; i < 30; i++ { // keeps ticking past the 10 bytes read
-					<-tick.C
-					if _, err := c.Write([]byte{byte(i)}); err != nil {
-						return
-					}
-				}
-			}()
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }() // an echo
 		}
 	}()
 
-	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: 100 * time.Millisecond}) // timing: the tunnel must outlive this limit
+	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: time.Hour})
+	timers := fakeIdleTimers(reg)
 	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
 
 	c := guest(t, addr)
@@ -389,13 +402,18 @@ func TestActiveTunnelStaysOpen(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
 	}
-	if _, err := io.ReadFull(c, make([]byte, 10)); err != nil {
-		t.Fatalf("read 10 tunnel bytes: %v", err)
-	}
-	// Past the idle limit and still open: byte 10 arrived after 500 ms.
-	_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	if _, err := c.Read(make([]byte, 1)); err != nil {
-		t.Fatalf("tunnel closed while active: %v", err)
+	timer := <-timers
+	for i := range 3 {
+		before := timer.resets.Load()
+		if _, err := c.Write([]byte{byte(i)}); err != nil {
+			t.Fatalf("write byte %d: %v", i, err)
+		}
+		if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+			t.Fatalf("read echo %d: %v", i, err)
+		}
+		if timer.resets.Load() == before {
+			t.Fatalf("round trip %d left the idle timer as it was", i)
+		}
 	}
 }
 
