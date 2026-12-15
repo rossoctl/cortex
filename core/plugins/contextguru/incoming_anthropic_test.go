@@ -63,23 +63,31 @@ func TestResponsesRequestGetsNoIncomingModel(t *testing.T) {
 }
 
 // One hold per credential, reused across requests, released once idle past the TTL. The
-// summarizer's call is detached, so the hold must outlive the request that made it.
+// summarizer's call is detached, so the hold must outlive the request that made it. The dedup and
+// the idle-TTL expiry live in the dispatcher's incomingHolder (dispatchhost.IdleHolder) now, so a
+// reused hold refreshes its last-use and the periodic sweep (sweepIncoming) is what releases an
+// idle one -- not a sweep-all on every hold, as the old hand-rolled map did.
 func TestCredHoldsReuseAndExpire(t *testing.T) {
 	d := newCortexDispatcher(newPingClient(false))
-	h := newCredHolds(d)
 	now := time.Unix(1_700_000_000, 0)
+	d.now = func() time.Time { return now }
+	h := newCredHolds(d)
 	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
-	a := h.hold(pctx, now)
-	if b := h.hold(pctx, now.Add(time.Minute)); b != a {
+	a := h.hold(pctx)
+	now = now.Add(time.Minute)
+	if b := h.hold(pctx); b != a {
 		t.Fatalf("second hold = %q, want reuse of %q", b, a)
 	}
 	other := anthropicPctx("gw", pipeline.AgentRoleMain)
 	other.Headers.Set("X-Api-Key", "sk-other")
-	if c := h.hold(other, now.Add(incomingHoldTTL+2*time.Minute)); c == a {
+	if c := h.hold(other); c == a {
 		t.Fatal("a different credential reused the first hold")
 	}
+	// a was last used at now-1m; once the clock passes its TTL the sweep releases it.
+	now = now.Add(incomingHoldTTL + 2*time.Minute)
+	d.sweepIncoming(now)
 	if _, held := d.held[a]; held {
-		t.Fatal("hold idle past the TTL was not released")
+		t.Fatal("hold idle past the TTL was not released by the sweep")
 	}
 	h.releaseAll()
 	if len(d.held) != 0 {
@@ -113,24 +121,21 @@ func TestStartSweepReleasesAlreadyExpiredHoldWithNoRequest(t *testing.T) {
 	h := newCredHolds(d)
 	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
 	past := time.Now().Add(-incomingHoldTTL - time.Minute)
-	ref := h.hold(pctx, past)
+	d.now = func() time.Time { return past }
+	ref := h.hold(pctx)
 	if _, held := d.held[ref]; !held {
 		t.Fatal("hold not recorded")
 	}
+	// The hold was taken in the past; from now on it is idle past its TTL.
+	d.now = time.Now
 
 	// startSweep's first pass runs synchronously, before it returns, so the hold is already
 	// gone with no wait and no request having arrived.
 	h.startSweep()
 	defer h.stopSweep()
 
-	h.mu.Lock()
-	n := len(h.m)
-	h.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("startSweep did not release the already-expired hold, with no request: %d still held", n)
-	}
 	if _, held := d.held[ref]; held {
-		t.Fatal("hold still recorded on the dispatcher after the sweep released it")
+		t.Fatal("startSweep did not release the already-expired hold on the dispatcher, with no request")
 	}
 }
 

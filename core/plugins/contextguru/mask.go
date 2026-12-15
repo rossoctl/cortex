@@ -42,22 +42,6 @@ func credZero(b []byte) {
 	}
 }
 
-// heldHeader is one auth header held masked. The NAME is not a secret; the value is.
-type heldHeader struct {
-	name string
-	val  []byte
-}
-
-func (h heldHeader) clone() heldHeader {
-	return heldHeader{name: h.name, val: append([]byte(nil), h.val...)}
-}
-
-func zeroHeaders(hs []heldHeader) {
-	for _, h := range hs {
-		credZero(h.val)
-	}
-}
-
 // credIDKey keys credID's HMAC: random per process, in memory only, never logged or stored.
 var credIDKey = func() []byte {
 	b := make([]byte, 32)

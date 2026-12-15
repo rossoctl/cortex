@@ -2,9 +2,7 @@ package contextguru
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,24 +49,20 @@ const incomingHoldTTL = 2 * time.Hour
 // one interval past the TTL, whether or not any request arrives.
 const holdSweepInterval = 10 * time.Minute
 
-// credHolds dedups holds on one dispatcher by credential, so a session holds one copy of its key
-// however many requests it makes.
+// credHolds drives the periodic sweep of the dispatcher's incoming-model holds. The dedup-by-
+// credential and the idle-TTL expiry themselves live in cortexDispatcher.incomingHolder (the
+// generic dispatchhost.IdleHolder, accountant#150 Track B); this type owns only the sweep
+// goroutine's lifecycle, so a hold idle past incomingHoldTTL is released on a timer even with no
+// later request. One per plugin instance.
 type credHolds struct {
-	d  *cortexDispatcher
-	mu sync.Mutex
-	m  map[[32]byte]*credHold
+	d *cortexDispatcher
 
 	sweepStop chan struct{}
 	sweepDone chan struct{}
 }
 
-type credHold struct {
-	ref      dispatch.Ref
-	lastUsed time.Time
-}
-
 func newCredHolds(d *cortexDispatcher) *credHolds {
-	return &credHolds{d: d, m: map[[32]byte]*credHold{}}
+	return &credHolds{d: d}
 }
 
 // startSweep releases every hold idle past incomingHoldTTL, once now and then every
@@ -79,7 +73,7 @@ func newCredHolds(d *cortexDispatcher) *credHolds {
 func (h *credHolds) startSweep() {
 	h.sweepStop = make(chan struct{})
 	h.sweepDone = make(chan struct{})
-	h.releaseExpired(time.Now())
+	h.d.sweepIncoming(time.Now())
 	go func() {
 		defer close(h.sweepDone)
 		t := time.NewTicker(holdSweepInterval)
@@ -87,7 +81,7 @@ func (h *credHolds) startSweep() {
 		for {
 			select {
 			case <-t.C:
-				h.releaseExpired(time.Now())
+				h.d.sweepIncoming(time.Now())
 			case <-h.sweepStop:
 				return
 			}
@@ -107,59 +101,19 @@ func (h *credHolds) stopSweep() {
 	<-h.sweepDone
 }
 
-// hold returns the ref for this request's endpoint and credential, holding it if it is new, and
-// releases every hold idle past incomingHoldTTL. Also done on a timer (startSweep), so this is
-// belt-and-suspenders for a key that holds right up to its own release.
-func (h *credHolds) hold(pctx *pipeline.Context, now time.Time) dispatch.Ref {
-	key := credKey(pctx)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.releaseExpiredLocked(now)
-	if e, ok := h.m[key]; ok {
-		e.lastUsed = now
-		return e.ref
-	}
-	ref := h.d.holdAt(pctx.Scheme, pctx.Host, basePathOf(pctx.Path), pctx.Headers)
-	h.m[key] = &credHold{ref: ref, lastUsed: now}
-	return ref
+// hold returns the Ref for this request's endpoint and credential, deduped: a session holds one
+// copy of its key however many requests it makes. The dedup and the idle-TTL expiry are the
+// dispatcher's incomingHolder (dispatchhost.IdleHolder); the TTL refreshes on this hold AND on
+// every Do that uses the ref, so a long detached call does not lose its credential mid-flight
+// (accountant#150 Track B2, a drift fix Cortex gains with the shared holder).
+func (h *credHolds) hold(pctx *pipeline.Context) dispatch.Ref {
+	return h.d.incoming(pctx.Scheme, pctx.Host, basePathOf(pctx.Path), pctx.Headers)
 }
 
-// releaseExpired is releaseExpiredLocked with its own lock, for the sweep goroutine, which does
-// not otherwise touch h.mu.
-func (h *credHolds) releaseExpired(now time.Time) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.releaseExpiredLocked(now)
-}
-
-func (h *credHolds) releaseExpiredLocked(now time.Time) {
-	for k, e := range h.m {
-		if now.Sub(e.lastUsed) > incomingHoldTTL {
-			h.d.Release(e.ref)
-			delete(h.m, k)
-		}
-	}
-}
-
+// releaseAll releases every incoming-model hold at Shutdown: on a hot-reload this instance is the
+// old one, which must hold no caller credential.
 func (h *credHolds) releaseAll() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for k, e := range h.m {
-		h.d.Release(e.ref)
-		delete(h.m, k)
-	}
-}
-
-// credKey identifies an endpoint and credential without keeping the credential: a digest.
-func credKey(pctx *pipeline.Context) [32]byte {
-	var b strings.Builder
-	b.WriteString(pctx.Scheme + "\x00" + pctx.Host + "\x00" + basePathOf(pctx.Path))
-	for _, name := range authHeaderNames {
-		for _, v := range pctx.Headers.Values(name) {
-			b.WriteString("\x00" + name + "\x00" + v)
-		}
-	}
-	return sha256.Sum256([]byte(b.String()))
+	h.d.releaseAllIncoming()
 }
 
 // anthropicIncoming returns the agent's own model for an Anthropic request. ok is false when the
@@ -172,7 +126,7 @@ func (p *ContextGuru) anthropicIncoming(pctx *pipeline.Context) (cheapmodel.Anth
 	if model == "" {
 		return cheapmodel.Anthropic{}, false
 	}
-	ref := p.holds.hold(pctx, time.Now())
+	ref := p.holds.hold(pctx)
 	d := meteredDispatcher{
 		cortexDispatcher: p.holds.d,
 		host:             pctx.Host,
