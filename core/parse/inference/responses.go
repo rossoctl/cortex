@@ -14,9 +14,15 @@ import (
 
 // responsesRequest is the subset of an OpenAI Responses API request we
 // surface. Unlike Chat Completions and Anthropic Messages, the conversation
-// lives under `input`, not `messages`, and a tool manifest can arrive as its
-// own input item (type "additional_tools") rather than a top-level `tools`
-// field — see responsesInputItem.
+// lives under `input`, not `messages`. The tool manifest arrives in one of two
+// places. Codex 0.172, and the earlier releases this parser was built from,
+// send it as an input item of its own (type "additional_tools", see
+// responsesInputItem). Codex 0.177 sends it as the top-level `tools` array
+// that the public API documents (see responsesTopLevelTools).
+//
+// Tools is json.RawMessage so that its entries are decoded one at a time: one
+// entry this parser cannot read must not fail the decode of the whole request,
+// which parseResponsesRequest would then drop.
 //
 // Input is json.RawMessage rather than []responsesInputItem directly: the
 // documented API accepts input as EITHER that array OR a bare string (a
@@ -35,6 +41,7 @@ type responsesRequest struct {
 	TopP            *float64        `json:"top_p"`
 	// Raw for the reason anthropicRequest.Thinking is.
 	Reasoning json.RawMessage `json:"reasoning"`
+	Tools     json.RawMessage `json:"tools"`
 }
 
 // responsesInputItem is one entry of a Responses API request's `input`
@@ -46,13 +53,12 @@ type responsesRequest struct {
 //     flattenResponsesContent keeps any part with non-empty text regardless
 //     of its type label, since Codex alone uses more than one and the
 //     public API documents others still.
-//   - "additional_tools": Codex's own tool-manifest convention — a
+//   - "additional_tools": the tool manifest of Codex 0.172 and earlier — a
 //     namespace wrapper (type "namespace", confirmed named "functions" on
 //     the traffic this was built from) one level deep, each with its own
-//     nested `tools` array holding the real definitions. An unwrapped flat
-//     `tools` array from some other Responses API caller is not modeled
-//     here and yields no tools for that request, the same outcome this
-//     parser already has for any tool definition it cannot read.
+//     nested `tools` array holding the real definitions. Codex 0.177 sends
+//     no such item: its manifest is the request's top-level `tools` array,
+//     which responsesTopLevelTools reads.
 //   - "function_call_output": what an earlier tool call returned, keyed by
 //     its call_id — the Responses dialect's counterpart of Anthropic's
 //     tool_result block. Goes to InferenceExtension.ToolResults, never into
@@ -99,14 +105,7 @@ func (it *responsesInputItem) UnmarshalJSON(data []byte) error {
 	}
 	for _, ns := range raw.Tools {
 		for _, t := range ns.Tools {
-			if t.Name == "" {
-				continue
-			}
-			it.Tools = append(it.Tools, model.InferenceTool{
-				Name:        t.Name,
-				Description: t.Description,
-				Parameters:  schemaObject(t.Parameters),
-			})
+			it.Tools = appendResponsesTool(it.Tools, t)
 		}
 	}
 	if raw.Type == "function_call_output" || raw.Type == "custom_tool_call_output" {
@@ -137,6 +136,64 @@ type responsesToolDef struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters"`
+}
+
+// responsesTopLevelTools reads a Responses request's top-level `tools` array:
+// where the public API documents the manifest, and where Codex 0.177 sends it.
+// Each entry is decoded on its own, and one that does not decode is skipped
+// rather than failing the rest:
+//
+//   - "namespace": a group of tools, as in an additional_tools item. Each entry
+//     of its nested `tools` array is one tool definition. Codex 0.177 sends
+//     three, next to its flat "function" entries.
+//   - Any other entry with a name is one tool definition: "function", with
+//     JSON-schema parameters, or "custom", with freeform input and none.
+//   - An entry with no name is a hosted tool that the provider runs itself,
+//     such as Codex 0.177's "web_search". It is skipped, as a definition with
+//     no name is in an additional_tools item.
+//
+// A `tools` value that is not an array yields no tools.
+func responsesTopLevelTools(raw json.RawMessage) []model.InferenceTool {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var tools []model.InferenceTool
+	for _, entry := range entries {
+		var def responsesToolDef
+		if json.Unmarshal(entry, &def) != nil {
+			continue
+		}
+		if def.Type != "namespace" {
+			tools = appendResponsesTool(tools, def)
+			continue
+		}
+		var ns struct {
+			Tools []json.RawMessage `json:"tools"`
+		}
+		if json.Unmarshal(entry, &ns) != nil {
+			continue
+		}
+		for _, nested := range ns.Tools {
+			var def responsesToolDef
+			if json.Unmarshal(nested, &def) == nil {
+				tools = appendResponsesTool(tools, def)
+			}
+		}
+	}
+	return tools
+}
+
+// appendResponsesTool appends def to tools, unless def has no name.
+func appendResponsesTool(tools []model.InferenceTool, def responsesToolDef) []model.InferenceTool {
+	if def.Name == "" {
+		return tools
+	}
+	return append(tools, model.InferenceTool{
+		Name:        def.Name,
+		Description: def.Description,
+		Parameters:  schemaObject(def.Parameters),
+	})
 }
 
 // flattenResponsesContent returns the text representation of a Responses API
@@ -230,6 +287,19 @@ func parseResponsesRequest(body []byte) *model.InferenceExtension {
 		// Tool results ride whichever item carried them, message or not — the same
 		// append-everything shape the Anthropic loop uses for its per-message blocks.
 		ext.ToolResults = append(ext.ToolResults, item.ToolResults...)
+	}
+	// The top-level tools come after the input items' tools, less any name an input
+	// item already declared: a request may carry both, and repeat a tool in each.
+	if top := responsesTopLevelTools(req.Tools); len(top) > 0 {
+		declared := make(map[string]bool, len(ext.Tools))
+		for _, t := range ext.Tools {
+			declared[t.Name] = true
+		}
+		for _, t := range top {
+			if !declared[t.Name] {
+				ext.Tools = append(ext.Tools, t)
+			}
+		}
 	}
 	return ext
 }

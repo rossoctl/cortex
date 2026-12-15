@@ -127,12 +127,18 @@ fn check(agent: &str, prefix: &str) {
 
 /// The (agent, name prefix) pair that each parity test below checks.
 const CLAUDE_CODE: (&str, &str) = ("claude-code", "");
+const CODEX: (&str, &str) = ("codex", "");
 const SYNTHETIC_OPENAI_CHAT: (&str, &str) = ("synthetic", "openai-chat-");
 const SYNTHETIC_RESPONSES: (&str, &str) = ("synthetic", "responses-");
 
 #[test]
 fn claude_code() {
     check(CLAUDE_CODE.0, CLAUDE_CODE.1);
+}
+
+#[test]
+fn codex() {
+    check(CODEX.0, CODEX.1);
 }
 
 #[test]
@@ -149,7 +155,12 @@ fn synthetic_responses() {
 /// above. A new agent directory or name prefix needs a new test.
 #[test]
 fn every_case_dir_is_run() {
-    let suites = [CLAUDE_CODE, SYNTHETIC_OPENAI_CHAT, SYNTHETIC_RESPONSES];
+    let suites = [
+        CLAUDE_CODE,
+        CODEX,
+        SYNTHETIC_OPENAI_CHAT,
+        SYNTHETIC_RESPONSES,
+    ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(TESTDATA);
     let mut missed = Vec::new();
     for agent in std::fs::read_dir(&root).unwrap() {

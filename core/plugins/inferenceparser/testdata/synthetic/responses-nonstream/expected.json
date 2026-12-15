@@ -12,6 +12,24 @@
       "contentBytes": 46
     }
   ],
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Get the weather for a city.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string",
+            "description": "City name."
+          }
+        },
+        "required": [
+          "city"
+        ]
+      }
+    }
+  ],
   "servedModel": "gpt-5.1-2025-11-13",
   "toolResults": [
     {

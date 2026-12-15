@@ -1,0 +1,202 @@
+{
+  "model": "gpt-6.1-sol",
+  "messages": [
+    {
+      "role": "developer",
+      "content": "developer text 1",
+      "contentBytes": 49
+    },
+    {
+      "role": "developer",
+      "content": "developer text 2\ndeveloper text 3",
+      "contentBytes": 97
+    },
+    {
+      "role": "user",
+      "content": "user text 1\nuser text 2",
+      "contentBytes": 87
+    },
+    {
+      "role": "user",
+      "content": "user text 3",
+      "contentBytes": 44
+    },
+    {
+      "role": "assistant",
+      "content": "assistant text 1",
+      "contentBytes": 81
+    }
+  ],
+  "stream": true,
+  "tools": [
+    {
+      "name": "exec_command",
+      "description": "Tool description.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string",
+            "description": "Parameter description."
+          },
+          "justification": {
+            "type": "string",
+            "description": "Parameter description."
+          },
+          "login": {
+            "type": "boolean",
+            "description": "Parameter description."
+          },
+          "max_output_tokens": {
+            "type": "number",
+            "description": "Parameter description."
+          },
+          "prefix_rule": {
+            "type": "array",
+            "description": "Parameter description.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sandbox_permissions": {
+            "type": "string",
+            "description": "Parameter description.",
+            "enum": [
+              "option_1",
+              "option_2"
+            ]
+          },
+          "shell": {
+            "type": "string",
+            "description": "Parameter description."
+          },
+          "tty": {
+            "type": "boolean",
+            "description": "Parameter description."
+          },
+          "workdir": {
+            "type": "string",
+            "description": "Parameter description."
+          },
+          "yield_time_ms": {
+            "type": "number",
+            "description": "Parameter description."
+          }
+        },
+        "required": [
+          "cmd"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "write_stdin",
+      "description": "Tool description.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "chars": {
+            "type": "string",
+            "description": "Parameter description."
+          },
+          "max_output_tokens": {
+            "type": "number",
+            "description": "Parameter description."
+          },
+          "session_id": {
+            "type": "number",
+            "description": "Parameter description."
+          },
+          "yield_time_ms": {
+            "type": "number",
+            "description": "Parameter description."
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_goal",
+      "description": "Tool description.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "objective": {
+            "type": "string",
+            "description": "Parameter description."
+          },
+          "token_budget": {
+            "type": "integer",
+            "description": "Parameter description."
+          }
+        },
+        "required": [
+          "objective"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_goal",
+      "description": "Tool description.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_goal",
+      "description": "Tool description.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Parameter description.",
+            "enum": [
+              "option_1",
+              "option_2",
+              "option_3"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "toolChoice": "auto",
+  "servedModel": "gateway/gpt-6.1-sol",
+  "toolResults": [
+    {
+      "toolUseId": "call_fixture_01",
+      "content": "tool result text 1"
+    }
+  ],
+  "effort": "medium",
+  "streamedResponse": true,
+  "finishReason": "completed",
+  "toolCalls": [
+    {
+      "id": "call_fixture_02",
+      "name": "exec_command",
+      "arguments": "{\"cmd\":\"value\",\"max_output_tokens\":1}"
+    }
+  ],
+  "promptTokens": 14187,
+  "completionTokens": 116,
+  "totalTokens": 14303,
+  "inputTokens": 3,
+  "cacheReadTokens": 13533,
+  "cacheWriteTokens": 651,
+  "outputTokens": 116,
+  "presentKinds": 31,
+  "isAction": true
+}
