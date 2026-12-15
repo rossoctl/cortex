@@ -87,10 +87,10 @@ func keeperKey(pctx *pipeline.Context, sid string) (keepalive.Key, bool) {
 // (keep_alive.enabled false: the plugin holds no keeper, so a thread then never keeps anything),
 // and keepAliveDisabled() resolving Cortex's own keep-alive kill switch.
 //
-// BEHAVIOR CHANGE (accountant#150 Track B2): before this, Cortex had NO keep-alive kill-switch
-// check at all. Adopting keepalive.CanSweepAtPing adds the SweepAtPingInput.KillSwitchOn gate, so
-// the sweep now refuses whenever the kill switch is on. An operator gains a runtime off switch the
-// Cortex plugin did not have before.
+// The kill-switch gate (SweepAtPingInput.KillSwitchOn) is new here (accountant#150 Track B2), but
+// it is not a new off switch: keepalive.Keeper.Start already returns at once when
+// keepalive.Disabled(), so Cortex never pinged with CONTEXT_GURU_KEEPALIVE off. The gate only
+// stops the sweep from holding conversation copies for pings that never come, which saves memory.
 func (p *ContextGuru) canSweepAtPing(session, thread string, provider bschemas.ModelProvider) bool {
 	if p.keeper == nil {
 		return false

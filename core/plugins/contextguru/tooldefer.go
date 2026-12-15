@@ -363,6 +363,13 @@ func deferEnvelopeOps(in, billed, pre []byte) []accountant.Operation {
 // inversion the Resender contract exists for. So this method keeps its own status checks inline,
 // not a gap in dedup -- there is no behavior change here, only confirmed parity.
 //
+// Two differences sit outside the decision, and neither is new in B2:
+//   - The error body seen: Cortex shows up to 64 KiB of the refused answer
+//     (pipeline.ResendPeekLimit); the proxy reads 16 KiB (inband/loop.go:299). So
+//     tooldefer.RepairFromError and Retry's error body can see more bytes here.
+//   - RetryRefused skips the repair when r.Search is set (a search round). That case cannot
+//     happen here: this plugin defers on the Anthropic Messages wire only.
+//
 // It returns false at once for every request this plugin did not defer, which is most of them:
 // deferState is set only on a changed, deferred request (deferTools). But implementing Resender
 // at all makes this plugin a Resender in EVERY chain it runs in, at every preset, not only

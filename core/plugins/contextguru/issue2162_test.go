@@ -51,12 +51,12 @@ func TestCanSweepAtPing(t *testing.T) {
 	}
 }
 
-// BEHAVIOR CHANGE (accountant#150 Track B2): before adopting keepalive.CanSweepAtPing the Cortex
-// plugin had NO keep-alive kill-switch check -- it swept regardless. canSweepAtPing now resolves
-// the shared kill switch (keepAliveDisabled -> keepalive.Disabled, the CONTEXT_GURU_KEEPALIVE
-// variable) and refuses the sweep when it is on. This toggles ONLY the kill switch between the two
-// asserts, so the test fails if the gate is dropped: with it off the sweep is allowed (the old
-// behavior), with it on the sweep is refused (the new gate).
+// canSweepAtPing resolves the shared kill switch (keepAliveDisabled -> keepalive.Disabled, the
+// CONTEXT_GURU_KEEPALIVE variable) and refuses the sweep when it is on, as the proxy does
+// (accountant#150 Track B2). Cortex never pinged with the switch on (keepalive.Keeper.Start
+// returns at once), so the gate only stops the sweep from holding copies for pings that never
+// come. This toggles ONLY the kill switch between the two asserts, so the test fails if the gate
+// is dropped: with it off the sweep is allowed, with it on the sweep is refused.
 func TestCanSweepAtPingRefusesWhenKillSwitchOn(t *testing.T) {
 	on := configured(t, `{"engine": {"cache": {"strategy": "auto", "keepalive_wait_plan": false}}}`)
 	if on.keeper == nil || !on.kaPol.On() {
