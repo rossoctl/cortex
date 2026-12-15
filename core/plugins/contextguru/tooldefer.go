@@ -87,12 +87,15 @@ func acquireDeferHost(path string) *deferHost {
 			"path", path, "error", err)
 		return nil
 	}
-	h := &deferHost{path: path, file: f, hist: tooldefer.NewMem(f.DB), prober: tooldefer.NewProber(),
-		gate: tooldefer.NewGate(), users: 1}
-	h.hist.Retention = cgstore.DefaultDiskRetention
-	// The verdicts survive a restart with the history, so a thread decided before it keeps its set.
-	h.prober.Persist = h.hist.SaveVerdict
-	h.stop = h.hist.Open(0, h.prober)
+	// The construct-state-from-a-store sequence (a Mem over the file's DB, a Prober whose verdicts
+	// persist through it, the started background flush) is the library's (tooldefer.NewState). This
+	// host keeps only the wiring that decides which store to pass: its own File (deferFilePath), its
+	// own retention, and the Gate the library's State does not build. Cortex seeds from no dashboard
+	// database, so SeedDB stays nil. The verdicts survive a restart with the history, so a thread
+	// decided before it keeps its set.
+	st := tooldefer.NewState(tooldefer.StateOptions{HistDB: f.DB, Retention: cgstore.DefaultDiskRetention})
+	h := &deferHost{path: path, file: f, hist: st.Hist, prober: st.Prober, gate: tooldefer.NewGate(),
+		stop: st.Stop, users: 1}
 	deferHosts[path] = h
 	return h
 }
