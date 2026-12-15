@@ -13,7 +13,9 @@ config enables it by default (preset `xhigh`). `lite`, `envoy` and
 
 **Headers it removes:** the plugin removes every `x-context-guru-*` header from each outbound request before it goes upstream, on every path. These headers talk to context-guru (for example, `x-context-guru-request-kind: compaction`), and a provider must not see them. The plugin reads them first. Its own model calls and pings keep their `X-Context-Guru-LLM` sentinel.
 
-Inference request paths are fixed, not configurable: `/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses` — the same routes `context-guru-proxy` itself hardcodes. A `/v1/responses` body (OpenAI Responses API: `instructions` + `input`) is parsed as that shape, not as Chat Completions.
+Inference request paths are fixed, not configurable: paths ending in `/v1/chat/completions`, `/v1/completions` or `/v1/messages`, and every path the inference parser reads as the OpenAI Responses API, which is any path ending in `/responses`. That covers the public `/v1/responses` and Codex's `/backend-api/codex/responses`, which Codex uses when it is logged in with ChatGPT. A Responses body (`instructions` + `input`) is parsed as that shape, not as Chat Completions.
+
+Keep-alive pings are not sent for a Responses path other than `/v1/responses`, so not for Codex logged in with ChatGPT. The library would build the ping for that path in the Chat Completions format, and chatgpt.com may need headers that a ping does not copy.
 
 - `cheap_model` (object) — optional "cheap" LLM endpoint for model-backed components (summarize, extract:code); omitted means those degrade to deterministic/no-op.
   - `base_url` — OpenAI-compatible endpoint base.
