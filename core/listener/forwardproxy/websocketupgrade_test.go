@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -735,8 +736,10 @@ func TestForwardProxy_RefusesA101ToAnotherProtocol(t *testing.T) {
 			return
 		}
 		defer func() { _ = c.Close() }()
+		// Two Upgrade lines, so the failure row below must name both: the check reads
+		// every line, and a message read with Get named only the first.
 		_, _ = c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n" +
-			"Upgrade: h2c\r\n\r\nNOTWEBSOCKET"))
+			"Upgrade: h2c\r\nUpgrade: spdy/3\r\n\r\nNOTWEBSOCKET"))
 	}))
 	defer origin.Close()
 	originURL, err := url.Parse(origin.URL)
@@ -774,14 +777,21 @@ func TestForwardProxy_RefusesA101ToAnotherProtocol(t *testing.T) {
 
 	// And the failure is audited: a request row with no pair reads as still in
 	// flight, which is the thing recordSpliceFailure exists to prevent.
+	var cause string
 	eventually(t, store, func() bool {
 		if v := store.View(session.DefaultSessionID); v != nil {
 			for _, e := range v.Events {
 				if e.Phase == pipeline.SessionResponse && e.StatusCode == http.StatusBadGateway {
+					if e.Error != nil {
+						cause = e.Error.Message
+					}
 					return true
 				}
 			}
 		}
 		return false
 	}, "the refused upgrade's 502 response row")
+	if !strings.Contains(cause, "h2c, spdy/3") {
+		t.Errorf("502 row error.message = %q, want it to name both protocols the origin switched to, h2c, spdy/3", cause)
+	}
 }
