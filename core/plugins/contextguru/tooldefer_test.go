@@ -440,3 +440,47 @@ func TestProbePricerPricesNothingKnownRefusesTheProbe(t *testing.T) {
 		t.Fatal("ProbeAllowed allowed a probe with every tier unset")
 	}
 }
+
+// startProbe's gate is tooldefer.ProbeAllowed through probePricer, the proxy's rule: one known,
+// nonzero rate is enough. A model whose table sets only CacheRead passes the gate, so startProbe
+// goes on to hold the request's credential for the probe. The old Cortex gate (cortexDispatcher.Price
+// with Input, CacheRead and Output all set) stopped before the hold. A model with no tier set is
+// still refused before the hold, and so is one with no price resolver at all.
+func TestStartProbeGatesOnAnyKnownRate(t *testing.T) {
+	const host = "probe.test"
+	key := tooldefer.ProbeKey{Upstream: "http://" + host, Model: deferModel, Route: "/v1/messages"}
+	for _, tc := range []struct {
+		name       string
+		rates      pricing.Rates
+		noResolver bool
+		want       int
+	}{
+		{"only CacheRead set", func() pricing.Rates {
+			var r pricing.Rates
+			r.Base[pricing.TierCacheRead], r.Set[pricing.TierCacheRead] = 0.3e-6, true
+			return r
+		}(), false, 1},
+		{"no tier set", pricing.Rates{}, false, 0},
+		{"no resolver", pricing.Rates{}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := deferPlugin(t, host)
+			f := &fixedResolver{rates: tc.rates}
+			p.holds.d.rates = func() pricing.Resolver { return f }
+			if tc.noResolver {
+				p.holds.d.rates = func() pricing.Resolver { return nil }
+			}
+			pctx := deferPctx(t, host, true)
+			pctx.Headers = http.Header{"Authorization": {"Bearer sk-probe"}}
+
+			p.startProbe(pctx, key)
+
+			p.holds.d.mu.Lock()
+			got := len(p.holds.d.held)
+			p.holds.d.mu.Unlock()
+			if got != tc.want {
+				t.Fatalf("startProbe held %d credentials, want %d", got, tc.want)
+			}
+		})
+	}
+}

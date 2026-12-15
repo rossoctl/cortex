@@ -257,16 +257,26 @@ func (pp probePricer) Price(_ context.Context, model string) (dispatch.Price, bo
 // the incoming-model dispatcher. Its spend is reported on this request (meteredDispatcher).
 //
 // The gate is tooldefer.ProbeAllowed, the same call the proxy makes (proxy/tooldefer.go:387-389):
-// any one of the four rates known (ok && !Price.Zero()), not "Input known". BEHAVIOR CHANGE
-// (accountant#150 Track B2 item 9, user sign-off 2026-12-15): Cortex's own gate used to require
-// Input > 0 specifically. A model whose price table carries, say, only a CacheRead rate is now
-// probed where it previously was not -- matching the context-guru proxy exactly, at the cost of a
-// probe (and its credential spend) on a model shape Cortex never probed before.
+// any one of the four rates known and nonzero (ok && !Price.Zero()). BEHAVIOR CHANGE
+// (accountant#150 Track B2 item 9, user sign-off 2026-12-15): Cortex's own gate used to need
+// Input, CacheRead and Output all set (cortexDispatcher.Price), and Input above zero. A model
+// whose price table carries, say, only a CacheRead rate is now probed where it previously was
+// not -- matching the context-guru proxy exactly, at the cost of a probe (and its credential
+// spend) on a model shape Cortex never probed before.
+//
+// With no price resolver at all, ProbeAllowed gets a nil pricer, as the proxy's does when it has no
+// price table, so its one-time "no price table" warning names the cause.
 func (p *ContextGuru) startProbe(pctx *pipeline.Context, key tooldefer.ProbeKey) {
 	if p.holds == nil {
 		return
 	}
-	if !tooldefer.ProbeAllowed(context.Background(), probePricer{rates: p.holds.d.rates, host: pctx.Host}, key.Model) {
+	var allowed bool
+	if rates := p.holds.d.rates; rates == nil || rates() == nil {
+		allowed = tooldefer.ProbeAllowed(context.Background(), nil, key.Model)
+	} else {
+		allowed = tooldefer.ProbeAllowed(context.Background(), probePricer{rates: rates, host: pctx.Host}, key.Model)
+	}
+	if !allowed {
 		return
 	}
 	m, ok := p.anthropicIncoming(pctx)
