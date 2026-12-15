@@ -57,9 +57,23 @@ type Beat struct {
 	// beat's At to this one's and sharing its hold, so a replay plays as motion rather
 	// than as a slideshow. Keys go with the first frame only.
 	Frames int `yaml:"frames"`
-	// Alt describes the screen for a reader who cannot see it. Only stills.yaml uses
-	// it: each of its beats is one still image.
+	// Alt describes the screen for a reader who cannot see it. Only the stills files
+	// use it: each of their beats is one still image.
 	Alt string `yaml:"alt"`
+	// Marks outline parts of the screen, to point the reader at them. Each one names
+	// text on the screen rather than a position, so it moves with the text when the
+	// layout changes, and the run fails when the text is not there.
+	Marks []MarkSpec `yaml:"marks"`
+}
+
+// MarkSpec names one part of a screen to outline: the nth place, counted from the top
+// left, where Text appears, Width cells wide (Text's own width when zero), and Down
+// rows further down as well, for a column heading and the cells under it.
+type MarkSpec struct {
+	Text  string `yaml:"text"`
+	Nth   int    `yaml:"nth"`
+	Width int    `yaml:"width"`
+	Down  int    `yaml:"down"`
 }
 
 // Act is one narrative segment.

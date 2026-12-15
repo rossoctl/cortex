@@ -45,6 +45,10 @@ func TUIStates(a Act, start time.Duration, g Grid, home, ledgerDir string) ([]St
 		}
 		c.Press(b.Keys...)
 		rows := screenRows(c.Screen(), g)
+		marks, err := resolveMarks(rows, b.Marks)
+		if err != nil {
+			return nil, fmt.Errorf("act %q: beat %q: %w\n%s", a.Name, b.Label, err, plainRows(State{Rows: rows}))
+		}
 		if bi == 0 {
 			staggerRows(rows)
 		}
@@ -54,6 +58,7 @@ func TUIStates(a Act, start time.Duration, g Grid, home, ledgerDir string) ([]St
 			Rows:  rows,
 			At:    at,
 			Dur:   b.Hold,
+			Marks: marks,
 		})
 		at += b.Hold
 	}

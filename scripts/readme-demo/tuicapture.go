@@ -59,6 +59,9 @@ type Turn struct {
 	// only talking to a model.
 	ToolCall string `yaml:"tool_call"`
 	ToolHost string `yaml:"tool_host"`
+	// SavedUSD is what context-guru saved on the turn, as its cost record carries it:
+	// SAVED~ and the spend band's savings read it.
+	SavedUSD float64 `yaml:"saved_usd"`
 }
 
 // FixtureSession is one Claude Code session's synthetic history.
@@ -67,6 +70,12 @@ type FixtureSession struct {
 	Title string `yaml:"title"`
 	Model string `yaml:"model"`
 	Turns []Turn `yaml:"turns"`
+	// Project is the git repository the session ran in, which the Agents pane splits
+	// an agent's spend by.
+	Project string `yaml:"project"`
+	// NoRecord marks the session as one that asked not to be recorded, as
+	// `cortex exec --no-record` does: the sessions list shows "(not recorded)".
+	NoRecord bool `yaml:"no_record"`
 }
 
 // Fixture is every session the demo shows.
@@ -74,6 +83,9 @@ type Fixture struct {
 	Sessions []FixtureSession `yaml:"sessions"`
 	Replay   *Replay          `yaml:"replay"`
 	Pipeline []FixturePlugin  `yaml:"pipeline"`
+	// Available is the plugins this Cortex has but does not run: the Pipeline pane
+	// lists them under its available heading.
+	Available []FixturePlugin `yaml:"available"`
 }
 
 // Replay is one recorded session, scrubbed to what the timeline reads, replayed into
@@ -83,6 +95,9 @@ type Replay struct {
 	File  string `yaml:"file"`
 	ID    string `yaml:"id"`
 	Title string `yaml:"title"`
+	// Project, when set, is the git repository every replayed event ran in: see
+	// FixtureSession.Project.
+	Project string `yaml:"project"`
 }
 
 // Capturer owns a live-but-synthetic cortex stack plus a TUI model attached to it.
@@ -150,6 +165,9 @@ func costPlugins(t Turn) map[string]json.RawMessage {
 		PromptUSD: t.PromptUSD,
 		OutputUSD: t.OutputUSD,
 		Tiers:     tierShare(t),
+	}
+	if t.SavedUSD > 0 {
+		ev.Avoided = []event.Saving{{Component: "context-guru", USD: t.SavedUSD}}
 	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
@@ -245,6 +263,11 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 		}
 		c.record(e.session, e.event)
 	}
+	for _, s := range f.Sessions {
+		if s.NoRecord {
+			c.store.MarkNoRecord(s.ID)
+		}
+	}
 	c.shift.Store(0)
 	if f.Replay != nil {
 		if err := c.loadReplay(*f.Replay); err != nil {
@@ -271,7 +294,7 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 		return nil, fmt.Errorf("ledger flush: %w", err)
 	}
 
-	opts, err := pipelineOptions(f.Pipeline)
+	opts, err := pipelineOptions(f.Pipeline, f.Available)
 	if err != nil {
 		return nil, fmt.Errorf("fixture pipeline: %w", err)
 	}
@@ -434,6 +457,9 @@ func (c *Capturer) build(f Fixture) []pendingEvent {
 					MCP: &pipeline.MCPExtension{Method: "tools/call"},
 				}})
 			}
+			for i := range turn {
+				turn[i].event.Project = s.Project
+			}
 			out = append(out, turn...)
 		}
 	}
@@ -472,6 +498,9 @@ func (c *Capturer) loadReplay(r Replay) error {
 	for i := range v.Events {
 		v.Events[i].At = v.Events[i].At.Add(d)
 		v.Events[i].Seq = 0 // the store numbers what it is given
+		if r.Project != "" {
+			v.Events[i].Project = r.Project
+		}
 	}
 	c.replay, c.replayID = v.Events, r.ID
 	return nil
@@ -611,6 +640,12 @@ func (c *Capturer) Press(keys ...string) {
 			msg = tea.KeyMsg{Type: tea.KeyUp}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
+		case "left":
+			msg = tea.KeyMsg{Type: tea.KeyLeft}
+		case "right":
+			msg = tea.KeyMsg{Type: tea.KeyRight}
+		case "tab":
+			msg = tea.KeyMsg{Type: tea.KeyTab}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}

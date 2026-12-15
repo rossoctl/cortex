@@ -56,33 +56,48 @@ func TestCommittedAssetIsWithinBudget(t *testing.T) {
 	}
 }
 
-// TestCommittedStillsAreCurrent fails when docs/assets/agentop/ no longer matches
-// what stills.yaml and the current agentop produce, or holds a file stills.yaml
-// does not make.
+// TestCommittedStillsAreCurrent fails when a stills set's directory no longer matches
+// what its stills file and the current agentop produce, or holds an SVG that the file
+// does not make. It counts SVGs only: docs/assets/walkthrough/ also holds the
+// screenshots that walkthrough.yaml cannot make yet.
 func TestCommittedStillsAreCurrent(t *testing.T) {
-	fresh := t.TempDir()
-	if err := runStills("stills.yaml", fresh); err != nil {
-		t.Fatalf("regenerate: %v", err)
-	}
-	want, err := os.ReadDir(fresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	have, err := os.ReadDir(stillsDir)
-	if err != nil {
-		t.Fatalf("read committed stills: %v", err)
-	}
-	if len(have) != len(want) {
-		t.Errorf("%s has %d files, stills.yaml makes %d", stillsDir, len(have), len(want))
-	}
-	for _, e := range want {
-		got, _ := os.ReadFile(filepath.Join(fresh, e.Name()))
-		committed, err := os.ReadFile(filepath.Join(stillsDir, e.Name()))
-		if err != nil || string(committed) != string(got) {
-			t.Errorf(`%s/%s is stale.
+	for _, set := range stillSets {
+		t.Run(set.script, func(t *testing.T) {
+			fresh := t.TempDir()
+			if err := runStills(set.script, fresh); err != nil {
+				t.Fatalf("regenerate: %v", err)
+			}
+			want := svgNames(t, fresh)
+			have := svgNames(t, set.dir)
+			if len(have) != len(want) {
+				t.Errorf("%s has %d SVGs, %s makes %d", set.dir, len(have), set.script, len(want))
+			}
+			for _, name := range want {
+				got, _ := os.ReadFile(filepath.Join(fresh, name))
+				committed, err := os.ReadFile(filepath.Join(set.dir, name))
+				if err != nil || string(committed) != string(got) {
+					t.Errorf(`%s/%s is stale.
 
 Regenerate the stills:
-    go -C scripts/readme-demo run . -stills`, stillsDir, e.Name())
+    go -C scripts/readme-demo run . -stills`, set.dir, name)
+				}
+			}
+		})
+	}
+}
+
+// svgNames lists the SVG files in dir.
+func svgNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".svg" {
+			names = append(names, e.Name())
 		}
 	}
+	return names
 }

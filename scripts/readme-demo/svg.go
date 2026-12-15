@@ -226,9 +226,19 @@ func (e *emitter) stateBody(i int, st State) string {
 		}
 		e.row(&b, i, ri, row)
 	}
+	// Outlines go over the text, a little outside the cells they surround, so they do
+	// not cover the first or last character.
+	for _, m := range st.Marks {
+		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="5" fill="none" stroke="%s" stroke-width="2"/>`+"\n",
+			padX+float64(m.Col)*cellW-markPad, barH+padY+float64(m.Row)*lineH-1,
+			float64(m.Cols)*cellW+2*markPad, float64(m.Rows)*lineH+4, markFG)
+	}
 	b.WriteString("</g>\n")
 	return b.String()
 }
+
+// markPad is how far an outline sits outside the cells it surrounds.
+const markPad = 4.0
 
 // row draws one row into out: inline when it has a reveal, whose markup names its own
 // state, and otherwise as a <use> of the one copy in the shared table.
