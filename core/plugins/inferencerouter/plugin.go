@@ -483,6 +483,12 @@ func (p *Router) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.A
 		}
 		return refusePlan(pctx, srv, pl, details())
 	}
+	if continuesThread(pctx.Path, pctx.Body) && srv.endpoint.Key() != anthropicAPIHost {
+		if settle {
+			p.settle(pctx, &pin, name)
+		}
+		return refuseThread(pctx, name, details())
+	}
 	// The model is chosen only once the request has moved, so an observed router
 	// changes nothing.
 	p.chooseModel(pctx, name)
