@@ -411,6 +411,8 @@ func (p *Router) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.A
 	// Redirected even when the Host header already names the server: the listener
 	// dials the redirect target, and without one it dials what the client chose,
 	// which on a bridged request is the CONNECT authority and not the Host header.
+	// Read before the redirect, which rewrites pctx.Path to the server's path.
+	thread := continuesThread(pctx.Path, pctx.Body)
 	redirectErr := pctx.Redirect(srv.target())
 	// Redirect returns nil under on_error: observe without moving anything. The
 	// server's key must then stay off the request, which still goes where the client
@@ -482,6 +484,15 @@ func (p *Router) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.A
 			p.settle(pctx, &pin, name)
 		}
 		return refusePlan(pctx, srv, pl, details())
+	}
+	// Only Anthropic's own Messages API keeps a thread; a translation drops it.
+	if thread && (srv.endpoint.Key() != anthropicAPIHost || pl.kind == planTranslate) {
+		// A move settles on the full resend, which also drops the reasoning of the server
+		// the session moves from.
+		if settle && !pin.moving() {
+			p.settle(pctx, &pin, name)
+		}
+		return refuseThread(pctx, name, details())
 	}
 	// The model is chosen only once the request has moved, so an observed router
 	// changes nothing.
