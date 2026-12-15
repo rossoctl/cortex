@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/rossoctl/cortex/core/cost/pricing"
@@ -45,7 +46,7 @@ type heldTarget struct {
 	// basePath is the upstream's path prefix before the provider's API path ("/anthropic" for
 	// "/anthropic/v1/messages"), "" when there is none. Do puts it before a library path.
 	basePath string
-	auth     []heldHeader
+	auth     []credmask.HeldHeader
 	// authBeta is the oauth-* subset of the request's own Anthropic-Beta header
 	// (tooldefer.AuthBetas), held alongside the credential so Do can set it on a call this
 	// dispatcher makes on that credential's behalf. cheapmodel.Anthropic's own headers
@@ -102,12 +103,12 @@ func (d *cortexDispatcher) hold(scheme, host string, reqHeaders http.Header) dis
 
 // holdAt is hold with the upstream's base path (see basePathOf).
 func (d *cortexDispatcher) holdAt(scheme, host, basePath string, reqHeaders http.Header) dispatch.Ref {
-	var auth []heldHeader
+	var auth []credmask.HeldHeader
 	for _, name := range authHeaderNames {
 		for _, v := range reqHeaders.Values(name) {
 			b := []byte(v)
-			credMask(b)
-			auth = append(auth, heldHeader{name: name, val: b})
+			credmask.Mask(b)
+			auth = append(auth, credmask.HeldHeader{Name: name, Val: b})
 		}
 	}
 	authBeta := tooldefer.AuthBetas(reqHeaders.Values("Anthropic-Beta"))
@@ -133,7 +134,7 @@ func (d *cortexDispatcher) Release(ref dispatch.Ref) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if h, ok := d.held[ref]; ok {
-		zeroHeaders(h.auth)
+		credmask.ZeroHeaders(h.auth)
 		delete(d.held, ref)
 	}
 }
@@ -143,15 +144,15 @@ func (d *cortexDispatcher) Release(ref dispatch.Ref) {
 func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
 	d.mu.Lock()
 	h, ok := d.held[req.Ref]
-	var auth []heldHeader
+	var auth []credmask.HeldHeader
 	if ok {
-		auth = make([]heldHeader, len(h.auth))
+		auth = make([]credmask.HeldHeader, len(h.auth))
 		for i, a := range h.auth {
-			auth[i] = a.clone()
+			auth[i] = a.Clone()
 		}
 	}
 	d.mu.Unlock()
-	defer zeroHeaders(auth)
+	defer credmask.ZeroHeaders(auth)
 	if !ok || h.host == "" {
 		return dispatch.Response{}, dispatch.ErrNotHeld
 	}
@@ -194,9 +195,9 @@ func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 	// the header map, which cannot be overwritten — so this bounds the plaintext to this request
 	// rather than eliminating it.
 	for _, a := range auth {
-		credMask(a.val)
-		hreq.Header.Add(a.name, string(a.val))
-		credZero(a.val)
+		credmask.Mask(a.Val)
+		hreq.Header.Add(a.Name, string(a.Val))
+		credmask.Zero(a.Val)
 	}
 	resp, err := d.client.Do(hreq)
 	if err != nil {
@@ -262,7 +263,7 @@ func newWipeReader(b []byte) *wipeReader {
 }
 
 func (w *wipeReader) Close() error {
-	w.once.Do(func() { credZero(w.buf) })
+	w.once.Do(func() { credmask.Zero(w.buf) })
 	return nil
 }
 
