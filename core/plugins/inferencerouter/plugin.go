@@ -485,7 +485,8 @@ func (p *Router) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.A
 		}
 		return refusePlan(pctx, srv, pl, details())
 	}
-	if thread && srv.endpoint.Key() != anthropicAPIHost {
+	// Only Anthropic's own Messages API keeps a thread; a translation drops it.
+	if thread && (srv.endpoint.Key() != anthropicAPIHost || pl.kind == planTranslate) {
 		// A move settles on the full resend, which also drops the reasoning of the server
 		// the session moves from.
 		if settle && !pin.moving() {

@@ -252,9 +252,10 @@ decides:
   Each drop is recorded as `modify/reasoning_stripped` with the number of
   artifacts dropped.
 - **Message threads.** An Anthropic Messages request with a `continue` thread
-  carries only the new messages, and the server supplies the rest. Routed to any
-  server but Anthropic's API, it is answered here with a 400 that names `thread`
-  (`deny/thread_not_kept`), and Pi resends the whole conversation without threads.
+  carries only the new messages, and the server supplies the rest. Routed anywhere
+  but Anthropic's own Messages API, translated or not, it is answered here with a
+  400 that names `thread` (`deny/thread_not_kept`), and Pi resends the whole
+  conversation without threads.
 - A redirect the listener refuses: `deny/redirect_failed`, a 503.
 - Under `on_error: observe` nothing moves, the client's key stays and no model is
   chosen or re-sent. The timeline shows two rows: the framework's shadow

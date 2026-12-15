@@ -28,9 +28,12 @@ func threadRequest(store pipeline.SharedStore, body string) *pipeline.Context {
 func TestRouter_RefusesAThreadContinuationForAServerWithoutThreads(t *testing.T) {
 	ownPath := `{"servers": {"gw": {"url": "https://gw.example.com/pfx", "key": "k", "main": "opus", "helper": "haiku",
 		"api": {"anthropic-messages": "/messages"}}}, "agents": {"pi": "gw"}}`
+	translated := `{"servers": {"chat": {"url": "https://api.anthropic.com", "key": "k", "main": "opus", "helper": "haiku",
+		"api": {"chat-completions": "/v1/chat/completions"}}}, "agents": {"pi": "chat"}}`
 	for _, tc := range []struct{ config, server string }{
 		{routerConfig(`"pi": "ete"`), "ete"},
 		{ownPath, "gw"},
+		{translated, "chat"},
 	} {
 		pctx := threadRequest(newStore(t), threadContinue)
 		a := run(t, build(t, tc.config), pctx)
@@ -81,15 +84,18 @@ func TestRouter_RoutesThreadsThatTheServerCanServe(t *testing.T) {
 // A refused continuation leaves an override's move to the full resend, which drops the reasoning
 // of the server the session moves from.
 func TestRouter_TheResendOfARefusedContinuationMovesTheSession(t *testing.T) {
-	store := newStore(t)
-	run(t, build(t, routerConfig(`"pi": "glm"`)), threadRequest(store, threadDropped))
+	store, before := newStore(t), build(t, routerConfig(`"pi": "glm"`))
+	run(t, before, threadRequest(store, string(history())))
+	run(t, before, threadRequest(store, string(history(thinkingTurn("g1")))))
 
 	after := build(t, sessionsConfig(`"pi": "glm"`, `"s1": "ete"`))
 	run(t, after, threadRequest(store, threadContinue))
 	if pin, _ := pinOf(t, store, "s1"); pin != "glm" {
 		t.Errorf("pin after the refusal = %q, want glm until the resend", pin)
 	}
-	resent := threadRequest(store, threadDropped)
+	resent := threadRequest(store, string(history(thinkingTurn("g1"), thinkingTurn("g2"))))
 	run(t, after, resent)
 	assertRecord(t, resent, pipeline.ActionModify, "routed", map[string]string{"server": "ete", "pin": pinMoved})
+	assertSignatures(t, resent)
+	assertAnyRecord(t, resent, pipeline.ActionModify, "reasoning_stripped", map[string]string{"blocks": "2"})
 }
