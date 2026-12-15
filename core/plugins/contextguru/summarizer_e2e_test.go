@@ -163,7 +163,7 @@ func TestSummarizerStaysOffASubagentThread(t *testing.T) {
 
 	// The sweep's own prefix ask on this thread still finds a body, unaffected by removing
 	// cache_aware_summarizer from subagentPipe.
-	if p.subagentStash.get(sweepKey) == nil {
+	if p.subagentStash.Get(sweepKey) == nil {
 		t.Fatal("the subagent's body was not stashed: the sweep's ping-time question would find no prefix either")
 	}
 }
