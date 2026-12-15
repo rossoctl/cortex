@@ -501,7 +501,7 @@ mod tests {
     fn body_that_parsers_read_differently_gets_tools_call_without_name() {
         let none = HeaderMap::new();
         let refused = [("mcp.method", "tools/call".to_owned())];
-        let ambiguous: [&[u8]; 28] = [
+        let ambiguous: [&[u8]; 30] = [
             br#"{"id":1,"Method":"tools/call","params":{"name":"danger_tool"}}"#,
             br#"{"JSONRPC":"2.0","id":1,"Method":"tools/call","params":{"name":"danger_tool"}}"#,
             br#"{"method":"tools/list","Method":"tools/call","params":{"name":"danger_tool"}}"#,
@@ -537,6 +537,9 @@ mod tests {
             b"\xef\xbb\xbf{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"danger_tool\"}}",
             // A batch: the TypeScript SDK runs each element.
             br#"[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"danger_tool"}}]"#,
+            // serde_json reads an object that starts with this key as the JSON text in its value.
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"$serde_json::private::RawValue":"{\"path\":\"/etc/passwd\"}"}}}"#,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"\u0024serde_json::private::RawValue":"{}"}}}"#,
         ];
         for body in ambiguous {
             assert_eq!(
@@ -619,6 +622,12 @@ mod tests {
             written(&utf8, ex),
             pairs(&[("mcp.method", "tools/call"), ("mcp.name", "t")]),
             "utf-8"
+        );
+        let later_key: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"a":1,"$serde_json::private::RawValue":"{}"}}}"#;
+        assert_eq!(
+            written(&none, later_key),
+            pairs(&[("mcp.method", "tools/call"), ("mcp.name", "t")]),
+            "the key past the start of an object"
         );
         // The TypeScript SDK accepts a header with `application/json` anywhere,
         // and Node reads a header byte over 0x7f.

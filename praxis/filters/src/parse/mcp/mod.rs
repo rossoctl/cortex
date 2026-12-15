@@ -93,7 +93,9 @@ pub fn parse_request(
 ///   the exact name;
 /// - no object in `params`, at any depth, has two keys that are equal when case
 ///   is ignored. A Go server keeps the last of them for a struct field, and
-///   merges a repeated object into a map field.
+///   merges a repeated object into a map field;
+/// - no object in `params` starts with the key `$serde_json::private::RawValue`.
+///   serde_json reads such an object as the JSON text in its value.
 pub fn reads_alike(body: &[u8]) -> bool {
     if body.is_empty() {
         return true;
@@ -320,7 +322,8 @@ fn escapes_valid(lit: &str) -> bool {
 }
 
 /// Reports whether an object in `raw`, at any depth, has two keys with the
-/// same `gojson::fold_key`. The serde_json parse in `reads_alike` limits the depth.
+/// same `gojson::fold_key`, or starts with serde_json's RawValue key. The serde_json
+/// parse in `reads_alike` limits the depth.
 fn keys_collide(raw: &Raw) -> bool {
     match raw.get().as_bytes().first() {
         Some(b'{') => {
@@ -329,8 +332,11 @@ fn keys_collide(raw: &Raw) -> bool {
             };
             let mut seen = std::collections::HashSet::new();
             entries
-                .iter()
-                .any(|(k, v)| !seen.insert(gojson::fold_key(k)) || keys_collide(v))
+                .first()
+                .is_some_and(|(k, _)| k == "$serde_json::private::RawValue")
+                || entries
+                    .iter()
+                    .any(|(k, v)| !seen.insert(gojson::fold_key(k)) || keys_collide(v))
         }
         Some(b'[') => gojson::slice(raw, |v| Ok(keys_collide(v)))
             .map_or(true, |hits| hits.into_iter().flatten().any(|hit| hit)),

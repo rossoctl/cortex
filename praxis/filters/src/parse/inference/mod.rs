@@ -269,9 +269,9 @@ pub(crate) fn flatten_content(raw: Option<&Raw>) -> String {
 
 /// A tool's JSON schema as it arrived when it is an object, else nothing.
 ///
-/// shortcut: the record writes the schema through serde_json's `RawValue`, which
-/// refuses an object whose first key is `$serde_json::private::RawValue`, so a schema
-/// holding one is left out where Go keeps it.
+/// shortcut: the record writes the schema through serde_json's `RawValue`. It refuses
+/// a schema in which an object, at any depth, starts with the key
+/// `$serde_json::private::RawValue`, so the record leaves out a schema that Go keeps.
 pub(crate) fn schema_object(raw: Option<&Raw>) -> Option<Box<RawValue>> {
     raw.filter(|r| r.get().starts_with('{'))
         .and_then(|r| RawValue::from_string(r.get().to_owned()).ok())
