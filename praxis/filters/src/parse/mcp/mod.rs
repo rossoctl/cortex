@@ -4,10 +4,9 @@ mod observer;
 
 use http::HeaderMap;
 use serde_json::Map;
-use serde_json::value::RawValue;
 
 use crate::parse::decode::{Coding, Decoder, MAX_DECODED_REQUEST_SIZE, decode_request_body};
-use crate::parse::inference::gojson::{self, R};
+use crate::parse::inference::gojson::{self, R, Raw};
 use crate::parse::inference::text::go_lossy_utf8;
 use crate::parse::jsonrpc;
 use crate::parse::model::{McpError, McpExtension};
@@ -94,7 +93,9 @@ pub fn parse_request(
 ///   the exact name;
 /// - no object in `params`, at any depth, has two keys that are equal when case
 ///   is ignored. A Go server keeps the last of them for a struct field, and
-///   merges a repeated object into a map field.
+///   merges a repeated object into a map field;
+/// - no object in `params` starts with the key `$serde_json::private::RawValue`.
+///   serde_json reads such an object as the JSON text in its value.
 pub fn reads_alike(body: &[u8]) -> bool {
     if body.is_empty() {
         return true;
@@ -321,8 +322,9 @@ fn escapes_valid(lit: &str) -> bool {
 }
 
 /// Reports whether an object in `raw`, at any depth, has two keys with the
-/// same `gojson::fold_key`. The serde_json parse in `reads_alike` limits the depth.
-fn keys_collide(raw: &RawValue) -> bool {
+/// same `gojson::fold_key`, or starts with serde_json's RawValue key. The serde_json
+/// parse in `reads_alike` limits the depth.
+fn keys_collide(raw: &Raw) -> bool {
     match raw.get().as_bytes().first() {
         Some(b'{') => {
             let Ok(Some(entries)) = gojson::object(raw) else {
@@ -330,11 +332,14 @@ fn keys_collide(raw: &RawValue) -> bool {
             };
             let mut seen = std::collections::HashSet::new();
             entries
-                .iter()
-                .any(|(k, v)| !seen.insert(gojson::fold_key(k)) || keys_collide(v))
+                .first()
+                .is_some_and(|(k, _)| k == "$serde_json::private::RawValue")
+                || entries
+                    .iter()
+                    .any(|(k, v)| !seen.insert(gojson::fold_key(k)) || keys_collide(v))
         }
-        Some(b'[') => serde_json::from_str::<Vec<&RawValue>>(raw.get())
-            .map_or(true, |items| items.into_iter().any(keys_collide)),
+        Some(b'[') => gojson::slice(raw, |v| Ok(keys_collide(v)))
+            .map_or(true, |hits| hits.into_iter().flatten().any(|hit| hit)),
         _ => false,
     }
 }
@@ -388,7 +393,7 @@ fn decode_response(body: &[u8]) -> Option<RpcResponse> {
     decode_response_into(raw).ok()
 }
 
-fn decode_response_into(raw: &RawValue) -> R<RpcResponse> {
+fn decode_response_into(raw: &Raw) -> R<RpcResponse> {
     let mut r = RpcResponse::default();
     // A non-object top-level value is a type error for a struct target.
     let Some(entries) = gojson::object(raw)? else {
@@ -416,7 +421,7 @@ fn decode_response_into(raw: &RawValue) -> R<RpcResponse> {
 }
 
 /// Port of jsonRPCError: `code` is a Go int, so a fraction is a type error.
-fn decode_error_into(raw: &RawValue, e: &mut McpError) -> R {
+fn decode_error_into(raw: &Raw, e: &mut McpError) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         if gojson::is(&k, "code") {
             gojson::int_into(&mut e.code, v)?;

@@ -1,9 +1,8 @@
 //! Port of core/parse/inference/anthropic.go.
 
 use serde_json::Value;
-use serde_json::value::RawValue;
 
-use super::gojson::{self, R, is};
+use super::gojson::{self, R, Raw, is};
 use super::served_model::note_body_model;
 use super::text::{LossyBody, go_lossy_utf8, go_trim_space};
 use super::usage::{
@@ -26,19 +25,19 @@ use crate::parse::sse::normalize_sse;
 struct AnthropicRequest<'a> {
     model: String,
     messages: Option<Vec<AnthropicReqMessage>>,
-    system: Option<&'a RawValue>,
+    system: Option<&'a Raw>,
     temperature: Option<f64>,
     max_tokens: Option<i64>,
     top_p: Option<f64>,
     stream: bool,
     tools: Vec<AnthropicTool<'a>>,
     tool_choice: Option<Value>,
-    thinking: Option<&'a RawValue>,
-    output_config: Option<&'a RawValue>,
+    thinking: Option<&'a Raw>,
+    output_config: Option<&'a Raw>,
 }
 
 fn decode_anthropic_request<'a>(
-    raw: &'a RawValue,
+    raw: &'a Raw,
     body: &LossyBody,
     req: &mut AnthropicRequest<'a>,
 ) -> R {
@@ -73,7 +72,7 @@ fn decode_anthropic_request<'a>(
 /// The string value of `key` in the JSON object `raw`, or "" when `raw` is not
 /// an object or the value is not a string. It decodes a map, so the key match
 /// is exact and the last duplicate wins.
-pub(crate) fn string_field(raw: Option<&RawValue>, key: &str) -> String {
+pub(crate) fn string_field(raw: Option<&Raw>, key: &str) -> String {
     let Some(Ok(Some(entries))) = raw.map(gojson::object) else {
         return String::new();
     };
@@ -82,7 +81,7 @@ pub(crate) fn string_field(raw: Option<&RawValue>, key: &str) -> String {
 }
 
 /// The value of the JSON string `raw`, or "" when it is not a string.
-pub(crate) fn json_string(raw: Option<&RawValue>) -> String {
+pub(crate) fn json_string(raw: Option<&Raw>) -> String {
     match raw.map(gojson::string) {
         Some(Ok(Some(s))) => s,
         _ => String::new(),
@@ -90,7 +89,7 @@ pub(crate) fn json_string(raw: Option<&RawValue>) -> String {
 }
 
 /// The length of the JSON string `raw`, or 0 when it is not a string.
-fn raw_string_len(raw: Option<&RawValue>) -> i64 {
+fn raw_string_len(raw: Option<&Raw>) -> i64 {
     json_string(raw).len() as i64
 }
 
@@ -99,10 +98,10 @@ fn raw_string_len(raw: Option<&RawValue>) -> i64 {
 struct AnthropicTool<'a> {
     name: String,
     description: String,
-    input_schema: Option<&'a RawValue>,
+    input_schema: Option<&'a Raw>,
 }
 
-fn decode_anthropic_tool<'a>(raw: &'a RawValue, t: &mut AnthropicTool<'a>) -> R {
+fn decode_anthropic_tool<'a>(raw: &'a Raw, t: &mut AnthropicTool<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "name") => gojson::string_into(&mut t.name, v)?,
@@ -128,10 +127,7 @@ struct AnthropicReqMessage {
 }
 
 /// Port of anthropicReqMessage.UnmarshalJSON.
-fn anthropic_req_message_unmarshal_json(
-    data: &RawValue,
-    body: &LossyBody,
-) -> R<AnthropicReqMessage> {
+fn anthropic_req_message_unmarshal_json(data: &Raw, body: &LossyBody) -> R<AnthropicReqMessage> {
     let mut m = AnthropicReqMessage::default();
     let mut content = None;
     for (k, v) in gojson::object(data)?.unwrap_or_default() {
@@ -159,18 +155,18 @@ fn anthropic_req_message_unmarshal_json(
 struct ReqBlock<'a> {
     typ: String,
     text: String,
-    id: Option<&'a RawValue>,
+    id: Option<&'a Raw>,
     name: String,
-    input: Option<&'a RawValue>,
+    input: Option<&'a Raw>,
     tool_use_id: String,
-    content: Option<&'a RawValue>,
+    content: Option<&'a Raw>,
     is_error: bool,
-    thinking: Option<&'a RawValue>,
-    signature: Option<&'a RawValue>,
-    data: Option<&'a RawValue>,
+    thinking: Option<&'a Raw>,
+    signature: Option<&'a Raw>,
+    data: Option<&'a Raw>,
 }
 
-fn decode_req_block<'a>(raw: &'a RawValue, b: &mut ReqBlock<'a>) -> R {
+fn decode_req_block<'a>(raw: &'a Raw, b: &mut ReqBlock<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "type") => gojson::string_into(&mut b.typ, v)?,
@@ -193,7 +189,7 @@ fn decode_req_block<'a>(raw: &'a RawValue, b: &mut ReqBlock<'a>) -> R {
 /// `flatten_content` for an Anthropic message, which can also carry
 /// tool_result, tool_use and thinking blocks.
 fn flatten_anthropic_content(
-    raw: Option<&RawValue>,
+    raw: Option<&Raw>,
 ) -> (
     String,
     Vec<InferenceToolResult>,
@@ -330,7 +326,7 @@ struct AnthropicUsage {
     output_tokens_details: Option<Option<i64>>,
 }
 
-fn decode_anthropic_usage(raw: &RawValue, u: &mut AnthropicUsage) -> R {
+fn decode_anthropic_usage(raw: &Raw, u: &mut AnthropicUsage) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "input_tokens") => gojson::int_into(&mut u.input_tokens, v)?,
@@ -407,13 +403,13 @@ struct AnthropicContentBlock<'a> {
     text: String,
     id: String,
     name: String,
-    input: Option<&'a RawValue>,
-    thinking: Option<&'a RawValue>,
-    signature: Option<&'a RawValue>,
-    data: Option<&'a RawValue>,
+    input: Option<&'a Raw>,
+    thinking: Option<&'a Raw>,
+    signature: Option<&'a Raw>,
+    data: Option<&'a Raw>,
 }
 
-fn decode_anthropic_response<'a>(raw: &'a RawValue, r: &mut AnthropicResponse<'a>) -> R {
+fn decode_anthropic_response<'a>(raw: &'a Raw, r: &mut AnthropicResponse<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "model") => gojson::string_into(&mut r.model, v)?,
@@ -433,7 +429,7 @@ fn decode_anthropic_response<'a>(raw: &'a RawValue, r: &mut AnthropicResponse<'a
     Ok(())
 }
 
-fn decode_anthropic_content_block<'a>(raw: &'a RawValue, b: &mut AnthropicContentBlock<'a>) -> R {
+fn decode_anthropic_content_block<'a>(raw: &'a Raw, b: &mut AnthropicContentBlock<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "type") => gojson::string_into(&mut b.typ, v)?,
@@ -522,8 +518,8 @@ struct StreamDelta<'a> {
     text: String,
     stop_reason: String,
     partial_json: String,
-    thinking: Option<&'a RawValue>,
-    signature: Option<&'a RawValue>,
+    thinking: Option<&'a Raw>,
+    signature: Option<&'a Raw>,
 }
 
 #[derive(Default)]
@@ -531,10 +527,10 @@ struct StreamContentBlock<'a> {
     typ: String,
     id: String,
     name: String,
-    data: Option<&'a RawValue>,
+    data: Option<&'a Raw>,
 }
 
-fn decode_anthropic_stream_event<'a>(raw: &'a RawValue, ev: &mut AnthropicStreamEvent<'a>) -> R {
+fn decode_anthropic_stream_event<'a>(raw: &'a Raw, ev: &mut AnthropicStreamEvent<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "type") => gojson::string_into(&mut ev.typ, v)?,
@@ -724,7 +720,7 @@ fn merge_anthropic_usage_max_seen(state: &mut InferenceStreamState, incoming: To
 /// fails the usage decode: `None` when `cache_creation` is not an object, or the field is
 /// absent or not a non-negative whole number. As with gjson, the key match is exact and
 /// the first occurrence wins, and any JSON number with no fraction counts (`60.0`, `6e1`).
-fn cache_write_1h(raw: &RawValue) -> Option<i64> {
+fn cache_write_1h(raw: &Raw) -> Option<i64> {
     let entries = gojson::object(raw).ok().flatten()?;
     let (_, v) = entries
         .into_iter()
