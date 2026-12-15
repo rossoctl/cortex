@@ -279,7 +279,7 @@ func TestDispatcherPriceWithNoResolver(t *testing.T) {
 	}
 }
 
-// A wipeReader is not *bytes.Reader, so http.NewRequest cannot auto-detect its length — Do must
+// dispatchhost.Send's wipe reader is not *bytes.Reader, so http.NewRequest cannot auto-detect its length — Do must
 // set ContentLength itself, or the ping goes out chunked. That matters beyond style: a minimal
 // HTTP server (this project's own live-verification fake upstream included) reads a request body
 // by Content-Length and never dechunks, so an unset length delivers it an empty body.
@@ -302,7 +302,7 @@ func TestDoSetsContentLengthRatherThanChunking(t *testing.T) {
 	}
 }
 
-// Do's body is a wipeReader, not *bytes.Reader, so http.NewRequest cannot infer GetBody from its
+// Do's body is dispatchhost.Send's wipe reader, not *bytes.Reader, so http.NewRequest cannot infer GetBody from its
 // type switch either — and without GetBody, net/http never retries a write that failed on a
 // reused idle connection. A ping fires every ~270s+, long enough that the server closing a pooled
 // connection between pings is a live concern; losing the free retry turns that into a visible
