@@ -1,8 +1,8 @@
 package main
 
-// stills renders stills.yaml: one still SVG for each beat, for docs/using-cortex.md.
-// The screens come from the same real agentop as the animated demo, so they cannot
-// drift from the product either: TestCommittedStillsAreCurrent regenerates them.
+// stills renders the stills files: one still SVG for each beat. The screens come from
+// the same real agentop as the animated demo, so they cannot drift from the product
+// either: TestCommittedStillsAreCurrent regenerates them.
 
 import (
 	"fmt"
@@ -11,8 +11,33 @@ import (
 	"strings"
 )
 
-// stillsDir is where the stills are committed.
-var stillsDir = filepath.Join("..", "..", "docs", "assets", "agentop")
+// stillSet is one stills file and the directory its stills are committed in.
+type stillSet struct {
+	script string
+	dir    string
+}
+
+// stillSets is every stills file that -stills renders and TestCommittedStillsAreCurrent
+// checks: the screens of docs/using-cortex.md, and those of docs/walkthrough.md.
+var stillSets = []stillSet{
+	{"stills.yaml", filepath.Join("..", "..", "docs", "assets", "agentop")},
+	{"walkthrough.yaml", filepath.Join("..", "..", "docs", "assets", "walkthrough")},
+}
+
+// runStillSets renders every stills set into its committed directory or, when root is
+// set, into root/<that directory's name>.
+func runStillSets(root string) error {
+	for _, set := range stillSets {
+		dir := set.dir
+		if root != "" {
+			dir = filepath.Join(root, filepath.Base(set.dir))
+		}
+		if err := runStills(set.script, dir); err != nil {
+			return fmt.Errorf("%s: %w", set.script, err)
+		}
+	}
+	return nil
+}
 
 // runStills writes <outDir>/<beat label>.svg for each beat of each act in path.
 func runStills(path, outDir string) error {

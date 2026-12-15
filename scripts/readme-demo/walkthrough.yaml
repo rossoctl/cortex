@@ -1,0 +1,162 @@
+# Still screens for docs/walkthrough.md, one SVG for each beat.
+#
+# Regenerate after editing:  go run . -stills
+# CI fails if docs/assets/walkthrough/*.svg does not match this file.
+#
+# As in stills.yaml: each beat is one screen of the real agentop, captured after its
+# keys, and keys accumulate from beat to beat. A beat's marks outline text on its
+# screen, for the walkthrough to point at: see MarkSpec in script.go.
+#
+# The fixture is the demo's replay and invented sessions, with what the walkthrough
+# also shows: a saving on each turn, a project for each session, a session that is not
+# recorded, and plugins that are available but not run.
+
+total: 17s
+grid:
+  cols: 110
+  rows: 30
+
+acts:
+  - name: walkthrough
+    kind: tui
+    runtime: 17s
+    beats:
+      - label: sessions
+        at: 12m30s
+        keys: []
+        hold: 1s
+        alt: "The Sessions pane. A band at the top shows the spend for the last hour, today, 7 days and this month. Below it, one row for each of four sessions, with its title, the time of its last event, its events, tokens, cost, saving and context."
+      - label: sessions-ctx
+        keys: []
+        hold: 1s
+        alt: "The Sessions pane, with the CTX(1M) column outlined: a bar for each session that shows how full its context window was on its latest turn."
+        marks:
+          - {text: "CTX(1M)", down: 4}
+      - label: sessions-saved
+        keys: []
+        hold: 1s
+        alt: "The Sessions pane, with the SAVED~ column outlined: what context-guru saved in each session, from $0.30 down to less than a cent."
+        marks:
+          - {text: "SAVED~", down: 4}
+      - label: not-recorded
+        keys: []
+        hold: 1s
+        alt: "The Sessions pane, with the title of one session outlined: it starts with (not recorded)."
+        marks:
+          - {text: "(not recorded)"}
+      - label: key-help
+        keys: ["?"]
+        hold: 1s
+        alt: "The key help over the Sessions pane. It says what the pane shows, lists the pane's keys, the keys that open the other panes, and the keys that work anywhere."
+      # g goes to the top of the session, where the main agent starts five subagents.
+      - label: events
+        keys: ["esc", "enter", "g"]
+        hold: 1s
+        alt: "The Events pane of one session. Each row is one request: model calls with the model's name, tool calls marked with a hammer under the model call that asked for them, requests to github.com, and the header of a subagent block."
+      - label: events-tools
+        keys: []
+        hold: 1s
+        alt: "The Events pane, with the tool calls outlined: two Skill calls, a Bash call, and five Agent calls that each start a subagent and show how long it ran."
+        marks:
+          - {text: "Skill", down: 1}
+          - {text: "Bash"}
+          - {text: "Agent", down: 4}
+      - label: background-call
+        keys: []
+        hold: 1s
+        alt: "The Events pane, with two model names outlined in the METHOD column: a call to claude-opus-5-5 and a call to claude-sonnet-5."
+        marks:
+          - {text: "claude-opus-5-5"}
+          - {text: "claude-sonnet-5"}
+      # 22 rows down from the first event is the first subagent block's header. The downs
+      # after enter scroll the block's own calls into view.
+      - label: subagent-block
+        keys: ["down", "down", "down", "down", "down", "down", "down", "down", "down", "down", "down",
+               "down", "down", "down", "down", "down", "down", "down", "down", "down", "down", "down",
+               "enter", "down", "down", "down", "down", "down", "down", "down", "down", "down", "down"]
+        hold: 1s
+        alt: "The Events pane, with an open subagent block. Its header row, outlined, shows the subagent's messages, tokens and cost, and the subagent's own calls are listed under it."
+        marks:
+          - {text: "a40fc0073369ba705 · 95 msgs · 12M tok · $3.27"}
+      # The first request of the dark mode session: its user message is the prompt.
+      - label: detail-request
+        keys: ["esc", "down", "enter", "g", "enter"]
+        hold: 1s
+        alt: "The Detail pane, on the request of one model call. The request lists its messages: the system prompt, then the user's prompt, outlined."
+        marks:
+          - {text: "Add a dark mode toggle to the settings page, persisted in localStorage."}
+      - label: detail-response
+        keys: ["tab"]
+        hold: 1s
+        alt: "The Detail pane, on the response of the same model call: its tokens, its finish reason, the tool call it asked for, and its cost record with what context-guru saved."
+      - label: timeline
+        keys: ["esc", "esc", "up", "T", "w"]
+        hold: 1s
+        alt: "The Timeline pane of one session. The main agent and five subagents each have a row on one time axis, with their model time, tool time and tokens per second at the right. Below them, each host that the session called has a row with its request count, and a legend names the colours."
+      - label: column-picker
+        keys: ["esc", "enter", "c"]
+        hold: 1s
+        alt: "The column picker over the Events pane. It lists every column with what it shows, including the four that do not fit on the screen, and the keys to move, show or hide, sort and reset."
+      # DURATION is seven rows under #.
+      - label: sort-duration
+        keys: ["down", "down", "down", "down", "down", "down", "down", "s", "esc"]
+        hold: 1s
+        alt: "The Events pane sorted by duration, the slowest call first. The footer, outlined, says that the sort is by DURATION."
+        marks:
+          - {text: "[sort: DURATION▼]"}
+      - label: spend
+        keys: ["esc", "$"]
+        hold: 1s
+        alt: "The spend breakdown, open over the Sessions pane. At the left, a bar for each price tier shows where the money went: cache read, cache write, output, reasoning and input. At the right, the spend of each model, with its requests and tokens."
+      - label: agents
+        keys: ["$", "A", "down", "enter"]
+        hold: 1s
+        alt: "The Agents pane. It has a row for all agents and one for claude-code, and claude-code's spend is split by project: api-server, web-app and infra."
+      - label: pipeline
+        keys: ["esc", "P"]
+        hold: 1s
+        alt: "The Pipeline pane. It lists the plugins that run, in order: inference-parser, mcp-parser, a2a-parser, context-guru and inference-router. Under the available heading are evolve, litellm-budget-track and opa."
+
+    fixture:
+      # A laptop install's outbound pipeline, with inference-router as cortex server add
+      # leaves it. Stand-ins: see fixturepipeline.go.
+      pipeline:
+        - {name: inference-parser, reads_body: true}
+        - {name: mcp-parser, reads_body: true}
+        - {name: a2a-parser, reads_body: true}
+        - {name: context-guru, reads_body: true, writes_request_body: true}
+        - {name: inference-router, reads_body: true, writes_request_body: true}
+      available:
+        - {name: evolve, reads_body: true}
+        - {name: litellm-budget-track, reads_body: true}
+        - {name: opa, reads_body: true}
+      replay:
+        file: testdata/timeline-replay.json.gz
+        id: api-7f3c
+        title: "audit the repo before release"
+        project: api-server
+      sessions:
+        - id: web-2a91
+          title: "add dark mode toggle"
+          model: claude-opus-5
+          project: web-app
+          turns:
+            - {messages: 2, tools: 15, input: 1200, cache_read: 0, cache_write: 6400, output: 120, reasoning: 60, prompt_usd: 0.031, output_usd: 0.009, saved_usd: 0.004}
+            - {messages: 4, tools: 15, input: 600, cache_read: 7600, cache_write: 900, output: 140, reasoning: 70, prompt_usd: 0.012, output_usd: 0.011, saved_usd: 0.006}
+            - {messages: 6, tools: 15, input: 500, cache_read: 8500, cache_write: 700, output: 260, reasoning: 120, prompt_usd: 0.011, output_usd: 0.020, saved_usd: 0.007}
+            - {messages: 8, tools: 15, input: 500, cache_read: 9200, cache_write: 800, output: 110, reasoning: 50, prompt_usd: 0.012, output_usd: 0.008, saved_usd: 0.007}
+            - {messages: 10, tools: 15, input: 700, cache_read: 10000, cache_write: 900, output: 180, reasoning: 90, prompt_usd: 0.014, output_usd: 0.014, saved_usd: 0.008}
+        - id: lab-9c04
+          title: "try the new auth flow"
+          model: claude-opus-5
+          project: web-app
+          no_record: true
+          turns:
+            - {messages: 2, tools: 15, input: 900, cache_read: 0, cache_write: 5200, output: 90, reasoning: 40, prompt_usd: 0.024, output_usd: 0.007}
+            - {messages: 4, tools: 15, input: 500, cache_read: 6100, cache_write: 600, output: 150, reasoning: 70, prompt_usd: 0.010, output_usd: 0.012, saved_usd: 0.005}
+        - id: infra-55de
+          title: "debug the helm chart"
+          model: claude-sonnet-5
+          project: infra
+          turns:
+            - {messages: 4, tools: 15, input: 800, cache_read: 12000, cache_write: 3200, output: 240, reasoning: 132, prompt_usd: 0.012, output_usd: 0.004, saved_usd: 0.003}

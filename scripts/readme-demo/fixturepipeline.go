@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/sessionapi"
@@ -32,16 +33,24 @@ func (stubPlugin) OnResponse(context.Context, *pipeline.Context) pipeline.Action
 }
 
 // pipelineOptions returns the session API options that serve fs as the outbound
-// pipeline and as the catalog. None when fs is empty, as for the animated demo.
-func pipelineOptions(fs []FixturePlugin) ([]sessionapi.Option, error) {
+// pipeline, and fs and available as the catalog: a plugin in the catalog and not in
+// the pipeline is one this Cortex has but does not run. None when fs is empty, as for
+// the animated demo.
+func pipelineOptions(fs, available []FixturePlugin) ([]sessionapi.Option, error) {
 	if len(fs) == 0 {
+		if len(available) > 0 {
+			return nil, fmt.Errorf("available plugins need a pipeline")
+		}
 		return nil, nil
 	}
 	plugins := make([]pipeline.Plugin, 0, len(fs))
-	catalog := make([]sessionapi.CatalogEntry, 0, len(fs))
+	catalog := make([]sessionapi.CatalogEntry, 0, len(fs)+len(available))
 	for _, f := range fs {
 		plugins = append(plugins, stubPlugin{f.Name, pipeline.PluginCapabilities{
 			ReadsBody: f.ReadsBody, WritesRequestBody: f.WritesRequestBody}})
+		catalog = append(catalog, sessionapi.CatalogEntry{Name: f.Name, Direction: "outbound", ReadsBody: f.ReadsBody})
+	}
+	for _, f := range available {
 		catalog = append(catalog, sessionapi.CatalogEntry{Name: f.Name, Direction: "outbound", ReadsBody: f.ReadsBody})
 	}
 	out, err := pipeline.New(plugins)

@@ -8,8 +8,10 @@ package main
 // and nothing upstream changes.
 
 import (
+	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Terminal palette. Dark only: a light variant doubles the review surface for a
@@ -22,6 +24,8 @@ const (
 	cursorFG  = "#58a6ff"
 	chromeFG  = "#6e7681"
 	titleFG   = "#adbac7"
+	// markFG is the outline a still draws round what its text points at.
+	markFG = "#f85149"
 )
 
 // Grid is the terminal size every state is rendered at.
@@ -75,6 +79,55 @@ type State struct {
 	// of the loop, and it is what a reduced-motion reader is shown instead of the
 	// animation — so the still frame is the product, not an install log.
 	Final bool
+	// Marks are the outlines drawn over the state's rows: see Beat.Marks.
+	Marks []Mark
+}
+
+// Mark is one outline, in grid cells: Rows rows from Row and Cols columns from Col.
+type Mark struct {
+	Row, Col, Rows, Cols int
+}
+
+// resolveMarks finds each spec's text on the screen. A spec whose text is not there,
+// or whose outline would leave the grid, is an error: an outline in the wrong place
+// would point the reader at the wrong thing.
+func resolveMarks(rows []Row, specs []MarkSpec) ([]Mark, error) {
+	marks := make([]Mark, 0, len(specs))
+	for _, sp := range specs {
+		if sp.Text == "" {
+			return nil, fmt.Errorf("a mark needs text")
+		}
+		nth := max(sp.Nth, 1)
+		found := false
+		for ri := 0; ri < len(rows) && !found; ri++ {
+			line := PlainText(rows[ri].Runs)
+			for from := 0; ; {
+				i := strings.Index(line[from:], sp.Text)
+				if i < 0 {
+					break
+				}
+				at := from + i
+				if nth--; nth == 0 {
+					w := sp.Width
+					if w == 0 {
+						w = utf8.RuneCountInString(sp.Text)
+					}
+					m := Mark{Row: ri, Col: utf8.RuneCountInString(line[:at]), Rows: 1 + sp.Down, Cols: w}
+					if m.Row+m.Rows > len(rows) {
+						return nil, fmt.Errorf("mark %q: %d rows down leaves the screen", sp.Text, sp.Down)
+					}
+					marks = append(marks, m)
+					found = true
+					break
+				}
+				from = at + len(sp.Text)
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("mark %q (number %d): not on the screen", sp.Text, max(sp.Nth, 1))
+		}
+	}
+	return marks, nil
 }
 
 // screenRows decodes a captured terminal screen into rows, padded or trimmed to
