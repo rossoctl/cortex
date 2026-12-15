@@ -11,8 +11,8 @@ require (
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/maximhq/bifrost/core v1.7.15
 	github.com/open-policy-agent/opa v1.23.2
-	github.com/rossoctl/accountant v0.20.0
-	github.com/rossoctl/accountant/metrics v0.20.0
+	github.com/rossoctl/accountant v0.21.0
+	github.com/rossoctl/accountant/metrics v0.21.0
 	github.com/rossoctl/context-guru v0.7.19
 	github.com/spiffe/go-spiffe/v2 v2.10.0
 	github.com/tidwall/gjson v1.21.3
@@ -37,8 +37,8 @@ require (
 require (
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
-	github.com/rossoctl/accountant/events v0.20.0 // indirect
-	github.com/rossoctl/accountant/host v0.20.0 // indirect
+	github.com/rossoctl/accountant/events v0.21.0 // indirect
+	github.com/rossoctl/accountant/host v0.21.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 )

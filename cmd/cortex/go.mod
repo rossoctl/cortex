@@ -136,10 +136,10 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/rossoctl/accountant v0.20.0 // indirect
-	github.com/rossoctl/accountant/events v0.20.0 // indirect
-	github.com/rossoctl/accountant/host v0.20.0 // indirect
-	github.com/rossoctl/accountant/metrics v0.20.0 // indirect
+	github.com/rossoctl/accountant v0.21.0 // indirect
+	github.com/rossoctl/accountant/events v0.21.0 // indirect
+	github.com/rossoctl/accountant/host v0.21.0 // indirect
+	github.com/rossoctl/accountant/metrics v0.21.0 // indirect
 	github.com/rossoctl/context-guru v0.7.19 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
