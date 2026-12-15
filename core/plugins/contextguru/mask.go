@@ -17,20 +17,13 @@ import (
 // Track B): an HMAC-SHA256 over the held auth slots, each value as `name\x00value`, sorted and
 // joined with `\x01`, truncated to 16 bytes, hex, with the values hashed in their masked form
 // (credmask.Mask, a bijection). Only Cortex's own INPUT SELECTION stays here, by design: which
-// auth slots are held (authHeaderNames), and the rule that the id is "" only when the request
-// carries no auth header at all. Cortex pings with the caller's own credential, so it keeps an id
+// auth slots are held (authSlots, the same filter the dispatcher holds on), and the rule that
+// the id is "" only when the request carries no auth header at all. Cortex pings with the caller's own credential, so it keeps an id
 // even for a server-held route — unlike the proxy host, which drops the id (Cred "") for a
 // server-held key. credmask.ID is pure ("" on an empty set) and imposes no choice; see its doc
 // comment. The masked copies are zeroed after. The id is never logged or stored by this plugin.
 func credID(hdr http.Header) string {
-	var held []credmask.HeldHeader
-	for _, name := range authHeaderNames {
-		for _, v := range hdr.Values(name) {
-			b := []byte(v)
-			credmask.Mask(b)
-			held = append(held, credmask.HeldHeader{Name: name, Val: b})
-		}
-	}
+	held := credmask.MaskHeaders(authSlots(hdr))
 	defer credmask.ZeroHeaders(held)
 	return credmask.ID(held)
 }

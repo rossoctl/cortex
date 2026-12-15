@@ -30,7 +30,7 @@ import (
 //     its last use (the engine proxy's IncomingRefTTL), and all of them at Shutdown.
 //   - On Anthropic the summarizer asks through a components.PrefixAsker: one question appended
 //     to the previous turn's FORWARDED body, so the provider's prompt cache serves the whole
-//     transcript. The plugin keeps that body in a sentStash.
+//     transcript. The plugin keeps that body in a bodystash.Stash.
 //   - Each call is reported to the request it was made for as a KindSpend op, as cgModel does
 //     for the OpenAI path (meteredDispatcher) — except a call the keeper already books on a ping
 //     row, which neither reports (rossoctl/cortex#2199).
