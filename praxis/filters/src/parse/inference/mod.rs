@@ -24,6 +24,7 @@ use http::HeaderMap;
 use serde_json::value::RawValue;
 
 use crate::parse::decode::decode_request_body;
+use crate::parse::inference::gojson::Raw;
 use crate::parse::model::{InferenceExtension, InferenceThinking, InferenceToolCall};
 use crate::parse::sse::normalize_sse;
 use dialect::{Dialect, dialect_for};
@@ -208,12 +209,12 @@ fn fold_response_frame(
 }
 
 /// Reports whether a field was sent with a value: not absent, not null.
-pub(crate) fn json_present(raw: Option<&RawValue>) -> bool {
+pub(crate) fn json_present(raw: Option<&Raw>) -> bool {
     raw.is_some_and(|r| !gojson::is_null(r))
 }
 
 /// The wire size of a content value, in the original bytes. 0 for absent and null.
-pub(crate) fn content_bytes(raw: Option<&RawValue>, body: &LossyBody) -> i64 {
+pub(crate) fn content_bytes(raw: Option<&Raw>, body: &LossyBody) -> i64 {
     match raw {
         Some(r) if !gojson::is_null(r) => body.raw_len(r.get()) as i64,
         _ => 0,
@@ -221,7 +222,7 @@ pub(crate) fn content_bytes(raw: Option<&RawValue>, body: &LossyBody) -> i64 {
 }
 
 /// A JSON string's value, or the raw JSON text of any other value. "" when absent or null.
-pub(crate) fn raw_text(raw: Option<&RawValue>) -> String {
+pub(crate) fn raw_text(raw: Option<&Raw>) -> String {
     let Some(r) = raw.filter(|_| json_present(raw)) else {
         return String::new();
     };
@@ -233,7 +234,7 @@ pub(crate) fn raw_text(raw: Option<&RawValue>) -> String {
 
 /// The text of a content value: a string, or the text parts of an array
 /// joined with newlines. "" when absent, null, or with no text part.
-pub(crate) fn flatten_content(raw: Option<&RawValue>) -> String {
+pub(crate) fn flatten_content(raw: Option<&Raw>) -> String {
     let Some(r) = raw.filter(|_| json_present(raw)) else {
         return String::new();
     };
@@ -267,7 +268,11 @@ pub(crate) fn flatten_content(raw: Option<&RawValue>) -> String {
 }
 
 /// A tool's JSON schema as it arrived when it is an object, else nothing.
-pub(crate) fn schema_object(raw: Option<&RawValue>) -> Option<Box<RawValue>> {
+///
+/// shortcut: the record writes the schema through serde_json's `RawValue`, which
+/// refuses an object whose first key is `$serde_json::private::RawValue`, so a schema
+/// holding one is left out where Go keeps it.
+pub(crate) fn schema_object(raw: Option<&Raw>) -> Option<Box<RawValue>> {
     raw.filter(|r| r.get().starts_with('{'))
-        .map(RawValue::to_owned)
+        .and_then(|r| RawValue::from_string(r.get().to_owned()).ok())
 }
