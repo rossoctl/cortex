@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -87,12 +88,11 @@ func TestKeepAliveHoldKeepsTheUpstreamBasePath(t *testing.T) {
 		invokeReq(p, pctx)
 		p.OnFinish(t.Context(), pctx)
 	}
-	p.disp.mu.Lock()
 	var refs []dispatch.Ref
-	for r := range p.disp.held {
+	p.disp.held.Range(func(r dispatch.Ref, _ heldTarget, _ []credmask.HeldHeader) bool {
 		refs = append(refs, r)
-	}
-	p.disp.mu.Unlock()
+		return true
+	})
 	if len(refs) != 1 {
 		t.Fatalf("held refs = %d, want 1", len(refs))
 	}

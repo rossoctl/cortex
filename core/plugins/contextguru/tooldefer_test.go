@@ -475,9 +475,7 @@ func TestStartProbeGatesOnAnyKnownRate(t *testing.T) {
 
 			p.startProbe(pctx, key)
 
-			p.holds.d.mu.Lock()
-			got := len(p.holds.d.held)
-			p.holds.d.mu.Unlock()
+			got := p.holds.d.held.Len()
 			if got != tc.want {
 				t.Fatalf("startProbe held %d credentials, want %d", got, tc.want)
 			}

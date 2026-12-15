@@ -3,9 +3,7 @@ package contextguru
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rossoctl/context-guru/credmask"
@@ -24,8 +22,9 @@ var authHeaderNames = []string{"Authorization", "x-api-key", "x-goog-api-key"}
 // request carried when it left Cortex's pipeline — after any token-exchange or
 // credential-injection plugin ran — because OnFinish reads pctx.Headers then.
 //
-// Lock order: hold and Release run under the keeper's lock and take d.mu; Do runs outside the
-// keeper's lock and takes only d.mu. Nothing here calls back into the keeper.
+// Lock order: hold and Release run under the keeper's lock and take only the table's leaf lock
+// (dispatchhost.HeldTable); Do runs outside the keeper's lock. Nothing here calls back into the
+// keeper.
 type cortexDispatcher struct {
 	client *http.Client
 	// rates resolves pricing.Resolver on every call: SetPricingResolver may run after Configure,
@@ -34,19 +33,13 @@ type cortexDispatcher struct {
 	// sentinel is the plugin's per-process sentinel value, set on every ping so that one which
 	// ever transits this proxy is recognised as the plugin's own call (ContextGuru.selfCall).
 	sentinel string
-	// now is the clock the incoming-ref idle TTL reads (incomingHolder). A test reassigns it to
-	// drive expiry; production leaves it at time.Now.
+	// now is the clock the incoming-ref idle TTL reads. A test reassigns it to drive expiry;
+	// production leaves it at time.Now.
 	now func() time.Time
-
-	mu   sync.Mutex
-	next uint64
-	held map[dispatch.Ref]heldTarget
-	// incomingHolder indexes the per-request incoming-model refs (credHolds) by their dedup key and
-	// owns their idle-TTL expiry. The generic hold-with-TTL mechanism lives in dispatchhost so this
-	// plugin shares it with the proxy (accountant#150 Track B). Its values are the Refs whose
-	// targets stay in held; a keep-alive hold (holdAt, dedupKey "") is not indexed here -- the
-	// keeper releases those itself. Touched only under d.mu, so the holder needs no lock of its own.
-	incomingHolder *dispatchhost.IdleHolder[string, dispatch.Ref]
+	// held is the Ref table: per Ref the upstream and the masked credential, with the custody
+	// rules (zero on release, an idle TTL for an incoming ref refreshed on incoming AND Do, a clone
+	// for each send) shared with the proxy (dispatchhost.HeldTable, accountant#150 Track B).
+	held *dispatchhost.HeldTable[heldTarget]
 }
 
 type heldTarget struct {
@@ -54,12 +47,6 @@ type heldTarget struct {
 	// basePath is the upstream's path prefix before the provider's API path ("/anthropic" for
 	// "/anthropic/v1/messages"), "" when there is none. Do puts it before a library path.
 	basePath string
-	auth     []credmask.HeldHeader
-	// dedupKey is set only for an incoming-model ref (incoming): it groups refs by (base,
-	// credential) and is the key into incomingHolder, which owns the ref's last-use clock and its
-	// incomingHoldTTL expiry. "" marks a keep-alive hold the keeper releases itself; Do does not
-	// refresh the holder for one.
-	dedupKey string
 	// authBeta is the oauth-* subset of the request's own Anthropic-Beta header
 	// (tooldefer.AuthBetas), held alongside the credential so Do can set it on a call this
 	// dispatcher makes on that credential's behalf. cheapmodel.Anthropic's own headers
@@ -77,11 +64,10 @@ type heldTarget struct {
 func newCortexDispatcher(c *http.Client) *cortexDispatcher {
 	cc := *c
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	d := &cortexDispatcher{client: &cc, now: time.Now, held: map[dispatch.Ref]heldTarget{}}
-	// The holder reads d.now() on each call, so a test that reassigns d.now after construction is
-	// honored. The whole hold/send/sweep path runs under d.mu, so the holder needs no lock of its own.
-	d.incomingHolder = dispatchhost.NewIdleHolder[string, dispatch.Ref](incomingHoldTTL,
-		func() time.Time { return d.now() })
+	d := &cortexDispatcher{client: &cc, now: time.Now}
+	// The table reads d.now() on each call, so a test that reassigns d.now after construction is
+	// honored.
+	d.held = dispatchhost.NewHeldTable[heldTarget]("cortex:", incomingHoldTTL, func() time.Time { return d.now() })
 	return d
 }
 
@@ -120,47 +106,29 @@ func (d *cortexDispatcher) hold(scheme, host string, reqHeaders http.Header) dis
 }
 
 // holdAt is hold with the upstream's base path (see basePathOf). It is the keep-alive hold path:
-// the keeper releases the Ref it gets back, so the entry carries no dedup key and is not indexed in
-// incomingHolder.
+// the keeper releases the Ref it gets back, so the table gives it no idle TTL.
 func (d *cortexDispatcher) holdAt(scheme, host, basePath string, reqHeaders http.Header) dispatch.Ref {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.issueLocked(scheme, host, basePath, reqHeaders, "")
+	return d.held.Hold(newHeldTarget(scheme, host, basePath, reqHeaders), credmask.MaskHeaders(authSlots(reqHeaders)))
 }
 
 // incoming resolves the Ref for a per-request incoming-model call on the caller's own endpoint and
 // credential (anthropicIncoming). Two calls for the same (scheme, host, basePath, credential) share
-// one Ref and one last-use clock via incomingHolder, and an idle one expires after incomingHoldTTL:
-// checked here, in Do (both touch the ref directly), and by sweepIncoming on the hold sweep's
-// timer. The holder is the generic dispatchhost.IdleHolder, shared with the proxy (accountant#150
-// Track B); adopting it is also why a long detached call no longer loses its credential mid-flight,
-// because Do refreshes the ref's last-use too, not only the hold that first took it.
+// one Ref, and an idle one expires after incomingHoldTTL. The table refreshes its last-use here and
+// in Do, so a long detached call does not lose its credential partway through.
 func (d *cortexDispatcher) incoming(scheme, host, basePath string, reqHeaders http.Header) dispatch.Ref {
 	key := dispatchhost.DedupKey(dedupBase(scheme, host, basePath), authSlots(reqHeaders))
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if ref, ok := d.incomingHolder.Get(key, d.releaseLocked); ok {
-		return ref
-	}
-	ref := d.issueLocked(scheme, host, basePath, reqHeaders, key)
-	d.incomingHolder.Put(key, ref)
-	return ref
+	return d.held.Incoming(key, func() (heldTarget, []credmask.HeldHeader) {
+		return newHeldTarget(scheme, host, basePath, reqHeaders), credmask.MaskHeaders(authSlots(reqHeaders))
+	})
 }
 
-// issueLocked masks the request's credential (authHeaderNames only) and holds it under a new Ref.
-// dedupKey "" is a keep-alive hold the keeper releases; a non-empty one marks an incoming-model ref
-// (incoming). Runs under d.mu.
-func (d *cortexDispatcher) issueLocked(scheme, host, basePath string, reqHeaders http.Header, dedupKey string) dispatch.Ref {
-	auth := credmask.MaskHeaders(authSlots(reqHeaders))
-	authBeta := tooldefer.AuthBetas(reqHeaders.Values("Anthropic-Beta"))
+// newHeldTarget is the upstream a Ref sends to, plus the request's oauth-* Anthropic-Beta.
+func newHeldTarget(scheme, host, basePath string, reqHeaders http.Header) heldTarget {
 	if scheme == "" {
 		scheme = "https"
 	}
-	d.next++
-	ref := dispatch.Ref("cortex:" + strconv.FormatUint(d.next, 10))
-	d.held[ref] = heldTarget{scheme: scheme, host: host, basePath: basePath, auth: auth,
-		authBeta: authBeta, dedupKey: dedupKey}
-	return ref
+	return heldTarget{scheme: scheme, host: host, basePath: basePath,
+		authBeta: tooldefer.AuthBetas(reqHeaders.Values("Anthropic-Beta"))}
 }
 
 // dedupBase is the destination part of an incoming ref's dedup key: scheme, host and base path,
@@ -189,70 +157,13 @@ func (d *cortexDispatcher) Close() {
 }
 
 // Release runs under the keeper's lock: zeroize and forget, nothing else.
-func (d *cortexDispatcher) Release(ref dispatch.Ref) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.releaseLocked(ref)
-}
-
-// releaseLocked zeroizes and forgets what ref held. Safe on an unknown Ref. Runs under d.mu; it is
-// also incomingHolder's onEvict, so an expired or swept incoming ref frees its credential.
-func (d *cortexDispatcher) releaseLocked(ref dispatch.Ref) {
-	if h, ok := d.held[ref]; ok {
-		credmask.ZeroHeaders(h.auth)
-		delete(d.held, ref)
-	}
-}
-
-// sweepIncoming drops every incoming ref idle past incomingHoldTTL as of now, releasing its
-// credential. The hold sweep's timer (credHolds.startSweep) drives it, so a ref nothing asks about
-// again is freed without waiting for a later request.
-func (d *cortexDispatcher) sweepIncoming(now time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.incomingHolder.Sweep(now, d.releaseLocked)
-}
-
-// releaseAllIncoming releases every incoming ref and resets the holder. Shutdown calls it: on a
-// hot-reload this dispatcher is the old instance, which must hold no caller credential. Keep-alive
-// holds (dedupKey "") are the keeper's to release and are left alone.
-func (d *cortexDispatcher) releaseAllIncoming() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for ref, h := range d.held {
-		if h.dedupKey != "" {
-			credmask.ZeroHeaders(h.auth)
-			delete(d.held, ref)
-		}
-	}
-	d.incomingHolder = dispatchhost.NewIdleHolder[string, dispatch.Ref](incomingHoldTTL,
-		func() time.Time { return d.now() })
-}
+func (d *cortexDispatcher) Release(ref dispatch.Ref) { d.held.Release(ref) }
 
 // Do sends one request on a private copy of the held credential, so a Release while it is on the
-// wire zeroizes the held bytes without touching the ones being sent.
+// wire zeroizes the held bytes without touching the ones being sent. For an incoming ref the
+// Lookup counts as use (see incoming).
 func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
-	d.mu.Lock()
-	h, ok := d.held[req.Ref]
-	if ok && h.dedupKey != "" {
-		// A Do counts as use too: without this a long detached call could get ErrNotHeld partway
-		// through, once the last hold was more than incomingHoldTTL ago. Get refreshes a live ref's
-		// last-use and evicts an idle one (releasing its target), so an expired ref falls through to
-		// ErrNotHeld below. This refresh-on-Do is the drift fix accountant#150 Track B2 gains by
-		// adopting dispatchhost.IdleHolder: before, only the hold that first took the credential
-		// refreshed its TTL, so a long call could outlive its hold.
-		if _, live := d.incomingHolder.Get(h.dedupKey, d.releaseLocked); !live {
-			ok = false
-		}
-	}
-	var auth []credmask.HeldHeader
-	if ok {
-		auth = make([]credmask.HeldHeader, len(h.auth))
-		for i, a := range h.auth {
-			auth[i] = a.Clone()
-		}
-	}
-	d.mu.Unlock()
+	h, auth, ok := d.held.Lookup(req.Ref)
 	defer credmask.ZeroHeaders(auth)
 	if !ok || h.host == "" {
 		return dispatch.Response{}, dispatch.ErrNotHeld

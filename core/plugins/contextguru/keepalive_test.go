@@ -15,6 +15,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
 	cgconfig "github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -31,11 +32,17 @@ func finishedPctx(status int, role pipeline.AgentRole) *pipeline.Context {
 	return p
 }
 
-// heldCount reads the dispatcher's holds under its lock.
-func heldCount(p *ContextGuru) int {
-	p.disp.mu.Lock()
-	defer p.disp.mu.Unlock()
-	return len(p.disp.held)
+// heldCount is how many Refs the dispatcher holds.
+func heldCount(p *ContextGuru) int { return p.disp.held.Len() }
+
+// isHeld reports whether d's table still holds ref.
+func isHeld(d *cortexDispatcher, ref dispatch.Ref) bool {
+	found := false
+	d.held.Range(func(r dispatch.Ref, _ heldTarget, _ []credmask.HeldHeader) bool {
+		found = r == ref
+		return !found
+	})
+	return found
 }
 
 // keepAliveTestConfig turns keep-alive on with the prefix floor out of the way, through

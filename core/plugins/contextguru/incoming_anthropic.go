@@ -48,8 +48,8 @@ const incomingHoldTTL = 2 * time.Hour
 const holdSweepInterval = 10 * time.Minute
 
 // credHolds drives the periodic sweep of the dispatcher's incoming-model holds. The dedup-by-
-// credential and the idle-TTL expiry themselves live in cortexDispatcher.incomingHolder (the
-// generic dispatchhost.IdleHolder, accountant#150 Track B); this type owns only the sweep
+// credential and the idle-TTL expiry themselves live in the dispatcher's table (the generic
+// dispatchhost.HeldTable, accountant#150 Track B); this type owns only the sweep
 // goroutine's lifecycle, so a hold idle past incomingHoldTTL is released on a timer even with no
 // later request. One per plugin instance.
 type credHolds struct {
@@ -71,7 +71,7 @@ func newCredHolds(d *cortexDispatcher) *credHolds {
 func (h *credHolds) startSweep() {
 	h.sweepStop = make(chan struct{})
 	h.sweepDone = make(chan struct{})
-	h.d.sweepIncoming(time.Now())
+	h.d.held.Sweep(time.Now())
 	go func() {
 		defer close(h.sweepDone)
 		t := time.NewTicker(holdSweepInterval)
@@ -79,7 +79,7 @@ func (h *credHolds) startSweep() {
 		for {
 			select {
 			case <-t.C:
-				h.d.sweepIncoming(time.Now())
+				h.d.held.Sweep(time.Now())
 			case <-h.sweepStop:
 				return
 			}
@@ -101,7 +101,7 @@ func (h *credHolds) stopSweep() {
 
 // hold returns the Ref for this request's endpoint and credential, deduped: a session holds one
 // copy of its key however many requests it makes. The dedup and the idle-TTL expiry are the
-// dispatcher's incomingHolder (dispatchhost.IdleHolder); the TTL refreshes on this hold AND on
+// dispatcher's table (dispatchhost.HeldTable); the TTL refreshes on this hold AND on
 // every Do that uses the ref, so a long detached call does not lose its credential mid-flight
 // (accountant#150 Track B2, a drift fix Cortex gains with the shared holder).
 func (h *credHolds) hold(pctx *pipeline.Context) dispatch.Ref {
@@ -111,7 +111,7 @@ func (h *credHolds) hold(pctx *pipeline.Context) dispatch.Ref {
 // releaseAll releases every incoming-model hold at Shutdown: on a hot-reload this instance is the
 // old one, which must hold no caller credential.
 func (h *credHolds) releaseAll() {
-	h.d.releaseAllIncoming()
+	h.d.held.ReleaseIncoming()
 }
 
 // anthropicIncoming returns the agent's own model for an Anthropic request. ok is false when the

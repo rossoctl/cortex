@@ -188,16 +188,12 @@ func TestShutdownReleasesEveryHeldRef(t *testing.T) {
 				MaxUSDPerPing: 0.25, MinPrefixTokens: 20000},
 			Header: hdr, Hold: func() dispatch.Ref { return d.hold("https", "api.anthropic.com", hdr) }})
 	}
-	d.mu.Lock()
-	held := len(d.held)
-	d.mu.Unlock()
+	held := d.held.Len()
 	if held != 2 {
 		t.Fatalf("held %d credentials for two tracked sessions, want 2", held)
 	}
 	k.Shutdown()
-	d.mu.Lock()
-	held = len(d.held)
-	d.mu.Unlock()
+	held = d.held.Len()
 	if held != 0 {
 		t.Fatalf("after Shutdown the plugin still holds %d credentials", held)
 	}

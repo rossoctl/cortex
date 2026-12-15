@@ -1024,8 +1024,8 @@ func TestModelsForBuildsNeitherModelUnderObserve(t *testing.T) {
 			if grab.out.Incoming != nil {
 				t.Error("modelsFor built an incoming model under observe")
 			}
-			if p.holds != nil && len(p.holds.d.held) != 0 {
-				t.Errorf("observe took %d credential hold(s), want 0", len(p.holds.d.held))
+			if p.holds != nil && p.holds.d.held.Len() != 0 {
+				t.Errorf("observe took %d credential hold(s), want 0", p.holds.d.held.Len())
 			}
 		})
 	}

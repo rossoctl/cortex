@@ -17,6 +17,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -64,8 +65,8 @@ func TestResponsesRequestGetsNoIncomingModel(t *testing.T) {
 
 // One hold per credential, reused across requests, released once idle past the TTL. The
 // summarizer's call is detached, so the hold must outlive the request that made it. The dedup and
-// the idle-TTL expiry live in the dispatcher's incomingHolder (dispatchhost.IdleHolder) now, so a
-// reused hold refreshes its last-use and the periodic sweep (sweepIncoming) is what releases an
+// the idle-TTL expiry live in the dispatcher's table (dispatchhost.HeldTable) now, so a
+// reused hold refreshes its last-use and the periodic sweep (held.Sweep) is what releases an
 // idle one -- not a sweep-all on every hold, as the old hand-rolled map did.
 func TestCredHoldsReuseAndExpire(t *testing.T) {
 	d := newCortexDispatcher(newPingClient(false))
@@ -85,13 +86,13 @@ func TestCredHoldsReuseAndExpire(t *testing.T) {
 	}
 	// a was last used at now-1m; once the clock passes its TTL the sweep releases it.
 	now = now.Add(incomingHoldTTL + 2*time.Minute)
-	d.sweepIncoming(now)
-	if _, held := d.held[a]; held {
+	d.held.Sweep(now)
+	if isHeld(d, a) {
 		t.Fatal("hold idle past the TTL was not released by the sweep")
 	}
 	h.releaseAll()
-	if len(d.held) != 0 {
-		t.Fatalf("releaseAll left %d holds", len(d.held))
+	if n := d.held.Len(); n != 0 {
+		t.Fatalf("releaseAll left %d holds", n)
 	}
 }
 
@@ -101,14 +102,41 @@ func TestShutdownReleasesIncomingHolds(t *testing.T) {
 	if _, ok := p.anthropicIncoming(anthropicPctx("gw", pipeline.AgentRoleMain)); !ok {
 		t.Fatal("no incoming model")
 	}
-	if len(p.holds.d.held) != 1 {
-		t.Fatalf("held = %d, want 1", len(p.holds.d.held))
+	if n := p.holds.d.held.Len(); n != 1 {
+		t.Fatalf("held = %d, want 1", n)
 	}
 	if err := p.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.holds.d.held) != 0 {
-		t.Fatalf("Shutdown left %d holds", len(p.holds.d.held))
+	if n := p.holds.d.held.Len(); n != 0 {
+		t.Fatalf("Shutdown left %d holds", n)
+	}
+}
+
+// A Do on an incoming ref counts as use (item 2 of cortex#2245 part 2): a detached call that keeps
+// calling Do past incomingHoldTTL since the hold that took the credential must not lose it to the
+// sweep. Before the shared table, only the hold refreshed the TTL.
+func TestDoRefreshesTheIncomingHold(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	d := newCortexDispatcher(newPingClient(false))
+	now := time.Unix(1_700_000_000, 0)
+	d.now = func() time.Time { return now }
+	pctx := anthropicPctx(stripScheme(srv.URL), pipeline.AgentRoleMain)
+	pctx.Scheme = "http"
+	ref := newCredHolds(d).hold(pctx)
+
+	now = now.Add(incomingHoldTTL - time.Minute)
+	if _, err := d.Do(context.Background(), dispatch.Request{Ref: ref, Method: http.MethodPost,
+		Path: "/v1/messages", Body: []byte("{}")}); err != nil {
+		t.Fatalf("Do inside the TTL: %v", err)
+	}
+	now = now.Add(2 * time.Minute) // past the TTL since the hold, inside it since the Do
+	d.held.Sweep(now)
+	if !isHeld(d, ref) {
+		t.Fatal("the sweep released a ref a Do used inside the TTL: Do did not refresh the hold")
 	}
 }
 
@@ -123,7 +151,7 @@ func TestStartSweepReleasesAlreadyExpiredHoldWithNoRequest(t *testing.T) {
 	past := time.Now().Add(-incomingHoldTTL - time.Minute)
 	d.now = func() time.Time { return past }
 	ref := h.hold(pctx)
-	if _, held := d.held[ref]; !held {
+	if !isHeld(d, ref) {
 		t.Fatal("hold not recorded")
 	}
 	// The hold was taken in the past; from now on it is idle past its TTL.
@@ -134,7 +162,7 @@ func TestStartSweepReleasesAlreadyExpiredHoldWithNoRequest(t *testing.T) {
 	h.startSweep()
 	defer h.stopSweep()
 
-	if _, held := d.held[ref]; held {
+	if isHeld(d, ref) {
 		t.Fatal("startSweep did not release the already-expired hold on the dispatcher, with no request")
 	}
 }
