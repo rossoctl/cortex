@@ -516,9 +516,15 @@ func TestPortableOwnDir_OnlyThisDirectorysOwnInstance(t *testing.T) {
 // directory's .cortex-portable for its own Cortex (#2474).
 func TestPortableExportListFolder(t *testing.T) {
 	prevReq, prevOwn, prevInstall, prevResolved := portableReq, portableOwnDir, portableBorrowedInstall, portableResolved
+	prevNamed := exportNamedEndpoint
 	t.Cleanup(func() {
 		portableReq, portableOwnDir, portableBorrowedInstall, portableResolved = prevReq, prevOwn, prevInstall, prevResolved
+		exportNamedEndpoint = prevNamed
 	})
+	// runExportContent sets exportNamedEndpoint for its run and leaves it set, so an
+	// export-content test with --endpoint that ran earlier in this process would make
+	// every case below report the install's wording.
+	exportNamedEndpoint = false
 	own := func(ok bool) func() (portable.Paths, bool) {
 		return func() (portable.Paths, bool) { return portable.Paths{}, ok }
 	}

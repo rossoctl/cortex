@@ -31,6 +31,10 @@ import (
 // __CFBundleIdentifier. The block tests both, so it exports the variable for Bob alone:
 // not for a terminal, and not for another VS Code fork resolving its own environment.
 //
+// A Bob started from a terminal with bobide skips that shell and takes the terminal's
+// environment, which the guard keeps the variable out of. bobideBlock covers that
+// start: a bobide function that passes the variable to that one command.
+//
 // macOS only. The bundle id is a LaunchServices variable, and off macOS the existing
 // route — the system trust store, which http.systemCertificates=true reads — is the one
 // that works, so writing false there would break it.
@@ -50,6 +54,15 @@ const (
 	// own block in a file that holds both.
 	bobLaunchMarkerStart = "# >>> cortex agentop (bob) >>>"
 	bobLaunchMarkerEnd   = "# <<< cortex agentop (bob) <<<"
+
+	// The bobide block's markers. Its own block, not new lines in the CA-trust block:
+	// that block's text is frozen (#2315), because enable, status, disable and
+	// uninstall match it byte for byte, so a new line in it would make every block
+	// already written read as edited by hand. "(bobide)" neither contains nor is
+	// contained by "(bob)" or "(bobshell)", so each Contains check still sees only
+	// its own block.
+	bobideMarkerStart = "# >>> cortex agentop (bobide) >>>"
+	bobideMarkerEnd   = "# <<< cortex agentop (bobide) <<<"
 
 	// bobStateRel records whether enable added http.systemCertificates, so disable
 	// removes only a value agentop wrote. A false the user set themselves is
@@ -78,6 +91,30 @@ if [ "$VSCODE_RESOLVING_ENVIRONMENT" = 1 ] && [ "$__CFBundleIdentifier" = ` + bo
   export ` + envCACerts + `=` + shellQuote(caPath) + `
 fi
 ` + bobLaunchMarkerEnd + "\n"
+}
+
+// bobideBlock is the second block enable writes beside the CA-trust block, for a Bob
+// started from a terminal.
+//
+// bobide is VS Code's `code` launcher under Bob's name. It starts Bob with the
+// terminal's environment and sets VSCODE_CLI=1, and Bob then skips the login-shell
+// run that the CA-trust block rides on, so that block never runs. The terminal does
+// not have the variable either: the block's guard is false there, by design. This
+// function gives the variable to the one bobide command, so the terminal and the
+// other programs started from it still do not get it.
+//
+// Built the way bobLaunchBlock is, for the same reasons: its own leading newline, the
+// CA path from the config, and disable matching the whole text. "command bobide" is
+// the bobide on PATH, not this function, and the assignment before it reaches that
+// command only. Like bob(), it is written whether or not bobide is installed: with
+// none on PATH, typing it fails the way it fails without the function.
+func bobideBlock(caPath string) string {
+	return "\n" + bobideMarkerStart + `
+# Typing "bobide" opens IBM Bob with Cortex's CA, so it trusts Cortex.
+bobide() {
+  ` + envCACerts + `=` + shellQuote(caPath) + ` command bobide "$@"
+}
+` + bobideMarkerEnd + "\n"
 }
 
 // bobLaunch is what enable, disable and status need to know about the launch
@@ -132,12 +169,13 @@ func resolveBobLaunch(home, shell string) bobLaunch {
 	return l
 }
 
-// bobRCBlockState is what the rc file holds of the block: how many exact copies, and
-// whether the markers appear without an exact copy (edited, or written for another
-// CA path).
-func bobRCBlockState(content, block string) (copies int, edited bool) {
+// bobRCBlockState is what the rc file holds of a block: how many exact copies, and
+// whether its start marker appears without an exact copy (edited, or written for
+// another CA path). marker is the block's own start marker: bobLaunchMarkerStart or
+// bobideMarkerStart.
+func bobRCBlockState(content, block, marker string) (copies int, edited bool) {
 	copies = strings.Count(content, block)
-	return copies, copies == 0 && strings.Contains(content, bobLaunchMarkerStart)
+	return copies, copies == 0 && strings.Contains(content, marker)
 }
 
 // bobSysCertsWanted reports whether enable should add http.systemCertificates=false.
@@ -315,7 +353,7 @@ func bobLaunchCheck(l bobLaunch, caPath string, doc map[string]any) (ok bool, pr
 			fail(fmt.Sprintf("cannot read %s: %v", rc, err))
 			break
 		}
-		switch copies, edited := bobRCBlockState(string(b), bobLaunchBlock(caPath)); {
+		switch copies, edited := bobRCBlockState(string(b), bobLaunchBlock(caPath), bobLaunchMarkerStart); {
 		case copies > 0:
 			blockOK = true
 		case edited:
@@ -325,4 +363,34 @@ func bobLaunchCheck(l bobLaunch, caPath string, doc map[string]any) (ok bool, pr
 		}
 	}
 	return sysOK && blockOK, problems
+}
+
+// bobideCheck is status's read of the bobide block, from the file alone: present
+// reports an exact copy, and finding is what to tell the user when there is none.
+//
+// Deliberately NOT part of bobLaunchCheck. That check decides Bob's verdict, which
+// `configure status`, `configure all` and uninstall share, and a Bob started from the
+// Dock is read with or without this block. So a missing block is a finding with
+// its remedy, never a reason to call Bob unconfigured: every user whose enable
+// predates the block would otherwise see Bob drop to partly configured.
+//
+// Silent when the rc file cannot be looked at: bobLaunchCheck has already said so.
+func bobideCheck(l bobLaunch, caPath string) (present bool, finding string) {
+	if l.rcReadErr != nil || l.rcErr != nil || l.rcPath == "" {
+		return false, ""
+	}
+	rc := tildePath(l.home, l.rcPath)
+	b, err := os.ReadFile(l.rcPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, ""
+	}
+	switch copies, edited := bobRCBlockState(string(b), bobideBlock(caPath), bobideMarkerStart); {
+	case copies > 0:
+		return true, ""
+	case edited:
+		return false, fmt.Sprintf("%s has a cortex bobide block that is not the one cortex writes", rc)
+	default:
+		return false, fmt.Sprintf("the bobide() function is not in %s, so a Bob started with \"bobide\"\n"+
+			"    does not trust Cortex's CA — run `cortex configure bob enable` to add it", rc)
+	}
 }

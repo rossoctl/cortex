@@ -15,9 +15,10 @@ adds Bob tasks from before Cortex.
    skips the editor half and exits 1. Off macOS, `enable` also prints how to add
    the CA to the system trust store. That step needs `sudo`, so run it yourself
    before you restart Bob.
-2. Restart the editor. On macOS, quit IBM Bob and reopen it from the Dock or
-   Spotlight. A Bob that starts from a terminal takes that terminal's environment
-   and does not read the CA block.
+2. Restart the editor. On macOS, quit IBM Bob. Then reopen it from the Dock or
+   Spotlight, or run `bobide` in a new terminal. A terminal that was open before
+   `enable` does not have the `bobide` function, so a Bob started from it does
+   not trust Cortex's CA.
 3. Open a new terminal and run `bob`. A terminal that was open before `enable`
    does not have the function.
 4. Check: run `cortex observe`, send one prompt, and see a row for Bob.
@@ -101,7 +102,12 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
 - **`disable` declines a block "edited since it was written".** Remove the block
   by hand. See [Typing `bob` instead of `cortex exec -- bob`](#typing-bob-instead-of-cortex-exec----bob-the-shell-half-of-cortex-configure-bob).
 - **Bob's traffic passes through unread.** Quit Bob and reopen it from the Dock or
-  Spotlight, and check the rc file that your login shell reads. See
+  Spotlight, or with `bobide` from a new terminal, and check the rc file that your
+  login shell reads. See
+  [Trusting Cortex's CA without the keychain (macOS)](#trusting-cortexs-ca-without-the-keychain-macos).
+- **A Bob started with `bobide` passes through unread.** Run `type bobide` in a new
+  terminal. It must say that `bobide` is a shell function. If it does not, run
+  `cortex configure bob enable`. See
   [Trusting Cortex's CA without the keychain (macOS)](#trusting-cortexs-ca-without-the-keychain-macos).
 - **A Bob extension fails on a host that only the keychain trusts.** That is the
   cost of `http.systemCertificates: false`. See
@@ -182,7 +188,7 @@ host's `fetch`, which is Node, and Node trusts `NODE_EXTRA_CA_CERTS` — but VS
 Code's proxy layer hands that `fetch` an explicit CA list (Node's bundled roots
 plus the keychain) whenever `http.systemCertificates` is on, and an explicit list
 *replaces* Node's default store, dropping `NODE_EXTRA_CA_CERTS` with it. So on
-macOS `enable` makes two changes, and neither touches the keychain:
+macOS `enable` makes three changes, and none of them touches the keychain:
 
 - **`"http.systemCertificates": false`**, which leaves `fetch` on Node's default
   store. `enable` adds it only when the key is absent, and records that it did in
@@ -211,16 +217,37 @@ macOS `enable` makes two changes, and neither touches the keychain:
   atomically, and removed by `disable` only when it is exactly what `enable`
   wrote. Any other shell, a dangling link, or a deeper chain gets the block
   printed to place yourself.
+- **A `bobide` function in the same file**, for a Bob started from a terminal.
+  Started with `bobide`, Bob does not run your login shell. It takes the
+  terminal's environment, and the block above keeps the variable out of a
+  terminal. The function gives `NODE_EXTRA_CA_CERTS` to that one `bobide`
+  command, so the terminal and the other programs in it still do not get it:
+
+  ```sh
+  # >>> cortex agentop (bobide) >>>
+  # Typing "bobide" opens IBM Bob with Cortex's CA, so it trusts Cortex.
+  bobide() {
+    NODE_EXTRA_CA_CERTS=/Users/you/.cortex/ca/ca.crt command bobide "$@"
+  }
+  # <<< cortex agentop (bobide) <<<
+  ```
+
+  It has its own markers, and the same file and rules as the block above.
+  `enable` writes it whether or not `bobide` is installed. An `enable` from an
+  older release wrote only the block above, so running `enable` again adds the
+  function and changes nothing else.
 
 A block in a file your login shell never reads fails silently — Bob just goes back
 to being passed through unread — so `enable` then starts your shell the way Bob
 does and says what it found. The usual miss is bash: its login shell reads
 `~/.bash_profile`, not `~/.bashrc`, and the fix is to source one from the other.
-`status` reports both changes from the files alone and runs nothing.
+`status` reports all three changes from the files alone and runs nothing. A
+missing or edited `bobide` function is a note with its fix, not a change to Bob's
+verdict, because a Bob started from the Dock or Spotlight is read without it.
 
-Quit Bob and reopen it from the Dock or Spotlight afterwards. A Bob started from a
-terminal (`bobide`) takes that terminal's environment instead and never runs the
-block.
+Quit Bob afterwards, and reopen it from the Dock or Spotlight, or with `bobide`
+from a new terminal. A Bob that is still running keeps the environment it started
+with, and a terminal that was open before `enable` does not have the function.
 
 The cost of `http.systemCertificates: false` is that Bob's extensions stop reading
 the keychain. Everything Cortex decrypts is unaffected — Cortex presents its own
