@@ -15,13 +15,13 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/mattn/go-runewidth v0.0.31
+	github.com/mattn/go-runewidth v0.0.33
 	github.com/muesli/termenv v0.16.0
 	github.com/rossoctl/cortex/core v0.0.0-00010101000000-000000000000
 	github.com/sigstore/sigstore-go v1.3.0
 	github.com/theupdateframework/go-tuf/v2 v2.4.2
-	golang.org/x/mod v0.43.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/mod v0.44.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
