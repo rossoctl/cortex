@@ -367,8 +367,9 @@ func deferEnvelopeOps(in, billed, pre []byte) []accountant.Operation {
 //   - The error body seen: Cortex shows up to 64 KiB of the refused answer
 //     (pipeline.ResendPeekLimit); the proxy reads 16 KiB (inband/loop.go:299). So
 //     tooldefer.RepairFromError and Retry's error body can see more bytes here.
-//   - RetryRefused skips the repair when r.Search is set (a search round). That case cannot
-//     happen here: this plugin defers on the Anthropic Messages wire only.
+//   - RetryRefused skips the repair when r.Search is set: the original declares context-guru's
+//     own search, on an OpenAI wire. That case cannot happen here: this plugin defers on
+//     Anthropic only (deferTools).
 //
 // It returns false at once for every request this plugin did not defer, which is most of them:
 // deferState is set only on a changed, deferred request (deferTools). But implementing Resender
