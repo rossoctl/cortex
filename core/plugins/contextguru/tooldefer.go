@@ -234,7 +234,7 @@ func (p *ContextGuru) deferTools(pctx *pipeline.Context, provider bschemas.Model
 // satisfies modelinfo.Pricer with no import of context-guru's internal modelinfo package, exactly
 // as the proxy's own h.opts.Prices does (proxy/tooldefer.go:389).
 //
-// It reads rates.For per tier directly, taking whichever tiers are Set, rather than calling
+// It reads every tier through tierPrice and keeps whichever are set, rather than calling
 // cortexDispatcher.Price -- that method requires Input, CacheRead AND Output all Set or it
 // reports the model entirely unpriced (dispatcher.go's own Price, "must be set" comment). That
 // all-three rule is right for a price the ceiling or the cost log will show as a number: a partial
@@ -242,34 +242,15 @@ func (p *ContextGuru) deferTools(pctx *pipeline.Context, provider bschemas.Model
 // whether deferral may run at all, the same question tooldefer.ProbeAllowed answers from any one
 // known rate (ok && !Price.Zero()). Reusing the strict Price here would make ProbeAllowed
 // unreachably strict -- its own ok would already have failed before Zero() got a chance to be
-// looser, silently keeping the old behavior under a new name. So this does its own tier reads.
+// looser, silently keeping the old behavior under a new name. Both share tierPrice for the reads.
 type probePricer struct {
 	rates func() pricing.Resolver
 	host  string
 }
 
 func (pp probePricer) Price(_ context.Context, model string) (dispatch.Price, bool) {
-	if pp.rates == nil || model == "" {
-		return dispatch.Price{}, false
-	}
-	res := pp.rates()
-	if res == nil {
-		return dispatch.Price{}, false
-	}
-	rates, _ := res.Resolve(pp.host, model, 0)
-	var out dispatch.Price
-	for _, t := range []struct {
-		tier pricing.Tier
-		dst  *float64
-	}{
-		{pricing.TierInput, &out.Input}, {pricing.TierCacheRead, &out.CacheRead},
-		{pricing.TierOutput, &out.Output}, {pricing.TierCacheWrite, &out.CacheWrite},
-	} {
-		if v, ok := rates.For(t.tier); ok {
-			*t.dst = v
-		}
-	}
-	return out, true
+	out, _, ok := tierPrice(pp.rates, pp.host, model, 0)
+	return out, ok
 }
 
 // startProbe runs the provider check in the background, on the request's own credential, through

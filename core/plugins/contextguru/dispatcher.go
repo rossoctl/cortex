@@ -293,34 +293,44 @@ func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 // exception — many tables (OpenAI's included) carry no separate cache-write rate, so an unset
 // CacheWrite falls back to the Input rate rather than making the whole ping unpriced.
 func (d *cortexDispatcher) Price(_ context.Context, endpoint, model string, promptTokens int64) (dispatch.Price, bool) {
-	if d.rates == nil || model == "" {
+	out, set, ok := tierPrice(d.rates, endpoint, model, int(promptTokens))
+	if !ok || !set.input || !set.cacheRead || !set.output {
 		return dispatch.Price{}, false
 	}
-	res := d.rates()
-	if res == nil {
-		return dispatch.Price{}, false
-	}
-	rates, _ := res.Resolve(endpoint, model, int(promptTokens))
-	var out dispatch.Price
-	for _, t := range []struct {
-		tier pricing.Tier
-		dst  *float64
-	}{
-		{pricing.TierInput, &out.Input},
-		{pricing.TierCacheRead, &out.CacheRead}, {pricing.TierOutput, &out.Output},
-	} {
-		v, ok := rates.For(t.tier)
-		if !ok {
-			return dispatch.Price{}, false
-		}
-		*t.dst = v
-	}
-	if v, ok := rates.For(pricing.TierCacheWrite); ok {
-		out.CacheWrite = v
-	} else {
+	if !set.cacheWrite {
 		out.CacheWrite = out.Input
 	}
 	return out, true
+}
+
+// tierSet says which of a model's four rates its price table sets.
+type tierSet struct{ input, cacheRead, output, cacheWrite bool }
+
+// tierPrice reads the model's four rates on endpoint, leaving an unset one at zero, and reports
+// which are set. ok is false only when there is no resolver or no model. Price and probePricer
+// share it and apply their own rule to the set tiers.
+func tierPrice(rates func() pricing.Resolver, endpoint, model string, promptTokens int) (dispatch.Price, tierSet, bool) {
+	if rates == nil || model == "" {
+		return dispatch.Price{}, tierSet{}, false
+	}
+	res := rates()
+	if res == nil {
+		return dispatch.Price{}, tierSet{}, false
+	}
+	r, _ := res.Resolve(endpoint, model, promptTokens)
+	read := func(t pricing.Tier) (float64, bool) {
+		if v, ok := r.For(t); ok {
+			return v, true
+		}
+		return 0, false
+	}
+	var out dispatch.Price
+	var set tierSet
+	out.Input, set.input = read(pricing.TierInput)
+	out.CacheRead, set.cacheRead = read(pricing.TierCacheRead)
+	out.Output, set.output = read(pricing.TierOutput)
+	out.CacheWrite, set.cacheWrite = read(pricing.TierCacheWrite)
+	return out, set, true
 }
 
 // basePathOf is the incoming path minus the provider's API path: "/anthropic/v1/messages" gives
