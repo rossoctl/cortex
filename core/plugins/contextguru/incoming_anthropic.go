@@ -3,7 +3,6 @@ package contextguru
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"sync/atomic"
 	"time"
 
