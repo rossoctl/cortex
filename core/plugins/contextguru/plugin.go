@@ -43,6 +43,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -330,8 +331,8 @@ type ContextGuru struct {
 	// for Task subagent threads (cortex#2289), kept apart so subagent churn cannot evict the
 	// main thread's entry out of stash.
 	holds         *credHolds
-	stash         *sentStash
-	subagentStash *sentStash
+	stash         *bodystash.Stash
+	subagentStash *bodystash.Stash
 
 	// windows resolves a model's context window; see windows.go.
 	windows models.Resolver

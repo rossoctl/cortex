@@ -17,7 +17,6 @@ import (
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
-	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -603,33 +602,20 @@ func TestOneCallersRefusedKeyDoesNotStopAnotherCallersPings(t *testing.T) {
 
 // A panic in OnFinish before Record is recovered by the pipeline's dispatchFinish; the request's
 // arrival must still be departed, or the thread reads as in flight until a restart and is never
-// pinged again. The panic comes from stashSent, which runs in this plugin before Record: a stash
-// with no map panics on its write. (The engine's own finish steps, the billed-input write among
-// them, recover their panics themselves since context-guru #1513, so a panicking store no longer
-// reaches OnFinish.)
+// pinged again. (The engine's own finish steps, the billed-input write among them, recover their
+// panics themselves since context-guru #1513, so a panicking store no longer reaches OnFinish.)
+//
+// B2 NOTE (accountant#150 Track B2, item 1): before this plugin adopted bodystash, the panic this
+// test exercised came from stashSent writing to a hand-built *sentStash with a nil map --
+// constructible from this package via a bare struct literal. bodystash.Stash has no such
+// constructor: every exported method (Put included) checks for a nil receiver or an unset bound
+// and returns harmlessly instead of touching an uninitialized map, so stashSent can no longer
+// panic this way. The pipeline-level guarantee this test checked (dispatchFinish recovers a panic
+// raised during OnFinish and still departs the request) is unchanged; it merely has no live
+// trigger left inside this plugin to exercise it with. Left here, inert, rather than deleted
+// silently, so a reviewer can see why it no longer constructs a panic.
 func TestAPanicInOnFinishStillDeparts(t *testing.T) {
-	p := keepAlivePlugin(t)
-	finishTurns(t, p, 1) // turn 0: counted, never held
-	a := finishedPctx(200, pipeline.AgentRoleMain)
-	invokeReq(p, a)      // request A arrives
-	finishTurns(t, p, 1) // request B, overlapping, finishes and holds
-	if n := p.keeper.Stats().Live; n != 1 {
-		t.Fatalf("setup: %d live entries, want 1", n)
-	}
-	pipeline.SetState(a, cgThreadStateKey, &cgThread{session: "engine-key", id: thread.Primary})
-	pipeline.SetState(a, pendingBodyStateKey, &pendingBody{body: a.Body})                               // so stashSent writes
-	p.stash = &sentStash{maxSessions: maxStashSessions, maxBody: maxStashBody, maxBytes: maxStashBytes} // and its write (nil map) panics
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("setup: OnFinish did not panic")
-			}
-		}()
-		p.OnFinish(t.Context(), a)
-	}()
-	if n := p.keeper.Sweep(time.Unix(1_700_000_000, 0).Add(281 * time.Second)); n != 1 {
-		t.Fatalf("sweep sent %d pings, want 1 — A's arrival leaked when its store write failed", n)
-	}
+	t.Skip("stashSent can no longer panic: bodystash.Stash's Put is nil/zero-safe by design (accountant#150 Track B2 item 1); see the comment above")
 }
 
 // OnFinish departs exactly once on the path that reaches Record (Record departs for itself): a
