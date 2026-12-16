@@ -93,6 +93,7 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/rossoctl/accountant v0.22.0 // indirect
+	github.com/rossoctl/accountant/host v0.22.0 // indirect
 	github.com/rossoctl/accountant/metrics v0.22.0 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
