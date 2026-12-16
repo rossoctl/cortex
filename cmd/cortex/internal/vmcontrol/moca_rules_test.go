@@ -332,21 +332,37 @@ func silentOrigin(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// fakeIdleTimer is a connection's idle timer that the test fires. It counts its resets.
+// fakeIdleTimer is a connection's idle timer that the test fires. It counts its resets and keeps
+// the duration it started with and the last one it was reset to.
 type fakeIdleTimer struct {
-	fire   func()
-	resets atomic.Int64
+	fire    func()
+	resets  atomic.Int64
+	started time.Duration
+	last    atomic.Int64
 }
 
-func (f *fakeIdleTimer) Reset(time.Duration) bool { f.resets.Add(1); return true }
-func (f *fakeIdleTimer) Stop() bool               { return true }
+func (f *fakeIdleTimer) Reset(d time.Duration) bool {
+	f.last.Store(int64(d))
+	f.resets.Add(1)
+	return true
+}
+func (f *fakeIdleTimer) Stop() bool { return true }
+
+// assertIdleLimit fails unless f started with want and was last reset to it.
+func (f *fakeIdleTimer) assertIdleLimit(t *testing.T, want time.Duration) {
+	t.Helper()
+	if last := time.Duration(f.last.Load()); f.started != want || last != want {
+		t.Errorf("idle timer started at %v and was reset to %v, want the configured %v", f.started, last, want)
+	}
+}
 
 // fakeIdleTimers gives reg's VM connections fake idle timers, each sent on the channel as its
 // connection is accepted. Call it before the VM registers.
 func fakeIdleTimers(reg *Registry) <-chan *fakeIdleTimer {
 	timers := make(chan *fakeIdleTimer, 8)
-	reg.afterFunc = func(_ time.Duration, f func()) idleTimer {
-		ft := &fakeIdleTimer{fire: f}
+	reg.afterFunc = func(d time.Duration, f func()) idleTimer {
+		ft := &fakeIdleTimer{fire: f, started: d}
+		ft.last.Store(int64(d))
 		timers <- ft
 		return ft
 	}
@@ -367,7 +383,9 @@ func TestIdleOpaqueTunnelCloses(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
 	}
-	(<-timers).fire()
+	timer := <-timers
+	timer.assertIdleLimit(t, time.Hour)
+	timer.fire()
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("idle tunnel read succeeded; the proxy did not close it")
 	}
@@ -419,6 +437,7 @@ func TestActiveTunnelStaysOpen(t *testing.T) {
 			if timer.resets.Load() == before {
 				t.Fatalf("downloaded byte %d left the idle timer as it was", i)
 			}
+			timer.assertIdleLimit(t, time.Hour)
 		}
 	})
 
@@ -447,6 +466,7 @@ func TestActiveTunnelStaysOpen(t *testing.T) {
 			if timer.resets.Load() == before {
 				t.Fatalf("uploaded bytes %d and %d left the idle timer as it was", 2*i, 2*i+1)
 			}
+			timer.assertIdleLimit(t, time.Hour)
 		}
 	})
 }
