@@ -44,6 +44,10 @@ func (s Session) IDs() []string { return append([]string{s.ID}, s.Children...) }
 type Group struct {
 	Project  string
 	Sessions []Session
+	// raw is the project folder as the archive recorded it, before ~ stands for the home
+	// folder: what a full path is matched against (PickProject), so a folder recorded
+	// literally as ~/x is not the home's x.
+	raw string
 }
 
 // Build groups the sessions the archive holds (those labels names; others cannot be exported)
@@ -96,6 +100,8 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 	// Each row's project key, from its path as recorded, before ~ stands for the home folder: a
 	// folder recorded as ~/x is not the home's x (from the review of #2402).
 	keys := map[string]string{}
+	// Each row's project as recorded, for the same reason: what a full path matches.
+	raws := map[string]string{}
 	var order []string
 	for _, id := range ids {
 		if rootOf[id] != id {
@@ -105,6 +111,7 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 		rows[id] = &Session{ID: id, Project: Clean(project(s, home)), Title: Clean(oneLine(s.Title)), Start: s.CreatedAt,
 			Duration: s.UpdatedAt.Sub(s.CreatedAt), Tokens: s.TotalTokens}
 		keys[id] = projectKey(project(s, ""))
+		raws[id] = project(s, "")
 		order = append(order, id)
 	}
 	labelSets := map[string]map[string]bool{}
@@ -142,7 +149,7 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 		k := keys[id]
 		g := groups[k]
 		if g == nil {
-			g = &Group{Project: r.Project}
+			g = &Group{Project: r.Project, raw: raws[id]}
 			groups[k] = g
 			names = append(names, k)
 		}
@@ -160,29 +167,29 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 
 // PickProject is --project's selection: the ids of every session in the groups whose project is
 // name — what space on that project's header chooses in the picker, subagents' sessions included,
-// in list order. name matches the project as --list prints it (the home folder as ~) and as the
-// archive recorded it (the full path): home is the home folder, "" when it cannot be read. Two
-// folders that print the same name are two groups in the picker, and both are taken: the name,
-// not one folder, is what was asked for. Rows that cannot be exported are left out and returned
-// as blocked, for the command to say so.
-func PickProject(groups []Group, name, home string) (ids []string, blocked []Session) {
-	spellings := []string{name}
-	// The same shortening Build applies, so a full path names its ~ form (and a path outside home
-	// stays as it is, one more spelling that matches nothing).
-	if h := filepath.Clean(home); home != "" && len(name) >= len(h) &&
-		samePath(name[:len(h)], h) && (len(name) == len(h) || name[len(h)] == '/' || name[len(h)] == '\\') {
-		spellings = append(spellings, "~"+name[len(h):])
-	}
-	matches := func(p string) bool {
-		for _, s := range spellings {
-			if samePath(s, p) {
+// in list order, each id once. name matches the project as --list prints it (the home folder as
+// ~, or - for the sessions with no project) and as the archive recorded it (the full path),
+// either with a trailing separator tolerated (Clean): tab completion adds one. Two folders that
+// print the same name are two groups in the picker, and both are taken: the name, not one
+// folder, is what was asked for. But a full path matches only the folder as recorded, never a
+// cleaned name, so it cannot quietly pull in a folder the person did not name. Rows that cannot
+// be exported are left out and returned as blocked, for the command to say so.
+func PickProject(groups []Group, name string) (ids []string, blocked []Session) {
+	cleaned := filepath.Clean(name)
+	matches := func(g Group) bool {
+		if name == "-" { // how --list prints a session with no project
+			return g.Project == ""
+		}
+		for _, s := range []string{name, cleaned} {
+			if samePath(s, g.Project) || samePath(s, g.raw) {
 				return true
 			}
 		}
 		return false
 	}
+	seen := map[string]bool{}
 	for _, g := range groups {
-		if !matches(g.Project) {
+		if !matches(g) {
 			continue
 		}
 		for _, row := range g.Sessions {
@@ -190,7 +197,12 @@ func PickProject(groups []Group, name, home string) (ids []string, blocked []Ses
 				blocked = append(blocked, row)
 				continue
 			}
-			ids = append(ids, row.IDs()...)
+			for _, id := range row.IDs() {
+				if !seen[id] { // a safeguard Chosen() kept: no id twice, however the rows fold
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
 		}
 	}
 	return ids, blocked

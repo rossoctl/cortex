@@ -81,11 +81,11 @@ at first: space chooses a session, or every session of a project; enter shows wh
 exported, and y exports it. A subagent's session goes with the session that started it. --list
 prints the same rows as tab-separated text, for choosing the ids by hand.
 
---project takes the name a project is shown by — --list's PROJECT column, the home folder as ~;
-the full path as recorded matches too — and exports every session of it, its subagents'
-sessions included, as space on that project's row in --choose would. A row that cannot be
-exported (no model calls) is left out and said so. It is one export under one budget: a big
-project needs --timeout.
+--project takes the name a project is shown by — --list's PROJECT column, the home folder as ~,
+or - for the sessions with no project; the full path as recorded matches too, trailing
+separator and all — and exports every session of it, its subagents' sessions included, as space
+on that project's row in --choose would. A row that cannot be exported (no model calls) is left
+out and said so. It is one export under one budget: a big project needs --timeout.
 
 Each line is one model call as Inference-Perf's wire format reads it: the forwarded
 request, the response as the upstream sent it (a stream stays a stream, event by event),
@@ -208,8 +208,8 @@ Flags:
 		case len(sessions.ids) > 0:
 			fmt.Fprintln(stderr, "cortex export-content: --list, --choose and --project pick the sessions themselves; drop --session")
 			return 2
-		case *list && (*out != "" || *gzipOut || *force || *raw):
-			fmt.Fprintln(stderr, "cortex export-content: --list writes no export; drop --out, --gzip, --force and --raw")
+		case *list && (*out != "" || *gzipOut || *force || *raw || *timeout != 0):
+			fmt.Fprintln(stderr, "cortex export-content: --list writes no export; drop --out, --gzip, --force, --raw and --timeout")
 			return 2
 		case *choose && *out == "":
 			fmt.Fprintln(stderr, "cortex export-content: --choose writes to a file; give it with --out")
@@ -218,9 +218,10 @@ Flags:
 			fmt.Fprintln(stderr, "cortex export-content: --choose needs a terminal; use --list, then --session")
 			return 2
 		}
-		if *choose && !*force {
+		if (*choose || byProject) && *out != "" && !*force {
 			// Only a file that is not there is free: one that cannot be looked at (no permission,
-			// an I/O error, a name the system refuses) would fail after the person has chosen.
+			// an I/O error, a name the system refuses) would fail after the person has chosen —
+			// or, for --project, after minutes of checking labels.
 			if _, err := os.Lstat(*out); err == nil {
 				fmt.Fprintf(stderr, "cortex export-content: %s already exists; --force overwrites it\n", *out)
 				return 1
@@ -267,12 +268,11 @@ Flags:
 			// The picker replaced by a name: the same groups, the same folded subagents, the
 			// same refusal of rows that cannot be exported — said here, where the picker would
 			// have said it on its screen.
-			home, _ := os.UserHomeDir()
-			ids, blocked := exportpick.PickProject(groups, *projectName, home)
+			ids, blocked := exportpick.PickProject(groups, *projectName)
 			if len(ids) == 0 {
 				if len(blocked) > 0 {
 					fmt.Fprintf(stderr, "cortex export-content: every session of %s is not exportable (%s)\n",
-						*projectName, strings.Join(blockedWhy(blocked), ", "))
+						*projectName, strings.Join(blockedWhy(blocked, *since), ", "))
 				} else {
 					// The names the archive holds, so the right spelling is on the screen to
 					// copy; "-" is how --list prints a session with no project.
@@ -289,9 +289,18 @@ Flags:
 			}
 			if len(blocked) > 0 {
 				fmt.Fprintf(stderr, "  %d of the project's sessions left out, not exportable (%s)\n",
-					len(blocked), strings.Join(blockedWhy(blocked), ", "))
+					len(blocked), strings.Join(blockedWhy(blocked, *since), ", "))
 			}
 			sessions.ids = ids
+			// What the picker would have shown on its header, and --list at its end: which
+			// checks were off, and where this Cortex reads the client-name list from — which a
+			// portable Cortex is not ~/.cortex.
+			if checksOff != "" {
+				fmt.Fprintln(stderr, "  "+checksOff)
+			}
+			if clientHint != "" {
+				fmt.Fprintln(stderr, "  "+clientHint)
+			}
 		} else {
 			pm := exportpick.New(groups, checksOff, *out).WithHint(clientHint)
 			if *since != "" {
@@ -400,7 +409,7 @@ Flags:
 // at all for an export that finishes inside it.
 const progressEvery = 30 * time.Second
 
-// progressPrinter says an export's progress on stderr while it streams — "  2,417 lines, 1.1GB
+// progressPrinter says an export's progress on stderr while it streams — "  2417 lines, 1100MB
 // so far" — at most once per interval, and only once new lines have arrived since the last
 // report. So a fast export says nothing (the summary line is its report), and a live but
 // stalled connection repeats nothing: silence still means no records, which the timeouts catch,
@@ -433,12 +442,18 @@ func (p *progressPrinter) report(lines, bytes int64) {
 }
 
 // blockedWhy is the reasons the given rows are blocked, each once, in first-seen order: what
-// --project says when it leaves rows out, in the picker's wording ("no model calls").
-func blockedWhy(rows []exportpick.Session) []string {
+// --project says when it leaves rows out, in the picker's wording ("no model calls"). A window
+// (--since) that left a session's calls uncounted says so: the calls are older than it, not
+// absent.
+func blockedWhy(rows []exportpick.Session, since string) []string {
 	var why []string
 	for _, r := range rows {
-		if !slices.Contains(why, r.Blocked) {
-			why = append(why, r.Blocked)
+		reason := r.Blocked
+		if since != "" && reason == "no model calls" {
+			reason = "no model calls within --since"
+		}
+		if !slices.Contains(why, reason) {
+			why = append(why, reason)
 		}
 	}
 	return why

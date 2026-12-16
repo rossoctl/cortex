@@ -2,9 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rossoctl/cortex/cmd/agentop/exportpick"
 )
 
 // The command refuses what it cannot serve before it asks the proxy anything: no session, a
@@ -25,6 +30,8 @@ func TestExportContent_Usage(t *testing.T) {
 		// --project is a fourth way to pick the sessions, refused beside the other three.
 		"project with session": {[]string{"--session", "s1", "--project", "x"}, "drop --session"},
 		"project with choose":  {[]string{"--project", "x", "--choose", "--out", "f"}, "use one"},
+		// --list writes no export, so --timeout is refused beside the flags it cannot use.
+		"list with timeout": {[]string{"--list", "--timeout", "5m"}, "and --timeout"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := runExportContent(tc.args, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -96,5 +103,31 @@ func TestLineCounterReportsProgress(t *testing.T) {
 		if seen[i] != w {
 			t.Errorf("report %d is %v, want %v", i, seen[i], w)
 		}
+	}
+}
+
+// --project checks --out before it asks the proxy anything, as --choose does: the labels it
+// reads first take minutes on a large archive, and an --out that cannot be written would fail
+// after them.
+func TestExportContent_ProjectChecksOutFirst(t *testing.T) {
+	existing := filepath.Join(t.TempDir(), "x.jsonl")
+	if err := os.WriteFile(existing, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runExportContent([]string{"--project", "~/src/app", "--out", existing}, &stdout, &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), "already exists; --force overwrites it") {
+		t.Errorf("exit %d: %s", code, stderr.String())
+	}
+}
+
+// A window that left a session's calls uncounted says so: they are older than it, not absent.
+func TestBlockedWhyNamesTheWindow(t *testing.T) {
+	rows := []exportpick.Session{{ID: "s1", Blocked: "no model calls"}, {ID: "s2", Blocked: "no model calls"}}
+	if got := blockedWhy(rows, ""); !slices.Equal(got, []string{"no model calls"}) {
+		t.Errorf("no window: %v", got)
+	}
+	if got := blockedWhy(rows, "7d"); !slices.Equal(got, []string{"no model calls within --since"}) {
+		t.Errorf("window: %v", got)
 	}
 }

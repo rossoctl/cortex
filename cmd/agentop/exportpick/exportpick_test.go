@@ -201,21 +201,69 @@ func TestPickProject(t *testing.T) {
 	sums, labels := fixture()
 	groups := Build(sums, labels, `C:\Users\Dana`)
 	for name, tc := range map[string]struct {
-		project, home string
-		ids           []string
-		blocked       int
+		project string
+		ids     []string
+		blocked int
 	}{
-		"as the list prints it":                      {`~\src\payments`, "", []string{"s-main", "s-sub", "s-old"}, 0},
-		"as the archive recorded it, home shortened": {`C:\Users\dana\src\payments`, `C:\Users\Dana`, []string{"s-main", "s-sub", "s-old"}, 0},
-		"rows that cannot be exported are left out":  {"/opt/tools", "", []string{"s-tools"}, 1},
-		"no match": {"/nope", "", nil, 0},
+		"as the list prints it":                            {`~\src\payments`, []string{"s-main", "s-sub", "s-old"}, 0},
+		"as the archive recorded it":                       {`C:\Users\dana\src\payments`, []string{"s-main", "s-sub", "s-old"}, 0},
+		"a trailing separator, as tab completion adds one": {"/opt/tools/", []string{"s-tools"}, 1},
+		"rows that cannot be exported are left out":        {"/opt/tools", []string{"s-tools"}, 1},
+		"no match": {"/nope", nil, 0},
 	} {
-		ids, blocked := PickProject(groups, tc.project, tc.home)
+		ids, blocked := PickProject(groups, tc.project)
 		if !slices.Equal(ids, tc.ids) || len(blocked) != tc.blocked {
 			t.Errorf("%s: ids %v blocked %d, want %v and %d", name, ids, len(blocked), tc.ids, tc.blocked)
 		}
 		if len(blocked) > 0 && blocked[0].ID != "s-empty" {
 			t.Errorf("%s: blocked %+v", name, blocked)
 		}
+	}
+}
+
+// The name --project matches has edges the fixture above cannot hold, because Build folds and
+// cleans it first: "-" is the sessions with no project; a full path matches only the folder as
+// recorded, so a folder recorded literally as ~/x is not the home's x; an id is never taken
+// twice; and on the non-Windows rule a path matches exactly, case and all.
+func TestPickProject_Edges(t *testing.T) {
+	groups := []Group{
+		{Project: "", raw: ""},
+		{Project: "~/x", raw: "~/x"}, // recorded literally, not the home's x
+		{Project: "~/src/app", raw: "/home/u/src/app"},
+		{Project: "/srv/data", raw: "/srv/data"},
+		{Project: "/srv/data", raw: "/alt/srv"}, // two folders that print the same name
+	}
+	groups[0].Sessions = []Session{{ID: "s-none"}}
+	groups[2].Sessions = []Session{{ID: "s-app", Children: []string{"s-sub"}}}
+	groups[3].Sessions = []Session{{ID: "s-data", Children: []string{"s-sub"}}} // shares s-sub
+	groups[4].Sessions = []Session{{ID: "s-alt"}}
+
+	// "-" is how --list prints a session with no project.
+	if ids, _ := PickProject(groups, "-"); !slices.Equal(ids, []string{"s-none"}) {
+		t.Errorf("'-': ids %v", ids)
+	}
+	// A full path names the folder as recorded, never a ~ name: /home/u/x is not ~/x.
+	if ids, _ := PickProject(groups, "/home/u/x"); ids != nil {
+		t.Errorf("full path matched a literal ~: %v", ids)
+	}
+	if ids, _ := PickProject(groups, "/home/u/src/app"); !slices.Equal(ids, []string{"s-app", "s-sub"}) {
+		t.Errorf("full path: ids %v", ids)
+	}
+	// Two groups that print the same name are both taken, and a subagent's session shared by
+	// their rows is exported once, as Chosen() kept.
+	if ids, _ := PickProject(groups, "/srv/data/"); !slices.Equal(ids, []string{"s-data", "s-sub", "s-alt"}) {
+		t.Errorf("shared child: ids %v", ids)
+	}
+
+	// The non-Windows rule: same case, same slash, or no match. (The fixture above runs under
+	// the Windows rule the package's init sets; this is the rule a Mac or Linux runner uses.)
+	old := foldPaths
+	foldPaths = false
+	t.Cleanup(func() { foldPaths = old })
+	if ids, _ := PickProject(groups, "/home/u/SRC/app"); ids != nil {
+		t.Errorf("case matched exactly: %v", ids)
+	}
+	if ids, _ := PickProject(groups, "/home/u/src/app/"); !slices.Equal(ids, []string{"s-app", "s-sub"}) {
+		t.Errorf("trailing separator: ids %v", ids)
 	}
 }

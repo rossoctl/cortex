@@ -49,10 +49,12 @@ The summary goes to stderr. The lines go to the file, or to stdout without `--ou
 
 | Flag | Meaning |
 |---|---|
-| `--session ID` | Required, unless you choose with `--choose`. Repeatable and comma-separated. An id the archive does not hold is refused. The refusal names it, and as many of the ids the archive holds as fit |
+| `--session ID` | The sessions to export, repeatable and comma-separated, or pick them with `--choose`, `--list` or `--project`. An id the archive does not hold is refused. The refusal names it, and as many of the ids the archive holds as fit |
 | `--choose` | Choose the sessions on a screen, then export them. Needs `--out` and a terminal. See [Choose the sessions](#choose-the-sessions) |
 | `--list` | Print the sessions you can export, one per line, and exit. See [Choose the sessions](#choose-the-sessions) |
+| `--project NAME` | Export every session of one project, its subagents' sessions included. NAME is what `--list`'s PROJECT column prints (the home folder as `~`, or `-` for the sessions with no project); the full path as recorded matches too. Like `--choose` on that project's row, without the screen |
 | `--since DUR` | Only calls newer than this far back: `168h` or `7d` |
+| `--timeout DUR` | Give the whole export this budget instead of the built-in 20 minutes, for an export known to be bigger: `45m` or `2h` |
 | `--out FILE` | Write to a file. The file is created with mode `0600`, readable by you only on Linux and macOS. Windows does not apply the mode. An existing file is refused without `--force` |
 | `--gzip` | Write the file gzip-compressed. Needs `--out`, and the name must end in `.gz` |
 | `--raw` | Export the content as recorded, **without redaction**. For a file that never leaves this machine |
