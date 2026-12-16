@@ -15,13 +15,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/rossoctl/accountant"
+	hostwire "github.com/rossoctl/accountant/host/wire"
 	"github.com/rossoctl/cortex/core/parse/inference"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // Format is the wire shape of an inference request body: which top-level fields hold its tools,
@@ -108,7 +107,10 @@ func ParseCounted(f Format, raw []byte, count accountant.OpaqueCount) (accountan
 	var tools, system, msgs [][]byte
 	var sizes []int // the wire size of each position, in hash order
 	add := func(dst *[][]byte, v gjson.Result) {
-		*dst = append(*dst, withoutCacheMarks(raw, v))
+		// The hash input is the accountant's own stripper (host/wire.WithoutCacheMarks, the one its Parse uses), so
+		// the hash of a position and the fingerprint an operation carries for it (accwire.ItemHashOf, accountant#200)
+		// come from the same bytes. Cortex keeps no copy of the stripper.
+		*dst = append(*dst, hostwire.WithoutCacheMarks(raw, v))
 		sizes = append(sizes, len(v.Raw))
 	}
 	sec.tools.ForEach(func(_, v gjson.Result) bool { add(&tools, v); return true })
@@ -299,89 +301,6 @@ func eachMarkDepth(v gjson.Result, fn func(cc gjson.Result), depth int) {
 		}
 		return !(gotCC && gotContent)
 	})
-}
-
-// withoutCacheMarks is one position's JSON without its cache_control marks: its own, the ones on
-// its content blocks, and ones nested deeper (a mark inside a tool_result block's own content
-// array). A key named cache_control anywhere else is data, not a mark, and stays (see
-// findCacheMark). A position with none is returned as it is, byte for byte, so the common case costs no
-// allocation (ported from the proxy's withoutCacheMarks, context-guru#917). The fast path's
-// check is mayMarkCacheControl, not a plain literal-text search: a block holding
-// "cache\u005fcontrol":{"ttl":"1h"} has no literal "cache_control" substring, but gjson
-// decodes the escape when it reads the key, so eachMark still reports it as a mark. Leaving a
-// block like that in the hash would make adding or moving that metadata look like a prefix
-// change.
-func withoutCacheMarks(body []byte, v gjson.Result) []byte {
-	raw := v.Raw
-	zeroCopy := func() []byte {
-		if i := v.Index; i > 0 && i+len(raw) <= len(body) && string(body[i:i+len(raw)]) == raw {
-			return body[i : i+len(raw) : i+len(raw)]
-		}
-		return []byte(raw)
-	}
-	if !mayMarkCacheControl(raw) {
-		return zeroCopy()
-	}
-	out := raw
-	for n := 0; n < 64; n++ { // a position has at most a few marks on the wire
-		path := findCacheMark(gjson.Parse(out), "")
-		if path == "" {
-			break
-		}
-		next, err := sjson.Delete(out, path)
-		if err != nil {
-			break
-		}
-		out = next
-	}
-	if out == raw {
-		// mayMarkCacheControl's \u case: a position with an escape but no actual mark. No
-		// deletion ran, so out is still the untouched input; return it the same zero-copy way as
-		// the fast path above, instead of a needless copy.
-		return zeroCopy()
-	}
-	return []byte(out)
-}
-
-// findCacheMark returns the gjson path of the first cache-control mark under v, or "" when there
-// is none. A mark is a cache_control key on v itself or on a block of a content array, at any
-// depth of content nesting (a tool_result block's own content), down to maxContentDepth. It
-// descends only through "content" arrays, so a cache_control key anywhere else stays in the
-// hash: a tool's input_schema.properties.cache_control parameter, or a tool_use block's input
-// value, is part of what the provider caches, and a change to it must change the hash.
-func findCacheMark(v gjson.Result, prefix string) string {
-	return findCacheMarkDepth(v, prefix, 0)
-}
-
-func findCacheMarkDepth(v gjson.Result, prefix string, depth int) string {
-	if depth > maxContentDepth || !v.IsObject() || !mayMarkCacheControl(v.Raw) {
-		return ""
-	}
-	join := func(k string) string {
-		if prefix == "" {
-			return k
-		}
-		return prefix + "." + k
-	}
-	var found string
-	v.ForEach(func(k, c gjson.Result) bool {
-		switch k.String() {
-		case "cache_control":
-			found = join("cache_control")
-		case "content":
-			if !c.IsArray() {
-				return true
-			}
-			i := 0
-			c.ForEach(func(_, blk gjson.Result) bool {
-				found = findCacheMarkDepth(blk, join("content."+strconv.Itoa(i)), depth+1)
-				i++
-				return found == ""
-			})
-		}
-		return found == ""
-	})
-	return found
 }
 
 // breakpointsOf lists the cache_control marks of sec, one per position, in the same space as
