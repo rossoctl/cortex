@@ -66,14 +66,21 @@ type Beat struct {
 	Marks []MarkSpec `yaml:"marks"`
 }
 
-// MarkSpec names one part of a screen to outline: the nth place, counted from the top
+// MarkSpec names one part of a screen to ring: the nth place, counted from the top
 // left, where Text appears, Width cells wide (Text's own width when zero), and Down
-// rows further down as well, for a column heading and the cells under it.
+// rows further down as well, for a column heading and the cells under it. To, instead
+// of Width, makes the ring reach the end of the last place To appears on those rows,
+// for a block whose width follows its figures. All rings every place Text appears
+// instead of the nth one. Color is red (the default) or green, so two kinds of thing
+// on one screen can be told apart.
 type MarkSpec struct {
 	Text  string `yaml:"text"`
 	Nth   int    `yaml:"nth"`
 	Width int    `yaml:"width"`
+	To    string `yaml:"to"`
 	Down  int    `yaml:"down"`
+	All   bool   `yaml:"all"`
+	Color string `yaml:"color"`
 }
 
 // Act is one narrative segment.
@@ -162,6 +169,26 @@ func (s *Script) normalize() error {
 			}
 		}
 		a.Beats = expandFrames(a.Beats)
+		for k := range a.Fixture.Sessions {
+			fs := &a.Fixture.Sessions[k]
+			var turns []Turn
+			for _, t := range fs.Turns {
+				n := max(t.Repeat, 1)
+				t.Repeat = 0
+				for range n {
+					turns = append(turns, t)
+				}
+			}
+			fs.Turns = turns
+			if fs.AgoStr != "" {
+				if fs.Ago, err = time.ParseDuration(fs.AgoStr); err != nil {
+					return fmt.Errorf("act %d (%q) session %s ago: %w", i, a.Name, fs.ID, err)
+				}
+			}
+			if _, err := fs.profile(); err != nil {
+				return fmt.Errorf("act %d (%q): %w", i, a.Name, err)
+			}
+		}
 	}
 	return nil
 }
@@ -217,6 +244,9 @@ func (s *Script) validate() error {
 			}
 			if len(a.Fixture.Sessions) == 0 && a.Fixture.Replay == nil {
 				return fmt.Errorf("act %d (%q): kind tui needs fixture sessions", i, a.Name)
+			}
+			if a.Fixture.KeepClock && a.Fixture.Replay == nil {
+				return fmt.Errorf("act %d (%q): keep_clock needs a replay, which stops the clock", i, a.Name)
 			}
 		default:
 			return fmt.Errorf("act %d (%q): unknown kind %q (want shell, windows or tui)", i, a.Name, a.Kind)

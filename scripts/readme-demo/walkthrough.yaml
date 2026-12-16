@@ -4,16 +4,17 @@
 # CI fails if docs/assets/walkthrough/*.svg does not match this file.
 #
 # As in stills.yaml: each beat is one screen of the real agentop, captured after its
-# keys, and keys accumulate from beat to beat. A beat's marks outline text on its
+# keys, and keys accumulate from beat to beat. A beat's marks circle text on its
 # screen, for the walkthrough to point at: see MarkSpec in script.go.
 #
-# The fixture is the demo's replay and invented sessions, with what the walkthrough
-# also shows: a saving on each turn, a project for each session, a session that is not
-# recorded, and plugins that are available but not run.
+# The fixture is the demo's replay, with its subagents named and its plugin runs added,
+# and its own invented sessions: eleven of them, in Claude Code, IBM Bob and Codex, over
+# the last nine days. With three agents, agentop opens on the Agents pane, and the
+# capture goes on to Sessions before the first beat.
 
 total: 17s
 grid:
-  cols: 110
+  cols: 120
   rows: 30
 
 acts:
@@ -25,23 +26,23 @@ acts:
         at: 12m30s
         keys: []
         hold: 1s
-        alt: "The Sessions pane. A band at the top shows the spend for the last hour, today, 7 days and this month. Below it, one row for each of four sessions, with its title, the time of its last event, its events, tokens, cost, saving and context."
+        alt: "The Sessions pane. A band at the top shows the spend for the last hour, today, 7 days and this month. Below it, one row for each of twelve sessions in Claude Code, IBM Bob and Codex, with its title, agent, the time of its last event, its events, tokens, cost, saving and context."
       - label: sessions-ctx
         keys: []
         hold: 1s
-        alt: "The Sessions pane, with the CTX(1M) column outlined: a bar for each session that shows how full its context window was on its latest turn."
+        alt: "The Sessions pane, with the CTX(1M) column circled: a bar for each session that shows how full its context window was on its latest turn."
         marks:
-          - {text: "CTX(1M)", down: 4}
+          - {text: "CTX(1M)", down: 12}
       - label: sessions-saved
         keys: []
         hold: 1s
-        alt: "The Sessions pane, with the SAVED~ column outlined: what context-guru saved in each session, from $0.30 down to less than a cent."
+        alt: "The Sessions pane, with the SAVED~ column circled: what context-guru saved in each session."
         marks:
-          - {text: "SAVED~", down: 4}
+          - {text: "SAVED~", down: 12}
       - label: not-recorded
         keys: []
         hold: 1s
-        alt: "The Sessions pane, with the title of one session outlined: it starts with (not recorded)."
+        alt: "The Sessions pane, with the title of one session circled: it starts with (not recorded)."
         marks:
           - {text: "(not recorded)"}
       - label: key-help
@@ -52,22 +53,21 @@ acts:
       - label: events
         keys: ["esc", "enter", "g"]
         hold: 1s
-        alt: "The Events pane of one session. Each row is one request: model calls with the model's name, tool calls marked with a hammer under the model call that asked for them, requests to github.com, and the header of a subagent block."
+        alt: "The Events pane of one session. Each row is one request: model calls with the model's name and the plugin that acted on them, tool calls marked with a hammer under the model call that asked for them, requests to github.com, and the header of a subagent block."
       - label: events-tools
         keys: []
         hold: 1s
-        alt: "The Events pane, with the tool calls outlined: two Skill calls, a Bash call, and five Agent calls that each start a subagent and show how long it ran."
+        alt: "The Events pane, with the hammer of each tool call circled: two Skill calls, four Bash calls, and five Agent calls that each start a subagent and show how long it ran."
         marks:
-          - {text: "Skill", down: 1}
-          - {text: "Bash"}
-          - {text: "Agent", down: 4}
+          - {text: "┣⚒", all: true}
+          - {text: "┗⚒", all: true}
       - label: background-call
         keys: []
         hold: 1s
-        alt: "The Events pane, with two model names outlined in the METHOD column: a call to claude-opus-5-5 and a call to claude-sonnet-5."
+        alt: "The Events pane, with the model names circled in the METHOD column: the main agent's calls to claude-opus-5-5 in green, and the calls to claude-sonnet-5 that the agent makes on its own in red."
         marks:
-          - {text: "claude-opus-5-5"}
-          - {text: "claude-sonnet-5"}
+          - {text: "claude-opus-5-5", all: true, color: green}
+          - {text: "claude-sonnet-5", all: true}
       # 22 rows down from the first event is the first subagent block's header. The downs
       # after enter scroll the block's own calls into view.
       - label: subagent-block
@@ -75,20 +75,22 @@ acts:
                "down", "down", "down", "down", "down", "down", "down", "down", "down", "down", "down",
                "enter", "down", "down", "down", "down", "down", "down", "down", "down", "down", "down"]
         hold: 1s
-        alt: "The Events pane, with an open subagent block. Its header row, outlined, shows the subagent's messages, tokens and cost, and the subagent's own calls are listed under it."
+        alt: "The Events pane, with an open subagent block. Its header row names the subagent's task, Audit the auth flow, which is circled with the arrow that opens and closes the block, and shows its messages, tokens and cost. The subagent's own calls are listed under it."
         marks:
-          - {text: "a40fc0073369ba705 · 95 msgs · 12M tok · $3.27"}
+          - {text: "▾─ Audit the auth flow"}
       # The first request of the dark mode session: its user message is the prompt.
       - label: detail-request
         keys: ["esc", "down", "enter", "g", "enter"]
         hold: 1s
-        alt: "The Detail pane, on the request of one model call. The request lists its messages: the system prompt, then the user's prompt, outlined."
+        alt: "The Detail pane, on the request of one model call. The request lists its messages: the system prompt, then the user's prompt, circled."
         marks:
           - {text: "Add a dark mode toggle to the settings page, persisted in localStorage."}
       - label: detail-response
         keys: ["tab"]
         hold: 1s
-        alt: "The Detail pane, on the response of the same model call: its tokens, its finish reason, the tool call it asked for, and its cost record with what context-guru saved."
+        alt: "The Detail pane, on the response of the same model call, with the RESPONSE heading circled. Under it are the response's tokens, its finish reason, the tool call it asked for, and its cost record."
+        marks:
+          - {text: "▾ ━━ RESPONSE"}
       - label: timeline
         keys: ["esc", "esc", "up", "T", "w"]
         hold: 1s
@@ -96,67 +98,160 @@ acts:
       - label: column-picker
         keys: ["esc", "enter", "c"]
         hold: 1s
-        alt: "The column picker over the Events pane. It lists every column with what it shows, including the four that do not fit on the screen, and the keys to move, show or hide, sort and reset."
+        alt: "The column picker over the Events pane. It lists every column with what it shows, including the three that do not fit on the screen, and the keys to move, show or hide, sort and reset."
       # DURATION is seven rows under #.
       - label: sort-duration
         keys: ["down", "down", "down", "down", "down", "down", "down", "s", "esc"]
         hold: 1s
-        alt: "The Events pane sorted by duration, the slowest call first. The footer, outlined, says that the sort is by DURATION."
+        alt: "The Events pane sorted by duration, the slowest call first. The footer, circled, says that the sort is by DURATION."
         marks:
           - {text: "[sort: DURATION▼]"}
       - label: spend
         keys: ["esc", "$"]
         hold: 1s
-        alt: "The spend breakdown, open over the Sessions pane. At the left, a bar for each price tier shows where the money went: cache read, cache write, output, reasoning and input. At the right, the spend of each model, with its requests and tokens."
+        alt: "The spend breakdown, open over the Sessions pane, circled. At the left, a bar for each price tier shows where the money went: cache read, cache write, output, reasoning and input. At the right, the spend of each model, with its requests and tokens."
+        marks:
+          - {text: "WHERE IT WENT", down: 5, to: "tokens"}
+      # All agents is open, from the way to Sessions: close it, then open each agent. Opening
+      # an agent moves the cursor to its All projects row; claude-code has three projects
+      # today and bob one.
       - label: agents
-        keys: ["$", "A", "down", "enter"]
+        keys: ["$", "A", "g", "enter", "down", "enter", "down", "down", "down", "down", "enter",
+               "down", "down", "enter", "g"]
         hold: 1s
-        alt: "The Agents pane. It has a row for all agents and one for claude-code, and claude-code's spend is split by project: api-server, web-app and infra."
+        alt: "The Agents pane. It has a row for all agents and one for each of claude-code, bob and codex, with its sessions and what it spent today, and each agent's spend is split by project: api-server, web-app and infra."
+      # Later in the replay: agentop counts a plugin's runs in EVENTS as events arrive, so
+      # the last of the replay's events come in while it watches.
       - label: pipeline
+        at: 15m
         keys: ["esc", "P"]
         hold: 1s
-        alt: "The Pipeline pane. It lists the plugins that run, in order: inference-parser, mcp-parser, a2a-parser, context-guru and inference-router. Under the available heading are evolve, litellm-budget-track and opa."
+        alt: "The Pipeline pane. It lists the six plugins that run, in order: inference-parser, mcp-parser, a2a-parser, context-guru, inference-router and script, with a check for the plugins whose dependencies are met and how many events each one acted on. Under the available heading are the twelve plugins that this Cortex has but does not run, from evolve to tool-prune."
 
     fixture:
+      # The times as agentop draws them: the replay stops the clock, so they are the same
+      # on every run.
+      keep_clock: true
       # A laptop install's outbound pipeline, with inference-router as cortex server add
-      # leaves it. Stand-ins: see fixturepipeline.go.
+      # leaves it, and the other plugins a default build has. Stand-ins: see
+      # fixturepipeline.go. Their body use and dependencies are the real plugins'.
       pipeline:
         - {name: inference-parser, reads_body: true}
         - {name: mcp-parser, reads_body: true}
         - {name: a2a-parser, reads_body: true}
-        - {name: context-guru, reads_body: true, writes_request_body: true}
-        - {name: inference-router, reads_body: true, writes_request_body: true}
+        - {name: context-guru, reads_body: true, writes_request_body: true, requires_any: [inference-parser]}
+        - {name: inference-router, reads_body: true, writes_request_body: true, requires: [inference-parser]}
+        - {name: script, reads_body: true, writes_request_body: true}
       available:
-        - {name: evolve, reads_body: true}
+        - {name: evolve, reads_body: true, requires_any: [inference-parser]}
+        - {name: ibac, reads_body: true, requires_any: [mcp-parser, inference-parser]}
+        - {name: jwt-validation}
+        - {name: lineage-telemetry, requires_any: [a2a-parser, mcp-parser, inference-parser]}
         - {name: litellm-budget-track, reads_body: true}
-        - {name: opa, reads_body: true}
+        - {name: opa}
+        - {name: sparc, reads_body: true, requires_any: [inference-parser, mcp-parser]}
+        - {name: static-inject}
+        - {name: token-broker}
+        - {name: token-exchange}
+        - {name: token-exchange-aiac}
+        - {name: tool-prune, reads_body: true, requires_any: [inference-parser]}
       replay:
         file: testdata/timeline-replay.json.gz
         id: api-7f3c
         title: "audit the repo before release"
         project: api-server
+        name_subagents: true
+        invocations: true
+      # Invented sessions in three agents and four projects, over the last nine days. A
+      # turn's prompt_usd and output_usd are its tokens at its model's list prices.
       sessions:
+        # Its first five turns are the conversation in fixturedata.go, which Detail shows.
         - id: web-2a91
           title: "add dark mode toggle"
-          model: claude-opus-5
+          model: claude-opus-5-5
           project: web-app
           turns:
-            - {messages: 2, tools: 15, input: 1200, cache_read: 0, cache_write: 6400, output: 120, reasoning: 60, prompt_usd: 0.031, output_usd: 0.009, saved_usd: 0.004}
-            - {messages: 4, tools: 15, input: 600, cache_read: 7600, cache_write: 900, output: 140, reasoning: 70, prompt_usd: 0.012, output_usd: 0.011, saved_usd: 0.006}
-            - {messages: 6, tools: 15, input: 500, cache_read: 8500, cache_write: 700, output: 260, reasoning: 120, prompt_usd: 0.011, output_usd: 0.020, saved_usd: 0.007}
-            - {messages: 8, tools: 15, input: 500, cache_read: 9200, cache_write: 800, output: 110, reasoning: 50, prompt_usd: 0.012, output_usd: 0.008, saved_usd: 0.007}
-            - {messages: 10, tools: 15, input: 700, cache_read: 10000, cache_write: 900, output: 180, reasoning: 90, prompt_usd: 0.014, output_usd: 0.014, saved_usd: 0.008}
+            - {messages: 2, tools: 15, input: 8, cache_read: 0, cache_write: 31000, output: 420, reasoning: 168, prompt_usd: 0.1938, output_usd: 0.0105}
+            - {messages: 4, tools: 15, input: 6, cache_read: 31000, cache_write: 2400, output: 380, reasoning: 152, prompt_usd: 0.0305, output_usd: 0.0095, saved_usd: 0.0024}
+            - {messages: 6, tools: 15, input: 6, cache_read: 33400, cache_write: 1900, output: 610, reasoning: 244, prompt_usd: 0.0286, output_usd: 0.0152, saved_usd: 0.0023}
+            - {messages: 8, tools: 15, input: 6, cache_read: 35300, cache_write: 2100, output: 290, reasoning: 116, prompt_usd: 0.0308, output_usd: 0.0073, saved_usd: 0.0028}
+            - {messages: 10, tools: 15, input: 6, cache_read: 37400, cache_write: 2600, output: 520, reasoning: 208, prompt_usd: 0.035, output_usd: 0.013, saved_usd: 0.0031}
+            - {repeat: 24, messages: 10, tools: 15, input: 6, cache_read: 96000, cache_write: 3100, output: 880, reasoning: 352, prompt_usd: 0.0674, output_usd: 0.022, saved_usd: 0.0067}
         - id: lab-9c04
           title: "try the new auth flow"
-          model: claude-opus-5
+          model: claude-opus-5-5
           project: web-app
+          ago: 20m
           no_record: true
           turns:
-            - {messages: 2, tools: 15, input: 900, cache_read: 0, cache_write: 5200, output: 90, reasoning: 40, prompt_usd: 0.024, output_usd: 0.007}
-            - {messages: 4, tools: 15, input: 500, cache_read: 6100, cache_write: 600, output: 150, reasoning: 70, prompt_usd: 0.010, output_usd: 0.012, saved_usd: 0.005}
-        - id: infra-55de
+            - {messages: 2, tools: 15, input: 8, cache_read: 0, cache_write: 29000, output: 300, reasoning: 120, prompt_usd: 0.1813, output_usd: 0.0075}
+            - {repeat: 7, messages: 4, tools: 15, input: 6, cache_read: 52000, cache_write: 2200, output: 640, reasoning: 256, prompt_usd: 0.0398, output_usd: 0.016, saved_usd: 0.0028}
+        - id: cdx-5a1f
+          title: "speed up the search query"
+          agent: codex
+          model: gpt-5.5
+          project: api-server
+          ago: 40m
+          turns:
+            - {repeat: 22, messages: 6, tools: 12, input: 2400, cache_read: 178000, cache_write: 0, output: 1300, reasoning: 520, prompt_usd: 0.0253, output_usd: 0.013, saved_usd: 0.0015}
+        - id: bob-41aa
+          title: "refactor the payment service"
+          agent: bob
+          model: claude-sonnet-5
+          project: api-server
+          ago: 2h
+          turns:
+            - {repeat: 30, messages: 6, tools: 18, input: 1800, cache_read: 141000, cache_write: 4200, output: 1100, reasoning: 440, prompt_usd: 0.0635, output_usd: 0.0165, saved_usd: 0.007}
+        - id: inf-55de
           title: "debug the helm chart"
           model: claude-sonnet-5
           project: infra
+          ago: 3h
           turns:
-            - {messages: 4, tools: 15, input: 800, cache_read: 12000, cache_write: 3200, output: 240, reasoning: 132, prompt_usd: 0.012, output_usd: 0.004, saved_usd: 0.003}
+            - {messages: 4, tools: 15, input: 800, cache_read: 12000, cache_write: 3200, output: 240, reasoning: 96, prompt_usd: 0.018, output_usd: 0.0036, saved_usd: 0.0009}
+            - {repeat: 14, messages: 6, tools: 15, input: 40, cache_read: 88000, cache_write: 2600, output: 700, reasoning: 280, prompt_usd: 0.0363, output_usd: 0.0105, saved_usd: 0.0033}
+        - id: doc-1b7e
+          title: "write the v2 release notes"
+          model: claude-opus-5-5
+          project: docs-site
+          ago: 26h
+          turns:
+            - {repeat: 18, messages: 6, tools: 15, input: 30, cache_read: 71000, cache_write: 2800, output: 1500, reasoning: 600, prompt_usd: 0.0532, output_usd: 0.0375, saved_usd: 0.0043}
+        - id: bob-77c2
+          title: "add retries to the webhook client"
+          agent: bob
+          model: claude-sonnet-5
+          project: api-server
+          ago: 28h
+          turns:
+            - {repeat: 12, messages: 6, tools: 18, input: 900, cache_read: 62000, cache_write: 3100, output: 820, reasoning: 328, prompt_usd: 0.0329, output_usd: 0.0123, saved_usd: 0.0033}
+        - id: cdx-c802
+          title: "add pagination to /orders"
+          agent: codex
+          model: gpt-5.5
+          project: api-server
+          ago: 30h
+          turns:
+            - {repeat: 15, messages: 6, tools: 12, input: 1900, cache_read: 92000, cache_write: 0, output: 900, reasoning: 360, prompt_usd: 0.0139, output_usd: 0.009, saved_usd: 0.0008}
+        - id: web-8d20
+          title: "fix the flaky checkout test"
+          model: claude-opus-5-5
+          project: web-app
+          ago: 50h
+          turns:
+            - {repeat: 40, messages: 6, tools: 15, input: 40, cache_read: 214000, cache_write: 4400, output: 760, reasoning: 304, prompt_usd: 0.1347, output_usd: 0.019, saved_usd: 0.0162}
+        - id: bob-0e93
+          title: "review the onboarding flow"
+          agent: bob
+          model: claude-sonnet-5
+          project: web-app
+          ago: 96h
+          turns:
+            - {repeat: 10, messages: 6, tools: 18, input: 700, cache_read: 48000, cache_write: 2500, output: 950, reasoning: 380, prompt_usd: 0.0259, output_usd: 0.0143, saved_usd: 0.0023}
+        - id: api-3f61
+          title: "explain the rate limiter"
+          model: claude-sonnet-5
+          project: api-server
+          ago: 216h
+          turns:
+            - {repeat: 8, messages: 6, tools: 15, input: 30, cache_read: 44000, cache_write: 2200, output: 1200, reasoning: 480, prompt_usd: 0.0215, output_usd: 0.018, saved_usd: 0.0013}
