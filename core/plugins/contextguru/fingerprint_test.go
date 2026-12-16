@@ -67,6 +67,7 @@ func relabelOp(i int, before, after string) accountant.Operation {
 type step struct {
 	client, forwarded []byte
 	ops               []accountant.Operation
+	tier              string // "1h" or "5m": the usage is sized from the body and writes at that tier. "" is the default usage
 }
 
 // runThread plays the steps as consecutive requests of one thread through the real accounting host. It
@@ -96,6 +97,19 @@ func runThread(t *testing.T, steps ...step) []accountant.Result {
 		} else {
 			in.CacheReadTokens = len(steps[i-1].forwarded) / 4
 			in.CacheWriteTokens = 500
+		}
+		if st.tier != "" {
+			// Usage that fits the body: on request 1 the whole body is written. After that, a quarter of it is
+			// written and the rest is read.
+			w := len(st.forwarded) / 4
+			if i > 0 {
+				w /= 4
+				in.CacheReadTokens = len(steps[i-1].forwarded)/4 - w
+			}
+			in.CacheWriteTokens = w
+			if st.tier == "1h" {
+				in.CacheWrite1hTokens = w
+			}
 		}
 		r, ok := h.Compute(pctx)
 		if !ok {
@@ -133,8 +147,8 @@ func sameSizeTakeOver() []step {
 	x := rewriteOp("searchfold", "sf:x", 1, textMsg(c0, markEph), textMsg(cx, markEph))
 	z := rewriteOp("toolfilter", "tf:z", 1, textMsg(c0, markEph), textMsg(cz, markEph))
 	return []step{
-		{client, bodyOf(convoOf(a, textMsg(cx, markEph))), []accountant.Operation{x}},
-		{client, bodyOf(convoOf(a, textMsg(cz, markEph))), []accountant.Operation{z}},
+		{client, bodyOf(convoOf(a, textMsg(cx, markEph))), []accountant.Operation{x}, ""},
+		{client, bodyOf(convoOf(a, textMsg(cz, markEph))), []accountant.Operation{z}, ""},
 	}
 }
 
@@ -184,9 +198,9 @@ func TestFingerprints_StoppedToolRelabelEndsOnlyWithThem(t *testing.T) {
 			withFingerprints(t, tc.on)
 			client := toolBody("5m")
 			res := runThread(t,
-				step{client, toolBody("1h"), nil}, // request 1: the host relabels the tool's mark to 1h
-				step{client, client, nil},         // request 2: the host stops
-				step{client, client, nil},
+				step{client, toolBody("1h"), nil, ""}, // request 1: the host relabels the tool's mark to 1h
+				step{client, client, nil, ""},         // request 2: the host stops
+				step{client, client, nil, ""},
 			)
 			if res[0].ActiveOps != 1 {
 				t.Fatalf("request 1: ActiveOps = %d, want the relabel", res[0].ActiveOps)
@@ -287,8 +301,7 @@ func TestWireParseAndFingerprintHashAreOneStripper(t *testing.T) {
 
 // An automatic-caching request (a top-level cache_control) relabelled to 1h by the host: the root mark sits in no
 // section, so Cortex's old envelope copy reported nothing and the accountant booked no 1h premium. accwire's
-// reporter anchors an op on the first section element, with the same size before and after. The op carries no
-// fingerprint: the root mark is on no item, so no item hash changes (context-guru#1757 does not set SetsTTL on it).
+// reporter anchors an op on the last element of the request, with the same size before and after.
 func TestEnvelopeOps_RootCacheControlRelabelIsReported(t *testing.T) {
 	withFingerprints(t, true)
 	root := func(ttl string) []byte {
@@ -302,6 +315,127 @@ func TestEnvelopeOps_RootCacheControlRelabelIsReported(t *testing.T) {
 	if len(ops) != 1 || ops[0].Operator != accwire.Operator(accwire.OpHeadTTL) || !strings.HasPrefix(ops[0].ChangeID, "headttl:root:") ||
 		ops[0].SizeBefore != ops[0].SizeAfter || ops[0].SizeBefore.Bytes == 0 {
 		t.Fatalf("ops = %+v, want one root headttl relabel", ops)
+	}
+}
+
+// rootRequest is a request with automatic caching: a top-level cache_control with ttl ("" is no ttl, "-" is no
+// mark), and the sections the shape names. msgs is the number of messages.
+func rootRequest(ttl, shape string, msgs int) []byte {
+	root := ""
+	switch ttl {
+	case "":
+		root = `"cache_control":{"type":"ephemeral"},`
+	case "-":
+	default:
+		root = `"cache_control":{"type":"ephemeral","ttl":"` + ttl + `"},`
+	}
+	var ms []string
+	for i := 0; i < msgs; i++ {
+		ms = append(ms, textMsg("m"+strconv.Itoa(i)+"-"+strings.Repeat("y", 1500), ""))
+	}
+	secs := `"messages":` + convoOf(ms...)
+	switch shape {
+	case "messages":
+		secs = `"tools":[` + smallTool + `],"system":[{"type":"text","text":"head"},{"type":"text","text":"tail"}],` + secs
+	case "system":
+		secs = `"tools":[` + smallTool + `],"system":[{"type":"text","text":"head"},{"type":"text","text":"tail-` + strings.Repeat("s", 4000) + `"}],"messages":[]`
+	case "system string":
+		secs = `"tools":[` + smallTool + `],"system":"be brief-` + strings.Repeat("s", 4000) + `","messages":[]`
+	case "tools":
+		secs = `"tools":[` + smallTool + `,` + bigTool + `],"messages":[]`
+	}
+	return []byte(`{"model":"claude-sonnet-4-5","max_tokens":10,` + root + secs + `}`)
+}
+
+// The root relabel op is anchored where Cortex's own wire parse puts the breakpoint of automatic caching. The
+// accountant's TTL rule looks for a forwarded 1h mark at the op's position, so another position would end the
+// op at once. Checked for each shape of body, against the breakpoint list of the forwarded body.
+func TestRootRelabel_IsAnchoredWhereTheWireParseKeepsTheBreakpoint(t *testing.T) {
+	withFingerprints(t, true)
+	for _, shape := range []string{"messages", "system", "system string", "tools"} {
+		t.Run(shape, func(t *testing.T) {
+			client, fwd := rootRequest("", shape, 3), rootRequest("1h", shape, 3)
+			var root []accountant.Operation
+			for _, o := range envelopeOps(client, fwd) {
+				if strings.HasPrefix(o.ChangeID, "headttl:root:") {
+					root = append(root, o)
+				}
+			}
+			if len(root) != 1 {
+				t.Fatalf("want one root op: %+v", envelopeOps(client, fwd))
+			}
+			_, bps, err := wire.ParseCounted(wire.FormatAnthropic, fwd, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(bps) != 1 || bps[0].TTL != "1h" {
+				t.Fatalf("breakpoints = %+v, want one 1h breakpoint", bps)
+			}
+			if root[0].At != bps[0].Pos {
+				t.Errorf("op at %+v, the wire parse puts the 1h breakpoint at %+v", root[0].At, bps[0].Pos)
+			}
+			if root[0].SetsTTL != "1h" || root[0].BeforeHash == 0 || root[0].BeforeHash != root[0].AfterHash {
+				t.Errorf("op %+v, want SetsTTL 1h and equal hashes", root[0])
+			}
+		})
+	}
+}
+
+// (a) The host keeps relabelling the root mark to 1h on two requests: the op stays active on request 2, books the
+// 1h premium under its own change, and no check fails.
+func TestRootRelabel_StaysActiveWhileTheHostKeepsRelabelling(t *testing.T) {
+	withFingerprints(t, true)
+	for _, shape := range []string{"messages", "system", "tools"} {
+		t.Run(shape, func(t *testing.T) {
+			n := map[bool]int{true: 3}[shape == "messages"]
+			res := runThread(t,
+				step{rootRequest("", shape, n), rootRequest("1h", shape, n), nil, "1h"},
+				step{rootRequest("", shape, n), rootRequest("1h", shape, n), nil, "1h"},
+			)
+			for i, r := range res {
+				if len(r.Checks) != 0 {
+					t.Errorf("request %d: checks %+v", i+1, r.Checks)
+				}
+			}
+			if res[1].ActiveOps != 1 {
+				t.Errorf("request 2: ActiveOps = %d, want 1 (the relabel stays)", res[1].ActiveOps)
+			}
+			var premium bool
+			for _, e := range res[1].CacheEffects {
+				premium = premium || (e.Kind == "ttlPremium" && strings.HasPrefix(e.ChangeID, "headttl:root:"))
+			}
+			if !premium {
+				t.Errorf("request 2: no ttlPremium under the root change: %+v", res[1].CacheEffects)
+			}
+		})
+	}
+}
+
+// (b) The host stops the relabel on request 2 (the forwarded body has no 1h root mark): the op ends, and no check
+// fails. With fingerprints off the size rules cannot see it (equal sizes), and the op stays.
+func TestRootRelabel_EndsWhenTheHostStops(t *testing.T) {
+	for _, tc := range []struct {
+		on         bool
+		wantActive int
+	}{{true, 0}, {false, 1}} {
+		t.Run(map[bool]string{true: "fingerprints on", false: "fingerprints off"}[tc.on], func(t *testing.T) {
+			withFingerprints(t, tc.on)
+			for _, shape := range []string{"messages", "system", "tools"} {
+				n := map[bool]int{true: 3}[shape == "messages"]
+				res := runThread(t,
+					step{rootRequest("", shape, n), rootRequest("1h", shape, n), nil, "1h"},
+					step{rootRequest("", shape, n), rootRequest("", shape, n), nil, "5m"},
+				)
+				for i, r := range res {
+					if len(r.Checks) != 0 {
+						t.Errorf("%s request %d: checks %+v", shape, i+1, r.Checks)
+					}
+				}
+				if got := res[1].ActiveOps; got != tc.wantActive {
+					t.Errorf("%s request 2: ActiveOps = %d, want %d", shape, got, tc.wantActive)
+				}
+			}
+		})
 	}
 }
 
