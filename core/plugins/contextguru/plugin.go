@@ -40,8 +40,10 @@ import (
 	"github.com/rossoctl/cortex/core/parse/inference"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
+	"github.com/rossoctl/cortex/core/plugins/internal/cgfingerprint"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/bodystash"
@@ -407,6 +409,26 @@ func (p *ContextGuru) Metrics() []pipeline.Metric {
 		Value: float64(diskErrors),
 		Unit:  "count",
 		Note:  "session-state database operations that failed since start; the state they carried stayed in memory only",
+	}, {
+		Name:  "fingerprint_splice_listed",
+		Value: float64(accwire.FingerprintStats.SpliceListed.Load()),
+		Unit:  "count",
+		Note:  "splices that carried their item hash lists (accountant#200); counts only, for the life of the process",
+	}, {
+		Name:  "fingerprint_splice_bare",
+		Value: float64(accwire.FingerprintStats.SpliceBare.Load()),
+		Unit:  "count",
+		Note:  "splices that could not carry them; the lists are then off for the whole request",
+	}, {
+		Name:  "fingerprint_chain_hashed",
+		Value: float64(accwire.FingerprintStats.ChainHashed.Load()),
+		Unit:  "count",
+		Note:  "chains of 2 or more changes on one message that carried a hash on every link",
+	}, {
+		Name:  "fingerprint_chain_bare",
+		Value: float64(accwire.FingerprintStats.ChainBare.Load()),
+		Unit:  "count",
+		Note:  "chains that did not",
 	}}
 }
 
@@ -715,6 +737,9 @@ func injectDefaultCacheStrategy(engine []byte) []byte {
 // newCredHolds there). Each releases a hold idle past its own TTL on a timer, not only when a
 // later request happens to ask for one. It FAILS OPEN and never returns an error.
 func (p *ContextGuru) Init(context.Context) error {
+	// Option B (accountant#200): the library reports the hash of each changed item. On unless
+	// CG_FINGERPRINTS=off, as in the context-guru proxy; the accountant then keeps its size rules.
+	cgfingerprint.Apply()
 	if old := p.stateDisk.Swap(attachStateDB(p.store, p.stateDB, p.statePath)); old != nil {
 		_ = old.Close()
 	}
@@ -914,8 +939,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			// the two bodies tie, as the proxy does (apply.ClientForAccountant).
 			pctx.SetClientView(func(client []byte) []byte { return apply.ClientForAccountant(client, n) })
 		}
-		stampDryRun(ops, !applied)
-		pctx.ReportOps(ops...)
+		reportOps(pctx, ops, !applied)
 		// Per-request byte-level view (the engine's token-level view is logged by
 		// logEmitter.Run). The framework also emits a body-mutation session event.
 		msg := "context-guru rewrote request body"
@@ -927,6 +951,20 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			"bytesBefore", before, "bytesAfter", len(out), "pctSaved", pct(before, len(out)))
 	}
 	return cont
+}
+
+// reportOps stamps the ops (stampDryRun), keeps the splice lists of the request all or nothing, and
+// reports them. This plugin builds every splice of a request (the engine's own, and the names list
+// of tool deferral), so this list is the one that holds all of them: tool-prune and the accounting
+// host add no splice. core/accounting cannot import context-guru (boundary_test.go), so the call is
+// made here and not where RequestEnd reads the list. A splice without well-formed lists takes the
+// lists off every splice of the request, as the library needs (accwire.SpliceListsAllOrNothing).
+func reportOps(pctx *pipeline.Context, ops []accountant.Operation, dryRun bool) {
+	// ReportOps stamps DryRun under on_error: observe too. Doing it first means a shadow splice does not count
+	// as a splice without lists.
+	stampDryRun(ops, dryRun || pctx.Observing())
+	accwire.SpliceListsAllOrNothing(ops)
+	pctx.ReportOps(ops...)
 }
 
 // stampDryRun sets DryRun on every op whose DryRun is not already true. Called with dryRun=true
@@ -985,7 +1023,7 @@ func reportResult(pctx *pipeline.Context, res apply.Result, pre []byte) (out []b
 		if pre != nil {
 			ops = append(ops, deferOps(pctx, pctx.Body, pre, out)...)
 		} else {
-			ops = append(ops, envelopeOps(pctx.Body, out)...)
+			ops = append(ops, accwire.For(pctx.Body).EnvelopeOps(pctx.Body, out)...)
 		}
 	}
 	return out, changed, ops

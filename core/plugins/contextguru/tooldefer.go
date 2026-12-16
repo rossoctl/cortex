@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +18,6 @@ import (
 	cgschema "github.com/rossoctl/context-guru/schema"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/tooldefer"
-	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -300,40 +297,12 @@ func deferOps(pctx *pipeline.Context, in, pre, out []byte) []accountant.Operatio
 	})
 	if noResult != "" {
 		// The accountant books no figure for this request (deferral_unplaced).
-		return append(ops, envelopeOps(in, out)...)
+		return append(ops, accwire.For(in).EnvelopeOps(in, out)...)
 	}
-	return append(ops, deferEnvelopeOps(in, billed, pre)...)
-}
-
-// deferEnvelopeOps is envelopeOps from in to billed, with deferral's edits given to the tooldefer
-// operator, so its saving does not land on toolschema (rossoctl/context-guru#908). It is a port of
-// accrec.EnvelopeOpsFor on this plugin's own envelope ops: each op keeps its ChangeID, and only the
-// operator changes.
-func deferEnvelopeOps(in, billed, pre []byte) []accountant.Operation {
-	ops := envelopeOps(in, billed)
-	own := accrec.OwnDeferred(billed, pre)
-	atBilled := map[string]int{}
-	for i, t := range gjson.GetBytes(billed, "tools").Array() {
-		atBilled[t.Get("name").String()] = i
-	}
-	inTools := gjson.GetBytes(in, "tools").Array()
-	schemaOp, deferOp := accwire.Operator("toolschema"), accwire.Operator(accwire.OpToolDefer)
-	for i, o := range ops {
-		if o.Operator != schemaOp || o.At.Section != accountant.SectionTools {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(o.ChangeID, "cg:toolschema:decl-rewritten:") && o.At.Index < len(inTools):
-			name := inTools[o.At.Index].Get("name").String()
-			if at, ok := atBilled[name]; ok && own[name] && accrec.IsStub(billed, at) {
-				ops[i].Operator = deferOp
-			}
-		case strings.HasPrefix(o.ChangeID, "cg:toolschema:decl-added:") &&
-			gjson.GetBytes(billed, "tools."+strconv.Itoa(o.At.Index)+".name").String() == tooldefer.SearchName:
-			ops[i].Operator = deferOp
-		}
-	}
-	return ops
+	// The tools change is read against the billed body, with deferral's edits given to the tooldefer
+	// operator (rossoctl/context-guru#908). Only this plugin's input in is passed, never the end-to-end client
+	// body: tool-prune's removals are its own ops, and a second report of them would count them twice.
+	return append(ops, accrec.EnvelopeOpsFor(in, billed, pre)...)
 }
 
 // Resend implements pipeline.Resender. It is inband.RetryRefused, split over the listener's
