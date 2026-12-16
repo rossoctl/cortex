@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/cost/settle"
@@ -18,14 +19,6 @@ import (
 // later consumer can show ping spend apart from agent spend (design §5.8). The record's Source
 // stays what settle set: how the cost was arrived at.
 const PingPurpose = event.PurposeKeepAlive
-
-// pingFactsCap and pingFactsTrimTo bound Host.pingFacts the way threadBillingCap bounds
-// threadBilling: one entry per (session, thread) that was pinged and has not yet made its next
-// priced request.
-const (
-	pingFactsCap    = threadBillingCap
-	pingFactsTrimTo = threadBillingTrimTo
-)
 
 // PingInfo is what the host knows about a ping beyond accountant.Ping: the library type carries
 // neither the response status nor whether the user asked for the ping.
@@ -54,13 +47,6 @@ func pingOutcome(info PingInfo) string {
 		return PingFailed
 	}
 	return PingOK
-}
-
-// pingEntry is one Host.pingFacts value: the facts of the thread's latest ping, and when they
-// were stored, for the trim.
-type pingEntry struct {
-	facts accountant.PingFacts
-	at    time.Time
 }
 
 // pingOps and computeStandalone are the two library calls Ping makes. Tests replace pingOps to
@@ -324,49 +310,22 @@ func (h *Host) recordPing(sessionID string, client *model.EventClient, host stri
 }
 
 // putPing keeps f as the latest ping facts of (session, thread); a second ping overwrites the
-// first. Trims the oldest entries once the map passes pingFactsCap.
+// first. h.pings (accountant/host/record.PingStore) trims the oldest entries itself once it
+// passes its own bound — h does not hold a lock across the call, since the store has its own.
 func (h *Host) putPing(sessionID, thread string, f accountant.PingFacts) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pingFacts == nil {
-		h.pingFacts = map[threadBillingKey]pingEntry{}
-	}
-	h.pingFacts[threadBillingKey{session: sessionID, thread: thread}] = pingEntry{facts: f, at: h.now()}
-	if len(h.pingFacts) <= pingFactsCap {
-		return
-	}
-	type aged struct {
-		key threadBillingKey
-		at  time.Time
-	}
-	all := make([]aged, 0, len(h.pingFacts))
-	for k, e := range h.pingFacts {
-		all = append(all, aged{k, e.at})
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
-	for _, a := range all[:len(h.pingFacts)-pingFactsTrimTo] {
-		delete(h.pingFacts, a.key)
-	}
+	h.pings.Put(record.PingKey(sessionID, thread), f, h.now())
 }
 
 // peekPing returns the ping facts of (session, thread) and keeps them. A request reads them in
 // its record's goroutine; it drops them (dropPing) only once it is priced, so a request that
 // books nothing leaves them for the next one — the proxy's PingStore rule.
 func (h *Host) peekPing(sessionID, thread string) (accountant.PingFacts, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	e, ok := h.pingFacts[threadBillingKey{session: sessionID, thread: thread}]
-	return e.facts, ok
+	return h.pings.Peek(record.PingKey(sessionID, thread))
 }
 
 // dropPing deletes the facts of (session, thread) if they are still the ones with window: facts
 // with another window are a newer ping, stored after the request read its own, and they stay for
 // the next request.
 func (h *Host) dropPing(sessionID, thread, window string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	k := threadBillingKey{session: sessionID, thread: thread}
-	if e, ok := h.pingFacts[k]; ok && e.facts.PingWindow == window {
-		delete(h.pingFacts, k)
-	}
+	h.pings.Drop(record.PingKey(sessionID, thread), window)
 }

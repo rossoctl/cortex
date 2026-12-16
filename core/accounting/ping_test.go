@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/accountant/host/record"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/model"
@@ -436,15 +437,35 @@ func TestPing_NilHost(t *testing.T) {
 func TestPing_StoreIsBounded(t *testing.T) {
 	now := pingT0
 	h := clockHost(t, &now)
-	for i := 0; i < pingFactsCap+5; i++ {
+	for i := 0; i < record.PingStoreMax+5; i++ {
 		now = now.Add(time.Millisecond)
 		h.putPing("s", strings.Repeat("t", 1)+time.Duration(i).String(), accountant.PingFacts{PingWindow: "w"})
 	}
-	h.mu.Lock()
-	n := len(h.pingFacts)
-	h.mu.Unlock()
-	if n > pingFactsCap {
-		t.Fatalf("pingFacts holds %d entries, cap %d", n, pingFactsCap)
+	n := h.pings.Len()
+	if n > record.PingStoreMax {
+		t.Fatalf("pings holds %d entries, cap %d", n, record.PingStoreMax)
+	}
+}
+
+// TestPing_StoreEvictsOldestFirst pins the eviction order PingStore now provides
+// (accountant#181): past the cap, the oldest-by-at entries are the ones dropped, never an
+// arbitrary one — a thread's still-live ping credit must survive as long as a newer one's does.
+func TestPing_StoreEvictsOldestFirst(t *testing.T) {
+	now := pingT0
+	h := clockHost(t, &now)
+	for i := 0; i < record.PingStoreMax; i++ {
+		now = now.Add(time.Millisecond)
+		h.putPing("s", strings.Repeat("t", 1)+time.Duration(i).String(), accountant.PingFacts{PingWindow: "w"})
+	}
+	// One more Put pushes the store over the cap and trims it. The very first key (oldest) must
+	// be gone; the very last key (newest, just added) must survive.
+	now = now.Add(time.Millisecond)
+	h.putPing("s", strings.Repeat("t", 1)+time.Duration(record.PingStoreMax).String(), accountant.PingFacts{PingWindow: "w"})
+	if _, ok := h.peekPing("s", strings.Repeat("t", 1)+time.Duration(0).String()); ok {
+		t.Error("the oldest entry survived the trim; eviction is not oldest-first")
+	}
+	if _, ok := h.peekPing("s", strings.Repeat("t", 1)+time.Duration(record.PingStoreMax).String()); !ok {
+		t.Error("the newest entry was evicted; eviction is not oldest-first")
 	}
 }
 
