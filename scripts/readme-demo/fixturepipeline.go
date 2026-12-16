@@ -1,7 +1,8 @@
 package main
 
 // fixturepipeline serves a plugin pipeline for the Pipeline pane. The plugins are
-// stand-ins: they have the real plugins' names and body capabilities, and do nothing.
+// stand-ins: they have the real plugins' names, body capabilities and dependencies, and
+// do nothing.
 
 import (
 	"context"
@@ -16,6 +17,20 @@ type FixturePlugin struct {
 	Name              string `yaml:"name"`
 	ReadsBody         bool   `yaml:"reads_body"`
 	WritesRequestBody bool   `yaml:"writes_request_body"`
+	// Requires and RequiresAny are the plugins this one needs earlier in the pipeline,
+	// as the real plugin declares them: the Pipeline pane's DEPS column checks them.
+	Requires    []string `yaml:"requires"`
+	RequiresAny []string `yaml:"requires_any"`
+}
+
+func (f FixturePlugin) capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{ReadsBody: f.ReadsBody, WritesRequestBody: f.WritesRequestBody,
+		Requires: f.Requires, RequiresAny: f.RequiresAny}
+}
+
+func (f FixturePlugin) catalogEntry() sessionapi.CatalogEntry {
+	return sessionapi.CatalogEntry{Name: f.Name, Direction: "outbound", ReadsBody: f.ReadsBody,
+		Requires: f.Requires, RequiresAny: f.RequiresAny}
 }
 
 type stubPlugin struct {
@@ -46,12 +61,11 @@ func pipelineOptions(fs, available []FixturePlugin) ([]sessionapi.Option, error)
 	plugins := make([]pipeline.Plugin, 0, len(fs))
 	catalog := make([]sessionapi.CatalogEntry, 0, len(fs)+len(available))
 	for _, f := range fs {
-		plugins = append(plugins, stubPlugin{f.Name, pipeline.PluginCapabilities{
-			ReadsBody: f.ReadsBody, WritesRequestBody: f.WritesRequestBody}})
-		catalog = append(catalog, sessionapi.CatalogEntry{Name: f.Name, Direction: "outbound", ReadsBody: f.ReadsBody})
+		plugins = append(plugins, stubPlugin{f.Name, f.capabilities()})
+		catalog = append(catalog, f.catalogEntry())
 	}
 	for _, f := range available {
-		catalog = append(catalog, sessionapi.CatalogEntry{Name: f.Name, Direction: "outbound", ReadsBody: f.ReadsBody})
+		catalog = append(catalog, f.catalogEntry())
 	}
 	out, err := pipeline.New(plugins)
 	if err != nil {

@@ -8,7 +8,9 @@ package main
 // and nothing upstream changes.
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,9 +26,15 @@ const (
 	cursorFG  = "#58a6ff"
 	chromeFG  = "#6e7681"
 	titleFG   = "#adbac7"
-	// markFG is the outline a still draws round what its text points at.
-	markFG = "#f85149"
 )
+
+// markColors are the rings a still can draw round what its text points at, by the name
+// a MarkSpec's color gives. Red is the default; green tells a second kind of thing apart.
+var markColors = map[string]string{
+	"":      "#ff4d4d",
+	"red":   "#ff4d4d",
+	"green": "#3fe06a",
+}
 
 // Grid is the terminal size every state is rendered at.
 type Grid struct {
@@ -83,23 +91,43 @@ type State struct {
 	Marks []Mark
 }
 
-// Mark is one outline, in grid cells: Rows rows from Row and Cols columns from Col.
+// Mark is one ring, in grid cells: Rows rows from Row and Cols columns from Col, in
+// Color.
 type Mark struct {
 	Row, Col, Rows, Cols int
+	Color                string
 }
 
 // resolveMarks finds each spec's text on the screen. A spec whose text is not there,
-// or whose outline would leave the grid, is an error: an outline in the wrong place
-// would point the reader at the wrong thing.
+// or whose ring would leave the grid, is an error: a ring in the wrong place would
+// point the reader at the wrong thing.
+//
+// Rings of one color and the same columns on rows next to each other become one ring,
+// as a hand would draw it round a run of tool rows.
 func resolveMarks(rows []Row, specs []MarkSpec) ([]Mark, error) {
-	marks := make([]Mark, 0, len(specs))
+	var marks []Mark
 	for _, sp := range specs {
 		if sp.Text == "" {
 			return nil, fmt.Errorf("a mark needs text")
 		}
+		color, ok := markColors[sp.Color]
+		if !ok {
+			return nil, fmt.Errorf("mark %q: color %q is not red or green", sp.Text, sp.Color)
+		}
+		if sp.All && sp.Nth != 0 {
+			return nil, fmt.Errorf("mark %q: all and nth do not go together", sp.Text)
+		}
+		if sp.To != "" && sp.Width != 0 {
+			return nil, fmt.Errorf("mark %q: to and width do not go together", sp.Text)
+		}
 		nth := max(sp.Nth, 1)
-		found := false
-		for ri := 0; ri < len(rows) && !found; ri++ {
+		w := sp.Width
+		if w == 0 {
+			w = utf8.RuneCountInString(sp.Text)
+		}
+		found := 0
+	scan:
+		for ri := range rows {
 			line := PlainText(rows[ri].Runs)
 			for from := 0; ; {
 				i := strings.Index(line[from:], sp.Text)
@@ -107,27 +135,59 @@ func resolveMarks(rows []Row, specs []MarkSpec) ([]Mark, error) {
 					break
 				}
 				at := from + i
-				if nth--; nth == 0 {
-					w := sp.Width
-					if w == 0 {
-						w = utf8.RuneCountInString(sp.Text)
-					}
-					m := Mark{Row: ri, Col: utf8.RuneCountInString(line[:at]), Rows: 1 + sp.Down, Cols: w}
-					if m.Row+m.Rows > len(rows) {
-						return nil, fmt.Errorf("mark %q: %d rows down leaves the screen", sp.Text, sp.Down)
-					}
-					marks = append(marks, m)
-					found = true
-					break
-				}
 				from = at + len(sp.Text)
+				found++
+				if !sp.All && found < nth {
+					continue
+				}
+				m := Mark{Row: ri, Col: utf8.RuneCountInString(line[:at]), Rows: 1 + sp.Down, Cols: w, Color: color}
+				if m.Row+m.Rows > len(rows) {
+					return nil, fmt.Errorf("mark %q: %d rows down leaves the screen", sp.Text, sp.Down)
+				}
+				if sp.To != "" {
+					end := 0
+					for _, r := range rows[m.Row : m.Row+m.Rows] {
+						l := PlainText(r.Runs)
+						if j := strings.LastIndex(l, sp.To); j >= 0 {
+							end = max(end, utf8.RuneCountInString(l[:j+len(sp.To)]))
+						}
+					}
+					if end <= m.Col {
+						return nil, fmt.Errorf("mark %q: %q is not on its rows, after it", sp.Text, sp.To)
+					}
+					m.Cols = end - m.Col
+				}
+				marks = append(marks, m)
+				if !sp.All {
+					break scan
+				}
 			}
 		}
-		if !found {
-			return nil, fmt.Errorf("mark %q (number %d): not on the screen", sp.Text, max(sp.Nth, 1))
+		if (sp.All && found == 0) || (!sp.All && found < nth) {
+			return nil, fmt.Errorf("mark %q (number %d): not on the screen", sp.Text, nth)
 		}
 	}
-	return marks, nil
+	return mergeMarks(marks), nil
+}
+
+// mergeMarks joins rings of one color and the same columns whose rows touch.
+func mergeMarks(marks []Mark) []Mark {
+	slices.SortStableFunc(marks, func(a, b Mark) int {
+		return cmp.Or(cmp.Compare(a.Col, b.Col), cmp.Compare(a.Cols, b.Cols),
+			strings.Compare(a.Color, b.Color), cmp.Compare(a.Row, b.Row))
+	})
+	var out []Mark
+	for _, m := range marks {
+		if n := len(out); n > 0 {
+			last := &out[n-1]
+			if last.Col == m.Col && last.Cols == m.Cols && last.Color == m.Color && m.Row <= last.Row+last.Rows {
+				last.Rows = max(last.Rows, m.Row+m.Rows-last.Row)
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // screenRows decodes a captured terminal screen into rows, padded or trimmed to
