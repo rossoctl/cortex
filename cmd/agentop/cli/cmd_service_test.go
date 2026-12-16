@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -505,6 +506,21 @@ func TestServiceStatus_NotAnsweringNamesTheAgentsThatFail(t *testing.T) {
 	}
 }
 
+// healthServer serves h only on a path unique to this test. Any other path is answered 404,
+// so a stray client's request never reaches h.
+func healthServer(t *testing.T, h http.HandlerFunc) string {
+	path := "/healthz/" + t.Name()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + (&url.URL{Path: path}).EscapedPath()
+}
+
 // TestWaitHealthy_TimesOut: install claims success only after the health endpoint
 // answers, because a supervisor reports "loaded" for a proxy that is crash-looping.
 // Within its window it asks again, past a dropped connection and a 503, until the
@@ -515,23 +531,22 @@ func TestWaitHealthy_TimesOut(t *testing.T) {
 	}
 	var status atomic.Int32
 	var asks atomic.Int32
-	once := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	once := healthServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		asks.Add(1)
 		w.WriteHeader(int(status.Load()))
-	}))
-	t.Cleanup(once.Close)
+	})
 	for _, tc := range []struct {
 		status int32
 		want   bool
 	}{{http.StatusServiceUnavailable, false}, {http.StatusOK, true}} {
 		status.Store(tc.status)
 		asks.Store(0)
-		if got := waitHealthy(once.URL+"/healthz", time.Nanosecond); got != tc.want || asks.Load() != 1 {
+		if got := waitHealthy(once, time.Nanosecond); got != tc.want || asks.Load() != 1 {
 			t.Errorf("an over window against %d: waitHealthy = %v after %d asks, want %v after 1", tc.status, got, asks.Load(), tc.want)
 		}
 	}
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := healthServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		switch calls.Add(1) {
 		case 1:
 			c, _, err := http.NewResponseController(w).Hijack()
@@ -541,9 +556,8 @@ func TestWaitHealthy_TimesOut(t *testing.T) {
 		case 2:
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	if ok := waitHealthy(srv.URL+"/healthz", time.Hour); !ok || calls.Load() != 3 {
+	})
+	if ok := waitHealthy(srv, time.Hour); !ok || calls.Load() != 3 {
 		t.Errorf("waitHealthy = %v after %d asks, want true after 3", ok, calls.Load())
 	}
 }
@@ -552,14 +566,13 @@ func TestWaitHealthy_TimesOut(t *testing.T) {
 // answer, and the 2xx a later ask would get is past the window.
 func TestWaitHealthy_NoAskPastTheWindow(t *testing.T) {
 	var asks atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := healthServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		if asks.Add(1) == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
-	}))
-	t.Cleanup(srv.Close)
+	})
 	within := 500 * time.Millisecond / healthPollDivisor / 2 // half the wait between asks
-	if ok := waitHealthy(srv.URL+"/healthz", within); ok || asks.Load() != 1 {
+	if ok := waitHealthy(srv, within); ok || asks.Load() != 1 {
 		t.Errorf("waitHealthy = %v after %d asks, want false after 1", ok, asks.Load())
 	}
 }
