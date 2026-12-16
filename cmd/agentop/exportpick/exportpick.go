@@ -158,6 +158,44 @@ func Build(sums []session.SessionSummary, labels apiclient.ContentLabels, home s
 	return out
 }
 
+// PickProject is --project's selection: the ids of every session in the groups whose project is
+// name — what space on that project's header chooses in the picker, subagents' sessions included,
+// in list order. name matches the project as --list prints it (the home folder as ~) and as the
+// archive recorded it (the full path): home is the home folder, "" when it cannot be read. Two
+// folders that print the same name are two groups in the picker, and both are taken: the name,
+// not one folder, is what was asked for. Rows that cannot be exported are left out and returned
+// as blocked, for the command to say so.
+func PickProject(groups []Group, name, home string) (ids []string, blocked []Session) {
+	spellings := []string{name}
+	// The same shortening Build applies, so a full path names its ~ form (and a path outside home
+	// stays as it is, one more spelling that matches nothing).
+	if h := filepath.Clean(home); home != "" && len(name) >= len(h) &&
+		samePath(name[:len(h)], h) && (len(name) == len(h) || name[len(h)] == '/' || name[len(h)] == '\\') {
+		spellings = append(spellings, "~"+name[len(h):])
+	}
+	matches := func(p string) bool {
+		for _, s := range spellings {
+			if samePath(s, p) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, g := range groups {
+		if !matches(g.Project) {
+			continue
+		}
+		for _, row := range g.Sessions {
+			if row.Blocked != "" {
+				blocked = append(blocked, row)
+				continue
+			}
+			ids = append(ids, row.IDs()...)
+		}
+	}
+	return ids, blocked
+}
+
 // project is a session's most recent project folder, the home folder as ~, as recorded: two
 // folders that print alike once cleaned (a\nb and a?b) are still two projects. Clean it to show it.
 func project(s session.SessionSummary, home string) string {

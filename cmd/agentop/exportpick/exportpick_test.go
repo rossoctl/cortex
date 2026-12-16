@@ -193,3 +193,29 @@ func TestWriteList(t *testing.T) {
 		t.Errorf("list:\n%s", b.String())
 	}
 }
+
+// PickProject takes what space on a project's header chooses: every session of the named
+// project, subagents' sessions included, in list order — the name as --list prints it or as the
+// archive recorded it — and leaves out rows that cannot be exported, returning them to be said.
+func TestPickProject(t *testing.T) {
+	sums, labels := fixture()
+	groups := Build(sums, labels, `C:\Users\Dana`)
+	for name, tc := range map[string]struct {
+		project, home string
+		ids           []string
+		blocked       int
+	}{
+		"as the list prints it":                      {`~\src\payments`, "", []string{"s-main", "s-sub", "s-old"}, 0},
+		"as the archive recorded it, home shortened": {`C:\Users\dana\src\payments`, `C:\Users\Dana`, []string{"s-main", "s-sub", "s-old"}, 0},
+		"rows that cannot be exported are left out":  {"/opt/tools", "", []string{"s-tools"}, 1},
+		"no match": {"/nope", "", nil, 0},
+	} {
+		ids, blocked := PickProject(groups, tc.project, tc.home)
+		if !slices.Equal(ids, tc.ids) || len(blocked) != tc.blocked {
+			t.Errorf("%s: ids %v blocked %d, want %v and %d", name, ids, len(blocked), tc.ids, tc.blocked)
+		}
+		if len(blocked) > 0 && blocked[0].ID != "s-empty" {
+			t.Errorf("%s: blocked %+v", name, blocked)
+		}
+	}
+}

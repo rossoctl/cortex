@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
@@ -20,6 +22,24 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/exportpick"
 	"github.com/rossoctl/cortex/core/portable"
 )
+
+// contentExportTimeout bounds the one request runExportContent makes, body read included:
+// the whole export of every session it was asked for, redaction and writing on the way.
+//
+// Twice exportTimeout, for the work that content adds: the server walks every model call's
+// content and redacts it, and the client writes it out, where the content-free export copies
+// compact records. One session of 2288 calls (~5.2 GB of content) fills the ten minutes by
+// itself — the same budget held for `--choose`, whose picked sessions export in ONE request,
+// so its timeout is overall, never per session.
+//
+// Still generous against a healthy export rather than tight against a slow one, in
+// exportTimeout's shape: HeaderTimeout (2 minutes) bounds the wait for the first byte, and a
+// line is flushed per model call, so silence on a live connection means no calls, not no
+// progress. A bigger budget is not a resumable one: an export that outlives this still dies
+// part-way, its complete lines kept. --timeout replaces this budget for one export, for a
+// session (or a --choose selection) known to be bigger than it; the flag is the escape hatch
+// this constant lacks, not a reason to raise it again.
+const contentExportTimeout = 2 * exportTimeout
 
 // runExportContent is `cortex export-content`: one session's model calls WITH THEIR CONTENT, as
 // Inference-Perf wire JSONL, redacted by default (#1925). Its own command, beside the content-free
@@ -31,6 +51,7 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "write the export to this `file` (default: stdout)")
 	force := fs.Bool("force", false, "overwrite --out when the file already exists")
 	gzipOut := fs.Bool("gzip", false, "write the file gzip-compressed; requires --out ending in .gz")
+	timeout := fs.Duration("timeout", 0, fmt.Sprintf("give the whole export this `budget`, such as 45m or 2h, instead of the built-in %s", contentExportTimeout))
 	sessions := &sessionIDs{}
 	fs.Var(sessions, "session", "export this `session`: required, repeatable and comma-separated")
 	since := fs.String("since", "", "export only calls newer than this far back, such as 168h or 7d")
@@ -38,6 +59,7 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	endpoint := fs.String("endpoint", "", clientEndpointUsage())
 	list := fs.Bool("list", false, "list the sessions you can export, with their project, calls, tokens and labels, and exit")
 	choose := fs.Bool("choose", false, "choose the sessions on a screen, then export them to --out")
+	projectName := fs.String("project", "", "export every session of this `project`, as --list prints it, its subagents' sessions included")
 	fs.Usage = func() {
 		fmt.Fprint(portableUsageWriter(stderr), `cortex export-content — a session's model calls with their content
 
@@ -48,12 +70,22 @@ Usage:
   cortex export-content --session ID --raw        unredacted (see below)
   cortex export-content --choose --out F          choose the sessions on a screen, then export
   cortex export-content --list                    the sessions you can export, one per line
+  cortex export-content --session ID --timeout 45m
+                                                  more than the built-in budget, for a big export
+  cortex export-content --project ~/src/app --out F --timeout 2h
+                                                  every session of a project, subagents' too
 
 --choose lists the sessions the archive holds, grouped by the folder they ran in, each with
 its date, length, model calls, tokens and labels (! marks a labelled one). Nothing is chosen
 at first: space chooses a session, or every session of a project; enter shows what will be
 exported, and y exports it. A subagent's session goes with the session that started it. --list
 prints the same rows as tab-separated text, for choosing the ids by hand.
+
+--project takes the name a project is shown by — --list's PROJECT column, the home folder as ~;
+the full path as recorded matches too — and exports every session of it, its subagents'
+sessions included, as space on that project's row in --choose would. A row that cannot be
+exported (no model calls) is left out and said so. It is one export under one budget: a big
+project needs --timeout.
 
 Each line is one model call as Inference-Perf's wire format reads it: the forwarded
 request, the response as the upstream sent it (a stream stays a stream, event by event),
@@ -139,6 +171,17 @@ Flags:
 		fmt.Fprintf(stderr, "cortex export-content: unexpected argument %q — write the export to a file with --out\n", fs.Arg(0))
 		return 2
 	}
+	// Checked before the proxy or the picker is touched, as the output flags are: --choose never
+	// opens a screen whose export a bad budget would cut short. 0 is "not given": flag.Duration's
+	// zero, standing for the built-in contentExportTimeout rather than an unbounded export.
+	if *timeout < 0 {
+		fmt.Fprintln(stderr, "cortex export-content: --timeout is a length of time, such as 45m or 2h; it cannot be negative")
+		return 2
+	}
+	budget := contentExportTimeout
+	if *timeout > 0 {
+		budget = *timeout
+	}
 	// The output flags are checked first, so --choose never asks for a choice it cannot write.
 	if *force && *out == "" {
 		fmt.Fprintln(stderr, "cortex export-content: --force is for --out")
@@ -153,13 +196,17 @@ Flags:
 		fmt.Fprintf(stderr, "cortex export-content: %s ends in .gz; add --gzip, or drop the suffix\n", *out)
 		return 2
 	}
-	if *list || *choose {
+	byProject := *projectName != ""
+	if *list || *choose || byProject {
 		switch {
 		case *list && *choose:
 			fmt.Fprintln(stderr, "cortex export-content: --list and --choose are two ways to pick; use one")
 			return 2
+		case byProject && (*list || *choose):
+			fmt.Fprintln(stderr, "cortex export-content: --project picks its sessions as --list and --choose do; use one")
+			return 2
 		case len(sessions.ids) > 0:
-			fmt.Fprintln(stderr, "cortex export-content: --list and --choose pick the sessions themselves; drop --session")
+			fmt.Fprintln(stderr, "cortex export-content: --list, --choose and --project pick the sessions themselves; drop --session")
 			return 2
 		case *list && (*out != "" || *gzipOut || *force || *raw):
 			fmt.Fprintln(stderr, "cortex export-content: --list writes no export; drop --out, --gzip, --force and --raw")
@@ -187,10 +234,10 @@ Flags:
 	// proxy, even if the configuration changes while the picker is open.
 	target := *endpoint
 	exportNamedEndpoint = target != ""
-	if target == "" && (*list || *choose) {
+	if target == "" && (*list || *choose || byProject) {
 		target = exportEndpoint()
 	}
-	if *list || *choose {
+	if *list || *choose || byProject {
 		if target == "" {
 			fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
 			return 1
@@ -216,23 +263,54 @@ Flags:
 			}
 			return 0
 		}
-		pm := exportpick.New(groups, checksOff, *out).WithHint(clientHint)
-		if *since != "" {
-			pm = pm.WithWarnings(exportpick.SinceWarning(*since))
+		if byProject {
+			// The picker replaced by a name: the same groups, the same folded subagents, the
+			// same refusal of rows that cannot be exported — said here, where the picker would
+			// have said it on its screen.
+			home, _ := os.UserHomeDir()
+			ids, blocked := exportpick.PickProject(groups, *projectName, home)
+			if len(ids) == 0 {
+				if len(blocked) > 0 {
+					fmt.Fprintf(stderr, "cortex export-content: every session of %s is not exportable (%s)\n",
+						*projectName, strings.Join(blockedWhy(blocked), ", "))
+				} else {
+					// The names the archive holds, so the right spelling is on the screen to
+					// copy; "-" is how --list prints a session with no project.
+					fmt.Fprintf(stderr, "cortex export-content: no project matches %q; the archive holds:\n", *projectName)
+					var seen []string
+					for _, g := range groups {
+						if name := cmp.Or(g.Project, "-"); !slices.Contains(seen, name) {
+							seen = append(seen, name)
+							fmt.Fprintf(stderr, "  %s\n", name)
+						}
+					}
+				}
+				return 1
+			}
+			if len(blocked) > 0 {
+				fmt.Fprintf(stderr, "  %d of the project's sessions left out, not exportable (%s)\n",
+					len(blocked), strings.Join(blockedWhy(blocked), ", "))
+			}
+			sessions.ids = ids
+		} else {
+			pm := exportpick.New(groups, checksOff, *out).WithHint(clientHint)
+			if *since != "" {
+				pm = pm.WithWarnings(exportpick.SinceWarning(*since))
+			}
+			if *raw {
+				pm = pm.WithWarnings("UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine.")
+			}
+			picked, err := runPicker(pm)
+			if err != nil {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
+				return 1
+			}
+			if !picked.Confirmed() {
+				fmt.Fprintln(stderr, "  nothing exported")
+				return 0
+			}
+			sessions.ids = picked.Chosen()
 		}
-		if *raw {
-			pm = pm.WithWarnings("UNREDACTED (--raw): the file holds every secret these sessions saw. Keep it on this machine.")
-		}
-		picked, err := runPicker(pm)
-		if err != nil {
-			fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
-			return 1
-		}
-		if !picked.Confirmed() {
-			fmt.Fprintln(stderr, "  nothing exported")
-			return 0
-		}
-		sessions.ids = picked.Chosen()
 	}
 	if len(sessions.ids) == 0 {
 		fmt.Fprintln(stderr, "cortex export-content: name a session with --session, or pick them with --choose or --list")
@@ -248,7 +326,7 @@ Flags:
 		fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	client := apiclient.New(target)
 	body, err := client.ContentExport(ctx, sessions.ids, *since, *raw)
@@ -288,7 +366,7 @@ Flags:
 		gz = gzip.NewWriter(dest)
 		dest = gz
 	}
-	counted := &lineCounter{w: dest}
+	counted := &lineCounter{w: dest, progress: newProgressPrinter(stderr).report}
 	if _, err := io.Copy(counted, body); err != nil {
 		fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
 		if gz != nil {
@@ -314,6 +392,56 @@ Flags:
 		fmt.Fprintln(stderr, "  label summary unavailable (an older Cortex, or something on the way dropped it); each line's labels are in cortex.labels")
 	}
 	return 0
+}
+
+// progressEvery is how often a streaming export says where it is. Without it a big one — a
+// project, hours of content — is silent between "checking each session's labels…" and the
+// summary, and a walk that takes twenty minutes looks hung. 30s is past the nerves and nothing
+// at all for an export that finishes inside it.
+const progressEvery = 30 * time.Second
+
+// progressPrinter says an export's progress on stderr while it streams — "  2,417 lines, 1.1GB
+// so far" — at most once per interval, and only once new lines have arrived since the last
+// report. So a fast export says nothing (the summary line is its report), and a live but
+// stalled connection repeats nothing: silence still means no records, which the timeouts catch,
+// not no progress. now is the clock, a field so a test moves it.
+type progressPrinter struct {
+	w     io.Writer
+	now   func() time.Time
+	last  time.Time
+	lines int64 // the lines counted when something was last said; -1 before the first report
+}
+
+// newProgressPrinter watches an export starting now.
+func newProgressPrinter(w io.Writer) *progressPrinter {
+	now := time.Now
+	return &progressPrinter{w: w, now: now, last: now(), lines: -1}
+}
+
+// report is lineCounter's progress hook.
+func (p *progressPrinter) report(lines, bytes int64) {
+	if lines == p.lines { // nothing new to say
+		return
+	}
+	if now := p.now(); now.Sub(p.last) < progressEvery {
+		return
+	} else {
+		p.last = now
+	}
+	p.lines = lines
+	fmt.Fprintf(p.w, "  %s lines, %s so far\n", plainCount(lines), byteSize(bytes))
+}
+
+// blockedWhy is the reasons the given rows are blocked, each once, in first-seen order: what
+// --project says when it leaves rows out, in the picker's wording ("no model calls").
+func blockedWhy(rows []exportpick.Session) []string {
+	var why []string
+	for _, r := range rows {
+		if !slices.Contains(why, r.Blocked) {
+			why = append(why, r.Blocked)
+		}
+	}
+	return why
 }
 
 // exportGroups fetches the sessions the archive holds and their labels, for --list and --choose.
