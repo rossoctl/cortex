@@ -19,7 +19,11 @@ const scriptPlugin = "script"
 // chain of a local install, so a user who drops a file there has it running without
 // editing YAML.
 //
-// A chain that names no script entry gets it appended. A chain whose script entries
+// A chain that names no script entry gets it appended just before context-guru, if
+// the chain has one — context-guru may write the response body (marker_mode: full),
+// so a default-slot script placed after it would read the response context-guru
+// already rewrote instead of the one the client sent. A chain with no context-guru
+// entry gets it appended at the very end, as before. A chain whose script entries
 // all name a dir — a slot another tool added, such as the moca-sandbox example's —
 // gets it just before the first built one, so adding a slot does not switch the
 // user's own scripts off. Before, not after: a slot that rewrites responses must
@@ -53,8 +57,13 @@ func addScriptSlot(c *config.Config, local bool) {
 	}
 	slot := config.PluginEntry{Name: scriptPlugin}
 	if first < 0 {
-		c.Pipeline.Outbound.Plugins = append(chain, slot)
-		return
+		first = len(chain)
+		for i, e := range chain {
+			if e.Name == "context-guru" {
+				first = i
+				break
+			}
+		}
 	}
 	c.Pipeline.Outbound.Plugins = slices.Insert(chain, first, slot)
 }
