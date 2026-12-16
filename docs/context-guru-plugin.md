@@ -181,6 +181,30 @@ Since context-guru v0.7.19 (#1696), the engine takes its own skills out of the s
 - **Turn it off:** set `engine.cg_skills: keep`. A change of the value breaks the prompt cache once, in a session that is already running.
 - **What the accountant books:** nothing for the removal, because the lines exist only because Context Guru ships them. The plugin gives the accountant host the client body without the same lines (`pipeline.Context.SetClientView`), so the library's sum check ties and the request's other savings are booked.
 
+## Effort offer (`engine.effort_experiment`, `engine.effort_offer`)
+
+An effort offer lets the person change the model's effort level with no break of the prompt cache. The model asks the question and ends its message with an offer marker. The person answers with a short "yes". `apply` then adds an effort-only `system` message right after the answer. The cached prefix stays valid. The library does the work (context-guru #1694, #1758). This plugin does the transport.
+
+- **Who gets it:** `preset: ultrahigh` **and** `engine.effort_experiment.enabled: true` (default `false`). `ultrahigh` alone does not turn it on. A value of `engine.effort_offer.enabled` wins for the marker step: `true` turns it on in any preset, `false` turns it off (and the guide).
+- **The effort guide:** with the experiment on, `apply` adds one fixed text block (about 2 KB) at the end of `system` of each main-session Claude Code request. It tells the model when to make an offer and which `effort` to give a subagent. It has no cache mark. A subagent request, another client and a request with no client signal get no block. The block reads no request text.
+- **What the plugin adds on a request with a marker:** the header `Anthropic-Beta: mid-conversation-output-config-2026-07-01` (added to the client's own beta values), on **every** send of the body. A keep-alive ping of the thread sends the same header (`pingHeader`).
+- **What it reads (an exception to "metadata first"):** the offer marker at the end of an assistant message, and the one short reply after it. It keeps no text and no hash. The guide reads only the config, the client name, the subagent header, the model id and whether `tools` exists.
+- **What it stores:** one flag for each thread, in the engine's store (a byte, no text). It is set when the upstream refused a marker and accepted the same request without it. A thread with the flag gets no marker.
+- **Fail open:** it skips models without per-message effort, requests with thinking off, `on_error: observe`, a bypassed request and any wire but Anthropic Messages.
+- **Only on a listener that can resend** (`pipeline.Context.Resendable`: the forward proxy and `transparentproxy`). On `reverseproxy` and `extproc` there is no marker (the plugin does not set `apply.Opts.EffortHostHandles`), and the plugin logs one WARN. The guide is still added. A gateway that strips the beta would otherwise answer 400 on every request of the thread, and the client would see each one.
+- **When the provider refuses:** on a 400 or 422 to a request with a marker, the forward proxy sends `Run.Without(body)` once: the refused body with no marker, with the client's own `Anthropic-Beta` (`Resend`, reason `effort_offer_refused`). The guide stays. The client never sees the refusal. This resend runs before tool deferral's. When the last resend is that one and the final status is below 400, `Run.Settle` sets the flag.
+- **A marker and deferred tools in one request:** the first refusal sends one resend that takes out both: `Without` of deferral's original (reason `effort_offer_tool_defer_refused`). Nobody can tell which of the two the provider refused, so the thread gets no flag. Deferral keeps its own behavior: when the original is accepted, it turns deferral off for the model. A second refusal that names a missing tool still gets deferral's stub repair (`tool_defer_stub`), because the combined resend used only 1 of the 2 resends.
+- **What the accountant books:** the client body with the guide block (`apply.AccountantClient`) and the forwarded body without the marker. The guide and the marker are no saving and no operation.
+- **What it logs:** one `cg.effort_offer` line at INFO for each request that carried a marker. It holds counts, sizes, flags (including `combined_resend`), `guide_bytes` and `thread_hash` (12 hex characters of a hash of the thread key). A request with a guide and no marker writes one `cg.effort_guide` line with the bytes, the tokens and the model. No line holds text, a session id or a user id.
+- **Turn it off:** remove `engine.effort_experiment` (or set `enabled: false`), or use a preset below `ultrahigh`. The next request has no guide. This breaks the prompt cache once in a running session.
+
+```yaml
+engine:
+  preset: ultrahigh
+  effort_experiment:
+    enabled: true            # ultrahigh alone does not turn the offer on
+```
+
 ## Where its own model calls go
 
 The plugin sends two kinds of request itself, outside the pipeline: the `cheap_model` calls of the

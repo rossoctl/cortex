@@ -11,6 +11,11 @@ Where Cortex keeps what it records, what it sends, and how to turn that off.
 - **Changes requests by default** to make the context smaller
   ([context-guru](plugin-catalog.md#plugins-on-a-laptop)). The same page shows
   how to only measure.
+- **The effort offer reads two short pieces of a request** when it is on (`ultrahigh` with
+  `engine.effort_experiment.enabled: true`, or `engine.effort_offer.enabled: true`): its own offer
+  marker in an assistant message, and the one short reply after it. It keeps no text. It keeps one
+  flag for each thread in the engine's store. The effort guide block reads no text.
+  [Details](context-guru-plugin.md#effort-offer-engineeffort_experiment-engineeffort_offer).
 - **History on disk** in [`~/.cortex/sessions`](laptop-service.md#session-history-is-kept-in-cortexsessions)
   and `~/.cortex/cost`. `cortex uninstall` removes Cortex;
   `--purge` also deletes `~/.cortex`.

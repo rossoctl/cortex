@@ -207,7 +207,7 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 		OpenTasks:         openTasks(provider, pctx.Body, identity),
 		Policy:            pol,
 		Identity:          identity,
-		Header:            pctx.Headers,
+		Header:            pingHeader(pctx),
 		Emitter:           em,
 		Hold:              hold,
 	}
