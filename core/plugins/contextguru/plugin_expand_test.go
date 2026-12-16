@@ -3,9 +3,11 @@ package contextguru
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -45,6 +47,21 @@ func anthropicExpandResponse(hashID string) []byte {
 		"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
 		"content": []map[string]any{{
 			"type": "tool_use", "id": "tu1", "name": expand.ToolName, "input": map[string]any{"id": hashID},
+		}},
+		"stop_reason": "tool_use",
+		"usage":       map[string]any{"input_tokens": 5, "output_tokens": 5},
+	})
+	return b
+}
+
+// anthropicExpandResponseRound is anthropicExpandResponse with a round-numbered tool_use id, so
+// each round of a looping fake upstream produces byte-distinguishable raw bytes.
+func anthropicExpandResponseRound(hashID string, round int) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
+		"content": []map[string]any{{
+			"type": "tool_use", "id": fmt.Sprintf("tu%d", round), "name": expand.ToolName,
+			"input": map[string]any{"id": hashID},
 		}},
 		"stop_reason": "tool_use",
 		"usage":       map[string]any{"input_tokens": 5, "output_tokens": 5},
@@ -124,19 +141,131 @@ func TestRunExpandLoop_ResolvesAndSplicesAnswer(t *testing.T) {
 	}
 }
 
-// TestRunExpandLoop_RoundCapLeavesResponseUntouched: the model keeps calling expand forever.
-// Once the round cap is spent, OnResponse must fail OPEN -- the client keeps the turn's
-// original, resolvable marker and its still-unanswered tool_use (which the bail fallback,
-// repairExpandErrors, answers on the client's next turn) -- never an error on this request.
-func TestRunExpandLoop_RoundCapLeavesResponseUntouched(t *testing.T) {
-	loop := anthropicExpandResponse("HASH1")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write(loop) // never answers plainly
+// TestRunExpandLoop_AnthropicWireShapeRoundTrips is the Cortex-side wiring check for the
+// Anthropic Messages dialect specifically: a tool_use block shaped exactly as Anthropic sends
+// it (type/id/name/input, not OpenAI's function-call shape), a follow-up request whose
+// tool_result answers that SAME tool_use id with the resolved original (the shape
+// expand.Continuation must have produced for the Anthropic wire to accept the round), and a
+// final response that is itself a well-formed Anthropic Messages response
+// (type: "message", role: "assistant", a content array) by the time SetResponseBody carries it
+// back. context-guru's own library already covers Answer/Drive/Continuation directly; this pins
+// that Cortex's OnRequest+OnResponse plumbing (the held credential, the stashed sent body, the
+// session/thread keys) carries an Anthropic-shaped round through it end to end.
+func TestRunExpandLoop_AnthropicWireShapeRoundTrips(t *testing.T) {
+	const callID = "toolu_01Anthropic"
+	final := anthropicTextResponse("the resolved content says: THE ORIGINAL CONTENT")
+	var gotToolResult map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string           `json:"role"`
+				Content []map[string]any `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, m := range body.Messages {
+			if m.Role != "user" {
+				continue
+			}
+			for _, block := range m.Content {
+				if block["type"] == "tool_result" && block["tool_use_id"] == callID {
+					gotToolResult = block
+				}
+			}
+		}
+		w.Write(final)
 	}))
 	t.Cleanup(srv.Close)
 
 	p := configured(t, `{}`)
-	original := anthropicExpandResponse("HASH1")
+	resp := anthropicExpandResponseWithCallID("HASH1", callID)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), resp)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	// The round 0 response itself is Anthropic-shaped: role assistant, a tool_use content block.
+	var round0 struct {
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(resp, &round0); err != nil || round0.Role != "assistant" || len(round0.Content) != 1 ||
+		round0.Content[0].Type != "tool_use" || round0.Content[0].Name != expand.ToolName {
+		t.Fatalf("premise: round-0 response is not Anthropic-tool_use-shaped: %s", resp)
+	}
+
+	if act := invokeResp(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+
+	if gotToolResult == nil {
+		t.Fatal("the follow-up request carried no tool_result answering the Anthropic tool_use call")
+	}
+	if !strings.Contains(fmt.Sprintf("%v", gotToolResult["content"]), "THE ORIGINAL CONTENT") {
+		t.Fatalf("tool_result content does not carry the resolved original: %+v", gotToolResult)
+	}
+
+	// The final response SetResponseBody carried back must itself be a well-formed Anthropic
+	// Messages response: type "message", role "assistant", a content array.
+	var out struct {
+		Type    string `json:"type"`
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(pctx.ResponseBody, &out); err != nil {
+		t.Fatalf("ResponseBody is not valid JSON: %v (%s)", err, pctx.ResponseBody)
+	}
+	if out.Type != "message" || out.Role != "assistant" || len(out.Content) != 1 || out.Content[0].Type != "text" {
+		t.Fatalf("ResponseBody is not a well-formed Anthropic Messages response: %+v", out)
+	}
+	if !strings.Contains(out.Content[0].Text, "THE ORIGINAL CONTENT") {
+		t.Fatalf("final text does not reflect the resolved content: %q", out.Content[0].Text)
+	}
+}
+
+// anthropicExpandResponseWithCallID is anthropicExpandResponse with an explicit tool_use id, so
+// a test can match the follow-up's tool_result back to it.
+func anthropicExpandResponseWithCallID(hashID, callID string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
+		"content": []map[string]any{{
+			"type": "tool_use", "id": callID, "name": expand.ToolName, "input": map[string]any{"id": hashID},
+		}},
+		"stop_reason": "tool_use",
+		"usage":       map[string]any{"input_tokens": 5, "output_tokens": 5},
+	})
+	return b
+}
+
+// TestRunExpandLoop_RoundCapAppliesTheLastRound: the model keeps calling expand forever. Once
+// the round cap is spent, OnResponse must still fail OPEN -- never error the request -- but it
+// applies the LAST round's raw bytes, matching inband.Drive's own contract (DriveResult.Body)
+// and the bifrost proxy's own usage, which replays the latest round unconditionally, capped or
+// not. The client ends up with a tool_use it cannot answer either way; repairExpandErrors is
+// what keeps that turn from failing on the client's NEXT request, not from reaching this one.
+func TestRunExpandLoop_RoundCapAppliesTheLastRound(t *testing.T) {
+	var calls int32
+	var lastRaw []byte
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		// Each round's answer is distinguishable (an incrementing round number on the expand
+		// call), so the test can tell "the original round-0 response" apart from "whatever
+		// round Drive last sent" -- they must never be byte-equal here.
+		raw := anthropicExpandResponseRound("HASH1", int(n))
+		mu.Lock()
+		lastRaw = raw
+		mu.Unlock()
+		w.Write(raw) // never answers plainly
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	original := anthropicExpandResponse("HASH1") // round 0, no round number: distinct from every server reply
 	pctx := expandPctx(t, p, stripScheme(srv.URL), original)
 	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
 
@@ -144,8 +273,17 @@ func TestRunExpandLoop_RoundCapLeavesResponseUntouched(t *testing.T) {
 	if act.Type != pipeline.Continue {
 		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
 	}
-	if string(pctx.ResponseBody) != string(original) {
-		t.Fatal("a round-cap bail must leave ResponseBody exactly as OnRequest's caller received it")
+	mu.Lock()
+	want := lastRaw
+	mu.Unlock()
+	if want == nil {
+		t.Fatal("premise: the fake upstream was never called")
+	}
+	if string(pctx.ResponseBody) == string(original) {
+		t.Fatal("a capped round must not leave ResponseBody as the original, pre-loop response")
+	}
+	if string(pctx.ResponseBody) != string(want) {
+		t.Fatalf("ResponseBody = %s, want the last round's raw bytes %s", pctx.ResponseBody, want)
 	}
 }
 

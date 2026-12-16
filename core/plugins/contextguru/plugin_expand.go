@@ -119,13 +119,16 @@ func (p *ContextGuru) runExpandLoop(pctx *pipeline.Context) {
 		slog.Info("context-guru expand", "session", th.session, "resolved", result.Resolved,
 			"rounds", len(result.Rounds), "capped", result.Capped)
 	}
-	// result.Body is nil when Drive never ran a round of its own (round 0 held no expand call at
-	// all) -- pctx.ResponseBody is already right and is left alone. Capped (the round cap was
-	// spent with the model still calling expand) is the other case this plugin leaves alone: the
-	// client keeps the turn's original, resolvable marker and its still-unanswered tool_use,
-	// which the bail fallback above (repairExpandErrors) answers on the client's next turn --
-	// fail open, never an error on this request.
-	if result.Body != nil && !result.Capped {
+	// result.Body is nil only when Drive never ran a round of its own (round 0 held no expand
+	// call at all) -- pctx.ResponseBody is already right and is left alone. Otherwise apply it
+	// UNCONDITIONALLY, Capped included: this matches inband.Drive's own contract (DriveResult.Body
+	// is "the last round's raw response bytes ... the host hands its last response over
+	// unchanged") and the bifrost proxy's own usage, which replays the latest round's bytes on
+	// every bail, capped or not. A capped round still carries a tool_use the client cannot
+	// answer, but that is what the client would have gotten from the proxy too; the bail
+	// fallback above (repairExpandErrors) is what keeps that turn from failing on the client's
+	// NEXT request, not from reaching the client on this one.
+	if result.Body != nil {
 		pctx.SetResponseBody(result.Body)
 	}
 }
