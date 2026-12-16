@@ -373,48 +373,82 @@ func TestIdleOpaqueTunnelCloses(t *testing.T) {
 	}
 }
 
-// TestActiveTunnelStaysOpen: each byte a tunnel moves resets its idle timer, so a tunnel in use
-// is never idle.
+// TestActiveTunnelStaysOpen: each byte a tunnel moves, in either direction, resets its idle
+// timer, so a tunnel in use is never idle.
 func TestActiveTunnelStaysOpen(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
+	// tunnel opens a tunnel to an origin that serve runs, and returns the guest conn and its timer.
+	tunnel := func(t *testing.T, serve func(net.Conn)) (net.Conn, *fakeIdleTimer) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				defer c.Close()
+				serve(c)
 			}
-			go func() { defer c.Close(); _, _ = io.Copy(c, c) }() // an echo
+		}()
+		reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: time.Hour})
+		timers := fakeIdleTimers(reg)
+		c := guest(t, registerTCPVM(t, reg, "vm-a", "sid-a"))
+		t.Cleanup(func() { _ = c.Close() })
+		resp := guestConnect(t, c, ln.Addr().String())
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
 		}
-	}()
-
-	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: time.Hour})
-	timers := fakeIdleTimers(reg)
-	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
-
-	c := guest(t, addr)
-	defer func() { _ = c.Close() }()
-	resp := guestConnect(t, c, ln.Addr().String())
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+		return c, <-timers
 	}
-	timer := <-timers
-	for i := range 3 {
-		before := timer.resets.Load()
-		if _, err := c.Write([]byte{byte(i)}); err != nil {
-			t.Fatalf("write byte %d: %v", i, err)
+
+	t.Run("download", func(t *testing.T) {
+		send := make(chan struct{})
+		c, timer := tunnel(t, func(c net.Conn) {
+			for range send {
+				_, _ = c.Write([]byte{1})
+			}
+		})
+		defer close(send)
+		for i := range 3 {
+			before := timer.resets.Load()
+			send <- struct{}{}
+			if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+				t.Fatalf("read byte %d: %v", i, err)
+			}
+			// The proxy's Write to the guest resets the timer before the byte reaches it.
+			if timer.resets.Load() == before {
+				t.Fatalf("downloaded byte %d left the idle timer as it was", i)
+			}
 		}
-		if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
-			t.Fatalf("read echo %d: %v", i, err)
+	})
+
+	t.Run("upload", func(t *testing.T) {
+		got := make(chan struct{})
+		c, timer := tunnel(t, func(c net.Conn) {
+			for {
+				if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+					return
+				}
+				got <- struct{}{}
+			}
+		})
+		send := func(i int) {
+			if _, err := c.Write([]byte{byte(i)}); err != nil {
+				t.Fatalf("write byte %d: %v", i, err)
+			}
+			<-got
 		}
-		if timer.resets.Load() == before {
-			t.Fatalf("round trip %d left the idle timer as it was", i)
+		for i := range 3 {
+			before := timer.resets.Load()
+			send(2 * i)
+			send(2*i + 1)
+			// The proxy's Read that returned the second byte began after the first arrived, so
+			// after before was read, and it reset the timer.
+			if timer.resets.Load() == before {
+				t.Fatalf("uploaded bytes %d and %d left the idle timer as it was", 2*i, 2*i+1)
+			}
 		}
-	}
+	})
 }
 
 // TestIdleTimeoutDefault: a zero IdleTimeout takes moca's 300 s, and the
