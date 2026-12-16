@@ -99,6 +99,8 @@ type Registry struct {
 	itls *interceptTLS
 
 	now func() time.Time
+	// afterFunc starts each VM connection's idle timer; nil is time.AfterFunc.
+	afterFunc func(time.Duration, func()) idleTimer
 
 	mu        sync.Mutex
 	vms       map[vmKey]*vmBinding
@@ -179,6 +181,7 @@ func (r *Registry) Register(owner ConnKey, vmID, sessionID string, grant []byte,
 		return &RefusalError{Code: CodeDuplicateVM, Message: "vm already registered on this connection"}
 	}
 	b := newVMBinding(r.fp, r.sink, vmID, sessionID, ln, r.limits.MaxConnsPerVM, r.limits.IdleTimeout, r.acquire(sessionID), r.credCache, r.itls, r.now)
+	b.ln.afterFunc = r.afterFunc
 	r.vms[k] = b
 	r.mu.Unlock()
 	go func() { _ = b.srv.Serve(b.ln) }() // returns ErrServerClosed in close
@@ -298,6 +301,14 @@ type trackedListener struct {
 	lastReport time.Time
 	suppressed uint64
 	now        func() time.Time
+	// afterFunc starts an accepted connection's idle timer; nil is time.AfterFunc.
+	afterFunc func(time.Duration, func()) idleTimer
+}
+
+// idleTimer is the part of *time.Timer a connection's idle limit uses.
+type idleTimer interface {
+	Reset(time.Duration) bool
+	Stop() bool
 }
 
 // capRefusal is how one connection over the cap is turned away.
@@ -341,7 +352,12 @@ func (l *trackedListener) Accept() (net.Conn, error) {
 		l.lastReport = time.Time{} // an admission ends the window: the next refusal reports
 		tc := &trackedConn{Conn: c, ln: l, idle: l.idle}
 		if l.idle > 0 {
-			tc.timer = time.AfterFunc(l.idle, func() { _ = c.Close() })
+			closeIdle := func() { _ = c.Close() }
+			if l.afterFunc != nil {
+				tc.timer = l.afterFunc(l.idle, closeIdle)
+			} else {
+				tc.timer = time.AfterFunc(l.idle, closeIdle)
+			}
 		}
 		l.conns[tc] = struct{}{}
 		l.mu.Unlock()
@@ -440,7 +456,7 @@ type trackedConn struct {
 	net.Conn
 	ln    *trackedListener
 	idle  time.Duration
-	timer *time.Timer
+	timer idleTimer
 	once  sync.Once
 }
 
