@@ -37,6 +37,7 @@ import (
 	"unsafe"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
@@ -44,6 +45,7 @@ import (
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
+	"github.com/rossoctl/cortex/core/plugins/internal/cgfingerprint"
 )
 
 // defaultPaths are the inference endpoints the plugin acts on, matched by
@@ -124,6 +126,9 @@ func (p *ToolPrune) ConfigSchema() []pipeline.FieldSchema {
 func (p *ToolPrune) RawConfig() json.RawMessage { return p.raw }
 
 func (p *ToolPrune) Configure(raw json.RawMessage) error {
+	// The moved cache marker carries a fingerprint (markerMove). The switch is the process's, set here
+	// as well as by context-guru, so tool-prune alone gets the same answer from CG_FINGERPRINTS.
+	cgfingerprint.Apply()
 	var c config
 	if len(raw) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(raw))
@@ -420,13 +425,20 @@ func (p *ToolPrune) OnRequest(_ context.Context, pctx *pipeline.Context) (action
 					slog.Warn("tool-prune: could not preserve cache_control, forwarding original", "err", err)
 					return action
 				}
-				markerMove = &accountant.Operation{
+				// The move changes the cache mark only, so the two item hashes are equal and the op names
+				// the TTL the mark sets (accountant#200, Option B). A mark with no ttl is a 5m mark.
+				ttl := "5m"
+				if orphanedCacheControl.Get("ttl").String() == "1h" {
+					ttl = "1h"
+				}
+				mm := accwire.FingerprintRelabel(accountant.Operation{
 					Kind:       accountant.KindRewrite,
 					At:         accountant.Position{Section: accountant.SectionTools, Index: i},
 					SizeBefore: accountant.Size{Bytes: len(survivor)},
 					SizeAfter:  accountant.Size{Bytes: len(patched)},
 					ChangeID:   "tool-prune:marker:" + toolNameAt(body, i) + ":" + declHash(survivor),
-				}
+				}, ttl, []byte(survivor), patched)
+				markerMove = &mm
 				survivor = string(patched)
 				slog.Debug("tool-prune: moved cache_control to the last surviving tool", "index", i)
 			}
@@ -659,6 +671,9 @@ func (p *ToolPrune) Metrics() []pipeline.Metric { return p.m.snapshot() }
 // prices it once. A client that changes the declaration is a new change.
 //
 // victims and names run in step: names[k] is the name of the tool at raw[victims[k]].
+//
+// A removal carries no fingerprint (accountant#200, Option B). The hash rule is for a rewrite of one
+// whole item, and a removed tool has no item after the change, so the library decides by its size rules.
 func removalOps(raw []gjson.Result, victims []int, names []string, dryRun bool) []accountant.Operation {
 	ops := make([]accountant.Operation, 0, len(victims))
 	for k, i := range victims {

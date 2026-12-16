@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -17,6 +18,9 @@ import (
 // changes without an op.
 type rewriter struct {
 	res apply.Result
+	// filter, when set, edits the reported ops before they are reported: a test uses it to leave out an op that
+	// an older reporter did not build.
+	filter func([]accountant.Operation) []accountant.Operation
 }
 
 func (r *rewriter) Name() string { return "context-guru" }
@@ -26,8 +30,10 @@ func (r *rewriter) Capabilities() pipeline.PluginCapabilities {
 func (r *rewriter) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline.Action {
 	if out, changed, ops := reportResult(pctx, r.res, nil); changed {
 		applied := pctx.SetBody(out)
-		stampDryRun(ops, !applied)
-		pctx.ReportOps(ops...)
+		if r.filter != nil {
+			ops = r.filter(ops)
+		}
+		reportOps(pctx, ops, !applied)
 	}
 	return pipeline.Action{Type: pipeline.Continue}
 }
@@ -96,12 +102,20 @@ func noSumFailure(t *testing.T, res accountant.Result) {
 }
 
 // A system block count change is a change this reporter cannot explain (context-guru no longer
-// splits a system block; see cg:cachesplit: removal, cortex#2198): systemOps returns nil, and the
-// sum check sends the request to the no-saving fallback, as for any unexplained change.
+// splits a system block; see cg:cachesplit: removal, cortex#2198): the envelope reports no system op,
+// and the sum check sends the request to the no-saving fallback, as for any unexplained change.
 func TestSystemOps_CountChangeReturnsNil(t *testing.T) {
-	if ops := systemOps([]string{`"a"`}, []string{`"a1"`, `"a2"`}); ops != nil {
-		t.Fatalf("ops = %+v, want nil", ops)
+	client := body(smallTool, `[{"type":"text","text":"a"}]`)
+	forwarded := body(smallTool, `[{"type":"text","text":"a1"},{"type":"text","text":"a2"}]`)
+	if ops := envelopeOps(client, forwarded); len(ops) != 0 {
+		t.Fatalf("ops = %+v, want none", ops)
 	}
+}
+
+// envelopeOps is the envelope diff of this plugin's input and output: context-guru's own reporter,
+// the same one the proxy calls (accwire), and not a copy of it.
+func envelopeOps(in, out []byte) []accountant.Operation {
+	return accwire.For(in).EnvelopeOps(in, out)
 }
 
 // toolfilter drops declarations and reports no op: one removal op covers them.
