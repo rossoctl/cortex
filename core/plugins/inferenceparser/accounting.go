@@ -1,6 +1,8 @@
 package inferenceparser
 
 import (
+	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/settle"
@@ -8,11 +10,33 @@ import (
 )
 
 // accountingComputer is what the parser needs of the accountant host: one priced figure per
-// request. An interface so a test can count the calls and hand back a figure; *accounting.Host is
-// the one implementation.
+// request, and the fields already assembled for an accountant.request event. An interface so a
+// test can count the calls and hand back a figure; *accounting.Host is the one implementation.
 type accountingComputer interface {
 	Savings(pctx *pipeline.Context) ([]event.Saving, accounting.Extras, bool)
 	RequestBasis(pctx *pipeline.Context) string
+	// EventRequestFacts gives the accounting.RequestFacts already assembled for pctx's record
+	// (Meta, Thread, Forwarded, ForwardBP, Facts), the Result Compute gave it (zero when computed
+	// is false), and ok, which is true only when pctx has a record to read them from at all. See
+	// accounting.Host.EventRequestFacts.
+	EventRequestFacts(pctx *pipeline.Context) (facts accounting.RequestFacts, result accountant.Result, computed, ok bool)
+}
+
+// eventEmitter is what the parser needs of the structural-events Emitter: one accountant.request
+// event per completed request. An interface so a test can count the calls; *events.Emitter is the
+// one implementation.
+type eventEmitter interface {
+	Request(events.Request)
+}
+
+// SetEvents implements plugins.EventsConsumer. Injected only on the outbound build, and only when
+// the events export is on (core/accounting/eventsexport).
+func (p *InferenceParser) SetEvents(e *events.Emitter) {
+	if e == nil {
+		p.events = nil // not a typed nil: that would read as set, same reason as SetAccounting
+		return
+	}
+	p.events = e
 }
 
 // accountedKey holds the accountant's answer for a request, apart from costSettledKey: the cost
@@ -95,6 +119,13 @@ func (p *InferenceParser) accountant(pctx *pipeline.Context, settled settle.Sett
 	var a accounted
 	a.savings, a.extras, a.ok = p.acct.Savings(pctx)
 	pipeline.SetState(pctx, accountedKey, &a)
+	// The accountant.request event, once per request, at the same gate as the savings figure
+	// above: both read the same latched Compute answer, and a request this method already
+	// decided not to ask about (no usage, not decided, or a refused usage report) is not one
+	// worth an event either.
+	if p.events != nil {
+		p.emitRequestEvent(pctx, inf)
+	}
 	return a
 }
 
