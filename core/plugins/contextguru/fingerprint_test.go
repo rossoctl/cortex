@@ -103,8 +103,14 @@ func runThread(t *testing.T, steps ...step) []accountant.Result {
 			// written and the rest is read.
 			w := len(st.forwarded) / 4
 			if i > 0 {
-				w /= 4
-				in.CacheReadTokens = len(steps[i-1].forwarded)/4 - w
+				prev := len(steps[i-1].forwarded) / 4
+				if w > prev { // the conversation grew: the new tail is written, the rest is read
+					in.CacheReadTokens = prev
+					w -= prev
+				} else {
+					w /= 4
+					in.CacheReadTokens = prev - w
+				}
 			}
 			in.CacheWriteTokens = w
 			if st.tier == "1h" {
@@ -621,6 +627,91 @@ func TestInit_TurnsTheFingerprintsOnUnlessTheEnvironmentSaysOff(t *testing.T) {
 			t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
 			if got := accwire.FingerprintsOn(); got != tc.want {
 				t.Errorf("after Init: fingerprints on = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// growingRoot is a conversation that grows on each request, with automatic caching: ttl is the root mark's ttl
+// ("" is `{"type":"ephemeral"}`, "1h" the relabelled one). n messages, alternating user and assistant.
+func growingRoot(ttl string, n int) []byte {
+	var ms []string
+	for i := 0; i < n; i++ {
+		role, id := "user", "u"
+		if i%2 == 1 {
+			role, id = "assistant", "a"
+		}
+		ms = append(ms, `{"role":"`+role+`","content":[{"type":"text","text":"`+id+strconv.Itoa(i)+`-`+strings.Repeat("g", 1200)+`"}]}`)
+	}
+	mark := `{"type":"ephemeral"}`
+	if ttl != "" {
+		mark = `{"type":"ephemeral","ttl":"` + ttl + `"}`
+	}
+	return []byte(`{"model":"claude-sonnet-4-5","max_tokens":10,"cache_control":` + mark + `,"tools":[` + smallTool + `],"system":"be brief","messages":` + convoOf(ms...) + `}`)
+}
+
+// A growing conversation with the root relabel. The op is anchored on the last message, which changes on every
+// request, but its ChangeID must not: a ChangeID that follows the anchor makes each request end one op and open
+// another (with fingerprints on), or leaves every old op active (off), and the active ops grow without bound.
+//
+//	request 1: messages [m0 m1 m2], relabelled to 1h.
+//	request 2: [m0 .. m4], relabelled to 1h.
+//	request 3: [m0 .. m6], the host stopped: no 1h root mark.
+func TestRootRelabel_GrowingConversation(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(map[bool]string{true: "fingerprints on", false: "fingerprints off"}[on], func(t *testing.T) {
+			withFingerprints(t, on)
+			res := runThread(t,
+				step{growingRoot("", 3), growingRoot("1h", 3), nil, "1h"},
+				step{growingRoot("", 5), growingRoot("1h", 5), nil, "1h"},
+				step{growingRoot("", 7), growingRoot("", 7), nil, "5m"},
+			)
+			for i, r := range res {
+				if len(r.Checks) != 0 {
+					t.Errorf("request %d: checks %+v", i+1, r.Checks)
+				}
+			}
+			// The root op's ChangeID on requests 1 and 2.
+			rootID := func(r accountant.Result) (ids []string) {
+				for _, o := range r.Ops {
+					if strings.HasPrefix(o.ChangeID, "headttl:root:") {
+						ids = append(ids, o.ChangeID)
+					}
+				}
+				return ids
+			}
+			id1, id2 := rootID(res[0]), rootID(res[1])
+			if len(id1) != 1 || len(id2) != 1 || id1[0] != id2[0] {
+				t.Errorf("root op ChangeID on request 1 %v, on request 2 %v: want the same one", id1, id2)
+			}
+			// The 1h premium sits under one root ChangeID across requests 1 and 2.
+			premium := map[string]bool{}
+			for _, r := range res[:2] {
+				for _, e := range r.CacheEffects {
+					if e.Kind == "ttlPremium" {
+						premium[e.ChangeID] = true
+					}
+				}
+			}
+			if len(premium) != 1 {
+				t.Errorf("ttlPremium ChangeIDs over requests 1 and 2: %v, want exactly one headttl:root", premium)
+			}
+			for id := range premium {
+				if !strings.HasPrefix(id, "headttl:root:") {
+					t.Errorf("ttlPremium ChangeID %q, want headttl:root:...", id)
+				}
+			}
+			active := []int{res[0].ActiveOps, res[1].ActiveOps, res[2].ActiveOps}
+			if on {
+				if want := []int{1, 1, 0}; active[0] != want[0] || active[1] != want[1] || active[2] != want[2] {
+					t.Errorf("ActiveOps over the 3 requests = %v, want %v (no churn; the stopped relabel ends)", active, want)
+				}
+			} else {
+				for i, a := range active {
+					if a > 1 {
+						t.Errorf("fingerprints off: ActiveOps on request %d = %d, want at most 1 (it must not grow)", i+1, a)
+					}
+				}
 			}
 		})
 	}
