@@ -1201,7 +1201,8 @@ func planUnrouteBob(env *setupEnv) (removal, bool) {
 	blockThere := false
 	if launch.macOS && launch.rcPath != "" {
 		b, err := os.ReadFile(launch.rcPath) //nolint:gosec // the user's own shell rc file
-		blockThere = err == nil && strings.Contains(string(b), bobLaunchMarkerStart)
+		blockThere = err == nil && (strings.Contains(string(b), bobLaunchMarkerStart) ||
+			strings.Contains(string(b), bobideMarkerStart))
 	}
 	if !proxyOurs && !blockThere {
 		return removal{}, false

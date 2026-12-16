@@ -80,6 +80,27 @@ func TestRecordStrippedUpgrade_KeepsTheWholeList(t *testing.T) {
 	}
 }
 
+// The same list can arrive as repeated field lines, which RFC 9110 §5.3 makes one
+// value joined by commas. Reading only the first line dropped the websocket from all
+// three cases, and recorded nothing at all for the last, although the forward proxy's
+// own check reads every line and finds it.
+func TestRecordStrippedUpgrade_JoinsRepeatedLines(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lines []string
+		want  string
+	}{
+		"two lines":               {[]string{"h2c", "websocket"}, "h2c, websocket"},
+		"a list, then a line":     {[]string{"HTTP/2.0, h2c", "websocket"}, "HTTP/2.0, h2c, websocket"},
+		"empty lines add nothing": {[]string{"", "  ", "websocket"}, "websocket"},
+	} {
+		c := &Context{}
+		c.RecordStrippedUpgrade(http.Header{"Upgrade": tc.lines})
+		if c.UpgradeStripped != tc.want {
+			t.Errorf("%s: UpgradeStripped = %q, want %q", name, c.UpgradeStripped, tc.want)
+		}
+	}
+}
+
 // The field has to survive the wire, and SessionEvent has a custom MarshalJSON with
 // a hand-written wire struct — so a new field is dropped silently unless it is added
 // in three places. This is the test that catches two of them.

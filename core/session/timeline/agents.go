@@ -78,7 +78,24 @@ type toolArgs struct {
 //
 // The empty reason is the one that must not be lost: it means still open, which is a different
 // fact — no End at all rather than an end equal to its start.
-func lostFor(r toolpair.EndReason) bool { return r != "" && !r.HasEnd() }
+//
+// ReasonStranded IS THE ONE REASON THAT CARRIES AN END WITHOUT PROMISING A RESULT (spec T31),
+// so HasEnd alone cannot answer for it and the caller passes whether a result arrived. A
+// stranded call whose result never came got none, which is what Lost states, and agentop's
+// status cell would otherwise fall through to "ok" and show a call the agent gave up on as
+// successful. When a late result did arrive the call is not lost: the duration still ends at
+// the dial, and resultSeq on the export record is what says the result exists.
+//
+// This keeps Tool.Lost meaning "no result" rather than "no end", which is what its own comment
+// above already claims and what agentop decodes. Exposing the reason on Tool and letting
+// agentop switch on it is the other way to answer this, and is tracked separately — it needs a
+// timeline.Tool JSON change and an agentop story.
+func lostFor(r toolpair.EndReason, hasResult bool) bool {
+	if r == toolpair.ReasonStranded {
+		return !hasResult
+	}
+	return r != "" && !r.HasEnd()
+}
 
 func buildAgents(t *Timeline, events []model.SessionEvent) {
 	// The tool calls, the background jobs and the subagent returns all come from one walk over
@@ -113,7 +130,7 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 		k := &paired.Calls[i]
 		var a toolArgs
 		_ = json.Unmarshal([]byte(k.Arguments), &a)
-		lost := lostFor(k.EndReason)
+		lost := lostFor(k.EndReason, k.ResultSeq != 0)
 		end := k.End
 		if lost && end == nil {
 			// A LOST SPAN ENDS AT ITS START HERE, where toolpair leaves it open. The two

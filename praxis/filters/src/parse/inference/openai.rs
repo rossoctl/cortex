@@ -2,10 +2,9 @@
 //! including the legacy `/completions` request shape.
 
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use super::anthropic::json_string;
-use super::gojson::{self, R, is};
+use super::gojson::{self, R, Raw, is};
 use super::served_model::note_body_model;
 use super::text::{LossyBody, go_lossy_utf8, go_trim_space};
 use super::usage::{KIND_CACHE_READ, KIND_INPUT, KIND_OUTPUT, KIND_REASONING, TokenUsage};
@@ -32,12 +31,12 @@ struct InferenceRequest<'a> {
     tools: Vec<InferenceToolDef<'a>>,
     tool_choice: Option<Value>,
     /// Read only to tell a legacy completions request from a body that is not inference.
-    prompt: Option<&'a RawValue>,
-    reasoning_effort: Option<&'a RawValue>,
+    prompt: Option<&'a Raw>,
+    reasoning_effort: Option<&'a Raw>,
 }
 
 fn decode_inference_request<'a>(
-    raw: &'a RawValue,
+    raw: &'a Raw,
     body: &LossyBody,
     req: &mut InferenceRequest<'a>,
 ) -> R {
@@ -85,13 +84,13 @@ struct InferenceReqMessage {
 /// One entry of a request message's tool_calls array.
 #[derive(Default)]
 struct ReqToolCall<'a> {
-    id: Option<&'a RawValue>,
+    id: Option<&'a Raw>,
     name: String,
-    arguments: Option<&'a RawValue>,
+    arguments: Option<&'a Raw>,
 }
 
 /// Port of inferenceMessage.UnmarshalJSON.
-fn inference_message_unmarshal_json(data: &RawValue, body: &LossyBody) -> R<InferenceReqMessage> {
+fn inference_message_unmarshal_json(data: &Raw, body: &LossyBody) -> R<InferenceReqMessage> {
     let mut m = InferenceReqMessage::default();
     let mut content = None;
     let mut calls = Vec::new();
@@ -151,10 +150,10 @@ struct InferenceToolDef<'a> {
     typ: String,
     name: String,
     description: String,
-    parameters: Option<&'a RawValue>,
+    parameters: Option<&'a Raw>,
 }
 
-fn decode_inference_tool<'a>(raw: &'a RawValue, t: &mut InferenceToolDef<'a>) -> R {
+fn decode_inference_tool<'a>(raw: &'a Raw, t: &mut InferenceToolDef<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "type") => gojson::string_into(&mut t.typ, v)?,
@@ -249,7 +248,7 @@ struct InferenceUsage {
 }
 
 /// Decodes a Go `*struct{ X int }` whose one field is `name`.
-fn decode_details(dst: &mut Option<i64>, raw: &RawValue, name: &str) -> R {
+fn decode_details(dst: &mut Option<i64>, raw: &Raw, name: &str) -> R {
     gojson::ptr_into(dst, raw, |raw, n| {
         for (k, v) in gojson::object(raw)?.unwrap_or_default() {
             if is(&k, name) {
@@ -260,7 +259,7 @@ fn decode_details(dst: &mut Option<i64>, raw: &RawValue, name: &str) -> R {
     })
 }
 
-fn decode_inference_usage(raw: &RawValue, u: &mut InferenceUsage) -> R {
+fn decode_inference_usage(raw: &Raw, u: &mut InferenceUsage) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "prompt_tokens") => u.prompt_tokens = gojson::int(v)?,
@@ -337,7 +336,7 @@ struct InferenceChoice {
 
 /// Decodes one Go `struct{ ID, Type string; Function struct{ Name, Arguments string } }`
 /// tool call. With `index`, the streamed shape: `Index int` and no `Type`.
-fn decode_tool_call(raw: &RawValue, tc: &mut InferenceToolCall, index: Option<&mut i64>) -> R {
+fn decode_tool_call(raw: &Raw, tc: &mut InferenceToolCall, index: Option<&mut i64>) -> R {
     let mut typ = String::new();
     let mut index = index;
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
@@ -364,7 +363,7 @@ fn decode_tool_call(raw: &RawValue, tc: &mut InferenceToolCall, index: Option<&m
     Ok(())
 }
 
-fn decode_inference_response(raw: &RawValue, r: &mut InferenceResponse) -> R {
+fn decode_inference_response(raw: &Raw, r: &mut InferenceResponse) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "model") => gojson::string_into(&mut r.model, v)?,
@@ -455,7 +454,7 @@ struct InferenceStreamToolCall {
     call: InferenceToolCall,
 }
 
-fn decode_inference_stream_chunk(raw: &RawValue, ch: &mut InferenceStreamChunk) -> R {
+fn decode_inference_stream_chunk(raw: &Raw, ch: &mut InferenceStreamChunk) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "model") => gojson::string_into(&mut ch.model, v)?,

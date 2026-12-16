@@ -7,12 +7,11 @@ pub use observer::A2aObserver;
 
 use http::HeaderMap;
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 pub(crate) use marshal::go_marshal;
 
 use crate::parse::decode::decode_request_body;
-use crate::parse::inference::gojson::{self, R};
+use crate::parse::inference::gojson::{self, R, Raw};
 use crate::parse::inference::text::go_lossy_utf8;
 use crate::parse::jsonrpc::{decode_request, for_each_data_payload};
 use crate::parse::model::{A2aExtension, A2aPart};
@@ -105,7 +104,7 @@ fn append_capped(dst: &mut String, s: &str) {
 
 /// Decodes `body` as Go's json.Unmarshal does into the struct that `f` fills.
 /// `None` on a syntax error or a type error.
-fn decode<T: Default>(body: &[u8], f: impl FnOnce(&RawValue, &mut T) -> R) -> Option<T> {
+fn decode<T: Default>(body: &[u8], f: impl FnOnce(&Raw, &mut T) -> R) -> Option<T> {
     let text = go_lossy_utf8(body).text;
     let raw = gojson::parse(&text).ok()?;
     let mut v = T::default();
@@ -114,7 +113,7 @@ fn decode<T: Default>(body: &[u8], f: impl FnOnce(&RawValue, &mut T) -> R) -> Op
 }
 
 /// Calls `f` on each entry of a Go struct's JSON object. null changes nothing.
-fn fields<'a>(raw: &'a RawValue, mut f: impl FnMut(&str, &'a RawValue) -> R) -> R {
+fn fields<'a>(raw: &'a Raw, mut f: impl FnMut(&str, &'a Raw) -> R) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         f(&k, v)?;
     }
@@ -129,7 +128,7 @@ struct TextPart {
 }
 
 /// Decodes a `[]struct{Kind, Text}` field. null sets it to nil.
-fn parts_into(dst: &mut Vec<TextPart>, raw: &RawValue) -> R {
+fn parts_into(dst: &mut Vec<TextPart>, raw: &Raw) -> R {
     *dst = gojson::slice(raw, |r| {
         let mut p = TextPart::default();
         fields(r, |k, v| {
@@ -148,7 +147,7 @@ fn parts_into(dst: &mut Vec<TextPart>, raw: &RawValue) -> R {
 }
 
 /// Decodes `{"parts": [...]}` into `dst`.
-fn parts_field_into(dst: &mut Vec<TextPart>, raw: &RawValue) -> R {
+fn parts_field_into(dst: &mut Vec<TextPart>, raw: &Raw) -> R {
     fields(raw, |k, v| {
         if gojson::is(k, "parts") {
             parts_into(dst, v)

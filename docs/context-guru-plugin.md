@@ -13,7 +13,9 @@ config enables it by default (preset `xhigh`). `lite`, `envoy` and
 
 **Headers it removes:** the plugin removes every `x-context-guru-*` header from each outbound request before it goes upstream, on every path. These headers talk to context-guru (for example, `x-context-guru-request-kind: compaction`), and a provider must not see them. The plugin reads them first. Its own model calls and pings keep their `X-Context-Guru-LLM` sentinel.
 
-Inference request paths are fixed, not configurable: `/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/responses` — the same routes `context-guru-proxy` itself hardcodes. A `/v1/responses` body (OpenAI Responses API: `instructions` + `input`) is parsed as that shape, not as Chat Completions.
+Inference request paths are fixed, not configurable: paths ending in `/v1/chat/completions`, `/v1/completions` or `/v1/messages`, and every path the inference parser reads as the OpenAI Responses API, which is any path ending in `/responses`. That covers the public `/v1/responses` and Codex's `/backend-api/codex/responses`, which Codex uses when it is logged in with ChatGPT. A Responses body (`instructions` + `input`) is parsed as that shape, not as Chat Completions.
+
+Keep-alive pings are not sent for a Responses path other than `/v1/responses`, so not for Codex logged in with ChatGPT. The library would build the ping for that path in the Chat Completions format, and chatgpt.com may need headers that a ping does not copy.
 
 - `cheap_model` (object) — optional "cheap" LLM endpoint for model-backed components (summarize, extract:code); omitted means those degrade to deterministic/no-op.
   - `base_url` — OpenAI-compatible endpoint base.
@@ -168,6 +170,16 @@ The default config that `cortex --local` and `cortex setup` write has no `toolfi
 **Not ported:** the `ENABLE_TOOL_SEARCH` opt-out (context-guru's `POST /tool-search`), the preset picker's probe ask (`POST /tool-defer/probe`), and the client-search mode for OpenAI wires.
 
 **A side effect, at every preset.** The plugin implements `pipeline.Resender` so it can retry a refused deferred request, but that makes it a `Resender` in every chain it runs in, whatever the preset. On a chain with this plugin, the forward proxy now reads up to 64 KiB of every non-2xx upstream answer before relaying it (`Resendable`'s own cost), even for a request `ultrahigh` never touches. This is unmeasurable for an ordinary error body, but a slow-streaming or open-ended error body is now held back until it ends or that limit is hit, where before it streamed straight through.
+
+## The cg-skills listing lines (`engine.cg_skills`)
+
+Since context-guru v0.7.19 (#1696), the engine takes its own skills out of the skills listing of a request. A cg-skill is a listed skill whose name starts with `cg-skills:`, from the `cg-skills` plugin of Claude Code. Each one added one listing line to every request.
+
+- **Who:** Claude Code users who installed the `cg-skills` plugin, on the presets `conservative`, `medium`, `high` and `xhigh`. `ultrahigh` keeps the lines. `off` edits nothing.
+- **What it reads:** the skill names in the listing only. No text is read and nothing is stored.
+- **`engine.cg_skills`:** `auto` (default), `keep` or `remove`. `auto` keeps the lines while tool deferral is on. `keep` leaves them in every preset. `remove` takes them out in `ultrahigh` too.
+- **Turn it off:** set `engine.cg_skills: keep`. A change of the value breaks the prompt cache once, in a session that is already running.
+- **What the accountant books:** nothing for the removal, because the lines exist only because Context Guru ships them. The plugin gives the accountant host the client body without the same lines (`pipeline.Context.SetClientView`), so the library's sum check ties and the request's other savings are booked.
 
 ## Where its own model calls go
 

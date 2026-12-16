@@ -2,10 +2,9 @@
 //! Codex uses.
 
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use super::anthropic::string_field;
-use super::gojson::{self, R, is};
+use super::gojson::{self, R, Raw, is};
 use super::served_model::note_body_model;
 use super::text::{LossyBody, go_lossy_utf8, go_trim_space};
 use super::usage::{
@@ -27,16 +26,16 @@ use crate::parse::sse::normalize_sse;
 #[derive(Default)]
 struct ResponsesRequest<'a> {
     model: String,
-    input: Option<&'a RawValue>,
+    input: Option<&'a Raw>,
     stream: bool,
     tool_choice: Option<Value>,
     temperature: Option<f64>,
     max_output_tokens: Option<i64>,
     top_p: Option<f64>,
-    reasoning: Option<&'a RawValue>,
+    reasoning: Option<&'a Raw>,
 }
 
-fn decode_responses_request<'a>(raw: &'a RawValue, req: &mut ResponsesRequest<'a>) -> R {
+fn decode_responses_request<'a>(raw: &'a Raw, req: &mut ResponsesRequest<'a>) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "model") => gojson::string_into(&mut req.model, v)?,
@@ -66,7 +65,7 @@ struct ResponsesInputItem {
 }
 
 /// Port of responsesInputItem.UnmarshalJSON.
-fn responses_input_item_unmarshal_json(data: &RawValue, body: &LossyBody) -> R<ResponsesInputItem> {
+fn responses_input_item_unmarshal_json(data: &Raw, body: &LossyBody) -> R<ResponsesInputItem> {
     let (mut typ, mut role, mut call_id) = (String::new(), String::new(), String::new());
     let (mut content, mut output) = (None, None);
     let mut namespaces = Vec::new();
@@ -114,12 +113,12 @@ fn responses_input_item_unmarshal_json(data: &RawValue, body: &LossyBody) -> R<R
 struct ResponsesToolDef<'a> {
     name: String,
     description: String,
-    parameters: Option<&'a RawValue>,
+    parameters: Option<&'a Raw>,
 }
 
 /// Decodes a responsesToolNamespace into the tool definitions it holds. Its
 /// `type` and `name` are read only so that a non-string fails the decode.
-fn decode_responses_tool_namespace(raw: &RawValue) -> R<Vec<ResponsesToolDef<'_>>> {
+fn decode_responses_tool_namespace(raw: &Raw) -> R<Vec<ResponsesToolDef<'_>>> {
     let (mut typ, mut name) = (String::new(), String::new());
     let mut tools = Vec::new();
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
@@ -153,7 +152,7 @@ fn decode_responses_tool_namespace(raw: &RawValue) -> R<Vec<ResponsesToolDef<'_>
 
 /// The text of a Responses content value: a string, or every non-empty `text`
 /// of a part array joined with newlines, whatever the part's type. "" otherwise.
-fn flatten_responses_content(raw: Option<&RawValue>) -> String {
+fn flatten_responses_content(raw: Option<&Raw>) -> String {
     let Some(r) = raw.filter(|_| json_present(raw)) else {
         return String::new();
     };
@@ -167,7 +166,7 @@ fn flatten_responses_content(raw: Option<&RawValue>) -> String {
 }
 
 /// Decodes a `struct{ Text string }` part.
-fn decode_text_part(raw: &RawValue) -> R<String> {
+fn decode_text_part(raw: &Raw) -> R<String> {
     let mut text = String::new();
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         if is(&k, "text") {
@@ -266,7 +265,7 @@ struct InputTokensDetails {
     cache_write_tokens: i64,
 }
 
-fn decode_responses_usage(raw: &RawValue, u: &mut ResponsesUsage) -> R {
+fn decode_responses_usage(raw: &Raw, u: &mut ResponsesUsage) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "input_tokens") => u.input_tokens = gojson::int(v)?,
@@ -373,7 +372,7 @@ struct ResponsesOutputItem {
     content: Vec<String>,
 }
 
-fn decode_responses_output_item(raw: &RawValue, it: &mut ResponsesOutputItem) -> R {
+fn decode_responses_output_item(raw: &Raw, it: &mut ResponsesOutputItem) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "id") => gojson::string_into(&mut it.id, v)?,
@@ -391,7 +390,7 @@ fn decode_responses_output_item(raw: &RawValue, it: &mut ResponsesOutputItem) ->
     Ok(())
 }
 
-fn decode_responses_non_streaming(raw: &RawValue, r: &mut ResponsesNonStreaming) -> R {
+fn decode_responses_non_streaming(raw: &Raw, r: &mut ResponsesNonStreaming) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "model") => gojson::string_into(&mut r.model, v)?,
@@ -470,7 +469,7 @@ struct ResponsesSnapshot {
     usage: ResponsesUsage,
 }
 
-fn decode_responses_stream_event(raw: &RawValue, ev: &mut ResponsesStreamEvent) -> R {
+fn decode_responses_stream_event(raw: &Raw, ev: &mut ResponsesStreamEvent) -> R {
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         match k.as_str() {
             k if is(k, "type") => gojson::string_into(&mut ev.typ, v)?,

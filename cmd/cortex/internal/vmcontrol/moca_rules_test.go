@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,11 +332,47 @@ func silentOrigin(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// TestIdleOpaqueTunnelCloses: an idle opaque tunnel is closed by the proxy at
-// the idle limit. Awaited on the read, not on a sleep.
+// fakeIdleTimer is a connection's idle timer that the test fires. It counts its resets and keeps
+// the duration it started with and the last one it was reset to.
+type fakeIdleTimer struct {
+	fire    func()
+	resets  atomic.Int64
+	started time.Duration
+	last    atomic.Int64
+}
+
+func (f *fakeIdleTimer) Reset(d time.Duration) bool {
+	f.last.Store(int64(d))
+	f.resets.Add(1)
+	return true
+}
+func (f *fakeIdleTimer) Stop() bool { return true }
+
+// assertIdleLimit fails unless f started with want and was last reset to it.
+func (f *fakeIdleTimer) assertIdleLimit(t *testing.T, want time.Duration) {
+	t.Helper()
+	if last := time.Duration(f.last.Load()); f.started != want || last != want {
+		t.Errorf("idle timer started at %v and was reset to %v, want the configured %v", f.started, last, want)
+	}
+}
+
+// fakeIdleTimers gives reg's VM connections fake idle timers, each sent on the channel as its
+// connection is accepted. Call it before the VM registers.
+func fakeIdleTimers(reg *Registry) <-chan *fakeIdleTimer {
+	timers := make(chan *fakeIdleTimer, 8)
+	reg.afterFunc = func(d time.Duration, f func()) idleTimer {
+		ft := &fakeIdleTimer{fire: f, started: d}
+		ft.last.Store(int64(d))
+		timers <- ft
+		return ft
+	}
+	return timers
+}
+
+// TestIdleOpaqueTunnelCloses: an opaque tunnel whose idle timer fires is closed by the proxy.
 func TestIdleOpaqueTunnelCloses(t *testing.T) {
-	// timing: the idle limit itself is under test; the close is awaited on the read
-	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: 100 * time.Millisecond})
+	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: time.Hour})
+	timers := fakeIdleTimers(reg)
 	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
 	up := silentOrigin(t)
 
@@ -346,57 +383,92 @@ func TestIdleOpaqueTunnelCloses(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
 	}
+	timer := <-timers
+	timer.assertIdleLimit(t, time.Hour)
+	timer.fire()
 	if _, err := c.Read(make([]byte, 1)); err == nil {
 		t.Fatal("idle tunnel read succeeded; the proxy did not close it")
 	}
 }
 
-// TestActiveTunnelStaysOpen: a tunnel that moves one byte every 50 ms stays
-// open past the 100 ms idle limit.
+// TestActiveTunnelStaysOpen: each byte a tunnel moves, in either direction, resets its idle
+// timer, so a tunnel in use is never idle.
 func TestActiveTunnelStaysOpen(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer c.Close()
-				tick := time.NewTicker(50 * time.Millisecond) // timing: one byte per 50 ms is the input under test
-				defer tick.Stop()
-				for i := 0; i < 30; i++ { // keeps ticking past the 10 bytes read
-					<-tick.C
-					if _, err := c.Write([]byte{byte(i)}); err != nil {
-						return
-					}
-				}
-			}()
+	// tunnel opens a tunnel to an origin that serve runs, and returns the guest conn and its timer.
+	tunnel := func(t *testing.T, serve func(net.Conn)) (net.Conn, *fakeIdleTimer) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				defer c.Close()
+				serve(c)
+			}
+		}()
+		reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: time.Hour})
+		timers := fakeIdleTimers(reg)
+		c := guest(t, registerTCPVM(t, reg, "vm-a", "sid-a"))
+		t.Cleanup(func() { _ = c.Close() })
+		resp := guestConnect(t, c, ln.Addr().String())
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
+		}
+		return c, <-timers
+	}
 
-	reg, _ := newVMStackWithLimits(t, Limits{IdleTimeout: 100 * time.Millisecond}) // timing: the tunnel must outlive this limit
-	addr := registerTCPVM(t, reg, "vm-a", "sid-a")
+	t.Run("download", func(t *testing.T) {
+		send := make(chan struct{})
+		c, timer := tunnel(t, func(c net.Conn) {
+			for range send {
+				_, _ = c.Write([]byte{1})
+			}
+		})
+		defer close(send)
+		for i := range 3 {
+			before := timer.resets.Load()
+			send <- struct{}{}
+			if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+				t.Fatalf("read byte %d: %v", i, err)
+			}
+			// The proxy's Write to the guest resets the timer before the byte reaches it.
+			if timer.resets.Load() == before {
+				t.Fatalf("downloaded byte %d left the idle timer as it was", i)
+			}
+			timer.assertIdleLimit(t, time.Hour)
+		}
+	})
 
-	c := guest(t, addr)
-	defer func() { _ = c.Close() }()
-	resp := guestConnect(t, c, ln.Addr().String())
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("CONNECT answered %d, want 200", resp.StatusCode)
-	}
-	if _, err := io.ReadFull(c, make([]byte, 10)); err != nil {
-		t.Fatalf("read 10 tunnel bytes: %v", err)
-	}
-	// Past the idle limit and still open: byte 10 arrived after 500 ms.
-	_ = c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	if _, err := c.Read(make([]byte, 1)); err != nil {
-		t.Fatalf("tunnel closed while active: %v", err)
-	}
+	t.Run("upload", func(t *testing.T) {
+		got := make(chan struct{})
+		c, timer := tunnel(t, func(c net.Conn) {
+			for {
+				if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+					return
+				}
+				got <- struct{}{}
+			}
+		})
+		send := func(i int) {
+			if _, err := c.Write([]byte{byte(i)}); err != nil {
+				t.Fatalf("write byte %d: %v", i, err)
+			}
+			<-got
+		}
+		for i := range 3 {
+			before := timer.resets.Load()
+			send(2 * i)
+			send(2*i + 1)
+			// The proxy's Read that returned the second byte began after the first arrived, so
+			// after before was read, and it reset the timer.
+			if timer.resets.Load() == before {
+				t.Fatalf("uploaded bytes %d and %d left the idle timer as it was", 2*i, 2*i+1)
+			}
+			timer.assertIdleLimit(t, time.Hour)
+		}
+	})
 }
 
 // TestIdleTimeoutDefault: a zero IdleTimeout takes moca's 300 s, and the

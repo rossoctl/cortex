@@ -15,6 +15,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/capabilities"
 	"github.com/rossoctl/cortex/core/intent"
+	"github.com/rossoctl/cortex/core/internal/headerlist"
 	"github.com/rossoctl/cortex/core/model"
 )
 
@@ -486,6 +487,9 @@ type Context struct {
 	// clientBody is the request body before the first plugin, kept by Pipeline.Run only when
 	// the pipeline has an accountant. See ClientBody.
 	clientBody []byte
+	// clientView maps the client body to the body the accountant reads as the client's. See
+	// SetClientView.
+	clientView func(client []byte) []byte
 	// billed maps the forwarded body to the body the provider bills. See SetBilledBody.
 	billed func(forwarded []byte) (billed []byte, unplaced bool)
 	// opsMu guards reportedOps and opsSealed: an engine's model calls report from goroutines
@@ -1090,12 +1094,20 @@ func (c *Context) BodyMutated() bool { return c.bodyMutated }
 // is load-bearing in the same direction as ParseUserAgent's: a substitution can
 // grow the string, so capping first would let a short header become a long field.
 //
-// Records the WHOLE header value, not the first token. RFC 9110 allows a list —
+// Records the WHOLE list, not the first element. RFC 9110 allows a list —
 // "Upgrade: HTTP/2.0, websocket" — and which element the origin would have picked
 // is not ours to guess, so this stays a statement about what the client asked for
 // rather than a prediction about what it would have got.
+//
+// The list is read with headerlist.Elements, the same parse the forward proxy's
+// UpgradesToWebSocket uses to decide what to do with this request, so the row and
+// the decision cannot disagree about what the client sent. That includes a list
+// sent on repeated lines, which h.Get cuts to its first line: with h.Get, a request
+// sending "Upgrade: h2c" and "Upgrade: websocket" on two lines was declined as a
+// WebSocket while its row said only "h2c" was not forwarded. The elements are
+// joined with ", ", so the value has one spelling however the client spaced it.
 func (c *Context) RecordStrippedUpgrade(h http.Header) {
-	v := strings.TrimSpace(h.Get("Upgrade"))
+	v := strings.Join(headerlist.Elements(h, "Upgrade"), ", ")
 	if v == "" {
 		return
 	}

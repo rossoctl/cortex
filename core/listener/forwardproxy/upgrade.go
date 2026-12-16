@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/rossoctl/cortex/core/attribution"
+	"github.com/rossoctl/cortex/core/internal/headerlist"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -77,31 +78,17 @@ func isOpenAIResponsesHost(authority string) bool {
 // the client expected an ordinary HTTP response to into an opaque byte pipe whose
 // frames no plugin inspects. Measured end to end before this check existed
 // (TestForwardProxy_UpgradeWithoutConnectionTokenIsStripped) (#1549 review).
+//
+// Both headers are read with headerlist, which pipeline.RecordStrippedUpgrade also
+// reads Upgrade with, so the request row names the same protocols this decided on.
 func UpgradesToWebSocket(h http.Header) bool {
-	if !headerListContainsToken(h, "Connection", "upgrade") {
+	if !headerlist.Contains(h, "Connection", "upgrade") {
 		return false
 	}
-	for _, line := range h.Values("Upgrade") {
-		for _, tok := range strings.Split(line, ",") {
-			name, _, _ := strings.Cut(strings.TrimSpace(tok), "/")
-			if strings.EqualFold(name, "websocket") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// headerListContainsToken reports whether the named header — in any repeat, as a
-// comma-separated list — carries token, compared case-insensitively. The shape
-// RFC 9110 gives Connection, and the check net/http makes with
-// httpguts.HeaderValuesContainsToken, which is not importable from here.
-func headerListContainsToken(h http.Header, name, token string) bool {
-	for _, line := range h.Values(name) {
-		for _, tok := range strings.Split(line, ",") {
-			if strings.EqualFold(strings.TrimSpace(tok), token) {
-				return true
-			}
+	for _, e := range headerlist.Elements(h, "Upgrade") {
+		name, _, _ := strings.Cut(e, "/")
+		if strings.EqualFold(name, "websocket") {
+			return true
 		}
 	}
 	return false
@@ -211,7 +198,9 @@ func (s *Server) relayUpgradedWebSocket(w http.ResponseWriter, r *http.Request, 
 	// committed its connection. Refuse before the hijack, while a 502 is still
 	// writable (#1549 review).
 	if !UpgradesToWebSocket(resp.Header) {
-		got := pipeline.SanitizeLogValue(resp.Header.Get("Upgrade"))
+		// Every element, as the check above read them: Get would name only the first
+		// line of an Upgrade sent on several.
+		got := pipeline.SanitizeLogValue(strings.Join(headerlist.Elements(resp.Header, "Upgrade"), ", "))
 		slog.Error("forward-proxy: origin switched to another protocol than the WebSocket requested — not relaying",
 			"host", host, "upgrade", got)
 		_ = resp.Body.Close()

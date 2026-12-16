@@ -35,7 +35,8 @@ func TestRecordOutboundRequest_CarriesStrippedUpgrade(t *testing.T) {
 		Path:      "/backend-api/codex/responses",
 		StartedAt: time.Now(),
 	}
-	// What handleRequest does immediately before stripForUpstream.
+	// What serveOutbound does before it records the request row. Not beside
+	// stripForUpstream: that runs after the row is appended.
 	pctx.RecordStrippedUpgrade(http.Header{
 		"Upgrade":    []string{"websocket"},
 		"Connection": []string{"Upgrade"},

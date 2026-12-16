@@ -1,10 +1,9 @@
 //! Port of core/internal/parsercommon/parsercommon.go and of the JSON-RPC request
 //! decode and the `data:` line scan that core/parse/mcp and core/parse/a2a share.
 
-use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
-use crate::parse::inference::gojson::{self, R};
+use crate::parse::inference::gojson::{self, R, Raw};
 use crate::parse::inference::text::{go_lossy_utf8, go_trim_space};
 use crate::parse::sse::normalize_sse;
 
@@ -45,7 +44,7 @@ pub(crate) fn decode_request(body: &[u8]) -> Option<JsonRpcRequest> {
     decode_into(raw).ok()
 }
 
-fn decode_into(raw: &RawValue) -> R<JsonRpcRequest> {
+fn decode_into(raw: &Raw) -> R<JsonRpcRequest> {
     let mut r = JsonRpcRequest::default();
     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
         if gojson::is(&k, "method") {

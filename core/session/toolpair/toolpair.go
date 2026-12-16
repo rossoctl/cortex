@@ -82,8 +82,8 @@ var (
 // a tick and leaves the first with no end at all, and its fixture test asserts one open call
 // and eight closed-without-result ones on a real session.
 //
-// Only ReasonResult and ReasonBackground have an end — ask HasEnd rather than listing the
-// others, so that a reason added later is handled by default. For the rest a consumer has a
+// ReasonResult, ReasonBackground and ReasonStranded have an end — ask HasEnd rather than listing
+// the others, so that a reason added later is handled by default. For the rest a consumer has a
 // start and no duration; see Call.End.
 type EndReason string
 
@@ -104,6 +104,26 @@ const (
 	ReasonStopped EndReason = "stopped"
 	// ReasonAbandoned is a call whose agent asked again without ever carrying its result.
 	ReasonAbandoned EndReason = "abandoned"
+	// ReasonStranded is a call whose agent finished it and then could not reach the model to
+	// report back: the network was gone, a lid closed or a VPN dropped. core/session/timeline's
+	// endStrandedTools finds that moment — the first CONNECT to a model host that could not be
+	// dialed after the call started, with no successful turn of its agent or of an agent below it
+	// in between — and it measured within a fraction of a second of the tool's real end against
+	// Claude Code's transcripts.
+	//
+	// IT WINS OVER ReasonResult AND ReasonBackground when both apply (spec §4.4a). The result can
+	// reach the proxy hours later once the network is back, but the call ENDED at the dial. So
+	// ResultSeq stays present while End is the dial — the one case where those two disagree, and
+	// the reason a consumer must read EndReason rather than infer it from ResultSeq.
+	//
+	// NOTHING RETURNS THIS YET, which the note below says is worse than a constant's absence.
+	// The exception is deliberate and narrow: HasEnd must include `stranded` BEFORE the export
+	// writes such a call, because a consumer downstream maps it to an end reason that REQUIRES a
+	// duration, and the zero-omission rule would otherwise drop the genuine 0 ms duration this
+	// whole case exists to preserve. So this lands one PR ahead of the pass that decides it
+	// (#2046). The difference from the `lost` reason below: that one had no producer coming and
+	// no consumer asking, where this one has both.
+	ReasonStranded EndReason = "stranded"
 )
 
 // NO "lost" REASON, DELIBERATELY. An earlier draft reserved one for "no result, cause unknown",
@@ -122,7 +142,9 @@ const (
 // Asking this instead fails the safe way round. The no-result reasons leave Call.End nil, and
 // a consumer that renders a missing end as a zero-length call reports it as an instant one,
 // which drags a p50 toward zero.
-func (r EndReason) HasEnd() bool { return r == ReasonResult || r == ReasonBackground }
+func (r EndReason) HasEnd() bool {
+	return r == ReasonResult || r == ReasonBackground || r == ReasonStranded
+}
 
 // Call is one tool call the model asked for, with when it started, how it ended, and the keys
 // that place it among its siblings and against the events either side.
@@ -158,6 +180,18 @@ type Call struct {
 
 	// IsError is whether the result said it was an error. False when there was no result.
 	IsError bool
+
+	// Backgrounded is whether the call's result only ACKNOWLEDGED a background job, WHATEVER
+	// EndReason says.
+	//
+	// A SEPARATE FIELD FROM THE REASON, DELIBERATELY, because EndReason holds one value and
+	// ReasonStranded wins over ReasonBackground when both apply — correctly, since the dial is
+	// what explains the duration. But then the reason no longer carries the background fact, and
+	// a consumer totalling how much tool time is missing would lose exactly the calls whose
+	// timing is already least trustworthy. So this says "backgrounded", and
+	// EndReason == ReasonBackground says "backgrounded AND nothing later overrode the reason".
+	// Count missing job time on this field, never on the reason.
+	Backgrounded bool
 
 	// ResultBytes is the size of the result's content. A SIZE, NEVER THE CONTENT: the effort a
 	// call returned is a number an export may carry, and the text is not.
@@ -513,7 +547,11 @@ func closeCalls(
 			}
 			k.End = &at
 			k.IsError, k.ResultBytes, k.ResultSeq = e.isError, e.bytes, e.seq
-			if bgAck[k.ToolUseID] {
+			// Set BEFORE the reason and independently of it: see Call.Backgrounded. Once
+			// ReasonStranded can override this branch (#2046), the reason stops carrying the
+			// fact and this field is the only thing that does.
+			k.Backgrounded = bgAck[k.ToolUseID]
+			if k.Backgrounded {
 				k.EndReason = ReasonBackground
 			} else {
 				k.EndReason = ReasonResult

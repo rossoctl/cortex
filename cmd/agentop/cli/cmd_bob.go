@@ -78,7 +78,7 @@ is the worse of the two: 1 if either half failed, 3 if the prompt was declined,
 else 0.
 
 The proxy is only half of it: Bob must also trust Cortex's CA. On macOS enable
-does that without touching the keychain, in two more changes:
+does that without touching the keychain, in three more changes:
 
   "http.systemCertificates": false in settings.json, so Bob's extensions use
       Node's own trust store, which takes NODE_EXTRA_CA_CERTS
@@ -87,21 +87,23 @@ does that without touching the keychain, in two more changes:
       and takes its environment. The file is the shell half's: ~/.zshrc for zsh,
       ~/.bashrc for bash; any other shell gets the block printed to place
       yourself.
+  a "bobide" function in the same file, for a Bob started from a terminal: that
+      Bob takes the terminal's environment instead and does not run the block,
+      so the function gives NODE_EXTRA_CA_CERTS to that one bobide command.
 
 enable then starts your login shell the way Bob does to check the block is read,
 and warns if it is not — bash's login shell reads ~/.bash_profile, which has to
-source ~/.bashrc. Quit Bob and reopen it from the Dock or Spotlight afterwards: a
-Bob started from a terminal takes that terminal's environment instead. Off macOS,
-enable prints how to add the CA to the system trust store; that needs sudo, so
-cortex does not do it for you.
+source ~/.bashrc. Quit Bob afterwards, and reopen it from the Dock or Spotlight,
+or with "bobide" from a new terminal. Off macOS, enable prints how to add the CA
+to the system trust store; that needs sudo, so cortex does not do it for you.
 
 disable removes "http.proxy" ONLY when it points at Cortex — a corporate proxy,
 say, is reported and left alone — "http.systemCertificates" only when enable
 recorded adding it (in ~/.cortex/bob-state.json) and it is still false, and each
-rc block only when it is exactly what enable wrote: the launch-environment block
-and the shell half's "bob" function. A missing settings.json is not an error:
-there is simply nothing to remove from it. status reports all of it from the
-files and runs nothing.
+rc block only when it is exactly what enable wrote: the launch-environment block,
+the "bobide" function and the shell half's "bob" function. A missing
+settings.json is not an error: there is simply nothing to remove from it. status
+reports all of it from the files and runs nothing.
 
 On a platform where IBM Bob's settings path is not known (any but macOS, unless
 --settings names a file), the editor half is skipped with a note and the shell
@@ -708,6 +710,12 @@ type bobEnablePlan struct {
 	// blockNote is a finding about the rc file, printed with the preview: a
 	// cortex bob block agentop does not recognise, left alone.
 	blockNote string
+	// addBobide appends the bobide block to the same rc file (macOS only), and
+	// bobide is that block, built from the same CA path. bobideNote is bobide's
+	// blockNote: a cortex bobide block agentop does not recognise, left alone.
+	addBobide  bool
+	bobide     string
+	bobideNote string
 	// caMissing: the CA file does not exist yet. Cortex creates it on first
 	// start; until then, Bob's https through Cortex fails verification.
 	caMissing bool
@@ -811,9 +819,9 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 
 	// The launch environment, on macOS only — see cmd_bob_launch.go for why both the
 	// settings key and the shell block are needed, and why neither applies elsewhere.
-	block := bobLaunchBlock(caPath)
-	var setSysCerts, addBlock bool
-	var rcContent, blockNote string
+	block, bobide := bobLaunchBlock(caPath), bobideBlock(caPath)
+	var setSysCerts, addBlock, addBobide bool
+	var rcContent, blockNote, bobideNote string
 	if launch.macOS {
 		if setSysCerts, err = bobSysCertsWanted(doc); err != nil {
 			fmt.Fprintf(stderr, "cortex: %s: %v.\n", settingsPath, err)
@@ -826,7 +834,7 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 				return nil, 1
 			}
 			rcContent = string(b)
-			switch copies, edited := bobRCBlockState(rcContent, block); {
+			switch copies, edited := bobRCBlockState(rcContent, block, bobLaunchMarkerStart); {
 			case copies > 0:
 				// Already there.
 			case edited:
@@ -840,14 +848,28 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 			default:
 				addBlock = true
 			}
+			// The bobide block, by the same rule and on its own: an enable from before
+			// the block existed left everything else in place, and this is what gives
+			// that user the function — a plan with only this block in it.
+			switch copies, edited := bobRCBlockState(rcContent, bobide, bobideMarkerStart); {
+			case copies > 0:
+			case edited:
+				bobideNote = fmt.Sprintf("%s already has a cortex bobide block, but not one matching what\n"+
+					"  this cortex writes. Left alone — remove it by hand and re-run enable to\n"+
+					"  replace it.\n", launch.rcPath)
+			default:
+				addBobide = true
+			}
 		}
 	}
 
 	p := &bobEnablePlan{
-		block:  block,
-		caPath: caPath,
+		block:      block,
+		caPath:     caPath,
+		bobide:     bobide,
+		bobideNote: bobideNote,
 	}
-	if !setProxy && !setSysCerts && !addBlock {
+	if !setProxy && !setSysCerts && !addBlock && !addBobide {
 		p.already = true
 		return p, 0
 	}
@@ -866,6 +888,7 @@ func planBobEnable(settingsPath, cortexCfgPath string, launch bobLaunch, stderr 
 		p.recordSysCerts = true
 	}
 	p.addBlock, p.rcContent, p.blockNote = addBlock, rcContent, blockNote
+	p.addBobide = addBobide
 	return p, 0
 }
 
@@ -924,6 +947,10 @@ func (c bobCommand) enable() int {
 		rcLines = append(rcLines, "    CA-trust block — exports "+envCACerts+" so IBM Bob trusts Cortex's CA")
 		count++
 	}
+	if ideChanges && ide.addBobide {
+		rcLines = append(rcLines, `    bobide() — typing "bobide" opens IBM Bob trusting Cortex's CA`)
+		count++
+	}
 	if shellChanges {
 		rcLines = append(rcLines, `    bob() — typing "bob" runs it through Cortex`)
 		count++
@@ -952,6 +979,9 @@ func (c bobCommand) enable() int {
 	}
 	if ideChanges && ide.blockNote != "" {
 		fmt.Fprint(c.stdout, ide.blockNote)
+	}
+	if ideChanges && ide.bobideNote != "" {
+		fmt.Fprint(c.stdout, ide.bobideNote)
 	}
 	// Not gated on shellChanges: a finding is set exactly when the half will NOT
 	// write, which is when shellChanges is false. With editor-half changes
@@ -1005,12 +1035,13 @@ func (c bobCommand) shellAdviseOut(verb, block string) {
 	bobShellAdviseManual("disable", "the real file", c.stdout)
 }
 
-// ideBlock is the plan's CA-trust block, or "" when there is no plan to name one.
+// ideBlock is the plan's CA-trust block and bobide block, for the user to place by
+// hand, or "" when there is no plan to name them.
 func ideBlock(ide *bobEnablePlan) string {
 	if ide == nil {
 		return ""
 	}
-	return ide.block
+	return ide.block + ide.bobide
 }
 
 // enableNothing is enable with nothing to write in either half. What the user
@@ -1023,6 +1054,9 @@ func (c bobCommand) enableNothing(ide *bobEnablePlan, shell rcPlan, ideCode, she
 		fmt.Fprintln(c.stdout, "Already enabled — IBM Bob routes through Cortex.")
 		if ide.blockNote != "" {
 			fmt.Fprint(c.stdout, ide.blockNote)
+		}
+		if ide.bobideNote != "" {
+			fmt.Fprint(c.stdout, ide.bobideNote)
 		}
 		// Probed here too: a re-run of enable is how someone asks whether it is
 		// working, and the block can be in place and still not be read.
@@ -1048,17 +1082,25 @@ func (c bobCommand) enableNothing(ide *bobEnablePlan, shell rcPlan, ideCode, she
 // for a key that never got written makes disable find nothing to remove, while
 // a key with no record would be left behind by disable as the user's.
 func (c bobCommand) applyEnableEditor(p *bobEnablePlan) int {
-	if p.addBlock {
+	if p.addBlock || p.addBobide {
 		// Re-read rather than write the bytes the plan read: the shell half's plan
 		// read this same file before anything was written, and two whole-file
 		// writes from those pre-prompt reads would each drop the other's block.
 		// The transform is an append, so a fresh read keeps both halves' changes.
+		// Both of this half's blocks go in the one write.
 		content, rerr := os.ReadFile(c.launch.rcPath)
 		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.launch.rcPath, rerr)
 			return 1
 		}
-		if werr := writeRCFile(c.launch.rcPath, string(content)+p.block); werr != nil {
+		add := ""
+		if p.addBlock {
+			add += p.block
+		}
+		if p.addBobide {
+			add += p.bobide
+		}
+		if werr := writeRCFile(c.launch.rcPath, string(content)+add); werr != nil {
 			fmt.Fprintf(c.stderr, "cortex: %v\n", werr)
 			return 1
 		}
@@ -1100,10 +1142,16 @@ func (c bobCommand) enableReport(ide *bobEnablePlan, shell rcPlan, ideChanges, s
 	if c.launch.macOS && ideChanges && ideTotal == 0 {
 		// The environment is read once, when Bob starts, and only on a start that
 		// does not come from a terminal — VS Code skips the shell when it can
-		// inherit one.
-		fmt.Fprint(c.stdout, "  Quit IBM Bob and reopen it from the Dock or Spotlight so it picks this up;\n"+
-			"  a Bob started from a terminal (bobide) takes that terminal's environment\n"+
-			"  instead and does not run the block.\n")
+		// inherit one. The bobide function covers the terminal start, but only in
+		// a terminal opened after it was written.
+		if ide.addBobide || (ide.bobideNote == "" && c.launch.rcPath != "") {
+			fmt.Fprint(c.stdout, "  Quit IBM Bob, then reopen it from the Dock or Spotlight, or with \"bobide\"\n"+
+				"  from a new terminal, so it picks this up.\n")
+		} else {
+			fmt.Fprint(c.stdout, "  Quit IBM Bob and reopen it from the Dock or Spotlight so it picks this up;\n"+
+				"  a Bob started from a terminal (bobide) takes that terminal's environment\n"+
+				"  instead and does not run the block.\n")
+		}
 	} else if !c.launch.macOS && ideChanges && ideTotal == 0 {
 		// Restart, rather than a claim either way about live pickup: bobWriteKey is
 		// temp+rename so Bob never sees a half-written file, but whether Bob re-reads
@@ -1160,6 +1208,10 @@ type bobDisablePlan struct {
 	// block is the exact bytes to remove, rebuilt from the same config.
 	removeBlock bool
 	block       string
+	// removeBobide removes the bobide block from the same rc file, and bobide is
+	// its exact bytes, rebuilt the same way.
+	removeBobide bool
+	bobide       string
 	// notes are the left-alone findings, printed with the preview.
 	notes []string
 }
@@ -1265,12 +1317,12 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 
 	// The launch half: the CA-trust block, by the same rules bobshell applies to
 	// its own.
-	block := bobLaunchBlock(caPath)
+	block, bobide := bobLaunchBlock(caPath), bobideBlock(caPath)
 	if launch.macOS {
 		if launch.rcErr != nil {
 			note("cortex will not edit your startup file: %v.\n"+
-				"  If you added the block yourself, delete it between %s\n  and %s.",
-				launch.rcErr, bobLaunchMarkerStart, bobLaunchMarkerEnd)
+				"  If you added the blocks yourself, delete them between %s\n  and %s, and between %s\n  and %s.",
+				launch.rcErr, bobLaunchMarkerStart, bobLaunchMarkerEnd, bobideMarkerStart, bobideMarkerEnd)
 		} else {
 			b, rerr := os.ReadFile(launch.rcPath)
 			if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
@@ -1280,7 +1332,21 @@ func planBobDisable(settingsPath, cortexCfgPath, wantProxy, caPath string, launc
 			content := string(b)
 			// Counting rather than testing presence: every count but 1 is a case where
 			// removing one copy would leave the file in a state nobody chose.
-			switch copies, edited := bobRCBlockState(content, block); {
+			switch copies, edited := bobRCBlockState(content, bobide, bobideMarkerStart); {
+			case copies == 1:
+				p.removeBobide = true
+				p.bobide = bobide
+			case copies > 1:
+				note("%s has %d copies of the cortex bobide block.\n"+
+					"  Left alone — remove them by hand, between the marker lines:\n\n  %s\n  ...\n  %s",
+					launch.rcPath, copies, bobideMarkerStart, bobideMarkerEnd)
+			case edited:
+				note("%s has a cortex bobide block that is not the one this cortex writes for\n"+
+					"  %s. Left alone — remove it by hand if you want it gone, between the\n"+
+					"  marker lines:\n\n  %s\n  ...\n  %s",
+					launch.rcPath, caPath, bobideMarkerStart, bobideMarkerEnd)
+			}
+			switch copies, edited := bobRCBlockState(content, block, bobLaunchMarkerStart); {
 			case copies == 1:
 				p.removeBlock = true
 				p.block = block
@@ -1328,7 +1394,7 @@ func (c bobCommand) disable() int {
 		}
 	}
 
-	ideChanges := ide != nil && (len(ide.edits) > 0 || ide.removeBlock)
+	ideChanges := ide != nil && (len(ide.edits) > 0 || ide.removeBlock || ide.removeBobide)
 	shellChanges := c.shellAdvise == nil && shellCode == 0 && shell.write
 	if !ideChanges && !shellChanges {
 		// The off switch has to work whatever state Bob is in. What each half
@@ -1368,6 +1434,10 @@ func (c bobCommand) disable() int {
 	var rcLines []string
 	if ideChanges && ide.removeBlock {
 		rcLines = append(rcLines, "    remove the CA-trust block")
+		count++
+	}
+	if ideChanges && ide.removeBobide {
+		rcLines = append(rcLines, "    remove the bobide() function")
 		count++
 	}
 	if shellChanges {
@@ -1481,16 +1551,23 @@ func (c bobCommand) applyDisableEditor(p *bobDisablePlan) int {
 			return 1
 		}
 	}
-	if p.removeBlock {
+	if p.removeBlock || p.removeBobide {
 		// Re-read, for the same reason the enable apply does: the shell half
 		// removes its own block from this same file, and each half's write must
-		// carry the other's change.
+		// carry the other's change. Both of this half's blocks go in the one write.
 		content, rerr := os.ReadFile(c.launch.rcPath)
 		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			fmt.Fprintf(c.stderr, "cortex: read %s: %v\n", c.launch.rcPath, rerr)
 			return 1
 		}
-		if werr := writeRCFile(c.launch.rcPath, strings.Replace(string(content), p.block, "", 1)); werr != nil {
+		s := string(content)
+		if p.removeBlock {
+			s = strings.Replace(s, p.block, "", 1)
+		}
+		if p.removeBobide {
+			s = strings.Replace(s, p.bobide, "", 1)
+		}
+		if werr := writeRCFile(c.launch.rcPath, s); werr != nil {
 			fmt.Fprintf(c.stderr, "cortex: %v\n", werr)
 			return 1
 		}
@@ -1513,7 +1590,7 @@ func bobDisableEditor(settingsPath, cortexCfgPath, wantProxy, caPath string, lau
 	if code != 0 || p == nil {
 		return code
 	}
-	if len(p.edits) == 0 && !p.removeBlock {
+	if len(p.edits) == 0 && !p.removeBlock && !p.removeBobide {
 		for _, n := range p.notes {
 			fmt.Fprintln(stdout, n)
 		}
@@ -1658,9 +1735,22 @@ func (c bobCommand) status() int {
 	// http.systemCertificates is false and whether the CA-trust block is in the rc
 	// file. bobLaunchCheck is the same read the status table's row makes, so the
 	// line and the row cannot disagree; its problems are the findings.
+	//
+	// The bobide block is read beside it but never moves the verdict (bobideCheck
+	// says why): with the CA-trust half in place, a missing one is a finding with
+	// its remedy. Without that half, the findings above already send the user to
+	// enable, which writes both.
 	if c.launch.macOS {
 		if ok, problems := bobLaunchCheck(c.launch, caPath, doc); ok {
-			editor += ", CA-trust block in " + tildePath(c.home, c.launch.rcPath)
+			rc := tildePath(c.home, c.launch.rcPath)
+			if present, finding := bobideCheck(c.launch, caPath); present {
+				editor += ", CA-trust block and bobide() in " + rc
+			} else {
+				editor += ", CA-trust block in " + rc
+				if finding != "" {
+					add("%s", finding)
+				}
+			}
 		} else {
 			findings = append(findings, problems...)
 		}
