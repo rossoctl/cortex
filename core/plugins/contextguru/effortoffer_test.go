@@ -278,7 +278,14 @@ func effortDeferPlugin(t *testing.T, host string) *ContextGuru {
 	cfg, err := json.Marshal(map[string]any{"engine": map[string]any{
 		"preset":       "ultrahigh",
 		"effort_offer": map[string]any{"enabled": true},
-		"components":   map[string]any{"toolfilter": map[string]any{"defer": "auto", "always_defer": deferAlways}},
+		// Pipeline pared down to toolfilter alone: these tests are about deferral and effort
+		// offer, not about marker_mode: full (ultrahigh's own offloaders would make HasOffload
+		// true and so get this plugin to advertise + inject context_guru_expand, which would
+		// then also be resent/deferred and throw off this file's exact body/byte assertions on
+		// something neither deferral nor effort offer ever touches). Same fix as deferPlugin's
+		// (tooldefer_test.go).
+		"pipeline":   []string{"toolfilter"},
+		"components": map[string]any{"toolfilter": map[string]any{"defer": "auto", "always_defer": deferAlways}},
 	}})
 	if err != nil {
 		t.Fatal(err)

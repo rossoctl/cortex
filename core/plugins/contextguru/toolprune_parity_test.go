@@ -89,6 +89,11 @@ func TestToolfilterRemovesWhatToolPruneRemoves(t *testing.T) {
 			if !slices.Equal(gotTP, want) {
 				t.Errorf("tool-prune kept %v, want %v", gotTP, want)
 			}
+			// xhigh's own offloaders make this config markerModeFull, so context-guru also
+			// advertises context_guru_expand (plugin_expand.go) -- a tool of its own that
+			// tool-prune's list was never about. Dropped here so the parity check stays on the
+			// tools #2120 actually moved.
+			gotCG = slices.DeleteFunc(gotCG, func(n string) bool { return n == "context_guru_expand" })
 			if !slices.Equal(gotCG, gotTP) {
 				t.Errorf("context-guru kept %v, tool-prune kept %v: the lists must match", gotCG, gotTP)
 			}

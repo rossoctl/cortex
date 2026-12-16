@@ -58,6 +58,7 @@ import (
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/modes"
+	"github.com/rossoctl/context-guru/schema"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/tooldefer"
@@ -392,6 +393,14 @@ type ContextGuru struct {
 	// and released in Shutdown; nil when deferral is off or has no file. See tooldefer.go.
 	deferOn bool
 	defer_  *deferHost
+
+	// markerModeFull says whether this instance's pipeline can mint a `<<cg:HASH>>` marker at all
+	// (pipe.HasOffload), set once by Configure (markerModeFullFor, plugin_expand.go). Full
+	// marker_mode is every offloader's own default the moment it runs, so this is the gate for the
+	// whole expand wiring: advertising context_guru_expand in OnRequest, stashing the sent body,
+	// declaring WritesResponseBody, and driving the continuation loop in OnResponse. See
+	// plugin_expand.go.
+	markerModeFull bool
 }
 
 // Metrics implements pipeline.MetricsProvider.
@@ -454,8 +463,12 @@ func (p *ContextGuru) Capabilities() pipeline.PluginCapabilities {
 	return pipeline.PluginCapabilities{
 		ReadsBody:         true,
 		WritesRequestBody: true, // chains with any other request-body writer
-		RequiresAny:       []string{"inference-parser"},
-		Description:       "Compacts the outbound LLM request context before forwarding (context-guru).",
+		// Only when this instance's pipeline can mint a marker at all (markerModeFull, set once by
+		// Configure): a plain summary-mode request must not pay for response buffering it never
+		// uses. See plugin_expand.go's OnResponse.
+		WritesResponseBody: p.markerModeFull,
+		RequiresAny:        []string{"inference-parser"},
+		Description:        "Compacts the outbound LLM request context before forwarding (context-guru).",
 	}
 }
 
@@ -512,17 +525,17 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		return fmt.Errorf("context-guru engine config: %w", err)
 	}
 	// marker_mode: full needs the expand loop: re-sending upstream with the stashed content when
-	// the model calls context_guru_expand. Cortex cannot replace a streamed response with that
-	// second call's answer yet (OnResponse is a pass-through). So the cap is applied HERE, whatever
-	// the preset says, because every offloader defaults to full the moment it is on.
-	if err := cfg.CapMarkerMode("summary"); err != nil {
-		return fmt.Errorf("context-guru config: %w", err)
-	}
+	// the model calls context_guru_expand. OnResponse now drives that loop (plugin_expand.go), so
+	// unlike before this no longer forces every offloader down to summary -- a preset that leaves
+	// marker_mode at its own default (full) keeps it.
 	pipe, err := cfg.Build(logEmitter{}) // log what the engine does per request/component
 	if err != nil {
 		return fmt.Errorf("context-guru build pipeline: %w", err)
 	}
 	p.pipe = pipe
+	// Decided once, here, for the life of this instance (Capabilities() reads it, and it must not
+	// change per request): see markerModeFullFor and the markerModeFull field doc.
+	p.markerModeFull = markerModeFullFor(pipe)
 	p.deferOn, _, _ = tooldefer.PipeOn(pipe)
 	warnDeferConfig(cfg.Preset, p.deferOn)
 	// subagentPipe (cortex#2289): same components, same per-component config, minus
@@ -817,6 +830,15 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		pctx.Skip("bypass")
 		return cont
 	}
+	// Bail fallback (Stage 3): put back the content a client's own error answer to an earlier,
+	// unresolved context_guru_expand replaced, before anything else reads this body -- the same
+	// gate and order lifecycle.Prepare's own RepairExpand step uses in the bifrost proxy.
+	if p.markerModeFull && !pctx.Observing() {
+		provider0, api0 := dialectFor(pctx.Path)
+		if repaired := p.repairExpandErrors(schema.WireFor(string(provider0), api0), pctx.Body); !bytes.Equal(repaired, pctx.Body) {
+			pctx.SetBody(repaired)
+		}
+	}
 	// cortex#2289: a subagent request runs subagentPipe, which lacks cache_aware_summarizer, so
 	// the summarizer never sees -- let alone splices -- a subagent's transcript. Everything else
 	// in the pipeline, including extract_llm_sweep, is unaffected: same components, same config.
@@ -913,6 +935,15 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// 422, and finishEffort calls Settle. Only a listener that can resend opts in (effortHandles).
 		EffortHostHandles: pipe.EffortOffer() && effortHandles(pctx),
 	})
+	// Advertise context_guru_expand, same gate and seam as lifecycle.InjectTools' own call site
+	// (lifecycle.Prepare step 6 in the bifrost proxy): sticky, appended last. Only the expand tool
+	// -- adjudicate.InjectNever, since Cortex wires no handler for the adjudication tool.
+	if p.markerModeFull && !pctx.Observing() {
+		wire := schema.WireFor(string(provider), api)
+		if injected := p.injectExpandTool(wire, provider, pipe, res.Body); !bytes.Equal(injected, res.Body) {
+			res.Body, res.Changed = injected, true
+		}
+	}
 	if res.Trace.Session != "" {
 		th, _ := requestThread(pctx)
 		pipeline.SetState(pctx, cgThreadStateKey, &cgThread{session: res.Trace.Session, id: th.ID})
@@ -929,6 +960,12 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	}
 	out, changed, ops := reportResult(pctx, res, pre)
 	run, guide := res.Trace.Effort, res.Trace.EffortGuide
+	if p.markerModeFull {
+		// The EXACT bytes this plugin is about to send upstream, win or lose on SetBody below --
+		// OnResponse needs this body for inband.Turn.Body, not the one the client sent (see
+		// expandSentBody's doc comment).
+		pipeline.SetState(pctx, expandSentBodyStateKey, &expandSentBody{body: out})
+	}
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
@@ -1072,10 +1109,12 @@ func reportResult(pctx *pipeline.Context, res apply.Result, pre []byte) (out []b
 	return out, changed, ops
 }
 
-// OnResponse is a pass-through in v1. The model-driven expand loop (resolve
-// markers from the Store + re-invoke upstream via llmclient) would live here in a
-// later integration; the Store + session key are already threaded for it.
-func (p *ContextGuru) OnResponse(_ context.Context, _ *pipeline.Context) pipeline.Action {
+// OnResponse drives the in-band expand continuation loop when marker_mode: full is active
+// (markerModeFull): a model that called context_guru_expand gets its answer resolved and
+// spliced back in, same as the bifrost proxy's own round loop (now inband.Drive there too). A
+// summary-mode (or off) config reaches none of this -- see runExpandLoop, plugin_expand.go.
+func (p *ContextGuru) OnResponse(_ context.Context, pctx *pipeline.Context) pipeline.Action {
+	p.runExpandLoop(pctx)
 	return pipeline.Action{Type: pipeline.Continue}
 }
 
