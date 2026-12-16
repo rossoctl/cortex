@@ -2,16 +2,12 @@ package contextguru
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
-	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
@@ -34,7 +30,7 @@ import (
 //     its last use (the engine proxy's IncomingRefTTL), and all of them at Shutdown.
 //   - On Anthropic the summarizer asks through a components.PrefixAsker: one question appended
 //     to the previous turn's FORWARDED body, so the provider's prompt cache serves the whole
-//     transcript. The plugin keeps that body in a sentStash.
+//     transcript. The plugin keeps that body in a bodystash.Stash.
 //   - Each call is reported to the request it was made for as a KindSpend op, as cgModel does
 //     for the OpenAI path (meteredDispatcher) — except a call the keeper already books on a ping
 //     row, which neither reports (rossoctl/cortex#2199).
@@ -51,24 +47,20 @@ const incomingHoldTTL = 2 * time.Hour
 // one interval past the TTL, whether or not any request arrives.
 const holdSweepInterval = 10 * time.Minute
 
-// credHolds dedups holds on one dispatcher by credential, so a session holds one copy of its key
-// however many requests it makes.
+// credHolds drives the periodic sweep of the dispatcher's incoming-model holds. The dedup-by-
+// credential and the idle-TTL expiry themselves live in the dispatcher's table (the generic
+// dispatchhost.HeldTable, accountant#150 Track B); this type owns only the sweep
+// goroutine's lifecycle, so a hold idle past incomingHoldTTL is released on a timer even with no
+// later request. One per plugin instance.
 type credHolds struct {
-	d  *cortexDispatcher
-	mu sync.Mutex
-	m  map[[32]byte]*credHold
+	d *cortexDispatcher
 
 	sweepStop chan struct{}
 	sweepDone chan struct{}
 }
 
-type credHold struct {
-	ref      dispatch.Ref
-	lastUsed time.Time
-}
-
 func newCredHolds(d *cortexDispatcher) *credHolds {
-	return &credHolds{d: d, m: map[[32]byte]*credHold{}}
+	return &credHolds{d: d}
 }
 
 // startSweep releases every hold idle past incomingHoldTTL, once now and then every
@@ -79,7 +71,7 @@ func newCredHolds(d *cortexDispatcher) *credHolds {
 func (h *credHolds) startSweep() {
 	h.sweepStop = make(chan struct{})
 	h.sweepDone = make(chan struct{})
-	h.releaseExpired(time.Now())
+	h.d.held.Sweep(time.Now())
 	go func() {
 		defer close(h.sweepDone)
 		t := time.NewTicker(holdSweepInterval)
@@ -87,7 +79,7 @@ func (h *credHolds) startSweep() {
 		for {
 			select {
 			case <-t.C:
-				h.releaseExpired(time.Now())
+				h.d.held.Sweep(time.Now())
 			case <-h.sweepStop:
 				return
 			}
@@ -107,59 +99,19 @@ func (h *credHolds) stopSweep() {
 	<-h.sweepDone
 }
 
-// hold returns the ref for this request's endpoint and credential, holding it if it is new, and
-// releases every hold idle past incomingHoldTTL. Also done on a timer (startSweep), so this is
-// belt-and-suspenders for a key that holds right up to its own release.
-func (h *credHolds) hold(pctx *pipeline.Context, now time.Time) dispatch.Ref {
-	key := credKey(pctx)
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.releaseExpiredLocked(now)
-	if e, ok := h.m[key]; ok {
-		e.lastUsed = now
-		return e.ref
-	}
-	ref := h.d.holdAt(pctx.Scheme, pctx.Host, basePathOf(pctx.Path), pctx.Headers)
-	h.m[key] = &credHold{ref: ref, lastUsed: now}
-	return ref
+// hold returns the Ref for this request's endpoint and credential, deduped: a session holds one
+// copy of its key however many requests it makes. The dedup and the idle-TTL expiry are the
+// dispatcher's table (dispatchhost.HeldTable); the TTL refreshes on this hold AND on
+// every Do that uses the ref, so a long detached call does not lose its credential mid-flight
+// (accountant#150 Track B2, a drift fix Cortex gains with the shared holder).
+func (h *credHolds) hold(pctx *pipeline.Context) dispatch.Ref {
+	return h.d.incoming(pctx.Scheme, pctx.Host, basePathOf(pctx.Path), pctx.Headers)
 }
 
-// releaseExpired is releaseExpiredLocked with its own lock, for the sweep goroutine, which does
-// not otherwise touch h.mu.
-func (h *credHolds) releaseExpired(now time.Time) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.releaseExpiredLocked(now)
-}
-
-func (h *credHolds) releaseExpiredLocked(now time.Time) {
-	for k, e := range h.m {
-		if now.Sub(e.lastUsed) > incomingHoldTTL {
-			h.d.Release(e.ref)
-			delete(h.m, k)
-		}
-	}
-}
-
+// releaseAll releases every incoming-model hold at Shutdown: on a hot-reload this instance is the
+// old one, which must hold no caller credential.
 func (h *credHolds) releaseAll() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for k, e := range h.m {
-		h.d.Release(e.ref)
-		delete(h.m, k)
-	}
-}
-
-// credKey identifies an endpoint and credential without keeping the credential: a digest.
-func credKey(pctx *pipeline.Context) [32]byte {
-	var b strings.Builder
-	b.WriteString(pctx.Scheme + "\x00" + pctx.Host + "\x00" + basePathOf(pctx.Path))
-	for _, name := range authHeaderNames {
-		for _, v := range pctx.Headers.Values(name) {
-			b.WriteString("\x00" + name + "\x00" + v)
-		}
-	}
-	return sha256.Sum256([]byte(b.String()))
+	h.d.held.ReleaseIncoming()
 }
 
 // anthropicIncoming returns the agent's own model for an Anthropic request. ok is false when the
@@ -172,7 +124,7 @@ func (p *ContextGuru) anthropicIncoming(pctx *pipeline.Context) (cheapmodel.Anth
 	if model == "" {
 		return cheapmodel.Anthropic{}, false
 	}
-	ref := p.holds.hold(pctx, time.Now())
+	ref := p.holds.hold(pctx)
 	d := meteredDispatcher{
 		cortexDispatcher: p.holds.d,
 		host:             pctx.Host,
@@ -294,122 +246,15 @@ const (
 	maxSubagentStashBytes    = 32 << 20
 )
 
-// sentStash holds, per engine thread key (thread.Key(session, thread)), the last body forwarded upstream and accepted
-// (forwarded, which Ask appends to) and the body the engine received for it (preBody, which
-// CoversSpan normalizes: the summarizer hashes its span from the messages as the pipeline
-// received them, before any later component rewrote them).
-type sentStash struct {
-	mu    sync.Mutex
-	m     map[string]stashEntry
-	bytes int
-	seq   uint64
-
-	// maxSessions, maxBody and maxBytes are this instance's own bounds: newSentStash and
-	// newSubagentSentStash size them differently, so one type serves both stores.
-	maxSessions, maxBody, maxBytes int
-}
-
-type stashEntry struct {
-	forwarded, preBody []byte
-	provider           bschemas.ModelProvider
-	seq                uint64
-}
-
-func newSentStash() *sentStash {
-	return newBoundedSentStash(maxStashSessions, maxStashBody, maxStashBytes)
+// newSentStash is the main-agent store, context-guru's bodystash.Stash with this plugin's own
+// bounds (bodystash.NewBounded keeps a host's own calibrated numbers unchanged).
+func newSentStash() *bodystash.Stash {
+	return bodystash.NewBounded(maxStashSessions, maxStashBody, maxStashBytes)
 }
 
 // newSubagentSentStash is the second, smaller store for Task subagent threads (cortex#2289).
-func newSubagentSentStash() *sentStash {
-	return newBoundedSentStash(maxSubagentStashSessions, maxSubagentStashBody, maxSubagentStashBytes)
-}
-
-func newBoundedSentStash(maxSessions, maxBody, maxBytes int) *sentStash {
-	return &sentStash{m: map[string]stashEntry{}, maxSessions: maxSessions, maxBody: maxBody, maxBytes: maxBytes}
-}
-
-// has reports whether session has an entry, so a caller holding two stores (prefixAsker) can
-// find which one a key belongs to without reading it.
-func (s *sentStash) has(session string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.m[session]
-	return ok
-}
-
-// put replaces the session's entry. A body over maxBody deletes the old entry rather than
-// leaving it: an older body would make Ask answer about a transcript missing everything since.
-func (s *sentStash) put(session string, provider bschemas.ModelProvider, preBody, forwarded []byte) {
-	if session == "" || len(forwarded) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if old, ok := s.m[session]; ok {
-		s.bytes -= len(old.forwarded) + len(old.preBody)
-		delete(s.m, session)
-	}
-	if len(forwarded) > s.maxBody || len(preBody) > s.maxBody {
-		return
-	}
-	size := len(forwarded) + len(preBody)
-	for len(s.m) > 0 && (len(s.m) >= s.maxSessions || s.bytes+size > s.maxBytes) {
-		oldestKey, oldest := "", uint64(0)
-		for k, e := range s.m {
-			if oldestKey == "" || e.seq < oldest {
-				oldestKey, oldest = k, e.seq
-			}
-		}
-		s.bytes -= len(s.m[oldestKey].forwarded) + len(s.m[oldestKey].preBody)
-		delete(s.m, oldestKey)
-	}
-	s.seq++
-	s.m[session] = stashEntry{forwarded: append([]byte(nil), forwarded...),
-		preBody: append([]byte(nil), preBody...), provider: provider, seq: s.seq}
-	s.bytes += size
-}
-
-func (s *sentStash) get(session string) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.m[session].forwarded
-}
-
-// CoversSpan reports whether the stashed body holds the first count messages of the span the
-// caller hashed. With nothing stashed it answers true, and Ask then reports ErrNoPrefix.
-func (s *sentStash) CoversSpan(session string, count int, hash string) bool {
-	s.mu.Lock()
-	e, ok := s.m[session]
-	s.mu.Unlock()
-	if !ok || count < 0 {
-		return true
-	}
-	norm := apply.NormalizeMessages(e.provider, e.preBody)
-	if count > len(norm) {
-		return false
-	}
-	return cgcomponents.SpanHash(norm[:count]) == hash
-}
-
-// getCovered checks coverage and reads the stashed body under ONE lock (components.
-// PrefixCoveredAsker's own reason to exist: CoversSpan followed by get reads the stash twice,
-// and a concurrent put -- the next request on this thread, since the ask that calls this runs
-// detached -- can replace the entry between the two reads, so the ask goes out over a body the
-// check never approved).
-func (s *sentStash) getCovered(session string, count int, hash string) ([]byte, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.m[session]
-	if !ok {
-		return nil, cgcomponents.ErrNoPrefix
-	}
-	if count >= 0 {
-		norm := apply.NormalizeMessages(e.provider, e.preBody)
-		if count > len(norm) || cgcomponents.SpanHash(norm[:count]) != hash {
-			return nil, cgcomponents.ErrStalePrefix
-		}
-	}
-	return e.forwarded, nil
+func newSubagentSentStash() *bodystash.Stash {
+	return bodystash.NewBounded(maxSubagentStashSessions, maxSubagentStashBody, maxSubagentStashBytes)
 }
 
 // pendingBody is OnRequest's snapshot of the body this plugin received, kept on the REQUEST's
@@ -474,7 +319,7 @@ func (p *ContextGuru) stashSent(pctx *pipeline.Context) {
 	if isSubagent(pctx) {
 		store = p.subagentStash
 	}
-	store.put(thread.Key(th.session, th.id), provider, pre.body, pctx.Body)
+	store.Put(thread.Key(th.session, th.id), provider, pre.body, pctx.Body)
 }
 
 // prefixAsker is the components.PrefixAsker the engine receives on an Anthropic request.
@@ -482,7 +327,7 @@ func (p *ContextGuru) stashSent(pctx *pipeline.Context) {
 // thread key lives in exactly one of the two, by construction (stashSent, above), so looking it
 // up in both and using whichever has it is enough to pick the matching store.
 type prefixAsker struct {
-	stash, subagentStash *sentStash
+	stash, subagentStash *bodystash.Stash
 	cli                  cheapmodel.Anthropic
 }
 
@@ -492,11 +337,11 @@ type prefixAsker struct {
 var _ cgcomponents.PrefixCoveredAsker = prefixAsker{}
 
 // storeFor is whichever of the two stores holds session's entry, nil if neither does.
-func (p prefixAsker) storeFor(session string) *sentStash {
-	if p.stash != nil && p.stash.has(session) {
+func (p prefixAsker) storeFor(session string) *bodystash.Stash {
+	if p.stash != nil && p.stash.Has(session) {
 		return p.stash
 	}
-	if p.subagentStash != nil && p.subagentStash.has(session) {
+	if p.subagentStash != nil && p.subagentStash.Has(session) {
 		return p.subagentStash
 	}
 	return nil
@@ -507,7 +352,7 @@ func (p prefixAsker) Ask(ctx context.Context, session, ask string) (string, cgco
 	if store == nil {
 		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
 	}
-	body := store.get(session)
+	body := store.Get(session)
 	if len(body) == 0 {
 		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
 	}
@@ -526,13 +371,13 @@ func (p prefixAsker) CoversSpan(session string, count int, hash string) bool {
 // AskCovered implements components.PrefixCoveredAsker: the engine's only path on Anthropic
 // (usePrefixAsk), where the call runs detached, so a plain CoversSpan-then-Ask would read the
 // stash twice and could ask over a body a concurrent put already replaced (the race
-// PrefixCoveredAsker's doc describes). getCovered checks and reads under one lock instead.
+// PrefixCoveredAsker's doc describes). SnapshotRead checks and reads under one lock instead.
 func (p prefixAsker) AskCovered(ctx context.Context, session string, count int, hash, ask string) (string, cgcomponents.PrefixUsage, error) {
 	store := p.storeFor(session)
 	if store == nil {
 		return "", cgcomponents.PrefixUsage{}, cgcomponents.ErrNoPrefix
 	}
-	body, err := store.getCovered(session, count, hash)
+	body, _, err := store.SnapshotRead(session, count, hash)
 	if err != nil {
 		return "", cgcomponents.PrefixUsage{}, err
 	}

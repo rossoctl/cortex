@@ -16,6 +16,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -390,4 +391,94 @@ func TestToolDefer_ReleaseHoldsTheRegistryLockThroughTheFlush(t *testing.T) {
 	}
 	close(gate)
 	<-done
+}
+
+// --- item 9: probePricer / startProbe's gate (accountant#150 Track B2) -------------------------
+
+// probePricer prices a model from whichever tiers are Set, unlike cortexDispatcher.Price (which
+// requires Input, CacheRead and Output all Set). A model with only one tier -- a shape
+// cortexDispatcher.Price calls unpriced -- is still priced here, because tooldefer.ProbeAllowed's
+// own Zero() check is where "no rate at all" is decided, not this lookup.
+func TestProbePricerPricesFromAnySingleSetTier(t *testing.T) {
+	r := ratesOf(3e-6, 3.75e-6, 0.3e-6, 15e-6)
+	r.Set[pricing.TierCacheRead] = false
+	r.Set[pricing.TierOutput] = false
+	r.Set[pricing.TierCacheWrite] = false
+	pp := probePricer{rates: func() pricing.Resolver { return &fixedResolver{rates: r} }, host: "h"}
+
+	price, ok := pp.Price(context.Background(), "m")
+	if !ok {
+		t.Fatal("probePricer reported a resolvable model as unpriced")
+	}
+	if price.Input != 3e-6 {
+		t.Fatalf("price.Input = %v, want 3e-6", price.Input)
+	}
+	if price.CacheRead != 0 || price.Output != 0 || price.CacheWrite != 0 {
+		t.Fatalf("an unset tier carried a value: %+v", price)
+	}
+	// The one set tier is nonzero, so ProbeAllowed must allow the probe -- the behavior change
+	// cortexDispatcher.Price's all-three rule would have refused (TestDispatcherPriceUnsetTierIsUnpriced).
+	if !tooldefer.ProbeAllowed(context.Background(), pp, "m") {
+		t.Fatal("ProbeAllowed refused a model with one known, nonzero tier")
+	}
+}
+
+// A model with no resolver, or no tiers set at all, is Zero() and ProbeAllowed refuses it -- the
+// same outcome cortexDispatcher.Price's stricter rule gives, so nothing already-correct regresses.
+func TestProbePricerPricesNothingKnownRefusesTheProbe(t *testing.T) {
+	pp := probePricer{rates: func() pricing.Resolver { return nil }, host: "h"}
+	if _, ok := pp.Price(context.Background(), "m"); ok {
+		t.Fatal("a nil resolver reported priced")
+	}
+	if tooldefer.ProbeAllowed(context.Background(), pp, "m") {
+		t.Fatal("ProbeAllowed allowed a probe with no resolver at all")
+	}
+
+	var zero pricing.Rates
+	pp2 := probePricer{rates: func() pricing.Resolver { return &fixedResolver{rates: zero} }, host: "h"}
+	if tooldefer.ProbeAllowed(context.Background(), pp2, "m") {
+		t.Fatal("ProbeAllowed allowed a probe with every tier unset")
+	}
+}
+
+// startProbe's gate is tooldefer.ProbeAllowed through probePricer, the proxy's rule: one known,
+// nonzero rate is enough. A model whose table sets only CacheRead passes the gate, so startProbe
+// goes on to hold the request's credential for the probe. The old Cortex gate (cortexDispatcher.Price
+// with Input, CacheRead and Output all set) stopped before the hold. A model with no tier set is
+// still refused before the hold, and so is one with no price resolver at all.
+func TestStartProbeGatesOnAnyKnownRate(t *testing.T) {
+	const host = "probe.test"
+	key := tooldefer.ProbeKey{Upstream: "http://" + host, Model: deferModel, Route: "/v1/messages"}
+	for _, tc := range []struct {
+		name       string
+		rates      pricing.Rates
+		noResolver bool
+		want       int
+	}{
+		{"only CacheRead set", func() pricing.Rates {
+			var r pricing.Rates
+			r.Base[pricing.TierCacheRead], r.Set[pricing.TierCacheRead] = 0.3e-6, true
+			return r
+		}(), false, 1},
+		{"no tier set", pricing.Rates{}, false, 0},
+		{"no resolver", pricing.Rates{}, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := deferPlugin(t, host)
+			f := &fixedResolver{rates: tc.rates}
+			p.holds.d.rates = func() pricing.Resolver { return f }
+			if tc.noResolver {
+				p.holds.d.rates = func() pricing.Resolver { return nil }
+			}
+			pctx := deferPctx(t, host, true)
+			pctx.Headers = http.Header{"Authorization": {"Bearer sk-probe"}}
+
+			p.startProbe(pctx, key)
+
+			got := p.holds.d.held.Len()
+			if got != tc.want {
+				t.Fatalf("startProbe held %d credentials, want %d", got, tc.want)
+			}
+		})
+	}
 }

@@ -80,18 +80,38 @@ func keeperKey(pctx *pipeline.Context, sid string) (keepalive.Key, bool) {
 // item 7): it tells a component whether the sweep can ask its question at a keep-alive ping of
 // this thread, so a component that prepares something for a ping (extract_llm_sweep) keeps
 // nothing for a thread that will never get one. It mirrors the context-guru proxy's
-// keeper.canSweepAtPing (proxy/keepalive.go): false for OpenAI, because the sweep's question is
-// Anthropic only -- without this check a component kept conversation copies an OpenAI thread
-// never used -- otherwise resolve the thread's policy and ask the library's own rule, with the
-// keeper's record of whether the thread has seen a tool call yet (ToolSeen, #858). p.keeper is
-// nil when keep_alive.enabled is false, so a thread then never keeps anything either.
+// keeper.canSweepAtPing (proxy/keepalive.go).
+//
+// The generic gate -- kill switch, provider (Anthropic only, because the sweep's question is
+// Anthropic only), session and resolved policy -- is keepalive.CanSweepAtPing, shared with the
+// proxy (accountant#150 Track B). Only the host-coupled parts stay here: the p.keeper nil guard
+// (keep_alive.enabled false: the plugin holds no keeper, so a thread then never keeps anything),
+// and keepAliveDisabled() resolving Cortex's own keep-alive kill switch.
+//
+// The kill-switch gate (SweepAtPingInput.KillSwitchOn) is new here (accountant#150 Track B2), but
+// it is not a new off switch: keepalive.Keeper.Start already returns at once when
+// keepalive.Disabled(), so Cortex never pinged with CONTEXT_GURU_KEEPALIVE off. The gate only
+// stops the sweep from holding conversation copies for pings that never come, which saves memory.
 func (p *ContextGuru) canSweepAtPing(session, thread string, provider bschemas.ModelProvider) bool {
-	if p.keeper == nil || session == "" || provider == bschemas.OpenAI {
+	if p.keeper == nil {
 		return false
 	}
 	key := keepalive.Key{Session: session, Thread: thread}
-	return keepalive.CanKeepAlive(p.kaPol, func() bool { return p.keeper.ToolSeen(key) })
+	return keepalive.CanSweepAtPing(keepalive.SweepAtPingInput{
+		KillSwitchOn: keepAliveDisabled(),
+		OpenAI:       provider == bschemas.OpenAI,
+		Session:      session,
+		Policy:       p.kaPol,
+		ToolSeen:     func() bool { return p.keeper.ToolSeen(key) },
+	})
 }
+
+// keepAliveDisabled resolves Cortex's keep-alive kill switch. It reads keepalive.Disabled() (the
+// CONTEXT_GURU_KEEPALIVE environment variable, "off"/"0"/"false"), the same shared source the
+// context-guru proxy uses in proxy/keepalive.go. Before accountant#150 Track B2 the Cortex plugin
+// never consulted it; canSweepAtPing now does, so an operator can turn off the ping-time sweep at
+// runtime without a reconfigure.
+func keepAliveDisabled() bool { return keepalive.Disabled() }
 
 // replayable reports whether pctx's body, path and headers are the bytes that went upstream, and
 // whether the library would build a ping in the request's own wire format.

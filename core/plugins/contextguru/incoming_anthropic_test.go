@@ -17,6 +17,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -63,27 +64,35 @@ func TestResponsesRequestGetsNoIncomingModel(t *testing.T) {
 }
 
 // One hold per credential, reused across requests, released once idle past the TTL. The
-// summarizer's call is detached, so the hold must outlive the request that made it.
+// summarizer's call is detached, so the hold must outlive the request that made it. The dedup and
+// the idle-TTL expiry live in the dispatcher's table (dispatchhost.HeldTable) now, so a
+// reused hold refreshes its last-use and the periodic sweep (held.Sweep) is what releases an
+// idle one -- not a sweep-all on every hold, as the old hand-rolled map did.
 func TestCredHoldsReuseAndExpire(t *testing.T) {
 	d := newCortexDispatcher(newPingClient(false))
-	h := newCredHolds(d)
 	now := time.Unix(1_700_000_000, 0)
+	d.now = func() time.Time { return now }
+	h := newCredHolds(d)
 	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
-	a := h.hold(pctx, now)
-	if b := h.hold(pctx, now.Add(time.Minute)); b != a {
+	a := h.hold(pctx)
+	now = now.Add(time.Minute)
+	if b := h.hold(pctx); b != a {
 		t.Fatalf("second hold = %q, want reuse of %q", b, a)
 	}
 	other := anthropicPctx("gw", pipeline.AgentRoleMain)
 	other.Headers.Set("X-Api-Key", "sk-other")
-	if c := h.hold(other, now.Add(incomingHoldTTL+2*time.Minute)); c == a {
+	if c := h.hold(other); c == a {
 		t.Fatal("a different credential reused the first hold")
 	}
-	if _, held := d.held[a]; held {
-		t.Fatal("hold idle past the TTL was not released")
+	// a was last used at now-1m; once the clock passes its TTL the sweep releases it.
+	now = now.Add(incomingHoldTTL + 2*time.Minute)
+	d.held.Sweep(now)
+	if isHeld(d, a) {
+		t.Fatal("hold idle past the TTL was not released by the sweep")
 	}
 	h.releaseAll()
-	if len(d.held) != 0 {
-		t.Fatalf("releaseAll left %d holds", len(d.held))
+	if n := d.held.Len(); n != 0 {
+		t.Fatalf("releaseAll left %d holds", n)
 	}
 }
 
@@ -93,14 +102,41 @@ func TestShutdownReleasesIncomingHolds(t *testing.T) {
 	if _, ok := p.anthropicIncoming(anthropicPctx("gw", pipeline.AgentRoleMain)); !ok {
 		t.Fatal("no incoming model")
 	}
-	if len(p.holds.d.held) != 1 {
-		t.Fatalf("held = %d, want 1", len(p.holds.d.held))
+	if n := p.holds.d.held.Len(); n != 1 {
+		t.Fatalf("held = %d, want 1", n)
 	}
 	if err := p.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.holds.d.held) != 0 {
-		t.Fatalf("Shutdown left %d holds", len(p.holds.d.held))
+	if n := p.holds.d.held.Len(); n != 0 {
+		t.Fatalf("Shutdown left %d holds", n)
+	}
+}
+
+// A Do on an incoming ref counts as use (item 2 of cortex#2245 part 2): a detached call that keeps
+// calling Do past incomingHoldTTL since the hold that took the credential must not lose it to the
+// sweep. Before the shared table, only the hold refreshed the TTL.
+func TestDoRefreshesTheIncomingHold(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	d := newCortexDispatcher(newPingClient(false))
+	now := time.Unix(1_700_000_000, 0)
+	d.now = func() time.Time { return now }
+	pctx := anthropicPctx(stripScheme(srv.URL), pipeline.AgentRoleMain)
+	pctx.Scheme = "http"
+	ref := newCredHolds(d).hold(pctx)
+
+	now = now.Add(incomingHoldTTL - time.Minute)
+	if _, err := d.Do(context.Background(), dispatch.Request{Ref: ref, Method: http.MethodPost,
+		Path: "/v1/messages", Body: []byte("{}")}); err != nil {
+		t.Fatalf("Do inside the TTL: %v", err)
+	}
+	now = now.Add(2 * time.Minute) // past the TTL since the hold, inside it since the Do
+	d.held.Sweep(now)
+	if !isHeld(d, ref) {
+		t.Fatal("the sweep released a ref a Do used inside the TTL: Do did not refresh the hold")
 	}
 }
 
@@ -113,24 +149,21 @@ func TestStartSweepReleasesAlreadyExpiredHoldWithNoRequest(t *testing.T) {
 	h := newCredHolds(d)
 	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
 	past := time.Now().Add(-incomingHoldTTL - time.Minute)
-	ref := h.hold(pctx, past)
-	if _, held := d.held[ref]; !held {
+	d.now = func() time.Time { return past }
+	ref := h.hold(pctx)
+	if !isHeld(d, ref) {
 		t.Fatal("hold not recorded")
 	}
+	// The hold was taken in the past; from now on it is idle past its TTL.
+	d.now = time.Now
 
 	// startSweep's first pass runs synchronously, before it returns, so the hold is already
 	// gone with no wait and no request having arrived.
 	h.startSweep()
 	defer h.stopSweep()
 
-	h.mu.Lock()
-	n := len(h.m)
-	h.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("startSweep did not release the already-expired hold, with no request: %d still held", n)
-	}
-	if _, held := d.held[ref]; held {
-		t.Fatal("hold still recorded on the dispatcher after the sweep released it")
+	if isHeld(d, ref) {
+		t.Fatal("startSweep did not release the already-expired hold on the dispatcher, with no request")
 	}
 }
 
@@ -165,15 +198,15 @@ func TestInitStartsAndShutdownStopsTheHoldSweep(t *testing.T) {
 
 func TestSentStashReplacesAndDropsOversizedBodies(t *testing.T) {
 	s := newSentStash()
-	s.put("k", bschemas.Anthropic, []byte("pre"), []byte("sent-1"))
-	s.put("k", bschemas.Anthropic, []byte("pre"), []byte("sent-2"))
-	if got := string(s.get("k")); got != "sent-2" {
+	s.Put("k", bschemas.Anthropic, []byte("pre"), []byte("sent-1"))
+	s.Put("k", bschemas.Anthropic, []byte("pre"), []byte("sent-2"))
+	if got := string(s.Get("k")); got != "sent-2" {
 		t.Fatalf("get = %q, want the latest body", got)
 	}
 	// An oversized body must not leave the older one behind: Ask would answer about a
 	// transcript missing everything since.
-	s.put("k", bschemas.Anthropic, nil, make([]byte, maxStashBody+1))
-	if got := s.get("k"); got != nil {
+	s.Put("k", bschemas.Anthropic, nil, make([]byte, maxStashBody+1))
+	if got := s.Get("k"); got != nil {
 		t.Fatalf("get after oversized put = %d bytes, want nothing", len(got))
 	}
 }
@@ -199,10 +232,10 @@ func TestOnFinishStashesOnlySuccessfulMainRequests(t *testing.T) {
 		invokeReq(p, pctx)
 		pctx.StatusCode = tc.status
 		p.OnFinish(context.Background(), pctx)
-		if got := p.stash.get(engineKey(pctx)) != nil; got != tc.wantMain {
+		if got := p.stash.Get(engineKey(pctx)) != nil; got != tc.wantMain {
 			t.Errorf("%s: stashed in stash=%v, want %v", name, got, tc.wantMain)
 		}
-		if got := p.subagentStash.get(engineKey(pctx)) != nil; got != tc.wantSub {
+		if got := p.subagentStash.Get(engineKey(pctx)) != nil; got != tc.wantSub {
 			t.Errorf("%s: stashed in subagentStash=%v, want %v", name, got, tc.wantSub)
 		}
 	}
@@ -225,7 +258,7 @@ func TestOnFinishStashesAToolLessPrimaryThread(t *testing.T) {
 	}
 	pctx.StatusCode = 200
 	p.OnFinish(context.Background(), pctx)
-	if p.stash.get(engineKey(pctx)) == nil {
+	if p.stash.Get(engineKey(pctx)) == nil {
 		t.Fatal("a tool-less primary-thread request was not stashed")
 	}
 }
@@ -258,17 +291,25 @@ func TestStashedBodyIsNotMixedUpBetweenOverlappingRequestsOnOneSession(t *testin
 	if key == "" {
 		t.Fatal("no engine session key for B")
 	}
-	p.stash.mu.Lock()
-	entry, ok := p.stash.m[key]
-	p.stash.mu.Unlock()
-	if !ok {
-		t.Fatal("B's OnFinish did not stash anything")
+	if got := p.stash.Get(key); !bytes.Equal(got, pctxB.Body) {
+		t.Errorf("stashed forwarded = %s, want B's own forwarded body", got)
 	}
-	if !bytes.Contains(entry.preBody, []byte("B-received")) {
-		t.Errorf("stashed preBody = %s, want B's own received body (B-received), not A's", entry.preBody)
+	// The preBody is private to bodystash (it backs CoversSpan's normalization, not a public
+	// read), so check the pairing through CoversSpan: it must agree with B's own received body's
+	// span hash, not A's. If stashSent had paired A's received body with B's forwarded body
+	// (the bug this test guards against), this would invert.
+	normA := apply.NormalizeMessages(bschemas.Anthropic, pctxA.Body)
+	normB := apply.NormalizeMessages(bschemas.Anthropic, pctxB.Body)
+	hashA := cgcomponents.SpanHash(normA[:1])
+	hashB := cgcomponents.SpanHash(normB[:1])
+	if hashA == hashB {
+		t.Fatal("setup: A and B's first message hashed the same, the test cannot tell them apart")
 	}
-	if !bytes.Equal(entry.forwarded, pctxB.Body) {
-		t.Errorf("stashed forwarded = %s, want B's own forwarded body", entry.forwarded)
+	if !p.stash.CoversSpan(key, 1, hashB) {
+		t.Error("CoversSpan disagreed with B's own received body: the preBody is not B's")
+	}
+	if p.stash.CoversSpan(key, 1, hashA) {
+		t.Error("CoversSpan agreed with A's received body: B's OnFinish stashed A's preBody (review finding regression)")
 	}
 }
 
@@ -316,10 +357,7 @@ func TestStashSentSkipsARedirectedRequest(t *testing.T) {
 	pctx.StatusCode = 200
 	p.OnFinish(context.Background(), pctx)
 
-	p.stash.mu.Lock()
-	_, stashed := p.stash.m[engineKey(pctx)]
-	p.stash.mu.Unlock()
-	if stashed {
+	if p.stash.Has(engineKey(pctx)) {
 		t.Error("OnFinish stashed a redirected request's body")
 	}
 }
@@ -350,7 +388,7 @@ func TestPrefixAskerAppendsToStashedBody(t *testing.T) {
 	if _, _, err := a.Ask(context.Background(), "k", "summarize"); !errors.Is(err, cgcomponents.ErrNoPrefix) {
 		t.Fatalf("Ask with nothing stashed: err = %v, want ErrNoPrefix", err)
 	}
-	p.stash.put("k", bschemas.Anthropic, []byte(`{}`),
+	p.stash.Put("k", bschemas.Anthropic, []byte(`{}`),
 		[]byte(`{"model":"claude-sonnet-5","max_tokens":10,"messages":[{"role":"user","content":"the transcript"}]}`))
 	reply, _, err := a.Ask(context.Background(), "k", "summarize")
 	if err != nil || reply != "summary" {
@@ -390,7 +428,7 @@ func TestPrefixAskerAskCovered(t *testing.T) {
 	}
 
 	body := []byte(`{"model":"claude-sonnet-5","max_tokens":10,"messages":[{"role":"user","content":"the transcript"}]}`)
-	p.stash.put("k", bschemas.Anthropic, []byte(`{}`), body)
+	p.stash.Put("k", bschemas.Anthropic, []byte(`{}`), body)
 	norm := apply.NormalizeMessages(bschemas.Anthropic, []byte(`{}`))
 	hash := cgcomponents.SpanHash(norm[:0])
 
@@ -514,7 +552,7 @@ func TestStashIsKeyedByThread(t *testing.T) {
 	send(withTools(t, threadBody(t, history[:2]...)))
 	main := send(withTools(t, threadBody(t, history...)))
 	session := engineKey(main)
-	mainBody := p.stash.get(session)
+	mainBody := p.stash.Get(session)
 	if mainBody == nil {
 		t.Fatal("step 1: the main thread's turn was not stashed under the session")
 	}
@@ -523,10 +561,10 @@ func TestStashIsKeyedByThread(t *testing.T) {
 	if id, _ := requestThread(side); !strings.HasPrefix(id.ID, "p:") {
 		t.Fatalf("step 2: the side request is on thread %q, want a p: thread", id.ID)
 	}
-	if got := p.stash.get(session); !bytes.Equal(got, mainBody) {
+	if got := p.stash.Get(session); !bytes.Equal(got, mainBody) {
 		t.Fatal("step 2: the side request replaced the main thread's stash")
 	}
-	if sideTh, _ := requestThread(side); p.stash.get(thread.Key(session, sideTh.ID)) != nil {
+	if sideTh, _ := requestThread(side); p.stash.Get(thread.Key(session, sideTh.ID)) != nil {
 		t.Fatal("step 2: the tool-less side request took a stash slot of its own")
 	}
 
@@ -535,7 +573,7 @@ func TestStashIsKeyedByThread(t *testing.T) {
 	if !strings.HasPrefix(th.ID, "p:") {
 		t.Fatalf("step 3: the rewind is on thread %q, want a p: thread", th.ID)
 	}
-	if p.stash.get(thread.Key(session, th.ID)) == nil {
+	if p.stash.Get(thread.Key(session, th.ID)) == nil {
 		t.Fatalf("step 3: nothing stashed under the rewind's thread %q: its prefix ask would find nothing", th.ID)
 	}
 }
@@ -574,10 +612,10 @@ func TestSubagentThreadIsStashedAndAnsweredForTheSweep(t *testing.T) {
 	// Item 5 (cortex#2289 proposal): the stored key equals the key the sweep asks with.
 	sweepKey := thread.Key(session, th.ID)
 
-	if p.stash.get(sweepKey) != nil {
+	if p.stash.Get(sweepKey) != nil {
 		t.Fatal("a subagent's body landed in the main store: a burst of subagent threads could evict the main thread's own entry")
 	}
-	if p.subagentStash.get(sweepKey) == nil {
+	if p.subagentStash.Get(sweepKey) == nil {
 		t.Fatal("a subagent's body was not stashed anywhere: the sweep's ping-time question would find no prefix (sweep_no_prefix)")
 	}
 

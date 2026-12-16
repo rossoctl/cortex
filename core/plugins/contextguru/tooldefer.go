@@ -16,11 +16,13 @@ import (
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/dispatch"
 	cgschema "github.com/rossoctl/context-guru/schema"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/tidwall/gjson"
 
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -87,12 +89,15 @@ func acquireDeferHost(path string) *deferHost {
 			"path", path, "error", err)
 		return nil
 	}
-	h := &deferHost{path: path, file: f, hist: tooldefer.NewMem(f.DB), prober: tooldefer.NewProber(),
-		gate: tooldefer.NewGate(), users: 1}
-	h.hist.Retention = cgstore.DefaultDiskRetention
-	// The verdicts survive a restart with the history, so a thread decided before it keeps its set.
-	h.prober.Persist = h.hist.SaveVerdict
-	h.stop = h.hist.Open(0, h.prober)
+	// The construct-state-from-a-store sequence (a Mem over the file's DB, a Prober whose verdicts
+	// persist through it, the started background flush) is the library's (tooldefer.NewState). This
+	// host keeps only the wiring that decides which store to pass: its own File (deferFilePath), its
+	// own retention, and the Gate the library's State does not build. Cortex seeds from no dashboard
+	// database, so SeedDB stays nil. The verdicts survive a restart with the history, so a thread
+	// decided before it keeps its set.
+	st := tooldefer.NewState(tooldefer.StateOptions{HistDB: f.DB, Retention: cgstore.DefaultDiskRetention})
+	h := &deferHost{path: path, file: f, hist: st.Hist, prober: st.Prober, gate: tooldefer.NewGate(),
+		stop: st.Stop, users: 1}
 	deferHosts[path] = h
 	return h
 }
@@ -224,14 +229,54 @@ func (p *ContextGuru) deferTools(pctx *pipeline.Context, provider bschemas.Model
 	return out, body
 }
 
+// probePricer is a LOOSER rate lookup than cortexDispatcher.Price, for tooldefer.ProbeAllowed
+// only. dispatch.Price is a type alias for modelinfo.Price (dispatch.go:30), so returning it here
+// satisfies modelinfo.Pricer with no import of context-guru's internal modelinfo package, exactly
+// as the proxy's own h.opts.Prices does (proxy/tooldefer.go:389).
+//
+// It reads every tier through tierPrice and keeps whichever are set, rather than calling
+// cortexDispatcher.Price -- that method requires Input, CacheRead AND Output all Set or it
+// reports the model entirely unpriced (dispatcher.go's own Price, "must be set" comment). That
+// all-three rule is right for a price the ceiling or the cost log will show as a number: a partial
+// price there would silently under-charge. A probe spends no money by itself; it only decides
+// whether deferral may run at all, the same question tooldefer.ProbeAllowed answers from any one
+// known rate (ok && !Price.Zero()). Reusing the strict Price here would make ProbeAllowed
+// unreachably strict -- its own ok would already have failed before Zero() got a chance to be
+// looser, silently keeping the old behavior under a new name. Both share tierPrice for the reads.
+type probePricer struct {
+	rates func() pricing.Resolver
+	host  string
+}
+
+func (pp probePricer) Price(_ context.Context, model string) (dispatch.Price, bool) {
+	out, _, ok := tierPrice(pp.rates, pp.host, model, 0)
+	return out, ok
+}
+
 // startProbe runs the provider check in the background, on the request's own credential, through
-// the incoming-model dispatcher. Its spend is reported on this request (meteredDispatcher). A model
-// with no price is never probed, as in the proxy (tooldefer.ProbeAllowed), so it is never deferred.
+// the incoming-model dispatcher. Its spend is reported on this request (meteredDispatcher).
+//
+// The gate is tooldefer.ProbeAllowed, the same call the proxy makes (proxy/tooldefer.go:387-389):
+// any one of the four rates known and nonzero (ok && !Price.Zero()). BEHAVIOR CHANGE
+// (accountant#150 Track B2 item 9, user sign-off 2026-12-15): Cortex's own gate used to need
+// Input, CacheRead and Output all set (cortexDispatcher.Price), and Input above zero. A model
+// whose price table carries, say, only a CacheRead rate is now probed where it previously was
+// not -- matching the context-guru proxy exactly, at the cost of a probe (and its credential
+// spend) on a model shape Cortex never probed before.
+//
+// With no price resolver at all, ProbeAllowed gets a nil pricer, as the proxy's does when it has no
+// price table, so its one-time "no price table" warning names the cause.
 func (p *ContextGuru) startProbe(pctx *pipeline.Context, key tooldefer.ProbeKey) {
 	if p.holds == nil {
 		return
 	}
-	if price, ok := p.holds.d.Price(context.Background(), pctx.Host, key.Model, 0); !ok || price.Input <= 0 {
+	var allowed bool
+	if rates := p.holds.d.rates; rates == nil || rates() == nil {
+		allowed = tooldefer.ProbeAllowed(context.Background(), nil, key.Model)
+	} else {
+		allowed = tooldefer.ProbeAllowed(context.Background(), probePricer{rates: rates, host: pctx.Host}, key.Model)
+	}
+	if !allowed {
 		return
 	}
 	m, ok := p.anthropicIncoming(pctx)
@@ -296,6 +341,35 @@ func deferEnvelopeOps(in, billed, pre []byte) []accountant.Operation {
 // once. When that original is refused too because its transcript names a tool `tools` lacks, it
 // sends it once more with a deferred stub for that tool (rossoctl/context-guru#871). The client
 // never sees deferral's own 400: Claude Code would turn its tool search off for the session.
+//
+// DECISION PARITY (accountant#150 Track B2 item 7, checked 2026-12-15 against inband.RetryRefused,
+// loop.go:295-342): both stages match exactly.
+//   - Stage 1 (resend the original): RetryRefused retries on a 400 or 422 with no earlier resend;
+//     this method's first case is the same two statuses, gated the same way (!st.resent).
+//   - Stage 2 (stub a missing reference): RetryRefused's RepairOnMissingRef acts only on a 400 (not
+//     422) to the ALREADY-resent original, and its repair decision is tooldefer.RepairFromError --
+//     the same function this method's second case calls, on the same (errorBody, origBody) shape.
+//
+// This is the one piece already extracted into a shared, non-I/O decision function; both hosts
+// call it. The rest of RetryRefused's body -- the two status-code comparisons above -- is NOT
+// factored into a further shared helper, because there is nothing left to extract: a status
+// comparison has no decision logic beyond itself, and RetryRefused only has it inline because that
+// function also drives the HTTP round trip (r.Do, resp.Body.Close) for the proxy's synchronous
+// inband loop. Cortex's own control flow is inverted from that (pipeline.Resender: the LISTENER
+// drives the send; Resend only decides and mutates pctx -- SetBody, MarkResend -- and returns a
+// bool; contract at pipeline/holder.go:117). Calling RetryRefused itself here would require giving
+// it an *http.Response and an r.Do to drive, which does not exist on this side of the call: it
+// would have to re-implement the HTTP round trip inside Resend to construct one, undoing the
+// inversion the Resender contract exists for. So this method keeps its own status checks inline,
+// not a gap in dedup -- there is no behavior change here, only confirmed parity.
+//
+// Two differences sit outside the decision, and neither is new in B2:
+//   - The error body seen: Cortex shows up to 64 KiB of the refused answer
+//     (pipeline.ResendPeekLimit); the proxy reads 16 KiB (inband/loop.go:299). So
+//     tooldefer.RepairFromError and Retry's error body can see more bytes here.
+//   - RetryRefused skips the repair when r.Search is set: the original declares context-guru's
+//     own search, on an OpenAI wire. That case cannot happen here: this plugin defers on
+//     Anthropic only (deferTools).
 //
 // It returns false at once for every request this plugin did not defer, which is most of them:
 // deferState is set only on a changed, deferred request (deferTools). But implementing Resender

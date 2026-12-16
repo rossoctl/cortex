@@ -1,16 +1,14 @@
 package contextguru
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/dispatchhost"
 	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 )
@@ -24,8 +22,9 @@ var authHeaderNames = []string{"Authorization", "x-api-key", "x-goog-api-key"}
 // request carried when it left Cortex's pipeline — after any token-exchange or
 // credential-injection plugin ran — because OnFinish reads pctx.Headers then.
 //
-// Lock order: hold and Release run under the keeper's lock and take d.mu; Do runs outside the
-// keeper's lock and takes only d.mu. Nothing here calls back into the keeper.
+// Lock order: hold and Release run under the keeper's lock and take only the table's leaf lock
+// (dispatchhost.HeldTable); Do runs outside the keeper's lock. Nothing here calls back into the
+// keeper.
 type cortexDispatcher struct {
 	client *http.Client
 	// rates resolves pricing.Resolver on every call: SetPricingResolver may run after Configure,
@@ -34,10 +33,13 @@ type cortexDispatcher struct {
 	// sentinel is the plugin's per-process sentinel value, set on every ping so that one which
 	// ever transits this proxy is recognised as the plugin's own call (ContextGuru.selfCall).
 	sentinel string
-
-	mu   sync.Mutex
-	next uint64
-	held map[dispatch.Ref]heldTarget
+	// now is the clock the incoming-ref idle TTL reads. A test reassigns it to drive expiry;
+	// production leaves it at time.Now.
+	now func() time.Time
+	// held is the Ref table: per Ref the upstream and the masked credential, with the custody
+	// rules (zero on release, an idle TTL for an incoming ref refreshed on incoming AND Do, a clone
+	// for each send) shared with the proxy (dispatchhost.HeldTable, accountant#150 Track B).
+	held *dispatchhost.HeldTable[heldTarget]
 }
 
 type heldTarget struct {
@@ -45,7 +47,6 @@ type heldTarget struct {
 	// basePath is the upstream's path prefix before the provider's API path ("/anthropic" for
 	// "/anthropic/v1/messages"), "" when there is none. Do puts it before a library path.
 	basePath string
-	auth     []heldHeader
 	// authBeta is the oauth-* subset of the request's own Anthropic-Beta header
 	// (tooldefer.AuthBetas), held alongside the credential so Do can set it on a call this
 	// dispatcher makes on that credential's behalf. cheapmodel.Anthropic's own headers
@@ -63,7 +64,11 @@ type heldTarget struct {
 func newCortexDispatcher(c *http.Client) *cortexDispatcher {
 	cc := *c
 	cc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &cortexDispatcher{client: &cc, held: map[dispatch.Ref]heldTarget{}}
+	d := &cortexDispatcher{client: &cc, now: time.Now}
+	// The table reads d.now() on each call, so a test that reassigns d.now after construction is
+	// honored.
+	d.held = dispatchhost.NewHeldTable[heldTarget]("cortex:", incomingHoldTTL, func() time.Time { return d.now() })
+	return d
 }
 
 // newPingClient is a standalone client for keep-alive pings.
@@ -100,26 +105,49 @@ func (d *cortexDispatcher) hold(scheme, host string, reqHeaders http.Header) dis
 	return d.holdAt(scheme, host, "", reqHeaders)
 }
 
-// holdAt is hold with the upstream's base path (see basePathOf).
+// holdAt is hold with the upstream's base path (see basePathOf). It is the keep-alive hold path:
+// the keeper releases the Ref it gets back, so the table gives it no idle TTL.
 func (d *cortexDispatcher) holdAt(scheme, host, basePath string, reqHeaders http.Header) dispatch.Ref {
-	var auth []heldHeader
-	for _, name := range authHeaderNames {
-		for _, v := range reqHeaders.Values(name) {
-			b := []byte(v)
-			credMask(b)
-			auth = append(auth, heldHeader{name: name, val: b})
-		}
-	}
-	authBeta := tooldefer.AuthBetas(reqHeaders.Values("Anthropic-Beta"))
+	return d.held.Hold(newHeldTarget(scheme, host, basePath, reqHeaders), credmask.MaskHeaders(authSlots(reqHeaders)))
+}
+
+// incoming resolves the Ref for a per-request incoming-model call on the caller's own endpoint and
+// credential (anthropicIncoming). Two calls for the same (scheme, host, basePath, credential) share
+// one Ref, and an idle one expires after incomingHoldTTL. The table refreshes its last-use here and
+// in Do, so a long detached call does not lose its credential partway through.
+func (d *cortexDispatcher) incoming(scheme, host, basePath string, reqHeaders http.Header) dispatch.Ref {
+	key := dispatchhost.DedupKey(dedupBase(scheme, host, basePath), authSlots(reqHeaders))
+	return d.held.Incoming(key, func() (heldTarget, []credmask.HeldHeader) {
+		return newHeldTarget(scheme, host, basePath, reqHeaders), credmask.MaskHeaders(authSlots(reqHeaders))
+	})
+}
+
+// newHeldTarget is the upstream a Ref sends to, plus the request's oauth-* Anthropic-Beta.
+func newHeldTarget(scheme, host, basePath string, reqHeaders http.Header) heldTarget {
 	if scheme == "" {
 		scheme = "https"
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.next++
-	ref := dispatch.Ref("cortex:" + strconv.FormatUint(d.next, 10))
-	d.held[ref] = heldTarget{scheme: scheme, host: host, basePath: basePath, auth: auth, authBeta: authBeta}
-	return ref
+	return heldTarget{scheme: scheme, host: host, basePath: basePath,
+		authBeta: tooldefer.AuthBetas(reqHeaders.Values("Anthropic-Beta"))}
+}
+
+// dedupBase is the destination part of an incoming ref's dedup key: scheme, host and base path,
+// without the credential. authSlots supplies the credential part.
+func dedupBase(scheme, host, basePath string) string {
+	return scheme + "\x00" + host + "\x00" + basePath
+}
+
+// authSlots is the request's credential headers (authHeaderNames) alone -- the only header values
+// an incoming ref dedups and holds on. dispatchhost.DedupKey and credmask.MaskHeaders both read
+// every value in the header they are given, so the auth-slot filter lives here, not in them.
+func authSlots(h http.Header) http.Header {
+	out := http.Header{}
+	for _, name := range authHeaderNames {
+		for _, v := range h.Values(name) {
+			out.Add(name, v)
+		}
+	}
+	return out
 }
 
 // Close releases the ping client's idle connections. Called from Shutdown so a hot-reloaded
@@ -129,85 +157,43 @@ func (d *cortexDispatcher) Close() {
 }
 
 // Release runs under the keeper's lock: zeroize and forget, nothing else.
-func (d *cortexDispatcher) Release(ref dispatch.Ref) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if h, ok := d.held[ref]; ok {
-		zeroHeaders(h.auth)
-		delete(d.held, ref)
-	}
-}
+func (d *cortexDispatcher) Release(ref dispatch.Ref) { d.held.Release(ref) }
 
 // Do sends one request on a private copy of the held credential, so a Release while it is on the
-// wire zeroizes the held bytes without touching the ones being sent.
+// wire zeroizes the held bytes without touching the ones being sent. For an incoming ref the
+// Lookup counts as use (see incoming).
 func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispatch.Response, error) {
-	d.mu.Lock()
-	h, ok := d.held[req.Ref]
-	var auth []heldHeader
-	if ok {
-		auth = make([]heldHeader, len(h.auth))
-		for i, a := range h.auth {
-			auth[i] = a.clone()
-		}
-	}
-	d.mu.Unlock()
-	defer zeroHeaders(auth)
+	h, auth, ok := d.held.Lookup(req.Ref)
+	defer credmask.ZeroHeaders(auth)
 	if !ok || h.host == "" {
 		return dispatch.Response{}, dispatch.ErrNotHeld
 	}
-	method := req.Method
-	if method == "" {
-		method = http.MethodPost
-	}
-	// The body is a private copy that we wipe when the transport closes it: the core zeroizes
-	// req.Body once Do returns, and the transport may still be reading it then.
-	body := newWipeReader(req.Body)
-	hreq, err := http.NewRequestWithContext(ctx, method, h.scheme+"://"+h.host+joinBasePath(h.basePath, req.Path), body)
-	if err != nil {
-		body.Close()
-		return dispatch.Response{}, err
-	}
-	// wipeReader is not *bytes.Reader, so http.NewRequest cannot auto-detect its length from the
-	// type switch it uses for that — left unset, the request goes out chunked, which some minimal
-	// HTTP servers (reading by Content-Length only, never dechunking) see as an empty body.
-	hreq.ContentLength = int64(len(req.Body))
-	// wipeReader is not *bytes.Reader either, so http.NewRequest cannot infer GetBody from it —
-	// and without GetBody, net/http never retries a write that failed on a reused idle
-	// connection. req.Body is still live here (the core zeroes it only after Do returns), so a
-	// fresh copy for a retry is safe to make on demand.
-	hreq.GetBody = func() (io.ReadCloser, error) { return newWipeReader(req.Body), nil }
-	for name, vs := range req.Header {
-		hreq.Header[name] = append([]string(nil), vs...)
-	}
-	// Fill in the request's own oauth-* Anthropic-Beta, when the caller set none: cheapmodel's
-	// own headers (anthropicHeaders) never set one, so without this a Claude subscription (OAuth)
-	// token's incoming-model calls can 401 for a missing beta the direct client always sent
-	// (review finding). A caller that DID set one (tooldefer.RunProbeBeta's own beta argument)
-	// is left alone — its choice is deliberate, not an oversight to fill.
-	if h.authBeta != "" && hreq.Header.Get("Anthropic-Beta") == "" {
-		hreq.Header.Set("Anthropic-Beta", h.authBeta)
-	}
-	if d.sentinel != "" {
-		hreq.Header.Set(sentinelHeader, d.sentinel)
-	}
-	// Unmask as late as possible and wipe the buffer at once. The value becomes a Go string in
-	// the header map, which cannot be overwritten — so this bounds the plaintext to this request
-	// rather than eliminating it.
-	for _, a := range auth {
-		credMask(a.val)
-		hreq.Header.Add(a.name, string(a.val))
-		credZero(a.val)
-	}
-	resp, err := d.client.Do(hreq)
-	if err != nil {
-		return dispatch.Response{}, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, dispatch.MaxResponseBytes))
-	if err != nil {
-		return dispatch.Response{Status: resp.StatusCode}, err
-	}
-	return dispatch.Response{Status: resp.StatusCode, Header: resp.Header.Clone(), Body: raw}, nil
+	// The generic send (build the request, mask/wipe the credential, set ContentLength and GetBody
+	// for a transport retry, read the bounded response) lives in dispatchhost so this plugin shares
+	// it with the proxy (accountant#150 Track B). Only the host-coupled parts stay here: the URL
+	// built from the held scheme/host/basePath, and the header hook (Outgoing.SetHeaders) that fills
+	// the caller's own oauth-* Anthropic-Beta and sets the plugin sentinel.
+	return dispatchhost.Send(ctx, d.client, dispatchhost.Outgoing{
+		URL:    h.scheme + "://" + h.host + joinBasePath(h.basePath, req.Path),
+		Method: req.Method,
+		Body:   req.Body,
+		Header: req.Header,
+		Auth:   auth,
+		SetHeaders: func(hd http.Header) {
+			// Fill in the request's own oauth-* Anthropic-Beta, when the caller set none:
+			// cheapmodel's own headers (anthropicHeaders) never set one, so without this a Claude
+			// subscription (OAuth) token's incoming-model calls can 401 for a missing beta the
+			// direct client always sent (review finding). A caller that DID set one
+			// (tooldefer.RunProbeBeta's own beta argument) is left alone -- its choice is
+			// deliberate, not an oversight to fill.
+			if h.authBeta != "" && hd.Get("Anthropic-Beta") == "" {
+				hd.Set("Anthropic-Beta", h.authBeta)
+			}
+			if d.sentinel != "" {
+				hd.Set(sentinelHeader, d.sentinel)
+			}
+		},
+	})
 }
 
 // Price prices from Cortex's own rate table, so the keeper's pre-flight ceiling and the cost the
@@ -218,52 +204,44 @@ func (d *cortexDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 // exception — many tables (OpenAI's included) carry no separate cache-write rate, so an unset
 // CacheWrite falls back to the Input rate rather than making the whole ping unpriced.
 func (d *cortexDispatcher) Price(_ context.Context, endpoint, model string, promptTokens int64) (dispatch.Price, bool) {
-	if d.rates == nil || model == "" {
+	out, set, ok := tierPrice(d.rates, endpoint, model, int(promptTokens))
+	if !ok || !set.input || !set.cacheRead || !set.output {
 		return dispatch.Price{}, false
 	}
-	res := d.rates()
-	if res == nil {
-		return dispatch.Price{}, false
-	}
-	rates, _ := res.Resolve(endpoint, model, int(promptTokens))
-	var out dispatch.Price
-	for _, t := range []struct {
-		tier pricing.Tier
-		dst  *float64
-	}{
-		{pricing.TierInput, &out.Input},
-		{pricing.TierCacheRead, &out.CacheRead}, {pricing.TierOutput, &out.Output},
-	} {
-		v, ok := rates.For(t.tier)
-		if !ok {
-			return dispatch.Price{}, false
-		}
-		*t.dst = v
-	}
-	if v, ok := rates.For(pricing.TierCacheWrite); ok {
-		out.CacheWrite = v
-	} else {
+	if !set.cacheWrite {
 		out.CacheWrite = out.Input
 	}
 	return out, true
 }
 
-// wipeReader is a request body over a private copy of the caller's bytes, zeroed on Close. The
-// transport always closes a request body, and only once it has finished reading it.
-type wipeReader struct {
-	*bytes.Reader
-	buf  []byte
-	once sync.Once
-}
+// tierSet says which of a model's four rates its price table sets.
+type tierSet struct{ input, cacheRead, output, cacheWrite bool }
 
-func newWipeReader(b []byte) *wipeReader {
-	buf := append([]byte(nil), b...)
-	return &wipeReader{Reader: bytes.NewReader(buf), buf: buf}
-}
-
-func (w *wipeReader) Close() error {
-	w.once.Do(func() { credZero(w.buf) })
-	return nil
+// tierPrice reads the model's four rates on endpoint, leaving an unset one at zero, and reports
+// which are set. ok is false only when there is no resolver or no model. Price and probePricer
+// share it and apply their own rule to the set tiers.
+func tierPrice(rates func() pricing.Resolver, endpoint, model string, promptTokens int) (dispatch.Price, tierSet, bool) {
+	if rates == nil || model == "" {
+		return dispatch.Price{}, tierSet{}, false
+	}
+	res := rates()
+	if res == nil {
+		return dispatch.Price{}, tierSet{}, false
+	}
+	r, _ := res.Resolve(endpoint, model, promptTokens)
+	read := func(t pricing.Tier) (float64, bool) {
+		if v, ok := r.For(t); ok {
+			return v, true
+		}
+		return 0, false
+	}
+	var out dispatch.Price
+	var set tierSet
+	out.Input, set.input = read(pricing.TierInput)
+	out.CacheRead, set.cacheRead = read(pricing.TierCacheRead)
+	out.Output, set.output = read(pricing.TierOutput)
+	out.CacheWrite, set.cacheWrite = read(pricing.TierCacheWrite)
+	return out, set, true
 }
 
 // basePathOf is the incoming path minus the provider's API path: "/anthropic/v1/messages" gives

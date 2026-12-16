@@ -15,9 +15,9 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/apply"
 	cgconfig "github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/keepalive"
-	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -32,11 +32,17 @@ func finishedPctx(status int, role pipeline.AgentRole) *pipeline.Context {
 	return p
 }
 
-// heldCount reads the dispatcher's holds under its lock.
-func heldCount(p *ContextGuru) int {
-	p.disp.mu.Lock()
-	defer p.disp.mu.Unlock()
-	return len(p.disp.held)
+// heldCount is how many Refs the dispatcher holds.
+func heldCount(p *ContextGuru) int { return p.disp.held.Len() }
+
+// isHeld reports whether d's table still holds ref.
+func isHeld(d *cortexDispatcher, ref dispatch.Ref) bool {
+	found := false
+	d.held.Range(func(r dispatch.Ref, _ heldTarget, _ []credmask.HeldHeader) bool {
+		found = r == ref
+		return !found
+	})
+	return found
 }
 
 // keepAliveTestConfig turns keep-alive on with the prefix floor out of the way, through
@@ -625,10 +631,9 @@ func TestOneCallersRefusedKeyDoesNotStopAnotherCallersPings(t *testing.T) {
 
 // A panic in OnFinish before Record is recovered by the pipeline's dispatchFinish; the request's
 // arrival must still be departed, or the thread reads as in flight until a restart and is never
-// pinged again. The panic comes from stashSent, which runs in this plugin before Record: a stash
-// with no map panics on its write. (The engine's own finish steps, the billed-input write among
-// them, recover their panics themselves since context-guru #1513, so a panicking store no longer
-// reaches OnFinish.)
+// pinged again. The panic comes from finishDefer, which runs before Record: a resent deferral with
+// no Info panics in Flow.Retry. (The engine's own finish steps recover their panics themselves
+// since context-guru #1513, and the sent-body stash is bodystash, which never panics on a write.)
 func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 	p := keepAlivePlugin(t)
 	finishTurns(t, p, 1) // turn 0: counted, never held
@@ -638,9 +643,11 @@ func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 	if n := p.keeper.Stats().Live; n != 1 {
 		t.Fatalf("setup: %d live entries, want 1", n)
 	}
-	pipeline.SetState(a, cgThreadStateKey, &cgThread{session: "engine-key", id: thread.Primary})
-	pipeline.SetState(a, pendingBodyStateKey, &pendingBody{body: a.Body})                               // so stashSent writes
-	p.stash = &sentStash{maxSessions: maxStashSessions, maxBody: maxStashBody, maxBytes: maxStashBytes} // and its write (nil map) panics
+	if p.defer_ == nil {
+		p.defer_ = &deferHost{} // non-nil, so finishDefer runs; reset before Shutdown releases it
+		t.Cleanup(func() { p.defer_ = nil })
+	}
+	pipeline.SetState(a, deferStateKey, &deferState{resent: true}) // no di: Flow.Retry panics
 	func() {
 		defer func() {
 			if recover() == nil {
@@ -650,7 +657,7 @@ func TestAPanicInOnFinishStillDeparts(t *testing.T) {
 		p.OnFinish(t.Context(), a)
 	}()
 	if n := p.keeper.Sweep(time.Unix(1_700_000_000, 0).Add(281 * time.Second)); n != 1 {
-		t.Fatalf("sweep sent %d pings, want 1 — A's arrival leaked when its store write failed", n)
+		t.Fatalf("sweep sent %d pings, want 1 — A's arrival leaked when OnFinish panicked", n)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 
 	cgstore "github.com/rossoctl/context-guru/store"
@@ -70,8 +69,8 @@ func (p *ContextGuru) EraseSession(_ context.Context, sessionID string) error {
 				errs = append(errs, fmt.Errorf("session state: %w", err))
 			}
 		}
-		q.stash.forget(sessionID)
-		q.subagentStash.forget(sessionID)
+		q.stash.Forget(sessionID)
+		q.subagentStash.Forget(sessionID)
 		if q.keeper != nil {
 			q.keeper.RetireSession("", sessionID)
 		}
@@ -93,8 +92,8 @@ func (p *ContextGuru) EraseAllSessions(context.Context) error {
 				errs = append(errs, fmt.Errorf("session state: %w", err))
 			}
 		}
-		q.stash.forgetAll()
-		q.subagentStash.forgetAll()
+		q.stash.ForgetAll()
+		q.subagentStash.ForgetAll()
 		if q.keeper != nil {
 			q.keeper.Forget("") // tenant "": one process, one deployment (keeperKey)
 		}
@@ -103,31 +102,4 @@ func (p *ContextGuru) EraseAllSessions(context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// forget drops the session's entries: every thread key, thread.Key(session, thread), is the
-// session id itself or the id, NUL, and the thread.
-func (s *sentStash) forget(session string) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for k, e := range s.m {
-		if k == session || strings.HasPrefix(k, session+"\x00") {
-			s.bytes -= len(e.forwarded) + len(e.preBody)
-			delete(s.m, k)
-		}
-	}
-}
-
-// forgetAll drops every entry.
-func (s *sentStash) forgetAll() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	clear(s.m)
-	s.bytes = 0
 }

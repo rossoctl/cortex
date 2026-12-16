@@ -51,6 +51,29 @@ func TestCanSweepAtPing(t *testing.T) {
 	}
 }
 
+// canSweepAtPing resolves the shared kill switch (keepAliveDisabled -> keepalive.Disabled, the
+// CONTEXT_GURU_KEEPALIVE variable) and refuses the sweep when it is on, as the proxy does
+// (accountant#150 Track B2). Cortex never pinged with the switch on (keepalive.Keeper.Start
+// returns at once), so the gate only stops the sweep from holding copies for pings that never
+// come. This toggles ONLY the kill switch between the two asserts, so the test fails if the gate
+// is dropped: with it off the sweep is allowed, with it on the sweep is refused.
+func TestCanSweepAtPingRefusesWhenKillSwitchOn(t *testing.T) {
+	on := configured(t, `{"engine": {"cache": {"strategy": "auto", "keepalive_wait_plan": false}}}`)
+	if on.keeper == nil || !on.kaPol.On() {
+		t.Fatal("setup: keep-alive is off")
+	}
+	// Kill switch off (unset): the baseline, allowed as before this change.
+	t.Setenv("CONTEXT_GURU_KEEPALIVE", "")
+	if !on.canSweepAtPing("s1", "", bschemas.Anthropic) {
+		t.Fatal("kill switch off: canSweepAtPing = false, want true")
+	}
+	// Kill switch on: refused. This is the new SweepAtPingInput.KillSwitchOn gate.
+	t.Setenv("CONTEXT_GURU_KEEPALIVE", "off")
+	if on.canSweepAtPing("s1", "", bschemas.Anthropic) {
+		t.Fatal("kill switch on: canSweepAtPing = true, want false (the new kill-switch gate was not applied)")
+	}
+}
+
 // The regression: before #2162's fix, apply.Opts.CanKeepAlive was never set, so no request —
 // however large its droppable tool output — ever registered a sweep ping candidate. This drives
 // a real request through OnRequest, the same call the proxy's equivalent makes, and checks the
