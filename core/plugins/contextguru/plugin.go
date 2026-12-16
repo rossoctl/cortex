@@ -54,6 +54,7 @@ import (
 	_ "github.com/rossoctl/context-guru/components/reformat" // register reformat components
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/modes"
@@ -874,7 +875,9 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
-		Provider:    provider,
+		Provider: provider,
+		// The effort guide reads the client (Claude Code, main session): no client, no guide.
+		Client:      agent.Identify(pctx.Headers),
 		Body:        pctx.Body,
 		API:         api,
 		Session:     sid,
@@ -904,6 +907,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// the callback's own signature carries no provider, and a component must not keep a
 		// conversation copy for an OpenAI thread, which the sweep's question never reaches.
 		CanSweepAtPing: func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
+		// The effort marker is placed by apply (effortoffer.Place) and comes back as res.Trace.Effort. This
+		// host does the rest, for a request with a marker: noteEffort adds the beta on every send (the
+		// forward and the keep-alive ping, pingHeader), resendEffort sends Without(body) once on a 400 or
+		// 422, and finishEffort calls Settle. Only a listener that can resend opts in (effortHandles).
+		EffortHostHandles: pipe.EffortOffer() && effortHandles(pctx),
 	})
 	if res.Trace.Session != "" {
 		th, _ := requestThread(pctx)
@@ -920,6 +928,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		res.Body, res.Changed = body, true
 	}
 	out, changed, ops := reportResult(pctx, res, pre)
+	run, guide := res.Trace.Effort, res.Trace.EffortGuide
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
@@ -931,13 +940,30 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// and stampDryRun's OR leaves it untouched when it already applies.
 		applied := pctx.SetBody(out)
 		if !applied {
-			// The deferral this body carries did not go upstream, so the accountant reads what did.
+			// The deferral this body carries did not go upstream, so the accountant reads what did. Neither
+			// did its effort marker: it is out of the totals again.
 			pctx.SetBilledBody(nil)
-		} else if n := res.Trace.CGSkills.Removed; n > 0 {
-			// The engine took n cg-skills lines out of the listing and reports no operation for them
-			// (they are no saving). The accountant reads the client body without the same lines, so
-			// the two bodies tie, as the proxy does (apply.ClientForAccountant).
-			pctx.SetClientView(func(client []byte) []byte { return apply.ClientForAccountant(client, n) })
+			if run != nil {
+				effortoffer.Retract(run.Result)
+			}
+		} else {
+			// The engine took cg-skills lines out of the listing (they are no saving), and apply added the
+			// effort guide block (text Context Guru adds, no saving). The accountant reads the client body
+			// with the same changes, so the two bodies tie (apply.AccountantClient).
+			if res.Trace.CGSkills.Removed > 0 || guide.Present() {
+				trace := res.Trace
+				pctx.SetClientView(func(client []byte) []byte { return apply.AccountantClient(client, trace) })
+			}
+			// The beta on the request, and the state for the resend and the settle. The accountant prices
+			// the body without the marker, as in the proxy. With tool deferral on, its own hook
+			// (deferOps) strips the marker first.
+			if st := noteEffort(pctx, run, guide.Bytes); st != nil {
+				if d := pipeline.GetState[deferState](pctx, deferStateKey); d == nil || d.di == nil {
+					pctx.SetBilledBody(effortBilled(run))
+				}
+			} else if guide.Present() {
+				logEffortGuide(guide)
+			}
 		}
 		reportOps(pctx, ops, !applied)
 		// Per-request byte-level view (the engine's token-level view is logged by
@@ -1020,10 +1046,27 @@ func reportResult(pctx *pipeline.Context, res apply.Result, pre []byte) (out []b
 		// The tools and system changes apply makes report no op of their own; they are found
 		// by diffing this plugin's input against its output (envelope.go). pctx.Body is still
 		// the input here: the caller sets the output after this returns.
+		//
+		// The input is the client body as the accountant reads it: with the effort guide block that apply
+		// added (apply.AccountantClient), which is no operation. The output is read without the effort
+		// marker, as the accountant prices it: the operations' positions are those of the body without it
+		// (effortoffer.Run.Without). When the marker cannot be found, the billed-body hook says so and the
+		// accountant books no figure.
+		in, acc, accPre := apply.AccountantClient(pctx.Body, res.Trace), out, pre
+		if run := res.Trace.Effort; run != nil {
+			if w, ok := run.Without(out); ok {
+				acc = w
+			}
+			if pre != nil {
+				if w, ok := run.Without(pre); ok {
+					accPre = w
+				}
+			}
+		}
 		if pre != nil {
-			ops = append(ops, deferOps(pctx, pctx.Body, pre, out)...)
+			ops = append(ops, deferOps(pctx, in, accPre, acc)...)
 		} else {
-			ops = append(ops, accwire.For(pctx.Body).EnvelopeOps(pctx.Body, out)...)
+			ops = append(ops, accwire.For(in).EnvelopeOps(in, acc)...)
 		}
 	}
 	return out, changed, ops
@@ -1167,6 +1210,7 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 		}
 	}
 	p.finishDefer(pctx)
+	p.finishEffort(pctx)
 	if p.keeper == nil || pipeline.GetState[kaShadow](pctx, kaShadowStateKey) != nil {
 		return
 	}
