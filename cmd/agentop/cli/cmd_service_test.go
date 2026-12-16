@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -507,7 +508,7 @@ func TestServiceStatus_NotAnsweringNamesTheAgentsThatFail(t *testing.T) {
 
 // healthServer serves h only on a path unique to this test. Any other path is answered 404,
 // so a stray client's request never reaches h.
-func healthServer(t *testing.T, h http.HandlerFunc) (url string) {
+func healthServer(t *testing.T, h http.HandlerFunc) string {
 	path := "/healthz/" + t.Name()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path {
@@ -517,7 +518,7 @@ func healthServer(t *testing.T, h http.HandlerFunc) (url string) {
 		h(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL + path
+	return srv.URL + (&url.URL{Path: path}).EscapedPath()
 }
 
 // TestWaitHealthy_TimesOut: install claims success only after the health endpoint
