@@ -7,6 +7,7 @@ import (
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/components"
 	cgconfig "github.com/rossoctl/context-guru/config"
+	"github.com/rossoctl/cortex/core/plugins/contextguru"
 )
 
 // ContextGuruEventNames is the context-guru-sourced part of accountant/events.Names
@@ -41,5 +42,16 @@ func ContextGuruEventNames() events.Names {
 		Operators:  operators,
 		Components: componentNames,
 		Presets:    cgconfig.PresetNames(),
+		// The 5 cg.sweep.*/cg.defer.*/cg.ka.* enums (accountant/events §6.9.1, §6.9.3): each
+		// value list is built in core/plugins/contextguru/events_facts.go, right beside the code
+		// that actually produces the runtime value, so the two can never drift apart (this file
+		// is the one other place, behind the same build tag, that can still name them).
+		Enums: map[string][]string{
+			"cg.sweep.warm_gate":              contextguru.CGSweepWarmGateValues,
+			"cg.defer.client_search_disabled": contextguru.CGDeferClientSearchDisabledValues,
+			"cg.defer.probe":                  contextguru.CGDeferProbeValues,
+			"cg.ka.strategy":                  contextguru.CGKAStrategyValues,
+			"cg.ka.skip_reason":               contextguru.CGKASkipReasonValues,
+		},
 	}
 }
