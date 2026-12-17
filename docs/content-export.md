@@ -64,8 +64,12 @@ Lines come in order of time, then `seq`, oldest first, one session after another
 you named them.
 
 The command exits 0 when the export is complete, 1 when the request failed or stopped part way,
-and 2 for a usage error. A failure part way leaves every complete line valid, and the command
-says so.
+and 2 for a usage error. When the export stops part way, because its budget ran out or the
+connection broke, the file holds the whole lines that arrived before that point, and drops the
+part of a line that was still arriving. The command says how many lines that is. A `--gzip`
+file is then left without its gzip trailer, so every tool reports it as incomplete, and
+`gzip -dc` recovers the lines it holds. A failed write to the disk is different: that file may
+end anywhere, and the command says so.
 
 ### Choose the sessions
 

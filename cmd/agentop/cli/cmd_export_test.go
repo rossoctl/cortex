@@ -221,7 +221,7 @@ func TestRunExport_TruncatedWalkExitsNonZero(t *testing.T) {
 	if strings.Contains(errOut.String(), "records,") {
 		t.Fatalf("stderr = %q, want no success summary over a truncated export", errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "the walk failed part-way") {
+	if !strings.Contains(errOut.String(), "the export stopped part-way") {
 		t.Fatalf("stderr = %q, want the part-way-walk line", errOut.String())
 	}
 }
