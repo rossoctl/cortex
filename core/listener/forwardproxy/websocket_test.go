@@ -601,6 +601,42 @@ func TestResponsesWebSocket_DeflateOfferIsStripped(t *testing.T) {
 	}
 }
 
+// The offer is stripped, so an origin that accepts an extension anyway is answered 502
+// rather than relayed: its frames would arrive compressed and unreadable. The header is a
+// list and can come on repeated lines, so an extension after a blank first line is
+// refused the same as one on the first.
+func TestResponsesWebSocket_UnofferedExtensionIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines string
+	}{
+		{"one line", "Sec-WebSocket-Extensions: permessage-deflate\r\n"},
+		{"after a blank line", "Sec-WebSocket-Extensions:\r\nSec-WebSocket-Extensions: permessage-deflate\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWSHarness(t, config.ResponsesWebSocketsParse)
+			h.origin.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					return
+				}
+				conn, brw, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + tc.lines +
+					"Sec-WebSocket-Accept: " + wsAccept(r.Header.Get("Sec-Websocket-Key")) + "\r\n\r\n")
+				_ = brw.Flush()
+				_, _ = io.Copy(io.Discard, brw) // until the proxy closes us
+			})
+			c := h.dial(t, nil)
+			if c.status != http.StatusBadGateway || !strings.Contains(c.body, "extension") {
+				t.Fatalf("handshake answered %d %q, want the 502 for an extension nobody offered", c.status, c.body)
+			}
+		})
+	}
+}
+
 // A turn a plugin rejects never reaches the origin, and the client is told in the
 // error-event shape Codex reads as a server refusal.
 func TestResponsesWebSocket_RejectedTurnIsAnsweredAndNotForwarded(t *testing.T) {
