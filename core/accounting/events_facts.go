@@ -2,6 +2,7 @@ package accounting
 
 import (
 	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -86,4 +87,33 @@ func EngineConfigJSON(pctx *pipeline.Context) (json string, ok bool) {
 		return "", false
 	}
 	return c.json, true
+}
+
+// cgEngineFactsKey is this package's state key for the *events.CGEngineFacts SetCGEngineFacts
+// stashes. Same pattern as engineConfigKey above, for the same reason: core/plugins/contextguru
+// is the only place that can build this value (it alone imports context-guru), but
+// core/plugins/inferenceparser's events_emit.go is the only reader (it builds the rest of
+// events.Request), and the two cannot import each other.
+const cgEngineFactsKey = "accounting.cg_engine_facts"
+
+// SetCGEngineFacts stashes facts, the context-guru engine's own §6.9.1-§6.9.3 summary for pctx's
+// request, for CGEngineFacts to read back. facts is stashed by pointer rather than copied: a
+// caller that builds the request-time groups (Mode, Applied, Sweep, Defer, Components, ...) before
+// the response is known may get the same pointer back later via CGEngineFacts and fill in .KA
+// in place, once the keeper has decided the request's post-response wait plan (recordFor/OnFinish
+// run after this call, in a different package that also cannot import context-guru's keepalive
+// types here).
+func SetCGEngineFacts(pctx *pipeline.Context, facts *events.CGEngineFacts) {
+	pipeline.SetState(pctx, cgEngineFactsKey, facts)
+}
+
+// CGEngineFacts gives back the *events.CGEngineFacts SetCGEngineFacts stashed for pctx, or nil
+// when no engine ran on this request (ok false) -- the caller then leaves HostFacts.CG nil, same
+// as a host with no engine (events/cgengine.go's own doc comment).
+func CGEngineFacts(pctx *pipeline.Context) (facts *events.CGEngineFacts, ok bool) {
+	f := pipeline.GetState[events.CGEngineFacts](pctx, cgEngineFactsKey)
+	if f == nil {
+		return nil, false
+	}
+	return f, true
 }

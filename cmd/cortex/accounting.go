@@ -143,12 +143,22 @@ func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context)
 func buildEventNames() events.Names {
 	cortex := accounting.EventNames()
 	cg := all.ContextGuruEventNames()
+	enums := make(map[string][]string, len(cortex.Enums)+len(cg.Enums))
+	for k, v := range cortex.Enums {
+		enums[k] = v
+	}
+	// cg.Enums (empty without include_plugin_contextguru, ContextGuruEventNames' own doc comment)
+	// is the cg.sweep.*/cg.defer.*/cg.ka.* value lists -- disjoint keys from cortex.Enums, so a
+	// plain merge never drops one host's entry for the other's.
+	for k, v := range cg.Enums {
+		enums[k] = v
+	}
 	return events.Names{
 		Operators:    append(append([]string(nil), cortex.Operators...), cg.Operators...),
 		Components:   cg.Components,
 		Plugins:      cortex.Plugins,
 		BuiltinTools: sessionexport.AllBuiltinToolNames(),
 		Presets:      cg.Presets,
-		Enums:        cortex.Enums,
+		Enums:        enums,
 	}
 }
