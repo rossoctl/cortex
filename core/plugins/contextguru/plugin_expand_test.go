@@ -812,8 +812,9 @@ func (s *teardownStub) OnResponse(context.Context, *pipeline.Context) pipeline.A
 // passing by accident (CONTRIBUTING.md "Tests and time": "a hang is the failure").
 func TestRunExpandLoop_RespectsResponsePhaseDeadline(t *testing.T) {
 	oldBudget := expandMinRemainingBudget
-	// timing: widened far past the test's own near-instant ctx deadline below, so the fix's
-	// bail-before-send check fires deterministically instead of racing a real clock.
+	// timing: widened far past the test's own ctx deadline below, so the fix's bail-before-send
+	// check fires deterministically on expandMinRemainingBudget alone, instead of racing a real
+	// clock against the phase ctx's own (comfortably long) deadline.
 	expandMinRemainingBudget = time.Hour
 	t.Cleanup(func() { expandMinRemainingBudget = oldBudget })
 
@@ -837,11 +838,12 @@ func TestRunExpandLoop_RespectsResponsePhaseDeadline(t *testing.T) {
 		t.Fatalf("pipeline.New: %v", err)
 	}
 
-	// timing: a near-instantly-expiring deadline standing in for httpx.TeardownContext's real
-	// ~10s, so the response phase's own ctx is already this tight by the time runExpandLoop reads
-	// it -- combined with the widened expandMinRemainingBudget above, no real sleep or
-	// elapsed-time assertion is needed anywhere in this test.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	// timing: comfortably long and not itself the thing under test -- expandMinRemainingBudget
+	// above is already widened to force the bail-before-send path deterministically, so a short
+	// real deadline here serves no purpose and only risks RunResponse's own ctx.Err() pre-check
+	// (before context-guru's OnResponse even runs) occasionally losing that race on a loaded CI
+	// runner (a ~2/100 flake with the previous 1ms deadline here).
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
 	action := pipe.RunResponse(ctx, pctx)
@@ -855,5 +857,82 @@ func TestRunExpandLoop_RespectsResponsePhaseDeadline(t *testing.T) {
 	if string(pctx.ResponseBody) != string(original) {
 		t.Fatalf("ResponseBody = %s, want the ORIGINAL unresolved tool_use %s -- "+
 			"the loop should have bailed on the response phase's own deadline instead of resolving", pctx.ResponseBody, original)
+	}
+}
+
+// TestRunExpandLoop_RoundDeadlineReservesTeardownBudget is cortex#2530 re-review round 3 item 1,
+// found reviewing TestRunExpandLoop_RespectsResponsePhaseDeadline's own fix (e2168703a..069c771).
+// That fix only covers a round that has not started yet: if ctx already has less than
+// expandMinRemainingBudget left, expandSend declines before sending. It does NOT cover a round
+// that DOES start with enough of ctx's budget left to pass that check, but then runs long enough
+// to eat the WHOLE remainder anyway -- because the round's own deadline, before this fix, was
+// context.WithTimeout(ctx, expandRoundTimeout), which for the normal case (ctx's deadline closer
+// than now+expandRoundTimeout) resolves to ctx's own deadline exactly, leaving nothing in reserve
+// for OnResponse to return and the pipeline to move on to the next plugin afterward. The same
+// "pipeline.cancelled" rejection TestRunExpandLoop_RespectsResponsePhaseDeadline covers for the
+// too-little-time-at-start case recurs here too, just from the round itself consuming the budget
+// instead of starting without enough of it.
+//
+// To prove the FIX (reserving expandMinRemainingBudget off the end of ctx's own deadline, not
+// just picking ctx's deadline outright) without racing a real clock: the phase ctx below gets a
+// comfortably long, uninteresting deadline (time.Minute), and expandMinRemainingBudget is set to
+// land the round's OWN adjusted deadline (ctx's deadline minus the reserve) a short, deterministic
+// moment later -- short enough that the round, whose fake upstream blocks on a channel the test
+// never releases, times out on that adjusted deadline long before ctx's own raw deadline (a
+// minute away) could ever explain it. Under the OLD code this combination would NOT have timed
+// out quickly: context.WithTimeout(ctx, expandRoundTimeout) would have picked ctx's own ~1-minute
+// deadline (since expandRoundTimeout's default, 150s, is longer than that), so this test timing
+// out fast is itself the proof the reservation math, not ctx's raw deadline, is what fired.
+func TestRunExpandLoop_RoundDeadlineReservesTeardownBudget(t *testing.T) {
+	oldBudget := expandMinRemainingBudget
+	t.Cleanup(func() { expandMinRemainingBudget = oldBudget })
+
+	blocked := make(chan struct{})
+	original := anthropicExpandResponse("HASH1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-blocked // never released before Cleanup: a round must never get an answer here.
+	}))
+	t.Cleanup(srv.Close)
+	// Registered after srv.Close, so it runs FIRST (t.Cleanup is LIFO): the handler unblocks and
+	// returns before Close waits for outstanding requests to finish.
+	t.Cleanup(func() { close(blocked) })
+
+	p := configured(t, `{}`)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), original)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	stub := &teardownStub{}
+	pipe, err := pipeline.New([]pipeline.Plugin{stub, p})
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+
+	// timing: comfortably long and not itself the thing under test -- expandMinRemainingBudget
+	// below is what actually determines the round's adjusted deadline, not this real duration.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	// expandMinRemainingBudget is set so the round's adjusted deadline (ctx's deadline minus this
+	// budget) lands ~50ms from now: comfortably past the pre-round check (time.Until(ctx's
+	// deadline), ~1 minute, must stay >= this budget for the round to start at all) and
+	// comfortably short in absolute terms, so this test does not wait out anything close to a
+	// real round's duration.
+	//
+	// timing: deliberately short so the round's own adjusted deadline fires almost immediately,
+	// against a fake upstream that never answers -- proving the reservation math is what bounds
+	// the round, without waiting out ctx's real ~1-minute deadline.
+	expandMinRemainingBudget = time.Minute - 50*time.Millisecond
+
+	action := pipe.RunResponse(ctx, pctx)
+	if action.Type != pipeline.Continue {
+		t.Fatalf("RunResponse action = %+v, want Continue (a clean bail with round 0's body, "+
+			"not a pipeline-level reject)", action)
+	}
+	if !stub.ran.Load() {
+		t.Fatal("teardownStub.OnResponse never ran -- RunResponse rejected the whole response as cancelled")
+	}
+	if string(pctx.ResponseBody) != string(original) {
+		t.Fatalf("ResponseBody = %s, want the ORIGINAL unresolved tool_use %s -- "+
+			"the round should have bailed on its own adjusted deadline instead of resolving", pctx.ResponseBody, original)
 	}
 }

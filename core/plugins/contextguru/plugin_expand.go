@@ -28,10 +28,11 @@ import (
 
 // expandRoundTimeout caps ONE upstream round of the in-band continuation loop (inband.Drive's
 // Send callback). It is a ceiling, not the round's actual budget: expandSend derives each
-// round's real deadline from the ctx OnResponse received (context.WithTimeout(ctx,
-// expandRoundTimeout)), so a round can never run longer than what is actually left on ctx either,
-// however large expandRoundTimeout itself is (cortex#2530 re-review item 2 -- see expandSend and
-// expandMinRemainingBudget).
+// round's real deadline from the ctx OnResponse received, reserving expandMinRemainingBudget off
+// the end of ctx's own deadline when it has one, so a round can never run longer than what is
+// actually left on ctx either, however large expandRoundTimeout itself is, and still leaves that
+// reserve for the rest of the response pass to run afterward (cortex#2530 re-review item 2, and
+// round 3 item 1 for the reservation -- see expandSend and expandMinRemainingBudget).
 //
 // Equal to defaultModelTimeout (plugin.go), the budget this plugin already gives a single engine
 // LLM call (summarize/extract): a non-streaming expand round waits on the model's WHOLE answer --
@@ -58,11 +59,19 @@ var expandRoundTimeout = defaultModelTimeout
 // this loop had already produced -- round 0's original tool_use, or an already-resolved
 // intermediate round (cortex#2530 re-review item 2). Bailing here instead, before even trying,
 // leaves pctx.ResponseBody as that last-good round and leaves slack on ctx for the rest of the
-// response pass to run normally.
+// response pass to run normally. expandSend also reserves this same budget off the end of the
+// round's OWN deadline (cortex#2530 re-review round 3 item 1): bailing before a round starts is
+// not enough on its own, since a round that DOES start can otherwise still run for the entire
+// remainder of ctx's budget and leave none of it for the response pass afterward.
 //
 // A var, not a const, for the same reason as expandRoundTimeout: a test can widen it past a short
 // test ctx's own tiny budget to force the bail-before-send path deterministically, instead of
 // racing a real clock.
+//
+// Known limitation: the response phase's own ~10s budget (httpx.TeardownTimeout) is still the
+// effective ceiling for a WHOLE multi-round turn, not just one round -- this plugin cannot widen
+// that budget itself, so a turn needing several rounds can still exhaust it even with the
+// per-round reserve above in place.
 var expandMinRemainingBudget = time.Second
 
 // markerModeFullFor reports whether pipe can mint a `<<cg:HASH>>` marker at all
@@ -118,9 +127,10 @@ func (p *ContextGuru) injectExpandTool(wire string, provider bschemas.ModelProvi
 //
 // ctx is OnResponse's own ctx, not context.Background(): both proxies bound it to the response
 // phase's own deadline (httpx.TeardownContext) before calling RunResponse, so threading it all
-// the way into expandSend is what lets a round actually respect that deadline -- and what stops
-// the rounds outright on a client that hangs up, since that cancels this same ctx (cortex#2530
-// re-review item 2).
+// the way into expandSend is what lets a round actually respect that deadline (cortex#2530
+// re-review item 2). httpx.TeardownContext deliberately strips the parent's cancellation
+// (context.WithoutCancel) so a client that hangs up does not cut the response phase short; this
+// ctx's deadline is the only thing a round here ever respects, not a hang-up.
 func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context) {
 	if !p.markerModeFull || p.selfCall(pctx) || !p.actsOn(pctx) || len(pctx.ResponseBody) == 0 {
 		return
@@ -343,14 +353,16 @@ func anthropicSSEUsage(raw []byte, host, model string) (accountant.ModelCall, bo
 // context.Background(): both proxies bound it to the response phase's own deadline
 // (httpx.TeardownContext, ~10s) before calling RunResponse, and the pipeline re-checks that same
 // ctx right before dispatching to the NEXT plugin on the response pass's reverse walk
-// (pipeline.Pipeline.RunResponse). Each round's own deadline is still expandRoundTimeout, but now
-// derived FROM ctx (context.WithTimeout(ctx, expandRoundTimeout)) rather than from
-// context.Background(): a round can never outrun whatever is actually left on ctx, and a client
-// that hangs up (cancelling ctx) now stops the rounds too, instead of the loop running on
-// detached from both (cortex#2530 re-review item 2). Before even starting a round, this also
-// checks expandMinRemainingBudget against ctx's own deadline and declines (an ordinary Send
-// error, same as any other failed round) rather than starting a round it already knows cannot
-// finish with enough of ctx's budget left afterward for the rest of the response pass to run.
+// (pipeline.Pipeline.RunResponse). Each round's own deadline is expandRoundTimeout, but reserves
+// expandMinRemainingBudget off the END of ctx's own deadline when ctx has one, rather than just
+// picking ctx's deadline outright the way context.WithTimeout(ctx, expandRoundTimeout) alone
+// would: a round can never outrun whatever is actually left on ctx, AND it still leaves enough of
+// ctx's own budget for OnResponse to return and the rest of the response pass to run normally
+// afterward (cortex#2530 re-review item 2, and round 3 item 1 for the reservation itself). Before
+// even starting a round, this also checks expandMinRemainingBudget against ctx's own deadline and
+// declines (an ordinary Send error, same as any other failed round) rather than starting a round
+// it already knows cannot finish with enough of ctx's budget left afterward for the rest of the
+// response pass to run.
 //
 // rounds collects the raw bytes of every round this closure actually sends a response for, in
 // order, for runExpandLoop's own accounting pass (bookExpandRounds). This no longer books usage
@@ -373,7 +385,21 @@ func (p *ContextGuru) expandSend(ctx context.Context, pctx *pipeline.Context, pr
 		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < expandMinRemainingBudget {
 			return nil, fmt.Errorf("context-guru expand: less than %s left on the response deadline, not starting another round", expandMinRemainingBudget)
 		}
-		roundCtx, cancel := context.WithTimeout(ctx, expandRoundTimeout)
+		// The round's own deadline reserves expandMinRemainingBudget off the END of ctx's
+		// deadline, not just ctx's deadline itself: context.WithTimeout(ctx, expandRoundTimeout)
+		// alone would still pick ctx's own (earlier) deadline for the normal ~10s response-phase
+		// ctx, letting a round that STARTS with, say, 8s left run the full 8s and leave
+		// OnResponse's caller zero slack to return before ctx itself expires (cortex#2530
+		// re-review round 3 item 1). expandRoundTimeout is still the ceiling: it wins whenever
+		// ctx has no deadline, or one far enough away that reserving the budget off it would
+		// otherwise let a round run longer than expandRoundTimeout.
+		roundDeadline := time.Now().Add(expandRoundTimeout)
+		if ctxDL, ok := ctx.Deadline(); ok {
+			if reserved := ctxDL.Add(-expandMinRemainingBudget); reserved.Before(roundDeadline) {
+				roundDeadline = reserved
+			}
+		}
+		roundCtx, cancel := context.WithDeadline(ctx, roundDeadline)
 		defer cancel()
 		resp, err := d.Do(roundCtx, dispatch.Request{
 			Purpose:  "contextguru.expand",
