@@ -54,7 +54,7 @@ The summary goes to stderr. The lines go to the file, or to stdout without `--ou
 | `--list` | Print the sessions you can export, one per line, and exit. See [Choose the sessions](#choose-the-sessions) |
 | `--project NAME` | Export every session of one project, its subagents' sessions included. NAME is what `--list`'s PROJECT column prints (the home folder as `~`, or `-` for the sessions with no project); the full path as recorded matches too. Like `--choose` on that project's row, without the screen |
 | `--since DUR` | Only calls newer than this far back: `168h` or `7d` |
-| `--timeout DUR` | Give the whole export this budget instead of the built-in 20 minutes, for an export known to be bigger: `45m` or `2h` |
+| `--timeout DUR` | Give the export request this budget instead of the built-in 20 minutes, for an export known to be bigger: `45m` or `2h`. The session list and labels check that `--project` and `--choose` run first keep their own budget |
 | `--out FILE` | Write to a file. The file is created with mode `0600`, readable by you only on Linux and macOS. Windows does not apply the mode. An existing file is refused without `--force` |
 | `--gzip` | Write the file gzip-compressed. Needs `--out`, and the name must end in `.gz` |
 | `--raw` | Export the content as recorded, **without redaction**. For a file that never leaves this machine |

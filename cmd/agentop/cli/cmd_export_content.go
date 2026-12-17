@@ -36,9 +36,9 @@ import (
 // exportTimeout's shape: HeaderTimeout (2 minutes) bounds the wait for the first byte, and a
 // line is flushed per model call, so silence on a live connection means no calls, not no
 // progress. A bigger budget is not a resumable one: an export that outlives this still dies
-// part-way, its complete lines kept. --timeout replaces this budget for one export, for a
-// session (or a --choose selection) known to be bigger than it; the flag is the escape hatch
-// this constant lacks, not a reason to raise it again.
+// part-way, its complete lines kept. --timeout replaces this budget for one export request,
+// for a session (or a --choose selection) known to be bigger than it; the flag is the escape
+// hatch this constant lacks, not a reason to raise it again.
 const contentExportTimeout = 2 * exportTimeout
 
 // runExportContent is `cortex export-content`: one session's model calls WITH THEIR CONTENT, as
@@ -51,7 +51,7 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "write the export to this `file` (default: stdout)")
 	force := fs.Bool("force", false, "overwrite --out when the file already exists")
 	gzipOut := fs.Bool("gzip", false, "write the file gzip-compressed; requires --out ending in .gz")
-	timeout := fs.Duration("timeout", 0, fmt.Sprintf("give the whole export this `budget`, such as 45m or 2h, instead of the built-in %s", contentExportTimeout))
+	timeout := fs.Duration("timeout", 0, fmt.Sprintf("give the export request this `budget`, such as 45m or 2h, instead of the built-in %s", contentExportTimeout))
 	sessions := &sessionIDs{}
 	fs.Var(sessions, "session", "export this `session`: required, repeatable and comma-separated")
 	since := fs.String("since", "", "export only calls newer than this far back, such as 168h or 7d")
@@ -85,7 +85,8 @@ prints the same rows as tab-separated text, for choosing the ids by hand.
 or - for the sessions with no project; the full path as recorded matches too, trailing
 separator and all — and exports every session of it, its subagents' sessions included, as space
 on that project's row in --choose would. A row that cannot be exported (no model calls) is left
-out and said so. It is one export under one budget: a big project needs --timeout.
+out and said so. The export is one request under one budget — the one --timeout sets, not the
+labels check before it — and a big project needs --timeout.
 
 Each line is one model call as Inference-Perf's wire format reads it: the forwarded
 request, the response as the upstream sent it (a stream stays a stream, event by event),
@@ -418,13 +419,13 @@ type progressPrinter struct {
 	w     io.Writer
 	now   func() time.Time
 	last  time.Time
-	lines int64 // the lines counted when something was last said; -1 before the first report
+	lines int64 // the lines counted when something was last said; 0 until then, so a first record still incomplete says nothing
 }
 
 // newProgressPrinter watches an export starting now.
 func newProgressPrinter(w io.Writer) *progressPrinter {
 	now := time.Now
-	return &progressPrinter{w: w, now: now, last: now(), lines: -1}
+	return &progressPrinter{w: w, now: now, last: now()}
 }
 
 // report is lineCounter's progress hook.

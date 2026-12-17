@@ -41,44 +41,47 @@ func TestExportContent_Usage(t *testing.T) {
 }
 
 // The progress printer says where a streaming export is at most once per interval, and only
-// once new lines have arrived: a fast export says nothing, a stalled stream repeats nothing,
-// and the clock is the test's, not the machine's.
+// once new lines have arrived: a fast export says nothing, a record still incomplete says
+// nothing (zero complete lines is not progress, though its bytes are arriving), a stalled
+// stream repeats nothing, and the clock is the test's, not the machine's.
 func TestProgressPrinter(t *testing.T) {
 	start := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	now := start
 	var b bytes.Buffer
-	p := &progressPrinter{w: &b, now: func() time.Time { return now }, last: start, lines: -1}
+	p := newProgressPrinter(&b)
+	p.now = func() time.Time { return now }
+	p.last = start
 
-	// Lines arrive inside the interval: nothing, the summary line will be the report.
-	p.report(1, 100)
-	p.report(5, 500)
+	// A first record still incomplete past the interval says nothing.
+	p.report(0, 500)
+	now = now.Add(31 * time.Second)
+	p.report(0, 800)
 	if b.Len() != 0 {
-		t.Errorf("inside the interval: %q", b.String())
+		t.Errorf("no complete line: %q", b.String())
 	}
 
-	// The interval has passed and lines have arrived: one line.
-	now = now.Add(31 * time.Second)
-	p.report(6, 600)
-	if got, want := b.String(), "  6 lines, 600B so far\n"; got != want {
+	// The first complete line, past the interval, says so.
+	p.report(1, 900)
+	if got, want := b.String(), "  1 lines, 900B so far\n"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
 	// New lines inside the interval are held…
 	b.Reset()
 	now = now.Add(10 * time.Second)
-	p.report(7, 700)
+	p.report(2, 1000)
 	if b.Len() != 0 {
 		t.Errorf("inside the interval: %q", b.String())
 	}
 	// …until it passes, and nothing new has arrived keeps it silent even past it.
 	now = now.Add(25 * time.Second)
-	p.report(8, 800)
-	if got, want := b.String(), "  8 lines, 800B so far\n"; got != want {
+	p.report(3, 1100)
+	if got, want := b.String(), "  3 lines, 1.1kB so far\n"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	b.Reset()
 	now = now.Add(31 * time.Second)
-	p.report(8, 800)
+	p.report(3, 1100)
 	if b.Len() != 0 {
 		t.Errorf("nothing new: %q", b.String())
 	}
