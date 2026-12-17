@@ -38,7 +38,11 @@ import (
 // left ResponseBody at the ORIGINAL unresolved tool_use), which in practice degraded most real
 // rounds straight back to the unresolved-marker behavior this whole feature exists to fix
 // (cortex#2530 item 3).
-const expandRoundTimeout = defaultModelTimeout
+//
+// A var, not a const, only so a test can override it (CONTRIBUTING.md "Tests and time": inject the
+// clock/seam rather than sleep out a real multi-second round) to exercise the bail path on a short,
+// deterministic deadline instead of a real one.
+var expandRoundTimeout = defaultModelTimeout
 
 // markerModeFullFor reports whether pipe can mint a `<<cg:HASH>>` marker at all
 // (components.Pipeline.HasOffload): a pipeline with no offloader can never produce one, so

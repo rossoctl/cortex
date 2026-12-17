@@ -449,22 +449,36 @@ func TestExpandRoundTimeout_MatchesDefaultModelTimeout(t *testing.T) {
 	}
 }
 
-// TestRunExpandLoop_SurvivesARoundSlowerThanTheOldFixedTimeout is cortex#2530 item 3's behavioral
-// regression test: a round that takes longer than the OLD fixed 5s budget -- a few hundred output
-// tokens alone can exceed it -- must still resolve, not bail at round 1 and leave the ORIGINAL,
-// unresolved tool_use in ResponseBody (the reviewer's own repro: "a 6s fake-upstream round leaves
-// ResponseBody equal to the ORIGINAL unresolved tool_use").
-func TestRunExpandLoop_SurvivesARoundSlowerThanTheOldFixedTimeout(t *testing.T) {
-	const oldFixedTimeout = 5 * time.Second
-	final := anthropicTextResponse("done, here is the summary")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(oldFixedTimeout + 1500*time.Millisecond)
-		_, _ = w.Write(final)
+// TestRunExpandLoop_RoundTimeoutIsWiredToExpandRoundTimeout is cortex#2530 item 3's behavioral
+// regression test: the per-round deadline passed to the dispatcher is actually expandRoundTimeout,
+// not some other hardcoded value the fix missed. It overrides the var to a deliberately tiny
+// deadline (CONTRIBUTING.md "Tests and time": inject the seam rather than sleep out a real
+// multi-second round) and has the fake upstream block forever, so the ONLY thing that can end the
+// round is the per-round context timing out on its own -- no test-added sleep or elapsed-time
+// assertion, just the outcome: the round never resolves and ResponseBody stays the ORIGINAL,
+// unresolved tool_use, exactly the old 5s-timeout failure mode (the reviewer's own repro: "a 6s
+// fake-upstream round leaves ResponseBody equal to the ORIGINAL unresolved tool_use"). If a future
+// change stops wiring expandRoundTimeout into the round's context, this hangs until go test's own
+// -timeout ends it (CONTRIBUTING.md: "a hang is the failure"), rather than passing by accident.
+func TestRunExpandLoop_RoundTimeoutIsWiredToExpandRoundTimeout(t *testing.T) {
+	old := expandRoundTimeout
+	// timing: deliberately tiny so the round's own context deadline fires almost immediately,
+	// against a fake upstream that never answers -- proving expandRoundTimeout is what bounds the
+	// round, without waiting out a real round's duration.
+	expandRoundTimeout = time.Millisecond
+	t.Cleanup(func() { expandRoundTimeout = old })
+
+	blocked := make(chan struct{})
+	original := anthropicExpandResponse("HASH1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-blocked // never released before Cleanup: this handler never answers on its own.
 	}))
 	t.Cleanup(srv.Close)
+	// Registered after srv.Close, so it runs FIRST (t.Cleanup is LIFO): the handler unblocks and
+	// returns before Close waits for outstanding requests to finish.
+	t.Cleanup(func() { close(blocked) })
 
 	p := configured(t, `{}`)
-	original := anthropicExpandResponse("HASH1")
 	pctx := expandPctx(t, p, stripScheme(srv.URL), original)
 	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
 
@@ -472,12 +486,9 @@ func TestRunExpandLoop_SurvivesARoundSlowerThanTheOldFixedTimeout(t *testing.T) 
 	if act.Type != pipeline.Continue {
 		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
 	}
-	if string(pctx.ResponseBody) == string(original) {
-		t.Fatal("a round slower than the old fixed 5s timeout left ResponseBody as the ORIGINAL, " +
-			"unresolved tool_use -- the round timed out and Drive bailed")
-	}
-	if string(pctx.ResponseBody) != string(final) {
-		t.Fatalf("ResponseBody = %s, want the resolved round's answer %s", pctx.ResponseBody, final)
+	if string(pctx.ResponseBody) != string(original) {
+		t.Fatalf("ResponseBody = %s, want the ORIGINAL unresolved tool_use %s -- "+
+			"the round should have bailed on expandRoundTimeout instead of resolving", pctx.ResponseBody, original)
 	}
 }
 
