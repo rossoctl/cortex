@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sort"
 
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
@@ -66,6 +67,12 @@ type Deps struct {
 	// implementing AccountingConsumer. Long-lived like Pricing: every build a reload makes gets
 	// the same Host, so its Tracker state survives the reload.
 	Accounting *accounting.Host
+
+	// Events is the process's structural-events Emitter (accountant#85), nil when nothing is
+	// exported. Set it on the OUTBOUND build only, same as Accounting: it is injected into plugins
+	// implementing EventsConsumer. Long-lived like Accounting; every build a reload makes gets the
+	// same Emitter, so its producer.seq and per-thread state survive the reload.
+	Events *events.Emitter
 }
 
 // AccountingConsumer is implemented by plugins that read the accountant's figures: the
@@ -74,6 +81,13 @@ type Deps struct {
 // (Host.AddPingListener).
 type AccountingConsumer interface {
 	SetAccounting(*accounting.Host)
+}
+
+// EventsConsumer is implemented by plugins that emit the structural accountant.request /
+// accountant.ping events (accountant#85, docs/events/events.md §8): the inference parser, once
+// per completed request, and context-guru, once per keep-alive ping.
+type EventsConsumer interface {
+	SetEvents(*events.Emitter)
 }
 
 // LocalInstallConsumer is implemented by plugins that behave differently on a
@@ -157,6 +171,9 @@ func BuildWithDeps(entries []config.PluginEntry, deps Deps, opts ...pipeline.Opt
 		}
 		if c, ok := p.(AccountingConsumer); ok && deps.Accounting != nil {
 			c.SetAccounting(deps.Accounting)
+		}
+		if c, ok := p.(EventsConsumer); ok && deps.Events != nil {
+			c.SetEvents(deps.Events)
 		}
 
 		if c, ok := p.(pipeline.Configurable); ok {

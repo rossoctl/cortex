@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rossoctl/cortex/core/auth"
@@ -37,9 +38,28 @@ func checkGolden(t *testing.T, name string, got []byte) {
 
 func writeGoldenLocalConfig(t *testing.T) string {
 	t.Helper()
-	p, wrote, err := writeLocalConfig(t.TempDir(), "/golden/ca", true)
+	cortexDir := t.TempDir()
+	p, wrote, err := writeLocalConfig(cortexDir, "/golden/ca", true)
 	if err != nil || !wrote {
 		t.Fatalf("writeLocalConfig: wrote=%v err=%v", wrote, err)
+	}
+	// events.hash_key_file is derived from cortexDir, which — unlike "/golden/ca" above — must be
+	// a real, writable directory (writeLocalConfig creates it and writes config.yaml there), so it
+	// cannot be a fixed fake path the way caDir is. Normalize it to one here, after the fact, so
+	// the golden files stay stable across runs and machines instead of baking in a fresh t.TempDir()
+	// path every time.
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := "hash_key_file: " + yamlSingleQuoted(filepath.Join(cortexDir, "events-hash.key"))
+	fixed := "hash_key_file: " + yamlSingleQuoted("/golden/events-hash.key")
+	norm := strings.Replace(string(raw), real, fixed, 1)
+	if norm == string(raw) {
+		t.Fatal("writeGoldenLocalConfig: did not find the hash_key_file line to normalize")
+	}
+	if err := os.WriteFile(p, []byte(norm), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	return p
 }

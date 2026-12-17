@@ -133,6 +133,25 @@ metrics_push:
   url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
   # token: ""                  # or METRICS_PUSH_TOKEN; sent as Authorization: Bearer
   # interval: 60s              # or METRICS_PUSH_INTERVAL
+# Structural events. One OTel log record for each request and each keep-alive
+# ping (accountant#85), over OTLP/HTTP, to the same collector as metrics_push.
+# Unlike metrics_push, the collector here requires a bearer token: with no
+# token below (or EVENTS_TOKEN), the collector refuses every record and
+# nothing is exported — this is not a case of "works without one".
+#
+# hash_key_file has no default: every identifier in an event is a keyed hash
+# (accountant/events §5), and the key is never in this file. The proxy
+# generates one at the path below the first time it starts and finds the
+# file missing (0600, 32+ random bytes), and never touches an existing one;
+# a key that already exists elsewhere can be pointed to directly.
+#
+# Restart-only, not hot-reloaded, same as metrics_push above.
+events:
+  enabled: true
+  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/events
+  # token: ""                  # or EVENTS_TOKEN; sent as Authorization: Bearer
+  hash_key_file: '/golden/events-hash.key'
+  hash_key_id: default
 # Session bucketing: which request headers are used to group traffic into
 # sessions visible in cortex. Each listed header is tried in order; the first
 # non-empty value wins.

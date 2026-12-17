@@ -13,6 +13,8 @@ import (
 	"github.com/rossoctl/cortex/core/accounting/push"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
+	"github.com/rossoctl/cortex/core/plugins/all"
+	"github.com/rossoctl/cortex/core/sessionexport"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -117,7 +119,7 @@ func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context)
 			idPath = filepath.Join(dir, machineIDFile)
 		}
 	}
-	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(eventsEnv), version, idPath)
+	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(eventsEnv), version, idPath, buildEventNames())
 	// The YAML block was already validated by config.Load, so a refusal here comes from the
 	// EVENTS_* environment or the hash key file: runtime input, so a WARN and no export, never a
 	// failed start.
@@ -126,4 +128,37 @@ func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context)
 		return nil, func(context.Context) error { return nil }
 	}
 	return emitter, shutdown
+}
+
+// buildEventNames is the full events.WithNames allowlist (docs/events/events.md §8), assembled
+// from the three packages that can each see their own part: core/accounting (Cortex's own
+// operators and plugins, and the cache.host_miss_reason enum), core/plugins/all (context-guru's
+// operators, components and presets, behind its own include_plugin_contextguru build tag — empty
+// without it) and core/sessionexport (the client builtin tool names cortex already treats as a
+// closed, cleartext-safe vocabulary for a different privacy gate, T10).
+//
+// Without this, eventsexport.Start called events.New with Names{} — the zero value — and every
+// name on every event left as "other" (E1): a real downloaded event showed acct.ops[].operator
+// "other" for every op, despite context-guru's own mask/dedup/etc. components having clearly run.
+func buildEventNames() events.Names {
+	cortex := accounting.EventNames()
+	cg := all.ContextGuruEventNames()
+	enums := make(map[string][]string, len(cortex.Enums)+len(cg.Enums))
+	for k, v := range cortex.Enums {
+		enums[k] = v
+	}
+	// cg.Enums (empty without include_plugin_contextguru, ContextGuruEventNames' own doc comment)
+	// is the cg.sweep.*/cg.defer.*/cg.ka.* value lists -- disjoint keys from cortex.Enums, so a
+	// plain merge never drops one host's entry for the other's.
+	for k, v := range cg.Enums {
+		enums[k] = v
+	}
+	return events.Names{
+		Operators:    append(append([]string(nil), cortex.Operators...), cg.Operators...),
+		Components:   cg.Components,
+		Plugins:      cortex.Plugins,
+		BuiltinTools: sessionexport.AllBuiltinToolNames(),
+		Presets:      cg.Presets,
+		Enums:        enums,
+	}
 }

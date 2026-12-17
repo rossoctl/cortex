@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/llmclient"
@@ -329,6 +330,9 @@ type ContextGuru struct {
 	// acct is the process's accountant host, nil when accounting is off. Keep-alive pings are
 	// accounted through it (ping.go).
 	acct *accounting.Host
+	// events is the process's structural-events Emitter, nil when the events export is off.
+	// Keep-alive pings emit an accountant.ping event through it, beside acct (ping.go).
+	events *events.Emitter
 
 	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
 	// the last forwarded body the summarizer's prefix ask appends to; see incoming_anthropic.go.
@@ -338,6 +342,12 @@ type ContextGuru struct {
 	holds         *credHolds
 	stash         *bodystash.Stash
 	subagentStash *bodystash.Stash
+
+	// preset is cfg.Preset, the engine preset name Configure resolved (cgconfig.LoadBytes), for
+	// cg.preset (accountant/events §6.9.1). Set once in Configure, read per request in
+	// buildCGEngineFacts. "" only if Configure never ran (events code treats that the same as any
+	// other request with no engine).
+	preset string
 
 	// windows resolves a model's context window; see windows.go.
 	windows models.Resolver
@@ -450,6 +460,17 @@ func (p *ContextGuru) SetPricingResolver(r pricing.Resolver) { p.rates = r }
 // Keep-alive pings are accounted through it; with none, a ping is only logged.
 func (p *ContextGuru) SetAccounting(h *accounting.Host) { p.acct = h }
 
+// SetEvents receives the process's structural-events Emitter (plugins.Deps, before Configure),
+// nil when the events export is off. See ping.go: a keep-alive ping emits an accountant.ping
+// event through it, beside the existing accounting call.
+func (p *ContextGuru) SetEvents(e *events.Emitter) {
+	if e == nil {
+		p.events = nil // not a typed nil: that would read as set, same reason as SetAccounting
+		return
+	}
+	p.events = e
+}
+
 // New returns an unconfigured plugin instance.
 func New() *ContextGuru { return &ContextGuru{} }
 
@@ -524,6 +545,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	if err != nil {
 		return fmt.Errorf("context-guru engine config: %w", err)
 	}
+	p.preset = cfg.Preset
 	// marker_mode: full needs the expand loop: re-sending upstream with the stashed content when
 	// the model calls context_guru_expand. OnResponse now drives that loop (plugin_expand.go), so
 	// unlike before this no longer forces every offloader down to summary -- a preset that leaves
@@ -896,6 +918,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
+	// Stashed in core/accounting, not here: inferenceparser's events_emit.go (events_facts.go's
+	// EngineConfigJSON caller) cannot import this package without an import cycle through its own
+	// test registration (build_test.go). A request this plugin's OnRequest never ran on has no
+	// entry, so cg.engine.config_hash stays absent for it (§6.1, §7 E4), not hashed from a config
+	// the engine never actually used for the request.
+	if len(p.cfg.Engine) > 0 {
+		accounting.SetEngineConfigJSON(pctx, string(p.cfg.Engine))
+	}
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider: provider,
 		// The effort guide reads the client (Claude Code, main session): no client, no guide.
@@ -965,6 +995,12 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// resent, and the resent bytes for one a Resender did (tool deferral's Resend, effort-offer's
 	// resendEffort) -- exactly the body that was ACTUALLY forwarded for the call OnResponse is
 	// answering (cortex#2530 item 6).
+	// applied is cg.applied (accountant/events §6.9.1): "the forwarded body is the compacted
+	// one." True by default: a request with nothing to apply (changed false, or an empty
+	// rewrite) forwards the engine's own output unchanged, which is trivially the compacted
+	// body. The branch below overwrites it with pctx.SetBody's real answer only when there was
+	// something to apply at all.
+	applied := true
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
@@ -974,7 +1010,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// it included. ReportOps's own DryRun stamp (on_error:
 		// observe) is a different, narrower case — see pipeline.Context.ReportOps's doc comment —
 		// and stampDryRun's OR leaves it untouched when it already applies.
-		applied := pctx.SetBody(out)
+		applied = pctx.SetBody(out)
 		if !applied {
 			// The deferral this body carries did not go upstream, so the accountant reads what did. Neither
 			// did its effort marker: it is out of the totals again.
@@ -1012,6 +1048,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			"provider", provider, "path", pipeline.SanitizeLogValue(pctx.Path), "session", sid,
 			"bytesBefore", before, "bytesAfter", len(out), "pctSaved", pct(before, len(out)))
 	}
+	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where res (apply.Result) and applied are
+	// in scope, and stashed for inferenceparser's emitRequestEvent, which cannot import
+	// context-guru to build it itself. OnFinish's fillKeeperFacts fills in .KA once the response
+	// is known.
+	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, res, applied, compactionPoint, compactionPointSource))
 	return cont
 }
 
@@ -1271,6 +1312,7 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 	// guru#1597).
 	r.Store = p.store
 	p.keeper.Record(r)
+	p.fillKeeperFacts(pctx, r)
 	// Updates the open-task tracker with THIS response's own body, strictly after Record: Record's
 	// own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks) for this
 	// response, as the state "as of the request before" (#2154). Observing here first would let

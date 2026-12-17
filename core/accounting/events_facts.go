@@ -1,0 +1,113 @@
+package accounting
+
+import (
+	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/cortex/core/pipeline"
+)
+
+// RequestFacts are the accountant/events Request fields this host already assembled for pctx's
+// record by the time EndRequest ran: Meta, Thread, Forwarded/ForwardBP (body.out) and Facts. A
+// caller building an accountant.request event (accountant#85, core/plugins/inferenceparser) reads
+// them here instead of rebuilding them from pctx, which this package does not expose.
+//
+// Client/ClientBP (body.in) are deliberately not here: RequestEnd parses them into clientBody
+// locally and never stores them past that call, unlike fwdBody/fwdBPs, which compute's own
+// overruleSibling needs again later (see pending's doc comment) and so are kept. Storing them too,
+// just for this, is a separate change.
+type RequestFacts struct {
+	Meta      accountant.RequestMeta
+	Thread    accountant.Thread
+	Forwarded accountant.Body
+	ForwardBP []accountant.Breakpoint
+	Facts     accountant.EntryFacts
+	// ThreadTurn is this request's thread.turn (accountant/events §6.2), from Host.nextThreadTurn.
+	ThreadTurn int
+}
+
+// EventRequestFacts gives RequestFacts for pctx, the Result Compute gave it, and ok: true only
+// when pctx has a pending record to read them from (EndRequest ran for this request — a
+// non-inference request, or one the accountant never saw, has none, and RequestFacts is the zero
+// value). When ok is true but Compute itself refused (its own second return value), the caller
+// still has Meta/Thread/Facts for an accountant.request event with no Result (acct.computed
+// false, docs/events/events.md §8) — EventRequestFacts returns that separately as computed.
+//
+// Compute is safe to call again here even after Savings already called it once for pctx: Compute
+// latches its answer (its own doc comment), so this returns the cached Result instead of pricing
+// the request twice.
+func (h *Host) EventRequestFacts(pctx *pipeline.Context) (facts RequestFacts, result accountant.Result, computed, ok bool) {
+	if h == nil || pctx == nil {
+		return RequestFacts{}, accountant.Result{}, false, false
+	}
+	p := pipeline.GetState[pending](pctx, pendingKey)
+	if p == nil {
+		return RequestFacts{}, accountant.Result{}, false, false
+	}
+	result, computed = h.Compute(pctx)
+	return RequestFacts{
+		Meta:       p.meta,
+		Thread:     p.accThread,
+		Forwarded:  p.fwdBody,
+		ForwardBP:  p.fwdBPs,
+		Facts:      p.facts,
+		ThreadTurn: p.threadTurn,
+	}, result, computed, true
+}
+
+// engineConfigJSON holds the pctx value SetEngineConfigJSON stashes, for EngineConfigJSON.
+type engineConfigJSON struct{ json string }
+
+// engineConfigKey is this package's state key for engineConfigJSON.
+const engineConfigKey = "accounting.engine_config_json"
+
+// SetEngineConfigJSON stashes json, the canonical engine config this request's engine (today,
+// context-guru) ran with, for EngineConfigJSON to read back. It lives here, in core/accounting,
+// rather than in the engine plugin's own package: core/plugins/inferenceparser (the only reader,
+// for cg.engine.config_hash, accountant/events §6.1) cannot import that package without an import
+// cycle through its own test registration (core/plugins/contextguru/build_test.go), but both
+// already import core/accounting.
+func SetEngineConfigJSON(pctx *pipeline.Context, json string) {
+	pipeline.SetState(pctx, engineConfigKey, &engineConfigJSON{json: json})
+}
+
+// EngineConfigJSON gives the engine config JSON SetEngineConfigJSON stashed for pctx, for
+// cg.engine.config_hash (accountant/events §6.1). ok is false when nothing called
+// SetEngineConfigJSON for this request -- no engine ran on it, or it ran with no config -- in
+// which case the caller leaves ConfigJSON absent rather than hashing a config the engine never
+// used for the request.
+func EngineConfigJSON(pctx *pipeline.Context) (json string, ok bool) {
+	c := pipeline.GetState[engineConfigJSON](pctx, engineConfigKey)
+	if c == nil || c.json == "" {
+		return "", false
+	}
+	return c.json, true
+}
+
+// cgEngineFactsKey is this package's state key for the *events.CGEngineFacts SetCGEngineFacts
+// stashes. Same pattern as engineConfigKey above, for the same reason: core/plugins/contextguru
+// is the only place that can build this value (it alone imports context-guru), but
+// core/plugins/inferenceparser's events_emit.go is the only reader (it builds the rest of
+// events.Request), and the two cannot import each other.
+const cgEngineFactsKey = "accounting.cg_engine_facts"
+
+// SetCGEngineFacts stashes facts, the context-guru engine's own §6.9.1-§6.9.3 summary for pctx's
+// request, for CGEngineFacts to read back. facts is stashed by pointer rather than copied: a
+// caller that builds the request-time groups (Mode, Applied, Sweep, Defer, Components, ...) before
+// the response is known may get the same pointer back later via CGEngineFacts and fill in .KA
+// in place, once the keeper has decided the request's post-response wait plan (recordFor/OnFinish
+// run after this call, in a different package that also cannot import context-guru's keepalive
+// types here).
+func SetCGEngineFacts(pctx *pipeline.Context, facts *events.CGEngineFacts) {
+	pipeline.SetState(pctx, cgEngineFactsKey, facts)
+}
+
+// CGEngineFacts gives back the *events.CGEngineFacts SetCGEngineFacts stashed for pctx, or nil
+// when no engine ran on this request (ok false) -- the caller then leaves HostFacts.CG nil, same
+// as a host with no engine (events/cgengine.go's own doc comment).
+func CGEngineFacts(pctx *pipeline.Context) (facts *events.CGEngineFacts, ok bool) {
+	f := pipeline.GetState[events.CGEngineFacts](pctx, cgEngineFactsKey)
+	if f == nil {
+		return nil, false
+	}
+	return f, true
+}

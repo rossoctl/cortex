@@ -36,6 +36,13 @@ func (c *countingAccountant) Savings(*pipeline.Context) ([]event.Saving, account
 
 func (c *countingAccountant) RequestBasis(*pipeline.Context) string { return "" }
 
+// EventRequestFacts stands in for accounting.Host.EventRequestFacts: no pending record, so ok is
+// false and emitRequestEvent's caller returns without building an event. Tests that need a real
+// event-emit path use their own fake (events_emit_test.go).
+func (c *countingAccountant) EventRequestFacts(*pipeline.Context) (accounting.RequestFacts, accountant.Result, bool, bool) {
+	return accounting.RequestFacts{}, accountant.Result{}, false, false
+}
+
 // settleCost runs on every finalization path, and a listener can repeat a terminal frame, so it
 // can run more than once for one request. The accountant is asked once, at the first pass with
 // usage.

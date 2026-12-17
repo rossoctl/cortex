@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -90,6 +91,27 @@ func set(names ...string) map[string]bool {
 		m[n] = true
 	}
 	return m
+}
+
+// AllBuiltinToolNames is builtinTools' own closed vocabulary, every client's union, sorted and
+// deduplicated: a name two clients both ship (end_subtask) is listed once. For
+// accountant/events.Names.BuiltinTools (docs/events/events.md §6.5.2), the host's allowlist of
+// `tools.decl[].name` values sent in clear — the same T10 rule this package enforces for toolCall
+// records applies there too, so this is the one place both consult, rather than a second list that
+// could drift from builtinTools.
+func AllBuiltinToolNames() []string {
+	seen := map[string]bool{}
+	for _, m := range builtinTools {
+		for name := range m {
+			seen[name] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // classifyTool decides a tool name's source. client is the canonical client name (Record.Client's

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/config"
 )
 
@@ -25,7 +26,7 @@ func writeKey(t *testing.T, n int) string {
 // With no URL, Start exports nothing and returns a nil Emitter and a no-op shutdown; disabled, the
 // same. This is the no-op-when-unconfigured path, which must never error.
 func TestStart_NoURLExportsNothing(t *testing.T) {
-	em, shutdown, err := Start(config.EventsConfig{}, "1.2.3", "")
+	em, shutdown, err := Start(config.EventsConfig{}, "1.2.3", "", events.Names{})
 	if err != nil || em != nil {
 		t.Fatalf("Start = %v, %v, want no emitter and no error", em, err)
 	}
@@ -33,7 +34,7 @@ func TestStart_NoURLExportsNothing(t *testing.T) {
 		t.Errorf("shutdown = %v", err)
 	}
 	off := false
-	if em, _, err := Start(config.EventsConfig{Enabled: &off, URL: "https://c.example"}, "1.2.3", ""); em != nil || err != nil {
+	if em, _, err := Start(config.EventsConfig{Enabled: &off, URL: "https://c.example"}, "1.2.3", "", events.Names{}); em != nil || err != nil {
 		t.Errorf("disabled Start = %v, %v, want nothing", em, err)
 	}
 }
@@ -49,10 +50,13 @@ func TestStart_FailsOpen(t *testing.T) {
 	}{
 		{"bad url", config.EventsConfig{URL: "http://collector.example.com", HashKeyFile: goodKey, HashKeyID: "k1"}, "1.2.3"},
 		{"no hash key file", config.EventsConfig{URL: "https://c.example", HashKeyID: "k1"}, "1.2.3"},
-		{"missing hash key file", config.EventsConfig{URL: "https://c.example", HashKeyFile: filepath.Join(t.TempDir(), "nope"), HashKeyID: "k1"}, "1.2.3"},
+		// A hash key file that is unreadable for a reason other than "missing" (here, it is a
+		// directory) still fails open: ensureHashKey only generates one when the path is ABSENT,
+		// never papering over some other read error.
+		{"hash key file is a directory", config.EventsConfig{URL: "https://c.example", HashKeyFile: t.TempDir(), HashKeyID: "k1"}, "1.2.3"},
 		{"short hash key", config.EventsConfig{URL: "https://c.example", HashKeyFile: writeKey(t, 16), HashKeyID: "k1"}, "1.2.3"},
 	} {
-		em, shutdown, err := Start(c.cfg, c.ver, "")
+		em, shutdown, err := Start(c.cfg, c.ver, "", events.Names{})
 		if err == nil || em != nil {
 			t.Errorf("%s: Start = %v, %v, want an error and no emitter", c.name, em, err)
 		}
@@ -79,7 +83,7 @@ func TestStart_BuildsEmitter(t *testing.T) {
 		HashKeyFile: writeKey(t, 32),
 		HashKeyID:   "cortex.test",
 	}
-	em, shutdown, err := Start(cfg, "1.2.3", "")
+	em, shutdown, err := Start(cfg, "1.2.3", "", events.Names{})
 	if err != nil || em == nil {
 		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
 	}
@@ -91,21 +95,43 @@ func TestStart_BuildsEmitter(t *testing.T) {
 	}
 }
 
-// loadHashKey trims one trailing newline, so a key written by a text editor works, and refuses a
+// Start succeeds on a first run with no hash_key_file yet: this is the fresh-install case (a new
+// --local config, or "cortex setup" on a machine with no prior key), not a misconfiguration, so it
+// generates and persists one rather than failing open like every other hash-key problem does.
+func TestStart_GeneratesHashKeyOnFirstRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "events-hash.key")
+	cfg := config.EventsConfig{URL: srv.URL, HashKeyFile: path, HashKeyID: "cortex.test"}
+	em, shutdown, err := Start(cfg, "1.2.3", "", events.Names{})
+	if err != nil || em == nil {
+		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
+	}
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("shutdown = %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the generated hash key was not persisted at %s: %v", path, err)
+	}
+}
+
+// ensureHashKey trims one trailing newline, so a key written by a text editor works, and refuses a
 // key below the floor.
-func TestLoadHashKey(t *testing.T) {
+func TestEnsureHashKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k")
 	if err := os.WriteFile(path, append([]byte(strings.Repeat("a", 32)), '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	b, err := loadHashKey(path)
+	b, err := ensureHashKey(path)
 	if err != nil {
-		t.Fatalf("loadHashKey = %v", err)
+		t.Fatalf("ensureHashKey = %v", err)
 	}
 	if len(b) != 32 {
 		t.Errorf("len = %d, want 32 (trailing newline trimmed)", len(b))
 	}
-	if _, err := loadHashKey(""); err == nil {
+	if _, err := ensureHashKey(""); err == nil {
 		t.Error("empty path was accepted")
 	}
 }
@@ -144,13 +170,55 @@ func TestStart_AcceptsRealVersionShapes(t *testing.T) {
 			URL:         srv.URL,
 			HashKeyFile: writeKey(t, 32),
 			HashKeyID:   "k1",
-		}, ver, "")
+		}, ver, "", events.Names{})
 		if err != nil || em == nil {
 			t.Errorf("version %q: Start = %v, %v, want an emitter and no error", ver, em, err)
 		}
 		if err := shutdown(context.Background()); err != nil {
 			t.Errorf("version %q: shutdown = %v", ver, err)
 		}
+	}
+}
+
+// ensureHashKey refuses a key shorter than minHashKeyLen, existing or freshly generated.
+func TestEnsureHashKey_TooShort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k")
+	if err := os.WriteFile(path, []byte(strings.Repeat("a", minHashKeyLen-1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureHashKey(path); err == nil {
+		t.Error("a too-short key was accepted")
+	}
+}
+
+// A missing hash_key_file is not an error: ensureHashKey generates one, persists it 0600 under a
+// directory it creates if needed, and a second call reads back the SAME bytes rather than
+// generating a new key every restart.
+func TestEnsureHashKey_GeneratesAndPersistsWhenMissing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "events-hash.key")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("precondition: %s already exists", path)
+	}
+	first, err := ensureHashKey(path)
+	if err != nil {
+		t.Fatalf("ensureHashKey (generate) = %v", err)
+	}
+	if len(first) < minHashKeyLen {
+		t.Errorf("generated key is %d bytes, want at least %d", len(first), minHashKeyLen)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("generated key was not persisted: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
+	}
+	second, err := ensureHashKey(path)
+	if err != nil {
+		t.Fatalf("ensureHashKey (reload) = %v", err)
+	}
+	if string(first) != string(second) {
+		t.Error("a second call generated a different key instead of reading back the persisted one")
 	}
 }
 
