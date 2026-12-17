@@ -68,8 +68,10 @@ and 2 for a usage error. When the export stops part way, because its budget ran 
 connection broke, the file holds the whole lines that arrived before that point, and drops the
 part of a line that was still arriving. The command says how many lines that is. A `--gzip`
 file is then left without its gzip trailer, so every tool reports it as incomplete, and
-`gzip -dc` recovers the lines it holds. A failed write to the disk is different: that file may
-end anywhere, and the command says so.
+`gzip -dc` recovers the lines it holds. On a Mac, `/usr/bin/gzip` can drop the last 64kB of a
+stream without its trailer; a full inflate loses nothing (see
+[Truncation, not corruption](session-export.md#truncation-not-corruption)). A failed write to
+the disk is different: that file may end anywhere, and the command says so.
 
 ### Choose the sessions
 

@@ -1270,9 +1270,9 @@ With `--gzip` the guarantee keeps its shape. The command flushes the gzip stream
 never closes it after a failed copy: a closed stream carries a CRC that passes, and that
 would make a broken stream read as whole. A flush writes a sync-flush block and no
 trailer, so the file still ends reading as incomplete, and it holds every byte the copy
-wrote. The command writes only whole records: when the stream stops in the middle of a
-record, because the walk failed, the timeout ran out or the connection broke, it drops
-that part record. So what the file holds ends at a record boundary: the same
+wrote. The walk ends a failed stream between records, but the command's timeout or a
+connection broken on the way can stop it in the middle of one. The command writes only
+whole records, so it drops that part record. So what the file holds ends at a record boundary: the same
 every-complete-record guarantee the plain path gives.
 
 One caveat on reading it back, on a Mac: `/usr/bin/gzip` there reads its input in 64kB

@@ -286,7 +286,7 @@ Flags:
 	counted := &lineCounter{w: countedDest}
 	// Only whole records reach the output: the bytes after the last newline wait for theirs.
 	// The proxy ends a failed walk between records, but this command's own timeout, or a
-	// reset connection, can cut the stream anywhere.
+	// connection broken on the way, can cut the stream anywhere.
 	whole := &wholeLines{w: counted}
 	if _, err := io.Copy(whole, body); err != nil {
 		fmt.Fprintf(stderr, "cortex export: %v\n", err)
@@ -322,11 +322,16 @@ Flags:
 		}
 		return 1
 	}
-	// A last record without its newline, on a stream that ended cleanly, is whole.
-	if err := whole.Close(); err != nil {
+	// A last record without its newline, on a stream that ended cleanly, is whole, and counted:
+	// lineCounter counts newlines, so it would leave that record out of the summary.
+	tail, err := whole.Close()
+	if err != nil {
 		fmt.Fprintf(stderr, "cortex export: %v\n", err)
 		fmt.Fprintf(stderr, "  writing %s failed; it may end in a partial line\n", where)
 		return 1
+	}
+	if tail {
+		counted.lines++
 	}
 	if gz != nil {
 		// The success path closes the gzip stream, which writes its trailer. A Close

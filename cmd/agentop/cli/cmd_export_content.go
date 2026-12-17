@@ -406,9 +406,15 @@ Flags:
 		fmt.Fprintf(stderr, "  the export stopped part-way; %s holds the %s complete lines before it\n", where, plainCount(counted.lines))
 		return 1
 	}
-	if err := lines.Close(); err != nil {
+	// A last line without its newline, on a stream that ended cleanly, is whole, and counted:
+	// lineCounter counts newlines, so it would leave that line out of the summary.
+	tail, err := lines.Close()
+	if err != nil {
 		fmt.Fprintf(stderr, "cortex export-content: %v\n  writing %s failed; it is incomplete and may end in a part line\n", err, where)
 		return 1
+	}
+	if tail {
+		counted.lines++
 	}
 	if gz != nil {
 		if err := gz.Close(); err != nil {

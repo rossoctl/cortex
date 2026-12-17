@@ -115,8 +115,8 @@ func checkCut(t *testing.T, c exportCmd, code int, stderr, path string, gz bool)
 }
 
 // A STREAM CUT MID-LINE LEAVES ONLY WHOLE LINES, for both commands, plain and gzip. The proxy
-// resets the connection when a walk dies, and the reset can fall in the middle of a line: the
-// file then ended in a part line. A gzip file keeps its documented shape, a stream without its
+// ends a failed walk between lines, but a connection broken on the way can fall in the middle of
+// one, which this server stands for: the file then ended in a part line. A gzip file keeps its documented shape, a stream without its
 // trailer, now ending on a whole line, and export-content's message says what gzip -dc recovers.
 func TestExport_CutMidLineLeavesWholeLines(t *testing.T) {
 	for _, c := range exportCmds {
@@ -167,31 +167,49 @@ func TestExportContent_TimeoutMidLineLeavesWholeLines(t *testing.T) {
 	}
 }
 
-// A CLEAN STREAM KEEPS ITS LAST LINE WITHOUT A NEWLINE: it ended, so the line is whole, and the
-// file and the summary hold it, plain and gzip.
-func TestExportContent_CleanEndWithoutNewlineKeepsTheLine(t *testing.T) {
+// A CLEAN STREAM KEEPS ITS LAST LINE WITHOUT A NEWLINE: it ended, so the line is whole. The file
+// holds it, and the summary counts it, lines and bytes, for both commands, plain and gzip; a
+// single such line is one line, not "no model calls".
+func TestExport_CleanEndWithoutNewlineKeepsAndCountsTheLine(t *testing.T) {
 	const last = `{"schema":1,"sessionId":"s1","seq":4}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, cutLines+last)
-	}))
-	t.Cleanup(srv.Close)
-	for _, gz := range []bool{false, true} {
-		out := filepath.Join(t.TempDir(), "export.jsonl")
-		args := []string{"--endpoint", srv.URL, "--session", "s1"}
-		if gz {
-			out += ".gz"
-			args = append(args, "--gzip")
-		}
-		var stdout, stderr strings.Builder
-		if code := runExportContent(append(args, "--out", out), &stdout, &stderr); code != 0 {
-			t.Fatalf("gzip=%v: exit %d, want 0; stderr:\n%s", gz, code, stderr.String())
-		}
-		got, rerr := readExport(t, out, gz)
-		if rerr != nil || got != cutLines+last {
-			t.Fatalf("gzip=%v: file holds %q (%v), want every line, the last too", gz, got, rerr)
-		}
-		if want := fmt.Sprintf(" %dB →", len(cutLines+last)); !strings.Contains(stderr.String(), want) {
-			t.Fatalf("gzip=%v: summary %q, want the last line's bytes counted (%s)", gz, stderr.String(), want)
+	for _, body := range []struct {
+		name, text string
+		lines      int
+	}{{"after whole lines", cutLines + last, 4}, {"alone", last, 1}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, body.text)
+		}))
+		t.Cleanup(srv.Close)
+		for _, c := range exportCmds {
+			unit := "lines"
+			if c.name == "export" {
+				unit = "records"
+			}
+			for _, gz := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/gzip=%v", body.name, c.name, gz), func(t *testing.T) {
+					out := filepath.Join(t.TempDir(), "export.jsonl")
+					args := append([]string{"--endpoint", srv.URL}, c.args...)
+					if gz {
+						out += ".gz"
+						args = append(args, "--gzip")
+					}
+					var stdout, stderr strings.Builder
+					if code := c.run(append(args, "--out", out), &stdout, &stderr); code != 0 {
+						t.Fatalf("exit %d, want 0; stderr:\n%s", code, stderr.String())
+					}
+					got, rerr := readExport(t, out, gz)
+					if rerr != nil || got != body.text {
+						t.Fatalf("file holds %q (%v), want every line, the last too", got, rerr)
+					}
+					want := fmt.Sprintf("  %d %s, %dB →", body.lines, unit, len(body.text))
+					if !strings.Contains(stderr.String(), want) {
+						t.Fatalf("summary %q, want the last line counted (%q)", stderr.String(), want)
+					}
+					if strings.Contains(stderr.String(), "no model calls") {
+						t.Fatalf("stderr %q, want no 'no model calls' over a line that was written", stderr.String())
+					}
+				})
+			}
 		}
 	}
 }
@@ -249,7 +267,10 @@ func TestWholeLines_HoldsThePartLine(t *testing.T) {
 	if b.String() != "abc\ndef\ngh\n" || len(l.held) != 2 {
 		t.Fatalf("before Close: %q with %d held, want the three whole lines and 2 held", b.String(), len(l.held))
 	}
-	if err := l.Close(); err != nil || b.String() != "abc\ndef\ngh\nij" {
-		t.Fatalf("after Close: %q, %v, want the last line too", b.String(), err)
+	if tail, err := l.Close(); err != nil || !tail || b.String() != "abc\ndef\ngh\nij" {
+		t.Fatalf("after Close: %q, tail %v, %v, want the last line too", b.String(), tail, err)
+	}
+	if tail, err := l.Close(); err != nil || tail {
+		t.Fatalf("second Close: tail %v, %v, want nothing left to write", tail, err)
 	}
 }
