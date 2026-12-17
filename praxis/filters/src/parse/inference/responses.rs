@@ -259,10 +259,15 @@ struct ResponsesUsage {
     output_tokens_details: Option<i64>,
 }
 
+/// `cached_tokens`/`cache_write_tokens` are `Option`, not `i64`: a bare `{}` details object
+/// (no accountant#185/#187 case trips this yet, but matching Go's per-field presence check
+/// here keeps the Rust and Go `Present` bits from drifting apart the way they did before
+/// this struct tracked presence at all) must not assert either `Present` bit alongside a
+/// reported zero.
 #[derive(Default)]
 struct InputTokensDetails {
-    cached_tokens: i64,
-    cache_write_tokens: i64,
+    cached_tokens: Option<i64>,
+    cache_write_tokens: Option<i64>,
 }
 
 fn decode_responses_usage(raw: &Raw, u: &mut ResponsesUsage) -> R {
@@ -275,11 +280,9 @@ fn decode_responses_usage(raw: &Raw, u: &mut ResponsesUsage) -> R {
                 gojson::ptr_into(&mut u.input_tokens_details, v, |raw, d| {
                     for (k, v) in gojson::object(raw)?.unwrap_or_default() {
                         match k.as_str() {
-                            k if is(k, "cached_tokens") => {
-                                gojson::int_into(&mut d.cached_tokens, v)?
-                            }
+                            k if is(k, "cached_tokens") => d.cached_tokens = gojson::int(v)?,
                             k if is(k, "cache_write_tokens") => {
-                                gojson::int_into(&mut d.cache_write_tokens, v)?
+                                d.cache_write_tokens = gojson::int(v)?
                             }
                             _ => {}
                         }
@@ -328,16 +331,20 @@ impl ResponsesUsage {
             usage.present |= KIND_OUTPUT;
         }
         if let Some(d) = &self.input_tokens_details {
-            usage.input = usage
-                .input
-                .wrapping_sub(d.cached_tokens.wrapping_add(d.cache_write_tokens));
+            let cached = d.cached_tokens.unwrap_or(0);
+            let write = d.cache_write_tokens.unwrap_or(0);
+            usage.input = usage.input.wrapping_sub(cached.wrapping_add(write));
             if usage.input < 0 {
                 usage.input = 0;
             }
-            usage.cache_read = d.cached_tokens;
-            usage.present |= KIND_CACHE_READ;
-            usage.cache_write = d.cache_write_tokens;
-            usage.present |= KIND_CACHE_WRITE;
+            if let Some(cr) = d.cached_tokens {
+                usage.cache_read = cr;
+                usage.present |= KIND_CACHE_READ;
+            }
+            if let Some(cw) = d.cache_write_tokens {
+                usage.cache_write = cw;
+                usage.present |= KIND_CACHE_WRITE;
+            }
         }
         if let Some(r) = self.output_tokens_details {
             usage.reasoning = r;

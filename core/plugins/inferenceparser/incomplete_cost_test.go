@@ -39,8 +39,16 @@ func anthropicStreamCtx() *pipeline.Context {
 	return pctx
 }
 
+// output_tokens:0 is explicit, not omitted: several real Messages API message_start
+// events report it this way (see parse/inference's TestSplitTokens_AnthropicSSE_Beta),
+// and that is the shape the Output presence bit still cannot discriminate on — the key
+// IS on the wire, with the real tally still to come on message_delta. An omitted key is a
+// different, narrower shape accountant/host/usage.Parse now does correctly leave unset
+// (see cost/pricing/inference.go's outputUncounted and
+// parse/inference's TestPresentKinds_Anthropic_EventWithNeitherInputNorOutputKeyStaysUnasserted);
+// using it here would stop reproducing the bug this test exists to catch.
 const anthropicMessageStart = `{"type":"message_start","message":{"usage":` +
-	`{"input_tokens":1000,"cache_read_input_tokens":500}}}`
+	`{"input_tokens":1000,"cache_read_input_tokens":500,"output_tokens":0}}}`
 
 // TestTruncatedAnthropicStream_PublishesAFloorAndSaysSo is the bug 2 regression.
 func TestTruncatedAnthropicStream_PublishesAFloorAndSaysSo(t *testing.T) {
