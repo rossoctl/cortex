@@ -1,18 +1,24 @@
 package contextguru
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/tidwall/sjson"
 )
 
 // invokeResp runs OnResponse the way the pipeline framework does: with the plugin named as the
@@ -94,8 +100,8 @@ func expandPctx(t *testing.T, p *ContextGuru, host string, respBody []byte) *pip
 	if pipeline.GetState[cgThread](pctx, cgThreadStateKey) == nil {
 		t.Fatal("premise: OnRequest did not resolve a thread for this request")
 	}
-	if pipeline.GetState[expandSentBody](pctx, expandSentBodyStateKey) == nil {
-		t.Fatal("premise: OnRequest did not stash the sent body for the expand loop")
+	if len(pctx.Body) == 0 {
+		t.Fatal("premise: OnRequest left pctx.Body empty")
 	}
 	pctx.ResponseBody = respBody
 	return pctx
@@ -320,4 +326,312 @@ func TestRunExpandLoop_SummaryModeDoesNothing(t *testing.T) {
 	if string(pctx.ResponseBody) != string(original) {
 		t.Fatal("summary mode must never touch ResponseBody")
 	}
+}
+
+// TestRunExpandLoop_StripsClientAcceptEncoding_ResponseStaysPlainJSON is cortex#2530 item 1. The
+// follow-up round's headers are built from pctx.Headers -- the snapshot the listener took of the
+// client's ORIGINAL request headers BEFORE stripForUpstream ran on THAT request
+// (core/listener/forwardproxy/server.go); stripForUpstream never reaches this plugin's own,
+// separate follow-up round. Forwarding the client's own Accept-Encoding made Go's transport skip
+// its own decompression -- it only auto-decompresses gzip when it added Accept-Encoding itself --
+// so a gzip-capable upstream's reply reached runExpandLoop, and then the client, as raw gzip bytes
+// mislabeled as plain JSON.
+func TestRunExpandLoop_StripsClientAcceptEncoding_ResponseStaysPlainJSON(t *testing.T) {
+	final := anthropicTextResponse("done, here is the summary")
+	var sawAcceptEncoding string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAcceptEncoding = r.Header.Get("Accept-Encoding")
+		if strings.Contains(sawAcceptEncoding, "gzip") {
+			// A real upstream negotiating with whatever Accept-Encoding the request actually
+			// carries -- exactly what a caller-set header (instead of none, left to the
+			// transport) makes possible here.
+			w.Header().Set("Content-Encoding", "gzip")
+			gz := gzip.NewWriter(w)
+			_, _ = gz.Write(final)
+			_ = gz.Close()
+			return
+		}
+		_, _ = w.Write(final)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), anthropicExpandResponse("HASH1"))
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+	// The pre-strip snapshot a real client's own Accept-Encoding would still be sitting in.
+	pctx.Headers.Set("Accept-Encoding", "gzip, deflate, br")
+
+	act := invokeResp(p, pctx)
+	if act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	if sawAcceptEncoding == "" {
+		t.Fatal("premise: the follow-up round never reached the fake upstream")
+	}
+	if bytes.HasPrefix(pctx.ResponseBody, []byte{0x1f, 0x8b}) {
+		t.Fatalf("ResponseBody is raw gzip (starts % x), mislabeled as plain JSON", pctx.ResponseBody[:2])
+	}
+	if !json.Valid(pctx.ResponseBody) {
+		t.Fatalf("ResponseBody is not valid JSON: %s", pctx.ResponseBody)
+	}
+	if string(pctx.ResponseBody) != string(final) {
+		t.Fatalf("ResponseBody = %s, want the resolved round's answer %s", pctx.ResponseBody, final)
+	}
+}
+
+// anthropicExpandSSE is a minimal, well-formed Anthropic Messages event stream whose one content
+// block is a tool_use call to context_guru_expand for hashID, reconstructible by
+// expand.AggregateSSE exactly as a real streamed response would be.
+func anthropicExpandSSE(hashID, callID string) []byte {
+	// The arguments as a JSON string (input_json_delta.partial_json carries them escaped, exactly
+	// like Anthropic's real stream), built with encoding/json so the escaping is always correct.
+	argsJSON, _ := json.Marshal(map[string]string{"id": hashID})
+	deltaEvent, _ := json.Marshal(map[string]any{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "input_json_delta", "partial_json": string(argsJSON)},
+	})
+	events := []string{
+		`{"type":"message_start","message":{"id":"msg_1","role":"assistant"}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"` + callID + `","name":"` + expand.ToolName + `","input":{}}}`,
+		string(deltaEvent),
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+		`{"type":"message_stop"}`,
+	}
+	var b strings.Builder
+	for _, e := range events {
+		b.WriteString("data: " + e + "\n\n")
+	}
+	return []byte(b.String())
+}
+
+// TestRunExpandLoop_StreamingSSEDrivesAFollowUpRound is cortex#2530 item 2. Whenever a
+// WritesResponseBody plugin is in the chain (markerModeFull makes context-guru one), both
+// proxies buffer a text/event-stream response with a plain io.ReadAll -- they do not parse or
+// aggregate it -- so a streaming request's pctx.ResponseBody is still raw SSE text by the time
+// OnResponse runs. Before this fix, runExpandLoop handed that raw text to inband.Drive as
+// Turn.Msg with no Aggregate function, so ResponseCalls never found the tool_use inside it and
+// the loop silently ran zero follow-up requests. This pins that a streaming response's expand
+// call is now found and actually drives a follow-up round.
+func TestRunExpandLoop_StreamingSSEDrivesAFollowUpRound(t *testing.T) {
+	final := anthropicTextResponse("done, here is the summary")
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		_, _ = w.Write(final)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	sse := anthropicExpandSSE("HASH1", "tu1")
+	pctx := expandPctx(t, p, stripScheme(srv.URL), sse)
+	pctx.ResponseHeaders = http.Header{"Content-Type": {"text/event-stream"}}
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	act := invokeResp(p, pctx)
+	if act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	if atomic.LoadInt32(&requests) == 0 {
+		t.Fatal("the streamed response's expand call never drove a follow-up round")
+	}
+	if string(pctx.ResponseBody) != string(final) {
+		t.Fatalf("ResponseBody = %s, want the resolved round's answer %s", pctx.ResponseBody, final)
+	}
+}
+
+// TestExpandRoundTimeout_MatchesDefaultModelTimeout pins cortex#2530 item 3's fix: the per-round
+// budget is the same one the engine already gives a single LLM call (defaultModelTimeout), not a
+// second, shorter one invented for this loop.
+func TestExpandRoundTimeout_MatchesDefaultModelTimeout(t *testing.T) {
+	if expandRoundTimeout != defaultModelTimeout {
+		t.Fatalf("expandRoundTimeout = %v, want defaultModelTimeout (%v)", expandRoundTimeout, defaultModelTimeout)
+	}
+}
+
+// TestRunExpandLoop_SurvivesARoundSlowerThanTheOldFixedTimeout is cortex#2530 item 3's behavioral
+// regression test: a round that takes longer than the OLD fixed 5s budget -- a few hundred output
+// tokens alone can exceed it -- must still resolve, not bail at round 1 and leave the ORIGINAL,
+// unresolved tool_use in ResponseBody (the reviewer's own repro: "a 6s fake-upstream round leaves
+// ResponseBody equal to the ORIGINAL unresolved tool_use").
+func TestRunExpandLoop_SurvivesARoundSlowerThanTheOldFixedTimeout(t *testing.T) {
+	const oldFixedTimeout = 5 * time.Second
+	final := anthropicTextResponse("done, here is the summary")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(oldFixedTimeout + 1500*time.Millisecond)
+		_, _ = w.Write(final)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	original := anthropicExpandResponse("HASH1")
+	pctx := expandPctx(t, p, stripScheme(srv.URL), original)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	act := invokeResp(p, pctx)
+	if act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	if string(pctx.ResponseBody) == string(original) {
+		t.Fatal("a round slower than the old fixed 5s timeout left ResponseBody as the ORIGINAL, " +
+			"unresolved tool_use -- the round timed out and Drive bailed")
+	}
+	if string(pctx.ResponseBody) != string(final) {
+		t.Fatalf("ResponseBody = %s, want the resolved round's answer %s", pctx.ResponseBody, final)
+	}
+}
+
+// TestRunExpandLoop_BooksEveryRoundExactlyOnce is cortex#2530 item 4. It drives a genuine
+// two-round loop (round 0 held in pctx.ResponseBody already, round 1 sent and answered with
+// another, unrelated expand call, round 2 sent and answered plainly) and asserts on the ops
+// runExpandLoop itself reports: round 0 (which the listener's own RunResponseFrame pass can never
+// see again, once SetResponseBody below replaces pctx.ResponseBody) and round 1 (an interior
+// round, never the request's final body either) are each booked exactly once, with round 0's own
+// prefill-heavy usage intact. Round 2 -- whose bytes DO become the final pctx.ResponseBody, and so
+// run through inference-parser's own per-response booking in a real request -- must NOT be booked
+// here too, or it would be double-counted.
+func TestRunExpandLoop_BooksEveryRoundExactlyOnce(t *testing.T) {
+	round0 := anthropicExpandResponseWithUsage("HASH1", "tu0", 500, 20) // the heavy, full-prefill call
+	round1Reply := anthropicExpandResponseWithUsage("HASH1", "tu1", 60, 10)
+	round2Reply := anthropicTextResponseWithUsage("done, here is the summary", 65, 15)
+
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			_, _ = w.Write(round1Reply)
+			return
+		}
+		_, _ = w.Write(round2Reply)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), round0)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	act := invokeResp(p, pctx)
+	if act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	if atomic.LoadInt32(&calls) != 2 {
+		t.Fatalf("premise: the fake upstream saw %d calls, want 2 (round 1 and round 2)", calls)
+	}
+	if string(pctx.ResponseBody) != string(round2Reply) {
+		t.Fatalf("ResponseBody = %s, want round 2's reply %s", pctx.ResponseBody, round2Reply)
+	}
+
+	// Only the KindSpend ops this fix is about: OnRequest's own tool-injection rewrite op (the
+	// context_guru_expand tool declaration) is unrelated and expected alongside them.
+	var ops []accountant.Operation
+	for _, op := range pctx.ReportedOps() {
+		if op.Kind == accountant.KindSpend {
+			ops = append(ops, op)
+		}
+	}
+	if len(ops) != 2 {
+		t.Fatalf("reported KindSpend ops = %d, want exactly 2 (round 0 and round 1): %+v", len(ops), ops)
+	}
+	for _, op := range ops {
+		if op.Call == nil {
+			t.Fatalf("op = %+v, want a KindSpend op with a Call", op)
+		}
+	}
+	wantRound0 := accountant.CallUsage{Usage: accountant.Usage{Input: 500}, Output: 20}
+	wantRound1 := accountant.CallUsage{Usage: accountant.Usage{Input: 60}, Output: 10}
+	badRound2 := accountant.CallUsage{Usage: accountant.Usage{Input: 65}, Output: 15}
+	if ops[0].Call.Usage != wantRound0 {
+		t.Errorf("ops[0].Call.Usage = %+v, want round 0's %+v", ops[0].Call.Usage, wantRound0)
+	}
+	if ops[1].Call.Usage != wantRound1 {
+		t.Errorf("ops[1].Call.Usage = %+v, want round 1's %+v", ops[1].Call.Usage, wantRound1)
+	}
+	for _, op := range ops {
+		if op.Call.Usage == badRound2 {
+			t.Errorf("round 2 (the final ResponseBody) was booked here too -- double-counted: %+v", op.Call.Usage)
+		}
+	}
+}
+
+// anthropicExpandResponseWithUsage is anthropicExpandResponseRound with explicit, distinguishable
+// usage, for tests that must tell one round's booked op apart from another's.
+func anthropicExpandResponseWithUsage(hashID, callID string, input, output int) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
+		"content": []map[string]any{{
+			"type": "tool_use", "id": callID, "name": expand.ToolName, "input": map[string]any{"id": hashID},
+		}},
+		"stop_reason": "tool_use",
+		"usage":       map[string]any{"input_tokens": input, "output_tokens": output},
+	})
+	return b
+}
+
+// anthropicTextResponseWithUsage is anthropicTextResponse with explicit, distinguishable usage.
+func anthropicTextResponseWithUsage(text string, input, output int) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"id": "msg_2", "type": "message", "role": "assistant", "model": "claude-sonnet-5",
+		"content":     []map[string]any{{"type": "text", "text": text}},
+		"stop_reason": "end_turn",
+		"usage":       map[string]any{"input_tokens": input, "output_tokens": output},
+	})
+	return b
+}
+
+// TestRunExpandLoop_UsesTheCurrentBodyAfterAResend is cortex#2530 item 6. It reproduces the
+// reviewer's probe: run OnRequest, then simulate a resend the way tool deferral's Resend or
+// effort-offer's resendEffort does -- pctx.SetBody with a body carrying a distinguishing field,
+// WITHOUT OnRequest running again -- then run OnResponse against a tool_use answer. The follow-up
+// round's request body must carry the resent body's distinguishing field: before this fix,
+// runExpandLoop rebuilt the follow-up from a snapshot OnRequest took BEFORE the resend, so the
+// upstream saw the body it had just refused, all over again.
+func TestRunExpandLoop_UsesTheCurrentBodyAfterAResend(t *testing.T) {
+	final := anthropicTextResponse("done, here is the summary")
+	var sawResentField bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if gjsonHas(b, "resent_marker", "RESENT_AFTER_REFUSAL") {
+			sawResentField = true
+		}
+		_, _ = w.Write(final)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), anthropicExpandResponse("HASH1"))
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	// Simulate the resend: pctx.Body is replaced with a body OnRequest never saw, exactly as
+	// tool deferral's Resend / effort-offer's resendEffort do between OnRequest and OnResponse.
+	resent, err := sjson.SetBytes(append([]byte(nil), pctx.Body...), "resent_marker", "RESENT_AFTER_REFUSAL")
+	if err != nil {
+		t.Fatalf("sjson.SetBytes: %v", err)
+	}
+	if !pctx.SetBody(resent) {
+		t.Fatal("premise: the simulated resend's SetBody did not apply")
+	}
+
+	act := invokeResp(p, pctx)
+	if act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	if !sawResentField {
+		t.Fatal("the follow-up round's body did not carry the resent body's distinguishing field -- " +
+			"it was built from a stale, pre-resend snapshot")
+	}
+	if string(pctx.ResponseBody) != string(final) {
+		t.Fatalf("ResponseBody = %s, want the resolved round's answer %s", pctx.ResponseBody, final)
+	}
+}
+
+// gjsonHas reports whether body's string field at key equals want, without pulling gjson into
+// this test file's imports just for one field (the handful of other tests here use
+// encoding/json's own, less convenient API for the same kind of check).
+func gjsonHas(body []byte, key, want string) bool {
+	var m map[string]any
+	if json.Unmarshal(body, &m) != nil {
+		return false
+	}
+	v, _ := m[key].(string)
+	return v == want
 }

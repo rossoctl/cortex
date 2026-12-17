@@ -960,12 +960,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	}
 	out, changed, ops := reportResult(pctx, res, pre)
 	run, guide := res.Trace.Effort, res.Trace.EffortGuide
-	if p.markerModeFull {
-		// The EXACT bytes this plugin is about to send upstream, win or lose on SetBody below --
-		// OnResponse needs this body for inband.Turn.Body, not the one the client sent (see
-		// expandSentBody's doc comment).
-		pipeline.SetState(pctx, expandSentBodyStateKey, &expandSentBody{body: out})
-	}
+	// runExpandLoop (plugin_expand.go) no longer needs a snapshot of `out` taken here: it reads
+	// pctx.Body fresh at OnResponse time instead, which is `out` for a request no later plugin
+	// resent, and the resent bytes for one a Resender did (tool deferral's Resend, effort-offer's
+	// resendEffort) -- exactly the body that was ACTUALLY forwarded for the call OnResponse is
+	// answering (cortex#2530 item 6).
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's

@@ -11,7 +11,9 @@ import (
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
+	"github.com/rossoctl/cortex/core/llmclient"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/tidwall/gjson"
 )
@@ -223,6 +225,53 @@ func anthropicCall(body []byte, host, model string) (accountant.ModelCall, bool)
 			Output: u.Output,
 		},
 	}, true
+}
+
+// chatCall reads the billed usage of one Chat-Completions-shaped response
+// (prompt_tokens/completion_tokens) -- the dialect anthropicCall cannot read, since its own usage
+// block uses Anthropic's and the Responses API's shared field names (input_tokens/output_tokens)
+// instead. llmclient.ChatUsage is the one definition of that shape already in this package
+// (cgModel.Complete unmarshals a Chat Completions usage block into it); reused here rather than a
+// second, by-hand copy of its fields, for the expand loop's own round accounting (plugin_expand.go,
+// cortex#2530 item 4). ok is false when the body has no usage, so nothing is reported for a call
+// that billed nothing.
+func chatCall(body []byte, host, model string) (accountant.ModelCall, bool) {
+	var r struct {
+		Model string              `json:"model"`
+		Usage llmclient.ChatUsage `json:"usage"`
+	}
+	if json.Unmarshal(body, &r) != nil {
+		return accountant.ModelCall{}, false
+	}
+	u := r.Usage
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 {
+		return accountant.ModelCall{}, false
+	}
+	if r.Model != "" {
+		model = r.Model
+	}
+	cached := min(u.CachedTokens(), u.PromptTokens)
+	return accountant.ModelCall{
+		Host:  host,
+		Model: model,
+		Usage: accountant.CallUsage{
+			Usage:  accountant.Usage{Input: u.PromptTokens - cached, CacheRead: cached},
+			Output: u.CompletionTokens,
+		},
+	}, true
+}
+
+// usageForWire reads one response body's billed usage under the dialect wire names (schema.WireFor):
+// chatCall for Chat Completions (wire "openai"), anthropicCall for Anthropic and the Responses API
+// alike, since both of those use the same input_tokens/output_tokens field names. Used by the
+// expand loop's own round accounting (plugin_expand.go's bookExpandRounds, cortex#2530 item 4),
+// which -- unlike anthropicIncoming's own calls, always Anthropic -- can run on any dialect
+// dialectFor names.
+func usageForWire(wire string, body []byte, host, model string) (accountant.ModelCall, bool) {
+	if wire == schema.WireOpenAI {
+		return chatCall(body, host, model)
+	}
+	return anthropicCall(body, host, model)
 }
 
 // Stash bounds. The engine proxy stashes no body over 1.5 MB, which is about 375k tokens of
