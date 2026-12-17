@@ -202,9 +202,10 @@ pipeline:
   response body too (`marker_mode: full`), so wherever the YAML lists a
   `script` entry, Cortex moves it ahead of `context-guru` each time the config
   loads — named or the default slot, whatever position `cortex script install`
-  wrote or a hand edit left it in. A response reader that ran after
-  `context-guru` would see the response it already rewrote, not the one the
-  client received.
+  wrote or a hand edit left it in. The response pass runs the chain in
+  reverse, so a slot left after `context-guru` in the YAML would run its own
+  OnResponse *before* `context-guru`'s own — it would see the response exactly
+  as it came from upstream, not what `context-guru` rewrote it into.
 
 | Field | Default | Meaning |
 |---|---|---|

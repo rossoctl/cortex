@@ -44,8 +44,10 @@ func addScriptSlot(c *config.Config, local bool) {
 //
 // A chain that names no script entry gets it appended just before context-guru, if
 // the chain has one — context-guru may write the response body (marker_mode: full),
-// so a default-slot script placed after it would read the response context-guru
-// already rewrote instead of the one the client sent. (moveScriptSlotsBeforeContextGuru,
+// and the response pass runs the chain in reverse, so a default-slot script placed
+// after it in the forward order would run its own OnResponse BEFORE context-guru's
+// own, reading the response exactly as it came from upstream, not what context-guru
+// rewrote it into. (moveScriptSlotsBeforeContextGuru,
 // called right after this by addScriptSlot, also covers this case on its own; the
 // check here stays, since it is also what decides whether a slot that rewrites
 // responses — such as the moca-sandbox example — pushes the default slot ahead of it
