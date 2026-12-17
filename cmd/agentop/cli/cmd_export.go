@@ -439,6 +439,10 @@ type lineCounter struct {
 	lines int64
 	bytes int64
 	err   error
+	// progress, when not nil, is told the running counts after each write: how a streaming
+	// export reports itself while it runs. nil when nobody is watching (the content-free
+	// export, a test), and the counts are complete lines and bytes written so far.
+	progress func(lines, bytes int64)
 
 	// sawKind records whether the stream's FIRST COMPLETE RECORD carried a `kind` field, which
 	// is how this command tells a proxy that APPLIED --with-tool-calls from one that ignored it.
@@ -506,6 +510,9 @@ func (l *lineCounter) Write(p []byte) (int, error) {
 	}
 	if err != nil {
 		l.err = err
+	}
+	if l.progress != nil {
+		l.progress(l.lines, l.bytes)
 	}
 	return n, err
 }

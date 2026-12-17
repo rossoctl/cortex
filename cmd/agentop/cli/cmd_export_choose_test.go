@@ -207,3 +207,76 @@ func TestExportContent_ChooseAndListFlags(t *testing.T) {
 		}
 	}
 }
+
+// projectServer answers the session list, the labels and the export for the --project tests:
+// two sessions in /src/a (one with no model calls) and one in /src/b.
+func projectServer(t *testing.T) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sessions":
+			_, _ = w.Write([]byte(`{"sessions":[` +
+				`{"id":"s1","createdAt":"2026-11-28T14:02:00Z","updatedAt":"2026-11-28T15:02:00Z","eventCount":4,"active":false,"title":"first","projects":["/src/a"]},` +
+				`{"id":"s9","createdAt":"2026-11-27T10:00:00Z","updatedAt":"2026-11-27T10:10:00Z","eventCount":1,"active":false,"title":"empty","projects":["/src/a"]},` +
+				`{"id":"s2","createdAt":"2026-11-27T09:00:00Z","updatedAt":"2026-11-27T09:30:00Z","eventCount":2,"active":false,"title":"second","projects":["/src/b"]}]}`))
+		case "/v1/content-labels":
+			_, _ = w.Write([]byte(`{"markerCheck":true,"clientCheck":true,"sessions":{"s1":{"calls":3},"s9":{"calls":0},"s2":{"calls":1}}}`))
+		case "/v1/content-export":
+			mu.Lock()
+			asked = r.URL.Query()["session"]
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"cortex":{}}` + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string { mu.Lock(); defer mu.Unlock(); return asked }
+}
+
+// --project exports every session of the named project — as space on its row in --choose would —
+// and leaves out the rows that cannot be exported, saying so.
+func TestExportContent_Project(t *testing.T) {
+	srv, asked := projectServer(t)
+	out := filepath.Join(t.TempDir(), "p.jsonl")
+	var stdout, stderr bytes.Buffer
+	if code := runExportContent([]string{"--project", "/src/a", "--out", out, "--endpoint", srv.URL}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if got := asked(); len(got) != 1 || got[0] != "s1" {
+		t.Errorf("exported %v, want [s1]", got)
+	}
+	if e := stderr.String(); !strings.Contains(e, "1 of the project's sessions left out, not exportable (no model calls)") {
+		t.Errorf("stderr:\n%s", e)
+	}
+}
+
+// A --project that names nothing the archive holds lists what it holds, so the right spelling is
+// on the screen to copy; a project whose sessions are all unexportable says so instead.
+func TestExportContent_ProjectNoMatchAndAllBlocked(t *testing.T) {
+	srv, _ := projectServer(t)
+	var stdout, stderr bytes.Buffer
+	if code := runExportContent([]string{"--project", "/nope", "--endpoint", srv.URL}, &stdout, &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), `no project matches "/nope"`) ||
+		!strings.Contains(stderr.String(), "  /src/a\n") || !strings.Contains(stderr.String(), "  /src/b") {
+		t.Errorf("no match: exit %d:\n%s", code, stderr.String())
+	}
+	stderr.Reset()
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sessions":
+			_, _ = w.Write([]byte(`{"sessions":[{"id":"s0","createdAt":"2026-11-28T14:02:00Z","updatedAt":"2026-11-28T15:02:00Z","eventCount":4,"active":false,"projects":["/src/c"]}]}`))
+		case "/v1/content-labels":
+			_, _ = w.Write([]byte(`{"markerCheck":true,"clientCheck":true,"sessions":{"s0":{"calls":0}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(blocked.Close)
+	if code := runExportContent([]string{"--project", "/src/c", "--endpoint", blocked.URL}, &stdout, &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), "every session of /src/c is not exportable (no model calls)") {
+		t.Errorf("all blocked: exit %d:\n%s", code, stderr.String())
+	}
+}
