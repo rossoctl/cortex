@@ -75,7 +75,13 @@ func deferBodyWithMissingRef(t *testing.T) []byte {
 func deferPlugin(t *testing.T, host string) *ContextGuru {
 	t.Helper()
 	cfg, err := json.Marshal(map[string]any{"engine": map[string]any{
-		"preset":     "ultrahigh",
+		"preset": "ultrahigh",
+		// Pipeline pared down to toolfilter alone: these tests are about deferral, not about
+		// marker_mode: full (ultrahigh's own offloaders would make HasOffload true and so get
+		// this plugin to advertise + inject context_guru_expand, which would then also be
+		// resent/deferred and throw off this file's exact byte-length assertions on something
+		// deferral never touches).
+		"pipeline":   []string{"toolfilter"},
 		"components": map[string]any{"toolfilter": map[string]any{"defer": "auto", "always_defer": deferAlways}},
 	}})
 	if err != nil {

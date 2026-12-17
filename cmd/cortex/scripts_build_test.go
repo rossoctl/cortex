@@ -13,6 +13,23 @@ import (
 	"github.com/rossoctl/cortex/core/plugins"
 )
 
+// insertBeforeContextGuru adds entries to the outbound chain just before its
+// context-guru entry, if it has one, else at the end. context-guru may write the
+// response body (marker_mode: full), so a response-reading entry placed after it
+// would see the response it already rewrote instead of the one the client sent —
+// the shape a real YAML author must also avoid.
+func insertBeforeContextGuru(cfg *config.Config, extra ...config.PluginEntry) {
+	chain := cfg.Pipeline.Outbound.Plugins
+	at := len(chain)
+	for i, e := range chain {
+		if e.Name == "context-guru" {
+			at = i
+			break
+		}
+	}
+	cfg.Pipeline.Outbound.Plugins = append(chain[:at:at], append(extra, chain[at:]...)...)
+}
+
 // The shipped local config, with the script slot appended, builds whatever hooks
 // the dropped-in script declares. The slot sits after tool-prune, a request
 // writer, so a script that only reads responses must not count as a request reader.
@@ -84,7 +101,7 @@ func TestLocalChain_BuildsWithAResponseRewritingSlotAdded(t *testing.T) {
 		t.Fatal(err)
 	}
 	config.ApplyPreset(cfg)
-	cfg.Pipeline.Outbound.Plugins = append(cfg.Pipeline.Outbound.Plugins,
+	insertBeforeContextGuru(cfg,
 		config.PluginEntry{Name: "script", Config: []byte(`{"dir":"moca-sandbox","fail_closed":true}`)})
 	addScriptSlot(cfg, true)
 	pipe, err := plugins.BuildWithDeps(cfg.Pipeline.Outbound.Plugins,
@@ -125,7 +142,7 @@ func TestLocalChain_ADefaultSlotRewriterBeforeANamedReader(t *testing.T) {
 			t.Fatal(err)
 		}
 		config.ApplyPreset(cfg)
-		cfg.Pipeline.Outbound.Plugins = append(cfg.Pipeline.Outbound.Plugins, extra...)
+		insertBeforeContextGuru(cfg, extra...)
 		addScriptSlot(cfg, true)
 		return cfg
 	}
