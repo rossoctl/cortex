@@ -284,21 +284,24 @@ Flags:
 		countedDest = gz
 	}
 	counted := &lineCounter{w: countedDest}
-	if _, err := io.Copy(counted, body); err != nil {
+	// Only whole records reach the output: the bytes after the last newline wait for theirs.
+	// The proxy ends a failed walk between records, but this command's own timeout, or a
+	// connection broken on the way, can cut the stream anywhere.
+	whole := &wholeLines{w: counted}
+	if _, err := io.Copy(whole, body); err != nil {
 		fmt.Fprintf(stderr, "cortex export: %v\n", err)
 		// Which END broke decides what to say, and io.Copy's error alone does not tell
 		// them apart. A failed write is the local disk (--out to a small partition), and
 		// it can stop mid-line, so promising whole records there would be wrong twice:
-		// wrong cause, wrong guarantee. A failed read is the walk, which only ever ends
-		// the stream at a record boundary.
+		// wrong cause, wrong guarantee. A failed read leaves the part record still
+		// arriving held back, so what was written ends at a record boundary.
 		//
 		// The gzip writer is DELIBERATELY FLUSHED, NEVER CLOSED, here. Close writes the
 		// trailer that makes the stream pass its CRC check; closing it now would hand
 		// the consumer a file every tool reports as whole, off a copy that failed.
 		// Flush writes a sync-flush block and no trailer, so the file still reads as
-		// incomplete while holding every byte the copy wrote — and the walk only ever
-		// ends a stream between records, so what it holds ends at a record boundary:
-		// the same every-complete-record guarantee the plain path gives.
+		// incomplete while holding every byte the copy wrote, and those end at a record
+		// boundary: the same every-complete-record guarantee the plain path gives.
 		if counted.err != nil {
 			fmt.Fprintf(stderr, "  writing %s failed; it may end in a partial line\n", where)
 		} else if *gzipOut {
@@ -312,12 +315,23 @@ Flags:
 			// The macOS caveat is one clause, not the docs' paragraph: /usr/bin/gzip
 			// there reads in 64kB pieces and drops the last one off a stream without
 			// a trailer. A full inflate loses nothing; the docs say how.
-			fmt.Fprintf(stderr, "  the walk failed part-way; %s is incomplete; gzip -dc %s recovers the records before it (on macOS its gzip may drop the last 64kB)\n",
+			fmt.Fprintf(stderr, "  the export stopped part-way; %s is incomplete; gzip -dc %s recovers the records before it (on macOS its gzip may drop the last 64kB)\n",
 				where, shellArg(*out))
 		} else {
-			fmt.Fprintf(stderr, "  the walk failed part-way; %s holds every complete record before it\n", where)
+			fmt.Fprintf(stderr, "  the export stopped part-way; %s holds every complete record before it\n", where)
 		}
 		return 1
+	}
+	// A last record without its newline, on a stream that ended cleanly, is whole, and counted:
+	// lineCounter counts newlines, so it would leave that record out of the summary.
+	tail, err := whole.Close()
+	if err != nil {
+		fmt.Fprintf(stderr, "cortex export: %v\n", err)
+		fmt.Fprintf(stderr, "  writing %s failed; it may end in a partial line\n", where)
+		return 1
+	}
+	if tail {
+		counted.lines++
 	}
 	if gz != nil {
 		// The success path closes the gzip stream, which writes its trailer. A Close

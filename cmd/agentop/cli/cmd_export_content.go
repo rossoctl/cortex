@@ -376,14 +376,45 @@ Flags:
 		gz = gzip.NewWriter(dest)
 		dest = gz
 	}
+	// body → wholeLines → lineCounter → gzip → file: only whole lines reach the file, and the
+	// counter, and the progress line it feeds, count only what did.
 	counted := &lineCounter{w: dest, progress: newProgressPrinter(stderr).report}
-	if _, err := io.Copy(counted, body); err != nil {
+	lines := &wholeLines{w: counted}
+	if _, err := io.Copy(lines, body); err != nil {
 		fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
-		if gz != nil {
-			_ = gz.Flush() // no trailer: the file reads as incomplete, as `cortex export` leaves it
+		if counted.err != nil {
+			// The disk failed, not the export: what is on it may end anywhere.
+			fmt.Fprintf(stderr, "  writing %s failed; it is incomplete and may end in a part line\n", where)
+			return 1
 		}
-		fmt.Fprintf(stderr, "  the export failed part-way; %s holds every complete line before it\n", where)
+		// The part of a line still arriving is dropped, so the file ends on a whole line.
+		if gz != nil {
+			// FLUSHED, NEVER CLOSED, as `cortex export` does: Close writes the trailer that makes
+			// the stream pass its CRC check, and a short export that passes gzip -t cannot be told
+			// from a whole one once the exit code is gone. Flushed, every tool reports it
+			// incomplete, and gzip -dc still recovers the lines before the failure.
+			if ferr := gz.Flush(); ferr != nil {
+				fmt.Fprintf(stderr, "cortex export-content: %v\n  writing %s failed; it is incomplete\n", ferr, where)
+				return 1
+			}
+			// The count is what the file holds; a reader that drops the stream's tail (macOS's
+			// gzip, by up to 64kB) gets fewer, so the count is not promised for gzip -dc.
+			fmt.Fprintf(stderr, "  the export stopped part-way; %s is incomplete: it holds the %s complete lines before that point; gzip -dc %s recovers them (on macOS its gzip may drop the last 64kB)\n",
+				where, plainCount(counted.lines), shellArg(*out))
+			return 1
+		}
+		fmt.Fprintf(stderr, "  the export stopped part-way; %s holds the %s complete lines before it\n", where, plainCount(counted.lines))
 		return 1
+	}
+	// A last line without its newline, on a stream that ended cleanly, is whole, and counted:
+	// lineCounter counts newlines, so it would leave that line out of the summary.
+	tail, err := lines.Close()
+	if err != nil {
+		fmt.Fprintf(stderr, "cortex export-content: %v\n  writing %s failed; it is incomplete and may end in a part line\n", err, where)
+		return 1
+	}
+	if tail {
+		counted.lines++
 	}
 	if gz != nil {
 		if err := gz.Close(); err != nil {
