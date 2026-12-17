@@ -589,6 +589,129 @@ func anthropicTextResponseWithUsage(text string, input, output int) []byte {
 	return b
 }
 
+// anthropicSSEWithUsage builds a minimal, well-formed Anthropic Messages SSE event stream,
+// reconstructible by expand.AggregateSSE exactly as anthropicExpandSSE already is, carrying
+// explicit, distinguishable usage split the real Anthropic streaming way: message_start's own
+// usage carries the input-token figure, message_delta's usage carries the output-token figure.
+// content is the already-JSON-encoded body of the one content_block_start event -- a tool_use
+// call to context_guru_expand, or a plain text block -- so one builder covers both shapes this
+// package's own anthropicSSEUsage (plugin_expand.go) must read.
+func anthropicSSEWithUsage(contentBlock, deltaEvent string, stopReason string, input, output int) []byte {
+	events := []string{
+		fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-5","usage":{"input_tokens":%d}}}`, input),
+		contentBlock,
+		deltaEvent,
+		`{"type":"content_block_stop","index":0}`,
+		fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q},"usage":{"output_tokens":%d}}`, stopReason, output),
+		`{"type":"message_stop"}`,
+	}
+	var b strings.Builder
+	for _, e := range events {
+		b.WriteString("data: " + e + "\n\n")
+	}
+	return []byte(b.String())
+}
+
+// anthropicExpandSSEWithUsage is anthropicExpandSSE with explicit, distinguishable usage on the
+// message_start/message_delta events, for the streaming counterpart of
+// TestRunExpandLoop_BooksEveryRoundExactlyOnce.
+func anthropicExpandSSEWithUsage(hashID, callID string, input, output int) []byte {
+	argsJSON, _ := json.Marshal(map[string]string{"id": hashID})
+	deltaEvent, _ := json.Marshal(map[string]any{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "input_json_delta", "partial_json": string(argsJSON)},
+	})
+	contentBlock := `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"` +
+		callID + `","name":"` + expand.ToolName + `","input":{}}}`
+	return anthropicSSEWithUsage(contentBlock, string(deltaEvent), "tool_use", input, output)
+}
+
+// anthropicTextSSEWithUsage is the plain-text-answer counterpart of anthropicExpandSSEWithUsage:
+// no tool_use, a resolved final (or interior) round.
+func anthropicTextSSEWithUsage(text string, input, output int) []byte {
+	deltaEvent, _ := json.Marshal(map[string]any{
+		"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "text_delta", "text": text},
+	})
+	contentBlock := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`
+	return anthropicSSEWithUsage(contentBlock, string(deltaEvent), "end_turn", input, output)
+}
+
+// TestRunExpandLoop_BooksEveryRoundExactlyOnce_Streaming is cortex#2530 re-review item 1 (found
+// at e2168703a): bookExpandRounds parsed each round's raw bytes as plain JSON (usageForWire ->
+// anthropicCall), which always fails on a streamed round's SSE text -- json.Unmarshal never
+// succeeds on "event: .../data: ..." text -- so the fix that made it book round 0 plus every
+// interior round (item 4 of the FIRST review round) silently booked nothing at all once the
+// ORIGINAL request was itself streaming. This is the SSE counterpart of
+// TestRunExpandLoop_BooksEveryRoundExactlyOnce: same shape (round 0 + the interior round booked
+// here, the final round left to the listener's own RunResponseFrame pass over pctx.ResponseBody,
+// which can already read SSE), but every round is SSE-shaped -- the way a truly streaming
+// request's follow-up rounds actually come back, since the resent body still carries the
+// client's own "stream": true.
+func TestRunExpandLoop_BooksEveryRoundExactlyOnce_Streaming(t *testing.T) {
+	round0 := anthropicExpandSSEWithUsage("HASH1", "tu0", 500, 20) // the heavy, full-prefill call
+	round1Reply := anthropicExpandSSEWithUsage("HASH1", "tu1", 60, 10)
+	round2Reply := anthropicTextSSEWithUsage("done, here is the summary", 65, 15)
+
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			_, _ = w.Write(round1Reply)
+			return
+		}
+		_, _ = w.Write(round2Reply)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), round0)
+	pctx.ResponseHeaders = http.Header{"Content-Type": {"text/event-stream"}}
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	act := invokeResp(p, pctx)
+	if act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	if atomic.LoadInt32(&calls) != 2 {
+		t.Fatalf("premise: the fake upstream saw %d calls, want 2 (round 1 and round 2)", calls)
+	}
+	if string(pctx.ResponseBody) != string(round2Reply) {
+		t.Fatalf("ResponseBody = %s, want round 2's raw SSE reply %s", pctx.ResponseBody, round2Reply)
+	}
+
+	// Only the KindSpend ops this fix is about: OnRequest's own tool-injection rewrite op (the
+	// context_guru_expand tool declaration) is unrelated and expected alongside them.
+	var ops []accountant.Operation
+	for _, op := range pctx.ReportedOps() {
+		if op.Kind == accountant.KindSpend {
+			ops = append(ops, op)
+		}
+	}
+	if len(ops) != 2 {
+		t.Fatalf("reported KindSpend ops = %d, want exactly 2 (round 0 and round 1): %+v", len(ops), ops)
+	}
+	for _, op := range ops {
+		if op.Call == nil {
+			t.Fatalf("op = %+v, want a KindSpend op with a Call", op)
+		}
+	}
+	wantRound0 := accountant.CallUsage{Usage: accountant.Usage{Input: 500}, Output: 20}
+	wantRound1 := accountant.CallUsage{Usage: accountant.Usage{Input: 60}, Output: 10}
+	badRound2 := accountant.CallUsage{Usage: accountant.Usage{Input: 65}, Output: 15}
+	if ops[0].Call.Usage != wantRound0 {
+		t.Errorf("ops[0].Call.Usage = %+v, want round 0's %+v", ops[0].Call.Usage, wantRound0)
+	}
+	if ops[1].Call.Usage != wantRound1 {
+		t.Errorf("ops[1].Call.Usage = %+v, want round 1's %+v", ops[1].Call.Usage, wantRound1)
+	}
+	for _, op := range ops {
+		if op.Call.Usage == badRound2 {
+			t.Errorf("round 2 (the final ResponseBody) was booked here too -- double-counted: %+v", op.Call.Usage)
+		}
+	}
+}
+
 // TestRunExpandLoop_UsesTheCurrentBodyAfterAResend is cortex#2530 item 6. It reproduces the
 // reviewer's probe: run OnRequest, then simulate a resend the way tool deferral's Resend or
 // effort-offer's resendEffort does -- pctx.SetBody with a body carrying a distinguishing field,
@@ -645,4 +768,92 @@ func gjsonHas(body []byte, key, want string) bool {
 	}
 	v, _ := m[key].(string)
 	return v == want
+}
+
+// teardownStub is a bare, non-streaming plugin standing in for a chain member such as
+// inference-router or tool-prune (cortex#2530 re-review item 2): it declares no body access (so
+// pipeline.New's capability-ordering check never objects to its position) and just records
+// whether its own OnResponse ran. Placed ahead of context-guru in request/forward order, it runs
+// its own OnResponse AFTER context-guru's on the response pass's reverse walk -- exactly the
+// position the review's own probe uses, since RunResponse re-checks ctx.Err() right before
+// dispatching to it.
+type teardownStub struct {
+	ran atomic.Bool
+}
+
+func (s *teardownStub) Name() string { return "teardown-stub" }
+func (s *teardownStub) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{}
+}
+func (s *teardownStub) OnRequest(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (s *teardownStub) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	s.ran.Store(true)
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// TestRunExpandLoop_RespectsResponsePhaseDeadline is cortex#2530 re-review item 2 (found at
+// e2168703a). Before this fix, each expand round's deadline was context.WithTimeout(context.
+// Background(), expandRoundTimeout) -- detached from the ctx OnResponse actually receives, which
+// both proxies bind to httpx.TeardownTimeout (10s, via httpx.TeardownContext) before calling
+// RunResponse. pipeline.Pipeline.RunResponse re-checks that SAME ctx again, right before
+// dispatching to the NEXT plugin on the reverse response pass -- so an expand loop running even
+// slightly past ctx's own deadline tripped that check and denied the WHOLE response
+// ("pipeline.cancelled"), discarding context-guru's own ResponseBody along with it, on any chain
+// with a non-streaming plugin (teardownStub here) ahead of context-guru.
+//
+// expandMinRemainingBudget is widened here to a value far larger than the test's own ctx budget,
+// so the fix's bail-before-send path triggers deterministically -- no wall-clock race against the
+// real production default. The fake upstream below blocks on a channel that the test never
+// releases (only t.Cleanup does, after the server is told to close, so its handler can return and
+// Close stop waiting on it): if a regression ever makes expandSend try the round anyway instead
+// of bailing first, this test hangs until go test's own -timeout ends it, rather than quietly
+// passing by accident (CONTRIBUTING.md "Tests and time": "a hang is the failure").
+func TestRunExpandLoop_RespectsResponsePhaseDeadline(t *testing.T) {
+	oldBudget := expandMinRemainingBudget
+	// timing: widened far past the test's own near-instant ctx deadline below, so the fix's
+	// bail-before-send check fires deterministically instead of racing a real clock.
+	expandMinRemainingBudget = time.Hour
+	t.Cleanup(func() { expandMinRemainingBudget = oldBudget })
+
+	blocked := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-blocked // never released before Cleanup: a round must never reach this handler.
+	}))
+	t.Cleanup(srv.Close)
+	// Registered after srv.Close, so it runs FIRST (t.Cleanup is LIFO): the handler unblocks and
+	// returns before Close waits for outstanding requests to finish.
+	t.Cleanup(func() { close(blocked) })
+
+	p := configured(t, `{}`)
+	original := anthropicExpandResponse("HASH1")
+	pctx := expandPctx(t, p, stripScheme(srv.URL), original)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	stub := &teardownStub{}
+	pipe, err := pipeline.New([]pipeline.Plugin{stub, p})
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+
+	// timing: a near-instantly-expiring deadline standing in for httpx.TeardownContext's real
+	// ~10s, so the response phase's own ctx is already this tight by the time runExpandLoop reads
+	// it -- combined with the widened expandMinRemainingBudget above, no real sleep or
+	// elapsed-time assertion is needed anywhere in this test.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+
+	action := pipe.RunResponse(ctx, pctx)
+	if action.Type != pipeline.Continue {
+		t.Fatalf("RunResponse action = %+v, want Continue (a clean bail with round 0's body, "+
+			"not a pipeline-level reject)", action)
+	}
+	if !stub.ran.Load() {
+		t.Fatal("teardownStub.OnResponse never ran -- RunResponse rejected the whole response as cancelled")
+	}
+	if string(pctx.ResponseBody) != string(original) {
+		t.Fatalf("ResponseBody = %s, want the ORIGINAL unresolved tool_use %s -- "+
+			"the loop should have bailed on the response phase's own deadline instead of resolving", pctx.ResponseBody, original)
+	}
 }

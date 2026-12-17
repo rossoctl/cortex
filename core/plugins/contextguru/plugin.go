@@ -1112,8 +1112,13 @@ func reportResult(pctx *pipeline.Context, res apply.Result, pre []byte) (out []b
 // (markerModeFull): a model that called context_guru_expand gets its answer resolved and
 // spliced back in, same as the bifrost proxy's own round loop (now inband.Drive there too). A
 // summary-mode (or off) config reaches none of this -- see runExpandLoop, plugin_expand.go.
-func (p *ContextGuru) OnResponse(_ context.Context, pctx *pipeline.Context) pipeline.Action {
-	p.runExpandLoop(pctx)
+//
+// ctx is no longer discarded: both proxies bound it to the response phase's own deadline
+// (httpx.TeardownContext) before calling RunResponse, and runExpandLoop needs that real deadline
+// to bound its own rounds instead of running detached on context.Background() (cortex#2530
+// re-review item 2).
+func (p *ContextGuru) OnResponse(ctx context.Context, pctx *pipeline.Context) pipeline.Action {
+	p.runExpandLoop(ctx, pctx)
 	return pipeline.Action{Type: pipeline.Continue}
 }
 

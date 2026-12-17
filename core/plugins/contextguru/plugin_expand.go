@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
@@ -22,12 +23,15 @@ import (
 	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/tidwall/gjson"
 )
 
-// expandRoundTimeout bounds ONE upstream round of the in-band continuation loop (inband.Drive's
-// Send callback), independent of the request's own ambient deadline: the client is already
-// waiting on the response OnResponse is trying to answer, so a slow upstream round here must not
-// hang that response indefinitely.
+// expandRoundTimeout caps ONE upstream round of the in-band continuation loop (inband.Drive's
+// Send callback). It is a ceiling, not the round's actual budget: expandSend derives each
+// round's real deadline from the ctx OnResponse received (context.WithTimeout(ctx,
+// expandRoundTimeout)), so a round can never run longer than what is actually left on ctx either,
+// however large expandRoundTimeout itself is (cortex#2530 re-review item 2 -- see expandSend and
+// expandMinRemainingBudget).
 //
 // Equal to defaultModelTimeout (plugin.go), the budget this plugin already gives a single engine
 // LLM call (summarize/extract): a non-streaming expand round waits on the model's WHOLE answer --
@@ -43,6 +47,23 @@ import (
 // clock/seam rather than sleep out a real multi-second round) to exercise the bail path on a short,
 // deterministic deadline instead of a real one.
 var expandRoundTimeout = defaultModelTimeout
+
+// expandMinRemainingBudget is the least time OnResponse's own ctx must still have left before
+// expandSend will even start another round. ctx is bounded by the response phase's own deadline
+// (both proxies hand RunResponse a context.Context from httpx.TeardownContext, ~10s) -- trying a
+// round with too little of that left risks OnResponse returning so close to ctx's actual deadline
+// that the pipeline's own per-plugin check (pipeline.Pipeline.RunResponse: "if ctx.Err() != nil ...
+// Deny(\"pipeline.cancelled\", ...)") finds ctx already expired for the NEXT plugin in the
+// (reverse) response chain and rejects the WHOLE response, discarding whatever pctx.ResponseBody
+// this loop had already produced -- round 0's original tool_use, or an already-resolved
+// intermediate round (cortex#2530 re-review item 2). Bailing here instead, before even trying,
+// leaves pctx.ResponseBody as that last-good round and leaves slack on ctx for the rest of the
+// response pass to run normally.
+//
+// A var, not a const, for the same reason as expandRoundTimeout: a test can widen it past a short
+// test ctx's own tiny budget to force the bail-before-send path deterministically, instead of
+// racing a real clock.
+var expandMinRemainingBudget = time.Second
 
 // markerModeFullFor reports whether pipe can mint a `<<cg:HASH>>` marker at all
 // (components.Pipeline.HasOffload): a pipeline with no offloader can never produce one, so
@@ -94,7 +115,13 @@ func (p *ContextGuru) injectExpandTool(wire string, provider bschemas.ModelProvi
 // empty response, or no thread/request-body state (OnRequest returned before reaching the state
 // it sets, which is exactly when the checks it shares with OnFinish also return early --
 // self_call, not gated, bypassed, observing, or no session identity).
-func (p *ContextGuru) runExpandLoop(pctx *pipeline.Context) {
+//
+// ctx is OnResponse's own ctx, not context.Background(): both proxies bound it to the response
+// phase's own deadline (httpx.TeardownContext) before calling RunResponse, so threading it all
+// the way into expandSend is what lets a round actually respect that deadline -- and what stops
+// the rounds outright on a client that hangs up, since that cancels this same ctx (cortex#2530
+// re-review item 2).
+func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context) {
 	if !p.markerModeFull || p.selfCall(pctx) || !p.actsOn(pctx) || len(pctx.ResponseBody) == 0 {
 		return
 	}
@@ -143,7 +170,7 @@ func (p *ContextGuru) runExpandLoop(pctx *pipeline.Context) {
 			Session:  th.session,
 			ThreadID: th.id,
 		},
-		Send: p.expandSend(pctx, provider, &rounds),
+		Send: p.expandSend(ctx, pctx, provider, &rounds),
 		// Aggregate turns each LATER round's raw Send response into the message Answer reads, the
 		// same way round 0's Msg was built just above. Raw IS the message when the round was not
 		// itself an event stream (the common case: a follow-up round's own body carries whatever
@@ -177,7 +204,7 @@ func (p *ContextGuru) runExpandLoop(pctx *pipeline.Context) {
 		// SetResponseBody below will have already replaced pctx.ResponseBody with the LAST round's
 		// bytes, so inference-parser's own per-response booking will only ever see that round, not
 		// round 0 or any round in between (cortex#2530 item 4).
-		p.bookExpandRounds(pctx, wire, round0, rounds)
+		p.bookExpandRounds(pctx, wire, isSSE, round0, rounds)
 		pctx.SetResponseBody(result.Body)
 	}
 }
@@ -202,11 +229,22 @@ func (p *ContextGuru) runExpandLoop(pctx *pipeline.Context) {
 // recovered here either -- Drive already treats that round as the end of the loop (a Send error
 // is a bail), and nothing downstream of this plugin ever sees that round's response to read usage
 // from.
-func (p *ContextGuru) bookExpandRounds(pctx *pipeline.Context, wire string, round0 []byte, rounds [][]byte) {
+//
+// isSSE is the SAME Content-Type-based detection runExpandLoop already used to decide whether to
+// run round0 through expand.AggregateSSE: every round of one streamed request comes back as SSE
+// text, not plain JSON, because the follow-up body this loop resends still carries whatever
+// "stream" the client's original request asked for (cortex#2530 re-review item 1). usageForWire's
+// json.Unmarshal always fails on that text, silently booking nothing; isSSE routes every round's
+// body through sseUsageForWire instead, which reads usage out of the event stream itself.
+func (p *ContextGuru) bookExpandRounds(pctx *pipeline.Context, wire string, isSSE bool, round0 []byte, rounds [][]byte) {
 	host, model := pctx.Host, modelFromBody(pctx.Body)
 	report := pctx.OpReporter()
+	usage := usageForWire
+	if isSSE {
+		usage = sseUsageForWire
+	}
 	book := func(body []byte) {
-		call, ok := usageForWire(wire, body, host, model)
+		call, ok := usage(wire, body, host, model)
 		if !ok {
 			return
 		}
@@ -223,12 +261,96 @@ func (p *ContextGuru) bookExpandRounds(pctx *pipeline.Context, wire string, roun
 	}
 }
 
+// sseUsageForWire is usageForWire's counterpart for a round whose raw bytes are a buffered SSE
+// event stream instead of a plain JSON body (cortex#2530 re-review item 1). Chat Completions and
+// the Responses API both carry their usage inside what expand.AggregateSSE already reconstructs --
+// aggregateChatSSE copies the stream's own trailing "usage" chunk into its output verbatim, and
+// aggregateResponsesSSE's output IS the terminal response.completed event's full response object,
+// usage included -- so those two dialects are read with usageForWire's own non-streaming parser
+// applied to that reconstruction, rather than a second, independent SSE walk. Anthropic's stream
+// is the one case AggregateSSE does not carry usage through (aggregateAnthropicSSE drops it; it
+// was never asked to keep it, since Answer/ResponseCalls never need it), so anthropicSSEUsage
+// below reads it directly off the event stream instead.
+func sseUsageForWire(wire string, raw []byte, host, model string) (accountant.ModelCall, bool) {
+	if wire == schema.WireAnthropic {
+		return anthropicSSEUsage(raw, host, model)
+	}
+	agg, ok := expand.AggregateSSE(wire, raw)
+	if !ok {
+		return accountant.ModelCall{}, false
+	}
+	return usageForWire(wire, agg, host, model)
+}
+
+// anthropicSSEUsage reads one Anthropic Messages round's billed usage straight from its buffered
+// SSE event stream, with schema.SSEData -- the one data-line splitter this package already relies
+// on through expand.AggregateSSE -- rather than a second, independent one. message_start.message
+// .usage already carries the round's final input-token figure; each message_delta.usage carries
+// the running output-token figure, so the LAST one seen (the one right before message_stop) is
+// the round's actual output count. ok is false when no message_start was ever seen, or its usage
+// was entirely empty: the same "billed nothing, so report nothing" rule anthropicCall applies to
+// a non-streaming body.
+func anthropicSSEUsage(raw []byte, host, model string) (accountant.ModelCall, bool) {
+	var input, cacheRead, cacheWrite, cacheWrite1h, output int
+	msgModel, saw := "", false
+	schema.SSEData(raw, func(d []byte) bool {
+		ev := gjson.ParseBytes(d)
+		switch ev.Get("type").String() {
+		case "message_start":
+			saw = true
+			msg := ev.Get("message")
+			msgModel = msg.Get("model").String()
+			mu := msg.Get("usage")
+			input = int(mu.Get("input_tokens").Int())
+			cacheRead = int(mu.Get("cache_read_input_tokens").Int())
+			cacheWrite = int(mu.Get("cache_creation_input_tokens").Int())
+			cacheWrite1h = int(mu.Get("cache_creation.ephemeral_1h_input_tokens").Int())
+			output = int(mu.Get("output_tokens").Int())
+		case "message_delta":
+			if du := ev.Get("usage"); du.Exists() {
+				output = int(du.Get("output_tokens").Int())
+			}
+		}
+		return true
+	})
+	if !saw || (input == 0 && cacheRead == 0 && cacheWrite == 0 && output == 0) {
+		return accountant.ModelCall{}, false
+	}
+	if msgModel != "" {
+		model = msgModel
+	}
+	return accountant.ModelCall{
+		Host:  host,
+		Model: model,
+		Usage: accountant.CallUsage{
+			Usage: accountant.Usage{
+				Input:        input,
+				CacheRead:    cacheRead,
+				CacheWrite:   cacheWrite,
+				CacheWrite1h: min(cacheWrite1h, cacheWrite),
+			},
+			Output: output,
+		},
+	}, true
+}
+
 // expandSend returns inband.DriveRequest.Send for one OnResponse call: it resends a follow-up
 // request body on the caller's OWN held credential (p.holds / incoming_anthropic.go -- the same
 // hold the Anthropic incoming model and the keep-alive ping use) and returns the raw response
-// bytes. Each round gets its own deadline (expandRoundTimeout), detached from ctx: the caller
-// (runExpandLoop) runs synchronously inside OnResponse, so there is no request context left to
-// inherit a useful deadline from by the time this runs.
+// bytes.
+//
+// ctx is OnResponse's own ctx (runExpandLoop's parameter, threaded all the way down), not
+// context.Background(): both proxies bound it to the response phase's own deadline
+// (httpx.TeardownContext, ~10s) before calling RunResponse, and the pipeline re-checks that same
+// ctx right before dispatching to the NEXT plugin on the response pass's reverse walk
+// (pipeline.Pipeline.RunResponse). Each round's own deadline is still expandRoundTimeout, but now
+// derived FROM ctx (context.WithTimeout(ctx, expandRoundTimeout)) rather than from
+// context.Background(): a round can never outrun whatever is actually left on ctx, and a client
+// that hangs up (cancelling ctx) now stops the rounds too, instead of the loop running on
+// detached from both (cortex#2530 re-review item 2). Before even starting a round, this also
+// checks expandMinRemainingBudget against ctx's own deadline and declines (an ordinary Send
+// error, same as any other failed round) rather than starting a round it already knows cannot
+// finish with enough of ctx's budget left afterward for the rest of the response pass to run.
 //
 // rounds collects the raw bytes of every round this closure actually sends a response for, in
 // order, for runExpandLoop's own accounting pass (bookExpandRounds). This no longer books usage
@@ -242,15 +364,18 @@ func (p *ContextGuru) bookExpandRounds(pctx *pipeline.Context, wire string, roun
 // Do returning dispatch.ErrNotHeld, or any other error, is an ordinary failed Send: inband.Drive
 // already reads that as its own bail (DriveRequest.Send's doc comment), so this never panics and
 // never errors the request.
-func (p *ContextGuru) expandSend(pctx *pipeline.Context, provider bschemas.ModelProvider, rounds *[][]byte) func(body []byte) ([]byte, error) {
+func (p *ContextGuru) expandSend(ctx context.Context, pctx *pipeline.Context, provider bschemas.ModelProvider, rounds *[][]byte) func(body []byte) ([]byte, error) {
 	ref := p.holds.hold(pctx)
 	d := p.holds.d
 	header := nonAuthHeaders(pctx.Headers)
 	path := pctx.Path
 	return func(body []byte) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), expandRoundTimeout)
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < expandMinRemainingBudget {
+			return nil, fmt.Errorf("context-guru expand: less than %s left on the response deadline, not starting another round", expandMinRemainingBudget)
+		}
+		roundCtx, cancel := context.WithTimeout(ctx, expandRoundTimeout)
 		defer cancel()
-		resp, err := d.Do(ctx, dispatch.Request{
+		resp, err := d.Do(roundCtx, dispatch.Request{
 			Purpose:  "contextguru.expand",
 			Ref:      ref,
 			Provider: provider,
