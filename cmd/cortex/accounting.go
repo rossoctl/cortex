@@ -86,6 +86,18 @@ func metricsPushEnv(name string) string {
 	return os.Getenv(name)
 }
 
+// eventsEnv is the environment the events block resolves against: os.Getenv, except that
+// portable mode ignores the EVENTS* variables. The same guard as metricsPushEnv, and for the
+// same reason: the generated portable config says `events: enabled: false`, and Resolve applies
+// the environment AFTER the file, so an EVENTS_URL left in a shell rc for an install would turn
+// the export on for a run that was told it writes one directory you can delete.
+func eventsEnv(name string) string {
+	if portableMode && strings.HasPrefix(name, "EVENTS") {
+		return ""
+	}
+	return os.Getenv(name)
+}
+
 // startEventsExport starts the structural-events export from c's events block, with the EVENTS_*
 // environment applied, and returns the events.Emitter and the function that flushes and stops the
 // export. Both are nil / a no-op when nothing is exported: no URL, disabled, or a block
@@ -105,7 +117,7 @@ func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context)
 			idPath = filepath.Join(dir, machineIDFile)
 		}
 	}
-	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(os.Getenv), version, idPath)
+	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(eventsEnv), version, idPath)
 	// The YAML block was already validated by config.Load, so a refusal here comes from the
 	// EVENTS_* environment or the hash key file: runtime input, so a WARN and no export, never a
 	// failed start.

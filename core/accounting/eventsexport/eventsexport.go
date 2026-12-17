@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,7 +77,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 		// The error can quote the key id but never the key bytes.
 		return nil, noop, fmt.Errorf("events export: %w", err)
 	}
-	producer, err := events.NewProducer(push.MachineID(machineIDPath), ProducerKind, version)
+	producer, err := events.NewProducer(push.MachineID(machineIDPath), ProducerKind, normalizeVersion(version))
 	if err != nil {
 		return nil, noop, fmt.Errorf("events export: %w", err)
 	}
@@ -101,6 +102,56 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 		return lp.Shutdown(ctx)
 	}
 	return emitter, shutdown, nil
+}
+
+// producerVersionPattern is accountant/events' own producerVersionPattern (events/producer.go),
+// restated here so normalizeVersion can tell a real semver string from a build that is not one,
+// without exporting the pattern from accountant for one regexp.
+var producerVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+([-.][0-9A-Za-z.]{1,16})?$`)
+
+// normalizeVersion maps v -- cmd/cortex's main.version -- to a string events.NewProducer accepts
+// (the client.version format, docs/events/events.md §6.3): three dot-separated numbers, with an
+// optional one-part suffix of up to 16 [0-9A-Za-z.] characters.
+//
+// main.version is never that shape on its own. A release tag is "v0.11.0" or "v0.12.0-rc.1" (the
+// leading "v" refused); a rolling build is "main-<sha7>"; the default build is "dev". Without this,
+// Start's call to NewProducer fails in EVERY build cortex ships (clawgenti on #2526), and the
+// export never starts.
+//
+// A release tag keeps its real version, with only the "v" stripped, so a release's events carry
+// its actual semver. Anything else -- a rolling build, "dev", a version flag nobody expects to be
+// semver -- becomes a synthetic "0.0.0-<sanitized>": invalid characters (most importantly "-",
+// which the suffix's character class excludes) become ".", and the result is capped at 16 runes, so
+// a build string still reaches the schema instead of failing it.
+func normalizeVersion(v string) string {
+	v = strings.TrimPrefix(v, "v")
+	if producerVersionPattern.MatchString(v) {
+		return v
+	}
+	suffix := sanitizeVersionSuffix(v)
+	if suffix == "" {
+		return "0.0.0"
+	}
+	return "0.0.0-" + suffix
+}
+
+// sanitizeVersionSuffix is v with every character outside [0-9A-Za-z.] replaced by ".", capped at
+// 16 runes (producerVersionPattern's suffix limit), with leading and trailing "." trimmed.
+func sanitizeVersionSuffix(v string) string {
+	var b strings.Builder
+	for _, r := range v {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('.')
+		}
+	}
+	s := strings.Trim(b.String(), ".")
+	if len(s) > 16 {
+		s = strings.Trim(s[:16], ".")
+	}
+	return s
 }
 
 // minHashKeyLen is the shortest hash key Start accepts, the same floor accountant/events NewHasher

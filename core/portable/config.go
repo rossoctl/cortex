@@ -99,6 +99,7 @@ var MandatoryKeys = []string{
 	"stats.address",
 	// Sends something unintended if omitted.
 	"metrics_push.enabled",
+	"events.enabled",
 }
 
 // ConfigYAML is the config a portable run writes into its directory.
@@ -228,6 +229,11 @@ memory:
 # delete, and a periodic push to a central collector is not something that promise
 # covers. Set enabled: true and restart if you want to send it.
 metrics_push:
+  enabled: false
+# OFF, for the same reason as metrics_push above: a portable run was told it writes one
+# directory you can delete, and sending structural events to a collector is not something that
+# promise covers. Set enabled: true and restart if you want to send them.
+events:
   enabled: false
 pipeline:
   outbound:

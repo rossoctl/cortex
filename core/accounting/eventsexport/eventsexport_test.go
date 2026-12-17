@@ -51,7 +51,6 @@ func TestStart_FailsOpen(t *testing.T) {
 		{"no hash key file", config.EventsConfig{URL: "https://c.example", HashKeyID: "k1"}, "1.2.3"},
 		{"missing hash key file", config.EventsConfig{URL: "https://c.example", HashKeyFile: filepath.Join(t.TempDir(), "nope"), HashKeyID: "k1"}, "1.2.3"},
 		{"short hash key", config.EventsConfig{URL: "https://c.example", HashKeyFile: writeKey(t, 16), HashKeyID: "k1"}, "1.2.3"},
-		{"bad version", config.EventsConfig{URL: "https://c.example", HashKeyFile: goodKey, HashKeyID: "k1"}, "dev"},
 	} {
 		em, shutdown, err := Start(c.cfg, c.ver, "")
 		if err == nil || em != nil {
@@ -108,6 +107,50 @@ func TestLoadHashKey(t *testing.T) {
 	}
 	if _, err := loadHashKey(""); err == nil {
 		t.Error("empty path was accepted")
+	}
+}
+
+// normalizeVersion must accept every shape cmd/cortex's main.version actually takes (clawgenti on
+// #2526): a release tag, a rolling build's "main-<sha7>", and the "dev" default. A release tag
+// keeps its real version with only the leading "v" stripped; anything else gets a synthetic
+// 0.0.0-prefixed version, since the schema has no room for a build identifier on its own.
+func TestNormalizeVersion(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"v0.11.0", "0.11.0"},
+		{"v0.12.0-rc.1", "0.12.0-rc.1"},
+		{"main-4875236", "0.0.0-main.4875236"},
+		{"dev", "0.0.0-dev"},
+		{"1.2.3", "1.2.3"},
+		{"", "0.0.0"},
+	} {
+		if got := normalizeVersion(c.in); got != c.want {
+			t.Errorf("normalizeVersion(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if !producerVersionPattern.MatchString(normalizeVersion(c.in)) {
+			t.Errorf("normalizeVersion(%q) = %q, does not match the schema's own pattern", c.in, normalizeVersion(c.in))
+		}
+	}
+}
+
+// Start builds a real Emitter for every main.version shape cmd/cortex ships: a release tag, a
+// rolling build and the "dev" default all normalize to something events.NewProducer accepts.
+func TestStart_AcceptsRealVersionShapes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	for _, ver := range []string{"v0.11.0", "v0.12.0-rc.1", "main-4875236", "dev"} {
+		em, shutdown, err := Start(config.EventsConfig{
+			URL:         srv.URL,
+			HashKeyFile: writeKey(t, 32),
+			HashKeyID:   "k1",
+		}, ver, "")
+		if err != nil || em == nil {
+			t.Errorf("version %q: Start = %v, %v, want an emitter and no error", ver, em, err)
+		}
+		if err := shutdown(context.Background()); err != nil {
+			t.Errorf("version %q: shutdown = %v", ver, err)
+		}
 	}
 }
 
