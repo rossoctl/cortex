@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/accounting/eventsexport"
 	"github.com/rossoctl/cortex/core/accounting/push"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/cost/pricing"
@@ -82,4 +84,46 @@ func metricsPushEnv(name string) string {
 		return ""
 	}
 	return os.Getenv(name)
+}
+
+// eventsEnv is the environment the events block resolves against: os.Getenv, except that
+// portable mode ignores the EVENTS* variables. The same guard as metricsPushEnv, and for the
+// same reason: the generated portable config says `events: enabled: false`, and Resolve applies
+// the environment AFTER the file, so an EVENTS_URL left in a shell rc for an install would turn
+// the export on for a run that was told it writes one directory you can delete.
+func eventsEnv(name string) string {
+	if portableMode && strings.HasPrefix(name, "EVENTS") {
+		return ""
+	}
+	return os.Getenv(name)
+}
+
+// startEventsExport starts the structural-events export from c's events block, with the EVENTS_*
+// environment applied, and returns the events.Emitter and the function that flushes and stops the
+// export. Both are nil / a no-op when nothing is exported: no URL, disabled, or a block
+// eventsexport.Start refuses — the export fails open, so a bad block costs the events, not the
+// process.
+//
+// The export reuses the SAME machine id the metrics push keeps (~/.cortex/machine-id on a local
+// install, per process in a cluster), so one process is one service.instance.id across both the
+// metrics and the events signal.
+//
+// Sub-plan A: the Emitter is constructed and its shutdown is wired, but no code emits a real event
+// through it yet. Later sub-plans hand the Emitter to the request and keep-alive paths.
+func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context) error) {
+	idPath := ""
+	if localInstall {
+		if dir, err := defaultCortexDir(); err == nil {
+			idPath = filepath.Join(dir, machineIDFile)
+		}
+	}
+	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(eventsEnv), version, idPath)
+	// The YAML block was already validated by config.Load, so a refusal here comes from the
+	// EVENTS_* environment or the hash key file: runtime input, so a WARN and no export, never a
+	// failed start.
+	if err != nil {
+		slog.Warn("events export off — the events block was refused", "error", err)
+		return nil, func(context.Context) error { return nil }
+	}
+	return emitter, shutdown
 }

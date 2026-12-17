@@ -3,6 +3,7 @@ module github.com/rossoctl/cortex/cmd/cortex
 go 1.26.10
 
 require (
+	github.com/rossoctl/accountant/events v0.22.0
 	github.com/rossoctl/cortex/cmd/agentop v0.0.0
 	github.com/rossoctl/cortex/core v0.0.0
 	github.com/rossoctl/cortex/core/storage/redis v0.0.0
@@ -137,7 +138,6 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/rossoctl/accountant v0.22.0 // indirect
-	github.com/rossoctl/accountant/events v0.22.0 // indirect
 	github.com/rossoctl/accountant/host v0.22.0 // indirect
 	github.com/rossoctl/accountant/metrics v0.22.0 // indirect
 	github.com/rossoctl/context-guru v0.7.20 // indirect
@@ -179,11 +179,13 @@ require (
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.23.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk v1.48.0 // indirect
+	go.opentelemetry.io/otel/sdk/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect

@@ -12,6 +12,7 @@ require (
 	github.com/maximhq/bifrost/core v1.7.15
 	github.com/open-policy-agent/opa v1.23.2
 	github.com/rossoctl/accountant v0.22.0
+	github.com/rossoctl/accountant/events v0.22.0
 	github.com/rossoctl/accountant/host v0.22.0
 	github.com/rossoctl/accountant/metrics v0.22.0
 	github.com/rossoctl/context-guru v0.7.20
@@ -20,10 +21,12 @@ require (
 	github.com/tidwall/sjson v1.2.12
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	go.opentelemetry.io/otel v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.23.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
+	go.opentelemetry.io/otel/sdk/log v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	golang.org/x/net v0.65.0
@@ -36,9 +39,9 @@ require (
 )
 
 require (
+	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
-	github.com/rossoctl/accountant/events v0.22.0 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 )
