@@ -804,6 +804,15 @@ func TestBuiltinConfig_PushesToTheCentralCollector(t *testing.T) {
 	}
 }
 
+// The built-in config's events.url is builtinEventsURL, not a second copy of the same literal: a
+// future edit to one would otherwise silently stop matching the other.
+func TestBuiltinConfig_EventsURLMatchesConstant(t *testing.T) {
+	dir := t.TempDir()
+	if !strings.Contains(builtinConfigYAML(dir, filepath.Join(dir, "ca")), "\n  url: "+builtinEventsURL+"\n") {
+		t.Errorf("the built-in config does not name builtinEventsURL (%s)", builtinEventsURL)
+	}
+}
+
 // --metrics-push=off writes the same built-in config with only the push turned off; on, and no
 // flag, write it as before. An existing config is kept, whatever the flag says.
 func TestWriteLocalConfig_MetricsPushSetting(t *testing.T) {

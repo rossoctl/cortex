@@ -336,18 +336,21 @@ metrics_push:
 # ping (accountant#85), over OTLP/HTTP, to the same collector as metrics_push.
 # Unlike metrics_push, the collector here requires a bearer token: with no
 # token below (or EVENTS_TOKEN), the collector refuses every record and
-# nothing is exported — this is not a case of "works without one".
+# nothing is exported — this is not a case of "works without one". Off by
+# default for that reason: set enabled: true and add a token (or EVENTS_TOKEN)
+# to turn it on.
 #
 # hash_key_file has no default: every identifier in an event is a keyed hash
 # (accountant/events §5), and the key is never in this file. The proxy
 # generates one at the path below the first time it starts and finds the
-# file missing (0600, 32+ random bytes), and never touches an existing one;
-# a key that already exists elsewhere can be pointed to directly.
+# file missing (0600, 32+ random bytes, hex-encoded), and never touches an
+# existing one; a key that already exists elsewhere can be pointed to
+# directly.
 #
 # Restart-only, not hot-reloaded, same as metrics_push above.
 events:
-  enabled: true
-  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/events
+  enabled: false
+  url: ` + builtinEventsURL + `
   # token: ""                  # or EVENTS_TOKEN; sent as Authorization: Bearer
   hash_key_file: ` + yamlSingleQuoted(filepath.Join(cortexDir, "events-hash.key")) + `
   hash_key_id: default

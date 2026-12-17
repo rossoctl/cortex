@@ -43,14 +43,20 @@ func (h *Host) EventRequestFacts(pctx *pipeline.Context) (facts RequestFacts, re
 		return RequestFacts{}, accountant.Result{}, false, false
 	}
 	result, computed = h.Compute(pctx)
-	return RequestFacts{
-		Meta:       p.meta,
-		Thread:     p.accThread,
-		Forwarded:  p.fwdBody,
-		ForwardBP:  p.fwdBPs,
-		Facts:      p.facts,
-		ThreadTurn: p.threadTurn,
-	}, result, computed, true
+	facts = RequestFacts{Meta: p.meta, ThreadTurn: p.threadTurn}
+	// accThread/fwdBody/fwdBPs/facts are the record goroutine's own EndRequest arguments
+	// (pending's doc comment): it writes them before closing done. Compute's own skip.Reason
+	// paths can return before that wait ever runs (a status-500 request, an unplaced deferral, a
+	// resend), so reading them without this check races the still-running goroutine.
+	select {
+	case <-p.done:
+		facts.Thread = p.accThread
+		facts.Forwarded = p.fwdBody
+		facts.ForwardBP = p.fwdBPs
+		facts.Facts = p.facts
+	default:
+	}
+	return facts, result, computed, true
 }
 
 // engineConfigJSON holds the pctx value SetEngineConfigJSON stashes, for EngineConfigJSON.

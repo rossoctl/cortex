@@ -1,7 +1,9 @@
 package eventsexport
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,11 +14,13 @@ import (
 	"github.com/rossoctl/cortex/core/config"
 )
 
-// writeKey writes a hash key of n bytes to a temp file and returns its path.
+// writeKey writes a hash key that decodes to n bytes, hex-encoded as ensureHashKey expects, to a
+// temp file, and returns its path.
 func writeKey(t *testing.T, n int) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "hash.key")
-	if err := os.WriteFile(path, []byte(strings.Repeat("k", n)), 0o600); err != nil {
+	key := bytes.Repeat([]byte{'k'}, n)
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -116,22 +120,31 @@ func TestStart_GeneratesHashKeyOnFirstRun(t *testing.T) {
 	}
 }
 
-// ensureHashKey trims one trailing newline, so a key written by a text editor works, and refuses a
-// key below the floor.
+// ensureHashKey hex-decodes the file and trims a trailing newline first, so a key written with a
+// text editor -- or with `openssl rand -hex 48 > path` -- works, and refuses a key below the
+// floor or one that is not valid hex.
 func TestEnsureHashKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k")
-	if err := os.WriteFile(path, append([]byte(strings.Repeat("a", 32)), '\n'), 0o600); err != nil {
+	key := bytes.Repeat([]byte{0xab}, 32)
+	if err := os.WriteFile(path, append([]byte(hex.EncodeToString(key)), '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b, err := ensureHashKey(path)
 	if err != nil {
 		t.Fatalf("ensureHashKey = %v", err)
 	}
-	if len(b) != 32 {
-		t.Errorf("len = %d, want 32 (trailing newline trimmed)", len(b))
+	if !bytes.Equal(b, key) {
+		t.Errorf("key = %x, want %x (trailing newline trimmed, hex decoded)", b, key)
 	}
 	if _, err := ensureHashKey(""); err == nil {
 		t.Error("empty path was accepted")
+	}
+	notHex := filepath.Join(t.TempDir(), "k")
+	if err := os.WriteFile(notHex, []byte(strings.Repeat("z", 64)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureHashKey(notHex); err == nil {
+		t.Error("a non-hex key file was accepted")
 	}
 }
 
@@ -182,7 +195,8 @@ func TestStart_AcceptsRealVersionShapes(t *testing.T) {
 // ensureHashKey refuses a key shorter than minHashKeyLen, existing or freshly generated.
 func TestEnsureHashKey_TooShort(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k")
-	if err := os.WriteFile(path, []byte(strings.Repeat("a", minHashKeyLen-1)), 0o600); err != nil {
+	key := bytes.Repeat([]byte{0xab}, minHashKeyLen-1)
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ensureHashKey(path); err == nil {
@@ -218,6 +232,26 @@ func TestEnsureHashKey_GeneratesAndPersistsWhenMissing(t *testing.T) {
 	}
 	if string(first) != string(second) {
 		t.Error("a second call generated a different key instead of reading back the persisted one")
+	}
+}
+
+// writeHashKey/ensureHashKey must round-trip exactly even when the raw key's last byte is a CR or
+// LF: hex-encoding (not raw bytes) is what makes trimming safe on reload. Before that fix, about
+// 1 in 128 generated keys came back shorter -- and so different -- on the next restart.
+func TestWriteHashKey_RoundTripsKeysEndingInNewline(t *testing.T) {
+	for _, last := range []byte{'\n', '\r'} {
+		key := append(bytes.Repeat([]byte{0x5a}, hashKeyGenLen-1), last)
+		path := filepath.Join(t.TempDir(), "k")
+		if err := writeHashKey(path, key); err != nil {
+			t.Fatalf("writeHashKey = %v", err)
+		}
+		got, err := ensureHashKey(path)
+		if err != nil {
+			t.Fatalf("ensureHashKey = %v", err)
+		}
+		if !bytes.Equal(got, key) {
+			t.Errorf("last byte %#x: key = %x, want %x", last, got, key)
+		}
 	}
 }
 

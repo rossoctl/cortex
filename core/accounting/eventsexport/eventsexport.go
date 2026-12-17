@@ -15,6 +15,7 @@ package eventsexport
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -198,26 +199,34 @@ const minHashKeyLen = 32
 // minHashKeyLen with room to spare, so a future rise in that floor does not need a fresh key.
 const hashKeyGenLen = 48
 
-// ensureHashKey reads the HMAC key from path and trims one trailing newline, so a key written
-// with a text editor works. An empty path is an error: a hash key is required and nothing invents
-// a path. A MISSING file is not an error: this is "cortex setup" / a fresh --local config's normal
-// first run, not a misconfiguration, so ensureHashKey generates minHashKeyLen-or-more random bytes
-// and persists them at path (0600, through a synced temp file, mirroring push.writeID) before
+// ensureHashKey reads the HMAC key from path, hex-decoded (the format `openssl rand -hex 48 >
+// path` produces, and the one a text editor can safely round-trip: hex has no newline or
+// whitespace character, so trimming either around it never changes the decoded bytes). An empty
+// path is an error: a hash key is required and nothing invents a path. A MISSING file is not an
+// error: this is "cortex setup" / a fresh --local config's normal first run, not a
+// misconfiguration, so ensureHashKey generates minHashKeyLen-or-more random bytes and persists
+// them, hex-encoded, at path (0600, through a synced temp file, mirroring push.writeID) before
 // returning them.
 //
 // A key this process cannot see again on the next restart must never be used even once — every
 // identifier it hashes (accountant/events §5) would then be unjoinable across a restart, with
 // nothing to say why — so a failure to persist a freshly generated key is returned as an error,
 // same as every other failure here: the export fails open (no export), rather than hashing with a
-// key that will not be there next time, or one that is weak, empty or merely too short.
+// key that will not be there next time, or one that is weak, empty or merely too short. The same
+// reasoning rules out storing the key's raw bytes directly: trimming a text editor's trailing
+// newline off raw bytes can silently shorten the key, which changes it on every reload a random
+// byte happens to end in \r or \n (about 1 in 128 of them).
 func ensureHashKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("events export: no events.hash_key_file (EVENTS_HASH_KEY_FILE) is set; a hash key is required")
 	}
-	b, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		b = []byte(strings.TrimRight(string(b), "\r\n"))
+		b, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if derr != nil {
+			return nil, fmt.Errorf("events export: the hash key file is not valid hex: %w", derr)
+		}
 		if len(b) < minHashKeyLen {
 			return nil, fmt.Errorf("events export: the hash key is %d bytes; at least %d are required", len(b), minHashKeyLen)
 		}
@@ -238,8 +247,8 @@ func ensureHashKey(path string) ([]byte, error) {
 	}
 }
 
-// writeHashKey writes key to path through a synced temporary file, so a crash never leaves a
-// half-written key or a key no later restart can find. Mirrors push.writeID.
+// writeHashKey hex-encodes key and writes it to path through a synced temporary file, so a crash
+// never leaves a half-written key or a key no later restart can find. Mirrors push.writeID.
 func writeHashKey(path string, key []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -255,7 +264,7 @@ func writeHashKey(path string, key []byte) error {
 		f.Close()
 		return err
 	}
-	if _, err := f.Write(key); err != nil {
+	if _, err := f.WriteString(hex.EncodeToString(key)); err != nil {
 		f.Close()
 		return err
 	}

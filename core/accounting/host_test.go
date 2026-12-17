@@ -353,6 +353,30 @@ func TestHost_SkipReleasesHandle(t *testing.T) {
 	}
 }
 
+// TestHost_EventRequestFacts_SkipDoesNotRaceEnd: a status-500 request makes compute's skip.Reason
+// check return before it ever waits on p.done (skip.go's rejected-status path). h.end's goroutine
+// is still running at that point -- factsHook below sleeps to widen the window -- so
+// EventRequestFacts must not read accThread/fwdBody/fwdBPs/facts until that goroutine has
+// published them (closed p.done). Run under -race.
+func TestHost_EventRequestFacts_SkipDoesNotRaceEnd(t *testing.T) {
+	h := newHost(t)
+	// A plain sleep, not a channel wait: it must create no happens-before edge with the read
+	// below, or the race it is meant to widen would never reach the detector.
+	h.factsHook = func(accountant.EntryFacts) { time.Sleep(20 * time.Millisecond) }
+	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 500, coldUsage())
+	facts, _, computed, ok := h.EventRequestFacts(pctx)
+	if !ok {
+		t.Fatal("EventRequestFacts ok = false, want true")
+	}
+	if computed {
+		t.Error("computed = true on a rejected-status request")
+	}
+	if facts.Thread != (accountant.Thread{}) {
+		t.Error("Thread was read before the record goroutine published it")
+	}
+	<-pipeline.GetState[pending](pctx, pendingKey).done
+}
+
 func TestHost_ComputeTimesOut(t *testing.T) {
 	h := newHost(t)
 	release := make(chan struct{})

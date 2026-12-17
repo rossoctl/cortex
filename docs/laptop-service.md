@@ -937,6 +937,39 @@ The push starts with the accountant, so it needs `accounting` to be on. The bloc
 once at startup: a reload that changes it is refused, and `cortex service restart` applies
 it.
 
+### The `events:` configuration
+
+Cortex can also export structural events (accountant#85): one OTel log record for each request
+and each keep-alive ping, over OTLP/HTTP to the same collector `metrics_push` uses. The
+`~/.cortex/config.yaml` that `cortex setup` writes has the block, but **off by default**, unlike
+`metrics_push`: the central collector refuses a record with no bearer token, so there is nothing
+useful to turn on until you have one.
+
+```yaml
+events:
+  enabled: false    # off by default: the collector needs a token (below) to accept anything
+  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/events
+  token: ""         # sent as Authorization: Bearer <token>, or EVENTS_TOKEN
+  hash_key_file: ~/.cortex/events-hash.key   # auto-generated (hex-encoded, 0600) if missing
+  hash_key_id: default
+```
+
+Every identifier an event carries is a keyed hash (accountant/events §5); the key lives at
+`hash_key_file`, never in the config file itself. Cortex generates one there the first time it
+starts and finds the path missing, and never overwrites an existing one.
+
+**To turn events on:** set `enabled: true`, set `token` (or `EVENTS_TOKEN`) to a token the
+collector accepts, and run `cortex service restart` (or restart Cortex yourself, as for
+`metrics_push` above). The block is not hot-reloaded, for the same reason `metrics_push` is not.
+
+| Field | Environment override | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `EVENTS` | `false` | A value that is not a boolean turns the export off. |
+| `url` | `EVENTS_URL` | *(none; the built-in config sets the central collector)* | Same rules as `metrics_push.url`. |
+| `token` | `EVENTS_TOKEN` | *(none)* | Never logged. Required by the central collector. |
+| `hash_key_file` | `EVENTS_HASH_KEY_FILE` | *(none)* | Required. A missing file is generated; an existing one is read and never touched. |
+| `hash_key_id` | `EVENTS_HASH_KEY_ID` | *(none)* | Which key the collector should look up by, if it holds more than one. |
+
 ### The upgrade migrations
 
 `cortex setup` (which `cortex update` runs) and `cortex service install` bring an
