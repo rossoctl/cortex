@@ -911,6 +911,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
+	// Stashed in core/accounting, not here: inferenceparser's events_emit.go (events_facts.go's
+	// EngineConfigJSON caller) cannot import this package without an import cycle through its own
+	// test registration (build_test.go). A request this plugin's OnRequest never ran on has no
+	// entry, so cg.engine.config_hash stays absent for it (§6.1, §7 E4), not hashed from a config
+	// the engine never actually used for the request.
+	if len(p.cfg.Engine) > 0 {
+		accounting.SetEngineConfigJSON(pctx, string(p.cfg.Engine))
+	}
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider: provider,
 		// The effort guide reads the client (Claude Code, main session): no client, no guide.

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -82,6 +83,9 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 	producer, err := events.NewProducer(push.MachineID(machineIDPath), ProducerKind, normalizeVersion(version))
 	if err != nil {
 		return nil, noop, fmt.Errorf("events export: %w", err)
+	}
+	if v := contextGuruVersion(); v != "" {
+		producer.EngineVersion = normalizeVersion(v)
 	}
 	exp, err := newExporter(cfg)
 	if err != nil {
@@ -154,6 +158,36 @@ func sanitizeVersionSuffix(v string) string {
 		s = strings.Trim(s[:16], ".")
 	}
 	return s
+}
+
+// contextGuruEngineModule is the module path Start looks up in its own build info for cg.engine.version
+// (docs/events/events.md §6.1): the context-guru engine this host's binary was built against.
+const contextGuruEngineModule = "github.com/rossoctl/context-guru"
+
+// contextGuruVersion gives the context-guru module's build-time version from this binary's own
+// debug.ReadBuildInfo, or "" when that information is unavailable (a build with no module info) or
+// the module is not a dependency of THIS BINARY at all -- debug.ReadBuildInfo's Deps lists only the
+// modules actually linked in, so a binary that never imports context-guru (this package's own test
+// binary, say) always gets "" here, correctly: it has no engine to report a version for. cmd/cortex
+// does import it (core/plugins/contextguru, registered behind its own build tag), so a real cortex
+// binary finds the real version. normalizeVersion still runs on the result before it reaches
+// Producer.EngineVersion: a replace directive or a pseudo-version is not guaranteed to already match
+// the client.version format NewProducer/checkProducer enforce.
+func contextGuruVersion() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, dep := range bi.Deps {
+		if dep.Path != contextGuruEngineModule {
+			continue
+		}
+		if dep.Replace != nil {
+			return dep.Replace.Version
+		}
+		return dep.Version
+	}
+	return ""
 }
 
 // minHashKeyLen is the shortest hash key Start accepts, the same floor accountant/events NewHasher

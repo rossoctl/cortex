@@ -686,6 +686,51 @@ func TestHost_ThreadBillingIsLastRequests(t *testing.T) {
 	}
 }
 
+// TestHost_NextThreadTurnCountsFromOne checks that nextThreadTurn gives 1 on a (session, thread)
+// pair's first call, one more on each call after, and counts a different pair separately.
+func TestHost_NextThreadTurnCountsFromOne(t *testing.T) {
+	h := newHost(t)
+	if got := h.nextThreadTurn("s1", "main"); got != 1 {
+		t.Errorf("nextThreadTurn, 1st call = %d, want 1", got)
+	}
+	if got := h.nextThreadTurn("s1", "main"); got != 2 {
+		t.Errorf("nextThreadTurn, 2nd call = %d, want 2", got)
+	}
+	if got := h.nextThreadTurn("s1", "main"); got != 3 {
+		t.Errorf("nextThreadTurn, 3rd call = %d, want 3", got)
+	}
+	// A different (session, thread) pair starts its own count at 1.
+	if got := h.nextThreadTurn("s2", "main"); got != 1 {
+		t.Errorf("nextThreadTurn for an unrelated session = %d, want 1", got)
+	}
+}
+
+// TestHost_ThreadTurnIsBounded mirrors TestHost_ThreadBillingIsBounded for threadTurn: it does not
+// grow for the life of the process.
+func TestHost_ThreadTurnIsBounded(t *testing.T) {
+	var tick int64
+	h := New(Options{Now: func() time.Time {
+		tick++
+		return time.Unix(tick, 0)
+	}})
+	t.Cleanup(func() { _ = h.Close() })
+
+	const n = threadBillingCap + 1 // one past the cap: forces exactly one trim
+	for i := 0; i < n; i++ {
+		h.nextThreadTurn("s", fmt.Sprintf("t%d", i))
+	}
+
+	h.mu.Lock()
+	size := len(h.threadTurn)
+	h.mu.Unlock()
+	if size > threadBillingCap {
+		t.Errorf("threadTurn size = %d, want <= %d", size, threadBillingCap)
+	}
+	if size != threadBillingTrimTo {
+		t.Errorf("threadTurn size = %d, want exactly %d after the one trim", size, threadBillingTrimTo)
+	}
+}
+
 // TestHost_ThreadBillingIsBounded checks that threadBilling does not grow for the life of the
 // process: once it holds more than threadBillingCap (session, thread) pairs, the oldest are
 // dropped (mirroring accountant.Trackers' own 10,000-thread bound).
