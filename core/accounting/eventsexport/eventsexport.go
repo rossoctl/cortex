@@ -14,11 +14,13 @@ package eventsexport
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -68,7 +70,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 	if err := cfg.Validate(); err != nil {
 		return nil, noop, err
 	}
-	key, err := loadHashKey(cfg.HashKeyFile)
+	key, err := ensureHashKey(cfg.HashKeyFile)
 	if err != nil {
 		return nil, noop, err
 	}
@@ -158,23 +160,80 @@ func sanitizeVersionSuffix(v string) string {
 // enforces. Checked here too, so a short key gives a clear "events export" error.
 const minHashKeyLen = 32
 
-// loadHashKey reads the HMAC key from path and trims one trailing newline, so a key written with a
-// text editor works. An empty path, a missing file, or a key shorter than minHashKeyLen is an
-// error, so the export fails open rather than hashing with a weak or empty key.
-func loadHashKey(path string) ([]byte, error) {
+// hashKeyGenLen is how many random bytes ensureHashKey generates for a fresh key: above
+// minHashKeyLen with room to spare, so a future rise in that floor does not need a fresh key.
+const hashKeyGenLen = 48
+
+// ensureHashKey reads the HMAC key from path and trims one trailing newline, so a key written
+// with a text editor works. An empty path is an error: a hash key is required and nothing invents
+// a path. A MISSING file is not an error: this is "cortex setup" / a fresh --local config's normal
+// first run, not a misconfiguration, so ensureHashKey generates minHashKeyLen-or-more random bytes
+// and persists them at path (0600, through a synced temp file, mirroring push.writeID) before
+// returning them.
+//
+// A key this process cannot see again on the next restart must never be used even once — every
+// identifier it hashes (accountant/events §5) would then be unjoinable across a restart, with
+// nothing to say why — so a failure to persist a freshly generated key is returned as an error,
+// same as every other failure here: the export fails open (no export), rather than hashing with a
+// key that will not be there next time, or one that is weak, empty or merely too short.
+func ensureHashKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("events export: no events.hash_key_file (EVENTS_HASH_KEY_FILE) is set; a hash key is required")
 	}
 	b, err := os.ReadFile(path)
-	if err != nil {
+	switch {
+	case err == nil:
+		b = []byte(strings.TrimRight(string(b), "\r\n"))
+		if len(b) < minHashKeyLen {
+			return nil, fmt.Errorf("events export: the hash key is %d bytes; at least %d are required", len(b), minHashKeyLen)
+		}
+		return b, nil
+	case errors.Is(err, os.ErrNotExist):
+		key := make([]byte, hashKeyGenLen)
+		if _, rerr := rand.Read(key); rerr != nil {
+			return nil, fmt.Errorf("events export: could not generate a hash key: %w", rerr)
+		}
+		if werr := writeHashKey(path, key); werr != nil {
+			return nil, fmt.Errorf("events export: generated a hash key but could not keep it at %s, so it was not used: %w", path, werr)
+		}
+		slog.Info("events export: generated a new hash key", "path", path)
+		return key, nil
+	default:
 		// The error names the path, which is not a secret; the key bytes are never quoted.
 		return nil, fmt.Errorf("events export: the hash key file could not be read: %w", err)
 	}
-	b = []byte(strings.TrimRight(string(b), "\r\n"))
-	if len(b) < minHashKeyLen {
-		return nil, fmt.Errorf("events export: the hash key is %d bytes; at least %d are required", len(b), minHashKeyLen)
+}
+
+// writeHashKey writes key to path through a synced temporary file, so a crash never leaves a
+// half-written key or a key no later restart can find. Mirrors push.writeID.
+func writeHashKey(path string, key []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	return b, nil
+	f, err := os.CreateTemp(dir, ".events-hash-key-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(key); err != nil {
+		f.Close()
+		return err
+	}
+	// Synced before the rename, or a power loss can leave the renamed file empty (#1547).
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // newExporter is the OTLP/HTTP logs exporter for cfg: no retries, bounded by exportTimeout, with
