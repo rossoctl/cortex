@@ -56,6 +56,35 @@ func TestInferenceParser_OnResponseFrame_StreamFoldsDeltas(t *testing.T) {
 	}
 }
 
+func TestInferenceParser_OnResponseFrame_FirstTokenWaitsForContent(t *testing.T) {
+	p := NewInferenceParser()
+	pctx := &pipeline.Context{
+		Extensions: pipeline.Extensions{
+			Inference: &pipeline.InferenceExtension{
+				Model:  "gpt-4",
+				Stream: true,
+			},
+		},
+	}
+
+	// A role-only delta carries no content and must not stamp FirstTokenAt.
+	roleOnly := []byte(`{"choices":[{"delta":{"role":"assistant","content":""}}]}`)
+	if action := p.OnResponseFrame(context.Background(), pctx, roleOnly, false); action.Type != pipeline.Continue {
+		t.Fatalf("frame action = %v, want Continue", action.Type)
+	}
+	if !pctx.FirstTokenAt.IsZero() {
+		t.Fatalf("FirstTokenAt set on a role-only frame with no content")
+	}
+
+	contentDelta := []byte(`{"choices":[{"delta":{"content":"Hello"}}]}`)
+	if action := p.OnResponseFrame(context.Background(), pctx, contentDelta, false); action.Type != pipeline.Continue {
+		t.Fatalf("frame action = %v, want Continue", action.Type)
+	}
+	if pctx.FirstTokenAt.IsZero() {
+		t.Fatalf("FirstTokenAt not set after the first content delta")
+	}
+}
+
 func TestInferenceParser_OnResponseFrame_DONESkipped(t *testing.T) {
 	p := NewInferenceParser()
 	pctx := &pipeline.Context{
