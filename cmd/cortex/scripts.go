@@ -17,20 +17,13 @@ const scriptPlugin = "script"
 
 // addScriptSlot puts the default slot, ~/.cortex/plugins itself, into the outbound
 // chain of a local install, so a user who drops a file there has it running without
-// editing YAML.
+// editing YAML. It then repositions every script slot, the one it just inserted
+// included, ahead of context-guru (moveScriptSlotsBeforeContextGuru) — see that
+// function's doc comment for why this is a separate, unconditional pass rather than
+// something insertDefaultScriptSlot alone could do.
 //
-// A chain that names no script entry gets it appended just before context-guru, if
-// the chain has one — context-guru may write the response body (marker_mode: full),
-// so a default-slot script placed after it would read the response context-guru
-// already rewrote instead of the one the client sent. A chain with no context-guru
-// entry gets it appended at the very end, as before. A chain whose script entries
-// all name a dir — a slot another tool added, such as the moca-sandbox example's —
-// gets it just before the first built one, so adding a slot does not switch the
-// user's own scripts off. Before, not after: a slot that rewrites responses must
-// come after every response reader, and the default slot's scripts may read them.
-// A chain that already has an entry for the default slot, under any on_error,
-// including off, is the user's own arrangement and is left alone. A binary built
-// without the plugin adds nothing, since the entry could only fail to load.
+// A binary built without the plugin adds nothing, since the entry could only fail
+// to load.
 func addScriptSlot(c *config.Config, local bool) {
 	if !local || !slices.Contains(plugins.RegisteredPlugins(), scriptPlugin) {
 		return
@@ -42,6 +35,29 @@ func addScriptSlot(c *config.Config, local bool) {
 		}
 		return
 	}
+	insertDefaultScriptSlot(c)
+	moveScriptSlotsBeforeContextGuru(c)
+}
+
+// insertDefaultScriptSlot puts the default slot, ~/.cortex/plugins itself, into the
+// outbound chain if it is not there already.
+//
+// A chain that names no script entry gets it appended just before context-guru, if
+// the chain has one — context-guru may write the response body (marker_mode: full),
+// so a default-slot script placed after it would read the response context-guru
+// already rewrote instead of the one the client sent. (moveScriptSlotsBeforeContextGuru,
+// called right after this by addScriptSlot, also covers this case on its own; the
+// check here stays, since it is also what decides whether a slot that rewrites
+// responses — such as the moca-sandbox example — pushes the default slot ahead of it
+// instead of ahead of context-guru.) A chain with no context-guru entry gets it
+// appended at the very end, as before. A chain whose script entries all name a dir —
+// a slot another tool added, such as the moca-sandbox example's — gets it just
+// before the first built one, so adding a slot does not switch the user's own
+// scripts off. Before, not after: a slot that rewrites responses must come after
+// every response reader, and the default slot's scripts may read them. A chain that
+// already has an entry for the default slot, under any on_error, including off, is
+// the user's own arrangement and is left alone.
+func insertDefaultScriptSlot(c *config.Config) {
 	chain := c.Pipeline.Outbound.Plugins
 	first := -1
 	for i, e := range chain {
@@ -66,6 +82,71 @@ func addScriptSlot(c *config.Config, local bool) {
 		}
 	}
 	c.Pipeline.Outbound.Plugins = slices.Insert(chain, first, slot)
+}
+
+// moveScriptSlotsBeforeContextGuru moves every non-off `script` entry that sits
+// after the chain's first `context-guru` entry to just before it, preserving their
+// relative order among themselves. A no-op when the chain has no context-guru entry,
+// or no script entry is after it.
+//
+// context-guru may write the response body (marker_mode: full, true on the shipped
+// local preset's default config) — a plugin.Capabilities ceiling that holds for
+// every instance built from that config, not only ones whose scripts happen to read
+// responses. validateCapabilities then refuses any OTHER plugin later in the chain
+// that reads response bodies without rewriting them (cortex#2530 item 5): a catalog
+// install (`cortex script install thinking-fill`) appends its new slot at the chain's
+// end, landing after context-guru, and an existing user config with a script slot
+// already positioned after context-guru hits the same refusal on upgrade.
+//
+// This moves every script entry unconditionally, not only the ones whose own scripts
+// turn out to read-without-rewriting responses: whether a slot's scripts declare
+// rewrite_response is known only once Configure starts their worker processes and
+// reads the handshake (Script.Capabilities, after Configure) — this function runs
+// before the pipeline is built at all, on config.PluginEntry values alone, with no
+// access to that answer. Moving every entry is always safe regardless of it:
+// validateCapabilities never rejects a body MUTATOR for running before another
+// mutator (any number of response mutators may share a chain in either order) — it
+// only rejects a READER for running after one. A slot that turns out to rewrite
+// responses loses nothing by also moving ahead of context-guru.
+func moveScriptSlotsBeforeContextGuru(c *config.Config) {
+	chain := c.Pipeline.Outbound.Plugins
+	cgIdx := -1
+	for i, e := range chain {
+		if e.Name == "context-guru" {
+			cgIdx = i
+			break
+		}
+	}
+	if cgIdx < 0 {
+		return
+	}
+	var moved []config.PluginEntry
+	out := make([]config.PluginEntry, 0, len(chain))
+	for i, e := range chain {
+		if i > cgIdx && e.Name == scriptPlugin && e.OnError.Resolved() != pipeline.ErrorPolicyOff {
+			moved = append(moved, e)
+			continue
+		}
+		out = append(out, e)
+	}
+	if len(moved) == 0 {
+		return
+	}
+	// Insert before the first context-guru OR script entry already in out, not simply
+	// at cgIdx: a script entry still ahead of context-guru (the moca-sandbox shape —
+	// insertDefaultScriptSlot already keeps a rewriting named slot ahead of context-guru
+	// too) is, by the same unknowable-without-Configure reasoning above, treated as a
+	// possible response mutator the moved entries must also precede. Landing a moved
+	// entry between it and context-guru would just trade one "reads body after mutator"
+	// refusal for another.
+	insertAt := len(out)
+	for i, e := range out {
+		if e.Name == "context-guru" || (e.Name == scriptPlugin && e.OnError.Resolved() != pipeline.ErrorPolicyOff) {
+			insertAt = i
+			break
+		}
+	}
+	c.Pipeline.Outbound.Plugins = slices.Insert(out, insertAt, moved...)
 }
 
 // checkScriptSlots refuses a chain with two built `script` entries on one folder:

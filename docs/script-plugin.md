@@ -198,6 +198,13 @@ pipeline:
   Cortex then adds nothing. With `on_error: off` it is switched off.
 - **A slot must come after the parsers:** it rewrites requests, and readers go
   first.
+- **Every slot goes ahead of `context-guru`.** `context-guru` can write the
+  response body too (`marker_mode: full`), so wherever the YAML lists a
+  `script` entry, Cortex moves it ahead of `context-guru` each time the config
+  loads — named or the default slot, whatever position `cortex script install`
+  wrote or a hand edit left it in. A response reader that ran after
+  `context-guru` would see the response it already rewrote, not the one the
+  client received.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -340,6 +347,13 @@ the thinking blocks the client sent back. Blocks with `signatureBytes` and no
            config:
              dir: thinking-fill
    ```
+
+   This slot only reads responses — it declares no `rewrite_response` — so if
+   `context-guru` is also in the chain with `marker_mode: full` (the shipped
+   local preset's default), Cortex moves it ahead of `context-guru` itself
+   each time the config loads, wherever the YAML lists it: `context-guru` may
+   write the response body too, and a response reader must precede every
+   response writer to see what the client actually received.
 
 2. Nothing else. The script reads the `x-litellm-version` header of each
    response, and changes requests only to a host whose latest response named an
