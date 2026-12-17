@@ -126,6 +126,20 @@ func (s *Stream) Fold(frame []byte, ext *model.InferenceExtension) {
 	}
 }
 
+// HasContent reports whether Fold has accumulated any response content so far:
+// completion text, a thinking block, or a tool call fragment on either dialect.
+// It is false after a frame that carries no content of its own — a role-only
+// delta, an Anthropic message_start, a Responses response.created — which is
+// what lets a caller tell the first CONTENT delta apart from the first frame
+// of any kind (accountant/events §6.4 time.first_token_ms).
+func (s *Stream) HasContent() bool {
+	return s.state.completion.Len() > 0 ||
+		s.state.thinking.Blocks > 0 ||
+		len(s.state.toolCalls) > 0 ||
+		len(s.state.openAIToolCalls) > 0 ||
+		len(s.state.responsesToolCalls) > 0
+}
+
 // Finish copies what the stream assembled onto ext. A second Finish writes the
 // same values again, so it never double-counts.
 func (s *Stream) Finish(ext *model.InferenceExtension) { s.state.finalize(ext) }

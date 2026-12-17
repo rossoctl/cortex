@@ -23,18 +23,27 @@ func TestInferenceParser_OnResponseFrame_StreamFoldsDeltas(t *testing.T) {
 		[]byte(`{"choices":[{"delta":{"content":" world"}}]}`),
 		[]byte(`{"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`),
 	}
-	for _, f := range frames {
+	for i, f := range frames {
 		if action := p.OnResponseFrame(context.Background(), pctx, f, false); action.Type != pipeline.Continue {
 			t.Fatalf("frame action = %v, want Continue", action.Type)
 		}
+		// The first streamed frame stamps FirstTokenAt (§6.4 first_token); later frames must not
+		// move it.
+		if pctx.FirstTokenAt.IsZero() {
+			t.Fatalf("FirstTokenAt not set after frame %d", i)
+		}
 	}
+	firstToken := pctx.FirstTokenAt
 	// Mid-stream nothing finalized yet.
 	if pctx.Extensions.Inference.Completion != "" {
 		t.Errorf("Completion populated mid-stream = %q; finalize should wait for last=true", pctx.Extensions.Inference.Completion)
 	}
 
-	// Finalize on last=true.
+	// Finalize on last=true. The terminal frame must not move FirstTokenAt.
 	p.OnResponseFrame(context.Background(), pctx, nil, true)
+	if pctx.FirstTokenAt != firstToken {
+		t.Errorf("FirstTokenAt moved on the terminal frame: %v -> %v", firstToken, pctx.FirstTokenAt)
+	}
 	ext := pctx.Extensions.Inference
 	if ext.Completion != "Hello world!" {
 		t.Errorf("Completion = %q, want %q", ext.Completion, "Hello world!")
@@ -44,6 +53,35 @@ func TestInferenceParser_OnResponseFrame_StreamFoldsDeltas(t *testing.T) {
 	}
 	if ext.PromptTokens != 5 || ext.CompletionTokens != 3 || ext.TotalTokens != 8 {
 		t.Errorf("usage = (%d,%d,%d), want (5,3,8)", ext.PromptTokens, ext.CompletionTokens, ext.TotalTokens)
+	}
+}
+
+func TestInferenceParser_OnResponseFrame_FirstTokenWaitsForContent(t *testing.T) {
+	p := NewInferenceParser()
+	pctx := &pipeline.Context{
+		Extensions: pipeline.Extensions{
+			Inference: &pipeline.InferenceExtension{
+				Model:  "gpt-4",
+				Stream: true,
+			},
+		},
+	}
+
+	// A role-only delta carries no content and must not stamp FirstTokenAt.
+	roleOnly := []byte(`{"choices":[{"delta":{"role":"assistant","content":""}}]}`)
+	if action := p.OnResponseFrame(context.Background(), pctx, roleOnly, false); action.Type != pipeline.Continue {
+		t.Fatalf("frame action = %v, want Continue", action.Type)
+	}
+	if !pctx.FirstTokenAt.IsZero() {
+		t.Fatalf("FirstTokenAt set on a role-only frame with no content")
+	}
+
+	contentDelta := []byte(`{"choices":[{"delta":{"content":"Hello"}}]}`)
+	if action := p.OnResponseFrame(context.Background(), pctx, contentDelta, false); action.Type != pipeline.Continue {
+		t.Fatalf("frame action = %v, want Continue", action.Type)
+	}
+	if pctx.FirstTokenAt.IsZero() {
+		t.Fatalf("FirstTokenAt not set after the first content delta")
 	}
 }
 

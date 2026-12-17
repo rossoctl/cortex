@@ -210,7 +210,19 @@ func (p *InferenceParser) OnResponseFrame(_ context.Context, pctx *pipeline.Cont
 	if !last {
 		// Mid-stream. Lazily allocate the per-stream scratch and fold this frame into it;
 		// its existence is also what tells the terminal frame below that a stream ran.
-		getOrCreateStreamState(pctx).Fold(frame, ext)
+		stream := getOrCreateStreamState(pctx)
+		hadContent := stream.HasContent()
+		stream.Fold(frame, ext)
+		// A non-terminal frame only ever comes from a per-frame dispatch, so the frame that
+		// first gives the stream content — completion text, a thinking block or a tool call
+		// fragment — is the first streamed CONTENT delta of the response, the §6.4
+		// time.first_token_ms point, which no listener can see because it relays SSE frames
+		// without parsing them. An earlier frame with no content (a role-only delta, an
+		// Anthropic message_start, a Responses response.created) does not count. MarkFirstToken
+		// keeps the first and ignores the rest.
+		if !hadContent && stream.HasContent() {
+			pctx.MarkFirstToken()
+		}
 		return pipeline.Action{Type: pipeline.Continue}
 	}
 
