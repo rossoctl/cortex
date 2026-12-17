@@ -130,8 +130,8 @@ keeps raw bytes, so only events after #1494 have them.
 
 ## Cases
 
-All captured cases are Claude Code 2.1.295 on the Anthropic Messages dialect, through a LiteLLM
-gateway, captured on 2026-11-06.
+The `claude-code/` cases are Claude Code 2.1.295 on the Anthropic Messages dialect, through a
+LiteLLM gateway, captured on 2026-11-06.
 
 | Case | What it covers | Cut |
 |---|---|---|
@@ -145,6 +145,32 @@ gateway, captured on 2026-11-06.
 | `claude-code/side-nonstream-no-tools` | Side call on `claude-opus-5-5`. One string message, not streamed, `end_turn` | No |
 | `claude-code/error-502-html` | Classifier request answered by a gateway 502 with an HTML body. The parser keeps the request fields and adds no response fields | No |
 
+## Codex cases
+
+The `codex/` cases are Codex 0.177.4 (`codex exec`) on the OpenAI Responses dialect
+(`POST /v1/responses`), through a LiteLLM gateway, captured on 2026-12-15. The procedure
+above applies, with the Responses names for the same things:
+
+- `message` text: `<role> text N`. A `function_call_output` output: `tool result text N`.
+- Item ids: `msg_fixture_NN`, `fc_fixture_NN` and `fco_fixture_NN`. Each `call_id`:
+  `call_fixture_NN`, with the same map for the request and the response. The response id:
+  `resp_fixture`.
+- `function_call` `arguments`, and the argument deltas joined: scrubbed as tool input, and
+  cut into the same number of deltas. Each delta's `obfuscation` padding: `x`.
+- Tool definitions, in the request and in the response's copy of them: as in step 5, with
+  `parameters` for `input_schema`.
+- `prompt_cache_key`, and the UUIDs in `client_metadata`: zero UUIDs. The
+  `x-codex-turn-metadata` JSON keeps its keys, with `value` for each string and
+  `/workspace/repo` for the workspace path.
+- The response's `content_filters`: removed, because it names the upstream provider.
+- `request.headers`: the request line, `Host: api.example.com`, `Content-Type`, `Accept`,
+  `Originator`, `User-Agent` with the Codex version kept and the OS and terminal replaced,
+  and `Session-Id` with a zero UUID.
+
+| Case | What it covers | Cut |
+|---|---|---|
+| `codex/responses-stream-top-level-tools` | Main loop, streamed. No `additional_tools` item: the tool manifest is the top-level `tools` array, with flat `function` entries, a `namespace` that holds three, and a hosted `web_search` with no name. History with developer, user and assistant messages, a `function_call` and its `function_call_output`. A `function_call` in 41 argument deltas, `response.completed` with cached tokens, `[DONE]`. `response.headers` gives `servedModel` | 11 to 4 top-level tools |
+
 ## Synthetic cases
 
 The cases under `synthetic/` are NOT captures. Their text is invented: no real traffic,
@@ -155,8 +181,8 @@ capture exists. Go generates their `expected.json` with `-update`. Do not write 
 |---|---|
 | `synthetic/openai-chat-nonstream-tool-calls` | Chat Completions, JSON. History with system, assistant `tool_calls` and a `role: tool` result. 2 tools, `temperature`, `tool_choice`. 2 tool calls, `tool_calls` finish, cached and reasoning tokens |
 | `synthetic/openai-chat-stream-tool-calls` | The same request with `stream: true`. Content deltas, interleaved index-keyed `tool_calls` fragments for 2 calls, a final usage chunk, `[DONE]` |
-| `synthetic/responses-nonstream` | Responses API, JSON. `input` with `message`, `function_call` and `function_call_output` items, `reasoning.effort`. A top-level `tools` array, which the parser does not read. Output `message` and `function_call`, cached and reasoning tokens |
-| `synthetic/responses-stream-function-call` | Codex on `chatgpt.com/backend-api/codex/responses`, SSE with `event:` lines. Tools in an `additional_tools` input item. Text deltas, a `function_call` item with argument deltas, a `response.output_item.done` event, `response.completed` with usage |
+| `synthetic/responses-nonstream` | Responses API, JSON. `input` with `message`, `function_call` and `function_call_output` items, `reasoning.effort`. A top-level `tools` array. Output `message` and `function_call`, cached and reasoning tokens |
+| `synthetic/responses-stream-function-call` | Codex on `chatgpt.com/backend-api/codex/responses`, SSE with `event:` lines. Tools in an `additional_tools` input item, and a top-level `tools` array that repeats one of them, which the parser lists once. Text deltas, a `function_call` item with argument deltas, a `response.output_item.done` event, `response.completed` with usage |
 
 ## Not in the archive
 
@@ -164,8 +190,7 @@ The archive had no raw capture of these when the cases were made. Add them when 
 capture exists. Do not write one by hand and call it real.
 
 - OpenAI Chat Completions (`/v1/chat/completions`). No raw capture existed.
-- OpenAI Responses (`/v1/responses`, Codex).
-- Agents other than Claude Code.
+- Agents other than Claude Code and Codex.
 - A request with an `image` or `document` block.
 - A JSON error body (4xx or 5xx). The only error with a capture is the HTML 502 above.
 - A non-Claude model on the Anthropic dialect (GLM, DeepSeek). No raw capture existed.

@@ -1,6 +1,8 @@
 //! Port of core/parse/inference/responses.go: the OpenAI Responses API, which
 //! Codex uses.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use super::anthropic::string_field;
@@ -21,8 +23,10 @@ use crate::parse::sse::normalize_sse;
 
 // --- request ---
 
-/// The subset of a Responses API request that is read. Go reads no
-/// top-level `tools`: the manifest comes from an "additional_tools" input item.
+/// The subset of a Responses API request that is read. The tool manifest is
+/// an "additional_tools" input item (Codex 0.172 and earlier) or the top-level
+/// `tools` array (Codex 0.177), which is kept raw so that its entries decode
+/// one at a time.
 #[derive(Default)]
 struct ResponsesRequest<'a> {
     model: String,
@@ -33,6 +37,7 @@ struct ResponsesRequest<'a> {
     max_output_tokens: Option<i64>,
     top_p: Option<f64>,
     reasoning: Option<&'a Raw>,
+    tools: Option<&'a Raw>,
 }
 
 fn decode_responses_request<'a>(raw: &'a Raw, req: &mut ResponsesRequest<'a>) -> R {
@@ -46,6 +51,7 @@ fn decode_responses_request<'a>(raw: &'a Raw, req: &mut ResponsesRequest<'a>) ->
             k if is(k, "max_output_tokens") => req.max_output_tokens = gojson::int(v)?,
             k if is(k, "top_p") => req.top_p = gojson::float(v)?,
             k if is(k, "reasoning") => req.reasoning = Some(v),
+            k if is(k, "tools") => req.tools = Some(v),
             _ => {}
         }
     }
@@ -88,14 +94,7 @@ fn responses_input_item_unmarshal_json(data: &Raw, body: &LossyBody) -> R<Respon
         it.content_bytes = content_bytes(content, body);
     }
     for t in namespaces.into_iter().flatten() {
-        if t.name.is_empty() {
-            continue;
-        }
-        it.tools.push(InferenceTool {
-            name: t.name,
-            description: t.description,
-            parameters: schema_object(t.parameters),
-        });
+        append_responses_tool(&mut it.tools, t);
     }
     if typ == "function_call_output" || typ == "custom_tool_call_output" {
         it.tool_results.push(InferenceToolResult {
@@ -108,12 +107,29 @@ fn responses_input_item_unmarshal_json(data: &Raw, body: &LossyBody) -> R<Respon
     Ok(it)
 }
 
-/// One real tool definition inside a namespace.
+/// One tool definition (responsesToolDef): an entry of a namespace's `tools`,
+/// or of the request's top-level `tools`.
 #[derive(Default)]
 struct ResponsesToolDef<'a> {
+    typ: String,
     name: String,
     description: String,
     parameters: Option<&'a Raw>,
+}
+
+/// Decodes a responsesToolDef.
+fn decode_responses_tool_def(raw: &Raw) -> R<ResponsesToolDef<'_>> {
+    let mut t = ResponsesToolDef::default();
+    for (k, v) in gojson::object(raw)?.unwrap_or_default() {
+        match k.as_str() {
+            k if is(k, "type") => gojson::string_into(&mut t.typ, v)?,
+            k if is(k, "name") => gojson::string_into(&mut t.name, v)?,
+            k if is(k, "description") => gojson::string_into(&mut t.description, v)?,
+            k if is(k, "parameters") => t.parameters = Some(v),
+            _ => {}
+        }
+    }
+    Ok(t)
 }
 
 /// Decodes a responsesToolNamespace into the tool definitions it holds. Its
@@ -126,28 +142,63 @@ fn decode_responses_tool_namespace(raw: &Raw) -> R<Vec<ResponsesToolDef<'_>>> {
             k if is(k, "type") => gojson::string_into(&mut typ, v)?,
             k if is(k, "name") => gojson::string_into(&mut name, v)?,
             k if is(k, "tools") => {
-                tools = gojson::slice(v, |e| {
-                    let mut t = ResponsesToolDef::default();
-                    let mut typ = String::new();
-                    for (k, v) in gojson::object(e)?.unwrap_or_default() {
-                        match k.as_str() {
-                            k if is(k, "type") => gojson::string_into(&mut typ, v)?,
-                            k if is(k, "name") => gojson::string_into(&mut t.name, v)?,
-                            k if is(k, "description") => {
-                                gojson::string_into(&mut t.description, v)?
-                            }
-                            k if is(k, "parameters") => t.parameters = Some(v),
-                            _ => {}
-                        }
-                    }
-                    Ok(t)
-                })?
-                .unwrap_or_default()
+                tools = gojson::slice(v, decode_responses_tool_def)?.unwrap_or_default()
             }
             _ => {}
         }
     }
     Ok(tools)
+}
+
+/// Port of responsesTopLevelTools: each entry decodes on its own, and one that
+/// fails is skipped. A namespace gives its nested tools, any other entry with a
+/// name gives one tool, and a nameless entry (a hosted tool) gives none.
+fn responses_top_level_tools(raw: Option<&Raw>) -> Vec<InferenceTool> {
+    let mut tools = Vec::new();
+    let Some(Ok(Some(entries))) = raw.map(|r| gojson::slice(r, Ok)) else {
+        return tools;
+    };
+    for entry in entries {
+        let Ok(def) = decode_responses_tool_def(entry) else {
+            continue;
+        };
+        if def.typ != "namespace" {
+            append_responses_tool(&mut tools, def);
+            continue;
+        }
+        let Ok(nested) = decode_raw_tools(entry) else {
+            continue;
+        };
+        for e in nested {
+            if let Ok(def) = decode_responses_tool_def(e) {
+                append_responses_tool(&mut tools, def);
+            }
+        }
+    }
+    tools
+}
+
+/// Decodes `struct{ Tools []json.RawMessage }`: a namespace's entries, undecoded.
+fn decode_raw_tools(raw: &Raw) -> R<Vec<&Raw>> {
+    let mut tools = Vec::new();
+    for (k, v) in gojson::object(raw)?.unwrap_or_default() {
+        if is(&k, "tools") {
+            tools = gojson::slice(v, Ok)?.unwrap_or_default();
+        }
+    }
+    Ok(tools)
+}
+
+/// Port of appendResponsesTool: pushes `def`, unless it has no name.
+fn append_responses_tool(tools: &mut Vec<InferenceTool>, def: ResponsesToolDef) {
+    if def.name.is_empty() {
+        return;
+    }
+    tools.push(InferenceTool {
+        name: def.name,
+        description: def.description,
+        parameters: schema_object(def.parameters),
+    });
 }
 
 /// The text of a Responses content value: a string, or every non-empty `text`
@@ -241,6 +292,14 @@ pub(super) fn parse_responses_request(body: &[u8]) -> Option<InferenceExtension>
         ext.tools.extend(item.tools);
         // Tool results ride whichever item carried them, message or not.
         ext.tool_results.extend(item.tool_results);
+    }
+    // The top-level tools come after the input items' tools, less any name an
+    // input item already declared.
+    let top = responses_top_level_tools(req.tools);
+    if !top.is_empty() {
+        let declared: HashSet<String> = ext.tools.iter().map(|t| t.name.clone()).collect();
+        ext.tools
+            .extend(top.into_iter().filter(|t| !declared.contains(&t.name)));
     }
     Some(ext)
 }
@@ -661,7 +720,28 @@ mod tests {
             req(
                 r#"{"model":"m","input":"hi","tools":[{"type":"function","name":"x"}],"reasoning":{"effort":"high"},"max_output_tokens":9}"#
             ),
-            json!({"model":"m","messages":[{"role":"user","content":"hi","contentBytes":4}],"maxTokens":9,"effort":"high","isAction":true})
+            json!({"model":"m","messages":[{"role":"user","content":"hi","contentBytes":4}],"maxTokens":9,"effort":"high","isAction":true,"tools":[{"name":"x"}]})
+        );
+        // Top-level tools, as Codex 0.177 sends them: a namespace gives its nested
+        // tools, a nameless hosted tool gives none, and an entry that fails to decode
+        // is skipped. Keys match case-insensitively, the "namespace" type does not.
+        assert_eq!(
+            req(
+                r#"{"model":"m","input":"hi","tools":[{"type":"namespace","name":"ns","tools":[{"type":"function","name":"a","description":"d","parameters":{"type":"object"}},{"name":5},{"type":"function"}]},{"type":"web_search","external_web_access":false},{"type":"function","name":7},"s",{"type":"custom","name":"c"},{"type":"namespace","tools":5},{"type":"NAMESPACE","name":"N","tools":[{"name":"inner"}]},{"Type":"function","NAME":"k"}]}"#
+            ),
+            json!({"model":"m","messages":[{"role":"user","content":"hi","contentBytes":4}],"isAction":true,"tools":[{"name":"a","description":"d","parameters":{"type":"object"}},{"name":"c"},{"name":"N"},{"name":"k"}]})
+        );
+        // An input item's tool comes first, and the top level does not repeat its
+        // name. Repeats within the top level stay.
+        assert_eq!(
+            req(
+                r#"{"model":"m","input":[{"type":"additional_tools","tools":[{"tools":[{"name":"s","description":"item"}]}]}],"tools":[{"name":"s","description":"top"},{"name":"g"},{"name":"g"}]}"#
+            ),
+            json!({"model":"m","isAction":true,"tools":[{"name":"s","description":"item"},{"name":"g"},{"name":"g"}]})
+        );
+        assert_eq!(
+            req(r#"{"model":"m","input":"hi","tools":{"name":"x"}}"#),
+            json!({"model":"m","messages":[{"role":"user","content":"hi","contentBytes":4}],"isAction":true})
         );
         assert_eq!(req(r#"{"model":"m","input":null}"#), json!(null));
         assert_eq!(req(r#"{"model":"m"}"#), json!(null));

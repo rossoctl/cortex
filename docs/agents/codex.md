@@ -167,7 +167,10 @@ request body arrives `Content-Encoding: zstd`, and the response is a real SSE st
 mislabelled `Content-Type: application/json`. Codex's tool calls arrive as
 `custom_tool_call` items whose arguments are **freeform text, not JSON** — its `exec` tool
 is one — so a consumer that parses `ToolCalls[].Arguments` as JSON must tolerate failure
-for this dialect.
+for this dialect. The tool manifest moved in Codex 0.177: 0.172 and earlier send it as an
+`additional_tools` input item, and 0.177 sends it as the request's top-level `tools` array,
+with `function` entries, `namespace` groups of them, and a hosted `web_search` with no name.
+The parser reads both.
 
 **WebSocket, carried and parsed.** Codex prefers a WebSocket to the same `/responses`
 path — one socket for its whole session, with later turns sending only new input rather
@@ -332,12 +335,15 @@ deprecated there. Two things stop it for Codex, and either one is enough:
    names, so nothing builds a Codex list. `--dir PATH` repoints the scan, but the parser
    still expects Claude Code's `tool_use` JSONL schema and the built-in filter is
    unconditional.
-2. `toolfilter` reads the manifest from a **top-level** `tools` array. Codex sends its
-   manifest as an `additional_tools` input item, nested under `input[].tools[].tools[]`,
-   so `toolfilter` leaves Codex's tools as they are.
+2. `toolfilter` reads the manifest from a **top-level** `tools` array. Codex 0.172 and
+   earlier send their manifest as an `additional_tools` input item, nested under
+   `input[].tools[].tools[]`, so `toolfilter` leaves those tools as they are. Codex 0.177
+   does send a top-level `tools` array, but in the Responses shape (a `name` on each
+   entry, and `namespace` groups), and `toolfilter` has not been checked against it.
 
 `tool-prune`, which the Kubernetes sidecars still use, does not run on Codex either: its
-default paths have no `/responses`, and it reads only a top-level `tools` array.
+default paths have no `/responses`, and it reads only a top-level `tools` array, which
+Codex sends only from 0.177.
 
 ## Import history
 
@@ -727,7 +733,10 @@ Not tested:
   one capture (an auto-update landed mid-session) and parse identically, and the
   WebSocket transport was run on 0.163.0 and 0.164.0, which is some evidence the wire
   shape is stable across releases rather than pinned to one build — but the `.env`
-  loading behaviour and the `CODEX_` filter were only read from 0.160.1's source.
+  loading behaviour and the `CODEX_` filter were only read from 0.160.1's source. The
+  shape did change once since: 0.177 moved the tool manifest (see **Typed inference**).
+  0.172.0 and 0.177.4 were run end to end through `inference-parser` and the evolve
+  plugin; the rest of this page was not checked again on them.
 - **The public `/v1/responses` API over HTTPS.** An API-key login was exercised over the
   WebSocket above; over HTTPS — with `responses_websockets: decline`, or a client that
   does not ask for the socket — it was not, and the non-streaming shape of that dialect

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -86,6 +88,127 @@ func TestInferenceParser_ResponsesAPI_Request(t *testing.T) {
 	if ext.Tools[1].Parameters == "" {
 		t.Error("wait Parameters is empty, want its object schema")
 	}
+}
+
+// Codex 0.177 sends no additional_tools item: its manifest is the request's top-level
+// `tools` array, with flat "function" entries, "namespace" groups of them, and a
+// nameless hosted "web_search". Trimmed from a captured Codex 0.177.4 request, plus a
+// "custom" entry, which the public API documents.
+func TestInferenceParser_ResponsesAPI_TopLevelTools(t *testing.T) {
+	p := NewInferenceParser()
+	pctx := &pipeline.Context{
+		Path: "/v1/responses",
+		Body: []byte(`{
+			"model": "gpt-6.1-sol",
+			"stream": true,
+			"tool_choice": "auto",
+			"input": [
+				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}
+			],
+			"tools": [
+				{"type": "function", "name": "exec_command", "description": "Runs a command.", "strict": false,
+					"parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}},
+				{"type": "namespace", "name": "goals", "description": "Goal tools.", "tools": [
+					{"type": "function", "name": "create_goal", "description": "Creates a goal.", "strict": false,
+						"parameters": {"type": "object", "properties": {}}},
+					{"type": "function", "name": "get_goal", "description": "Gets the goal.", "strict": false,
+						"parameters": {"type": "object", "properties": {}}}
+				]},
+				{"type": "custom", "name": "apply_patch", "description": "Applies a patch."},
+				{"type": "web_search", "external_web_access": false}
+			]
+		}`),
+	}
+
+	p.OnRequest(context.Background(), pctx)
+	ext := pctx.Extensions.Inference
+	if ext == nil {
+		t.Fatal("Extensions.Inference is nil — the request was not parsed")
+	}
+	want := []string{"exec_command", "create_goal", "get_goal", "apply_patch"}
+	if got := toolNames(ext.Tools); !slices.Equal(got, want) {
+		t.Fatalf("Tools = %v, want %v", got, want)
+	}
+	if ext.Tools[0].Description != "Runs a command." || ext.Tools[0].Parameters == "" {
+		t.Errorf("exec_command = %+v, want its description and object schema", ext.Tools[0])
+	}
+	if ext.Tools[3].Parameters != "" {
+		t.Errorf("apply_patch Parameters = %q, want empty (a custom tool has no schema)", ext.Tools[3].Parameters)
+	}
+}
+
+// Each top-level `tools` entry is decoded on its own: one the parser cannot read is
+// skipped, and the request and the other entries still parse.
+func TestInferenceParser_ResponsesAPI_TopLevelToolsTolerateBadEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tools string
+		want  []string
+	}{
+		{"non-string name", `[{"type": "function", "name": 5}, {"type": "function", "name": "ok"}]`, []string{"ok"}},
+		{"entry not an object", `["exec", {"type": "function", "name": "ok"}]`, []string{"ok"}},
+		{"namespace tools not an array", `[{"type": "namespace", "name": "ns", "tools": 5}, {"type": "function", "name": "ok"}]`, []string{"ok"}},
+		{"bad entry in a namespace", `[{"type": "namespace", "name": "ns", "tools": [{"name": 5}, {"name": "ok"}]}]`, []string{"ok"}},
+		{"nameless entry in a namespace", `[{"type": "namespace", "name": "ns", "tools": [{"type": "function"}, {"name": "ok"}]}]`, []string{"ok"}},
+		{"tools not an array", `{"type": "function", "name": "x"}`, nil},
+		{"tools null", `null`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewInferenceParser()
+			pctx := &pipeline.Context{
+				Path: "/v1/responses",
+				Body: []byte(`{"model": "m", "input": "hi", "tools": ` + tc.tools + `}`),
+			}
+			p.OnRequest(context.Background(), pctx)
+			ext := pctx.Extensions.Inference
+			if ext == nil {
+				t.Fatal("Extensions.Inference is nil — one tools entry dropped the whole request")
+			}
+			if got := toolNames(ext.Tools); !slices.Equal(got, tc.want) {
+				t.Errorf("Tools = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A request may carry an additional_tools item and a top-level `tools` array both. The
+// item's tools come first, and a top-level tool of the same name is not listed again.
+func TestInferenceParser_ResponsesAPI_TopLevelToolsAfterAdditionalTools(t *testing.T) {
+	p := NewInferenceParser()
+	pctx := &pipeline.Context{
+		Path: "/backend-api/codex/responses",
+		Body: []byte(`{
+			"model": "m",
+			"input": [
+				{"type": "additional_tools", "tools": [{"type": "namespace", "name": "functions", "tools": [
+					{"type": "function", "name": "shell", "description": "from the item"}
+				]}]}
+			],
+			"tools": [
+				{"type": "function", "name": "shell", "description": "from the top level"},
+				{"type": "function", "name": "get_weather"}
+			]
+		}`),
+	}
+	p.OnRequest(context.Background(), pctx)
+	ext := pctx.Extensions.Inference
+	if ext == nil {
+		t.Fatal("Extensions.Inference is nil")
+	}
+	if got, want := toolNames(ext.Tools), []string{"shell", "get_weather"}; !slices.Equal(got, want) {
+		t.Fatalf("Tools = %v, want %v", got, want)
+	}
+	if ext.Tools[0].Description != "from the item" {
+		t.Errorf("shell Description = %q, want the additional_tools item's", ext.Tools[0].Description)
+	}
+}
+
+func toolNames(tools []model.InferenceTool) []string {
+	var names []string
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	return names
 }
 
 // A request whose path ends in "/responses" but whose body carries no input array is not
