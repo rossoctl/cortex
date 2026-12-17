@@ -11,6 +11,7 @@ import (
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/settle"
+	"github.com/rossoctl/cortex/core/internal/parsercommon"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
@@ -71,6 +72,18 @@ func hasAttr(r log.Record, key string) bool {
 		return true
 	})
 	return found
+}
+
+// stringAttr gives the string value of key in r, and whether r carries it at all.
+func stringAttr(r log.Record, key string) (string, bool) {
+	got, ok := "", false
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value.AsString(), true
+		}
+		return true
+	})
+	return got, ok
 }
 
 // eventFactsAcct stands in for *accounting.Host: it answers Savings and EventRequestFacts with
@@ -137,6 +150,62 @@ func TestAccountant_EmitsOneRequestEvent(t *testing.T) {
 	p.accountant(pctx, settle.Settled{})
 	if len(logger.records) != 1 {
 		t.Errorf("a second settle pass emitted again: got %d records, want 1", len(logger.records))
+	}
+}
+
+// The thread.turn, client.name, route.dialect, cg.engine.config_hash and tokens.output/.reasoning
+// fields this fix adds all reach the emitted event when their host-side source has a value.
+func TestAccountant_EmitsNewGapFields(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:       accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Thread:     accountant.Thread{ID: "main"},
+			ThreadTurn: 3,
+		},
+		result:   accountant.Result{},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Headers:         http.Header{"User-Agent": {"claude-cli/1.2.3 (external, cli)"}},
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+	}
+	accounting.SetEngineConfigJSON(pctx, `{"k":"v"}`)
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{
+		Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, ReasoningTokens: 5,
+		FinishReason: "end_turn", PresentKinds: uint8(parsercommon.KindOutput) | uint8(parsercommon.KindReasoning),
+	}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got := int64Attr(rec, "thread.turn"); got != 3 {
+		t.Errorf("thread.turn = %d, want 3", got)
+	}
+	if got, ok := stringAttr(rec, "client.name"); !ok || got != "claude-code" {
+		t.Errorf("client.name = %q, ok=%v, want claude-code", got, ok)
+	}
+	if got, ok := stringAttr(rec, "route.dialect"); !ok || got != "messages" {
+		t.Errorf("route.dialect = %q, ok=%v, want messages", got, ok)
+	}
+	if !hasAttr(rec, "cg.engine.config_hash") {
+		t.Error("cg.engine.config_hash is absent, want it present: SetEngineConfigJSON gave a config")
+	}
+	if got := int64Attr(rec, "tokens.output"); got != 20 {
+		t.Errorf("tokens.output = %d, want 20", got)
+	}
+	if got := int64Attr(rec, "tokens.reasoning"); got != 5 {
+		t.Errorf("tokens.reasoning = %d, want 5", got)
 	}
 }
 

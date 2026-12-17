@@ -20,6 +20,8 @@ type RequestFacts struct {
 	Forwarded accountant.Body
 	ForwardBP []accountant.Breakpoint
 	Facts     accountant.EntryFacts
+	// ThreadTurn is this request's thread.turn (accountant/events §6.2), from Host.nextThreadTurn.
+	ThreadTurn int
 }
 
 // EventRequestFacts gives RequestFacts for pctx, the Result Compute gave it, and ok: true only
@@ -42,10 +44,40 @@ func (h *Host) EventRequestFacts(pctx *pipeline.Context) (facts RequestFacts, re
 	}
 	result, computed = h.Compute(pctx)
 	return RequestFacts{
-		Meta:      p.meta,
-		Thread:    p.accThread,
-		Forwarded: p.fwdBody,
-		ForwardBP: p.fwdBPs,
-		Facts:     p.facts,
+		Meta:       p.meta,
+		Thread:     p.accThread,
+		Forwarded:  p.fwdBody,
+		ForwardBP:  p.fwdBPs,
+		Facts:      p.facts,
+		ThreadTurn: p.threadTurn,
 	}, result, computed, true
+}
+
+// engineConfigJSON holds the pctx value SetEngineConfigJSON stashes, for EngineConfigJSON.
+type engineConfigJSON struct{ json string }
+
+// engineConfigKey is this package's state key for engineConfigJSON.
+const engineConfigKey = "accounting.engine_config_json"
+
+// SetEngineConfigJSON stashes json, the canonical engine config this request's engine (today,
+// context-guru) ran with, for EngineConfigJSON to read back. It lives here, in core/accounting,
+// rather than in the engine plugin's own package: core/plugins/inferenceparser (the only reader,
+// for cg.engine.config_hash, accountant/events §6.1) cannot import that package without an import
+// cycle through its own test registration (core/plugins/contextguru/build_test.go), but both
+// already import core/accounting.
+func SetEngineConfigJSON(pctx *pipeline.Context, json string) {
+	pipeline.SetState(pctx, engineConfigKey, &engineConfigJSON{json: json})
+}
+
+// EngineConfigJSON gives the engine config JSON SetEngineConfigJSON stashed for pctx, for
+// cg.engine.config_hash (accountant/events §6.1). ok is false when nothing called
+// SetEngineConfigJSON for this request -- no engine ran on it, or it ran with no config -- in
+// which case the caller leaves ConfigJSON absent rather than hashing a config the engine never
+// used for the request.
+func EngineConfigJSON(pctx *pipeline.Context) (json string, ok bool) {
+	c := pipeline.GetState[engineConfigJSON](pctx, engineConfigKey)
+	if c == nil || c.json == "" {
+		return "", false
+	}
+	return c.json, true
 }

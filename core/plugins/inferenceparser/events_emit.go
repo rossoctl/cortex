@@ -5,6 +5,10 @@ import (
 
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/accounting/wire"
+	"github.com/rossoctl/cortex/core/internal/parsercommon"
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -14,12 +18,13 @@ import (
 // savings figure (accountant method, above), so it is gated the same way: no usage and no decided
 // response, or a refused usage report, never reach here.
 //
-// Only the envelope this PR scoped (Meta, Thread, Ops, Usage, Result, and the Identity/Route/
-// Timing/Response/Limits groups) is filled; everything else (StructureIn/Out, Trigger, ToolDecls,
-// Cost, Cache, Ops' H fields, CG, Plugins, ConfigJSON, Extra, Client/ClientBP) is left at its zero
+// The envelope this PR scoped (Meta, Thread, Ops, Usage, Result, and the Identity/Route/Timing/
+// Response/Limits groups) is filled, including ThreadTurn, ClientName, Dialect, ConfigJSON and the
+// Cost.Output/.Reasoning split this fix adds; everything else (StructureIn/Out, Trigger, ToolDecls,
+// Cache, Ops' H fields, CG, Plugins, Extra, Client/ClientBP, Route.Provider) is left at its zero
 // value. HostFacts.CG is always nil: filling the context-guru engine's own fields is a separate,
-// already identified follow-up (docs/events/events.md §6.9.1-§6.9.4), and underreports a request
-// context-guru actually ran on.
+// already identified follow-up (docs/events/events.md §6.9.1-§6.9.4). Route.Provider stays absent
+// too: see routeFacts' own doc comment for why no cheap, reliable source for it exists here.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension) {
 	facts, result, computed, ok := p.acct.EventRequestFacts(pctx)
 	if !ok {
@@ -33,6 +38,7 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		Facts:     facts.Facts,
 		Ops:       pctx.ReportedOps(),
 		Host: events.HostFacts{
+			Identity: events.IdentityFacts{ThreadTurn: &facts.ThreadTurn},
 			Route:    routeFacts(pctx, inf),
 			Timing:   timingFacts(pctx),
 			Response: responseFacts(pctx, inf),
@@ -41,6 +47,9 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	if computed {
 		r := result
 		req.Result = &r
+	}
+	if json, ok := accounting.EngineConfigJSON(pctx); ok {
+		req.Host.ConfigJSON = json
 	}
 	if inf != nil {
 		req.Usage = accountant.Usage{
@@ -54,6 +63,16 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		// so an output-only report (an error status after the model answered, say) still counts.
 		req.UsagePresent = inf.InputTokens > 0 || inf.OutputTokens > 0 || inf.CacheReadTokens > 0 ||
 			inf.CacheWriteTokens > 0 || inf.CacheWrite1hTokens > 0
+		// tokens.output/.reasoning (§6.7 H): only when the provider actually exposed the split
+		// (PresentKinds' bit), never a fabricated 0 for a provider that does not report it.
+		if inf.PresentKinds&uint8(parsercommon.KindOutput) != 0 {
+			v := inf.OutputTokens
+			req.Host.Cost.Output = &v
+		}
+		if inf.PresentKinds&uint8(parsercommon.KindReasoning) != 0 {
+			v := inf.ReasoningTokens
+			req.Host.Cost.Reasoning = &v
+		}
 	}
 	p.events.Request(req)
 }
@@ -61,11 +80,19 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 // routeFacts fills the §6.3 fields this call site has cheaply: the model the client asked for
 // (before any plugin redirect), the stream/max_tokens/temperature/top_p params the parser already
 // read off the request, whether a plugin redirected the request to another host, and that host's
-// hash. Provider, Dialect, ClientName/Version, ContextWindow, ThinkingMode/Budget, Retry and
-// Temperature's sibling TopP enum fields are not derived here — no cheap, reliable source for them
-// exists at this call site — so RouteFacts leaves them at their zero value (absent, §7 E4).
+// hash, the client's name from its User-Agent/headers, and the wire dialect of the request path.
+// Provider, ClientVersion, ContextWindow, ThinkingMode/Budget, Retry and Temperature's sibling TopP
+// enum fields are not derived here — no cheap, reliable source for them exists at this call site —
+// so RouteFacts leaves them at their zero value (absent, §7 E4). Provider in particular is NOT the
+// same question as Dialect: a gateway can front several providers over one wire dialect
+// (facts.Classify's own doc comment), so the dialect alone never says which provider actually
+// answered, and nothing else at this call site names it either.
 func routeFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events.RouteFacts {
 	var rf events.RouteFacts
+	rf.ClientName = clientNameFor(agent.Identify(pctx.Headers).Name)
+	if format, ok := wire.FormatOf(pctx.Path); ok {
+		rf.Dialect = dialectFor(format)
+	}
 	if inf == nil {
 		return rf
 	}
@@ -89,6 +116,34 @@ func routeFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events.Ro
 	rf.Redirected = &redirected
 	rf.HostHash = host
 	return rf
+}
+
+// clientNameFor maps agent.Identify's Client.Name to client.name's own spelling (§6.3): "claude" to
+// "claude-code" (the same client, named differently by the two packages), "codex" unchanged (already
+// agrees), anything else (an empty name, or a recognized-by-agent-but-not-by-the-schema client such
+// as "bob"/"opencode"/"pi") passed through as-is, which the Emitter itself turns into "other" (§7 E1)
+// rather than this host guessing a schema value for a client the schema does not name.
+func clientNameFor(name string) string {
+	if name == agent.ClientClaude {
+		return "claude-code"
+	}
+	return name
+}
+
+// dialectFor maps wire.FormatOf's Format to route.dialect's own spelling (§6.3). wire and the event
+// schema cover the same three dialects Cortex's own path table recognizes; wire has no fourth,
+// "completions", value to map.
+func dialectFor(format wire.Format) string {
+	switch format {
+	case wire.FormatAnthropic:
+		return "messages"
+	case wire.FormatChat:
+		return "chat"
+	case wire.FormatResponses:
+		return "responses"
+	default:
+		return ""
+	}
 }
 
 // timingFacts fills the §6.4 fields this call site has: TotalMS and the optional points the
