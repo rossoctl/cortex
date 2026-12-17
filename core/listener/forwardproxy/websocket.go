@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,7 +199,9 @@ func (s *Server) serveResponsesWebSocket(w http.ResponseWriter, r *http.Request,
 		s.recordWebSocketRefusal(pctx, tl, sid, chain, http.StatusBadGateway, &pipeline.EventError{Kind: "upstream_error", Message: "the origin's 101 carried no writable connection"})
 		return
 	}
-	if ext := resp.Header.Get("Sec-Websocket-Extensions"); ext != "" {
+	// Every line, not Get's first: the header is a list and can come on repeated lines
+	// (RFC 9110 §5.3), so an extension after a blank first line is as accepted as one on it.
+	if slices.ContainsFunc(resp.Header.Values("Sec-Websocket-Extensions"), func(v string) bool { return strings.TrimSpace(v) != "" }) {
 		// It accepted an extension nobody offered. Frames would arrive compressed and
 		// unreadable, so end the socket now rather than relay what cannot be parsed.
 		_ = upConn.Close()
