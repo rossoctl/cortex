@@ -56,7 +56,15 @@ const exportTimeout = 10 * time.Second
 //
 // machineIDPath is where the machine id is kept (push.MachineID); empty gives a per-process id. It
 // is the SAME path the metrics push uses, so both signals share one service.instance.id.
-func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emitter, func(context.Context) error, error) {
+//
+// names is the host's full allowlist (events.WithNames, docs/events/events.md §8): every operator,
+// component, plugin, builtin tool and preset name the caller may send in clear. The caller (cmd/cortex)
+// assembles it across the packages that can each see their own part (core/accounting.EventNames,
+// core/plugins/all.ContextGuruEventNames, core/sessionexport.AllBuiltinToolNames): this package sits
+// too low to see any of them itself, and a names with no Operators/Components/etc. (the zero value)
+// makes every one of those fields "other" on every event (E1) -- which is what happened before this
+// parameter existed.
+func Start(cfg config.EventsConfig, version, machineIDPath string, names events.Names) (*events.Emitter, func(context.Context) error, error) {
 	noop := func(context.Context) error { return nil }
 	if !cfg.IsEnabled() {
 		slog.Info("events export off — events.enabled is false; no events leave this process")
@@ -96,7 +104,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 		sdklog.WithResource(res),
 		sdklog.WithProcessor(sdklog.NewBatchProcessor(exp)),
 	)
-	emitter, err := events.New(lp.Logger(loggerName), hasher, producer)
+	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, events.WithNames(names))
 	if err != nil {
 		_ = lp.Shutdown(context.Background())
 		return nil, noop, fmt.Errorf("events export: %w", err)

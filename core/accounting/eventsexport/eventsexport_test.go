@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/config"
 )
 
@@ -25,7 +26,7 @@ func writeKey(t *testing.T, n int) string {
 // With no URL, Start exports nothing and returns a nil Emitter and a no-op shutdown; disabled, the
 // same. This is the no-op-when-unconfigured path, which must never error.
 func TestStart_NoURLExportsNothing(t *testing.T) {
-	em, shutdown, err := Start(config.EventsConfig{}, "1.2.3", "")
+	em, shutdown, err := Start(config.EventsConfig{}, "1.2.3", "", events.Names{})
 	if err != nil || em != nil {
 		t.Fatalf("Start = %v, %v, want no emitter and no error", em, err)
 	}
@@ -33,7 +34,7 @@ func TestStart_NoURLExportsNothing(t *testing.T) {
 		t.Errorf("shutdown = %v", err)
 	}
 	off := false
-	if em, _, err := Start(config.EventsConfig{Enabled: &off, URL: "https://c.example"}, "1.2.3", ""); em != nil || err != nil {
+	if em, _, err := Start(config.EventsConfig{Enabled: &off, URL: "https://c.example"}, "1.2.3", "", events.Names{}); em != nil || err != nil {
 		t.Errorf("disabled Start = %v, %v, want nothing", em, err)
 	}
 }
@@ -55,7 +56,7 @@ func TestStart_FailsOpen(t *testing.T) {
 		{"hash key file is a directory", config.EventsConfig{URL: "https://c.example", HashKeyFile: t.TempDir(), HashKeyID: "k1"}, "1.2.3"},
 		{"short hash key", config.EventsConfig{URL: "https://c.example", HashKeyFile: writeKey(t, 16), HashKeyID: "k1"}, "1.2.3"},
 	} {
-		em, shutdown, err := Start(c.cfg, c.ver, "")
+		em, shutdown, err := Start(c.cfg, c.ver, "", events.Names{})
 		if err == nil || em != nil {
 			t.Errorf("%s: Start = %v, %v, want an error and no emitter", c.name, em, err)
 		}
@@ -82,7 +83,7 @@ func TestStart_BuildsEmitter(t *testing.T) {
 		HashKeyFile: writeKey(t, 32),
 		HashKeyID:   "cortex.test",
 	}
-	em, shutdown, err := Start(cfg, "1.2.3", "")
+	em, shutdown, err := Start(cfg, "1.2.3", "", events.Names{})
 	if err != nil || em == nil {
 		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
 	}
@@ -104,7 +105,7 @@ func TestStart_GeneratesHashKeyOnFirstRun(t *testing.T) {
 	defer srv.Close()
 	path := filepath.Join(t.TempDir(), "events-hash.key")
 	cfg := config.EventsConfig{URL: srv.URL, HashKeyFile: path, HashKeyID: "cortex.test"}
-	em, shutdown, err := Start(cfg, "1.2.3", "")
+	em, shutdown, err := Start(cfg, "1.2.3", "", events.Names{})
 	if err != nil || em == nil {
 		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
 	}
@@ -169,7 +170,7 @@ func TestStart_AcceptsRealVersionShapes(t *testing.T) {
 			URL:         srv.URL,
 			HashKeyFile: writeKey(t, 32),
 			HashKeyID:   "k1",
-		}, ver, "")
+		}, ver, "", events.Names{})
 		if err != nil || em == nil {
 			t.Errorf("version %q: Start = %v, %v, want an emitter and no error", ver, em, err)
 		}
