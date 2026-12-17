@@ -7,8 +7,9 @@
 //
 //   - wire: splits an inference request body into the sections and breakpoints accountant.NewBody
 //     wants (W6.3).
-//   - facts: classifies the destination provider and gives the cache facts (accountant.EntryFacts)
-//     for a provider and model (W6, cached-prefix.md).
+//   - facts: classifies the destination provider from the request path (W6, cached-prefix.md). The
+//     cache facts (accountant.EntryFacts) for a provider and model come from the shared
+//     github.com/rossoctl/accountant/host/providerfacts package (accountant#150).
 //   - skip: the shared github.com/rossoctl/accountant/host/skip package says when not to call
 //     Compute, and why (W6.1); host.go calls skip.Reason, skip.Rejected and skip.ServerHeldHistory.
 //   - thread.go: ThreadOf gives the accountant.Thread for a request (W5.2).
