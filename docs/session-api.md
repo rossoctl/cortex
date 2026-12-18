@@ -315,6 +315,8 @@ has no spawn link: nothing on the wire names the call that started it.
   `router` call answers with a model name only. `resent` marks
   a call that sent its agent's previous call's conversation again unchanged: a
   retry.
+  `requestId` is the call's request id, which its request and response rows
+  carry too, so it pairs the turn with the response that has its token counts.
   `outputTokens` is the output token count of the finished response
   (`inference.outputTokens` of the response row). `liveTokens` is on an open
   turn only. It estimates the tokens that the response sent so far: the bytes
