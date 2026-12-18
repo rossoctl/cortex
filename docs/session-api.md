@@ -258,7 +258,7 @@ the whole list.
              {"id": "a1bf9707ee0e71012", "parent": "main", "label": "Survey the code",
               "type": "Explore", "spawnTool": "toolu_…", "spawnedAt": "…", "returnedAt": "…"}],
  "turns":   [{"agent": "main", "start": "…", "end": "…", "finish": "tool_use", "seq": 12,
-              "outputTokens": 850}],
+              "requestId": "…", "outputTokens": 850}],
  "jobs":    [{"agent": "main", "id": "bk42", "toolUseId": "toolu_…", "start": "…", "end": "…", "seq": 40}],
  "tools":   [{"agent": "main", "id": "toolu_…", "name": "Bash", "start": "…", "end": "…",
               "preview": "go test ./...", "seq": 13}],
@@ -274,14 +274,16 @@ the exchange in each case:
 
 | Span | Its `seq` is | So to join it to an event |
 |---|---|---|
-| `turns[]` | the **request** event | token counts are on the *response* — pair by `requestId`, not by this `seq` |
+| `turns[]` | the **request** event | token counts are on the *response*: the response with the turn's `requestId` (see below) |
 | `tools[]` | the **response** that asked for the tool | joins directly to that response's `inference` |
-| `jobs[]`, `returns[]` | the **request** that carried the result | as `turns[]` |
+| `jobs[]`, `returns[]` | the **request** that carried the result | that request event's `requestId` names its response |
 | `hosts[]` | the event the row came from | — |
 
 Joining `turns[].seq` to a response event therefore matches nothing and yields an
 empty result rather than an error. Use `tools[].seq` when you want tokens beside a
-span, or pair turns by `requestId`.
+span, or pair turns by `requestId`. A retry can reuse a request id, so a response
+pairs with the latest request before it that has its id, and a request keeps only
+the first response that pairs with it.
 
 **The two endpoints read to different depths.** This one reads up to 50,000 events;
 `GET /v1/sessions/{id}` caps `?limit` at 2,000. So on a session larger than that,
@@ -314,6 +316,10 @@ has no spawn link: nothing on the wire names the call that started it.
   `router` call answers with a model name only. `resent` marks
   a call that sent its agent's previous call's conversation again unchanged: a
   retry.
+  `requestId` is the call's request id, which its request and response rows
+  carry too, so it pairs the turn with the response that has its token counts.
+  A turn whose request has no id, such as one imported from a transcript that
+  gives none, has no `requestId`.
   `outputTokens` is the output token count of the finished response
   (`inference.outputTokens` of the response row). `liveTokens` is on an open
   turn only. It estimates the tokens that the response sent so far: the bytes
