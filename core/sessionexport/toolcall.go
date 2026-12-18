@@ -41,14 +41,14 @@ type GapKind string
 
 const (
 	// GapUser is a previous response that asked for no tool and did not fail, or that the person
-	// stopped before its tools ran: the model waited for a human. The one gap a duty cycle starts from (T37) — with that requirement's scope
-	// qualification, since it is AGENT-LOCAL and a background job or a sibling agent can run
-	// inside it.
+	// stopped before its tools ran: the model waited for a human. The one gap a duty cycle starts
+	// from (T37) — with that requirement's scope qualification, since it is AGENT-LOCAL and a
+	// background job or a sibling agent can run inside it.
 	GapUser GapKind = "user"
 	// GapTool is a previous response that asked for tools and did not fail, or whose tools ran
-	// after it failed: they were running. NOT IDLE TIME, and
-	// it must not be added to tool time — it overlaps those calls' own durationMs, so adding the
-	// two counts the same wall clock twice (T37).
+	// after it failed: they were running. NOT IDLE TIME, and it must not be added to tool time —
+	// it overlaps those calls' own durationMs, so adding the two counts the same wall clock twice
+	// (T37).
 	GapTool GapKind = "tool"
 	// GapFirst is an agent's first turn: there is no previous response, and gapMs is ABSENT
 	// rather than zero (T24).
