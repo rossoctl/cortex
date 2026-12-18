@@ -252,8 +252,10 @@ func TestProjectToolCalls_FirstOnlyWhenTheSliceStartsAtSeqOne(t *testing.T) {
 // failure, since the agent was running them.
 func TestTurnTables_GapKindFollowsThePreviousResponse(t *testing.T) {
 	asks := &model.InferenceExtension{ToolCalls: []model.InferenceToolCall{{ID: "t1", Name: "Bash"}}}
-	// result is the seq a tool's result came back on: 3 is the next request, 1 an earlier call's
-	// result under a reused tool id, and 0 none.
+	stopped := &model.EventError{Kind: "client_canceled"}
+	// The asking request is seq 2, its response 5 and the next request 6. result is the seq a
+	// tool's result came back on: 6 is the next request, 3 a request sent while the reply still
+	// streamed, 1 or 2 an earlier call's result under a reused tool id, and 0 none.
 	for _, tc := range []struct {
 		name    string
 		prev    model.SessionEvent
@@ -261,22 +263,28 @@ func TestTurnTables_GapKindFollowsThePreviousResponse(t *testing.T) {
 		wantGap GapKind
 	}{
 		{"an answer", model.SessionEvent{StatusCode: 200}, 0, GapUser},
-		{"a tool request", model.SessionEvent{StatusCode: 200, Inference: asks}, 3, GapTool},
+		{"a tool request", model.SessionEvent{StatusCode: 200, Inference: asks}, 6, GapTool},
 		{"a 429", model.SessionEvent{StatusCode: 429}, 0, GapRateLimited},
 		{"a 429 that asked for tools", model.SessionEvent{StatusCode: 429, Inference: asks}, 0, GapRateLimited},
 		{"a 500", model.SessionEvent{StatusCode: 500}, 0, GapFailed},
 		{"a denial", model.SessionEvent{Phase: model.SessionDenied, StatusCode: 403, Error: &model.EventError{Kind: "policy"}}, 0, GapFailed},
 		{"a cut stream", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "stream_cut"}}, 0, GapFailed},
-		{"a failed tool request whose tool ran", model.SessionEvent{StatusCode: 500, Inference: asks}, 3, GapTool},
+		{"a Responses reply that ended failed", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "failed"}}, 0, GapFailed},
+		{"a failed tool request whose tool ran", model.SessionEvent{StatusCode: 500, Inference: asks}, 6, GapTool},
+		{"a failed tool request whose tool ran mid-stream", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "stream_cut"}, Inference: asks}, 3, GapTool},
 		{"a failed tool request whose tool did not run", model.SessionEvent{StatusCode: 500, Inference: asks}, 0, GapFailed},
 		{"a failed tool request with an earlier call's result", model.SessionEvent{StatusCode: 500, Inference: asks}, 1, GapFailed},
-		{"a reply the person stopped", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "client_canceled"}}, 0, GapUser},
-		{"a request the client abandoned", model.SessionEvent{StatusCode: 499, Error: &model.EventError{Kind: "client_canceled"}}, 0, GapUser},
+		{"a failed tool request whose result rode in the asking request", model.SessionEvent{StatusCode: 500, Inference: asks}, 2, GapFailed},
+		{"a reply the person stopped", model.SessionEvent{StatusCode: 200, Error: stopped}, 0, GapUser},
+		{"a request the client abandoned", model.SessionEvent{StatusCode: 499, Error: stopped}, 0, GapUser},
 		{"an interrupted Codex turn", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: model.ErrorKindTurnInterrupted}}, 0, GapUser},
+		{"a cancelled Responses reply that asked for tools", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "cancelled", ToolCalls: asks.ToolCalls}}, 0, GapUser},
+		{"a stopped tool request whose tool did not run", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: asks}, 0, GapUser},
+		{"a stopped tool request whose tool ran", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: asks}, 6, GapTool},
 	} {
 		at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
 		prev := tc.prev
-		prev.Seq, prev.Direction, prev.Duration = 2, model.Outbound, time.Second
+		prev.Seq, prev.Direction, prev.Duration = 5, model.Outbound, time.Second
 		if prev.Phase == 0 {
 			prev.Phase = model.SessionResponse
 		}
@@ -285,14 +293,14 @@ func TestTurnTables_GapKindFollowsThePreviousResponse(t *testing.T) {
 				Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain}}
 		}
 		res := toolpair.Result{Turns: []toolpair.Turn{
-			{Req: req(1, 0), Resp: &prev, Agent: toolpair.MainAgent},
-			{Req: req(3, 5), Resp: &model.SessionEvent{Seq: 4, Direction: model.Outbound, Phase: model.SessionResponse}, Agent: toolpair.MainAgent},
+			{Req: req(2, 0), Resp: &prev, Agent: toolpair.MainAgent},
+			{Req: req(6, 5), Resp: &model.SessionEvent{Seq: 7, Direction: model.Outbound, Phase: model.SessionResponse}, Agent: toolpair.MainAgent},
 		}}
 		if tc.result != 0 {
-			res.Calls = []toolpair.Call{{CallSeq: 2, ResultSeq: tc.result}}
+			res.Calls = []toolpair.Call{{CallSeq: 5, ResultSeq: tc.result}}
 		}
 		_, gaps := turnTables(res, true)
-		if got := gaps[4].kind; got != tc.wantGap {
+		if got := gaps[7].kind; got != tc.wantGap {
 			t.Errorf("after %s: gapKind = %q, want %q", tc.name, got, tc.wantGap)
 		}
 	}

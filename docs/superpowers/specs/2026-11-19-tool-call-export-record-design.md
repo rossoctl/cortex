@@ -625,10 +625,10 @@ response of the same agent** — the one whose end begins the interval:
 
 | `gapKind` | That previous response | What the interval was |
 |---|---|---|
-| `user` | `toolCallCount == 0`, and it did not fail (a reply the client cut short, status 499 or error kind `client_canceled` or `turn_interrupted`, did not fail) | The model stopped and waited for a human. Nothing else of THIS agent's foreground work is happening — see T37 for the two things that still can be. |
-| `tool` | `toolCallCount > 0`, and it did not fail or its tools ran (a result came back after it for one of its calls) | The previous turn's tool calls were running. Their own durations are on their own records. |
-| `rateLimited` | `statusCode == 429`, and its tools did not run | The agent waited out a rate limit or usage cap before it retried. Not a human's time. |
-| `failed` | `statusCode >= 400` or an `error`, and its tools did not run | The agent waited on the failure before it retried. Not a human's time. |
+| `user` | `toolCallCount == 0` and it did not fail, or the client cut it short (status 499, error kind `client_canceled` or `turn_interrupted`, or `finishReason` `cancelled`) and its tools did not run | The model stopped and waited for a human. Nothing else of THIS agent's foreground work is happening — see T37 for the two things that still can be. |
+| `tool` | `toolCallCount > 0`, and it did not fail or its tools ran: a result came back after the asking request, possibly before the response, which is recorded when its stream ends | The previous turn's tool calls were running. Their own durations are on their own records. |
+| `rateLimited` | `statusCode == 429`, and its tools did not run | The agent waited out a rate limit or usage cap before its next request. |
+| `failed` | `statusCode >= 400`, an `error`, or a `finishReason` of `failed`, and its tools did not run | The agent waited on the failure before its next request. |
 | `first` | there is none | The agent's first turn. `gapMs` is absent. |
 
 New values are additive, so `SchemaVersion` stays (T21) and a consumer must accept a value it

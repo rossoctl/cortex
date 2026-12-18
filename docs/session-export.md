@@ -571,10 +571,10 @@ Three quantities, and only one of them is inferred:
 
 | `gapKind` | Meaning |
 |---|---|
-| `user` | The previous response asked for no tool and did not fail. The model stopped and waited for a person. A reply the person stopped, such as with Esc, counts here. |
-| `tool` | The previous response asked for tools. They were running. A failed response counts here only when its tools ran. |
+| `user` | The previous response asked for no tool and did not fail, or the person stopped it (such as with Esc) before its tools ran. The model waited for a person. |
+| `tool` | The previous response asked for tools, and they ran. A tool Claude Code stops still reports a result, so that wait reads as `tool`. |
 | `rateLimited` | The previous response was a 429. The agent waited out a rate limit or usage cap before its next request. |
-| `failed` | The previous response failed some other way: an error status, a denial or a cut stream. The agent waited on the failure before its next request. |
+| `failed` | The previous response failed otherwise: an error status, a denial, a cut stream, or a Responses reply that ended `failed`. The agent waited on the failure before its next request. |
 | `first` | The agent's first turn. `gapMs` is absent. |
 
 **`gapKind` itself is absent when the export starts mid-session.** `first` means the agent's

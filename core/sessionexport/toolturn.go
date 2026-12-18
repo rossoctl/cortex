@@ -86,11 +86,18 @@ func turnTables(res toolpair.Result, fromStart bool) (map[uint64]turnFacts, map[
 	// (T25).
 	prevEnd := map[string]time.Time{}
 	prevKind := map[string]GapKind{}
-	// ran is every response whose asked-for tools ran: a result came back after it for one of its
-	// calls. A result older than the response is another call's, under a reused tool id.
+	// ran is every response whose asked-for tools ran: a result came back for one of its calls
+	// after the request that asked. A tool can run while its reply still streams, so the result
+	// can precede the response; one older than the request is another call's, under a reused id.
+	askedAt := make(map[uint64]uint64, len(res.Turns))
+	for _, t := range res.Turns {
+		if t.Req != nil && t.Resp != nil {
+			askedAt[t.Resp.Seq] = t.Req.Seq
+		}
+	}
 	ran := map[uint64]bool{}
 	for _, c := range res.Calls {
-		if c.ResultSeq > c.CallSeq {
+		if c.ResultSeq > askedAt[c.CallSeq] {
 			ran[c.CallSeq] = true
 		}
 	}
@@ -161,8 +168,11 @@ func agentRoleOf(req *model.SessionEvent) string {
 // gapAfter is the gapKind of the interval that resp opens (T25). Tools that ran outrank a
 // failure, since the agent was running them; otherwise a failure outranks the tool test.
 func gapAfter(resp *model.SessionEvent, toolsRan bool) GapKind {
-	failed := !interrupted(resp) && (resp.StatusCode >= http.StatusBadRequest || resp.Error != nil)
+	failed := !interrupted(resp) && (resp.StatusCode >= http.StatusBadRequest || resp.Error != nil ||
+		resp.Inference != nil && resp.Inference.FinishReason == "failed")
 	switch {
+	case interrupted(resp) && !toolsRan:
+		return GapUser
 	case respAskedForTools(resp) && (toolsRan || !failed):
 		return GapTool
 	case resp.StatusCode == http.StatusTooManyRequests:
@@ -174,9 +184,10 @@ func gapAfter(resp *model.SessionEvent, toolsRan bool) GapKind {
 }
 
 // interrupted reports a response the client itself cut short, such as a person pressing Esc
-// mid-reply. The time after it belongs to that person, not to a failure.
+// mid-reply or a cancelled Responses API reply. The time after it belongs to that person.
 func interrupted(resp *model.SessionEvent) bool {
-	if resp.StatusCode == model.StatusClientClosedRequest {
+	if resp.StatusCode == model.StatusClientClosedRequest ||
+		resp.Inference != nil && resp.Inference.FinishReason == "cancelled" {
 		return true
 	}
 	return resp.Error != nil && (resp.Error.Kind == "client_canceled" || resp.Error.Kind == model.ErrorKindTurnInterrupted)

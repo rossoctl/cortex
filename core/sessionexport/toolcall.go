@@ -55,7 +55,8 @@ const (
 	// rate limit or usage cap before it retried. Not a person's time.
 	GapRateLimited GapKind = "rateLimited"
 	// GapFailed is the time after a response that failed in any other way, such as an error
-	// status, a denial or a cut stream. A reply the client itself cut short is not a failure.
+	// status, a denial, a cut stream or a Responses API reply that ended `failed`. A reply the
+	// client itself cut short is not a failure.
 	GapFailed GapKind = "failed"
 )
 
