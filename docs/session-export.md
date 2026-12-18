@@ -594,6 +594,8 @@ twice.
 **`rateLimited` and `failed` gaps are not a person's time.** Leave them out of a duty cycle
 built on `user` gaps. The failed response's own event record carries its status and error.
 Imported transcripts record no status or error, so after an import a failure reads as `user`.
+The Envoy listener records a stream cut upstream as a plain 200, so there it reads as `user`
+or `tool` too.
 
 **A `user` gap needs a stated ceiling.** On one 30-day archive the same data totals 24.8 h
 of user wait at a 300 s cap, 44.8 h at 1800 s, 56.8 h at 3600 s, and 539 h uncapped — a 20x

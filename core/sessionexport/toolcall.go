@@ -34,17 +34,19 @@ const (
 	EventKind    = "event"
 )
 
-// GapKind is the closed vocabulary for a toolCall record's `gapKind` (T25). It classifies the
-// gapMs interval by THE PREVIOUS RESPONSE OF THE SAME AGENT — the one whose end begins it.
+// GapKind is the vocabulary for a toolCall record's `gapKind` (T25), and it can gain values. It
+// classifies the gapMs interval by THE PREVIOUS RESPONSE OF THE SAME AGENT — the one whose end
+// begins it.
 type GapKind string
 
 const (
-	// GapUser is a previous response that asked for no tool: the model stopped and waited for a
-	// human. The one gap a duty cycle starts from (T37) — with that requirement's scope
+	// GapUser is a previous response that asked for no tool and did not fail, or that the person
+	// stopped before its tools ran: the model waited for a human. The one gap a duty cycle starts from (T37) — with that requirement's scope
 	// qualification, since it is AGENT-LOCAL and a background job or a sibling agent can run
 	// inside it.
 	GapUser GapKind = "user"
-	// GapTool is a previous response that asked for tools: they were running. NOT IDLE TIME, and
+	// GapTool is a previous response that asked for tools and did not fail, or whose tools ran
+	// after it failed: they were running. NOT IDLE TIME, and
 	// it must not be added to tool time — it overlaps those calls' own durationMs, so adding the
 	// two counts the same wall clock twice (T37).
 	GapTool GapKind = "tool"
@@ -52,7 +54,7 @@ const (
 	// rather than zero (T24).
 	GapFirst GapKind = "first"
 	// GapRateLimited is a previous response the server refused with 429: the agent waited out a
-	// rate limit or usage cap before it retried. Not a person's time.
+	// rate limit or usage cap before its next request. Not a person's time.
 	GapRateLimited GapKind = "rateLimited"
 	// GapFailed is the time after a response that failed in any other way, such as an error
 	// status, a denial, a cut stream or a Responses API reply that ended `failed`. A reply the

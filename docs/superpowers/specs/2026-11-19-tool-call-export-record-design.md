@@ -1014,7 +1014,7 @@ Four changes from the first draft, all so a record can be placed and ordered on 
 | `inputBytes` / `resultBytes` | T14. Effort proxies, never content. Bytes, as the names say. |
 | `modelMs` | T23. The asking response's measured duration — model time, per call, no join needed. |
 | `gapMs` | T24. The idle interval before the asking response. Contains no `modelMs`. |
-| `gapKind` | T25. `user`, `tool` or `first` — what that interval was. The field that turns idle time into a duty cycle. |
+| `gapKind` | T25. `user`, `tool`, `rateLimited`, `failed` or `first` — what that interval was. The field that turns idle time into a duty cycle. |
 | `agentRole` | T5. `main` or `subagent`, so subagent tool traffic reads apart. |
 | `client` | T5. Cost-attribution and display key. **Never an authorization subject.** |
 | `parallelN` / `durationShared` | T15. The §3.4 finding. The batch is `callSeq`; these say how many and whether the window is shared. |
