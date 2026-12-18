@@ -625,13 +625,16 @@ response of the same agent** — the one whose end begins the interval:
 
 | `gapKind` | That previous response | What the interval was |
 |---|---|---|
-| `user` | `toolCallCount == 0` | The model stopped and waited for a human. Nothing else of THIS agent's foreground work is happening — see T37 for the two things that still can be. |
-| `tool` | `toolCallCount > 0` | The previous turn's tool calls were running. Their own durations are on their own records. |
+| `user` | `toolCallCount == 0`, and it did not fail (a reply the client cut short, status 499 or error kind `client_canceled` or `turn_interrupted`, did not fail) | The model stopped and waited for a human. Nothing else of THIS agent's foreground work is happening — see T37 for the two things that still can be. |
+| `tool` | `toolCallCount > 0`, and it did not fail or its tools ran (a result came back after it for one of its calls) | The previous turn's tool calls were running. Their own durations are on their own records. |
+| `rateLimited` | `statusCode == 429`, and its tools did not run | The agent waited out a rate limit or usage cap before it retried. Not a human's time. |
+| `failed` | `statusCode >= 400` or an `error`, and its tools did not run | The agent waited on the failure before it retried. Not a human's time. |
 | `first` | there is none | The agent's first turn. `gapMs` is absent. |
 
-A fourth value is **not** needed for "a model call landed inside the gap": by the definition
-above the interval ends at the next request, so no inference can be inside it. That was an
-artifact of the old definition.
+New values are additive, so `SchemaVersion` stays (T21) and a consumer must accept a value it
+does not know. A further value is **not** needed for "a model call landed inside the gap": by
+the definition above the interval ends at the next request, so no inference can be inside it.
+That was an artifact of the old definition.
 
 T36. **`modelMs` and `gapMs` belong to the asking RESPONSE, not to the call**, so every record
 of a batch repeats the same two values. Two rules follow, and the docs state both beside the
@@ -650,7 +653,8 @@ definition the interval covers what the previous turn's calls were doing, so for
 of `tool` it overlaps those calls' own `durationMs`: adding the two counts the same wall clock
 twice. Only a `user` gap is time the asking agent's own foreground tool and model were both
 idle, which is why it is the one a duty cycle starts from — with the scope qualification
-below.
+below. A `rateLimited` or `failed` gap is the agent waiting on a failed response, not a
+person, so a duty cycle leaves it out.
 
 **A `user` gap is AGENT-LOCAL**, because T25 classifies it from the previous response of the
 same agent. Two things can therefore be running inside one, and neither is visible on the

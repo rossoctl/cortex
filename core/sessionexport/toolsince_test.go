@@ -246,3 +246,73 @@ func TestProjectToolCalls_FirstOnlyWhenTheSliceStartsAtSeqOne(t *testing.T) {
 		t.Errorf("gapMs = %v for a mid-session slice, want absent", *recs[0].GapMs)
 	}
 }
+
+// TestTurnTables_GapKindFollowsThePreviousResponse: a failed response opens a `failed` gap, or
+// `rateLimited` for a 429, so a stall never reads as a person's wait. Tools that ran outrank the
+// failure, since the agent was running them.
+func TestTurnTables_GapKindFollowsThePreviousResponse(t *testing.T) {
+	asks := &model.InferenceExtension{ToolCalls: []model.InferenceToolCall{{ID: "t1", Name: "Bash"}}}
+	// result is the seq a tool's result came back on: 3 is the next request, 1 an earlier call's
+	// result under a reused tool id, and 0 none.
+	for _, tc := range []struct {
+		name    string
+		prev    model.SessionEvent
+		result  uint64
+		wantGap GapKind
+	}{
+		{"an answer", model.SessionEvent{StatusCode: 200}, 0, GapUser},
+		{"a tool request", model.SessionEvent{StatusCode: 200, Inference: asks}, 3, GapTool},
+		{"a 429", model.SessionEvent{StatusCode: 429}, 0, GapRateLimited},
+		{"a 429 that asked for tools", model.SessionEvent{StatusCode: 429, Inference: asks}, 0, GapRateLimited},
+		{"a 500", model.SessionEvent{StatusCode: 500}, 0, GapFailed},
+		{"a denial", model.SessionEvent{Phase: model.SessionDenied, StatusCode: 403, Error: &model.EventError{Kind: "policy"}}, 0, GapFailed},
+		{"a cut stream", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "stream_cut"}}, 0, GapFailed},
+		{"a failed tool request whose tool ran", model.SessionEvent{StatusCode: 500, Inference: asks}, 3, GapTool},
+		{"a failed tool request whose tool did not run", model.SessionEvent{StatusCode: 500, Inference: asks}, 0, GapFailed},
+		{"a failed tool request with an earlier call's result", model.SessionEvent{StatusCode: 500, Inference: asks}, 1, GapFailed},
+		{"a reply the person stopped", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "client_canceled"}}, 0, GapUser},
+		{"a request the client abandoned", model.SessionEvent{StatusCode: 499, Error: &model.EventError{Kind: "client_canceled"}}, 0, GapUser},
+		{"an interrupted Codex turn", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: model.ErrorKindTurnInterrupted}}, 0, GapUser},
+	} {
+		at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
+		prev := tc.prev
+		prev.Seq, prev.Direction, prev.Duration = 2, model.Outbound, time.Second
+		if prev.Phase == 0 {
+			prev.Phase = model.SessionResponse
+		}
+		req := func(seq uint64, s int) *model.SessionEvent {
+			return &model.SessionEvent{Seq: seq, At: at(s), Direction: model.Outbound, Phase: model.SessionRequest,
+				Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain}}
+		}
+		res := toolpair.Result{Turns: []toolpair.Turn{
+			{Req: req(1, 0), Resp: &prev, Agent: toolpair.MainAgent},
+			{Req: req(3, 5), Resp: &model.SessionEvent{Seq: 4, Direction: model.Outbound, Phase: model.SessionResponse}, Agent: toolpair.MainAgent},
+		}}
+		if tc.result != 0 {
+			res.Calls = []toolpair.Call{{CallSeq: 2, ResultSeq: tc.result}}
+		}
+		_, gaps := turnTables(res, true)
+		if got := gaps[4].kind; got != tc.wantGap {
+			t.Errorf("after %s: gapKind = %q, want %q", tc.name, got, tc.wantGap)
+		}
+	}
+}
+
+// TestTurnTables_AFailureLabelsOnlyItsOwnAgentsGap: a subagent's 429 leaves the main agent's gap
+// as it was, since a gap is classified by the same agent's previous response.
+func TestTurnTables_AFailureLabelsOnlyItsOwnAgentsGap(t *testing.T) {
+	at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
+	ev := func(seq uint64, s int, phase model.SessionPhase, status int) *model.SessionEvent {
+		return &model.SessionEvent{Seq: seq, At: at(s), Direction: model.Outbound, Phase: phase, StatusCode: status,
+			Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain}}
+	}
+	res := toolpair.Result{Turns: []toolpair.Turn{
+		{Req: ev(1, 0, model.SessionRequest, 0), Resp: ev(2, 1, model.SessionResponse, 200), Agent: toolpair.MainAgent},
+		{Req: ev(3, 2, model.SessionRequest, 0), Resp: ev(4, 3, model.SessionResponse, 429), Agent: "sub"},
+		{Req: ev(5, 9, model.SessionRequest, 0), Resp: ev(6, 10, model.SessionResponse, 200), Agent: toolpair.MainAgent},
+	}}
+	_, gaps := turnTables(res, true)
+	if got := gaps[6].kind; got != GapUser {
+		t.Errorf("main agent's gap = %q after its own answer, want user despite the subagent's 429", got)
+	}
+}

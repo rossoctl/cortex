@@ -51,6 +51,12 @@ const (
 	// GapFirst is an agent's first turn: there is no previous response, and gapMs is ABSENT
 	// rather than zero (T24).
 	GapFirst GapKind = "first"
+	// GapRateLimited is a previous response the server refused with 429: the agent waited out a
+	// rate limit or usage cap before it retried. Not a person's time.
+	GapRateLimited GapKind = "rateLimited"
+	// GapFailed is the time after a response that failed in any other way, such as an error
+	// status, a denial or a cut stream. A reply the client itself cut short is not a failure.
+	GapFailed GapKind = "failed"
 )
 
 // ToolCallRecord is one paired tool call, reduced to what a consumer outside the proxy can act on.

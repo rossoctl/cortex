@@ -8,6 +8,7 @@ package sessionexport
 // are the export's policy, not the pairing's, so they live here and read Turns.
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/rossoctl/cortex/core/model"
@@ -81,10 +82,18 @@ var maxPairedEvents = 50_000
 func turnTables(res toolpair.Result, fromStart bool) (map[uint64]turnFacts, map[uint64]gapFacts) {
 	turns := make(map[uint64]turnFacts, len(res.Turns))
 	gaps := make(map[uint64]gapFacts, len(res.Turns))
-	// prevEnd is each agent's previous response end, and prevHadTools whether that response asked
-	// for any tool — which is what classifies the gap (T25).
+	// prevEnd is each agent's previous response end, and prevKind the gap that response opens
+	// (T25).
 	prevEnd := map[string]time.Time{}
-	prevHadTools := map[string]bool{}
+	prevKind := map[string]GapKind{}
+	// ran is every response whose asked-for tools ran: a result came back after it for one of its
+	// calls. A result older than the response is another call's, under a reused tool id.
+	ran := map[uint64]bool{}
+	for _, c := range res.Calls {
+		if c.ResultSeq > c.CallSeq {
+			ran[c.CallSeq] = true
+		}
+	}
 
 	for _, t := range res.Turns {
 		if t.Req == nil || t.Resp == nil {
@@ -105,11 +114,7 @@ func turnTables(res toolpair.Result, fromStart bool) (map[uint64]turnFacts, map[
 				// not a fact; zero is.
 				ms = 0
 			}
-			kind := GapUser
-			if prevHadTools[t.Agent] {
-				kind = GapTool
-			}
-			gaps[seq] = gapFacts{ms: &ms, kind: kind}
+			gaps[seq] = gapFacts{ms: &ms, kind: prevKind[t.Agent]}
 		} else if fromStart {
 			// T24: absent on an agent's first turn, where there is no previous response —
 			// ABSENT, NEVER ZERO. gapKind says which case it was.
@@ -128,11 +133,11 @@ func turnTables(res toolpair.Result, fromStart bool) (map[uint64]turnFacts, map[
 		// duty cycle built on these is sensitive to its ceiling, and this would have added
 		// phantom idleness on exactly the concurrent traffic a busy agent produces.
 		//
-		// The pair moves together: prevHadTools must describe the response prevEnd came from,
+		// The pair moves together: prevKind must describe the response prevEnd came from,
 		// or a gap gets the right length and the wrong kind.
 		if end := toolpair.ResponseEnd(t.Req, t.Resp); end.After(prevEnd[t.Agent]) {
 			prevEnd[t.Agent] = end
-			prevHadTools[t.Agent] = respAskedForTools(t.Resp)
+			prevKind[t.Agent] = gapAfter(t.Resp, ran[t.Resp.Seq])
 		}
 	}
 	return turns, gaps
@@ -151,6 +156,30 @@ func agentRoleOf(req *model.SessionEvent) string {
 		return string(req.Inference.AgentRole)
 	}
 	return ""
+}
+
+// gapAfter is the gapKind of the interval that resp opens (T25). Tools that ran outrank a
+// failure, since the agent was running them; otherwise a failure outranks the tool test.
+func gapAfter(resp *model.SessionEvent, toolsRan bool) GapKind {
+	failed := !interrupted(resp) && (resp.StatusCode >= http.StatusBadRequest || resp.Error != nil)
+	switch {
+	case respAskedForTools(resp) && (toolsRan || !failed):
+		return GapTool
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return GapRateLimited
+	case failed:
+		return GapFailed
+	}
+	return GapUser
+}
+
+// interrupted reports a response the client itself cut short, such as a person pressing Esc
+// mid-reply. The time after it belongs to that person, not to a failure.
+func interrupted(resp *model.SessionEvent) bool {
+	if resp.StatusCode == model.StatusClientClosedRequest {
+		return true
+	}
+	return resp.Error != nil && (resp.Error.Kind == "client_canceled" || resp.Error.Kind == model.ErrorKindTurnInterrupted)
 }
 
 // respAskedForTools reports whether a response asked for any tool call, which is T25's test for
