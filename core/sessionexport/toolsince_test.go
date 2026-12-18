@@ -246,3 +246,107 @@ func TestProjectToolCalls_FirstOnlyWhenTheSliceStartsAtSeqOne(t *testing.T) {
 		t.Errorf("gapMs = %v for a mid-session slice, want absent", *recs[0].GapMs)
 	}
 }
+
+// TestTurnTables_GapKindFollowsThePreviousResponse: a failed response opens a `failed` gap, or
+// `rateLimited` for a 429, so a stall never reads as a person's wait. Tools that ran outrank the
+// failure, since the agent was running them.
+func TestTurnTables_GapKindFollowsThePreviousResponse(t *testing.T) {
+	asks := &model.InferenceExtension{ToolCalls: []model.InferenceToolCall{{ID: "t1", Name: "Bash"}}}
+	stopped := &model.EventError{Kind: "client_canceled"}
+	// The asking request is seq 2, its response 5 and the next request 6. result is the seq a
+	// tool's result came back on: 6 is the next request, 3 a request sent while the reply still
+	// streamed, 1 or 2 an earlier call's result under a reused tool id, and 0 none.
+	for _, tc := range []struct {
+		name    string
+		prev    model.SessionEvent
+		result  uint64
+		wantGap GapKind
+	}{
+		{"an answer", model.SessionEvent{StatusCode: 200}, 0, GapUser},
+		{"a tool request", model.SessionEvent{StatusCode: 200, Inference: asks}, 6, GapTool},
+		{"a 429", model.SessionEvent{StatusCode: 429}, 0, GapRateLimited},
+		{"a 429 that asked for tools", model.SessionEvent{StatusCode: 429, Inference: asks}, 0, GapRateLimited},
+		{"a 500", model.SessionEvent{StatusCode: 500}, 0, GapFailed},
+		{"a denial", model.SessionEvent{Phase: model.SessionDenied, StatusCode: 403, Error: &model.EventError{Kind: "policy"}}, 0, GapFailed},
+		{"a cut stream", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "upstream_error"}}, 0, GapFailed},
+		{"a Responses reply that ended failed", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "failed"}}, 0, GapFailed},
+		{"a failed tool request whose tool ran", model.SessionEvent{StatusCode: 500, Inference: asks}, 6, GapTool},
+		{"a failed tool request whose tool ran mid-stream", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: "upstream_error"}, Inference: asks}, 3, GapTool},
+		{"a failed tool request whose tool did not run", model.SessionEvent{StatusCode: 500, Inference: asks}, 0, GapFailed},
+		{"a failed tool request with an earlier call's result", model.SessionEvent{StatusCode: 500, Inference: asks}, 1, GapFailed},
+		{"a failed tool request whose result rode in the asking request", model.SessionEvent{StatusCode: 500, Inference: asks}, 2, GapFailed},
+		{"a reply the person stopped", model.SessionEvent{StatusCode: 200, Error: stopped}, 0, GapUser},
+		{"a request the client abandoned", model.SessionEvent{StatusCode: 499, Error: stopped}, 0, GapUser},
+		{"an interrupted Codex turn", model.SessionEvent{StatusCode: 200, Error: &model.EventError{Kind: model.ErrorKindTurnInterrupted}}, 0, GapUser},
+		{"a cancelled Responses reply that asked for tools", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "cancelled", ToolCalls: asks.ToolCalls}}, 0, GapUser},
+		{"a stopped tool request whose tool did not run", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: asks}, 0, GapUser},
+		{"a stopped tool request whose tool ran", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: asks}, 6, GapTool},
+		{"a stream that ended with no finish reason", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true}}, 0, GapFailed},
+		{"an unfinished stream that asked for tools", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true, ToolCalls: asks.ToolCalls}}, 0, GapFailed},
+		{"an unfinished stream whose tools ran", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true, ToolCalls: asks.ToolCalls}}, 6, GapTool},
+		{"a stream the person stopped", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: &model.InferenceExtension{StreamedResponse: true}}, 0, GapUser},
+		{"a buffered reply with no finish reason", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{}}, 0, GapUser},
+		{"a finished stream", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true, FinishReason: "end_turn"}}, 0, GapUser},
+	} {
+		at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
+		prev := tc.prev
+		prev.Seq, prev.Direction, prev.Duration = 5, model.Outbound, time.Second
+		if prev.Phase == 0 {
+			prev.Phase = model.SessionResponse
+		}
+		req := func(seq uint64, s int) *model.SessionEvent {
+			return &model.SessionEvent{Seq: seq, At: at(s), Direction: model.Outbound, Phase: model.SessionRequest,
+				Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain}}
+		}
+		res := toolpair.Result{Turns: []toolpair.Turn{
+			{Req: req(2, 0), Resp: &prev, Agent: toolpair.MainAgent},
+			{Req: req(6, 5), Resp: &model.SessionEvent{Seq: 7, Direction: model.Outbound, Phase: model.SessionResponse}, Agent: toolpair.MainAgent},
+		}}
+		if tc.result != 0 {
+			res.Calls = []toolpair.Call{{CallSeq: 5, ResultSeq: tc.result}}
+		}
+		_, gaps := turnTables(res, true)
+		if got := gaps[7].kind; got != tc.wantGap {
+			t.Errorf("after %s: gapKind = %q, want %q", tc.name, got, tc.wantGap)
+		}
+	}
+}
+
+// TestTurnTables_AFailureLabelsOnlyItsOwnAgentsGap: a subagent's 429 leaves the main agent's gap
+// as it was, since a gap is classified by the same agent's previous response.
+func TestTurnTables_AFailureLabelsOnlyItsOwnAgentsGap(t *testing.T) {
+	at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
+	ev := func(seq uint64, s int, phase model.SessionPhase, status int) *model.SessionEvent {
+		return &model.SessionEvent{Seq: seq, At: at(s), Direction: model.Outbound, Phase: phase, StatusCode: status,
+			Inference: &model.InferenceExtension{AgentRole: model.AgentRoleMain}}
+	}
+	res := toolpair.Result{Turns: []toolpair.Turn{
+		{Req: ev(1, 0, model.SessionRequest, 0), Resp: ev(2, 1, model.SessionResponse, 200), Agent: toolpair.MainAgent},
+		{Req: ev(3, 2, model.SessionRequest, 0), Resp: ev(4, 3, model.SessionResponse, 429), Agent: "sub"},
+		{Req: ev(5, 9, model.SessionRequest, 0), Resp: ev(6, 10, model.SessionResponse, 200), Agent: toolpair.MainAgent},
+	}}
+	_, gaps := turnTables(res, true)
+	if got := gaps[6].kind; got != GapUser {
+		t.Errorf("main agent's gap = %q after its own answer, want user despite the subagent's 429", got)
+	}
+}
+
+// TestTurnTables_AStreamingRequestWithNoFinishReasonFailed: a request that asked for a stream and
+// got a reply with no finish reason did not finish, even when the reply came buffered.
+func TestTurnTables_AStreamingRequestWithNoFinishReasonFailed(t *testing.T) {
+	at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
+	ev := func(seq uint64, s int, phase model.SessionPhase, inf *model.InferenceExtension) *model.SessionEvent {
+		return &model.SessionEvent{Seq: seq, At: at(s), Direction: model.Outbound, Phase: phase, StatusCode: 200, Inference: inf}
+	}
+	main := func(stream bool) *model.InferenceExtension {
+		return &model.InferenceExtension{AgentRole: model.AgentRoleMain, Stream: stream}
+	}
+	res := toolpair.Result{Turns: []toolpair.Turn{
+		{Req: ev(1, 0, model.SessionRequest, main(true)), Resp: ev(2, 1, model.SessionResponse, &model.InferenceExtension{}), Agent: toolpair.MainAgent},
+		{Req: ev(3, 5, model.SessionRequest, main(false)), Resp: ev(4, 6, model.SessionResponse, &model.InferenceExtension{FinishReason: "end_turn"}), Agent: toolpair.MainAgent},
+	}}
+	_, gaps := turnTables(res, true)
+	if got := gaps[4].kind; got != GapFailed {
+		t.Errorf("gapKind = %q after a streaming request's unfinished reply, want failed", got)
+	}
+}

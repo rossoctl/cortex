@@ -619,19 +619,22 @@ inference/tool ratio per call without joining back to the event record. It sits 
 `gapMs` and **before** `durationMs` on the timeline, and the three never overlap.
 T24. A `toolCall` record carries `gapMs`, the interval defined above. Absent on an agent's
 first turn, where there is no previous response — absent, never zero.
-T25. A `toolCall` record carries `gapKind`, a **closed vocabulary** exported by naming its
-values, never by sanitising what arrives. It classifies the `gapMs` interval by **the previous
-response of the same agent** — the one whose end begins the interval:
+T25. A `toolCall` record carries `gapKind`, a vocabulary exported by naming its values, never
+by sanitising what arrives. It classifies the `gapMs` interval by **the previous response of
+the same agent** — the one whose end begins the interval:
 
 | `gapKind` | That previous response | What the interval was |
 |---|---|---|
-| `user` | `toolCallCount == 0` | The model stopped and waited for a human. Nothing else of THIS agent's foreground work is happening — see T37 for the two things that still can be. |
-| `tool` | `toolCallCount > 0` | The previous turn's tool calls were running. Their own durations are on their own records. |
+| `user` | `toolCallCount == 0` and it did not fail, or the client cut it short (status 499, error kind `client_canceled` or `turn_interrupted`, or `finishReason` `cancelled`) and its tools did not run | The model stopped and waited for a human. Nothing else of THIS agent's foreground work is happening — see T37 for the two things that still can be. |
+| `tool` | `toolCallCount > 0`, and it did not fail or its tools ran: a result came back after the asking request, possibly before the response, which is recorded when its stream ends | The previous turn's tool calls were running. Their own durations are on their own records. |
+| `rateLimited` | `statusCode == 429`, and its tools did not run | The agent waited out a rate limit or usage cap before its next request. |
+| `failed` | `statusCode >= 400`, an `error`, a `finishReason` of `failed`, or a stream with no `finishReason`, and its tools did not run | The agent waited on the failure before its next request. |
 | `first` | there is none | The agent's first turn. `gapMs` is absent. |
 
-A fourth value is **not** needed for "a model call landed inside the gap": by the definition
-above the interval ends at the next request, so no inference can be inside it. That was an
-artifact of the old definition.
+New values are additive, so `SchemaVersion` stays (T21) and a consumer must accept a value it
+does not know. A further value is **not** needed for "a model call landed inside the gap": by
+the definition above the interval ends at the next request, so no inference can be inside it.
+That was an artifact of the old definition.
 
 T36. **`modelMs` and `gapMs` belong to the asking RESPONSE, not to the call**, so every record
 of a batch repeats the same two values. Two rules follow, and the docs state both beside the
@@ -650,7 +653,8 @@ definition the interval covers what the previous turn's calls were doing, so for
 of `tool` it overlaps those calls' own `durationMs`: adding the two counts the same wall clock
 twice. Only a `user` gap is time the asking agent's own foreground tool and model were both
 idle, which is why it is the one a duty cycle starts from — with the scope qualification
-below.
+below. A `rateLimited` or `failed` gap is the agent waiting on a failed response, not a
+person, so a duty cycle leaves it out.
 
 **A `user` gap is AGENT-LOCAL**, because T25 classifies it from the previous response of the
 same agent. Two things can therefore be running inside one, and neither is visible on the
@@ -1010,7 +1014,7 @@ Four changes from the first draft, all so a record can be placed and ordered on 
 | `inputBytes` / `resultBytes` | T14. Effort proxies, never content. Bytes, as the names say. |
 | `modelMs` | T23. The asking response's measured duration — model time, per call, no join needed. |
 | `gapMs` | T24. The idle interval before the asking response. Contains no `modelMs`. |
-| `gapKind` | T25. `user`, `tool` or `first` — what that interval was. The field that turns idle time into a duty cycle. |
+| `gapKind` | T25. `user`, `tool`, `rateLimited`, `failed` or `first` — what that interval was. The field that turns idle time into a duty cycle. |
 | `agentRole` | T5. `main` or `subagent`, so subagent tool traffic reads apart. |
 | `client` | T5. Cost-attribution and display key. **Never an authorization subject.** |
 | `parallelN` / `durationShared` | T15. The §3.4 finding. The batch is `callSeq`; these say how many and whether the window is shared. |
@@ -1177,7 +1181,7 @@ its frequency — but the *rate* is not a constant to design against.
 | T20 | **Per item** (`?include=toolCalls`). One Tier-2 switch would opt a consumer into items it never asked for. |
 | §6 | **Option A**, scoped to tool spans and their closing inputs. |
 | §6.4 | A fixed cap on open calls per session, and **a per-session marker record** when it is hit — matching the export's degrade-loudly posture. |
-| T25 | **No fourth `gapKind`.** The redefined interval ends at the next request, so no inference can fall inside it; the question was an artifact of the first draft's definition. |
+| T25 | **No `gapKind` for a model call inside the gap.** The redefined interval ends at the next request, so no inference can fall inside it; the question was an artifact of the first draft's definition. `rateLimited` and `failed` were added later, for waits after a failed response. |
 | T32 | **`endReason: "background"`** now, marking the undercount per call; a job record later. A consumer must not add job time to `durationMs` totals, since a backgrounded command overlaps later calls. |
 | §7.1b | **Cortex specifies no sandbox-side record.** It guarantees stable join keys (T34) and a consumer joins its own host's records. |
 | §3.3 / T3 | **Banding is the analyzer's policy.** The export carries raw timings; the spec names no bands, so the naming collision is not the export's to settle. |
