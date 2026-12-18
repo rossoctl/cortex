@@ -282,7 +282,8 @@ the exchange in each case:
 Joining `turns[].seq` to a response event therefore matches nothing and yields an
 empty result rather than an error. Use `tools[].seq` when you want tokens beside a
 span, or pair turns by `requestId`. A retry can reuse a request id, so a response
-pairs with the latest request before it that has its id.
+pairs with the latest request before it that has its id, and a request keeps only
+the first response that pairs with it.
 
 **The two endpoints read to different depths.** This one reads up to 50,000 events;
 `GET /v1/sessions/{id}` caps `?limit` at 2,000. So on a session larger than that,
@@ -317,6 +318,8 @@ has no spawn link: nothing on the wire names the call that started it.
   retry.
   `requestId` is the call's request id, which its request and response rows
   carry too, so it pairs the turn with the response that has its token counts.
+  A turn whose request has no id, such as one imported from a transcript that
+  gives none, has no `requestId`.
   `outputTokens` is the output token count of the finished response
   (`inference.outputTokens` of the response row). `liveTokens` is on an open
   turn only. It estimates the tokens that the response sent so far: the bytes
