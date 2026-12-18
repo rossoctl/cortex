@@ -574,7 +574,7 @@ Three quantities, and only one of them is inferred:
 | `user` | The previous response asked for no tool and did not fail, or the person stopped it (such as with Esc) before its tools ran. The model waited for a person. |
 | `tool` | The previous response asked for tools, and they ran. A tool Claude Code stops still reports a result, so that wait reads as `tool`. |
 | `rateLimited` | The previous response was a 429. The agent waited out a rate limit or usage cap before its next request. |
-| `failed` | The previous response failed otherwise: an error status, a denial, a cut stream, or a Responses reply that ended `failed`. The agent waited on the failure before its next request. |
+| `failed` | The previous response failed otherwise: an error status, a denial, a cut stream, a stream that ended with no finish reason, or a Responses reply that ended `failed`. The agent waited on the failure before its next request. |
 | `first` | The agent's first turn. `gapMs` is absent. |
 
 **`gapKind` itself is absent when the export starts mid-session.** `first` means the agent's
@@ -594,8 +594,9 @@ twice.
 **`rateLimited` and `failed` gaps are not a person's time.** Leave them out of a duty cycle
 built on `user` gaps. The failed response's own event record carries its status and error.
 Imported transcripts record no status or error, so after an import a failure reads as `user`.
-The Envoy listener records a stream cut upstream as a plain 200, so there it reads as `user`
-or `tool` too.
+`rateLimited` covers an HTTP 429 and a WebSocket error event that maps to one; a rate limit
+reported inside a 200 stream reads as `failed`. The Envoy listener cannot tell a person
+stopping a stream from a cut one, so there a stopped stream reads as `failed`.
 
 **A `user` gap needs a stated ceiling.** On one 30-day archive the same data totals 24.8 h
 of user wait at a 300 s cap, 44.8 h at 1800 s, 56.8 h at 3600 s, and 539 h uncapped — a 20x

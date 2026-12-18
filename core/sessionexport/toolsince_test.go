@@ -281,6 +281,12 @@ func TestTurnTables_GapKindFollowsThePreviousResponse(t *testing.T) {
 		{"a cancelled Responses reply that asked for tools", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{FinishReason: "cancelled", ToolCalls: asks.ToolCalls}}, 0, GapUser},
 		{"a stopped tool request whose tool did not run", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: asks}, 0, GapUser},
 		{"a stopped tool request whose tool ran", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: asks}, 6, GapTool},
+		{"a stream that ended with no finish reason", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true}}, 0, GapFailed},
+		{"an unfinished stream that asked for tools", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true, ToolCalls: asks.ToolCalls}}, 0, GapFailed},
+		{"an unfinished stream whose tools ran", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true, ToolCalls: asks.ToolCalls}}, 6, GapTool},
+		{"a stream the person stopped", model.SessionEvent{StatusCode: 200, Error: stopped, Inference: &model.InferenceExtension{StreamedResponse: true}}, 0, GapUser},
+		{"a buffered reply with no finish reason", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{}}, 0, GapUser},
+		{"a finished stream", model.SessionEvent{StatusCode: 200, Inference: &model.InferenceExtension{StreamedResponse: true, FinishReason: "end_turn"}}, 0, GapUser},
 	} {
 		at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
 		prev := tc.prev
@@ -322,5 +328,25 @@ func TestTurnTables_AFailureLabelsOnlyItsOwnAgentsGap(t *testing.T) {
 	_, gaps := turnTables(res, true)
 	if got := gaps[6].kind; got != GapUser {
 		t.Errorf("main agent's gap = %q after its own answer, want user despite the subagent's 429", got)
+	}
+}
+
+// TestTurnTables_AStreamingRequestWithNoFinishReasonFailed: a request that asked for a stream and
+// got a reply with no finish reason did not finish, even when the reply came buffered.
+func TestTurnTables_AStreamingRequestWithNoFinishReasonFailed(t *testing.T) {
+	at := func(s int) time.Time { return tcBase.Add(time.Duration(s) * time.Second) }
+	ev := func(seq uint64, s int, phase model.SessionPhase, inf *model.InferenceExtension) *model.SessionEvent {
+		return &model.SessionEvent{Seq: seq, At: at(s), Direction: model.Outbound, Phase: phase, StatusCode: 200, Inference: inf}
+	}
+	main := func(stream bool) *model.InferenceExtension {
+		return &model.InferenceExtension{AgentRole: model.AgentRoleMain, Stream: stream}
+	}
+	res := toolpair.Result{Turns: []toolpair.Turn{
+		{Req: ev(1, 0, model.SessionRequest, main(true)), Resp: ev(2, 1, model.SessionResponse, &model.InferenceExtension{}), Agent: toolpair.MainAgent},
+		{Req: ev(3, 5, model.SessionRequest, main(false)), Resp: ev(4, 6, model.SessionResponse, &model.InferenceExtension{FinishReason: "end_turn"}), Agent: toolpair.MainAgent},
+	}}
+	_, gaps := turnTables(res, true)
+	if got := gaps[4].kind; got != GapFailed {
+		t.Errorf("gapKind = %q after a streaming request's unfinished reply, want failed", got)
 	}
 }

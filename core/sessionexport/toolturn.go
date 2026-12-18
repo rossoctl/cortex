@@ -144,7 +144,7 @@ func turnTables(res toolpair.Result, fromStart bool) (map[uint64]turnFacts, map[
 		// or a gap gets the right length and the wrong kind.
 		if end := toolpair.ResponseEnd(t.Req, t.Resp); end.After(prevEnd[t.Agent]) {
 			prevEnd[t.Agent] = end
-			prevKind[t.Agent] = gapAfter(t.Resp, ran[t.Resp.Seq])
+			prevKind[t.Agent] = gapAfter(t.Req, t.Resp, ran[t.Resp.Seq])
 		}
 	}
 	return turns, gaps
@@ -167,9 +167,9 @@ func agentRoleOf(req *model.SessionEvent) string {
 
 // gapAfter is the gapKind of the interval that resp opens (T25). Tools that ran outrank a
 // failure, since the agent was running them; otherwise a failure outranks the tool test.
-func gapAfter(resp *model.SessionEvent, toolsRan bool) GapKind {
+func gapAfter(req, resp *model.SessionEvent, toolsRan bool) GapKind {
 	failed := !interrupted(resp) && (resp.StatusCode >= http.StatusBadRequest || resp.Error != nil ||
-		resp.Inference != nil && resp.Inference.FinishReason == "failed")
+		resp.Inference != nil && resp.Inference.FinishReason == "failed" || unfinished(req, resp))
 	switch {
 	case interrupted(resp) && !toolsRan:
 		return GapUser
@@ -181,6 +181,17 @@ func gapAfter(resp *model.SessionEvent, toolsRan bool) GapKind {
 		return GapFailed
 	}
 	return GapUser
+}
+
+// unfinished reports a streamed reply that ended with no finish reason, as the timeline does: an
+// error event mid-stream, or a stream cut that the listener recorded as the 200 it started as. A
+// buffered reply with no finish reason is complete, such as Bob's router naming a model.
+func unfinished(req, resp *model.SessionEvent) bool {
+	inf := resp.Inference
+	if inf == nil || inf.FinishReason != "" {
+		return false
+	}
+	return inf.StreamedResponse || req != nil && req.Inference != nil && req.Inference.Stream
 }
 
 // interrupted reports a response the client itself cut short, such as a person pressing Esc
