@@ -181,7 +181,7 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 		resent := known && len(msgs) > 0 && k == len(msgs) && k == len(st.prev) && c.agent != UnseparatedAgent
 		st.prev = msgs
 
-		turn := Turn{Agent: c.agent, Start: c.req.At, Resent: resent, Seq: c.req.Seq, Model: inf.Model, requestID: c.req.RequestID}
+		turn := Turn{Agent: c.agent, Start: c.req.At, Resent: resent, Seq: c.req.Seq, Model: inf.Model, RequestID: c.req.RequestID}
 		if c.agent == MainAgent && claudeCodeCall(c.req) {
 			mains = append(mains, promptCall{turn: len(t.Turns), starts: startsPrompt(msgs, k, inf.ToolResults), side: IsSuggestionCall(msgs), queued: queuedPrompt(msgs)})
 		}

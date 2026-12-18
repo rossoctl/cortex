@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -1288,5 +1289,56 @@ func TestFillLive_UnknownStreamLeavesZero(t *testing.T) {
 	tl.FillLive(func(string) (int64, bool) { return 0, false })
 	if tl.Turns[2].LiveTokens != 0 {
 		t.Fatalf("LiveTokens = %d, want 0 for an unknown stream", tl.Turns[2].LiveTokens)
+	}
+}
+
+// Each span's Seq names the event its doc comment says, so a client can join on it.
+func TestSpanSeqNamesTheDocumentedEvent(t *testing.T) {
+	var r rec
+	h := []model.InferenceMessage{user("go")}
+	r.turn("", 0, 1, h, nil, "tool_use",
+		model.InferenceToolCall{ID: "t1", Name: "Bash"},
+		model.InferenceToolCall{ID: "s1", Name: "Agent", Arguments: `{"description":"d"}`})
+	r.turn("b2", 1, 1, []model.InferenceMessage{user("p")}, nil, "end_turn")
+	r.turn("", 2, 1, h, []model.InferenceToolResult{result("t1", "Command running in background with ID: bk42")}, "end_turn")
+	r.turn("", 5, 1, append(h, model.InferenceMessage{Role: "system",
+		Content: "<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>"}), nil, "end_turn")
+	r.add(model.SessionEvent{At: at(6), Phase: model.SessionRequest, RequestID: "h1", Host: "api.example.com"})
+	r.add(model.SessionEvent{At: at(7), Phase: model.SessionResponse, RequestID: "h1", Host: "api.example.com", StatusCode: 200})
+	r.add(model.SessionEvent{At: at(8), Phase: model.SessionDenied, RequestID: "x", Host: "evil.example:443", StatusCode: 403})
+
+	tl := Build("s", r.events, time.Time{})
+	phase := func(seq uint64) model.SessionPhase { return r.events[seq-1].Phase }
+	denied := slices.IndexFunc(tl.Hosts, func(h Host) bool { return h.Host == "evil.example" })
+	if len(tl.Turns) != 4 || len(tl.Tools) != 2 || len(tl.Jobs) != 1 || len(tl.Returns) != 1 || len(tl.Hosts) != 6 || denied < 0 {
+		t.Fatalf("timeline = %+v, want 4 turns, 2 tools, a job, a return and 6 hosts with the denial", tl)
+	}
+	for _, tu := range tl.Turns {
+		if e := r.events[tu.Seq-1]; e.Phase != model.SessionRequest || tu.RequestID == "" || e.RequestID != tu.RequestID {
+			t.Errorf("turn seq %d is a %s with id %q, want its request with id %q", tu.Seq, e.Phase, e.RequestID, tu.RequestID)
+		}
+	}
+	if b, _ := json.Marshal(tl.Turns[0]); !strings.Contains(string(b), `"requestId":"`+tl.Turns[0].RequestID+`"`) {
+		t.Errorf("turn JSON %s has no requestId", b)
+	}
+	for _, to := range tl.Tools {
+		if e := r.events[to.Seq-1]; e.Phase != model.SessionResponse || !slices.ContainsFunc(e.Inference.ToolCalls,
+			func(c model.InferenceToolCall) bool { return c.ID == to.ID }) {
+			t.Errorf("tool %s seq %d is not the response that asked for it", to.ID, to.Seq)
+		}
+	}
+	for _, seq := range []uint64{tl.Jobs[0].Seq, tl.Returns[0].Seq} {
+		if phase(seq) != model.SessionRequest {
+			t.Errorf("job or return seq %d is a %s, want the request carrying it", seq, phase(seq))
+		}
+	}
+	for _, h := range tl.Hosts {
+		want := model.SessionRequest
+		if h.Host == "evil.example" {
+			want = model.SessionDenied // a refusal recorded with no request
+		}
+		if phase(h.Seq) != want {
+			t.Errorf("host %s seq %d is a %s, want its %s", h.Host, h.Seq, phase(h.Seq), want)
+		}
 	}
 }

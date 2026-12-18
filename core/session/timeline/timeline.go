@@ -97,8 +97,11 @@ type Turn struct {
 	Lost  bool `json:"lost,omitempty"`
 	// Resent is a call that sent the agent's previous call's conversation again, unchanged: a
 	// retry, so the time before it went to retrying rather than to the user, who added nothing.
-	Resent bool   `json:"resent,omitempty"`
-	Seq    uint64 `json:"seq"`
+	Resent bool `json:"resent,omitempty"`
+	// Seq is the call's request event, not its response.
+	Seq uint64 `json:"seq"`
+	// RequestID is the call's request id, which its response event carries too.
+	RequestID string `json:"requestId,omitempty"`
 	// Model is the model the call asked for, so a client that runs several models side by
 	// side (Bob's premium-ide turns beside its security classifier) reads apart.
 	Model string `json:"model,omitempty"`
@@ -110,8 +113,6 @@ type Turn struct {
 	// Prompt is the Index of the prompt the call belongs to (prompts.go). Absent for a call before
 	// the first prompt, a suggestion-mode call, and a session with no prompts (another agent's).
 	Prompt int `json:"prompt,omitempty"`
-
-	requestID string // pairs an open turn with its live stream in FillLive
 }
 
 // calibrateMinStream is the shortest stream time (Duration − Ttfb) of a turn that sets
@@ -130,7 +131,7 @@ func (t *Timeline) FillLive(bytes func(requestID string) (int64, bool)) {
 		if tu.End != nil || tu.Lost {
 			continue
 		}
-		if b, ok := bytes(tu.requestID); ok {
+		if b, ok := bytes(tu.RequestID); ok {
 			tu.LiveTokens = int(float64(b) / t.bytesPerToken)
 		}
 	}
@@ -147,7 +148,8 @@ type Tool struct {
 	Preview string     `json:"preview,omitempty"`
 	Error   bool       `json:"error,omitempty"`
 	Lost    bool       `json:"lost,omitempty"`
-	Seq     uint64     `json:"seq"`
+	// Seq is the response event that asked for the tool.
+	Seq uint64 `json:"seq"`
 }
 
 // Job is a background shell command: from the tool result that acknowledged it ("Command
@@ -161,7 +163,8 @@ type Job struct {
 	ToolUseID string     `json:"toolUseId,omitempty"`
 	Start     time.Time  `json:"start"`
 	End       *time.Time `json:"end,omitempty"`
-	Seq       uint64     `json:"seq"`
+	// Seq is the request event carrying the result that acknowledged the job.
+	Seq uint64 `json:"seq"`
 }
 
 // Return is a subagent's result reaching another agent's context.
@@ -169,7 +172,8 @@ type Return struct {
 	Agent string    `json:"agent"`
 	Into  string    `json:"into"`
 	At    time.Time `json:"at"`
-	Seq   uint64    `json:"seq"`
+	// Seq is the request event that carried the result into Into.
+	Seq uint64 `json:"seq"`
 }
 
 // Host is one outbound request, or one opaque tunnel, to a host.
@@ -181,7 +185,8 @@ type Host struct {
 	Status int        `json:"status,omitempty"`
 	Error  bool       `json:"error,omitempty"`
 	Lost   bool       `json:"lost,omitempty"`
-	Seq    uint64     `json:"seq"`
+	// Seq is the request event, or the denial event for a refusal that has a row of its own.
+	Seq uint64 `json:"seq"`
 
 	idx int // the request's index in the events Build read, while building
 }
