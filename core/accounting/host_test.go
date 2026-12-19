@@ -353,6 +353,35 @@ func TestHost_SkipReleasesHandle(t *testing.T) {
 	}
 }
 
+// TestHost_EventRequestFacts_SkipDoesNotRaceEnd: a status-500 request makes compute's skip.Reason
+// check return before it ever waits on p.done (skip.go's rejected-status path). h.end's goroutine
+// is still running at that point, so EventRequestFacts must not read
+// accThread/fwdBody/fwdBPs/facts until that goroutine has published them (closed p.done). Run
+// under -race.
+//
+// The sleep below cannot be a channel wait: proving the read ran before h.end's write needs some
+// signal between them, but any such signal (including a wait-then-release handshake) is itself a
+// happens-before edge, and that edge is exactly what would stop -race from seeing the two
+// accesses as unordered -- which is the bug this test exists to catch.
+func TestHost_EventRequestFacts_SkipDoesNotRaceEnd(t *testing.T) {
+	h := newHost(t)
+	// timing: widens the window between h.end reaching the write and the write itself, with no
+	// synchronization that would give the read and the write a happens-before order (see above).
+	h.factsHook = func(accountant.EntryFacts) { time.Sleep(20 * time.Millisecond) }
+	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 500, coldUsage())
+	facts, _, computed, ok := h.EventRequestFacts(pctx)
+	if !ok {
+		t.Fatal("EventRequestFacts ok = false, want true")
+	}
+	if computed {
+		t.Error("computed = true on a rejected-status request")
+	}
+	if facts.Thread != (accountant.Thread{}) {
+		t.Error("Thread was read before the record goroutine published it")
+	}
+	<-pipeline.GetState[pending](pctx, pendingKey).done
+}
+
 func TestHost_ComputeTimesOut(t *testing.T) {
 	h := newHost(t)
 	release := make(chan struct{})
@@ -683,6 +712,51 @@ func TestHost_ThreadBillingIsLastRequests(t *testing.T) {
 	// A different session's "main" thread is tracked separately.
 	if got := h.ThreadBilling("s2", "main"); got.Mode != accountant.BillingUnknown {
 		t.Errorf("ThreadBilling for an unrelated session = %q, want %q", got.Mode, accountant.BillingUnknown)
+	}
+}
+
+// TestHost_NextThreadTurnCountsFromOne checks that nextThreadTurn gives 1 on a (session, thread)
+// pair's first call, one more on each call after, and counts a different pair separately.
+func TestHost_NextThreadTurnCountsFromOne(t *testing.T) {
+	h := newHost(t)
+	if got := h.nextThreadTurn("s1", "main"); got != 1 {
+		t.Errorf("nextThreadTurn, 1st call = %d, want 1", got)
+	}
+	if got := h.nextThreadTurn("s1", "main"); got != 2 {
+		t.Errorf("nextThreadTurn, 2nd call = %d, want 2", got)
+	}
+	if got := h.nextThreadTurn("s1", "main"); got != 3 {
+		t.Errorf("nextThreadTurn, 3rd call = %d, want 3", got)
+	}
+	// A different (session, thread) pair starts its own count at 1.
+	if got := h.nextThreadTurn("s2", "main"); got != 1 {
+		t.Errorf("nextThreadTurn for an unrelated session = %d, want 1", got)
+	}
+}
+
+// TestHost_ThreadTurnIsBounded mirrors TestHost_ThreadBillingIsBounded for threadTurn: it does not
+// grow for the life of the process.
+func TestHost_ThreadTurnIsBounded(t *testing.T) {
+	var tick int64
+	h := New(Options{Now: func() time.Time {
+		tick++
+		return time.Unix(tick, 0)
+	}})
+	t.Cleanup(func() { _ = h.Close() })
+
+	const n = threadBillingCap + 1 // one past the cap: forces exactly one trim
+	for i := 0; i < n; i++ {
+		h.nextThreadTurn("s", fmt.Sprintf("t%d", i))
+	}
+
+	h.mu.Lock()
+	size := len(h.threadTurn)
+	h.mu.Unlock()
+	if size > threadBillingCap {
+		t.Errorf("threadTurn size = %d, want <= %d", size, threadBillingCap)
+	}
+	if size != threadBillingTrimTo {
+		t.Errorf("threadTurn size = %d, want exactly %d after the one trim", size, threadBillingTrimTo)
 	}
 }
 

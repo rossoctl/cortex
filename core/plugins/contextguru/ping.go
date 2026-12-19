@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -11,11 +12,13 @@ import (
 
 // pingEmitter is the keep-alive emitter for the entry a finished request establishes. Each keeper
 // Record carries its own emitter, so a ping knows the session, the agent and the upstream it is
-// accounted to. It logs each ping, as logEmitter does, and accounts for it through the accountant
-// host (design §5.8).
+// accounted to. It logs each ping, as logEmitter does, accounts for it through the accountant
+// host (design §5.8), and — when the events export is on — emits it as an accountant.ping event
+// (accountant#85).
 type pingEmitter struct {
 	logEmitter
 	acct    *accounting.Host
+	events  *events.Emitter
 	session string
 	client  *pipeline.EventClient
 	host    string
@@ -43,22 +46,30 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 	if pctx.SessionID == "" {
 		acct = nil
 	}
-	return pingEmitter{acct: acct, session: pctx.SessionID, client: pctx.ClientInfo(), host: pctx.Host,
+	return pingEmitter{acct: acct, events: p.events, session: pctx.SessionID, client: pctx.ClientInfo(), host: pctx.Host,
 		thread: accounting.ThreadOf(pctx).ID, markSeen: p.markThreadSeen}
 }
 
-// KeepAlivePing logs the ping and hands it to the accountant host, which refuses it, prices it,
-// records its spend and keeps its facts for the thread's next request. KeepAliveReport is a
-// context-guru type, so the conversion happens here: core/accounting sees only accountant types.
+// KeepAlivePing logs the ping, hands it to the accountant host, which refuses it, prices it,
+// records its spend and keeps its facts for the thread's next request, and — when the events
+// export is on — emits it as an accountant.ping event. KeepAliveReport is a context-guru type, so
+// the conversion happens here: core/accounting and accountant/events see only accountant types.
 func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	e.logEmitter.KeepAlivePing(r)
 	if e.markSeen != nil {
 		e.markSeen(r.Session, r.Thread, pingStart(r))
 	}
+	ping := pingFromReport(r, e.host, e.thread)
+	if e.events != nil && e.session != "" {
+		e.events.Ping(events.Ping{
+			Ping:   ping,
+			Window: accountant.PingWindowID(ping.ThreadID, ping.Window),
+		})
+	}
 	if e.acct == nil || e.session == "" {
 		return
 	}
-	e.acct.Ping(e.session, e.client, e.host, pingFromReport(r, e.host, e.thread), accounting.PingInfo{
+	e.acct.Ping(e.session, e.client, e.host, ping, accounting.PingInfo{
 		Status:   r.Status,
 		Manual:   r.Manual,
 		Duration: time.Duration(r.DurationMs * float64(time.Millisecond)),

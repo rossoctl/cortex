@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/llmclient"
@@ -329,6 +330,9 @@ type ContextGuru struct {
 	// acct is the process's accountant host, nil when accounting is off. Keep-alive pings are
 	// accounted through it (ping.go).
 	acct *accounting.Host
+	// events is the process's structural-events Emitter, nil when the events export is off.
+	// Keep-alive pings emit an accountant.ping event through it, beside acct (ping.go).
+	events *events.Emitter
 
 	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
 	// the last forwarded body the summarizer's prefix ask appends to; see incoming_anthropic.go.
@@ -449,6 +453,17 @@ func (p *ContextGuru) SetPricingResolver(r pricing.Resolver) { p.rates = r }
 // SetAccounting receives the process's accountant host (plugins.Deps, before Configure).
 // Keep-alive pings are accounted through it; with none, a ping is only logged.
 func (p *ContextGuru) SetAccounting(h *accounting.Host) { p.acct = h }
+
+// SetEvents receives the process's structural-events Emitter (plugins.Deps, before Configure),
+// nil when the events export is off. See ping.go: a keep-alive ping emits an accountant.ping
+// event through it, beside the existing accounting call.
+func (p *ContextGuru) SetEvents(e *events.Emitter) {
+	if e == nil {
+		p.events = nil // not a typed nil: that would read as set, same reason as SetAccounting
+		return
+	}
+	p.events = e
+}
 
 // New returns an unconfigured plugin instance.
 func New() *ContextGuru { return &ContextGuru{} }
@@ -896,6 +911,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cgMode's doc comment).
 	mode := componentsModeFor(pctx)
 	pipeline.SetState(pctx, cgModeStateKey, &cgMode{mode: mode})
+	// Stashed in core/accounting, not here: inferenceparser's events_emit.go (events_facts.go's
+	// EngineConfigJSON caller) cannot import this package without an import cycle through its own
+	// test registration (build_test.go). A request this plugin's OnRequest never ran on has no
+	// entry, so cg.engine.config_hash stays absent for it (§6.1, §7 E4), not hashed from a config
+	// the engine never actually used for the request.
+	if len(p.cfg.Engine) > 0 {
+		accounting.SetEngineConfigJSON(pctx, string(p.cfg.Engine))
+	}
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider: provider,
 		// The effort guide reads the client (Claude Code, main session): no client, no guide.

@@ -14,12 +14,16 @@ package eventsexport
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -68,7 +72,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 	if err := cfg.Validate(); err != nil {
 		return nil, noop, err
 	}
-	key, err := loadHashKey(cfg.HashKeyFile)
+	key, err := ensureHashKey(cfg.HashKeyFile)
 	if err != nil {
 		return nil, noop, err
 	}
@@ -80,6 +84,9 @@ func Start(cfg config.EventsConfig, version, machineIDPath string) (*events.Emit
 	producer, err := events.NewProducer(push.MachineID(machineIDPath), ProducerKind, normalizeVersion(version))
 	if err != nil {
 		return nil, noop, fmt.Errorf("events export: %w", err)
+	}
+	if v := contextGuruVersion(); v != "" {
+		producer.EngineVersion = normalizeVersion(v)
 	}
 	exp, err := newExporter(cfg)
 	if err != nil {
@@ -154,27 +161,122 @@ func sanitizeVersionSuffix(v string) string {
 	return s
 }
 
+// contextGuruEngineModule is the module path Start looks up in its own build info for cg.engine.version
+// (docs/events/events.md §6.1): the context-guru engine this host's binary was built against.
+const contextGuruEngineModule = "github.com/rossoctl/context-guru"
+
+// contextGuruVersion gives the context-guru module's build-time version from this binary's own
+// debug.ReadBuildInfo, or "" when that information is unavailable (a build with no module info) or
+// the module is not a dependency of THIS BINARY at all -- debug.ReadBuildInfo's Deps lists only the
+// modules actually linked in, so a binary that never imports context-guru (this package's own test
+// binary, say) always gets "" here, correctly: it has no engine to report a version for. cmd/cortex
+// does import it (core/plugins/contextguru, registered behind its own build tag), so a real cortex
+// binary finds the real version. normalizeVersion still runs on the result before it reaches
+// Producer.EngineVersion: a replace directive or a pseudo-version is not guaranteed to already match
+// the client.version format NewProducer/checkProducer enforce.
+func contextGuruVersion() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, dep := range bi.Deps {
+		if dep.Path != contextGuruEngineModule {
+			continue
+		}
+		if dep.Replace != nil {
+			return dep.Replace.Version
+		}
+		return dep.Version
+	}
+	return ""
+}
+
 // minHashKeyLen is the shortest hash key Start accepts, the same floor accountant/events NewHasher
 // enforces. Checked here too, so a short key gives a clear "events export" error.
 const minHashKeyLen = 32
 
-// loadHashKey reads the HMAC key from path and trims one trailing newline, so a key written with a
-// text editor works. An empty path, a missing file, or a key shorter than minHashKeyLen is an
-// error, so the export fails open rather than hashing with a weak or empty key.
-func loadHashKey(path string) ([]byte, error) {
+// hashKeyGenLen is how many random bytes ensureHashKey generates for a fresh key: above
+// minHashKeyLen with room to spare, so a future rise in that floor does not need a fresh key.
+const hashKeyGenLen = 48
+
+// ensureHashKey reads the HMAC key from path, hex-decoded (the format `openssl rand -hex 48 >
+// path` produces, and the one a text editor can safely round-trip: hex has no newline or
+// whitespace character, so trimming either around it never changes the decoded bytes). An empty
+// path is an error: a hash key is required and nothing invents a path. A MISSING file is not an
+// error: this is "cortex setup" / a fresh --local config's normal first run, not a
+// misconfiguration, so ensureHashKey generates minHashKeyLen-or-more random bytes and persists
+// them, hex-encoded, at path (0600, through a synced temp file, mirroring push.writeID) before
+// returning them.
+//
+// A key this process cannot see again on the next restart must never be used even once — every
+// identifier it hashes (accountant/events §5) would then be unjoinable across a restart, with
+// nothing to say why — so a failure to persist a freshly generated key is returned as an error,
+// same as every other failure here: the export fails open (no export), rather than hashing with a
+// key that will not be there next time, or one that is weak, empty or merely too short. The same
+// reasoning rules out storing the key's raw bytes directly: trimming a text editor's trailing
+// newline off raw bytes can silently shorten the key, which changes it on every reload a random
+// byte happens to end in \r or \n (about 1 in 128 of them).
+func ensureHashKey(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("events export: no events.hash_key_file (EVENTS_HASH_KEY_FILE) is set; a hash key is required")
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
+	raw, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		b, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if derr != nil {
+			return nil, fmt.Errorf("events export: the hash key file is not valid hex: %w", derr)
+		}
+		if len(b) < minHashKeyLen {
+			return nil, fmt.Errorf("events export: the hash key is %d bytes; at least %d are required", len(b), minHashKeyLen)
+		}
+		return b, nil
+	case errors.Is(err, os.ErrNotExist):
+		key := make([]byte, hashKeyGenLen)
+		if _, rerr := rand.Read(key); rerr != nil {
+			return nil, fmt.Errorf("events export: could not generate a hash key: %w", rerr)
+		}
+		if werr := writeHashKey(path, key); werr != nil {
+			return nil, fmt.Errorf("events export: generated a hash key but could not keep it at %s, so it was not used: %w", path, werr)
+		}
+		slog.Info("events export: generated a new hash key", "path", path)
+		return key, nil
+	default:
 		// The error names the path, which is not a secret; the key bytes are never quoted.
 		return nil, fmt.Errorf("events export: the hash key file could not be read: %w", err)
 	}
-	b = []byte(strings.TrimRight(string(b), "\r\n"))
-	if len(b) < minHashKeyLen {
-		return nil, fmt.Errorf("events export: the hash key is %d bytes; at least %d are required", len(b), minHashKeyLen)
+}
+
+// writeHashKey hex-encodes key and writes it to path through a synced temporary file, so a crash
+// never leaves a half-written key or a key no later restart can find. Mirrors push.writeID.
+func writeHashKey(path string, key []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	return b, nil
+	f, err := os.CreateTemp(dir, ".events-hash-key-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.WriteString(hex.EncodeToString(key)); err != nil {
+		f.Close()
+		return err
+	}
+	// Synced before the rename, or a power loss can leave the renamed file empty (#1547).
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // newExporter is the OTLP/HTTP logs exporter for cfg: no retries, bounded by exportTimeout, with

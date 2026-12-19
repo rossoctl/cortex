@@ -196,7 +196,7 @@ func yamlSingleQuoted(s string) string {
 //
 // The YAML body is flush-left on purpose — a raw string literal preserves
 // leading whitespace, so indenting these lines in source would corrupt the YAML.
-func builtinConfigYAML(caDir string) string {
+func builtinConfigYAML(cortexDir, caDir string) string {
 	return `# Built-in config for: cortex --local
 # Forward-only proxy + TLS bridge (auto-generated CA) + LLM/MCP/A2A parsers.
 # The running proxy watches this file — edit it to hot-reload.
@@ -332,6 +332,28 @@ metrics_push:
   url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
   # token: ""                  # or METRICS_PUSH_TOKEN; sent as Authorization: Bearer
   # interval: 60s              # or METRICS_PUSH_INTERVAL
+# Structural events. One OTel log record for each request and each keep-alive
+# ping (accountant#85), over OTLP/HTTP, to the same collector as metrics_push.
+# Unlike metrics_push, the collector here requires a bearer token: with no
+# token below (or EVENTS_TOKEN), the collector refuses every record and
+# nothing is exported — this is not a case of "works without one". Off by
+# default for that reason: set enabled: true and add a token (or EVENTS_TOKEN)
+# to turn it on.
+#
+# hash_key_file has no default: every identifier in an event is a keyed hash
+# (accountant/events §5), and the key is never in this file. The proxy
+# generates one at the path below the first time it starts and finds the
+# file missing (0600, 32+ random bytes, hex-encoded), and never touches an
+# existing one; a key that already exists elsewhere can be pointed to
+# directly.
+#
+# Restart-only, not hot-reloaded, same as metrics_push above.
+events:
+  enabled: false
+  url: ` + builtinEventsURL + `
+  # token: ""                  # or EVENTS_TOKEN; sent as Authorization: Bearer
+  hash_key_file: ` + yamlSingleQuoted(filepath.Join(cortexDir, "events-hash.key")) + `
+  hash_key_id: default
 # Session bucketing: which request headers are used to group traffic into
 # sessions visible in cortex. Each listed header is tried in order; the first
 # non-empty value wins.
@@ -442,7 +464,7 @@ func writeLocalConfig(cortexDir, caDir string, pushOn bool) (path string, wrote 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", false, err
 	}
-	body := builtinConfigYAML(caDir)
+	body := builtinConfigYAML(cortexDir, caDir)
 	if !pushOn {
 		off := strings.Replace(body, metricsPushOnBlock, metricsPushOffBlock, 1)
 		if off == body {
@@ -469,6 +491,10 @@ const (
 // builtinMetricsPushURL is the collector builtinConfigYAML names, for the notice.
 // TestBuiltinConfig_MetricsPushNoticeNamesItsURL keeps the two in step.
 const builtinMetricsPushURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
+
+// builtinEventsURL is the events collector builtinConfigYAML names. Same host as
+// builtinMetricsPushURL, different route (deploy/events-collector, not deploy/central).
+const builtinEventsURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/events"
 
 // parseMetricsPushFlag reads --metrics-push. Not given is the built-in config's
 // default, on. Given, it must be on or off; an empty value is refused rather
