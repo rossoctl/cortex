@@ -113,16 +113,23 @@ func classifyBlock(s *events.MessageShape, blk gjson.Result) {
 	}
 }
 
-// toolResultBytes is the wire size the spec's "size of tool results" (§6.5) counts for one
-// tool_result block: the bytes of its own "content" field, the part a tool result actually
-// varies by (is_error and tool_use_id are fixed-size bookkeeping). content is a plain string for
-// a text-only result, or an array of blocks (text/image) for a multi-part one; .Raw gives the
-// wire bytes of either shape without decoding them, so no case here reads what the text says,
-// only how long it is.
+// toolResultBytes is the spec's "size of tool results" (§6.5) for one tool_result block: the
+// size of its own "content" field, the part a tool result actually varies by (is_error and
+// tool_use_id are fixed-size bookkeeping). content is a plain string for a text-only result, or
+// an array of blocks (text/image) for a multi-part one. A string payload counts its own decoded
+// length (content.Str), not the JSON-wire-encoded length with surrounding quotes and escapes --
+// that quoting is a wire-format artifact of this one field being inline JSON, not part of "how
+// big is this tool result" (review finding: .Raw always over-counted a string payload by the 2
+// quote bytes, plus any escaping). A structured (array) payload has no decoded string to read, so
+// it falls back to .Raw, the JSON bytes of the whole array -- the same choice context-guru's own
+// countToolResultBytes (accrec/eventshape.go) makes, so the two proxies agree on this number.
 func toolResultBytes(blk gjson.Result) int {
 	content := blk.Get("content")
 	if !content.Exists() {
 		return 0
+	}
+	if content.Type == gjson.String {
+		return len(content.Str)
 	}
 	return len(content.Raw)
 }
