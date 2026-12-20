@@ -602,6 +602,41 @@ bound on idleness, not the figure itself.
 time lands inside a `tool` gap and cannot be told from the command running. This is the
 largest single error in any density figure built from this export.
 
+**The durations use two clocks, and a sleep can count in one and not the other.** The
+proxy times each event while it runs, so it reads Go's monotonic clock: `durationMs` is
+`time.Since` the request's start (`core/pipeline/pipeline.go`), and `ttfbMs` is the span
+from that start to the response headers
+(`core/listener/internal/sessionevent/sessionevent.go`).
+A tool call's `modelMs` is its asking response's `durationMs`, so it uses the same clock. A
+tool call's `durationMs` and `gapMs` are worked out at export time from timestamps read back
+from the archive (`core/sessionexport/toolcall.go`, `core/sessionexport/toolturn.go`). Those
+timestamps carry no monotonic reading, so these spans are wall-clock time.
+
+When the machine sleeps or hibernates:
+
+| Field | macOS and Linux | Windows |
+|---|---|---|
+| event `durationMs`, `ttfbMs`; tool-call `modelMs` | Sleep left out | Sleep counted |
+| tool-call `durationMs`, `gapMs` | Sleep counted | Sleep counted |
+
+On macOS and Linux, Go's monotonic clock stops while the machine sleeps. On Windows, Go reads
+the system interrupt time (`runtime/time_windows_amd64.s` in the Go source), which Windows
+keeps counting through sleep and hibernation. Windows' "unbiased" interrupt time is the
+variant that leaves sleep out
+([Interrupt Time](https://learn.microsoft.com/en-us/windows/win32/sysinfo/interrupt-time)).
+So on Windows the two clocks agree, and every duration includes the sleep.
+
+A command that is running when the lid closes is frozen along with everything else, and it
+finishes after wake. Its `durationMs` then includes the whole sleep. A wait for a person that
+spans a sleep inflates a `user` gap the same way. Nothing in the export says that a sleep
+happened, so a consumer cannot subtract it. Treat a tool call that ran for hours, and a long
+`user` gap, as possibly including a sleep. Check such a call against the operating system's
+power log while that log still covers the period. On macOS that log is `pmset -g log`; on
+Windows it is the System event log, or `powercfg /sleepstudy` on machines that support Modern
+Standby. Event durations are not affected on macOS and Linux, but on Windows an event that
+spans a sleep includes it too. Recording sleeps is tracked in
+[#2545](https://github.com/rossoctl/cortex/issues/2545).
+
 ### Two rules before you total these records
 
 Both cost real accuracy, and neither is guessable from the field list.
