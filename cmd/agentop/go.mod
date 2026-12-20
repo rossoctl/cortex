@@ -131,3 +131,9 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 )
+
+// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump once
+// it is, then delete this line. (agentop does not import context-guru itself; this is needed only
+// because go mod tidy's own test-dependency graph now reaches core/plugins/inferenceparser's new
+// import of github.com/rossoctl/context-guru/eventfacts, a package #1780 adds.)
+replace github.com/rossoctl/context-guru => /tmp/cg-wt-combined

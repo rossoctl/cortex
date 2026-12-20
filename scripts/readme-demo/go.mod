@@ -74,3 +74,9 @@ require (
 replace github.com/rossoctl/cortex/core => ../../core
 
 replace github.com/rossoctl/cortex/cmd/agentop => ../../cmd/agentop
+
+// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump once
+// it is, then delete this line. (readme-demo does not import context-guru itself; this is needed
+// only because go mod tidy's own test-dependency graph now reaches core/plugins/inferenceparser's
+// new import of github.com/rossoctl/context-guru/eventfacts, a package #1780 adds.)
+replace github.com/rossoctl/context-guru => /tmp/cg-wt-combined
