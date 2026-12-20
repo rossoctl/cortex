@@ -50,6 +50,14 @@ func TestConfigMigrationPending_AgreesWithTheMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, err = configMigrationPending(path)
+	if err != nil || !pending {
+		t.Fatalf("pushed but no events: pending=%v err=%v, want true", pending, err)
+	}
+
+	if _, err := migrateEvents(path, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = configMigrationPending(path)
 	if err != nil || pending {
 		t.Fatalf("fully migrated: pending=%v err=%v, want false", pending, err)
 	}
@@ -187,8 +195,7 @@ func TestConfigMigrationPending_APricingBlockThatWillNotBuildIsNotPending(t *tes
 	body := "mode: proxy-sidecar\nlistener:\n  bind_loopback_only: true\n  health_addr: 127.0.0.1:47604\n" +
 		"  transparent_proxy_addr: 127.0.0.1:47603\npricing:\n  endpoints:\n" +
 		"  - hosts: [\"gw.example.com\"]\n" + model +
-		"  - hosts: [\"gw.example.com\"]\n    unit: Credits\n" + model +
-		"metrics_push:\n  enabled: false\n"
+		"  - hosts: [\"gw.example.com\"]\n    unit: Credits\n" + model + pushOff
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

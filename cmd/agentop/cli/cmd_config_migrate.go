@@ -166,7 +166,7 @@ func configMigrationPending(path string) (bool, error) {
 	}
 	// The same holds for the Bob half, so the last two migrations read raw too.
 	cg, _ := contextGuruPending(cfg, string(raw))
-	return cg || metricsPushPending(string(raw)), nil
+	return cg || metricsPushPending(string(raw)) || eventsPending(path, string(raw)), nil
 }
 
 // bobPricingPending is configMigrationPending's Bob half. Pricing that will not
@@ -213,11 +213,23 @@ func metricsPushPending(raw string) bool {
 	return err == nil && loaded && metricsPushVerify(c) == nil
 }
 
-// configRestartPending reports whether the context-guru or the metrics push
-// migration would make a change that a running proxy takes only on a restart:
-// context-guru added where no context operator was (accounting turns on), or the
-// metrics_push block added. agentop setup asks it before consent, as it asks
-// listenerPinsPending. A config that will not load reads as false.
+// eventsPending reports whether migrateEvents would change raw, with the same
+// reading of a refusal and an error as contextGuruPending.
+func eventsPending(path, raw string) bool {
+	updated, err := insertEvents(path, raw)
+	if err != nil || updated == "" {
+		return false
+	}
+	c, loaded, err := loadCandidate(updated)
+	return err == nil && loaded && eventsVerify(c) == nil
+}
+
+// configRestartPending reports whether the context-guru, the metrics push or
+// the events migration would make a change that a running proxy takes only on
+// a restart: context-guru added where no context operator was (accounting
+// turns on), or the metrics_push or events block added. agentop setup asks it
+// before consent, as it asks listenerPinsPending. A config that will not load
+// reads as false.
 func configRestartPending(path string) bool {
 	raw, err := os.ReadFile(path) //nolint:gosec // the user's config
 	if err != nil {
@@ -228,7 +240,7 @@ func configRestartPending(path string) bool {
 		return false
 	}
 	_, cgRestart := contextGuruPending(cfg, string(raw))
-	return cgRestart || metricsPushPending(string(raw))
+	return cgRestart || metricsPushPending(string(raw)) || eventsPending(path, string(raw))
 }
 
 // pinsMigrationPending is configMigrationPending's pins half: whether

@@ -23,9 +23,10 @@ func configEnv(t *testing.T) *setupEnv {
 
 func asStepError(err error, se *stepError) bool { return errors.As(err, se) }
 
-// pushOff gives a fixture a metrics_push key, so that the metrics push migration
-// has nothing to add and a test sees only the migrations it is about.
-const pushOff = "metrics_push:\n  enabled: false\n"
+// pushOff gives a fixture a metrics_push key and an events key, so that the
+// metrics push and events migrations have nothing to add and a test sees only
+// the migrations it is about.
+const pushOff = "metrics_push:\n  enabled: false\nevents:\n  enabled: false\n"
 
 func TestConfigStepWritesAFreshConfigAndUndoes(t *testing.T) {
 	env := configEnv(t)
@@ -378,6 +379,9 @@ func TestConfigStepDoneWhenCurrentAndRefusesABrokenOne(t *testing.T) {
 	if _, err := migrateMetricsPush(env.configPath(), io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := migrateEvents(env.configPath(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
 	if p, prob := (configStep{}).plan(env); prob != nil || !p.done {
 		t.Errorf("a current config planned a change: %+v %v", p, prob)
 	}
@@ -476,8 +480,9 @@ func TestConfigStepFlagsNewPinsButNotBobsRate(t *testing.T) {
 }
 
 // beforeContextGuru writes a config that has the listener pins and Bob's rate, an
-// outbound list of a parser and then tail, and no metrics_push key. Only the
-// context-guru and the metrics push migrations have work to do on it.
+// outbound list of a parser and then tail, and no metrics_push or events key.
+// Only the context-guru, the metrics push and the events migrations have work
+// to do on it.
 func beforeContextGuru(t *testing.T, path, tail string) []byte {
 	t.Helper()
 	body := "mode: proxy-sidecar\npipeline:\n  outbound:\n    plugins:\n      - name: inference-parser\n" + tail +
@@ -509,7 +514,7 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 	toolPrune := "      - name: tool-prune\n        on_error: enforce\n        config:\n          remove: [Bash]\n"
 	for _, tc := range []struct {
 		name, tail string
-		push       bool // the fixture already has a metrics_push key
+		push       bool // the fixture already has a metrics_push key and an events key
 		restart    bool
 		backup     string // the one that holds the file from before the run
 	}{
@@ -531,9 +536,12 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 				t.Fatalf("plan = %+v %v pinsPending=%v, want an update with pinsPending=%v",
 					p, prob, env.configPinsPending, tc.restart)
 			}
-			if wantWhat := "the cortex config"; !tc.push && p.what != wantWhat+" and turn on metrics push" ||
-				tc.push && p.what != wantWhat {
-				t.Errorf("plan.what = %q; it must name the metrics push exactly when it adds one", p.what)
+			wantWhat := "the cortex config"
+			if !tc.push {
+				wantWhat += " and turn on metrics push and turn on events export"
+			}
+			if p.what != wantWhat {
+				t.Errorf("plan.what = %q; it must name the metrics push and the events export exactly when it adds them", p.what)
 			}
 			detail, u, err := configStep{}.apply(env, nil)
 			if err != nil || env.configPinsChanged != tc.restart {
@@ -543,8 +551,10 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			row, notes, _ := strings.Cut(detail, "\n")
 			wantRow, wantNotes := "~/.cortex/config.yaml · updated · context-guru on", contextGuruOnLine
 			if !tc.push {
-				wantRow += " · metrics push on"
+				wantRow += " · metrics push on · events on"
 				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine + "\n" + config.MetricsPushRestartLine(runtime.GOOS)
+				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine +
+					"\nNo token is set: until events.token (or EVENTS_TOKEN) is added, the collector refuses every record."
 			}
 			if row != wantRow || notes != wantNotes {
 				t.Errorf("detail = %q, want row %q and notes %q", detail, wantRow, wantNotes)
@@ -558,6 +568,9 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			}
 			if on := c.MetricsPush != nil && c.MetricsPush.IsEnabled(); on == tc.push {
 				t.Errorf("metrics push on = %v, want %v", on, !tc.push)
+			}
+			if on := c.Events != nil && c.Events.IsEnabled(); on == tc.push {
+				t.Errorf("events on = %v, want %v", on, !tc.push)
 			}
 			if want := "from ~/.cortex/config.yaml" + tc.backup + ","; !strings.Contains(u.manual, want) {
 				t.Errorf("undo manual = %q, want it to name %s", u.manual, tc.backup)
@@ -573,7 +586,7 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			if b, _ := os.ReadFile(env.configPath()); !bytes.Equal(b, old) {
 				t.Errorf("undo left %q, want %q", b, old)
 			}
-			for _, f := range []string{".before-agentop-context-guru", ".before-agentop-metrics"} {
+			for _, f := range []string{".before-agentop-context-guru", ".before-agentop-metrics", ".before-agentop-events"} {
 				if _, err := os.Stat(env.configPath() + f); err == nil {
 					t.Errorf("undo left %s", f)
 				}
