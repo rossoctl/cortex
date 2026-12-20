@@ -297,23 +297,33 @@ func responseFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events
 }
 
 // pluginFacts fills the §6.9.4 plugins list: one events.PluginFact per entry of
-// pctx.Extensions.Invocations.Inbound (direction "inbound", phase "request") and .Outbound
-// (direction "outbound", phase "response"). Name, Action, Reason, Shadow and Late are
-// Invocation.Plugin/.Action/.Reason/.Shadow/.Late verbatim -- the Emitter itself does the
-// allowlist/enum checks (encodePlugins's own doc comment), so this call site does not
-// second-guess a plugin name or reason against buildEventNames' allowlist (cmd/cortex/
-// accounting.go); it only has to pass the real value through.
+// pctx.Extensions.Invocations.Inbound (direction "inbound") and .Outbound (direction
+// "outbound"). Direction comes from which bucket the entry is in -- that part tracks
+// pctx.Direction, which Pipeline.appendInvocation used to decide the bucket in the first
+// place (Inbound/Outbound are disjoint per listener pass, model.Invocations' own doc
+// comment). Phase does NOT track the bucket: Invocation.Phase is stamped independently, by
+// whichever dispatch (OnRequest vs OnResponse) was running when the entry was recorded
+// (pipeline/context.go's setCurrent), and a single bucket can hold entries from both
+// dispatches -- the forward proxy's own Direction is always Outbound, so its request-phase
+// and response-phase invocations both land in the Outbound list. So phase is read off each
+// entry's own Invocation.Phase, never fixed by which list it came from. Name, Action,
+// Reason, Shadow and Late are Invocation.Plugin/.Action/.Reason/.Shadow/.Late verbatim --
+// the Emitter itself does the allowlist/enum checks (encodePlugins's own doc comment), so
+// this call site does not second-guess a plugin name or reason against buildEventNames'
+// allowlist (cmd/cortex/accounting.go); it only has to pass the real value through.
 //
 // Mutated is NOT Invocation.Shadow's opposite and NOT derived from Action/Reason alone: a
 // plugin can Record its own modify (a custom Reason) without ever writing the body, and
 // SetBody/SetResponseBody append their OWN separate Invocation -- Action modify, Reason
 // "body_rewritten" (pipeline/context.go's SetBody doc comment) -- stamped with whichever
 // plugin was current when it wrote. So "this plugin wrote the body" is read off THAT
-// sibling record: mutatedWriters below collects every Plugin name with a non-shadow
-// modify/"body_rewritten" entry in the same direction, and every entry from that plugin in
-// that direction (its own semantic entry, and the body_rewritten entry itself) gets
-// Mutated=true. A shadow write (on_error: observe; Shadow=true) does not count: the body
-// was never actually written, which is exactly what Shadow already says on its own entry.
+// sibling record: mutatedWriters below collects every (Plugin, Phase) pair with a
+// non-shadow modify/"body_rewritten" entry in the same direction, and every entry from that
+// plugin in that SAME phase in that direction (its own semantic entry, and the
+// body_rewritten entry itself) gets Mutated=true -- keyed on phase too, so a plugin's
+// request-phase rewrite does not bleed into marking its response-phase entries mutated, or
+// the reverse. A shadow write (on_error: observe; Shadow=true) does not count: the body was
+// never actually written, which is exactly what Shadow already says on its own entry.
 //
 // DurationMs has no source here -- Invocation carries no timing, so it is left nil (absent,
 // §7 E4) for every entry, honestly, rather than a fabricated 0.
@@ -323,8 +333,8 @@ func pluginFacts(pctx *pipeline.Context) []events.PluginFact {
 		return nil
 	}
 	out := make([]events.PluginFact, 0, len(inv.Inbound)+len(inv.Outbound))
-	out = appendPluginFacts(out, inv.Inbound, "inbound", "request")
-	out = appendPluginFacts(out, inv.Outbound, "outbound", "response")
+	out = appendPluginFacts(out, inv.Inbound, "inbound")
+	out = appendPluginFacts(out, inv.Outbound, "outbound")
 	if len(out) == 0 {
 		return nil
 	}
@@ -332,18 +342,19 @@ func pluginFacts(pctx *pipeline.Context) []events.PluginFact {
 }
 
 // appendPluginFacts appends one events.PluginFact per entry of list (one direction's bucket) to
-// out, with direction and phase fixed by the caller (pluginFacts' own doc comment explains why
-// they come from which list, not from Invocation.Phase).
-func appendPluginFacts(out []events.PluginFact, list []pipeline.Invocation, direction, phase string) []events.PluginFact {
+// out. direction is fixed by the caller, from which bucket list is (pluginFacts' own doc comment).
+// phase is read from each entry's own inv.Phase, not fixed by the caller: see pluginFacts' doc
+// comment for why the two are independent.
+func appendPluginFacts(out []events.PluginFact, list []pipeline.Invocation, direction string) []events.PluginFact {
 	writers := mutatedWriters(list)
 	for _, inv := range list {
 		out = append(out, events.PluginFact{
 			Name:      inv.Plugin,
 			Direction: direction,
-			Phase:     phase,
+			Phase:     string(inv.Phase),
 			Action:    string(inv.Action),
 			Reason:    inv.Reason,
-			Mutated:   writers[inv.Plugin],
+			Mutated:   writers[mutatedKey{inv.Plugin, inv.Phase}],
 			Shadow:    inv.Shadow,
 			Late:      inv.Late,
 		})
@@ -351,14 +362,23 @@ func appendPluginFacts(out []events.PluginFact, list []pipeline.Invocation, dire
 	return out
 }
 
-// mutatedWriters is the set of plugin names, within one direction's Invocation list, that have a
-// non-shadow modify/"body_rewritten" entry -- the record SetBody/SetResponseBody appends for
-// whichever plugin actually wrote the body (pluginFacts' own doc comment).
-func mutatedWriters(list []pipeline.Invocation) map[string]bool {
-	writers := make(map[string]bool)
+// mutatedKey identifies a plugin within one phase, for mutatedWriters below: a plugin's
+// request-phase body_rewritten record must not mark its response-phase entries Mutated, or the
+// reverse (pluginFacts' own doc comment).
+type mutatedKey struct {
+	plugin string
+	phase  pipeline.InvocationPhase
+}
+
+// mutatedWriters is the set of (plugin, phase) pairs, within one direction's Invocation list,
+// that have a non-shadow modify/"body_rewritten" entry -- the record SetBody/SetResponseBody
+// appends for whichever plugin actually wrote the body, in whichever phase it wrote it in
+// (pluginFacts' own doc comment).
+func mutatedWriters(list []pipeline.Invocation) map[mutatedKey]bool {
+	writers := make(map[mutatedKey]bool)
 	for _, inv := range list {
 		if inv.Action == pipeline.ActionModify && inv.Reason == "body_rewritten" && !inv.Shadow {
-			writers[inv.Plugin] = true
+			writers[mutatedKey{inv.Plugin, inv.Phase}] = true
 		}
 	}
 	return writers

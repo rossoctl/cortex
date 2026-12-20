@@ -440,7 +440,7 @@ func TestPluginFacts_Deny(t *testing.T) {
 	pctx := &pipeline.Context{}
 	pctx.Extensions.Invocations = &pipeline.Invocations{
 		Inbound: []pipeline.Invocation{
-			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked"},
+			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked", Phase: pipeline.InvocationPhaseRequest},
 		},
 	}
 
@@ -463,47 +463,78 @@ func TestPluginFacts_Deny(t *testing.T) {
 	}
 }
 
-// One inbound and one outbound entry land on opposite direction/phase. The inbound plugin that
-// wrote the body (its own semantic Invocation, plus the framework's modify/"body_rewritten"
-// record SetBody appends for it) gets Mutated=true on BOTH of its entries; the outbound shadow
-// entry (on_error: observe) keeps Shadow/Late through verbatim and Mutated=false, since a shadow
-// write never actually wrote the body.
-func TestPluginFacts_BothDirectionsAndMutation(t *testing.T) {
+// Direction and Phase are independent (the bug this test guards against, from the #2549 review):
+// the forward proxy's own Direction is always Outbound, yet it dispatches both OnRequest
+// (Phase=request) and OnResponse (Phase=response) on that one bucket. A request-phase
+// context-guru modify recorded on an Outbound pctx must read back phase "request", not
+// "response" -- phase must come from Invocation.Phase, never from which bucket it is in.
+func TestPluginFacts_PhaseIndependentOfDirection(t *testing.T) {
+	pctx := &pipeline.Context{Direction: pipeline.Outbound}
+	pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
+	pctx.Record(pipeline.Invocation{Action: pipeline.ActionModify, Reason: "compacted"})
+
+	got := pluginFacts(pctx)
+	if len(got) != 1 {
+		t.Fatalf("pluginFacts = %d entries, want 1", len(got))
+	}
+	f := got[0]
+	if f.Direction != "outbound" {
+		t.Errorf("Direction = %q, want outbound", f.Direction)
+	}
+	if f.Phase != "request" {
+		t.Errorf("Phase = %q, want request (Invocation.Phase, not Direction-derived)", f.Phase)
+	}
+}
+
+// One direction's bucket holds entries from both dispatches -- a request-phase entry and a
+// response-phase entry on the same Outbound bucket, the realistic shape (Inbound and Outbound
+// are never both populated on one pctx, model.Invocations' own doc comment). The plugin that
+// wrote the body on the request phase (its own semantic Invocation, plus the framework's
+// modify/"body_rewritten" record SetBody appends for it) gets Mutated=true on BOTH of its
+// request-phase entries; its own response-phase entry for the same plugin name must NOT read
+// Mutated=true -- mutatedWriters keys on (plugin, phase), not plugin alone.
+func TestPluginFacts_MutationDoesNotCrossPhases(t *testing.T) {
 	pctx := &pipeline.Context{}
 	pctx.Extensions.Invocations = &pipeline.Invocations{
-		Inbound: []pipeline.Invocation{
-			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "pii_redacted"},
-			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "body_rewritten"},
-		},
 		Outbound: []pipeline.Invocation{
-			{Plugin: "guardrail", Action: pipeline.ActionModify, Reason: "body_rewritten", Shadow: true, Late: true},
+			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "pii_redacted", Phase: pipeline.InvocationPhaseRequest},
+			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "body_rewritten", Phase: pipeline.InvocationPhaseRequest},
+			{Plugin: "redactor", Action: pipeline.ActionObserve, Reason: "checked", Phase: pipeline.InvocationPhaseResponse},
+			{Plugin: "guardrail", Action: pipeline.ActionModify, Reason: "body_rewritten", Shadow: true, Late: true, Phase: pipeline.InvocationPhaseResponse},
 		},
 	}
 
 	got := pluginFacts(pctx)
-	if len(got) != 3 {
-		t.Fatalf("pluginFacts = %d entries, want 3", len(got))
+	if len(got) != 4 {
+		t.Fatalf("pluginFacts = %d entries, want 4", len(got))
 	}
 	for _, f := range got[:2] {
-		if f.Direction != "inbound" || f.Phase != "request" {
-			t.Errorf("inbound entry Direction/Phase = %q/%q, want inbound/request", f.Direction, f.Phase)
+		if f.Direction != "outbound" || f.Phase != "request" {
+			t.Errorf("request-phase entry Direction/Phase = %q/%q, want outbound/request", f.Direction, f.Phase)
 		}
 		if f.Name != "redactor" {
-			t.Errorf("inbound entry Name = %q, want redactor", f.Name)
+			t.Errorf("request-phase entry Name = %q, want redactor", f.Name)
 		}
 		if !f.Mutated {
-			t.Errorf("inbound entry (reason %q) Mutated = false, want true: redactor wrote the body", f.Reason)
+			t.Errorf("request-phase entry (reason %q) Mutated = false, want true: redactor wrote the body on this phase", f.Reason)
 		}
 	}
-	last := got[2]
-	if last.Direction != "outbound" || last.Phase != "response" {
-		t.Errorf("outbound entry Direction/Phase = %q/%q, want outbound/response", last.Direction, last.Phase)
+	redactorResponse := got[2]
+	if redactorResponse.Direction != "outbound" || redactorResponse.Phase != "response" {
+		t.Errorf("response-phase entry Direction/Phase = %q/%q, want outbound/response", redactorResponse.Direction, redactorResponse.Phase)
 	}
-	if !last.Shadow || !last.Late {
-		t.Errorf("outbound entry Shadow/Late = %v/%v, want true/true", last.Shadow, last.Late)
+	if redactorResponse.Mutated {
+		t.Error("redactor response-phase entry Mutated = true, want false: redactor only wrote the body on the request phase")
 	}
-	if last.Mutated {
-		t.Error("outbound shadow entry Mutated = true, want false: a shadow write never took effect")
+	guardrail := got[3]
+	if guardrail.Direction != "outbound" || guardrail.Phase != "response" {
+		t.Errorf("guardrail entry Direction/Phase = %q/%q, want outbound/response", guardrail.Direction, guardrail.Phase)
+	}
+	if !guardrail.Shadow || !guardrail.Late {
+		t.Errorf("guardrail entry Shadow/Late = %v/%v, want true/true", guardrail.Shadow, guardrail.Late)
+	}
+	if guardrail.Mutated {
+		t.Error("guardrail shadow entry Mutated = true, want false: a shadow write never took effect")
 	}
 }
 
@@ -523,7 +554,7 @@ func TestAccountant_EmitsPlugins(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
 	pctx.Extensions.Invocations = &pipeline.Invocations{
 		Inbound: []pipeline.Invocation{
-			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked"},
+			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked", Phase: pipeline.InvocationPhaseRequest},
 		},
 	}
 
