@@ -6,6 +6,7 @@ import (
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/settle"
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -20,6 +21,11 @@ type accountingComputer interface {
 	// is false), and ok, which is true only when pctx has a record to read them from at all. See
 	// accounting.Host.EventRequestFacts.
 	EventRequestFacts(pctx *pipeline.Context) (facts accounting.RequestFacts, result accountant.Result, computed, ok bool)
+	// RequestCostUSD gives pctx's whole request priced from this host's own rate table, for
+	// cost.amount and its siblings (accountant/events §6.7). ok is false when the host has no
+	// Pricer, pctx has no usage to price, or the rate table has no rate at all for the
+	// request's model. See accounting.Host.RequestCostUSD.
+	RequestCostUSD(pctx *pipeline.Context) (accounting.CostFigure, bool)
 }
 
 // eventEmitter is what the parser needs of the structural-events Emitter: one accountant.request
@@ -123,10 +129,37 @@ func (p *InferenceParser) accountant(pctx *pipeline.Context, settled settle.Sett
 	// above: both read the same latched Compute answer, and a request this method already
 	// decided not to ask about (no usage, not decided, or a refused usage report) is not one
 	// worth an event either.
+	//
+	// NOT EMITTED HERE. This method runs on the response pass (settleCost, from
+	// OnResponse/OnResponseFrame), before context-guru's OnFinish has run — and
+	// context-guru's fillKeeperFacts, which fills cg.ka.* on the SAME *events.CGEngineFacts
+	// this plugin's emitRequestEvent reads back (accounting.CGEngineFacts), only runs from
+	// ITS OWN OnFinish (events_facts.go's own doc comment: the keeper's wait plan is decided
+	// in OnFinish's recordFor/Record, strictly after the response pass, not a moment this
+	// method could reach earlier). Emitting the event here would always see cg.KA nil. Instead
+	// this just stashes inf/settled for OnFinish (below) to build and send the event from,
+	// once, for every request that reaches this point — LIFO pipeline.RunFinish order means
+	// context-guru's OnFinish (dispatched after this plugin's OnRequest, per its own
+	// RequiresAny: inference-parser) runs BEFORE this plugin's OnFinish, so it has already had
+	// its chance to fill cg.ka.* by the time OnFinish reads it back. inf/settled are captured
+	// here, at the exact moment this method decided an event is owed, rather than re-read from
+	// pctx in OnFinish, so a unit test exercising accountant() directly (not through settleCost)
+	// does not have to thread settle.Store through pctx as well. See OnFinish in hooks.go.
 	if p.events != nil {
-		p.emitRequestEvent(pctx, inf)
+		pipeline.SetState(pctx, pendingEventKey, &pendingEvent{inf: inf, settled: settled})
 	}
 	return a
+}
+
+// pendingEventKey is this plugin's key (pipeline.SetState) for pendingEvent: set by accountant
+// when this request owes an accountant.request event, read and acted on once by OnFinish.
+const pendingEventKey = "inference-parser.pending-event"
+
+// pendingEvent carries what OnFinish needs to build and send the accountant.request event
+// accountant decided this request owes, captured at the moment that decision was made.
+type pendingEvent struct {
+	inf     *model.InferenceExtension
+	settled settle.Settled
 }
 
 // withAccountant writes the accountant's request-level figures on a cost record: the savings are

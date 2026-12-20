@@ -43,6 +43,11 @@ func (c *countingAccountant) EventRequestFacts(*pipeline.Context) (accounting.Re
 	return accounting.RequestFacts{}, accountant.Result{}, false, false
 }
 
+// RequestCostUSD stands in for accounting.Host.RequestCostUSD: no Pricer wired, so ok is false.
+func (c *countingAccountant) RequestCostUSD(*pipeline.Context) (accounting.CostFigure, bool) {
+	return accounting.CostFigure{}, false
+}
+
 // settleCost runs on every finalization path, and a listener can repeat a terminal frame, so it
 // can run more than once for one request. The accountant is asked once, at the first pass with
 // usage.

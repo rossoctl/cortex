@@ -403,6 +403,37 @@ func TestOnRequest_BypassHeader_PassesThroughByteForByte(t *testing.T) {
 	}
 }
 
+// TestOnRequest_BypassHeader_StashesCGEngineFacts is PR #2549's must-fix review finding: OnRequest
+// used to return on apply.Bypassed (the branch TestOnRequest_BypassHeader_PassesThroughByteForByte
+// drives) before the engine ever ran, so buildCGEngineFacts -- the only place that used to call
+// accounting.SetCGEngineFacts -- was never reached. A probe through the real pipeline with
+// x-context-guru-bypass: true got accounting.CGEngineFacts(pctx) == nil: the accountant.request
+// record carried no cg.* group at all for a bypassed request, which is a real request the engine
+// chose not to touch, not a request with nothing to say. The fix stashes a minimal, real
+// CGEngineFacts at the bypass return itself (plugin.go, just above pctx.Skip("bypass")): Applied is
+// false because the client's own body went upstream unchanged, and FallbackReason is "bypassed" --
+// the only two fields with any real signal when the engine never ran (events_facts.go's own comment
+// explains why below_threshold/panic/the other declined-flavor are never guessed).
+func TestOnRequest_BypassHeader_StashesCGEngineFacts(t *testing.T) {
+	p := configured(t, collapseEngine)
+	body := chatBody(bigToolOutput())
+	pctx := inferencePctx("/v1/chat/completions", body)
+	pctx.Headers.Set(apply.BypassHeader, "true")
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		t.Fatal("accounting.CGEngineFacts not stashed on a bypassed request, want a minimal real CGEngineFacts")
+	}
+	if cg.Applied {
+		t.Error("cg.Applied = true on a bypassed request, want false (the forwarded body is the client's own, untouched)")
+	}
+	if cg.FallbackReason != "bypassed" {
+		t.Errorf("cg.FallbackReason = %q, want %q", cg.FallbackReason, "bypassed")
+	}
+}
+
 // TestOnRequest_NoSession_Skips verifies that a request with neither session nor
 // identity is passed through untouched, so sessionless callers can't share one
 // empty engine-store key.
@@ -417,6 +448,49 @@ func TestOnRequest_NoSession_Skips(t *testing.T) {
 	if pctx.BodyMutated() {
 		t.Fatal("no session identity must skip compaction (store-key isolation)")
 	}
+}
+
+// TestOnRequest_StashesCGEngineDurationMS covers time.cg_engine_ms's own source (accountant/events
+// §6.4): OnRequest stashes a duration via accounting.SetCGEngineDurationMS only when it actually
+// reaches the apply.BodyOpts call, never on an early return (bypass, no session identity) that
+// skips the engine entirely -- the cross-boundary stash inferenceparser's timingFacts reads back,
+// since that package cannot import context-guru to measure this itself.
+func TestOnRequest_StashesCGEngineDurationMS(t *testing.T) {
+	t.Run("engine ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		invokeReq(p, pctx)
+		ms, ok := accounting.CGEngineDurationMS(pctx)
+		if !ok {
+			t.Fatal("CGEngineDurationMS not stashed, want it set after the engine ran")
+		}
+		if ms < 0 {
+			t.Errorf("CGEngineDurationMS = %d, want >= 0", ms)
+		}
+	})
+
+	t.Run("bypassed: engine never ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		pctx.Headers.Set(apply.BypassHeader, "true")
+		invokeReq(p, pctx)
+		if _, ok := accounting.CGEngineDurationMS(pctx); ok {
+			t.Error("CGEngineDurationMS stashed on a bypassed request, want absent")
+		}
+	})
+
+	t.Run("no session identity: engine never ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		pctx.Session, pctx.SessionID = nil, ""
+		invokeReq(p, pctx)
+		if _, ok := accounting.CGEngineDurationMS(pctx); ok {
+			t.Error("CGEngineDurationMS stashed on a request with no session identity, want absent")
+		}
+	})
 }
 
 // TestSessionID_ResolvesContextGuruOrder pins issue #2241: Cortex takes the

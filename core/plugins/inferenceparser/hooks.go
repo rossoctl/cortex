@@ -287,6 +287,40 @@ func (p *InferenceParser) OnResponseFrame(_ context.Context, pctx *pipeline.Cont
 	return pipeline.Action{Type: pipeline.Continue}
 }
 
+// OnFinish emits this request's accountant.request event, once, if accountant (accounting.go)
+// marked one owed (pendingEventKey). It is the ONLY place that event is built — settleCost used
+// to build and send it synchronously on the response pass, which meant HostFacts.CG.KA (context-
+// guru's keep-alive facts) was always nil: context-guru's own OnFinish (fillKeeperFacts,
+// core/plugins/contextguru/events_facts.go) is the only place that decision is known, since the
+// keeper's wait plan is only decided in ITS OnFinish, after the response pass. Moving the emit
+// here, instead of into context-guru's own OnFinish (which cannot import this package's event
+// envelope, and must not: CLAUDE.md's host-concept boundary), relies on pipeline.RunFinish's LIFO
+// order: context-guru declares RequiresAny: inference-parser, so inference-parser's OnRequest
+// dispatches at a lower index and context-guru's at a higher one — and OnFinish runs LIFO over
+// that dispatched order, so context-guru's OnFinish (and so fillKeeperFacts) always completes
+// before this one starts. See accounting.go's accountant for why the event is deferred here
+// rather than built eagerly, and plugin_test.go/accounting_test.go for a test that drives both
+// hooks in the real order and asserts cg.ka.* reaches the record this builds.
+//
+// pe (inf/settled) is exactly what accountant() captured at the moment it decided this request
+// owed an event — not re-derived here — so OnFinish sees precisely what the response pass saw,
+// just later.
+//
+// Clears pendingEventKey (sets it to a nil *pendingEvent) once sent, so a second OnFinish on the
+// same pctx — the real pipeline never does this (RunFinish dispatches each Finisher at most once
+// per request), but a test driving the hooks directly might — does not emit a second event.
+func (p *InferenceParser) OnFinish(_ context.Context, pctx *pipeline.Context) {
+	if p.events == nil {
+		return
+	}
+	pe := pipeline.GetState[pendingEvent](pctx, pendingEventKey)
+	if pe == nil {
+		return
+	}
+	pipeline.SetState[pendingEvent](pctx, pendingEventKey, nil)
+	p.emitRequestEvent(pctx, pe.inf, pe.settled)
+}
+
 // getOrCreateStreamState returns the stream fold kept on pctx for this response.
 // Its existence is what tells the terminal frame that a stream ran.
 func getOrCreateStreamState(pctx *pipeline.Context) *inference.Stream {

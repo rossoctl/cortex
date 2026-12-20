@@ -361,7 +361,7 @@ type billingModeEntry struct {
 // accountant/events §6.2), 1 for its first request, plus 1 for each one after -- within this
 // process's run only (a restart starts a thread over at 1, per the field's own documented
 // semantics; it is process-local, never in the snapshot, the same way threadTiming is). lastSeen
-// bounds the map the same way threadBillingEntry does.
+// bounds the map the same way billingModeEntry does.
 type threadTurnEntry struct {
 	turn     int
 	lastSeen time.Time
@@ -754,7 +754,7 @@ func (h *Host) trimBillingModeLocked() {
 	}
 }
 
-// trimThreadTurnLocked is trimThreadBillingLocked's own trim, for threadTurn. Callers hold h.mu.
+// trimThreadTurnLocked is trimBillingModeLocked's own trim, for threadTurn. Callers hold h.mu.
 func (h *Host) trimThreadTurnLocked() {
 	if len(h.threadTurn) <= threadBillingCap {
 		return

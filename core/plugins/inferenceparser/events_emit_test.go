@@ -2,6 +2,7 @@ package inferenceparser
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ type recordingLogger struct {
 func (l *recordingLogger) Emit(_ context.Context, r log.Record)                { l.records = append(l.records, r) }
 func (l *recordingLogger) Enabled(context.Context, log.EnabledParameters) bool { return true }
 
-func testEventsEmitter(t *testing.T) (*events.Emitter, *recordingLogger) {
+func testEventsEmitter(t *testing.T, opts ...events.Option) (*events.Emitter, *recordingLogger) {
 	t.Helper()
 	key := make([]byte, 32)
 	for i := range key {
@@ -43,7 +44,7 @@ func testEventsEmitter(t *testing.T) (*events.Emitter, *recordingLogger) {
 		t.Fatalf("NewProducer: %v", err)
 	}
 	logger := &recordingLogger{}
-	e, err := events.New(logger, h, p)
+	e, err := events.New(logger, h, p, opts...)
 	if err != nil {
 		t.Fatalf("events.New: %v", err)
 	}
@@ -86,12 +87,77 @@ func stringAttr(r log.Record, key string) (string, bool) {
 	return got, ok
 }
 
+// float64Attr gives the float64 value of key in r, and whether r carries it at all.
+func float64Attr(r log.Record, key string) (float64, bool) {
+	got, ok := 0.0, false
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value.AsFloat64(), true
+		}
+		return true
+	})
+	return got, ok
+}
+
+// boolAttr gives the bool value of key in r, and whether r carries it at all.
+func boolAttr(r log.Record, key string) (bool, bool) {
+	got, ok := false, false
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value.AsBool(), true
+		}
+		return true
+	})
+	return got, ok
+}
+
+// toolDeclsAttr decodes the tools.decl JSON-string attribute of r, or nil when it is absent (an
+// empty declaration list, docs/events/events.md §6.5.2).
+func toolDeclsAttr(t *testing.T, r log.Record) []map[string]any {
+	t.Helper()
+	s, ok := stringAttr(r, "tools.decl")
+	if !ok {
+		return nil
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(s), &list); err != nil {
+		t.Fatalf("unmarshal tools.decl: %v", err)
+	}
+	return list
+}
+
+// bareAccountant is a no-op pipeline.RequestAccountant: it exists only so pipeline.Run keeps
+// pctx.ClientBody (WithAccountant's own doc comment) for the tools.decl tests below, which need
+// the request body exactly as the client sent it, separate from pctx.Body once a later step
+// mutates it.
+type bareAccountant struct{}
+
+func (bareAccountant) RequestStart(*pipeline.Context) {}
+func (bareAccountant) RequestEnd(*pipeline.Context)   {}
+
+// runInferenceParserOnRequest runs pctx through a bare pipeline carrying only p, so
+// pctx.ClientBody() and pctx.Extensions.Inference are both populated the way production fills
+// them: Pipeline.Run snapshots pctx.Body into clientBody before the first plugin, then p.OnRequest
+// parses that same body into the inference extension.
+func runInferenceParserOnRequest(t *testing.T, p *InferenceParser, pctx *pipeline.Context) {
+	t.Helper()
+	pipe, err := pipeline.New([]pipeline.Plugin{p}, pipeline.WithAccountant(bareAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pipe.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("pipe.Run action = %v, want Continue", act.Type)
+	}
+}
+
 // eventFactsAcct stands in for *accounting.Host: it answers Savings and EventRequestFacts with
 // fixed values, so the test controls exactly what reaches the Emitter.
 type eventFactsAcct struct {
 	facts    accounting.RequestFacts
 	result   accountant.Result
 	computed bool
+	costFig  accounting.CostFigure
+	costOK   bool
 }
 
 func (a *eventFactsAcct) Savings(*pipeline.Context) ([]event.Saving, accounting.Extras, bool) {
@@ -102,6 +168,12 @@ func (a *eventFactsAcct) RequestBasis(*pipeline.Context) string { return "" }
 
 func (a *eventFactsAcct) EventRequestFacts(*pipeline.Context) (accounting.RequestFacts, accountant.Result, bool, bool) {
 	return a.facts, a.result, a.computed, true
+}
+
+// RequestCostUSD stands in for accounting.Host.RequestCostUSD: the test sets costFig/costOK
+// directly, so it controls exactly what cost.amount and its siblings see.
+func (a *eventFactsAcct) RequestCostUSD(*pipeline.Context) (accounting.CostFigure, bool) {
+	return a.costFig, a.costOK
 }
 
 // A completed request with usage reaches the Emitter exactly once, with the envelope this PR
@@ -127,6 +199,7 @@ func TestAccountant_EmitsOneRequestEvent(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -184,6 +257,7 @@ func TestAccountant_EmitsNewGapFields(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -209,6 +283,97 @@ func TestAccountant_EmitsNewGapFields(t *testing.T) {
 	}
 }
 
+// timingFacts surfaces time.cg_engine_ms when core/accounting has a stashed engine duration for
+// pctx (the cross-boundary stash core/plugins/contextguru's OnRequest fills via
+// accounting.SetCGEngineDurationMS), and leaves it absent when nothing stashed one -- same "nil
+// means didn't run" convention as the package's other optional timing fields.
+func TestTimingFacts_CGEngineMS(t *testing.T) {
+	t.Run("absent when the engine never ran", func(t *testing.T) {
+		pctx := &pipeline.Context{StartedAt: time.Now()}
+		tf := timingFacts(pctx)
+		if tf.CGEngineMS != nil {
+			t.Errorf("CGEngineMS = %v, want nil", *tf.CGEngineMS)
+		}
+	})
+
+	t.Run("present when OnRequest stashed a duration", func(t *testing.T) {
+		pctx := &pipeline.Context{StartedAt: time.Now()}
+		accounting.SetCGEngineDurationMS(pctx, 42)
+		tf := timingFacts(pctx)
+		if tf.CGEngineMS == nil {
+			t.Fatal("CGEngineMS is nil, want 42")
+		}
+		if *tf.CGEngineMS != 42 {
+			t.Errorf("CGEngineMS = %d, want 42", *tf.CGEngineMS)
+		}
+	})
+}
+
+// noopAccountant satisfies pipeline.RequestAccountant with no-op hooks. It exists so
+// Pipeline.Run populates pctx's unexported clientBody field (pipeline.Context.ClientBody's own
+// doc comment: "kept by Pipeline.Run only when the pipeline has an accountant") -- running a
+// bare Pipeline with it set is the only way this package, outside package pipeline, can give a
+// test pctx a ClientBody at all.
+type noopAccountant struct{}
+
+func (noopAccountant) RequestStart(*pipeline.Context) {}
+func (noopAccountant) RequestEnd(*pipeline.Context)   {}
+
+// TestAccountant_EmitsMessageShapeCounts checks that emitRequestEvent fills body.in.* and
+// body.out.* with the §6.5 message-shape counts (events_shape.go) from pctx.ClientBody() and
+// pctx.Body: a body of one user text message gives msg.user=1 and blk.text=1 on both copies here
+// -- a minimal wiring check; the shape-counting rules themselves have their own worked-example
+// tests in events_shape_test.go.
+func TestAccountant_EmitsMessageShapeCounts(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		result:   accountant.Result{},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Body:            body,
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+	}
+	pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %v, want Continue", act.Type)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{
+		Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+	}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	for _, prefix := range []string{"body.in", "body.out"} {
+		if got := int64Attr(rec, prefix+".msg.user"); got != 1 {
+			t.Errorf("%s.msg.user = %d, want 1", prefix, got)
+		}
+		if got := int64Attr(rec, prefix+".blk.text"); got != 1 {
+			t.Errorf("%s.blk.text = %d, want 1", prefix, got)
+		}
+	}
+}
+
 // With no accounting host (accounting off), the accountant method returns immediately and no
 // event is built, even with an Emitter set.
 func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
@@ -220,8 +385,554 @@ func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 0 {
 		t.Errorf("Emitter got %d records with no accounting host, want 0", len(logger.records))
+	}
+}
+
+// decodePluginsAttr decodes the "plugins" string attribute (encodePlugins' JSON list) out of r. It
+// fails the test if the attribute is absent or not valid JSON.
+func decodePluginsAttr(t *testing.T, r log.Record) []map[string]any {
+	t.Helper()
+	raw, ok := stringAttr(r, "plugins")
+	if !ok {
+		t.Fatalf("plugins attribute is absent")
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("plugins JSON: %v", err)
+	}
+	return out
+}
+
+// With no Invocations at all (no plugin ran on this request, or ran but recorded nothing),
+// pluginFacts returns nil, and the emitted event carries no "plugins" attribute at all (E4) --
+// not an empty list.
+func TestPluginFacts_NoInvocationsIsAbsent(t *testing.T) {
+	pctx := &pipeline.Context{}
+	if got := pluginFacts(pctx); got != nil {
+		t.Errorf("pluginFacts(no Invocations) = %v, want nil", got)
+	}
+
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx = &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "plugins") {
+		t.Error(`"plugins" attribute present with no Invocations, want absent`)
+	}
+}
+
+// A gate plugin's deny is carried verbatim as action "deny" (§6.9.4: "Invocation.Action,
+// including deny"), on the inbound/request side, with Mutated false: a deny never writes a body.
+func TestPluginFacts_Deny(t *testing.T) {
+	pctx := &pipeline.Context{}
+	pctx.Extensions.Invocations = &pipeline.Invocations{
+		Inbound: []pipeline.Invocation{
+			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked", Phase: pipeline.InvocationPhaseRequest},
+		},
+	}
+
+	got := pluginFacts(pctx)
+	if len(got) != 1 {
+		t.Fatalf("pluginFacts = %d entries, want 1", len(got))
+	}
+	f := got[0]
+	if f.Name != "guard" || f.Direction != "inbound" || f.Phase != "request" {
+		t.Errorf("Name/Direction/Phase = %q/%q/%q, want guard/inbound/request", f.Name, f.Direction, f.Phase)
+	}
+	if f.Action != "deny" {
+		t.Errorf("Action = %q, want deny", f.Action)
+	}
+	if f.Reason != "blocked" {
+		t.Errorf("Reason = %q, want blocked", f.Reason)
+	}
+	if f.Mutated {
+		t.Error("Mutated = true for a deny, want false")
+	}
+}
+
+// Direction and Phase are independent (the bug this test guards against, from the #2549 review):
+// the forward proxy's own Direction is always Outbound, yet it dispatches both OnRequest
+// (Phase=request) and OnResponse (Phase=response) on that one bucket. A request-phase
+// context-guru modify recorded on an Outbound pctx must read back phase "request", not
+// "response" -- phase must come from Invocation.Phase, never from which bucket it is in.
+func TestPluginFacts_PhaseIndependentOfDirection(t *testing.T) {
+	pctx := &pipeline.Context{Direction: pipeline.Outbound}
+	pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
+	pctx.Record(pipeline.Invocation{Action: pipeline.ActionModify, Reason: "compacted"})
+
+	got := pluginFacts(pctx)
+	if len(got) != 1 {
+		t.Fatalf("pluginFacts = %d entries, want 1", len(got))
+	}
+	f := got[0]
+	if f.Direction != "outbound" {
+		t.Errorf("Direction = %q, want outbound", f.Direction)
+	}
+	if f.Phase != "request" {
+		t.Errorf("Phase = %q, want request (Invocation.Phase, not Direction-derived)", f.Phase)
+	}
+}
+
+// One direction's bucket holds entries from both dispatches -- a request-phase entry and a
+// response-phase entry on the same Outbound bucket, the realistic shape (Inbound and Outbound
+// are never both populated on one pctx, model.Invocations' own doc comment). The plugin that
+// wrote the body on the request phase (its own semantic Invocation, plus the framework's
+// modify/"body_rewritten" record SetBody appends for it) gets Mutated=true on BOTH of its
+// request-phase entries; its own response-phase entry for the same plugin name must NOT read
+// Mutated=true -- mutatedWriters keys on (plugin, phase), not plugin alone.
+func TestPluginFacts_MutationDoesNotCrossPhases(t *testing.T) {
+	pctx := &pipeline.Context{}
+	pctx.Extensions.Invocations = &pipeline.Invocations{
+		Outbound: []pipeline.Invocation{
+			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "pii_redacted", Phase: pipeline.InvocationPhaseRequest},
+			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "body_rewritten", Phase: pipeline.InvocationPhaseRequest},
+			{Plugin: "redactor", Action: pipeline.ActionObserve, Reason: "checked", Phase: pipeline.InvocationPhaseResponse},
+			{Plugin: "guardrail", Action: pipeline.ActionModify, Reason: "body_rewritten", Shadow: true, Late: true, Phase: pipeline.InvocationPhaseResponse},
+		},
+	}
+
+	got := pluginFacts(pctx)
+	if len(got) != 4 {
+		t.Fatalf("pluginFacts = %d entries, want 4", len(got))
+	}
+	for _, f := range got[:2] {
+		if f.Direction != "outbound" || f.Phase != "request" {
+			t.Errorf("request-phase entry Direction/Phase = %q/%q, want outbound/request", f.Direction, f.Phase)
+		}
+		if f.Name != "redactor" {
+			t.Errorf("request-phase entry Name = %q, want redactor", f.Name)
+		}
+		if !f.Mutated {
+			t.Errorf("request-phase entry (reason %q) Mutated = false, want true: redactor wrote the body on this phase", f.Reason)
+		}
+	}
+	redactorResponse := got[2]
+	if redactorResponse.Direction != "outbound" || redactorResponse.Phase != "response" {
+		t.Errorf("response-phase entry Direction/Phase = %q/%q, want outbound/response", redactorResponse.Direction, redactorResponse.Phase)
+	}
+	if redactorResponse.Mutated {
+		t.Error("redactor response-phase entry Mutated = true, want false: redactor only wrote the body on the request phase")
+	}
+	guardrail := got[3]
+	if guardrail.Direction != "outbound" || guardrail.Phase != "response" {
+		t.Errorf("guardrail entry Direction/Phase = %q/%q, want outbound/response", guardrail.Direction, guardrail.Phase)
+	}
+	if !guardrail.Shadow || !guardrail.Late {
+		t.Errorf("guardrail entry Shadow/Late = %v/%v, want true/true", guardrail.Shadow, guardrail.Late)
+	}
+	if guardrail.Mutated {
+		t.Error("guardrail shadow entry Mutated = true, want false: a shadow write never took effect")
+	}
+}
+
+// emitRequestEvent wires pluginFacts' output through to the emitted record's "plugins" attribute,
+// end to end.
+func TestAccountant_EmitsPlugins(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
+	pctx.Extensions.Invocations = &pipeline.Invocations{
+		Inbound: []pipeline.Invocation{
+			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked", Phase: pipeline.InvocationPhaseRequest},
+		},
+	}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	out := decodePluginsAttr(t, logger.records[0])
+	if len(out) != 1 {
+		t.Fatalf("plugins = %d entries, want 1", len(out))
+	}
+	// No WithNames in testEventsEmitter, so the Names{} zero value turns the unlisted plugin
+	// name "other" (E1) -- this test checks the wiring reaches the record, not the allowlist,
+	// which accountant/events' own plugins_test.go already covers.
+	if out[0]["direction"] != "inbound" || out[0]["phase"] != "request" {
+		t.Errorf("entry = %v, want direction inbound, phase request", out[0])
+	}
+	if out[0]["action"] != "deny" {
+		t.Errorf(`action = %v, want "deny" (kept verbatim, including deny)`, out[0]["action"])
+	}
+}
+
+// resp.bytes reaches the event as pctx.ResponseBytes when the request was actually forwarded
+// upstream (pctx.UpstreamSentAt set) -- the §6.6 "does not apply when the request was not
+// forwarded" rule.
+func TestAccountant_RespBytes_WhenForwarded(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	now := time.Now()
+	pctx := &pipeline.Context{
+		Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200,
+		StartedAt: now, UpstreamSentAt: now, ResponseBytes: 1234,
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got := int64Attr(logger.records[0], "resp.bytes"); got != 1234 {
+		t.Errorf("resp.bytes = %d, want 1234", got)
+	}
+}
+
+// resp.bytes stays absent when the request was never forwarded upstream (UpstreamSentAt zero): a
+// denied or pre-upstream-error request leaves pctx.ResponseBytes at its zero value, which is not
+// the same as a genuine zero-byte response.
+func TestAccountant_RespBytes_AbsentWhenNotForwarded(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{
+		Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 403,
+		StartedAt: time.Now(),
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "resp.bytes") {
+		t.Error("resp.bytes is present, want it absent: the request was never forwarded (UpstreamSentAt is zero)")
+	}
+}
+
+// cost.amount and its siblings reach the event on an API key, modelled from this host's own rate
+// table -- never cost.source "gateway".
+func TestAccountant_CostAmount_WhenBillingModeAPI(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Billing: accountant.Billing{Mode: accountant.BillingAPI}},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+		costFig:  accounting.CostFigure{USD: 0.0123, Estimated: true, Provenance: "bundled", Currency: "usd"},
+		costOK:   true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := float64Attr(rec, "cost.amount"); !ok || got != 0.0123 {
+		t.Errorf("cost.amount = %v, ok=%v, want 0.0123", got, ok)
+	}
+	if got, ok := boolAttr(rec, "cost.estimated"); !ok || !got {
+		t.Errorf("cost.estimated = %v, ok=%v, want true", got, ok)
+	}
+	if got, ok := stringAttr(rec, "cost.source"); !ok || got != "modelled" {
+		t.Errorf("cost.source = %q, ok=%v, want modelled", got, ok)
+	}
+	if got, ok := stringAttr(rec, "cost.provenance"); !ok || got != "bundled" {
+		t.Errorf("cost.provenance = %q, ok=%v, want bundled", got, ok)
+	}
+	if got, ok := stringAttr(rec, "cost.currency"); !ok || got != "usd" {
+		t.Errorf("cost.currency = %q, ok=%v, want usd", got, ok)
+	}
+}
+
+// cost.amount stays absent on a subscription login: route.billing_mode is not "api", so §6.7's
+// own rule ("Only if ... route.billing_mode is api") keeps it out even though the host's
+// RequestCostUSD has a figure.
+func TestAccountant_CostAmount_AbsentWhenNotBillingModeAPI(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Billing: accountant.Billing{Mode: accountant.BillingSubscription}},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+		costFig:  accounting.CostFigure{USD: 0.0123, Provenance: "bundled", Currency: "usd"},
+		costOK:   true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "cost.amount") {
+		t.Error("cost.amount is present, want it absent: route.billing_mode is subscription, not api")
+	}
+}
+
+// cost.amount stays absent when RequestCostUSD found no rate to price the request with (ok
+// false): no fabricated figure for a model this deployment never priced.
+func TestAccountant_CostAmount_AbsentWhenNoPricerFigure(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Billing: accountant.Billing{Mode: accountant.BillingAPI}},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+		costOK:   false,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "cost.amount") {
+		t.Error("cost.amount is present, want it absent: RequestCostUSD reported ok=false")
+	}
+}
+
+// cost.refused carries Cortex's settle.Settled.RejectedReason, mapped to the schema's own
+// cost_implausible/usage_implausible spelling.
+func TestAccountant_CostRefused_FromRejectedReason(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{RejectedReason: event.RejectedImplausible})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got, ok := stringAttr(logger.records[0], "cost.refused"); !ok || got != "cost_implausible" {
+		t.Errorf("cost.refused = %q, ok=%v, want cost_implausible", got, ok)
+	}
+}
+
+// cost.refused carries "incomplete" when settle.Settled.Incomplete is set, even with no
+// RejectedReason -- a kept-but-disclosed figure, not a declined one.
+func TestAccountant_CostRefused_FromIncomplete(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{Incomplete: true})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got, ok := stringAttr(logger.records[0], "cost.refused"); !ok || got != "incomplete" {
+		t.Errorf("cost.refused = %q, ok=%v, want incomplete", got, ok)
+	}
+}
+
+// A client body with no "tools" array gives tools.decl_known = true and no tools.decl attribute
+// at all (empty, not "unknown" — docs/events/events.md §6.5.2's own tools.decl_known rule).
+func TestAccountant_ToolDecls_NoneDeclared(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Headers:         http.Header{"User-Agent": {"claude-cli/1.2.3 (external, cli)"}},
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+		Body:            []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`),
+	}
+	runInferenceParserOnRequest(t, p, pctx)
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := boolAttr(rec, "tools.decl_known"); !ok || !got {
+		t.Errorf("tools.decl_known = %v (ok=%v), want true", got, ok)
+	}
+	if list := toolDeclsAttr(t, rec); list != nil {
+		t.Errorf("tools.decl = %v, want absent (no tools declared)", list)
+	}
+}
+
+// Several declared tools, across the four §6.5.2 states, exercise the full tools.decl pipeline:
+// a built-in name (Read, allowlisted here) is emitted in clear; an MCP name
+// (mcp__github__create_issue) is hashed only, never in clear; a custom tool the host's forwarded
+// body dropped reads as removed; and a tool the forwarded body carries that the client did not
+// name reads as added. Client-declared order is preserved, then the added entry.
+func TestAccountant_ToolDecls_StatesAndNameMasking(t *testing.T) {
+	emitter, logger := testEventsEmitter(t, events.WithNames(events.Names{BuiltinTools: []string{"Read"}}))
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	clientBody := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"name":"Read","description":"d","input_schema":{"type":"object"}},` +
+		`{"name":"mcp__github__create_issue","description":"d","input_schema":{"type":"object"}},` +
+		`{"name":"custom_tool","description":"d","input_schema":{"type":"object"}}` +
+		`]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Headers:         http.Header{"User-Agent": {"claude-cli/1.2.3 (external, cli)"}},
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+		Body:            clientBody,
+	}
+	runInferenceParserOnRequest(t, p, pctx)
+
+	// Simulate a later plugin's own tool-deferral/filtering pass, the way context-guru's tooldefer
+	// mutates pctx.Body during OnRequest: Read is forwarded unchanged (sent), the MCP tool is
+	// forwarded with defer_loading (deferred), custom_tool is dropped (removed), and a tool the
+	// client never declared is added.
+	forwardedBody := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"name":"Read","description":"d","input_schema":{"type":"object"}},` +
+		`{"name":"mcp__github__create_issue","description":"d","input_schema":{"type":"object"},"defer_loading":true},` +
+		`{"name":"host_added_tool","description":"d","input_schema":{"type":"object"}}` +
+		`]}`)
+	if !pctx.SetBody(forwardedBody) {
+		t.Fatal("SetBody did not take effect")
+	}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := boolAttr(rec, "tools.decl_known"); !ok || !got {
+		t.Errorf("tools.decl_known = %v (ok=%v), want true", got, ok)
+	}
+	list := toolDeclsAttr(t, rec)
+	if len(list) != 4 {
+		t.Fatalf("tools.decl has %d entries, want 4: %v", len(list), list)
+	}
+
+	read := list[0]
+	if got, ok := read["name"]; !ok || got != "Read" {
+		t.Errorf("entry 0 (Read) name = %v (ok=%v), want %q", got, ok, "Read")
+	}
+	if got := read["kind"]; got != "builtin" {
+		t.Errorf("entry 0 (Read) kind = %v, want builtin", got)
+	}
+	if got := read["state"]; got != "sent" {
+		t.Errorf("entry 0 (Read) state = %v, want sent", got)
+	}
+
+	mcp := list[1]
+	if _, ok := mcp["name"]; ok {
+		t.Errorf("entry 1 (mcp tool) name: present (%v), want absent — an MCP name never leaves in clear", mcp["name"])
+	}
+	if _, ok := mcp["id"]; !ok {
+		t.Error("entry 1 (mcp tool) id: absent, want present (hashed id still joins across requests)")
+	}
+	if got := mcp["kind"]; got != "mcp" {
+		t.Errorf("entry 1 (mcp tool) kind = %v, want mcp", got)
+	}
+	if got := mcp["state"]; got != "deferred" {
+		t.Errorf("entry 1 (mcp tool) state = %v, want deferred", got)
+	}
+
+	removed := list[2]
+	if got := removed["kind"]; got != "custom" {
+		t.Errorf("entry 2 (custom_tool) kind = %v, want custom", got)
+	}
+	if got := removed["state"]; got != "removed" {
+		t.Errorf("entry 2 (custom_tool) state = %v, want removed", got)
+	}
+
+	added := list[3]
+	if got := added["state"]; got != "added" {
+		t.Errorf("entry 3 (host_added_tool) state = %v, want added", got)
 	}
 }
