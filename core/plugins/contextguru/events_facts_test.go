@@ -143,6 +143,37 @@ func TestDeferFactsForNilWhenDeferralDidNotRun(t *testing.T) {
 	}
 }
 
+// TestCGApplied pins cgApplied's contract directly (review finding on the first version of this
+// fix: a test that computes applied itself and feeds it to buildCGEngineFacts can't see whether
+// OnRequest's own bookkeeping -- SetBilledBody, effortoffer.Retract, reportOps's DryRun stamp --
+// still uses the right meaning of "applied", because bodyApplied and cg.applied answer two
+// different questions (see cgApplied's doc comment). Testing the helper directly, for both
+// combinations that matter, is cheaper than reconstructing a real Declined request end to end
+// (apply.Trace.Declined is only set after a message-count-changing rebuild fails, which neither
+// repo's test suite currently drives through a real pipeline).
+func TestCGApplied(t *testing.T) {
+	cases := []struct {
+		name                  string
+		bodyApplied, declined bool
+		want                  bool
+	}{
+		// A Declined rebuild whose write still landed (envChanged/headTTL1h carrying
+		// header-only fixes unrelated to the rebuild): the forwarded body is the ORIGINAL one,
+		// never the compacted one, so cg.applied must read false even though bodyApplied is true.
+		{"declined with a landed write", true, true, false},
+		// An ordinary shadow-write rejection (SetBody false, no Decline involved): cg.applied
+		// must read false for the ordinary reason, same as before this fix existed.
+		{"not declined, write rejected", false, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := cgApplied(c.bodyApplied, c.declined); got != c.want {
+				t.Errorf("cgApplied(%v, %v) = %v, want %v", c.bodyApplied, c.declined, got, c.want)
+			}
+		})
+	}
+}
+
 // TestBuildCGEngineFactsDeclinedAlwaysReportsFallback is PR #2549's must-fix review finding's other
 // half: apply.Trace.Declined means the rebuild of a message-count change failed and the ORIGINAL
 // body goes upstream instead (apply/apply.go's own doc comment on Declined), which can never be the
@@ -150,20 +181,20 @@ func TestDeferFactsForNilWhenDeferralDidNotRun(t *testing.T) {
 // it independently of whether the rebuild itself succeeded), so OnRequest used to leave applied at
 // its default true in that combination and silently report a declined rebuild as a successful one,
 // with fallback_reason suppressed to boot (events/cgengine.go's own gate: fallback_reason is only
-// read when !Applied && Mode == "enforce"). The fix is OnRequest's own `applied :=
-// !res.Trace.Declined` (plugin.go) -- replicated here exactly, not duplicated logic of a different
-// shape -- so that a Declined rebuild can never read applied=true into this builder no matter what
-// res.Changed or SetBody says. This pins buildCGEngineFacts's side of that contract: given
-// applied=false and Declined=true, cg.Applied must come out false and cg.FallbackReason must come
-// out "other" (the only one of six spec values Declined is allowed to pick -- see the comment on
-// buildCGEngineFacts's own Declined check).
+// read when !Applied && Mode == "enforce"). The fix is cgApplied (plugin.go/events_facts.go) --
+// used here exactly as OnRequest uses it -- so that a Declined rebuild can never read applied=true
+// into this builder no matter what res.Changed, SetBody or bodyApplied says. This pins
+// buildCGEngineFacts's side of that contract: given applied=false and Declined=true, cg.Applied
+// must come out false and cg.FallbackReason must come out "other" (the only one of six spec values
+// Declined is allowed to pick -- see the comment on buildCGEngineFacts's own Declined check).
 func TestBuildCGEngineFactsDeclinedAlwaysReportsFallback(t *testing.T) {
 	p := New()
 	pctx := &pipeline.Context{Host: "api.anthropic.com", Path: "/v1/messages"}
 	res := apply.Result{Changed: true, Trace: apply.Trace{Declined: true}}
-	applied := !res.Trace.Declined // OnRequest's own formula (plugin.go), mirrored exactly
+	bodyApplied := true // the write landed; irrelevant to cg.applied once Declined is true
+	applied := cgApplied(bodyApplied, res.Trace.Declined)
 	if applied {
-		t.Fatal("setup: !res.Trace.Declined must be false when Declined is true")
+		t.Fatal("setup: cgApplied must be false when Declined is true")
 	}
 	cg := p.buildCGEngineFacts(pctx, res, applied, 0, "")
 	if cg.Applied {

@@ -98,6 +98,22 @@ func sortedValues(m map[string]string) []string {
 	return out
 }
 
+// cgApplied answers cg.applied (accountant/events §6.9.1: "the forwarded body is the compacted
+// one"), which is a different question from bodyApplied (did OnRequest's SetBody call actually
+// land its write?). On a Declined rebuild (declined true), the ORIGINAL body goes upstream
+// instead (apply.Result's own doc comment on Declined), which is never the compacted body --
+// regardless of bodyApplied, which can still be true on a Declined request when
+// envChanged/headTTL1h carries header-only fixes that have nothing to do with the rebuild. A
+// prior version of this fix conflated the two into one `applied` variable OnRequest also used
+// for its own bookkeeping (SetBilledBody, effortoffer.Retract, reportOps's DryRun stamp, the log
+// message), which made a Declined request with a real, landed write take OnRequest's "write did
+// not land" branch (review finding). Keeping this as its own function, with its own direct test,
+// pins the one thing that must stay true regardless of how OnRequest's own bodyApplied bookkeeping
+// evolves: Declined can never read cg.applied=true.
+func cgApplied(bodyApplied, declined bool) bool {
+	return bodyApplied && !declined
+}
+
 // buildCGEngineFacts builds the request-time groups of CGEngineFacts: everything OnRequest knows
 // by the time BodyOpts, tool deferral and SetBody have all run. KA is left nil here; OnFinish's
 // fillKeeperFacts sets it once the response (and so the keeper's wait plan) is known.

@@ -1018,17 +1018,19 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// resent, and the resent bytes for one a Resender did (tool deferral's Resend, effort-offer's
 	// resendEffort) -- exactly the body that was ACTUALLY forwarded for the call OnResponse is
 	// answering (cortex#2530 item 6).
-	// applied is cg.applied (accountant/events §6.9.1): "the forwarded body is the compacted
-	// one." True by default: a request with nothing to apply (changed false, or an empty
-	// rewrite) forwards the engine's own output unchanged, which is trivially the compacted
-	// body. res.Trace.Declined means the rebuild failed and the ORIGINAL body goes upstream
-	// instead (apply.Result's own doc comment), which is never the compacted body, so that case
-	// starts applied at false regardless of res.Changed (review finding: res.Changed can still be
-	// true on a Declined rebuild via envChanged/headTTL1h, which used to leave applied at its
-	// default true and silently report a declined rebuild as a successful one). The branch below
-	// ANDs in pctx.SetBody's real answer only when there was something to apply at all, so a
-	// Declined request can never read applied=true no matter what SetBody says.
-	applied := !res.Trace.Declined
+	// applied answers one question only: did this write reach the wire? (SetBody's own answer --
+	// true unless a non-observe writer ahead of this plugin already enforced its own bytes,
+	// pipeline/plugin-reference.md's shadow-write case). Every branch below (SetBilledBody,
+	// effortoffer.Retract, reportOps's DryRun stamp, the log message) depends on exactly that
+	// meaning: whether the bytes this plugin wrote are the ones going upstream. cg.applied
+	// (accountant/events §6.9.1, "the forwarded body is the compacted one") is a DIFFERENT
+	// question -- computed separately, below, as cgApplied -- because on a Declined rebuild the
+	// write can still land (SetBody true, envChanged/headTTL1h carrying the original
+	// unrewritten body plus header fixes) while the compacted body never reaches the wire at
+	// all. Conflating the two here once made a Declined request with effort-offer enabled take
+	// the "not applied" branch for a write that really did go upstream (review finding): it
+	// skipped the Anthropic-Beta marker's bookkeeping and stamped real ops DryRun.
+	applied := true
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
@@ -1037,13 +1039,8 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// client-vs-forwarded sum check and zero the whole request's figure, tool-prune's savings on
 		// it included. ReportOps's own DryRun stamp (on_error:
 		// observe) is a different, narrower case — see pipeline.Context.ReportOps's doc comment —
-		// and stampDryRun's OR leaves it untouched when it already applies. Called unconditionally
-		// (not short-circuited by the Declined AND below): SetBody's write is a real side effect
-		// — the env/header-only change reportResult can still carry on a Declined rebuild
-		// (envChanged/headTTL1h) must still reach the forwarded body — only its bool answer is
-		// ANDed into applied, never skipped.
-		setBodyApplied := pctx.SetBody(out)
-		applied = applied && setBodyApplied
+		// and stampDryRun's OR leaves it untouched when it already applies.
+		applied = pctx.SetBody(out)
 		if !applied {
 			// The deferral this body carries did not go upstream, so the accountant reads what did. Neither
 			// did its effort marker: it is out of the totals again.
@@ -1081,11 +1078,10 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			"provider", provider, "path", pipeline.SanitizeLogValue(pctx.Path), "session", sid,
 			"bytesBefore", before, "bytesAfter", len(out), "pctSaved", pct(before, len(out)))
 	}
-	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where res (apply.Result) and applied are
-	// in scope, and stashed for inferenceparser's emitRequestEvent, which cannot import
-	// context-guru to build it itself. OnFinish's fillKeeperFacts fills in .KA once the response
-	// is known.
-	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, res, applied, compactionPoint, compactionPointSource))
+	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where res (apply.Result) is in scope,
+	// and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru to
+	// build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
+	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, res, cgApplied(applied, res.Trace.Declined), compactionPoint, compactionPointSource))
 	return cont
 }
 
