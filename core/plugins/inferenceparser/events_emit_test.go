@@ -307,6 +307,70 @@ func TestTimingFacts_CGEngineMS(t *testing.T) {
 	})
 }
 
+// noopAccountant satisfies pipeline.RequestAccountant with no-op hooks. It exists so
+// Pipeline.Run populates pctx's unexported clientBody field (pipeline.Context.ClientBody's own
+// doc comment: "kept by Pipeline.Run only when the pipeline has an accountant") -- running a
+// bare Pipeline with it set is the only way this package, outside package pipeline, can give a
+// test pctx a ClientBody at all.
+type noopAccountant struct{}
+
+func (noopAccountant) RequestStart(*pipeline.Context) {}
+func (noopAccountant) RequestEnd(*pipeline.Context)   {}
+
+// TestAccountant_EmitsMessageShapeCounts checks that emitRequestEvent fills body.in.* and
+// body.out.* with the §6.5 message-shape counts (events_shape.go) from pctx.ClientBody() and
+// pctx.Body: a body of one user text message gives msg.user=1 and blk.text=1 on both copies here
+// -- a minimal wiring check; the shape-counting rules themselves have their own worked-example
+// tests in events_shape_test.go.
+func TestAccountant_EmitsMessageShapeCounts(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		result:   accountant.Result{},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Body:            body,
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+	}
+	pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %v, want Continue", act.Type)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{
+		Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+	}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	for _, prefix := range []string{"body.in", "body.out"} {
+		if got := int64Attr(rec, prefix+".msg.user"); got != 1 {
+			t.Errorf("%s.msg.user = %d, want 1", prefix, got)
+		}
+		if got := int64Attr(rec, prefix+".blk.text"); got != 1 {
+			t.Errorf("%s.blk.text = %d, want 1", prefix, got)
+		}
+	}
+}
+
 // With no accounting host (accounting off), the accountant method returns immediately and no
 // event is built, even with an Emitter set.
 func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {

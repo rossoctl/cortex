@@ -24,19 +24,24 @@ import (
 //
 // The envelope this PR scoped (Meta, Thread, Ops, Usage, Result, and the Identity/Route/Timing/
 // Response/Limits groups) is filled, including ThreadTurn, ClientName, Dialect, ConfigJSON, the
-// Cost.Output/.Reasoning split this fix adds, the Plugins list (below), and ToolDecls/
-// ToolDeclsKnown (toolDeclFacts, below); everything else (StructureIn/Out, Trigger, Cache, Ops' H
-// fields, Extra, Client/ClientBP, Route.Provider) is left at its zero value. HostFacts.CG comes
-// from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
-// OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil
-// on a request the engine never ran on, same as a host with no engine (events/cgengine.go's own
-// doc comment). Route.Provider stays absent: see routeFacts' own doc
-// comment for why no cheap, reliable source for it exists here.
+// Cost.Output/.Reasoning split this fix adds, the Plugins list (below), ToolDecls/ToolDeclsKnown
+// (toolDeclFacts, below), and StructureIn.Shape/StructureOut.Shape (the §6.5 message-shape counts,
+// filled from messageShapeFacts in events_shape.go: StructureIn from pctx.ClientBody(), the body
+// the client sent before any plugin; StructureOut from pctx.Body, the body that went upstream --
+// RequestEnd reads the same field as "sent" when it built facts.Forwarded, and no outbound plugin
+// touches the request body again after); everything else (Trigger, Cache, Ops' H fields, Extra,
+// Client/ClientBP, Route.Provider) is left at its zero value. HostFacts.CG comes from
+// accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during OnRequest/
+// OnFinish (the only package that can build it; it alone imports context-guru) -- nil on a
+// request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
+// comment). Route.Provider stays absent: see routeFacts' own doc comment for why no cheap,
+// reliable source for it exists here.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension, settled settle.Settled) {
 	facts, result, computed, ok := p.acct.EventRequestFacts(pctx)
 	if !ok {
 		return
 	}
+	route := routeFacts(pctx, inf)
 	req := events.Request{
 		Meta:      facts.Meta,
 		Thread:    facts.Thread,
@@ -46,11 +51,21 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		Ops:       pctx.ReportedOps(),
 		Host: events.HostFacts{
 			Identity: events.IdentityFacts{ThreadTurn: &facts.ThreadTurn},
-			Route:    routeFacts(pctx, inf),
+			Route:    route,
 			Timing:   timingFacts(pctx),
 			Response: responseFacts(pctx, inf),
 			Plugins:  pluginFacts(pctx),
+			StructureIn: events.StructureFacts{
+				Shape: messageShapeFacts(pctx.ClientBody(), route.Dialect),
+			},
 		},
+	}
+	// body.out does not apply when the request did not go upstream (§6.5); pctx.Body empty is
+	// this call site's signal for that, the same one facts.Forwarded's own zero value implies.
+	if len(pctx.Body) > 0 {
+		req.Host.StructureOut = events.StructureFacts{
+			Shape: messageShapeFacts(pctx.Body, route.Dialect),
+		}
 	}
 	if computed {
 		r := result
