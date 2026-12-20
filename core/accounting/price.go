@@ -6,6 +6,7 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/cost/settle"
+	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // USD prices tokens of one tier with the process rate table, at the rates the request landed on:
@@ -115,4 +116,68 @@ type sizedRates struct {
 
 func (s sizedRates) PriceAt(model string, _ time.Time, t accountant.Tier, req accountant.RequestContext) (float64, bool) {
 	return tierRate(s.r, s.endpoint, model, int(req.PromptTokens), t)
+}
+
+// CostFigure is the dollars of one billed request, for cost.amount/.estimated/.provenance/
+// .currency (accountant/events §6.7). It is always modelled from this host's own rate table
+// (accountant.RequestCost), never a figure read off the provider's response — this host has no
+// such figure at hand for the primary inference call (unlike litellm-budget-track's
+// core/cost/event.Event, a different producer for a different gateway's header).
+type CostFigure struct {
+	// USD is the request's whole bill — input, cache and output tokens — at the endpoint, model
+	// and prompt size it landed on. See accountant.RequestCost's own doc for the formula.
+	USD float64
+	// Estimated is true when RequestCost priced any tier from a rate it could not back with a
+	// fact about the account (pricing.ProvBundled), same rule as USD/TierUSD above.
+	Estimated bool
+	// Provenance is pricing.Provenance.String() for the (endpoint, model) pair: "authoritative",
+	// "configured", "discovered" or "bundled". Spelled identically to cost.provenance's own enum
+	// (docs/events/events.md §6.7), so the caller passes it through unchanged.
+	Provenance string
+	// Currency is the unit USD is denominated in: "usd" for the default (pricing.UnitOf's own
+	// convention leaves the default empty; this folds that back to "usd" because cost.currency
+	// must be present whenever the record has a money field, which CostFigure always does).
+	Currency string
+}
+
+// RequestCostUSD prices pctx's whole request with RequestCostUSD's own host rate table, for
+// cost.amount and its siblings (accountant/events §6.7, accountant#150). ok is false when h has
+// no Pricer (h.resolver is nil, docs/metrics/metrics.md's R47 host-gives-a-Pricer rule), pctx has
+// no inference usage to price, or the resolver has no rate at all for the request's (endpoint,
+// model) pair (pricing.ProvNone) -- a model this deployment never priced gets no fabricated
+// figure, not a confident zero.
+//
+// Model, host (the redirect target when a plugin redirected, same rule as Host.Savings) and the
+// prompt size (pricing.UsageFromInference's PromptTotal, the same size TierUSD and Figure price
+// the request at) come from pctx exactly as Host.Savings reads them, so a request's cost.amount
+// and its savings/spend figures are never priced at two different sizes.
+func (h *Host) RequestCostUSD(pctx *pipeline.Context) (CostFigure, bool) {
+	if h == nil || h.resolver == nil || pctx == nil {
+		return CostFigure{}, false
+	}
+	inf := pctx.Extensions.Inference
+	if inf == nil {
+		return CostFigure{}, false
+	}
+	host := pctx.Host
+	if _, redirected, ok := pctx.RedirectTarget(); ok {
+		host = redirected
+	}
+	promptTotal := pricing.UsageFromInference(inf).PromptTotal()
+	_, prov := h.resolver.Resolve(host, inf.Model, promptTotal)
+	if prov == pricing.ProvNone {
+		return CostFigure{}, false
+	}
+	usd, estimated := accountant.RequestCost(accountant.RequestCostInput{
+		Model: inf.Model,
+		Billed: accountant.Usage{Input: inf.InputTokens, CacheRead: inf.CacheReadTokens,
+			CacheWrite: inf.CacheWriteTokens, CacheWrite1h: inf.CacheWrite1hTokens},
+		Output:       inf.OutputTokens,
+		PromptTokens: int64(promptTotal),
+	}, sizedRates{r: h.resolver, endpoint: host})
+	currency := pricing.UnitOf(h.resolver, host, inf.Model)
+	if currency == "" {
+		currency = "usd"
+	}
+	return CostFigure{USD: usd, Estimated: estimated, Provenance: prov.String(), Currency: currency}, true
 }

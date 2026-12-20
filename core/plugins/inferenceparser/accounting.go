@@ -20,6 +20,11 @@ type accountingComputer interface {
 	// is false), and ok, which is true only when pctx has a record to read them from at all. See
 	// accounting.Host.EventRequestFacts.
 	EventRequestFacts(pctx *pipeline.Context) (facts accounting.RequestFacts, result accountant.Result, computed, ok bool)
+	// RequestCostUSD gives pctx's whole request priced from this host's own rate table, for
+	// cost.amount and its siblings (accountant/events §6.7). ok is false when the host has no
+	// Pricer, pctx has no usage to price, or the rate table has no rate at all for the
+	// request's model. See accounting.Host.RequestCostUSD.
+	RequestCostUSD(pctx *pipeline.Context) (accounting.CostFigure, bool)
 }
 
 // eventEmitter is what the parser needs of the structural-events Emitter: one accountant.request
@@ -124,7 +129,7 @@ func (p *InferenceParser) accountant(pctx *pipeline.Context, settled settle.Sett
 	// decided not to ask about (no usage, not decided, or a refused usage report) is not one
 	// worth an event either.
 	if p.events != nil {
-		p.emitRequestEvent(pctx, inf)
+		p.emitRequestEvent(pctx, inf, settled)
 	}
 	return a
 }

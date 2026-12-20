@@ -87,12 +87,38 @@ func stringAttr(r log.Record, key string) (string, bool) {
 	return got, ok
 }
 
+// float64Attr gives the float64 value of key in r, and whether r carries it at all.
+func float64Attr(r log.Record, key string) (float64, bool) {
+	got, ok := 0.0, false
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value.AsFloat64(), true
+		}
+		return true
+	})
+	return got, ok
+}
+
+// boolAttr gives the bool value of key in r, and whether r carries it at all.
+func boolAttr(r log.Record, key string) (bool, bool) {
+	got, ok := false, false
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value.AsBool(), true
+		}
+		return true
+	})
+	return got, ok
+}
+
 // eventFactsAcct stands in for *accounting.Host: it answers Savings and EventRequestFacts with
 // fixed values, so the test controls exactly what reaches the Emitter.
 type eventFactsAcct struct {
 	facts    accounting.RequestFacts
 	result   accountant.Result
 	computed bool
+	costFig  accounting.CostFigure
+	costOK   bool
 }
 
 func (a *eventFactsAcct) Savings(*pipeline.Context) ([]event.Saving, accounting.Extras, bool) {
@@ -103,6 +129,12 @@ func (a *eventFactsAcct) RequestBasis(*pipeline.Context) string { return "" }
 
 func (a *eventFactsAcct) EventRequestFacts(*pipeline.Context) (accounting.RequestFacts, accountant.Result, bool, bool) {
 	return a.facts, a.result, a.computed, true
+}
+
+// RequestCostUSD stands in for accounting.Host.RequestCostUSD: the test sets costFig/costOK
+// directly, so it controls exactly what cost.amount and its siblings see.
+func (a *eventFactsAcct) RequestCostUSD(*pipeline.Context) (accounting.CostFigure, bool) {
+	return a.costFig, a.costOK
 }
 
 // A completed request with usage reaches the Emitter exactly once, with the envelope this PR
@@ -285,6 +317,7 @@ func TestPluginFacts_NoInvocationsIsAbsent(t *testing.T) {
 	p := NewInferenceParser()
 	p.acct = acct
 	p.events = emitter
+
 	pctx = &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
 
@@ -408,5 +441,217 @@ func TestAccountant_EmitsPlugins(t *testing.T) {
 	}
 	if out[0]["action"] != "deny" {
 		t.Errorf(`action = %v, want "deny" (kept verbatim, including deny)`, out[0]["action"])
+	}
+}
+
+// resp.bytes reaches the event as pctx.ResponseBytes when the request was actually forwarded
+// upstream (pctx.UpstreamSentAt set) -- the §6.6 "does not apply when the request was not
+// forwarded" rule.
+func TestAccountant_RespBytes_WhenForwarded(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	now := time.Now()
+	pctx := &pipeline.Context{
+		Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200,
+		StartedAt: now, UpstreamSentAt: now, ResponseBytes: 1234,
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got := int64Attr(logger.records[0], "resp.bytes"); got != 1234 {
+		t.Errorf("resp.bytes = %d, want 1234", got)
+	}
+}
+
+// resp.bytes stays absent when the request was never forwarded upstream (UpstreamSentAt zero): a
+// denied or pre-upstream-error request leaves pctx.ResponseBytes at its zero value, which is not
+// the same as a genuine zero-byte response.
+func TestAccountant_RespBytes_AbsentWhenNotForwarded(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{
+		Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 403,
+		StartedAt: time.Now(),
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "resp.bytes") {
+		t.Error("resp.bytes is present, want it absent: the request was never forwarded (UpstreamSentAt is zero)")
+	}
+}
+
+// cost.amount and its siblings reach the event on an API key, modelled from this host's own rate
+// table -- never cost.source "gateway".
+func TestAccountant_CostAmount_WhenBillingModeAPI(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Billing: accountant.Billing{Mode: accountant.BillingAPI}},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+		costFig:  accounting.CostFigure{USD: 0.0123, Estimated: true, Provenance: "bundled", Currency: "usd"},
+		costOK:   true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := float64Attr(rec, "cost.amount"); !ok || got != 0.0123 {
+		t.Errorf("cost.amount = %v, ok=%v, want 0.0123", got, ok)
+	}
+	if got, ok := boolAttr(rec, "cost.estimated"); !ok || !got {
+		t.Errorf("cost.estimated = %v, ok=%v, want true", got, ok)
+	}
+	if got, ok := stringAttr(rec, "cost.source"); !ok || got != "modelled" {
+		t.Errorf("cost.source = %q, ok=%v, want modelled", got, ok)
+	}
+	if got, ok := stringAttr(rec, "cost.provenance"); !ok || got != "bundled" {
+		t.Errorf("cost.provenance = %q, ok=%v, want bundled", got, ok)
+	}
+	if got, ok := stringAttr(rec, "cost.currency"); !ok || got != "usd" {
+		t.Errorf("cost.currency = %q, ok=%v, want usd", got, ok)
+	}
+}
+
+// cost.amount stays absent on a subscription login: route.billing_mode is not "api", so §6.7's
+// own rule ("Only if ... route.billing_mode is api") keeps it out even though the host's
+// RequestCostUSD has a figure.
+func TestAccountant_CostAmount_AbsentWhenNotBillingModeAPI(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Billing: accountant.Billing{Mode: accountant.BillingSubscription}},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+		costFig:  accounting.CostFigure{USD: 0.0123, Provenance: "bundled", Currency: "usd"},
+		costOK:   true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "cost.amount") {
+		t.Error("cost.amount is present, want it absent: route.billing_mode is subscription, not api")
+	}
+}
+
+// cost.amount stays absent when RequestCostUSD found no rate to price the request with (ok
+// false): no fabricated figure for a model this deployment never priced.
+func TestAccountant_CostAmount_AbsentWhenNoPricerFigure(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Billing: accountant.Billing{Mode: accountant.BillingAPI}},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+		costOK:   false,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "cost.amount") {
+		t.Error("cost.amount is present, want it absent: RequestCostUSD reported ok=false")
+	}
+}
+
+// cost.refused carries Cortex's settle.Settled.RejectedReason, mapped to the schema's own
+// cost_implausible/usage_implausible spelling.
+func TestAccountant_CostRefused_FromRejectedReason(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{RejectedReason: event.RejectedImplausible})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got, ok := stringAttr(logger.records[0], "cost.refused"); !ok || got != "cost_implausible" {
+		t.Errorf("cost.refused = %q, ok=%v, want cost_implausible", got, ok)
+	}
+}
+
+// cost.refused carries "incomplete" when settle.Settled.Incomplete is set, even with no
+// RejectedReason -- a kept-but-disclosed figure, not a declined one.
+func TestAccountant_CostRefused_FromIncomplete(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{Incomplete: true})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got, ok := stringAttr(logger.records[0], "cost.refused"); !ok || got != "incomplete" {
+		t.Errorf("cost.refused = %q, ok=%v, want incomplete", got, ok)
 	}
 }
