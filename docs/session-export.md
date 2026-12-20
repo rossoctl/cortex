@@ -608,15 +608,22 @@ time since the request's start, and `ttfbMs` is the span from that start to the 
 headers (both in `core/listener/internal/sessionevent/sessionevent.go`). A tool call's
 `modelMs` is its asking response's `durationMs`, so it uses the same clock.
 
-A tool call's `durationMs` and `gapMs` are worked out at export time. Each one runs from the
-asking response's end to a later timestamp read back from the archive. The archive's
-timestamps carry no monotonic reading, so they are wall-clock times. The response's end is
-derived: its request's archived timestamp plus its measured `durationMs`
-(`ResponseEnd` in `core/session/toolpair/toolpair.go`). So on macOS and Linux, a sleep while
-the model was responding moves out of `modelMs`, where the measured duration leaves it out,
-and into the tool call's `durationMs`, or into the next `gapMs` when that response asked for
-no tool. Nothing is lost from the total, but the sleep is counted in the wrong field: a 10 s
-command after a one-hour sleep mid-response reads as about 1 h 0 m 10 s of tool time.
+A tool call's `durationMs` and `gapMs` are worked out at export time. `durationMs` runs from
+the asking response's end to a later timestamp read back from the archive, such as that of
+the request carrying the call's result. `gapMs` runs from the end of the agent's previous
+response to the asking request's archived timestamp. The archive's timestamps carry no
+monotonic reading, so they are wall-clock times. A response's end is derived: its request's
+archived timestamp plus its measured `durationMs` (`ResponseEnd` in
+`core/session/toolpair/toolpair.go`). So on macOS and Linux, a sleep while the model was
+responding moves out of `modelMs`, where the measured duration leaves it out. It lands in the
+next `gapMs`, and also in the tool call's `durationMs` when that response asked for a tool.
+Nothing is lost from the total, but the sleep is counted in the wrong field: a 10 s command
+after a one-hour sleep mid-response reads as about 1 h 0 m 10 s of tool time. The next
+`tool` gap carries the same hour, which is one more reason not to add it to tool time.
+
+On an imported session nothing is measured. Event `durationMs` and `modelMs` are absent, and
+a tool call's spans start at the response's own archived timestamp. So a sleep during an
+imported response appears in no field, and the table below is about live traffic only.
 
 When the machine sleeps or hibernates:
 
@@ -638,9 +645,9 @@ A sleep can land in a tool call's `durationMs` or a `gapMs` in three ways:
 - **During the command.** A command that is running when the lid closes is frozen along with
   everything else, and it finishes after wake. Its `durationMs` includes the whole sleep.
 - **During a wait for a person.** The sleep inflates that `user` gap.
-- **During the model's response, on macOS and Linux.** The sleep moves into the next tool
-  call's `durationMs` or the next `gapMs`, as described above. So a long tool call does not
-  always mean a long command.
+- **During the model's response, on macOS and Linux.** The sleep moves into the next `gapMs`,
+  and into the next tool call's `durationMs` when the response asked for a tool, as described
+  above. So a long tool call does not always mean a long command.
 
 Nothing in the export says that a sleep happened, so a consumer cannot subtract it. Treat a
 tool call that ran for hours, and a long `user` gap, as possibly including a sleep. Check
