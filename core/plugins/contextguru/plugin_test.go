@@ -419,6 +419,49 @@ func TestOnRequest_NoSession_Skips(t *testing.T) {
 	}
 }
 
+// TestOnRequest_StashesCGEngineDurationMS covers time.cg_engine_ms's own source (accountant/events
+// §6.4): OnRequest stashes a duration via accounting.SetCGEngineDurationMS only when it actually
+// reaches the apply.BodyOpts call, never on an early return (bypass, no session identity) that
+// skips the engine entirely -- the cross-boundary stash inferenceparser's timingFacts reads back,
+// since that package cannot import context-guru to measure this itself.
+func TestOnRequest_StashesCGEngineDurationMS(t *testing.T) {
+	t.Run("engine ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		invokeReq(p, pctx)
+		ms, ok := accounting.CGEngineDurationMS(pctx)
+		if !ok {
+			t.Fatal("CGEngineDurationMS not stashed, want it set after the engine ran")
+		}
+		if ms < 0 {
+			t.Errorf("CGEngineDurationMS = %d, want >= 0", ms)
+		}
+	})
+
+	t.Run("bypassed: engine never ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		pctx.Headers.Set(apply.BypassHeader, "true")
+		invokeReq(p, pctx)
+		if _, ok := accounting.CGEngineDurationMS(pctx); ok {
+			t.Error("CGEngineDurationMS stashed on a bypassed request, want absent")
+		}
+	})
+
+	t.Run("no session identity: engine never ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		pctx.Session, pctx.SessionID = nil, ""
+		invokeReq(p, pctx)
+		if _, ok := accounting.CGEngineDurationMS(pctx); ok {
+			t.Error("CGEngineDurationMS stashed on a request with no session identity, want absent")
+		}
+	})
+}
+
 // TestSessionID_ResolvesContextGuruOrder pins issue #2241: Cortex takes the
 // session id in context-guru's documented order. Before the fix, a Pi/OpenCode
 // request (id only in x-context-guru-session) and a Codex request (id only in

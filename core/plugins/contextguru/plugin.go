@@ -926,6 +926,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	if len(p.cfg.Engine) > 0 {
 		accounting.SetEngineConfigJSON(pctx, string(p.cfg.Engine))
 	}
+	// engineStartedAt brackets the engine call itself (time.cg_engine_ms, accountant/events §6.4:
+	// "context-guru engine time inside pipeline_ms") -- apply.BodyOpts only, not the thread/window/
+	// rates setup before it or the tool-deferral/reportResult/SetBody work after it, so this stays a
+	// subset of PipelineMS (t0 to the forward) rather than double-counting unrelated OnRequest work.
+	// Stashed in core/accounting (SetCGEngineDurationMS below), not here: inferenceparser's
+	// events_emit.go, which builds TimingFacts, cannot import this package (the host-concept
+	// boundary, same reason SetEngineConfigJSON/SetCGEngineFacts are stashed there instead of here).
+	engineStartedAt := time.Now()
 	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider: provider,
 		// The effort guide reads the client (Claude Code, main session): no client, no guide.
@@ -965,6 +973,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// 422, and finishEffort calls Settle. Only a listener that can resend opts in (effortHandles).
 		EffortHostHandles: pipe.EffortOffer() && effortHandles(pctx),
 	})
+	accounting.SetCGEngineDurationMS(pctx, int(time.Since(engineStartedAt).Milliseconds()))
 	// Advertise context_guru_expand, same gate and seam as lifecycle.InjectTools' own call site
 	// (lifecycle.Prepare step 6 in the bifrost proxy): sticky, appended last. Only the expand tool
 	// -- adjudicate.InjectNever, since Cortex wires no handler for the adjudication tool.

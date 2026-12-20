@@ -117,3 +117,37 @@ func CGEngineFacts(pctx *pipeline.Context) (facts *events.CGEngineFacts, ok bool
 	}
 	return f, true
 }
+
+// cgEngineDurationMS holds the pctx value SetCGEngineDurationMS stashes, for CGEngineDurationMS.
+type cgEngineDurationMS struct{ ms int }
+
+// cgEngineDurationKey is this package's state key for cgEngineDurationMS.
+const cgEngineDurationKey = "accounting.cg_engine_duration_ms"
+
+// SetCGEngineDurationMS stashes ms, the wall-clock time core/plugins/contextguru's OnRequest spent
+// inside the context-guru engine call itself (apply.BodyOpts) for pctx's request, for
+// CGEngineDurationMS to read back. Same pattern as SetEngineConfigJSON/SetCGEngineFacts above, for
+// the same reason: core/plugins/contextguru is the only place that can measure this (it alone
+// imports context-guru's apply package and makes the call), but time.cg_engine_ms (accountant/events
+// §6.4) is a TimingFacts field, built by core/plugins/inferenceparser's timingFacts -- a DIFFERENT
+// package than the one that builds cg.* -- and neither package may import the other's host concept
+// (the boundary this value crosses is "which package may know context-guru exists", not "which
+// top-level event group the value belongs to"; see docs/events/events.md §6.4's own row and this
+// repo's root CLAUDE.md on the import boundary).
+func SetCGEngineDurationMS(pctx *pipeline.Context, ms int) {
+	pipeline.SetState(pctx, cgEngineDurationKey, &cgEngineDurationMS{ms: ms})
+}
+
+// CGEngineDurationMS gives back the duration SetCGEngineDurationMS stashed for pctx, for
+// time.cg_engine_ms (accountant/events §6.4). ok is false when nothing called
+// SetCGEngineDurationMS for this request -- the engine's OnRequest never reached the apply.BodyOpts
+// call (an early return: self_call, bypass, no pipe/body, no session identity) -- in which case the
+// caller leaves CGEngineMS absent (nil) rather than reporting a zero duration for an engine call
+// that never ran.
+func CGEngineDurationMS(pctx *pipeline.Context) (ms int, ok bool) {
+	d := pipeline.GetState[cgEngineDurationMS](pctx, cgEngineDurationKey)
+	if d == nil {
+		return 0, false
+	}
+	return d.ms, true
+}

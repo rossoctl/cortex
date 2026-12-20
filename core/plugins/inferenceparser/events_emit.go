@@ -159,6 +159,14 @@ func dialectFor(format wire.Format) string {
 // placeholder. ConnectMS is never set, the same gap Sub-plan B's own doc records (no listener
 // captures a dial timestamp). TotalMS and ResponseEndMS are measured at call time (now), which is
 // after the response finished, same as the request's own duration elsewhere in this package.
+//
+// CGEngineMS (time.cg_engine_ms: "context-guru engine time inside pipeline_ms") is NOT measured
+// here: this package cannot import context-guru (the host-concept boundary, this repo's root
+// CLAUDE.md), so core/plugins/contextguru's OnRequest measures its own apply.BodyOpts call and
+// stashes the duration via core/accounting's SetCGEngineDurationMS, which this reads back by
+// accounting.CGEngineDurationMS -- the same cross-boundary stash pattern as EngineConfigJSON and
+// CGEngineFacts above. Absent (nil) when the engine's OnRequest never reached that call this
+// request (no engine configured, or an early return before it), not a fabricated 0.
 func timingFacts(pctx *pipeline.Context) events.TimingFacts {
 	var tf events.TimingFacts
 	now := time.Now()
@@ -180,6 +188,9 @@ func timingFacts(pctx *pipeline.Context) events.TimingFacts {
 		}
 		ms := int(now.Sub(pctx.UpstreamSentAt).Milliseconds())
 		tf.ResponseEndMS = &ms
+	}
+	if ms, ok := accounting.CGEngineDurationMS(pctx); ok {
+		tf.CGEngineMS = &ms
 	}
 	return tf
 }

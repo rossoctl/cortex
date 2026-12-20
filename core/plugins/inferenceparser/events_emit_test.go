@@ -209,6 +209,32 @@ func TestAccountant_EmitsNewGapFields(t *testing.T) {
 	}
 }
 
+// timingFacts surfaces time.cg_engine_ms when core/accounting has a stashed engine duration for
+// pctx (the cross-boundary stash core/plugins/contextguru's OnRequest fills via
+// accounting.SetCGEngineDurationMS), and leaves it absent when nothing stashed one -- same "nil
+// means didn't run" convention as the package's other optional timing fields.
+func TestTimingFacts_CGEngineMS(t *testing.T) {
+	t.Run("absent when the engine never ran", func(t *testing.T) {
+		pctx := &pipeline.Context{StartedAt: time.Now()}
+		tf := timingFacts(pctx)
+		if tf.CGEngineMS != nil {
+			t.Errorf("CGEngineMS = %v, want nil", *tf.CGEngineMS)
+		}
+	})
+
+	t.Run("present when OnRequest stashed a duration", func(t *testing.T) {
+		pctx := &pipeline.Context{StartedAt: time.Now()}
+		accounting.SetCGEngineDurationMS(pctx, 42)
+		tf := timingFacts(pctx)
+		if tf.CGEngineMS == nil {
+			t.Fatal("CGEngineMS is nil, want 42")
+		}
+		if *tf.CGEngineMS != 42 {
+			t.Errorf("CGEngineMS = %d, want 42", *tf.CGEngineMS)
+		}
+	})
+}
+
 // With no accounting host (accounting off), the accountant method returns immediately and no
 // event is built, even with an Emitter set.
 func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
