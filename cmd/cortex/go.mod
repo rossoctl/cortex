@@ -215,6 +215,9 @@ require (
 )
 
 replace (
+	// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump
+	// once it is, then delete this line.
+	github.com/rossoctl/context-guru => /tmp/cg-wt-combined
 	// The agentop commands this binary links. Workspace mode satisfies it too, but
 	// CI and the Dockerfiles build with GOWORK=off, where only this replace does.
 	github.com/rossoctl/cortex/cmd/agentop => ../agentop

@@ -146,3 +146,7 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	oras.land/oras-go/v2 v2.7.0 // indirect
 )
+
+// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump once
+// it is, then delete this line.
+replace github.com/rossoctl/context-guru => /tmp/cg-wt-combined
