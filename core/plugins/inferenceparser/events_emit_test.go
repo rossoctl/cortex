@@ -199,6 +199,7 @@ func TestAccountant_EmitsOneRequestEvent(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -256,6 +257,7 @@ func TestAccountant_EmitsNewGapFields(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -356,6 +358,7 @@ func TestAccountant_EmitsMessageShapeCounts(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -382,6 +385,7 @@ func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 0 {
 		t.Errorf("Emitter got %d records with no accounting host, want 0", len(logger.records))
@@ -425,6 +429,7 @@ func TestPluginFacts_NoInvocationsIsAbsent(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -559,6 +564,7 @@ func TestAccountant_EmitsPlugins(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -599,6 +605,7 @@ func TestAccountant_RespBytes_WhenForwarded(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -628,6 +635,7 @@ func TestAccountant_RespBytes_AbsentWhenNotForwarded(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -658,6 +666,7 @@ func TestAccountant_CostAmount_WhenBillingModeAPI(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -702,6 +711,7 @@ func TestAccountant_CostAmount_AbsentWhenNotBillingModeAPI(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -731,6 +741,7 @@ func TestAccountant_CostAmount_AbsentWhenNoPricerFigure(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -756,6 +767,7 @@ func TestAccountant_CostRefused_FromRejectedReason(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{RejectedReason: event.RejectedImplausible})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -781,6 +793,7 @@ func TestAccountant_CostRefused_FromIncomplete(t *testing.T) {
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
 
 	p.accountant(pctx, settle.Settled{Incomplete: true})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -813,6 +826,7 @@ func TestAccountant_ToolDecls_NoneDeclared(t *testing.T) {
 	runInferenceParserOnRequest(t, p, pctx)
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -870,6 +884,7 @@ func TestAccountant_ToolDecls_StatesAndNameMasking(t *testing.T) {
 	}
 
 	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
