@@ -118,15 +118,16 @@ func (p *ContextGuru) buildCGEngineFacts(pctx *pipeline.Context, res apply.Resul
 		FrozenTokens:       res.Trace.FrozenTokens,
 	}
 	// cg.fallback_reason only has real signal for two of the six spec values (events/cgengine.go's
-	// own gate: it is only even read when !Applied && Mode == "enforce"). bypassed and the
-	// Declined-backed case are real; below_threshold and panic have no field anywhere in
-	// context-guru (cg-base-engine-research: grepped both repos, zero hits) and are never guessed.
-	// Declined itself conflates wire_order and count_changed (rebuildCountChanged returns the same
-	// false for both), so it maps to "other" rather than picking one of the two guessing which.
-	switch {
-	case res.Trace.Bypassed:
-		cg.FallbackReason = "bypassed"
-	case res.Trace.Declined:
+	// own gate: it is only even read when !Applied && Mode == "enforce"). The bypassed case never
+	// reaches this function: OnRequest returns before the engine runs, so it stashes its own
+	// minimal CGEngineFacts{Applied: false, FallbackReason: "bypassed"} directly, before this
+	// builder is ever called (review finding: res.Trace.Bypassed can never be true here, so the
+	// case below was dead code -- removed). The Declined-backed case is real; below_threshold and
+	// panic have no field anywhere in context-guru (cg-base-engine-research: grepped both repos,
+	// zero hits) and are never guessed. Declined itself conflates wire_order and count_changed
+	// (rebuildCountChanged returns the same false for both), so it maps to "other" rather than
+	// picking one of the two guessing which.
+	if res.Trace.Declined {
 		cg.FallbackReason = "other"
 	}
 	if run := res.Trace.Run; run != nil {

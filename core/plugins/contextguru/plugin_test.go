@@ -403,6 +403,37 @@ func TestOnRequest_BypassHeader_PassesThroughByteForByte(t *testing.T) {
 	}
 }
 
+// TestOnRequest_BypassHeader_StashesCGEngineFacts is PR #2549's must-fix review finding: OnRequest
+// used to return on apply.Bypassed (the branch TestOnRequest_BypassHeader_PassesThroughByteForByte
+// drives) before the engine ever ran, so buildCGEngineFacts -- the only place that used to call
+// accounting.SetCGEngineFacts -- was never reached. A probe through the real pipeline with
+// x-context-guru-bypass: true got accounting.CGEngineFacts(pctx) == nil: the accountant.request
+// record carried no cg.* group at all for a bypassed request, which is a real request the engine
+// chose not to touch, not a request with nothing to say. The fix stashes a minimal, real
+// CGEngineFacts at the bypass return itself (plugin.go, just above pctx.Skip("bypass")): Applied is
+// false because the client's own body went upstream unchanged, and FallbackReason is "bypassed" --
+// the only two fields with any real signal when the engine never ran (events_facts.go's own comment
+// explains why below_threshold/panic/the other declined-flavor are never guessed).
+func TestOnRequest_BypassHeader_StashesCGEngineFacts(t *testing.T) {
+	p := configured(t, collapseEngine)
+	body := chatBody(bigToolOutput())
+	pctx := inferencePctx("/v1/chat/completions", body)
+	pctx.Headers.Set(apply.BypassHeader, "true")
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("expected Continue, got %v", act.Type)
+	}
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		t.Fatal("accounting.CGEngineFacts not stashed on a bypassed request, want a minimal real CGEngineFacts")
+	}
+	if cg.Applied {
+		t.Error("cg.Applied = true on a bypassed request, want false (the forwarded body is the client's own, untouched)")
+	}
+	if cg.FallbackReason != "bypassed" {
+		t.Errorf("cg.FallbackReason = %q, want %q", cg.FallbackReason, "bypassed")
+	}
+}
+
 // TestOnRequest_NoSession_Skips verifies that a request with neither session nor
 // identity is passed through untouched, so sessionless callers can't share one
 // empty engine-store key.

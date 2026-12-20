@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/apply"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/keepalive"
 	"github.com/rossoctl/context-guru/tooldefer"
@@ -139,6 +140,37 @@ func TestDeferFactsForNilWhenDeferralDidNotRun(t *testing.T) {
 	pctx := &pipeline.Context{}
 	if df := deferFactsFor(pctx); df != nil {
 		t.Errorf("deferFactsFor = %+v, want nil: deferral made no decision on this request", df)
+	}
+}
+
+// TestBuildCGEngineFactsDeclinedAlwaysReportsFallback is PR #2549's must-fix review finding's other
+// half: apply.Trace.Declined means the rebuild of a message-count change failed and the ORIGINAL
+// body goes upstream instead (apply/apply.go's own doc comment on Declined), which can never be the
+// compacted body. res.Changed can still be true on a Declined rebuild (envChanged or HeadTTL1h set
+// it independently of whether the rebuild itself succeeded), so OnRequest used to leave applied at
+// its default true in that combination and silently report a declined rebuild as a successful one,
+// with fallback_reason suppressed to boot (events/cgengine.go's own gate: fallback_reason is only
+// read when !Applied && Mode == "enforce"). The fix is OnRequest's own `applied :=
+// !res.Trace.Declined` (plugin.go) -- replicated here exactly, not duplicated logic of a different
+// shape -- so that a Declined rebuild can never read applied=true into this builder no matter what
+// res.Changed or SetBody says. This pins buildCGEngineFacts's side of that contract: given
+// applied=false and Declined=true, cg.Applied must come out false and cg.FallbackReason must come
+// out "other" (the only one of six spec values Declined is allowed to pick -- see the comment on
+// buildCGEngineFacts's own Declined check).
+func TestBuildCGEngineFactsDeclinedAlwaysReportsFallback(t *testing.T) {
+	p := New()
+	pctx := &pipeline.Context{Host: "api.anthropic.com", Path: "/v1/messages"}
+	res := apply.Result{Changed: true, Trace: apply.Trace{Declined: true}}
+	applied := !res.Trace.Declined // OnRequest's own formula (plugin.go), mirrored exactly
+	if applied {
+		t.Fatal("setup: !res.Trace.Declined must be false when Declined is true")
+	}
+	cg := p.buildCGEngineFacts(pctx, res, applied, 0, "")
+	if cg.Applied {
+		t.Error("cg.Applied = true on a Declined rebuild, want false")
+	}
+	if cg.FallbackReason != "other" {
+		t.Errorf("cg.FallbackReason = %q, want %q", cg.FallbackReason, "other")
 	}
 }
 

@@ -850,6 +850,20 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// the deferred stripOwnHeaders and this early return skip the rewrite.
 	if apply.Bypassed(pctx.Headers) {
 		pctx.Skip("bypass")
+		// cg.* (accountant/events §6.9.1): the engine never ran, so this is the minimal real
+		// answer -- Applied false (the client's own body went upstream unchanged) and
+		// FallbackReason "bypassed" (events/cgengine.go's own gate: fallback_reason is only read
+		// when !Applied && Mode == "enforce"). Every other field stays its zero value (TokensBefore
+		// 0, Components nil, ...) because the engine genuinely did none of that work, not because
+		// it ran and did nothing. Without this, buildCGEngineFacts (the normal path, below) never
+		// runs for a bypassed request, so accounting.CGEngineFacts(pctx) stays nil and the
+		// accountant.request record carries no cg.* group at all (review finding).
+		accounting.SetCGEngineFacts(pctx, &events.CGEngineFacts{
+			Mode:           map[bool]string{true: "observe", false: "enforce"}[pctx.Observing()],
+			Applied:        false,
+			FallbackReason: "bypassed",
+			Preset:         p.preset,
+		})
 		return cont
 	}
 	// Bail fallback (Stage 3): put back the content a client's own error answer to an earlier,
@@ -1007,9 +1021,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// applied is cg.applied (accountant/events §6.9.1): "the forwarded body is the compacted
 	// one." True by default: a request with nothing to apply (changed false, or an empty
 	// rewrite) forwards the engine's own output unchanged, which is trivially the compacted
-	// body. The branch below overwrites it with pctx.SetBody's real answer only when there was
-	// something to apply at all.
-	applied := true
+	// body. res.Trace.Declined means the rebuild failed and the ORIGINAL body goes upstream
+	// instead (apply.Result's own doc comment), which is never the compacted body, so that case
+	// starts applied at false regardless of res.Changed (review finding: res.Changed can still be
+	// true on a Declined rebuild via envChanged/headTTL1h, which used to leave applied at its
+	// default true and silently report a declined rebuild as a successful one). The branch below
+	// ANDs in pctx.SetBody's real answer only when there was something to apply at all, so a
+	// Declined request can never read applied=true no matter what SetBody says.
+	applied := !res.Trace.Declined
 	if changed && len(out) > 0 {
 		// SetBody decides whether this write actually applies (true unless a non-observe
 		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
@@ -1018,8 +1037,13 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		// client-vs-forwarded sum check and zero the whole request's figure, tool-prune's savings on
 		// it included. ReportOps's own DryRun stamp (on_error:
 		// observe) is a different, narrower case — see pipeline.Context.ReportOps's doc comment —
-		// and stampDryRun's OR leaves it untouched when it already applies.
-		applied = pctx.SetBody(out)
+		// and stampDryRun's OR leaves it untouched when it already applies. Called unconditionally
+		// (not short-circuited by the Declined AND below): SetBody's write is a real side effect
+		// — the env/header-only change reportResult can still carry on a Declined rebuild
+		// (envChanged/headTTL1h) must still reach the forwarded body — only its bool answer is
+		// ANDed into applied, never skipped.
+		setBodyApplied := pctx.SetBody(out)
+		applied = applied && setBodyApplied
 		if !applied {
 			// The deferral this body carries did not go upstream, so the accountant reads what did. Neither
 			// did its effort marker: it is out of the totals again.
