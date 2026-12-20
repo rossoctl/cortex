@@ -91,25 +91,48 @@ func TestMessageShapeFacts_DocumentAndImageSources(t *testing.T) {
 }
 
 // TestMessageShapeFacts_AbsentCases covers the places this function must give the zero value
-// (Parsed false, §7 E4 "absent is unknown"), not a guess: a dialect this change does not yet
-// classify, and a body with nothing to read.
+// (Parsed false, §7 E4 "absent is unknown"), not a guess: a dialect this adapter does not
+// recognize, a dialect whose own transcript field the body does not carry, and a body with
+// nothing to read.
 func TestMessageShapeFacts_AbsentCases(t *testing.T) {
 	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 
-	// "chat" (OpenAI Chat Completions) and "responses" (OpenAI Responses) are a documented gap
-	// (events_shape.go's own doc comment): only "messages" (Anthropic) is classified in this
-	// change.
-	if got := messageShapeFacts(body, "chat"); got.Parsed {
-		t.Error("dialect chat: Parsed = true, want false (not yet implemented)")
+	// "" is the dialect value a path wire.FormatOf could not identify maps to (dialectFor's own
+	// default arm, never produced by a recognized format) -- schemaWireForDialect has no schema
+	// wire string for it, so this reads absent, not a guess.
+	if got := messageShapeFacts(body, ""); got.Parsed {
+		t.Error("dialect \"\": Parsed = true, want false (unrecognized)")
 	}
+	// "responses" IS now classified (eventfacts.BuildMessageShape, the shared implementation,
+	// covers all three dialects), but its own transcript field is "input", not "messages": this
+	// body has none, so it still reads absent.
 	if got := messageShapeFacts(body, "responses"); got.Parsed {
-		t.Error("dialect responses: Parsed = true, want false (not yet implemented)")
+		t.Error("dialect responses with no \"input\" array: Parsed = true, want false")
 	}
 	if got := messageShapeFacts(nil, "messages"); got.Parsed {
 		t.Error("nil body: Parsed = true, want false")
 	}
 	if got := messageShapeFacts([]byte(`{"no_messages_here":true}`), "messages"); got.Parsed {
 		t.Error("body with no messages array: Parsed = true, want false")
+	}
+}
+
+// TestMessageShapeFacts_ChatDialectNowClassified pins the real behavior change this swap brings:
+// "chat" (OpenAI Chat Completions) used to be a documented gap (Parsed always false); the shared
+// eventfacts.BuildMessageShape classifies it like every other dialect, since Chat Completions
+// keeps its own transcript in a "messages" array too.
+func TestMessageShapeFacts_ChatDialectNowClassified(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"text","text":"ok"}],"tool_calls":[{"id":"1","function":{"name":"Bash","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"1","content":"done"}
+	]}`)
+	s := messageShapeFacts(body, "chat")
+	if !s.Parsed {
+		t.Fatal("Parsed = false, want true")
+	}
+	if s.UserMessages != 1 || s.AssistantMessages != 1 || s.ToolUseBlocks != 1 || s.ToolResultBlocks != 1 {
+		t.Errorf("got %+v", s)
 	}
 }
 

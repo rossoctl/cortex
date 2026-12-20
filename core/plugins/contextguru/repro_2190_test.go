@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/accrec"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -17,7 +18,7 @@ func TestPingFromReportSetsOneHourTTL(t *testing.T) {
 	window := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	r := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-4-5", FreshInput: 3,
 		CacheRead: 48_000, Output: 1, Status: 200, Window: window, OneHour: true}
-	p := pingFromReport(r, "api.anthropic.com", "")
+	p := accrec.PingFromReportAs(r, "api.anthropic.com", "")
 	if p.TTL != time.Hour {
 		t.Fatalf("TTL = %v, want 1h for a 1-hour-on-wait ping", p.TTL)
 	}
@@ -29,7 +30,7 @@ func TestPingFromReportLeavesTTLZeroForAPlainPing(t *testing.T) {
 	window := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	r := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-4-5", FreshInput: 3,
 		CacheRead: 48_000, Output: 1, Status: 200, Window: window}
-	p := pingFromReport(r, "api.anthropic.com", "")
+	p := accrec.PingFromReportAs(r, "api.anthropic.com", "")
 	if p.TTL != 0 {
 		t.Fatalf("TTL = %v, want 0 (not known) for a plain ping", p.TTL)
 	}

@@ -4,10 +4,8 @@ package all
 
 import (
 	events "github.com/rossoctl/accountant/events"
-	"github.com/rossoctl/context-guru/accwire"
-	"github.com/rossoctl/context-guru/components"
-	cgconfig "github.com/rossoctl/context-guru/config"
-	"github.com/rossoctl/cortex/core/plugins/contextguru"
+	"github.com/rossoctl/context-guru/cgevents"
+	"github.com/rossoctl/cortex/core/accounting"
 )
 
 // ContextGuruEventNames is the context-guru-sourced part of accountant/events.Names
@@ -22,36 +20,33 @@ import (
 // in context-guru's ~16 MiB of transitive dependencies just to assemble an allowlist. A binary
 // built without this tag gets eventnames_contextguru_stub.go's empty answer instead, so the caller
 // (cmd/cortex) can call this function unconditionally.
+//
+// cgevents.Names() (github.com/rossoctl/context-guru/cgevents/names.go) is the shared
+// implementation context-guru's own proxy host now uses too. Its Operators list adds the bare
+// "keeper" (accountant.PingOperator, with no host prefix) directly, because that proxy has no
+// second place that names it. Cortex does: core/accounting.EventNames's own cortexOperators
+// already lists accounting.KeeperOperator unprefixed, for Cortex's own keep-alive spend, which is
+// booked the same way whether or not this build tag is on. Calling cgevents.Names() unfiltered
+// here would therefore double list "keeper" in buildEventNames' merged Operators (cmd/cortex/
+// accounting.go). stripKeeperOperator removes cgevents.Names()' own copy, leaving
+// core/accounting's as the one place that names it — the same split the previous, hand-written
+// version of this function kept.
 func ContextGuruEventNames() events.Names {
-	componentNames := components.Names()
-	outside := accwire.OperatorsOutsideRegistry()
-	operators := make([]string, 0, len(componentNames)+len(outside))
-	for _, name := range componentNames {
-		operators = append(operators, accwire.Operator(name))
-	}
-	for _, name := range outside {
-		if name == accwire.OpKeeper {
-			// Bare "keeper" (accountant.PingOperator): core/accounting.EventNames's
-			// cortexOperators already names it once, unprefixed, shared with Cortex's own
-			// keep-alive spend.
+	names := cgevents.Names()
+	names.Operators = stripKeeperOperator(names.Operators)
+	return names
+}
+
+// stripKeeperOperator drops accounting.KeeperOperator ("keeper") from ops, in place order
+// preserved, leaving every other operator (including a host-prefixed one that merely contains
+// "keeper" as a substring) untouched.
+func stripKeeperOperator(ops []string) []string {
+	out := make([]string, 0, len(ops))
+	for _, op := range ops {
+		if op == accounting.KeeperOperator {
 			continue
 		}
-		operators = append(operators, accwire.Operator(name))
+		out = append(out, op)
 	}
-	return events.Names{
-		Operators:  operators,
-		Components: componentNames,
-		Presets:    cgconfig.PresetNames(),
-		// The 5 cg.sweep.*/cg.defer.*/cg.ka.* enums (accountant/events §6.9.1, §6.9.3): each
-		// value list is built in core/plugins/contextguru/events_facts.go, right beside the code
-		// that actually produces the runtime value, so the two can never drift apart (this file
-		// is the one other place, behind the same build tag, that can still name them).
-		Enums: map[string][]string{
-			"cg.sweep.warm_gate":              contextguru.CGSweepWarmGateValues,
-			"cg.defer.client_search_disabled": contextguru.CGDeferClientSearchDisabledValues,
-			"cg.defer.probe":                  contextguru.CGDeferProbeValues,
-			"cg.ka.strategy":                  contextguru.CGKAStrategyValues,
-			"cg.ka.skip_reason":               contextguru.CGKASkipReasonValues,
-		},
-	}
+	return out
 }

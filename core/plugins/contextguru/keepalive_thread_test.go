@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/accrec"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/keepalive"
@@ -127,7 +128,7 @@ func TestAPingIsAccountedOnTheRequestsThread(t *testing.T) {
 			if em.thread != tc.want {
 				t.Fatalf("ping thread = %q, want %q", em.thread, tc.want)
 			}
-			if got := pingFromReport(cgcomponents.KeepAliveReport{Thread: "a:ab12"}, "h", em.thread).ThreadID; got != tc.want {
+			if got := accrec.PingFromReportAs(cgcomponents.KeepAliveReport{Thread: "a:ab12"}, "h", em.thread).ThreadID; got != tc.want {
 				t.Fatalf("Ping.ThreadID = %q, want %q", got, tc.want)
 			}
 		})
