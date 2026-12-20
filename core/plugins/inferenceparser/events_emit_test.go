@@ -2,6 +2,7 @@ package inferenceparser
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -249,5 +250,163 @@ func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
 
 	if len(logger.records) != 0 {
 		t.Errorf("Emitter got %d records with no accounting host, want 0", len(logger.records))
+	}
+}
+
+// decodePluginsAttr decodes the "plugins" string attribute (encodePlugins' JSON list) out of r. It
+// fails the test if the attribute is absent or not valid JSON.
+func decodePluginsAttr(t *testing.T, r log.Record) []map[string]any {
+	t.Helper()
+	raw, ok := stringAttr(r, "plugins")
+	if !ok {
+		t.Fatalf("plugins attribute is absent")
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("plugins JSON: %v", err)
+	}
+	return out
+}
+
+// With no Invocations at all (no plugin ran on this request, or ran but recorded nothing),
+// pluginFacts returns nil, and the emitted event carries no "plugins" attribute at all (E4) --
+// not an empty list.
+func TestPluginFacts_NoInvocationsIsAbsent(t *testing.T) {
+	pctx := &pipeline.Context{}
+	if got := pluginFacts(pctx); got != nil {
+		t.Errorf("pluginFacts(no Invocations) = %v, want nil", got)
+	}
+
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+	pctx = &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "plugins") {
+		t.Error(`"plugins" attribute present with no Invocations, want absent`)
+	}
+}
+
+// A gate plugin's deny is carried verbatim as action "deny" (§6.9.4: "Invocation.Action,
+// including deny"), on the inbound/request side, with Mutated false: a deny never writes a body.
+func TestPluginFacts_Deny(t *testing.T) {
+	pctx := &pipeline.Context{}
+	pctx.Extensions.Invocations = &pipeline.Invocations{
+		Inbound: []pipeline.Invocation{
+			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked"},
+		},
+	}
+
+	got := pluginFacts(pctx)
+	if len(got) != 1 {
+		t.Fatalf("pluginFacts = %d entries, want 1", len(got))
+	}
+	f := got[0]
+	if f.Name != "guard" || f.Direction != "inbound" || f.Phase != "request" {
+		t.Errorf("Name/Direction/Phase = %q/%q/%q, want guard/inbound/request", f.Name, f.Direction, f.Phase)
+	}
+	if f.Action != "deny" {
+		t.Errorf("Action = %q, want deny", f.Action)
+	}
+	if f.Reason != "blocked" {
+		t.Errorf("Reason = %q, want blocked", f.Reason)
+	}
+	if f.Mutated {
+		t.Error("Mutated = true for a deny, want false")
+	}
+}
+
+// One inbound and one outbound entry land on opposite direction/phase. The inbound plugin that
+// wrote the body (its own semantic Invocation, plus the framework's modify/"body_rewritten"
+// record SetBody appends for it) gets Mutated=true on BOTH of its entries; the outbound shadow
+// entry (on_error: observe) keeps Shadow/Late through verbatim and Mutated=false, since a shadow
+// write never actually wrote the body.
+func TestPluginFacts_BothDirectionsAndMutation(t *testing.T) {
+	pctx := &pipeline.Context{}
+	pctx.Extensions.Invocations = &pipeline.Invocations{
+		Inbound: []pipeline.Invocation{
+			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "pii_redacted"},
+			{Plugin: "redactor", Action: pipeline.ActionModify, Reason: "body_rewritten"},
+		},
+		Outbound: []pipeline.Invocation{
+			{Plugin: "guardrail", Action: pipeline.ActionModify, Reason: "body_rewritten", Shadow: true, Late: true},
+		},
+	}
+
+	got := pluginFacts(pctx)
+	if len(got) != 3 {
+		t.Fatalf("pluginFacts = %d entries, want 3", len(got))
+	}
+	for _, f := range got[:2] {
+		if f.Direction != "inbound" || f.Phase != "request" {
+			t.Errorf("inbound entry Direction/Phase = %q/%q, want inbound/request", f.Direction, f.Phase)
+		}
+		if f.Name != "redactor" {
+			t.Errorf("inbound entry Name = %q, want redactor", f.Name)
+		}
+		if !f.Mutated {
+			t.Errorf("inbound entry (reason %q) Mutated = false, want true: redactor wrote the body", f.Reason)
+		}
+	}
+	last := got[2]
+	if last.Direction != "outbound" || last.Phase != "response" {
+		t.Errorf("outbound entry Direction/Phase = %q/%q, want outbound/response", last.Direction, last.Phase)
+	}
+	if !last.Shadow || !last.Late {
+		t.Errorf("outbound entry Shadow/Late = %v/%v, want true/true", last.Shadow, last.Late)
+	}
+	if last.Mutated {
+		t.Error("outbound shadow entry Mutated = true, want false: a shadow write never took effect")
+	}
+}
+
+// emitRequestEvent wires pluginFacts' output through to the emitted record's "plugins" attribute,
+// end to end.
+func TestAccountant_EmitsPlugins(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 1}
+	pctx.Extensions.Invocations = &pipeline.Invocations{
+		Inbound: []pipeline.Invocation{
+			{Plugin: "guard", Action: pipeline.ActionDeny, Reason: "blocked"},
+		},
+	}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	out := decodePluginsAttr(t, logger.records[0])
+	if len(out) != 1 {
+		t.Fatalf("plugins = %d entries, want 1", len(out))
+	}
+	// No WithNames in testEventsEmitter, so the Names{} zero value turns the unlisted plugin
+	// name "other" (E1) -- this test checks the wiring reaches the record, not the allowlist,
+	// which accountant/events' own plugins_test.go already covers.
+	if out[0]["direction"] != "inbound" || out[0]["phase"] != "request" {
+		t.Errorf("entry = %v, want direction inbound, phase request", out[0])
+	}
+	if out[0]["action"] != "deny" {
+		t.Errorf(`action = %v, want "deny" (kept verbatim, including deny)`, out[0]["action"])
 	}
 }

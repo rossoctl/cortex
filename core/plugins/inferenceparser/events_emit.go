@@ -19,13 +19,13 @@ import (
 // response, or a refused usage report, never reach here.
 //
 // The envelope this PR scoped (Meta, Thread, Ops, Usage, Result, and the Identity/Route/Timing/
-// Response/Limits groups) is filled, including ThreadTurn, ClientName, Dialect, ConfigJSON and the
-// Cost.Output/.Reasoning split this fix adds; everything else (StructureIn/Out, Trigger, ToolDecls,
-// Cache, Ops' H fields, Plugins, Extra, Client/ClientBP, Route.Provider) is left at its zero
-// value. HostFacts.CG comes from accounting.CGEngineFacts, which core/plugins/contextguru stashed
-// on pctx during OnRequest/OnFinish (the only package that can build it; it alone imports
-// context-guru) -- nil on a request the engine never ran on, same as a host with no engine
-// (events/cgengine.go's own doc comment). Route.Provider stays absent: see routeFacts' own doc
+// Response/Limits groups) is filled, including ThreadTurn, ClientName, Dialect, ConfigJSON, the
+// Cost.Output/.Reasoning split this fix adds, and the Plugins list (below); everything else
+// (StructureIn/Out, Trigger, ToolDecls, Cache, Ops' H fields, Extra, Client/ClientBP,
+// Route.Provider) is left at its zero value. HostFacts.CG comes from accounting.CGEngineFacts,
+// which core/plugins/contextguru stashed on pctx during OnRequest/OnFinish (the only package that
+// can build it; it alone imports context-guru) -- nil on a request the engine never ran on, same
+// as a host with no engine (events/cgengine.go's own doc comment). Route.Provider stays absent: see routeFacts' own doc
 // comment for why no cheap, reliable source for it exists here.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension) {
 	facts, result, computed, ok := p.acct.EventRequestFacts(pctx)
@@ -44,6 +44,7 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 			Route:    routeFacts(pctx, inf),
 			Timing:   timingFacts(pctx),
 			Response: responseFacts(pctx, inf),
+			Plugins:  pluginFacts(pctx),
 		},
 	}
 	if computed {
@@ -222,4 +223,72 @@ func responseFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events
 		}
 	}
 	return rf
+}
+
+// pluginFacts fills the §6.9.4 plugins list: one events.PluginFact per entry of
+// pctx.Extensions.Invocations.Inbound (direction "inbound", phase "request") and .Outbound
+// (direction "outbound", phase "response"). Name, Action, Reason, Shadow and Late are
+// Invocation.Plugin/.Action/.Reason/.Shadow/.Late verbatim -- the Emitter itself does the
+// allowlist/enum checks (encodePlugins's own doc comment), so this call site does not
+// second-guess a plugin name or reason against buildEventNames' allowlist (cmd/cortex/
+// accounting.go); it only has to pass the real value through.
+//
+// Mutated is NOT Invocation.Shadow's opposite and NOT derived from Action/Reason alone: a
+// plugin can Record its own modify (a custom Reason) without ever writing the body, and
+// SetBody/SetResponseBody append their OWN separate Invocation -- Action modify, Reason
+// "body_rewritten" (pipeline/context.go's SetBody doc comment) -- stamped with whichever
+// plugin was current when it wrote. So "this plugin wrote the body" is read off THAT
+// sibling record: mutatedWriters below collects every Plugin name with a non-shadow
+// modify/"body_rewritten" entry in the same direction, and every entry from that plugin in
+// that direction (its own semantic entry, and the body_rewritten entry itself) gets
+// Mutated=true. A shadow write (on_error: observe; Shadow=true) does not count: the body
+// was never actually written, which is exactly what Shadow already says on its own entry.
+//
+// DurationMs has no source here -- Invocation carries no timing, so it is left nil (absent,
+// §7 E4) for every entry, honestly, rather than a fabricated 0.
+func pluginFacts(pctx *pipeline.Context) []events.PluginFact {
+	inv := pctx.Extensions.Invocations
+	if inv == nil {
+		return nil
+	}
+	out := make([]events.PluginFact, 0, len(inv.Inbound)+len(inv.Outbound))
+	out = appendPluginFacts(out, inv.Inbound, "inbound", "request")
+	out = appendPluginFacts(out, inv.Outbound, "outbound", "response")
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// appendPluginFacts appends one events.PluginFact per entry of list (one direction's bucket) to
+// out, with direction and phase fixed by the caller (pluginFacts' own doc comment explains why
+// they come from which list, not from Invocation.Phase).
+func appendPluginFacts(out []events.PluginFact, list []pipeline.Invocation, direction, phase string) []events.PluginFact {
+	writers := mutatedWriters(list)
+	for _, inv := range list {
+		out = append(out, events.PluginFact{
+			Name:      inv.Plugin,
+			Direction: direction,
+			Phase:     phase,
+			Action:    string(inv.Action),
+			Reason:    inv.Reason,
+			Mutated:   writers[inv.Plugin],
+			Shadow:    inv.Shadow,
+			Late:      inv.Late,
+		})
+	}
+	return out
+}
+
+// mutatedWriters is the set of plugin names, within one direction's Invocation list, that have a
+// non-shadow modify/"body_rewritten" entry -- the record SetBody/SetResponseBody appends for
+// whichever plugin actually wrote the body (pluginFacts' own doc comment).
+func mutatedWriters(list []pipeline.Invocation) map[string]bool {
+	writers := make(map[string]bool)
+	for _, inv := range list {
+		if inv.Action == pipeline.ActionModify && inv.Reason == "body_rewritten" && !inv.Shadow {
+			writers[inv.Plugin] = true
+		}
+	}
+	return writers
 }
