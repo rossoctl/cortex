@@ -29,7 +29,7 @@ type recordingLogger struct {
 func (l *recordingLogger) Emit(_ context.Context, r log.Record)                { l.records = append(l.records, r) }
 func (l *recordingLogger) Enabled(context.Context, log.EnabledParameters) bool { return true }
 
-func testEventsEmitter(t *testing.T) (*events.Emitter, *recordingLogger) {
+func testEventsEmitter(t *testing.T, opts ...events.Option) (*events.Emitter, *recordingLogger) {
 	t.Helper()
 	key := make([]byte, 32)
 	for i := range key {
@@ -44,7 +44,7 @@ func testEventsEmitter(t *testing.T) (*events.Emitter, *recordingLogger) {
 		t.Fatalf("NewProducer: %v", err)
 	}
 	logger := &recordingLogger{}
-	e, err := events.New(logger, h, p)
+	e, err := events.New(logger, h, p, opts...)
 	if err != nil {
 		t.Fatalf("events.New: %v", err)
 	}
@@ -109,6 +109,45 @@ func boolAttr(r log.Record, key string) (bool, bool) {
 		return true
 	})
 	return got, ok
+}
+
+// toolDeclsAttr decodes the tools.decl JSON-string attribute of r, or nil when it is absent (an
+// empty declaration list, docs/events/events.md §6.5.2).
+func toolDeclsAttr(t *testing.T, r log.Record) []map[string]any {
+	t.Helper()
+	s, ok := stringAttr(r, "tools.decl")
+	if !ok {
+		return nil
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(s), &list); err != nil {
+		t.Fatalf("unmarshal tools.decl: %v", err)
+	}
+	return list
+}
+
+// bareAccountant is a no-op pipeline.RequestAccountant: it exists only so pipeline.Run keeps
+// pctx.ClientBody (WithAccountant's own doc comment) for the tools.decl tests below, which need
+// the request body exactly as the client sent it, separate from pctx.Body once a later step
+// mutates it.
+type bareAccountant struct{}
+
+func (bareAccountant) RequestStart(*pipeline.Context) {}
+func (bareAccountant) RequestEnd(*pipeline.Context)   {}
+
+// runInferenceParserOnRequest runs pctx through a bare pipeline carrying only p, so
+// pctx.ClientBody() and pctx.Extensions.Inference are both populated the way production fills
+// them: Pipeline.Run snapshots pctx.Body into clientBody before the first plugin, then p.OnRequest
+// parses that same body into the inference extension.
+func runInferenceParserOnRequest(t *testing.T, p *InferenceParser, pctx *pipeline.Context) {
+	t.Helper()
+	pipe, err := pipeline.New([]pipeline.Plugin{p}, pipeline.WithAccountant(bareAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pipe.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("pipe.Run action = %v, want Continue", act.Type)
+	}
 }
 
 // eventFactsAcct stands in for *accounting.Host: it answers Savings and EventRequestFacts with
@@ -653,5 +692,137 @@ func TestAccountant_CostRefused_FromIncomplete(t *testing.T) {
 	}
 	if got, ok := stringAttr(logger.records[0], "cost.refused"); !ok || got != "incomplete" {
 		t.Errorf("cost.refused = %q, ok=%v, want incomplete", got, ok)
+	}
+}
+
+// A client body with no "tools" array gives tools.decl_known = true and no tools.decl attribute
+// at all (empty, not "unknown" — docs/events/events.md §6.5.2's own tools.decl_known rule).
+func TestAccountant_ToolDecls_NoneDeclared(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Headers:         http.Header{"User-Agent": {"claude-cli/1.2.3 (external, cli)"}},
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+		Body:            []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`),
+	}
+	runInferenceParserOnRequest(t, p, pctx)
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := boolAttr(rec, "tools.decl_known"); !ok || !got {
+		t.Errorf("tools.decl_known = %v (ok=%v), want true", got, ok)
+	}
+	if list := toolDeclsAttr(t, rec); list != nil {
+		t.Errorf("tools.decl = %v, want absent (no tools declared)", list)
+	}
+}
+
+// Several declared tools, across the four §6.5.2 states, exercise the full tools.decl pipeline:
+// a built-in name (Read, allowlisted here) is emitted in clear; an MCP name
+// (mcp__github__create_issue) is hashed only, never in clear; a custom tool the host's forwarded
+// body dropped reads as removed; and a tool the forwarded body carries that the client did not
+// name reads as added. Client-declared order is preserved, then the added entry.
+func TestAccountant_ToolDecls_StatesAndNameMasking(t *testing.T) {
+	emitter, logger := testEventsEmitter(t, events.WithNames(events.Names{BuiltinTools: []string{"Read"}}))
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	clientBody := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"name":"Read","description":"d","input_schema":{"type":"object"}},` +
+		`{"name":"mcp__github__create_issue","description":"d","input_schema":{"type":"object"}},` +
+		`{"name":"custom_tool","description":"d","input_schema":{"type":"object"}}` +
+		`]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Headers:         http.Header{"User-Agent": {"claude-cli/1.2.3 (external, cli)"}},
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+		Body:            clientBody,
+	}
+	runInferenceParserOnRequest(t, p, pctx)
+
+	// Simulate a later plugin's own tool-deferral/filtering pass, the way context-guru's tooldefer
+	// mutates pctx.Body during OnRequest: Read is forwarded unchanged (sent), the MCP tool is
+	// forwarded with defer_loading (deferred), custom_tool is dropped (removed), and a tool the
+	// client never declared is added.
+	forwardedBody := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"tools":[` +
+		`{"name":"Read","description":"d","input_schema":{"type":"object"}},` +
+		`{"name":"mcp__github__create_issue","description":"d","input_schema":{"type":"object"},"defer_loading":true},` +
+		`{"name":"host_added_tool","description":"d","input_schema":{"type":"object"}}` +
+		`]}`)
+	if !pctx.SetBody(forwardedBody) {
+		t.Fatal("SetBody did not take effect")
+	}
+
+	p.accountant(pctx, settle.Settled{})
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := boolAttr(rec, "tools.decl_known"); !ok || !got {
+		t.Errorf("tools.decl_known = %v (ok=%v), want true", got, ok)
+	}
+	list := toolDeclsAttr(t, rec)
+	if len(list) != 4 {
+		t.Fatalf("tools.decl has %d entries, want 4: %v", len(list), list)
+	}
+
+	read := list[0]
+	if got, ok := read["name"]; !ok || got != "Read" {
+		t.Errorf("entry 0 (Read) name = %v (ok=%v), want %q", got, ok, "Read")
+	}
+	if got := read["kind"]; got != "builtin" {
+		t.Errorf("entry 0 (Read) kind = %v, want builtin", got)
+	}
+	if got := read["state"]; got != "sent" {
+		t.Errorf("entry 0 (Read) state = %v, want sent", got)
+	}
+
+	mcp := list[1]
+	if _, ok := mcp["name"]; ok {
+		t.Errorf("entry 1 (mcp tool) name: present (%v), want absent — an MCP name never leaves in clear", mcp["name"])
+	}
+	if _, ok := mcp["id"]; !ok {
+		t.Error("entry 1 (mcp tool) id: absent, want present (hashed id still joins across requests)")
+	}
+	if got := mcp["kind"]; got != "mcp" {
+		t.Errorf("entry 1 (mcp tool) kind = %v, want mcp", got)
+	}
+	if got := mcp["state"]; got != "deferred" {
+		t.Errorf("entry 1 (mcp tool) state = %v, want deferred", got)
+	}
+
+	removed := list[2]
+	if got := removed["kind"]; got != "custom" {
+		t.Errorf("entry 2 (custom_tool) kind = %v, want custom", got)
+	}
+	if got := removed["state"]; got != "removed" {
+		t.Errorf("entry 2 (custom_tool) state = %v, want removed", got)
+	}
+
+	added := list[3]
+	if got := added["state"]; got != "added" {
+		t.Errorf("entry 3 (host_added_tool) state = %v, want added", got)
 	}
 }

@@ -24,12 +24,13 @@ import (
 //
 // The envelope this PR scoped (Meta, Thread, Ops, Usage, Result, and the Identity/Route/Timing/
 // Response/Limits groups) is filled, including ThreadTurn, ClientName, Dialect, ConfigJSON, the
-// Cost.Output/.Reasoning split this fix adds, and the Plugins list (below); everything else
-// (StructureIn/Out, Trigger, ToolDecls, Cache, Ops' H fields, Extra, Client/ClientBP,
-// Route.Provider) is left at its zero value. HostFacts.CG comes from accounting.CGEngineFacts,
-// which core/plugins/contextguru stashed on pctx during OnRequest/OnFinish (the only package that
-// can build it; it alone imports context-guru) -- nil on a request the engine never ran on, same
-// as a host with no engine (events/cgengine.go's own doc comment). Route.Provider stays absent: see routeFacts' own doc
+// Cost.Output/.Reasoning split this fix adds, the Plugins list (below), and ToolDecls/
+// ToolDeclsKnown (toolDeclFacts, below); everything else (StructureIn/Out, Trigger, Cache, Ops' H
+// fields, Extra, Client/ClientBP, Route.Provider) is left at its zero value. HostFacts.CG comes
+// from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
+// OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil
+// on a request the engine never ran on, same as a host with no engine (events/cgengine.go's own
+// doc comment). Route.Provider stays absent: see routeFacts' own doc
 // comment for why no cheap, reliable source for it exists here.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension, settled settle.Settled) {
 	facts, result, computed, ok := p.acct.EventRequestFacts(pctx)
@@ -55,6 +56,7 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		r := result
 		req.Result = &r
 	}
+	req.Host.ToolDecls, req.Host.ToolDeclsKnown = toolDeclFacts(pctx, inf)
 	if json, ok := accounting.EngineConfigJSON(pctx); ok {
 		req.Host.ConfigJSON = json
 	}
