@@ -226,6 +226,10 @@ type Host struct {
 	closed      bool
 	recorders   []session.Recorder
 	billingMode map[threadBillingKey]billingModeEntry
+	// threadTurn holds each (session, thread)'s last request index, for accountant/events §6.2's
+	// thread.turn (events_facts.go's EventRequestFacts). Bounded the same way as billingMode;
+	// see threadTurnEntry's doc comment.
+	threadTurn map[threadBillingKey]threadTurnEntry
 	// pings holds the latest keep-alive ping's facts per (session, thread), until the thread's
 	// next priced request takes them (ping.go). accountant/host/record.PingStore has its own
 	// lock, independent of mu (accountant#167, #181): it is bounded and age-trimmed the same way
@@ -353,6 +357,16 @@ type billingModeEntry struct {
 	lastSeen time.Time
 }
 
+// threadTurnEntry is one Host.threadTurn value: the thread's last request index (thread.turn,
+// accountant/events §6.2), 1 for its first request, plus 1 for each one after -- within this
+// process's run only (a restart starts a thread over at 1, per the field's own documented
+// semantics; it is process-local, never in the snapshot, the same way threadTiming is). lastSeen
+// bounds the map the same way threadBillingEntry does.
+type threadTurnEntry struct {
+	turn     int
+	lastSeen time.Time
+}
+
 // New builds a Host. With a SnapshotPath it restores the saved Tracker state, when there is a
 // usable one, and starts saving it every 60s.
 //
@@ -455,6 +469,8 @@ type pending struct {
 	// firstOnThread is true when RequestEnd had no earlier request of this (session, thread),
 	// for the cold_start cause of llm.cache.misses (missCause).
 	firstOnThread bool
+	// threadTurn is this request's thread.turn (accountant/events §6.2), from nextThreadTurn.
+	threadTurn int
 	// thread is the (session, thread) of the record, and tiered says its facts have an exact
 	// lifetime (Anthropic), so the billed tier applies to it. asked1h says the facts asked for
 	// the 1h tier. The record's goroutine sets them before it closes done (billedOneHour).
@@ -600,10 +616,11 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	}
 	thread := ThreadOf(pctx)
 	seen := h.setThreadBilling(pctx.SessionID, thread.ID, billing.Mode)
+	turn := h.nextThreadTurn(pctx.SessionID, thread.ID)
 	if h.metaHook != nil {
 		h.metaHook(meta)
 	}
-	p := &pending{done: make(chan struct{}), meta: meta, firstOnThread: !seen, unplaced: unplaced}
+	p := &pending{done: make(chan struct{}), meta: meta, firstOnThread: !seen, threadTurn: turn, unplaced: unplaced}
 	pipeline.SetState(pctx, pendingKey, p)
 	view, sent, provider, host, path := pctx.ClientView(), pctx.Body, facts.Classify(pctx.Path), pctx.Host, pctx.Path
 	go func() {
@@ -663,6 +680,25 @@ func (h *Host) setThreadBilling(session, thread string, mode accountant.BillingM
 	return seen
 }
 
+// nextThreadTurn returns thread's next request index (thread.turn, accountant/events §6.2): 1 for
+// its first request this process has seen, one more than the last value returned for every
+// request after. Runs on the request goroutine, inside RequestEnd, the same call site
+// setThreadBilling runs from.
+func (h *Host) nextThreadTurn(session, thread string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.threadTurn == nil {
+		h.threadTurn = map[threadBillingKey]threadTurnEntry{}
+	}
+	key := threadBillingKey{session: session, thread: thread}
+	e := h.threadTurn[key]
+	e.turn++
+	e.lastSeen = h.now()
+	h.threadTurn[key] = e
+	h.trimThreadTurnLocked()
+	return e.turn
+}
+
 // billedOneHour reports whether the thread's cache entry is billed at the 1h tier, from the
 // usage of its response and the thread's last write (#2136). A gateway can bill a 1h ask as 5m,
 // and the request's facts hold only the ask.
@@ -715,6 +751,25 @@ func (h *Host) trimBillingModeLocked() {
 	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
 	for _, a := range all[:len(h.billingMode)-threadBillingTrimTo] {
 		delete(h.billingMode, a.key)
+	}
+}
+
+// trimThreadTurnLocked is trimThreadBillingLocked's own trim, for threadTurn. Callers hold h.mu.
+func (h *Host) trimThreadTurnLocked() {
+	if len(h.threadTurn) <= threadBillingCap {
+		return
+	}
+	type aged struct {
+		key threadBillingKey
+		at  time.Time
+	}
+	all := make([]aged, 0, len(h.threadTurn))
+	for k, e := range h.threadTurn {
+		all = append(all, aged{k, e.lastSeen})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	for _, a := range all[:len(h.threadTurn)-threadBillingTrimTo] {
+		delete(h.threadTurn, a.key)
 	}
 }
 

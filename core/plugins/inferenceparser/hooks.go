@@ -30,6 +30,9 @@ type InferenceParser struct {
 	// acct is the accountant host, injected by plugins.BuildWithDeps on the outbound build when
 	// accounting is on; nil otherwise. See accounting.go.
 	acct accountingComputer
+	// events is the structural-events Emitter, injected by plugins.BuildWithDeps on the outbound
+	// build when the events export is on; nil otherwise. See accounting.go.
+	events eventEmitter
 }
 
 func NewInferenceParser() *InferenceParser { return &InferenceParser{} }

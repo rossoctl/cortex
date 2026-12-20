@@ -804,6 +804,15 @@ func TestBuiltinConfig_PushesToTheCentralCollector(t *testing.T) {
 	}
 }
 
+// The built-in config's events.url is builtinEventsURL, not a second copy of the same literal: a
+// future edit to one would otherwise silently stop matching the other.
+func TestBuiltinConfig_EventsURLMatchesConstant(t *testing.T) {
+	dir := t.TempDir()
+	if !strings.Contains(builtinConfigYAML(dir, filepath.Join(dir, "ca")), "\n  url: "+builtinEventsURL+"\n") {
+		t.Errorf("the built-in config does not name builtinEventsURL (%s)", builtinEventsURL)
+	}
+}
+
 // --metrics-push=off writes the same built-in config with only the push turned off; on, and no
 // flag, write it as before. An existing config is kept, whatever the flag says.
 func TestWriteLocalConfig_MetricsPushSetting(t *testing.T) {
@@ -828,7 +837,16 @@ func TestWriteLocalConfig_MetricsPushSetting(t *testing.T) {
 	}
 	on, _ := os.ReadFile(onPath)
 	off, _ := os.ReadFile(offPath)
-	if want := strings.Replace(string(on), metricsPushOnBlock, metricsPushOffBlock, 1); string(off) != want || want == string(on) {
+	// events.hash_key_file is derived from cortexDir, which legitimately differs between onDir
+	// and offDir here (each gets its own tempdir, so the two files can be compared at all) —
+	// normalize it out, the same way the metrics_push block itself is normalized below.
+	normalizeHashKeyPath := func(s, dir string) string {
+		return strings.Replace(s, "hash_key_file: "+yamlSingleQuoted(filepath.Join(dir, "events-hash.key")),
+			"hash_key_file: HASH_KEY_FILE", 1)
+	}
+	onNorm := normalizeHashKeyPath(string(on), onDir)
+	offNorm := normalizeHashKeyPath(string(off), offDir)
+	if want := strings.Replace(onNorm, metricsPushOnBlock, metricsPushOffBlock, 1); offNorm != want || want == onNorm {
 		t.Errorf("the off config differs from the built-in one by more than metrics_push.enabled")
 	}
 

@@ -726,6 +726,10 @@ func serve(args []string) int {
 	// so no later build ever needs to make acctHost, only drop it by leaving outDeps.Accounting
 	// nil.
 	var acctHost *accounting.Host
+	// eventsEmitter is the process's structural-events Emitter (accountant#85), nil when nothing is
+	// exported. ONE per process, same lifetime rule as acctHost: made by the first build that turns
+	// accounting on, held here so every later build can hand it to outDeps.Events again.
+	var eventsEmitter *events.Emitter
 	acctDecided := false
 	// stopMetricsPush flushes and stops the metrics push (core/accounting/push), started with
 	// the host: its counters are the accountant's. A no-op when nothing is pushed.
@@ -787,12 +791,10 @@ func serve(args []string) int {
 				sink, pushMP, stopMetricsPush = startMetricsPush(c, pricingRegistry)
 				acctHost = newAccountingHost(c, pricingRegistry, sink)
 				// The structural-events export runs beside the metrics push: both describe the
-				// accountant's work. Sub-plan A constructs the Emitter and wires its shutdown; no
-				// code emits a real event through it yet, so the Emitter is held only for the
-				// later sub-plans that hand it to the request and keep-alive paths.
-				var eventsEmitter *events.Emitter
+				// accountant's work. The Emitter is handed to outDeps.Events below (Sub-plan C),
+				// which the inference parser and the context-guru plugin inject into their
+				// request- and ping-completion paths.
 				eventsEmitter, stopEventsExport = startEventsExport(c)
-				_ = eventsEmitter
 			} else if c.MetricsPush.Resolve(metricsPushEnv).On() {
 				slog.Info("metrics push off — accounting is off, so there are no savings counters to push")
 			}
@@ -805,6 +807,11 @@ func serve(args []string) int {
 		// reload turns it back on (reloader.validateAccounting).
 		if c.AccountingOn() {
 			outDeps.Accounting = acctHost
+		}
+		// eventsEmitter is nil when nothing is exported (events off, or no code ever turned
+		// accounting on for this process); a nil dependency is not injected (plugins.BuildWithDeps).
+		if eventsEmitter != nil {
+			outDeps.Events = eventsEmitter
 		}
 		in, err := plugins.BuildWithDeps(c.Pipeline.Inbound.Plugins, inDeps)
 		if err != nil {
