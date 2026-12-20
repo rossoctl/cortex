@@ -5,7 +5,6 @@ import (
 
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/agent"
-	"github.com/rossoctl/context-guru/tooldefer"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -32,6 +31,24 @@ import (
 // toolnames.go) to name an MCP tool: mcp__<server>__<tool>. A name in this shape is never a
 // built-in, whatever agent.Client says, so this check runs first.
 const mcpToolPrefix = "mcp__"
+
+// These three mirror context-guru's own tooldefer package constants (github.com/rossoctl/
+// context-guru/tooldefer: ClientSearchName in clientsearch.go, SearchName/SearchType in
+// tooldefer.go). They are declared locally, not imported, so that this package -- and every
+// profile that links it, such as envoy and cpex, which deliberately build without context-guru's
+// engine for binary size (core/plugins/all/plugins_contextguru.go) -- does not pull in
+// tooldefer's own dependency closure (modernc.org/sqlite and the rest) just for three string
+// literals. Keep these in sync with tooldefer's values by hand; nothing enforces it mechanically.
+const (
+	// tooldeferClientSearchName is tooldefer.ClientSearchName: the client-side tool search tool
+	// context-guru adds when it defers tools (ClientSearchName in clientsearch.go).
+	tooldeferClientSearchName = "context_guru_tools"
+	// tooldeferSearchName is tooldefer.SearchName: the name of the Anthropic provider-hosted
+	// bm25 tool search context-guru asks for (SearchName in tooldefer.go).
+	tooldeferSearchName = "tool_search_tool_bm25"
+	// tooldeferSearchType is tooldefer.SearchType: that tool's type (SearchType in tooldefer.go).
+	tooldeferSearchType = "tool_search_tool_bm25_20251119"
+)
 
 // toolDeclFacts builds tools.decl and tools.decl_known for pctx. inf is the already-parsed
 // client extension (nil when this request's dialect was not one InferenceParser reads, in which
@@ -200,9 +217,9 @@ func isToolSearch(format wire.Format, client agent.Client, name, typ string) boo
 	switch {
 	case format == wire.FormatResponses && typ == "tool_search":
 		return true
-	case name == tooldefer.ClientSearchName:
+	case name == tooldeferClientSearchName:
 		return true
-	case name == tooldefer.SearchName && typ == tooldefer.SearchType:
+	case name == tooldeferSearchName && typ == tooldeferSearchType:
 		return true
 	default:
 		return client.IsToolSearch(name)

@@ -2,7 +2,6 @@ package inferenceparser
 
 import (
 	events "github.com/rossoctl/accountant/events"
-	"github.com/rossoctl/context-guru/accwire"
 	"github.com/tidwall/gjson"
 )
 
@@ -39,7 +38,12 @@ func messageShapeFacts(raw []byte, dialect string) events.MessageShape {
 	if dialect != "messages" || len(raw) == 0 {
 		return events.MessageShape{}
 	}
-	_, _, messages := accwire.For(raw).Sections(raw)
+	// Only the top-level "messages" field is read (never tools/system): dialect == "messages" is
+	// already pinned by the caller from the request's path (wire.FormatOf / dialectFor), not by
+	// sniffing the body, so this needs none of accwire.Wire's per-provider section-splitting (its
+	// Responses instructions/input fallback included) -- just the one field this dialect always
+	// keeps its conversation in.
+	messages := gjson.GetBytes(raw, "messages")
 	if !messages.IsArray() {
 		return events.MessageShape{}
 	}
