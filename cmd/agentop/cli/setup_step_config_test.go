@@ -553,8 +553,7 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			if !tc.push {
 				wantRow += " · metrics push on · events on"
 				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine + "\n" + config.MetricsPushRestartLine(runtime.GOOS)
-				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine +
-					"\nNo token is set: until events.token (or EVENTS_TOKEN) is added, the collector refuses every record."
+				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine
 			}
 			if row != wantRow || notes != wantNotes {
 				t.Errorf("detail = %q, want row %q and notes %q", detail, wantRow, wantNotes)

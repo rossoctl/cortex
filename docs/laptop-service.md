@@ -958,9 +958,10 @@ Every identifier an event carries is a keyed hash (accountant/events §5); the k
 `hash_key_file`, never in the config file itself. Cortex generates one there the first time it
 starts and finds the path missing, and never overwrites an existing one.
 
-**To turn events off:** set `enabled: false` and run `cortex service restart` (or restart Cortex
-yourself, as for `metrics_push` above). The block is not hot-reloaded, for the same reason
-`metrics_push` is not.
+**To turn events off:** set `enabled: false`, remove `EVENTS=true` if it is set in the proxy's
+environment (the environment wins over the file, same as `metrics_push.enabled`), and run
+`cortex service restart` (or restart Cortex yourself, as for `metrics_push` above). The block is
+not hot-reloaded, for the same reason `metrics_push` is not.
 
 | Field | Environment override | Default | Meaning |
 |---|---|---|---|

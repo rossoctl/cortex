@@ -29,9 +29,9 @@ const eventsURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/events"
 var eventsLines = []string{
 	"# Structural events. One OTel log record for each request and each keep-alive",
 	"# ping (accountant#85), over OTLP/HTTP, to the same collector as metrics_push.",
-	"# Unlike metrics_push, the collector here requires a bearer token: with no",
-	"# token below (or EVENTS_TOKEN), the collector refuses every record and",
-	"# nothing is exported -- this is not a case of \"works without one\".",
+	"# No token is needed, same as metrics_push above: the collector's bearer-token",
+	"# check is off for its first rollout (context-guru#1776). A collector that",
+	"# wants one gets it from token below, or EVENTS_TOKEN.",
 	"#",
 	"# hash_key_file has no default: every identifier in an event is a keyed hash",
 	"# (accountant/events §5), and the key is never in this file. The proxy",
@@ -82,8 +82,6 @@ func migrateEvents(path string, stdout io.Writer) (changed bool, err error) {
 	fmt.Fprintf(stdout, "Updated %s (previous kept as %s):\n", path, bak)
 	fmt.Fprintf(stdout, "  + events: on, to %s\n", eventsURL)
 	fmt.Fprintf(stdout, "  %s\n  %s\n", eventsSendsLine, eventsStopLine)
-	fmt.Fprintf(stdout, "  No token is set: until events.token (or EVENTS_TOKEN) is added, the\n")
-	fmt.Fprintf(stdout, "  collector refuses every record and nothing is exported.\n")
 	fmt.Fprintf(stdout, "  Events export starts only after a restart of the proxy.\n")
 	return true, nil
 }
@@ -129,6 +127,14 @@ func insertEvents(path, src string) (string, error) {
 	at := len(srcLines)
 	for at > 0 && strings.TrimSpace(srcLines[at-1]) == "" {
 		at--
+	}
+	// A YAML document-end marker on its own line: insert before it, not after,
+	// or the block falls outside the document and yaml.Unmarshal silently drops it.
+	if at > 0 && strings.TrimSpace(srcLines[at-1]) == "..." {
+		at--
+		for at > 0 && strings.TrimSpace(srcLines[at-1]) == "" {
+			at--
+		}
 	}
 	return insertLines(srcLines, at, indented(lines, root.Column-1)), nil
 }

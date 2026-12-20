@@ -270,9 +270,6 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	if eventsChanged || (env.configFresh && eventsOnIn(cfg)) {
 		detail += " · events on"
 		notes = append(notes, eventsSendsLine, eventsStopLine)
-		if !eventsHasTokenIn(cfg) {
-			notes = append(notes, "No token is set: until events.token (or EVENTS_TOKEN) is added, the collector refuses every record.")
-		}
 	}
 	if ibacOn {
 		notes = append(notes, ibacPullLine)
@@ -302,19 +299,6 @@ func eventsOnIn(path string) bool {
 		return false
 	}
 	return c.Events != nil && c.Events.On()
-}
-
-// eventsHasTokenIn reports whether the config at path, or its environment,
-// carries an events token. A config that will not load reads as false.
-func eventsHasTokenIn(path string) bool {
-	c, err := config.Load(path)
-	if err != nil {
-		return false
-	}
-	if c.Events == nil {
-		return false
-	}
-	return c.Events.Resolve(os.Getenv).Token != ""
 }
 
 // pinsRemedy is service install's remedy for listeners the pin migration cannot

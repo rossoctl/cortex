@@ -34,6 +34,7 @@ func TestInsertEvents(t *testing.T) {
 		{"another URL", eventsBase + "events:\n  enabled: true\n  url: https://other.example/x\n", false},
 		{"empty key", eventsBase + "events:\n", false},
 		{"two-space document indent", eventsIndentDoc(eventsBase), true},
+		{"document-end marker", eventsBase + "...\n", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
