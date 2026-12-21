@@ -3,9 +3,6 @@ module github.com/rossoctl/cortex/cmd/cortex-envoy
 go 1.26.10
 
 replace (
-	// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump
-	// once it is, then delete this line.
-	github.com/rossoctl/context-guru => /tmp/cg-wt-combined
 	github.com/rossoctl/cortex/core => ../../core
 	github.com/rossoctl/cortex/core/storage/redis => ../../core/storage/redis
 )
@@ -91,11 +88,11 @@ require (
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
-	github.com/rossoctl/accountant v0.22.0 // indirect
-	github.com/rossoctl/accountant/events v0.22.0 // indirect
-	github.com/rossoctl/accountant/host v0.22.0 // indirect
-	github.com/rossoctl/accountant/metrics v0.22.0 // indirect
-	github.com/rossoctl/context-guru v0.7.20 // indirect
+	github.com/rossoctl/accountant v0.24.0 // indirect
+	github.com/rossoctl/accountant/events v0.24.0 // indirect
+	github.com/rossoctl/accountant/host v0.24.0 // indirect
+	github.com/rossoctl/accountant/metrics v0.24.0 // indirect
+	github.com/rossoctl/context-guru v0.7.21-0.20261221083915-e8831a694054 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect

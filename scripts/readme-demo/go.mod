@@ -44,10 +44,10 @@ require (
 	github.com/muesli/ansi v0.0.0-20230316100256-276c6243b2f6 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/rossoctl/accountant v0.22.0 // indirect
-	github.com/rossoctl/accountant/events v0.22.0 // indirect
-	github.com/rossoctl/accountant/host v0.22.0 // indirect
-	github.com/rossoctl/accountant/metrics v0.22.0 // indirect
+	github.com/rossoctl/accountant v0.24.0 // indirect
+	github.com/rossoctl/accountant/events v0.24.0 // indirect
+	github.com/rossoctl/accountant/host v0.24.0 // indirect
+	github.com/rossoctl/accountant/metrics v0.24.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.10.0 // indirect
 	github.com/tidwall/gjson v1.21.3 // indirect
@@ -74,9 +74,3 @@ require (
 replace github.com/rossoctl/cortex/core => ../../core
 
 replace github.com/rossoctl/cortex/cmd/agentop => ../../cmd/agentop
-
-// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump once
-// it is, then delete this line. (readme-demo does not import context-guru itself; this is needed
-// only because go mod tidy's own test-dependency graph now reaches core/plugins/inferenceparser's
-// new import of github.com/rossoctl/context-guru/eventfacts, a package #1780 adds.)
-replace github.com/rossoctl/context-guru => /tmp/cg-wt-combined

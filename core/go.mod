@@ -11,11 +11,11 @@ require (
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/maximhq/bifrost/core v1.7.15
 	github.com/open-policy-agent/opa v1.23.2
-	github.com/rossoctl/accountant v0.22.0
-	github.com/rossoctl/accountant/events v0.22.0
-	github.com/rossoctl/accountant/host v0.22.0
-	github.com/rossoctl/accountant/metrics v0.22.0
-	github.com/rossoctl/context-guru v0.7.20
+	github.com/rossoctl/accountant v0.24.0
+	github.com/rossoctl/accountant/events v0.24.0
+	github.com/rossoctl/accountant/host v0.24.0
+	github.com/rossoctl/accountant/metrics v0.24.0
+	github.com/rossoctl/context-guru v0.7.21-0.20261221083915-e8831a694054
 	github.com/spiffe/go-spiffe/v2 v2.10.0
 	github.com/tidwall/gjson v1.21.3
 	github.com/tidwall/sjson v1.2.12
@@ -146,7 +146,3 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	oras.land/oras-go/v2 v2.7.0 // indirect
 )
-
-// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump once
-// it is, then delete this line.
-replace github.com/rossoctl/context-guru => /tmp/cg-wt-combined

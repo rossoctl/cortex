@@ -92,10 +92,10 @@ require (
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/rossoctl/accountant v0.22.0 // indirect
-	github.com/rossoctl/accountant/events v0.22.0 // indirect
-	github.com/rossoctl/accountant/host v0.22.0 // indirect
-	github.com/rossoctl/accountant/metrics v0.22.0 // indirect
+	github.com/rossoctl/accountant v0.24.0 // indirect
+	github.com/rossoctl/accountant/events v0.24.0 // indirect
+	github.com/rossoctl/accountant/host v0.24.0 // indirect
+	github.com/rossoctl/accountant/metrics v0.24.0 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/shibumi/go-pathspec v1.3.0 // indirect
@@ -131,9 +131,3 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 )
-
-// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump once
-// it is, then delete this line. (agentop does not import context-guru itself; this is needed only
-// because go mod tidy's own test-dependency graph now reaches core/plugins/inferenceparser's new
-// import of github.com/rossoctl/context-guru/eventfacts, a package #1780 adds.)
-replace github.com/rossoctl/context-guru => /tmp/cg-wt-combined
