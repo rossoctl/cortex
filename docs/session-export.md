@@ -602,6 +602,60 @@ bound on idleness, not the figure itself.
 time lands inside a `tool` gap and cannot be told from the command running. This is the
 largest single error in any density figure built from this export.
 
+**The durations use two clocks, and a sleep can count in one and not the other.** The
+proxy times each event while it runs, so it reads Go's monotonic clock: `durationMs` is the
+time since the request's start, and `ttfbMs` is the span from that start to the response
+headers (both in `core/listener/internal/sessionevent/sessionevent.go`). A tool call's
+`modelMs` is its asking response's `durationMs`, so it uses the same clock.
+
+A tool call's `durationMs` and `gapMs` are worked out at export time. `durationMs` runs from
+the asking response's end to a later timestamp read back from the archive, such as that of
+the request carrying the call's result. `gapMs` runs from the end of the agent's previous
+response to the asking request's archived timestamp. The archive's timestamps carry no
+monotonic reading, so they are wall-clock times. A response's end is derived: its request's
+archived timestamp plus its measured `durationMs` (`ResponseEnd` in
+`core/session/toolpair/toolpair.go`). So on macOS and Linux, a sleep while the model was
+responding moves out of `modelMs`, where the measured duration leaves it out. It lands in the
+next `gapMs`, and also in the tool call's `durationMs` when that response asked for a tool.
+Nothing is lost from the total, but the sleep is counted in the wrong field: a 10 s command
+after a one-hour sleep mid-response reads as about 1 h 0 m 10 s of tool time. The next
+`tool` gap carries the same hour, which is one more reason not to add it to tool time.
+
+On an imported session nothing is measured. Event `durationMs` and `modelMs` are absent, and
+a tool call's spans start at the response's own archived timestamp. So a sleep during an
+imported response appears in no field, and the table below is about live traffic only.
+
+When the machine sleeps or hibernates:
+
+| Field | macOS and Linux | Windows |
+|---|---|---|
+| event `durationMs`, `ttfbMs`; tool-call `modelMs` | Sleep left out | Sleep counted |
+| tool-call `durationMs`, `gapMs` | Sleep counted, including a sleep during the response before it | Sleep counted |
+
+On macOS and Linux, Go's monotonic clock stops while the machine sleeps. On Windows, Go reads
+the system interrupt time (`runtime/time_windows_amd64.s` in the Go source), which Windows
+keeps counting through sleep and hibernation. Windows' "unbiased" interrupt time is the
+variant that leaves sleep out
+([Interrupt Time](https://learn.microsoft.com/en-us/windows/win32/sysinfo/interrupt-time)).
+So on Windows the two clocks agree, every duration includes the sleep, and a sleep during a
+response stays in that response's `modelMs`.
+
+A sleep can land in a tool call's `durationMs` or a `gapMs` in three ways:
+
+- **During the command.** A command that is running when the lid closes is frozen along with
+  everything else, and it finishes after wake. Its `durationMs` includes the whole sleep.
+- **During a wait for a person.** The sleep inflates that `user` gap.
+- **During the model's response, on macOS and Linux.** The sleep moves into the next `gapMs`,
+  and into the next tool call's `durationMs` when the response asked for a tool, as described
+  above. So a long tool call does not always mean a long command.
+
+Nothing in the export says that a sleep happened, so a consumer cannot subtract it. Treat a
+tool call that ran for hours, and a long `user` gap, as possibly including a sleep. Check
+such a call against the operating system's power log while that log still covers the period.
+On macOS that log is `pmset -g log`; on Windows it is the System event log, or
+`powercfg /sleepstudy` on machines that support Modern Standby. Recording sleeps is tracked
+in [#2545](https://github.com/rossoctl/cortex/issues/2545).
+
 ### Two rules before you total these records
 
 Both cost real accuracy, and neither is guessable from the field list.
