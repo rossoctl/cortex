@@ -39,7 +39,7 @@ func hostWithState(t *testing.T, path string, now func() time.Time) *Host {
 func TestSnapshot_RoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state", "accountant-state.json")
 	h := hostWithState(t, path, nil)
-	want, err := h.trackers.Snapshot()
+	want, err := h.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 
 	again := New(Options{SnapshotPath: path})
 	t.Cleanup(func() { _ = again.Close() })
-	got, err := again.trackers.Snapshot()
+	got, err := again.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestSnapshot_OlderThanHourIgnored(t *testing.T) {
 	logs := captureWarn(t)
 	fresh := New(Options{SnapshotPath: path})
 	t.Cleanup(func() { _ = fresh.Close() })
-	state, _ := fresh.trackers.Snapshot()
+	state, _ := fresh.rec.Trackers.Snapshot()
 	if strings.Contains(string(state), "test:big") {
 		t.Errorf("a snapshot older than 1h was restored: %s", state)
 	}
@@ -108,7 +108,7 @@ func TestSnapshot_FutureClockIgnored(t *testing.T) {
 	logs := captureWarn(t)
 	fresh := New(Options{SnapshotPath: path})
 	t.Cleanup(func() { _ = fresh.Close() })
-	state, _ := fresh.trackers.Snapshot()
+	state, _ := fresh.rec.Trackers.Snapshot()
 	if strings.Contains(string(state), "test:big") {
 		t.Errorf("a snapshot saved in the future was restored: %s", state)
 	}
@@ -154,7 +154,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	now := pingT0.Add(time.Minute)
 	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, true)
+	h.rec.Siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, true)
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := again.rec.Siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
 		t.Error("a restart lost b's sibling entry")
 	}
 }
@@ -174,12 +174,12 @@ func TestSnapshot_SiblingsSurviveARestart(t *testing.T) {
 func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "accountant-state.json")
 	h := hostWithThreads(t, path, "s-old", "s-mid", "s-new")
-	full, err := h.trackers.Snapshot()
+	full, err := h.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.Enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps, true)
+	h.rec.Siblings.Enter(rm("s1", h.now()), "b", 5*time.Minute, fwd, bps, true)
 
 	prev := snapshotMaxBytes
 	// A file cap whose state budget, by itself, is a couple of threads short of the full state:
@@ -193,7 +193,7 @@ func TestSnapshot_SiblingsSurviveAnOverCapState(t *testing.T) {
 	again := New(Options{SnapshotPath: path, Now: h.now})
 	t.Cleanup(func() { _ = again.Close() })
 	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	if got := again.siblings.SharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
+	if got := again.rec.Siblings.SharedWarm(rm("s1", h.now().Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
 		t.Error("the sibling was starved by an over-cap tracker state")
 	}
 }
@@ -210,9 +210,9 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	fwd, bps := parsed(t, subagentBody("task"))
 	for i := range 20 {
-		h.siblings.Enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, true)
+		h.rec.Siblings.Enter(rm("s1", pingT0.Add(time.Duration(i)*time.Second)), fmt.Sprintf("t%d", i), 5*time.Minute, fwd, bps, true)
 	}
-	full, err := json.Marshal(h.siblings.Export(now))
+	full, err := json.Marshal(h.rec.Siblings.Export(now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,11 +241,11 @@ func TestSnapshot_SiblingsOverTheCapAreTrimmed(t *testing.T) {
 
 	again := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	t.Cleanup(func() { _ = again.Close() })
-	if n := again.siblings.Len(); n == 0 || n >= 20 {
+	if n := again.rec.Siblings.Len(); n == 0 || n >= 20 {
 		t.Errorf("restored siblings = %d, want some but fewer than 20 (trimmed)", n)
 	}
 	// The host's own memory still holds every entry: only the file was trimmed.
-	if n := h.siblings.Len(); n != 20 {
+	if n := h.rec.Siblings.Len(); n != 20 {
 		t.Errorf("host's own memory holds %d siblings, want all 20", n)
 	}
 }
@@ -260,7 +260,7 @@ func TestSnapshot_FileUsesHostSnapshotFormat(t *testing.T) {
 	now := pingT0.Add(time.Minute)
 	h := New(Options{SnapshotPath: path, Now: func() time.Time { return now }})
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps, true)
+	h.rec.Siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps, true)
 	if err := h.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -298,12 +298,12 @@ func TestSnapshot_UpgradeFromOldFormatKeepsStateLosesSiblings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "accountant-state.json")
 	now := pingT0.Add(time.Minute)
 	h := hostWithState(t, path, func() time.Time { return now })
-	wantState, err := h.trackers.Snapshot()
+	wantState, err := h.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	fwd, bps := parsed(t, subagentBody("task"))
-	h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps, true)
+	h.rec.Siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwd, bps, true)
 	if err := h.save(); err != nil {
 		t.Fatalf("save: %v", err)
 	}
@@ -332,14 +332,14 @@ func TestSnapshot_UpgradeFromOldFormatKeepsStateLosesSiblings(t *testing.T) {
 	if logs.Len() != 0 {
 		t.Errorf("an old-format file (readable keys) logged a WARN, want silent restore:\n%s", logs)
 	}
-	gotState, err := again.trackers.Snapshot()
+	gotState, err := again.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(gotState, wantState) {
 		t.Errorf("tracker state was NOT carried over from the old-format file:\n got %s\nwant %s", gotState, wantState)
 	}
-	if n := again.siblings.Len(); n != 0 {
+	if n := again.rec.Siblings.Len(); n != 0 {
 		t.Errorf("siblings = %d, want 0: the old file's top-level siblings key is not read by the new format", n)
 	}
 }
@@ -393,7 +393,7 @@ func hostWithThreads(t *testing.T, path string, sessions ...string) *Host {
 func TestSnapshot_OverTheCapDropsTheOldestThreads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "accountant-state.json")
 	h := hostWithThreads(t, path, "s-old", "s-mid", "s-new")
-	full, err := h.trackers.Snapshot()
+	full, err := h.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestSnapshot_OverTheCapDropsTheOldestThreads(t *testing.T) {
 	if strings.Contains(logs.String(), "not usable") {
 		t.Fatalf("the trimmed file did not restore:\n%s", logs)
 	}
-	state, err := again.trackers.Snapshot()
+	state, err := again.rec.Trackers.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestSnapshot_OverTheCapDropsTheOldestThreads(t *testing.T) {
 		}
 	}
 	// The host's memory still holds every thread: only the file was trimmed.
-	if mem, _ := h.trackers.Snapshot(); !strings.Contains(string(mem), "s-old") {
+	if mem, _ := h.rec.Trackers.Snapshot(); !strings.Contains(string(mem), "s-old") {
 		t.Error("the oldest thread left memory too")
 	}
 }

@@ -95,7 +95,7 @@ func (h *Host) saveLoop() {
 // only carries the bytes a host hands it.
 func (h *Host) save() error {
 	now := h.now()
-	siblings := h.siblings.Export(now)
+	siblings := h.rec.Siblings.Export(now)
 	siblingsRaw, serr := json.Marshal(siblings)
 	if serr != nil {
 		return serr
@@ -116,7 +116,7 @@ func (h *Host) save() error {
 		h.siblingsTooBig = false
 	}
 
-	state, err := h.trackers.Snapshot()
+	state, err := h.rec.Trackers.Snapshot()
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (h *Host) restoreFrom(p snapshot.Payload) error {
 	if age > snapshotMaxAge {
 		return fmt.Errorf("saved %s ago, older than %s: every cache it describes has expired", age.Round(time.Second), snapshotMaxAge)
 	}
-	if err := h.trackers.Restore(p.State); err != nil {
+	if err := h.rec.Trackers.Restore(p.State); err != nil {
 		return err
 	}
 	var siblings map[string]map[string]siblingWire
@@ -191,6 +191,6 @@ func (h *Host) restoreFrom(p snapshot.Payload) error {
 			return fmt.Errorf("siblings: %w", err)
 		}
 	}
-	h.siblings.Import(siblings, h.now())
+	h.rec.Siblings.Import(siblings, h.now())
 	return nil
 }

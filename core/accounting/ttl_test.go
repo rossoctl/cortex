@@ -147,83 +147,13 @@ func TestHost_ReadOnlyTurnKeepsTheThreadsBilledTier(t *testing.T) {
 
 // billedOneHour's rule, case by case. A mixed write (cortex#2259) keeps the 1-hour tier: the
 // head, which a later request reads first, was written at 1h regardless of what the tail got.
-func TestHost_BilledOneHour(t *testing.T) {
-	key := threadBillingKey{session: "s1", thread: "main"}
-	h := newHost(t)
-	// No entry: a write bills its own tier and remembers it (billingModeEntry's doc comment: the
-	// tier bit has its own store now, independent of whether setThreadBilling has run for this
-	// key), a read with still no write keeps the ask.
-	if h.billedOneHour(key, false, 0, 0) {
-		t.Error("read, no entry, asked 5m: want 5m")
-	}
-	if h.billedOneHour(key, true, 100, 0) {
-		t.Error("write billed 5m: want 5m")
-	}
-	// A write remembers its tier even with no setThreadBilling for this key yet — see
-	// TestHost_BilledOneHour_RemembersTierWithNoBillingModeEntry for this as its own, named case.
-	if h.billedOneHour(key, true, 0, 0) {
-		t.Error("read after the unrecorded write above: want the remembered 5m, not the ask")
-	}
-
-	key2 := threadBillingKey{session: "s1", thread: "second"}
-	h.setThreadBilling("s1", "second", accountant.BillingAPI)
-	for _, step := range []struct {
-		name     string
-		asked1h  bool
-		cw, cw1h int
-		want     bool
-	}{
-		{"read before any write keeps the ask", true, 0, 0, true},
-		{"write billed 5m", true, 100, 0, false},
-		{"read keeps 5m", true, 0, 0, false},
-		{"part of the write at 1h keeps the 1h head", true, 100, 40, true},
-		{"write billed 1h", true, 100, 100, true},
-		{"read keeps 1h", false, 0, 0, true},
-	} {
-		if got := h.billedOneHour(key2, step.asked1h, step.cw, step.cw1h); got != step.want {
-			t.Errorf("%s: billedOneHour = %v, want %v", step.name, got, step.want)
-		}
-	}
-	if _, ok := h.tiers.Get(record.PingKey(key2.session, key2.thread)); !ok {
-		t.Error("after the steps above: want a remembered tier")
-	}
-
-	// RequestEnd's next call keeps the tier and sets the new mode; the two are independent stores
-	// now, so setThreadBilling never touches the tier bit.
-	h.setThreadBilling("s1", "second", accountant.BillingSubscription)
-	oneHour, ok := h.tiers.Get(record.PingKey(key2.session, key2.thread))
-	if !ok || !oneHour {
-		t.Errorf("after setThreadBilling: tiers.Get = (%v, %v), want (true, true) — the 1h tier is kept", oneHour, ok)
-	}
-	if got := h.ThreadBilling(key2.session, key2.thread); got.Mode != accountant.BillingSubscription {
-		t.Errorf("after setThreadBilling: mode = %q, want %q", got.Mode, accountant.BillingSubscription)
-	}
-}
-
-// billedOneHour remembers a thread's tier on its first write even when setThreadBilling has never
-// run for that (session, thread) — the gate billedOneHour used to have ("only an entry
-// setThreadBilling made is updated") was an artifact of the tier bit and the billing mode sharing
-// one map entry (billingModeEntry's doc comment), not a rule either fact's own callers need. On
-// the real request path this case cannot arise (setThreadBilling always runs first, synchronously,
-// for the exact key RequestEnd later hands billedOneHour), so this only exercises the two stores'
-// new independence directly, the way a unit test for TierStore itself would.
-func TestHost_BilledOneHour_RemembersTierWithNoBillingModeEntry(t *testing.T) {
-	key := threadBillingKey{session: "s9", thread: "never-set"}
-	h := newHost(t)
-	if _, ok := h.tiers.Get(record.PingKey(key.session, key.thread)); ok {
-		t.Fatal("tiers should start empty for an unseen key")
-	}
-	if got := h.billedOneHour(key, true, 100, 0); got {
-		t.Error("write billed 5m with no prior setThreadBilling: want 5m")
-	}
-	if got := h.billedOneHour(key, true, 0, 0); got {
-		t.Error("read after that write: want the remembered 5m, not the ask (true)")
-	}
-	if got := h.ThreadBilling(key.session, key.thread); got.Mode != accountant.BillingUnknown {
-		t.Errorf("ThreadBilling for a key billedOneHour touched but setThreadBilling never did = %q, want %q (unaffected)",
-			got.Mode, accountant.BillingUnknown)
-	}
-}
+// billedOneHour (the hand-rolled tier-bit decision) and the Host.tiers store it used no longer
+// exist on Host: accountant/host/record.BilledTTL and Recorder.Tiers (now h.rec.Tiers) are the
+// library's own equivalent, used from inside h.rec.LowerTTL's BeforeCompute call (cortex#2245),
+// and are unit-tested in accountant/host/record itself. What used to be TestHost_BilledOneHour and
+// TestHost_BilledOneHour_RemembersTierWithNoBillingModeEntry (direct, white-box calls to the
+// deleted method) are now covered end-to-end by the TTL tests below, which go through
+// h.Compute/the real request path and only read h.rec.Tiers to confirm the resulting state.
 
 // An OpenAI request has a minimum lifetime, not an exact one: no tier is lowered or kept.
 func TestHost_MinimumLifetimeHasNoTier(t *testing.T) {
@@ -255,7 +185,7 @@ func TestHost_MinimumLifetimeHasNoTier(t *testing.T) {
 	}
 	h.mu.Unlock()
 	for _, k := range keys {
-		if _, ok := h.tiers.Get(record.PingKey(k.session, k.thread)); ok {
+		if _, ok := h.rec.Tiers.Get(record.PingKey(k.session, k.thread)); ok {
 			t.Errorf("thread %v remembers a tier for a minimum lifetime", k)
 		}
 	}

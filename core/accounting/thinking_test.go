@@ -37,7 +37,7 @@ func TestHost_ThinkingRoundTrip(t *testing.T) {
 		`{"role":"assistant","content":[{"type":"thinking","thinking":"earlier","signature":"` + sig + `"}]},` +
 		`{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	body, _, err := wire.ParseCounted(wire.FormatAnthropic, req, h.thinking.Lookup)
+	body, _, err := wire.ParseCounted(wire.FormatAnthropic, req, h.rec.Thinking.Lookup)
 	if err != nil {
 		t.Fatalf("ParseCounted: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestHost_ThinkingRoundTrip(t *testing.T) {
 	reqUnseen := []byte(`{"model":"claude-opus-4-8","max_tokens":10,"messages":[` +
 		`{"role":"assistant","content":[{"type":"thinking","thinking":"earlier","signature":"UNSEEN"}]},` +
 		`{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
-	bodyUnseen, _, err := wire.ParseCounted(wire.FormatAnthropic, reqUnseen, h.thinking.Lookup)
+	bodyUnseen, _, err := wire.ParseCounted(wire.FormatAnthropic, reqUnseen, h.rec.Thinking.Lookup)
 	if err != nil {
 		t.Fatalf("ParseCounted(unseen): %v", err)
 	}
@@ -79,10 +79,10 @@ func TestHost_RecordThinkingLatched(t *testing.T) {
 	h.recordThinking(pctx)
 	h.recordThinking(pctx) // the repeated settle must not record twice
 
-	if got := h.thinking.Len(); got != 1 {
+	if got := h.rec.Thinking.Len(); got != 1 {
 		t.Fatalf("table holds %d entries, want 1 (latched)", got)
 	}
-	if n, ok := h.thinking.Lookup(accountant.OpaqueKey(sig)); !ok || n != 500 {
+	if n, ok := h.rec.Thinking.Lookup(accountant.OpaqueKey(sig)); !ok || n != 500 {
 		t.Errorf("Lookup = %d, %v; want 500, true", n, ok)
 	}
 }

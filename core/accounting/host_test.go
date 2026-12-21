@@ -353,33 +353,36 @@ func TestHost_SkipReleasesHandle(t *testing.T) {
 	}
 }
 
-// TestHost_EventRequestFacts_SkipDoesNotRaceEnd: a status-500 request makes compute's skip.Reason
-// check return before it ever waits on p.done (skip.go's rejected-status path). h.end's goroutine
-// is still running at that point, so EventRequestFacts must not read
-// accThread/fwdBody/fwdBPs/facts until that goroutine has published them (closed p.done). Run
-// under -race.
+// TestHost_EventRequestFacts_SkipDoesNotRaceEnd: when the record is not ended within computeWait
+// (TestHost_ComputeTimesOut's own scenario), Compute gives up and returns before h.end's
+// goroutine ever publishes accThread/fwdBody/fwdBPs/facts. EventRequestFacts must not read them
+// until that goroutine does (closes p.done).
 //
-// The sleep below cannot be a channel wait: proving the read ran before h.end's write needs some
-// signal between them, but any such signal (including a wait-then-release handshake) is itself a
-// happens-before edge, and that edge is exactly what would stop -race from seeing the two
-// accesses as unordered -- which is the bug this test exists to catch.
+// A rejected, unplaced-deferral or multi-round status no longer races this way: cortex#2245
+// deleted compute's former fast pre-check (skip.Reason on pctx-known facts alone, before ever
+// waiting on p.done) along with the hand-rolled release/overruleSibling/billedOneHour it
+// supported -- accountant/host/record.Recorder.Price's own gate replaces it, and Price only runs
+// once the record is known to have ended. The record-not-ended-in-time path is the one remaining
+// way Compute can return before the record publishes anything, so that is what this now exercises
+// instead of a rejected status. Run under -race.
 func TestHost_EventRequestFacts_SkipDoesNotRaceEnd(t *testing.T) {
 	h := newHost(t)
-	// timing: widens the window between h.end reaching the write and the write itself, with no
-	// synchronization that would give the read and the write a happens-before order (see above).
-	h.factsHook = func(accountant.EntryFacts) { time.Sleep(20 * time.Millisecond) }
-	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 500, coldUsage())
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h.beforeEnd = func() { <-release }
+	// The record is held until cleanup, so the wait has expired: no real time is needed.
+	h.computeWait = time.Nanosecond
+	pctx := request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 200, coldUsage())
 	facts, _, computed, ok := h.EventRequestFacts(pctx)
 	if !ok {
 		t.Fatal("EventRequestFacts ok = false, want true")
 	}
 	if computed {
-		t.Error("computed = true on a rejected-status request")
+		t.Error("computed = true on a request whose record was not ended in time")
 	}
 	if facts.Thread != (accountant.Thread{}) {
 		t.Error("Thread was read before the record goroutine published it")
 	}
-	<-pipeline.GetState[pending](pctx, pendingKey).done
 }
 
 func TestHost_ComputeTimesOut(t *testing.T) {
@@ -545,7 +548,7 @@ func TestHost_SurvivesReload(t *testing.T) {
 	}
 	hotUsage := pipeline.InferenceExtension{InputTokens: 3, CacheReadTokens: 1800}
 	version := func(h *Host) int64 {
-		state, err := h.trackers.Snapshot()
+		state, err := h.rec.Trackers.Snapshot()
 		if err != nil {
 			t.Fatal(err)
 		}

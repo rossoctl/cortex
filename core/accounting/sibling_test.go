@@ -48,11 +48,19 @@ func subagentBodyOn(model, task string) []byte {
 
 func threadRequest(t *testing.T, h *Host, thread string, body []byte, usage pipeline.InferenceExtension) *pipeline.Context {
 	t.Helper()
+	return threadRequestStatus(t, h, thread, body, usage, 200)
+}
+
+// threadRequestStatus is threadRequest with a caller-chosen upstream status, for a test that needs
+// a rejected response (accountant/host/record.Recorder.Price's own gate, which replaces this
+// host's former hand-rolled release/overruleSibling, reads it).
+func threadRequestStatus(t *testing.T, h *Host, thread string, body []byte, usage pipeline.InferenceExtension, status int) *pipeline.Context {
+	t.Helper()
 	p, err := pipeline.New([]pipeline.Plugin{&threadSetter{id: thread}}, pipeline.WithAccountant(h))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runOn(t, p, "s1", "/v1/messages", body, 200, usage)
+	return runOn(t, p, "s1", "/v1/messages", body, status, usage)
 }
 
 // rm is the RequestMeta of a request of session at at, on Sonnet.
@@ -442,90 +450,48 @@ func TestHost_EnterSharedWarmOnlyWhenPinged(t *testing.T) {
 	}
 }
 
-// TestHost_ReleaseRejectedStatusForgetsTheSiblingEntry: Compute's release path forgets a
-// request's own sibling entry only when the response was rejected (context-guru#1603); other
-// skip reasons leave it, since the request still went upstream and most likely wrote the cache.
-func TestHost_ReleaseRejectedStatusForgetsTheSiblingEntry(t *testing.T) {
-	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	fwdA, bpsA := parsed(t, subagentBody("task A"))
+// TestHost_PriceForgetsTheSiblingEntryOnARejectedStatus: a rejected response wrote nothing, so it
+// is no sibling (context-guru#1603). With Recorder.TrackRequests on, h.rec.Price does this
+// rollback itself, automatically, before it returns (accountant/host/record.Recorder.Price's own
+// doc comment) -- this host no longer forgets the entry by hand (cortex#2245). End-to-end through
+// h.Compute, replacing the former direct h.release(p, "rejected_status") unit test, which read
+// this host's own now-deleted siblingRef field.
+func TestHost_PriceForgetsTheSiblingEntryOnARejectedStatus(t *testing.T) {
+	now := pingT0
+	h := clockHost(t, &now)
+	bodyA, bodyC := subagentBody("task A"), subagentBody("task C")
 
-	var h Host
-	_, ref := h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, true)
-	p := &pending{done: make(chan struct{}), siblingRef: ref}
-	close(p.done)
-	h.release(p, "rejected_status")
-	if got := h.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got != nil {
-		t.Errorf("SharedWarm after a rejected release = %+v, want nil", *got)
+	// a's response is rejected: its own write (if any) is not billed, so its sibling entry must
+	// not credit a later sibling of the session.
+	if _, ok := h.Compute(threadRequestStatus(t, h, "a", bodyA,
+		pipeline.InferenceExtension{InputTokens: 3, CacheWriteTokens: 2200}, 500)); ok {
+		t.Fatal("a's rejected request unexpectedly priced a Result")
 	}
-	if !h.dirty.Load() {
-		t.Error("release did not mark the state dirty; the next periodic save would skip the forget")
+	now = pingT0.Add(time.Minute)
+	fwdC, bpsC := parsed(t, bodyC)
+	if got := h.rec.Siblings.SharedWarm(rm("s1", now), "c", 5*time.Minute, fwdC, bpsC, true); got != nil {
+		t.Errorf("c's SharedWarm after a's rejected request = %+v, want nil (a wrote nothing billed)", *got)
 	}
 }
 
-func TestHost_ReleaseOtherReasonsKeepTheSiblingEntry(t *testing.T) {
-	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	fwdA, bpsA := parsed(t, subagentBody("task A"))
+// TestHost_PriceKeepsTheSiblingEntryOnAnOtherwiseSkippedRequest: a request the gate skips for a
+// reason OTHER than a rejected status (here, more than one upstream round) still went upstream and
+// most likely wrote the cache, so its sibling entry stays (context-guru#1603's own distinction,
+// kept by accountant/host/record.Recorder.Price's gate -- see its skip.Rejected-only Forget call).
+func TestHost_PriceKeepsTheSiblingEntryOnAnOtherwiseSkippedRequest(t *testing.T) {
+	now := pingT0
+	h := clockHost(t, &now)
+	bodyA, bodyC := subagentBody("task A"), subagentBody("task C")
 
-	var h Host
-	_, ref := h.siblings.Enter(rm("s1", pingT0), "b", 5*time.Minute, fwdB, bpsB, true)
-	p := &pending{done: make(chan struct{}), siblingRef: ref}
-	close(p.done)
-	h.release(p, "deferral_unplaced")
-	if got := h.siblings.SharedWarm(rm("s1", pingT0.Add(time.Minute)), "a", 5*time.Minute, fwdA, bpsA, true); got == nil {
-		t.Error("release with a reason other than rejected_status forgot the sibling entry")
+	pctx := threadRequest(t, h, "a", bodyA, pipeline.InferenceExtension{InputTokens: 3, CacheWriteTokens: 2200})
+	pctx.MarkResend("retried")
+	if _, ok := h.Compute(pctx); ok {
+		t.Fatal("a's multi-round request unexpectedly priced a Result")
 	}
-}
-
-// TestHost_OverruleSibling_UsageDisprovesTheCredit: a's own usage shows it wrote the credited
-// prefix itself (no read at all), which proves the sibling's write was not readable to it yet, so
-// the credit is revoked (context-guru#1603).
-func TestHost_OverruleSibling_UsageDisprovesTheCredit(t *testing.T) {
-	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	warm := accountant.SharedWarmFrom(fwdA, []accountant.Sibling{{Body: fwdB, Breakpoints: bpsB}})
-	if warm == nil {
-		t.Fatal("setup: SharedWarmFrom found no shared prefix")
-	}
-
-	h := New(Options{})
-	defer h.Close()
-	req := h.trackers.BeginRequest(rm("s1", pingT0), fwdA, bpsA)
-	p := &pending{
-		req:       req,
-		accThread: accountant.Thread{ID: "a"},
-		fwdBody:   fwdA,
-		fwdBPs:    bpsA,
-		facts:     accountant.EntryFacts{SharedWarm: warm},
-	}
-	h.overruleSibling(p, accountant.Usage{Input: 3, CacheWrite: 2200})
-	if p.facts.SharedWarm != nil {
-		t.Errorf("SharedWarm after overrule = %+v, want nil (a's own write disproves the credit)", *p.facts.SharedWarm)
-	}
-}
-
-// TestHost_OverruleSibling_KeepsTheCreditWhenThereIsNoWrite: a request that wrote nothing proves
-// nothing against the credit (overruleSibling's own gate on usage.CacheWrite).
-func TestHost_OverruleSibling_KeepsTheCreditWhenThereIsNoWrite(t *testing.T) {
-	fwdA, bpsA := parsed(t, subagentBody("task A"))
-	fwdB, bpsB := parsed(t, subagentBody("task B"))
-	warm := accountant.SharedWarmFrom(fwdA, []accountant.Sibling{{Body: fwdB, Breakpoints: bpsB}})
-	if warm == nil {
-		t.Fatal("setup: SharedWarmFrom found no shared prefix")
-	}
-
-	h := New(Options{})
-	defer h.Close()
-	req := h.trackers.BeginRequest(rm("s1", pingT0), fwdA, bpsA)
-	p := &pending{
-		req:       req,
-		accThread: accountant.Thread{ID: "a"},
-		fwdBody:   fwdA,
-		fwdBPs:    bpsA,
-		facts:     accountant.EntryFacts{SharedWarm: warm},
-	}
-	h.overruleSibling(p, accountant.Usage{Input: 3, CacheRead: 2200})
-	if p.facts.SharedWarm == nil {
-		t.Error("overrule cleared a credit that a write-free usage could not disprove")
+	now = pingT0.Add(time.Minute)
+	fwdC, bpsC := parsed(t, bodyC)
+	if got := h.rec.Siblings.SharedWarm(rm("s1", now), "c", 5*time.Minute, fwdC, bpsC, true); got == nil {
+		t.Error("c's SharedWarm after a's multi-round request = nil, want a's entry kept")
 	}
 }
 
