@@ -79,7 +79,6 @@ LITELLM_PROXY_API_KEY=<key>
 EVOLVE_BACKEND=filesystem
 EVOLVE_INJECTION_MODE=retrieval
 EVOLVE_OTEL_ENABLED=false
-EVOLVE_HOOKS_CONFIG=
 EOF
 echo "EVOLVE_DATA_DIR=$DEV/evolve-data" >> $DEV/evolve.env
 echo "EVOLVE_SQLITE_PATH=$DEV/evolve.sqlite.db" >> $DEV/evolve.env
@@ -99,8 +98,9 @@ echo "EVOLVE_SQLITE_PATH=$DEV/evolve.sqlite.db" >> $DEV/evolve.env
   rank guidelines by similarity to the task. The default mode matches the task text
   literally and on this backend returns almost nothing, so the plugin would inject nothing.
 - `EVOLVE_OTEL_ENABLED=false` — stops evolve exporting its own telemetry.
-- `EVOLVE_HOOKS_CONFIG=` — ignores any `evolve.hooks.yaml` lying around, so the run is
-  predictable. (Drop this line if you *want* evolve's redaction hooks.)
+- Start evolve from a directory with no `evolve.hooks.yaml` or `.env`, which it reads from the
+  directory it starts in. It also reads `${XDG_CONFIG_HOME:-~/.config}/evolve/hooks.yaml` from
+  any directory, so make sure that file does not exist.
 
 The file holds a key, hence `umask 077`.
 
