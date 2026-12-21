@@ -137,11 +137,11 @@ server's default prompt. It asks with the prompt again after reconnecting.
 
 ## Seeing what it did
 
-Evolve logs nothing when the config reloads: `reloader: pipelines swapped`, or `reloader:
-reload failed`, is the only sign the entry was taken. The first main-agent request from an
-agent in `agents`, with tools and task text, shows whether evolve answers (evolve skips other
-requests): if it cannot, the log warns `evolve: guideline fetch failed` and the request's
-`plugins.evolve` event has `"error": "evolve_unavailable"`.
+Evolve logs nothing when the config reloads: `reloader: pipelines swapped`, or
+`reloader: reload failed`, is the only sign the entry was taken. The first main-agent request
+in a session, from an agent in `agents`, with tools and task text, shows whether evolve answers
+(evolve skips other requests): if it cannot, the log warns `evolve: guideline fetch failed` and
+the request's `plugins.evolve` event has `"error": "evolve_unavailable"`.
 
 Every handled request records an invocation (`modify` when the block was added, `skip` with a
 reason otherwise) and publishes `plugins.evolve` on its session event:
@@ -222,7 +222,7 @@ export EVOLVE_MODEL_NAME=<litellm model, such as litellm_proxy/Azure/gpt-4o> \
   LITELLM_PROXY_API_BASE=<your litellm gateway> LITELLM_PROXY_API_KEY=<key> \
   EVOLVE_INJECTION_MODE=retrieval \
   EVOLVE_BACKEND=filesystem EVOLVE_DATA_DIR="$HOME/.evolve/data" \
-  EVOLVE_OTEL_ENABLED=false EVOLVE_HOOKS_CONFIG=
+  EVOLVE_OTEL_ENABLED=false
 env -u HTTPS_PROXY uvx --from altk-evolve evolve-mcp --transport sse --port 8201
 ```
 
@@ -236,9 +236,9 @@ env -u HTTPS_PROXY uvx --from altk-evolve evolve-mcp --transport sse --port 8201
   the same two set, as `uvx --from altk-evolve evolve entities …`.
 - Unset `HTTPS_PROXY` so evolve's own LLM calls do not route through Cortex and get recorded
   as agent traffic.
-- `EVOLVE_OTEL_ENABLED=false` stops evolve exporting telemetry to a collector that is not
-  there, and `EVOLVE_HOOKS_CONFIG=` ignores any `evolve.hooks.yaml` in the directory it starts
-  from.
+- `EVOLVE_OTEL_ENABLED=false` stops evolve exporting telemetry to an absent collector.
+- Start it from a directory with no `evolve.hooks.yaml` or `.env`: evolve reads both from the
+  directory it starts in, and also `~/.config/evolve/hooks.yaml`.
 - altk-evolve 1.10.0, the newest release, lacks `include_details` and the
   `environment-grounded` prompt. The plugin then reads guidelines with `list_entities`,
   silently, and learns with evolve's default prompt, warning once per connection. Claude models
