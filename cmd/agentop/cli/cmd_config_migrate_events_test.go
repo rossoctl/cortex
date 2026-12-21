@@ -105,25 +105,42 @@ listener:
 // "---" that starts another one, or verification rejects the candidate and
 // the migration reports an error instead of changing the file.
 func TestInsertEvents_StopsAtASecondDocument(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
-	src := eventsBase + "---\nsome: other-document\n"
-	updated, err := insertEvents(path, src)
-	if err != nil {
-		t.Fatalf("insertEvents: %v", err)
-	}
-	if updated == "" {
-		t.Fatal("reported no change")
-	}
-	if !strings.HasSuffix(updated, "---\nsome: other-document\n") {
-		t.Errorf("the second document was not left exactly as it was, at the end:\n%s", updated)
-	}
-	cfg, loaded, err := loadCandidate(updated)
-	if err != nil || !loaded {
-		t.Fatalf("result does not load (err %v):\n%s", err, updated)
-	}
-	if err := eventsVerify(cfg); err != nil {
-		t.Fatalf("verify: %v\n%s", err, updated)
+	for _, tc := range []struct {
+		name string
+		head string // goes before eventsBase's "mode: proxy-sidecar"
+	}{
+		{"plain", ""},
+		{"a header comment before the opening ---", "# cortex config\n---\n"},
+		{"a leading blank line before the opening ---", "\n---\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			src := tc.head + eventsBase + "---\nsome: other-document\n"
+			updated, err := insertEvents(path, src)
+			if err != nil {
+				t.Fatalf("insertEvents: %v", err)
+			}
+			if updated == "" {
+				t.Fatal("reported no change")
+			}
+			if !strings.HasSuffix(updated, "---\nsome: other-document\n") {
+				t.Errorf("the second document was not left exactly as it was, at the end:\n%s", updated)
+			}
+			cfg, loaded, err := loadCandidate(updated)
+			if err != nil || !loaded {
+				t.Fatalf("result does not load (err %v):\n%s", err, updated)
+			}
+			if err := eventsVerify(cfg); err != nil {
+				t.Fatalf("verify: %v\n%s", err, updated)
+			}
+			// The real config must still be document 1, not pushed into document 2
+			// by an events-only document 1 inserted above a leading "---".
+			if cfg.Mode != "proxy-sidecar" || cfg.Listener.ForwardProxyAddr != "127.0.0.1:47600" {
+				t.Errorf("the real config was not kept as document 1: Mode=%q ForwardProxyAddr=%q\n%s",
+					cfg.Mode, cfg.Listener.ForwardProxyAddr, updated)
+			}
+		})
 	}
 }
 

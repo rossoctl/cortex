@@ -107,7 +107,8 @@ func eventsVerify(c *config.Config) error {
 	return nil
 }
 
-// insertEvents appends the block after the last non-blank line, at the
+// insertEvents appends the block at the true end of the first YAML document
+// (after any trailing blank lines, or just before a "..." marker), at the
 // document's own top-level indent, with hash_key_file pointed at
 // events-hash.key beside path. It returns "" when the document has a top-level
 // events key, whatever its value.
@@ -156,10 +157,12 @@ func insertEvents(path, src string) (string, error) {
 
 	// A config can hold more than one YAML document; config.Parse (like
 	// yaml.Unmarshal above) reads only the first, so the block must land in it
-	// too, never past a second "---" that starts another one. A leading "---"
-	// only opens the first document, so index 0 is not itself a separator.
+	// too, never past a second "---" that starts another one. root.Line (1-based)
+	// is the line the first document's content starts on, so a "---" at or
+	// before it -- whatever leading comments or blank lines come first -- only
+	// opens the first document; it is not a separator from a second one.
 	limit := len(srcLines)
-	for i := 1; i < len(srcLines); i++ {
+	for i := root.Line; i < len(srcLines); i++ {
 		if isDocumentSeparator(srcLines[i]) {
 			limit = i
 			break
