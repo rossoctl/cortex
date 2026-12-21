@@ -55,48 +55,18 @@ const billingKey = "accounting.billing"
 const windowKey = "accounting.window"
 
 // RequestWindow is a host's per-request window facts, which it stashes on pctx for RequestEnd to
-// read (cortex#2280 item 3). It carries the model's resolved context window and the client's own
-// compaction point to accountant.RequestMeta.Window and CompactionPoint. A request no host set it
-// on leaves both at 0: the library then uses its own default window for the model.
+// read (cortex#2280 item 3). It carries accountant.RequestMeta.Window and CompactionPoint as the
+// host decided them. RequestEnd copies both and adds no rule. The decision is the library's: the
+// context-guru plugin calls accrec.ClientLimits, the rule the context-guru proxy uses, and passes
+// the result. This package cannot import context-guru (boundary_test.go), so it takes the two
+// numbers. A request no host set it on leaves both at 0: the library then uses its own default
+// window for the model.
 type RequestWindow struct {
-	// Window is the model's context window in tokens, 0 when the host does not know it.
+	// Window is the model's context window in tokens, 0 when the host does not know it exactly.
 	Window int
-	// Exact says Window is a figure published for THIS model, not a family guess. A guess is not
-	// handed to the library, which declines every fraction trigger on an inexact window anyway.
-	Exact bool
 	// CompactionPoint is where the client's own compaction acts, in provider-billed tokens; 0 when
 	// the host does not know it.
 	CompactionPoint int
-}
-
-// meta applies the host's window facts to accountant.RequestMeta.Window and CompactionPoint. It is
-// the rule context-guru's own accrec.ClientLimits uses, written here because it takes a
-// context-guru-internal type that core/accounting cannot import:
-//
-//   - Window is kept only when it is exact and positive; an inexact or absent window is 0.
-//   - CompactionPoint is kept only when the window is also known (exact and positive). The
-//     plugin's own compactionPointFor already collapses the client's point and a guessed-window
-//     fraction into one int, with no flag left to tell them apart here; an inexact window must
-//     therefore be treated as "the point is unknown too", not "pass the guess through as a hard
-//     cap" — base sent 0 in every case, and a guessed-window fraction read as a real cap is a
-//     regression against that (must-fix review). CompactionPoint is also never negative, and is
-//     dropped to 0 when it is at or past a known window (the window itself is then the lower bound
-//     the library already applies).
-func (w RequestWindow) meta() (window, compactionPoint int) {
-	if w.Exact && w.Window > 0 {
-		window = w.Window
-	}
-	if window == 0 {
-		return 0, 0
-	}
-	compactionPoint = w.CompactionPoint
-	if compactionPoint < 0 {
-		compactionPoint = 0
-	}
-	if compactionPoint >= window {
-		compactionPoint = 0
-	}
-	return window, compactionPoint
 }
 
 // SetRequestWindow stashes a host's window facts on pctx for RequestEnd to read. A host that
@@ -107,6 +77,18 @@ func SetRequestWindow(pctx *pipeline.Context, w RequestWindow) {
 		return
 	}
 	pipeline.SetState(pctx, windowKey, &w)
+}
+
+// RequestWindowOf returns the window facts SetRequestWindow stashed on pctx. ok is false when no
+// host set them.
+func RequestWindowOf(pctx *pipeline.Context) (RequestWindow, bool) {
+	if pctx == nil {
+		return RequestWindow{}, false
+	}
+	if w := pipeline.GetState[RequestWindow](pctx, windowKey); w != nil {
+		return *w, true
+	}
+	return RequestWindow{}, false
 }
 
 // RequestRatio is the request ratio Compute priced pctx's request with: the provider's billed
@@ -609,7 +591,7 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	// context-guru hook ran on (not routed through the plugin) has none: both stay 0, and the
 	// library uses its default window for the model (cortex#2280 item 3).
 	if w := pipeline.GetState[RequestWindow](pctx, windowKey); w != nil {
-		meta.Window, meta.CompactionPoint = w.meta()
+		meta.Window, meta.CompactionPoint = w.Window, w.CompactionPoint
 	}
 	thread := ThreadOf(pctx)
 	seen := h.setThreadBilling(pctx.SessionID, thread.ID, billing.Mode)

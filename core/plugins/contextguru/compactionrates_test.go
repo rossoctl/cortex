@@ -91,7 +91,7 @@ func TestCompactionPointForWithNoModelIsUnknown(t *testing.T) {
 	pctx := anthropicPctx("api.anthropic.com", pipeline.AgentRoleMain)
 	pctx.Extensions.Inference.Model = ""
 
-	point, source := p.compactionPointFor(context.Background(), pctx, 0)
+	point, source, _ := p.compactionPointFor(context.Background(), pctx, 0)
 	if point != 0 || source != "" {
 		t.Errorf("compactionPointFor with no model = (%d, %q), want (0, \"\")", point, source)
 	}
@@ -105,7 +105,7 @@ func TestCompactionPointForResolvesFromTheWindowsChain(t *testing.T) {
 		t.Fatal("setup: windowFor resolved no window for claude-sonnet-5")
 	}
 
-	point, source := p.compactionPointFor(context.Background(), pctx, window)
+	point, source, _ := p.compactionPointFor(context.Background(), pctx, window)
 	if source == "" {
 		t.Error("compactionPointFor: empty source for a known model, want a resolved source")
 	}

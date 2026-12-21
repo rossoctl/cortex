@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	agentall "github.com/rossoctl/context-guru/agent/all"
 	"github.com/rossoctl/context-guru/compactionpoint"
@@ -130,14 +131,28 @@ func (p *ContextGuru) windowFor(ctx context.Context, pctx *pipeline.Context) (wi
 // A hosted Cortex does neither. Its one store per process is shared by every user, so a learned
 // point would mix their clients. It has no access to the user's settings file either. It keeps
 // the assumed point. Bob's and Codex's settings are not read here.
-func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string) {
+//
+// cp is the library's Point itself. The accountant gets its Window and CompactionPoint through
+// accrec.ClientLimits(window, exact, cp), which needs the Point and not only its tokens: whether the
+// point is an absolute number or a fraction of the window decides if an inexact window drops it.
+func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Context, window int) (point int, source string, cp compactionpoint.Point) {
 	inf := pctx.Extensions.Inference
 	if inf == nil || inf.Model == "" {
-		return 0, ""
+		return 0, "", compactionpoint.Point{}
 	}
 	cl := agent.Identify(pctx.Headers)
-	cp := p.compactionSource(pctx).For(ctx, cl, inf.Model, window)
-	return cp.Tokens(window), string(cp.Source)
+	cp = p.compactionSource(pctx).For(ctx, cl, inf.Model, window)
+	return cp.Tokens(window), string(cp.Source), cp
+}
+
+// requestWindowFor is what the accountant gets as RequestMeta.Window and CompactionPoint. The rule is
+// the library's accrec.ClientLimits, the one the context-guru proxy uses: only an exact window passes,
+// an absolute point always passes, a fractional point passes only with an exact window, and a point at
+// or past the window is dropped. core/accounting cannot import context-guru (boundary_test.go), so it
+// takes the two numbers as they are.
+func requestWindowFor(window int, exact bool, cp compactionpoint.Point) accounting.RequestWindow {
+	w, point := accrec.ClientLimits(window, exact, cp)
+	return accounting.RequestWindow{Window: w, CompactionPoint: point}
 }
 
 // compactionSource is the library's CompactionSource for this request: the operator's window
