@@ -2,6 +2,7 @@ package contextguru
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/rossoctl/context-guru/accrec"
@@ -36,6 +37,10 @@ func TestRequestWindowFor(t *testing.T) {
 		// depend on our guess. The old copy in core/accounting dropped it (it could not tell the two
 		// kinds of point apart).
 		{"inexact window keeps an absolute point", 200000, false, abs(50000), 0, 50000},
+		// The built-in assumed point of Claude Code on a native-1M model: absolute, so it passes on a
+		// guessed window (Window stays 0). This is the common case of the change.
+		{"inexact window, claude_assumed point", 1_000_000, false,
+			compactionpoint.Point{Abs: 367_000, Source: compactionpoint.ClaudeAssumed}, 0, 367_000},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -83,4 +88,46 @@ func TestOnRequestStashesTheLibrarysWindowFacts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Claude Code on a native-1M model with no operator window: the guessed window is not handed on
+// (Window 0), but the client's assumed point is, as it is in the context-guru proxy. The accountant's
+// baseline then compacts at 367k, not at its 1M default, so its savings figures move for this whole
+// class of traffic. An operator window makes the window exact, and then the old copy sent the same
+// figures. With a guessed window,
+// the old copy in core/accounting sent (0, 0).
+func TestOnRequestStashesTheAssumedPointOfClaudeCode(t *testing.T) {
+	stashed := func(t *testing.T, p *ContextGuru) accounting.RequestWindow {
+		t.Helper()
+		pctx := modelPctx("claude-sonnet-5")
+		pctx.Headers = http.Header{"User-Agent": {claudeUA}, "Anthropic-Version": {"2023-06-01"}}
+		invokeReq(p, pctx)
+		got, ok := accounting.RequestWindowOf(pctx)
+		if !ok {
+			t.Fatal("OnRequest stashed no window facts")
+		}
+		return got
+	}
+
+	t.Run("hosted: built-in window, assumed point", func(t *testing.T) {
+		got := stashed(t, configuredInstall(t, false))
+		if got != (accounting.RequestWindow{Window: 0, CompactionPoint: 367_000}) {
+			t.Errorf("stashed %+v, want Window 0 and CompactionPoint 367000 (claude_assumed)", got)
+		}
+	})
+	t.Run("local: the settings file gives the configured point", func(t *testing.T) {
+		p := configuredInstall(t, true)
+		p.claudeReader = hermeticReader(claudeSettingsHome(t))
+		got := stashed(t, p)
+		if got.Window != 0 || got.CompactionPoint < 900_000 || got.CompactionPoint == 367_000 {
+			t.Errorf("stashed %+v, want Window 0 and the configured point near 967000", got)
+		}
+	})
+	t.Run("an operator window makes the window exact: the figures are the old ones", func(t *testing.T) {
+		p := configured(t, `{`+offline+`, "windows": {"claude-sonnet-5": 1000000}}}`)
+		got := stashed(t, p)
+		if got != (accounting.RequestWindow{Window: 1_000_000, CompactionPoint: 367_000}) {
+			t.Errorf("stashed %+v, want the exact 1M window and 367000, as the old copy also sent", got)
+		}
+	})
 }
