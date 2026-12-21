@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -217,6 +219,40 @@ func TestPortableDoctor(t *testing.T) {
 		}
 		out, failed := doctorOutput(t)
 		if !failed || !strings.Contains(out, "holds no certificate") {
+			t.Errorf("failed=%v, output:\n%s", failed, out)
+		}
+	})
+	t.Run("a root in the bundle that Go refuses", func(t *testing.T) {
+		// macOS ships EC-ACC, whose serial is negative (#2562).
+		ports, api, stats := freePortableBlock(t)
+		p := portableDoctorDir(t, ports, "", true)
+		proxyWithCADir(t, api, stats, p.CADir)
+		root, _ := pem.Decode(genTestCA(t, "a platform root"))
+		// The serial, 8 bytes, follows the version, which is 2: set its sign bit.
+		root.Bytes[bytes.Index(root.Bytes, []byte{2, 1, 2, 2, 8})+5] |= 0x80
+		if _, err := x509.ParseCertificate(root.Bytes); err == nil || !strings.Contains(err.Error(), "negative serial") {
+			t.Fatalf("the test's root is refused with %v, want a negative serial", err)
+		}
+		f, err := os.OpenFile(filepath.Join(p.CADir, tlsbridge.TrustBundleName), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(pem.Encode(f, root), f.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if out, failed := doctorOutput(t); failed {
+			t.Errorf("a healthy portable Cortex failed a check:\n%s", out)
+		}
+	})
+	t.Run("a bundle without the CA", func(t *testing.T) {
+		ports, api, stats := freePortableBlock(t)
+		p := portableDoctorDir(t, ports, "", true)
+		proxyWithCADir(t, api, stats, p.CADir)
+		if err := os.WriteFile(filepath.Join(p.CADir, tlsbridge.TrustBundleName), genTestCA(t, "another CA"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, failed := doctorOutput(t)
+		if !failed || !strings.Contains(out, "does not hold the certificate in ca.crt") {
 			t.Errorf("failed=%v, output:\n%s", failed, out)
 		}
 	})

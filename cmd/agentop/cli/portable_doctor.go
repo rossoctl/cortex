@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -155,6 +156,7 @@ func portableDoctorChecks(ui *checklist.UI, now time.Time) (failed bool) {
 // portableDoctorCA checks the CA files the proxy wrote: the certificate agents trust, and the
 // bundle exec hands them.
 func portableDoctorCA(ui *checklist.UI, p portable.Paths) (failed bool) {
+	var ca []byte // what ca.crt holds
 	for _, name := range []string{"ca.crt", tlsbridge.TrustBundleName} {
 		path := filepath.Join(p.CADir, name)
 		fi, err := os.Stat(path)
@@ -176,8 +178,15 @@ func portableDoctorCA(ui *checklist.UI, p portable.Paths) (failed bool) {
 			return true
 		}
 		// A file that opens is not yet a certificate: an emptied ca.crt passed (CodeRabbit on
-		// #2478). Every PEM block in it must be a certificate that parses, and there must be one.
-		if why := pemCertificatesProblem(b); why != "" {
+		// #2478). Every PEM block in ca.crt must be a certificate that parses, and there must be
+		// one; the bundle must hold it.
+		why := ""
+		if name == tlsbridge.TrustBundleName {
+			why = trustBundleProblem(b, ca)
+		} else {
+			ca, why = b, pemCertificatesProblem(b)
+		}
+		if why != "" {
 			ui.Fail("CA", path+" "+why)
 			ui.Remedy("fix: ", "remove it, then "+portableSpell("start it again, which writes it: cortex --portable"))
 			return true
@@ -267,6 +276,29 @@ func pemCertificatesProblem(b []byte) string {
 	}
 	if n == 0 {
 		return "holds no certificate"
+	}
+	return ""
+}
+
+// trustBundleProblem says why b is not a PEM bundle that holds the certificate in ca, or "".
+// It does not parse the platform roots after it: Go refuses some that agents accept, such as
+// EC-ACC on macOS, whose serial is negative (#2562).
+func trustBundleProblem(b, ca []byte) string {
+	want, _ := pem.Decode(ca)
+	holds := false
+	for {
+		var blk *pem.Block
+		blk, b = pem.Decode(b)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			return "holds a " + blk.Type + " block, not a certificate"
+		}
+		holds = holds || bytes.Equal(blk.Bytes, want.Bytes)
+	}
+	if !holds {
+		return "does not hold the certificate in ca.crt"
 	}
 	return ""
 }
