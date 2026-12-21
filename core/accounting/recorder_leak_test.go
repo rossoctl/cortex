@@ -26,16 +26,18 @@ import (
 func TestHost_SkipPathsDoNotLeakRecorderState(t *testing.T) {
 	const n = 20
 
-	t.Run("never computed (no inference extension)", func(t *testing.T) {
+	t.Run("no_record (inf == nil, but Compute IS called)", func(t *testing.T) {
+		// Renamed from "never computed" (cortex#2556 round 3 review): this subtest calls
+		// h.Compute below, so it takes compute's own no_record release path (p.req != nil, inf
+		// == nil) -- a different leak than a request Compute is never called for at all. See
+		// TestHost_NeverComputedDoesNotLeakRecorderState for that one.
 		h := newHost(t)
 		for i := 0; i < n; i++ {
 			pctx := request(t, h, fmt.Sprintf("s-norecord-%d", i), "/v1/messages", clientBody("hi"),
 				&operator{fwd: forwardedBody("hi")}, 200, coldUsage())
-			// A client that cancelled before the first byte, or an upstream connect failure: the
-			// inference parser's own gate never built Extensions.Inference, even though the record
-			// itself ended normally (p.req is set). End already ran synchronously inside request,
-			// off this goroutine, and only read meta.Model (a copy) before it was spawned, so
-			// clearing Inference here races nothing End reads.
+			// End already ran synchronously inside request, off this goroutine, and only read
+			// meta.Model (a copy) before it was spawned, so clearing Inference here races
+			// nothing End reads.
 			pctx.Extensions.Inference = nil
 			if _, ok := h.Compute(pctx); ok {
 				t.Fatalf("request %d: Compute gave a Result with no inference extension", i)
@@ -45,7 +47,7 @@ func TestHost_SkipPathsDoNotLeakRecorderState(t *testing.T) {
 			}
 		}
 		if got := h.rec.OpenRequests(); got != 0 {
-			t.Errorf("OpenRequests = %d after %d never-computed requests, want 0", got, n)
+			t.Errorf("OpenRequests = %d after %d no_record requests, want 0", got, n)
 		}
 	})
 
@@ -107,6 +109,72 @@ func TestHost_SkipPathsDoNotLeakRecorderState(t *testing.T) {
 		}
 		if got := h.rec.OpenRequests(); got != 0 {
 			t.Errorf("OpenRequests = %d after %d timed-out requests, want 0", got, n)
+		}
+	})
+}
+
+// TestHost_NeverComputedDoesNotLeakRecorderState is cortex#2556 round 3's must-fix: a request
+// that RequestEnd/end finishes normally for, but that Compute is NEVER CALLED FOR AT ALL, used to
+// leak Recorder.open forever. This is different from every case
+// TestHost_SkipPathsDoNotLeakRecorderState covers: those all call h.Compute at least once, so
+// they reach compute's own release paths. In production, Compute is reached only through
+// InferenceParser.accountant (core/plugins/inferenceparser/accounting.go), which returns before
+// ever calling Savings -- so before ever calling Compute -- for three real request shapes:
+//
+//   - a client that cancels before the first byte, or an upstream connect failure, or an
+//     upstream timeout before headers: no usage, StatusCode == 0, the response never delivered;
+//   - settle refused the usage report (settled.UsageRefused or RejectedImplausibleUsage).
+//
+// Each subtest below builds a request the same way those tests do (through RequestEnd via the
+// request helper, waiting for end's own done channel), then -- the key difference -- never calls
+// h.Compute at all, and instead calls h.RequestFinish directly, the same way pipeline.RunFinish
+// now does for every request (pipeline.RequestAccountant's own doc comment). The three subtests
+// are mechanically identical at this layer (Host has no visibility into *why* nothing called
+// Compute), but are named and shaped after the three real production triggers for documentation.
+func TestHost_NeverComputedDoesNotLeakRecorderState(t *testing.T) {
+	const n = 20
+
+	t.Run("client cancelled before the first byte", func(t *testing.T) {
+		h := newHost(t)
+		for i := 0; i < n; i++ {
+			pctx := request(t, h, fmt.Sprintf("s-cancel-%d", i), "/v1/messages", clientBody("hi"),
+				&operator{fwd: forwardedBody("hi")}, 0, pipeline.InferenceExtension{})
+			<-pipeline.GetState[pending](pctx, pendingKey).done
+			h.RequestFinish(pctx)
+		}
+		if got := h.rec.OpenRequests(); got != 0 {
+			t.Errorf("OpenRequests = %d after %d client-cancelled requests, want 0", got, n)
+		}
+	})
+
+	t.Run("upstream connect failure", func(t *testing.T) {
+		h := newHost(t)
+		for i := 0; i < n; i++ {
+			pctx := request(t, h, fmt.Sprintf("s-connectfail-%d", i), "/v1/messages", clientBody("hi"),
+				&operator{fwd: forwardedBody("hi")}, 0, pipeline.InferenceExtension{})
+			<-pipeline.GetState[pending](pctx, pendingKey).done
+			h.RequestFinish(pctx)
+		}
+		if got := h.rec.OpenRequests(); got != 0 {
+			t.Errorf("OpenRequests = %d after %d connect-failure requests, want 0", got, n)
+		}
+	})
+
+	t.Run("settle refused the usage report", func(t *testing.T) {
+		h := newHost(t)
+		for i := 0; i < n; i++ {
+			usage := coldUsage()
+			usage.CacheReadTokens = 2_000_000_000 // past the ceiling: the real trigger for settle's own refusal
+			pctx := request(t, h, fmt.Sprintf("s-refused-%d", i), "/v1/messages", clientBody("hi"),
+				&operator{fwd: forwardedBody("hi")}, 200, usage)
+			<-pipeline.GetState[pending](pctx, pendingKey).done
+			// InferenceParser.accountant never calls Savings/Compute on a refused usage report,
+			// unlike the "implausible usage" subtest above, which calls h.Compute directly and so
+			// exercises compute's own usage_implausible release path instead of this one.
+			h.RequestFinish(pctx)
+		}
+		if got := h.rec.OpenRequests(); got != 0 {
+			t.Errorf("OpenRequests = %d after %d settle-refused requests, want 0", got, n)
 		}
 	})
 }

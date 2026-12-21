@@ -708,6 +708,14 @@ func (p *Pipeline) RunFinish(ctx context.Context, pctx *Context, outcome Outcome
 		return
 	}
 	pctx.finished = true
+	// Unconditional, and before the dispatched-plugins check below: an accountant's own state
+	// (core/accounting.Host, with accountant/host/record.Recorder.TrackRequests on) can need
+	// releasing even for a request with no dispatched plugins at all, or one nothing downstream
+	// ever asked the host to price (RequestAccountant's own doc comment; cortex#2556 round 3
+	// review).
+	if p.accountant != nil {
+		p.accountant.RequestFinish(pctx)
+	}
 	if pctx.pinned == p {
 		// After the Finishers, which still run on p.
 		defer p.release()

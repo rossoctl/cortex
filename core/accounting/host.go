@@ -627,6 +627,45 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	}()
 }
 
+// RequestFinish releases pctx's pending handle if nothing ever asked Compute to price it.
+// RequestEnd's own record goroutine (end) keeps per-request state in h.rec (Recorder.open, with
+// Recorder.TrackRequests on) from the moment it finishes until Compute reaches either Price or
+// release's own h.rec.Drop call -- but several real request shapes never call Compute AT ALL:
+// InferenceParser.accountant (core/plugins/inferenceparser/accounting.go) returns before ever
+// calling Savings when there is no inference extension, when there is no usage and the response
+// was never decided (a client that cancels before the first byte, an upstream connect failure,
+// an upstream timeout before headers), and when settle refused the usage report. None of those
+// requests reach release's own cleanup, which only runs from inside compute (cortex#2556 round 3
+// review). RequestFinish is the catch-all: pipeline.RunFinish calls it once per request, after
+// the response has been written to the wire, whatever InferenceParser or anything else decided.
+//
+// A request Compute already ran for (p.computed already true, whether priced or released) has
+// nothing left to do here: Price's own cleanup, or release's h.rec.Drop, already ran for it.
+// Only a request that reaches this method still uncomputed is new work: it is latched released,
+// the same way a skip reason latches one Compute does reach, so a later pass's own
+// InferenceParser.accountant call (if one somehow still ran Compute after this) reads the same
+// cached "no figure" answer instead of racing a second h.rec.Price/Drop call on the same request.
+//
+// release's own finishMu/released handshake (see end's own doc comment) already covers this
+// call racing against end's goroutine still running: if end finishes publishing p.req after this
+// call already marked the handle released, end's own tail drops it instead of leaking it.
+func (h *Host) RequestFinish(pctx *pipeline.Context) {
+	if h == nil || pctx == nil {
+		return
+	}
+	p := pipeline.GetState[pending](pctx, pendingKey)
+	if p == nil {
+		return
+	}
+	p.computeMu.Lock()
+	defer p.computeMu.Unlock()
+	if p.computed {
+		return
+	}
+	p.computed = true
+	h.release(p, "uncomputed")
+}
+
 // viewed returns client as view reads it, or client itself when there is no view or it panics.
 func viewed(view func([]byte) []byte, client []byte) (out []byte) {
 	if view == nil {
@@ -755,7 +794,14 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	defer func() {
 		if r := recover(); r != nil {
 			h.rec.Drop(req)
-			p.req = nil
+			// p.req is NOT written here (review finding, round 3): it is a data race against
+			// release's own unguarded read of p.req (h.rec.Drop(p.req), after it unlocks
+			// finishMu). It is also redundant -- p.req is published in exactly one place below,
+			// inside the finishMu critical section, and nothing that can panic into this recover
+			// runs after that publish except the h.rec.Drop(req) call just above, which never
+			// touches p.req. So p.req is always still its zero value (nil) here on its own,
+			// whether this panic happened before the publish (the common case) or, in theory,
+			// from h.rec.Drop(req) itself right after it.
 			slog.Error("accounting: the record panicked; the request is recorded with no saving", "panic", r)
 		}
 	}()

@@ -32,6 +32,10 @@ func (f *fakeAccountant) RequestEnd(pctx *Context) {
 	f.endBody = string(pctx.Body)
 }
 
+func (f *fakeAccountant) RequestFinish(pctx *Context) {
+	f.calls = append(f.calls, "finish")
+}
+
 func TestRun_CallsStartBeforeFirstPluginAndEndAfterLast(t *testing.T) {
 	ran := 0
 	counting := func(name string, next *stubPlugin) *stubPlugin {

@@ -25,6 +25,8 @@ func (a *lateAccountant) RequestEnd(pctx *Context) {
 	a.atEnd += len(pctx.ReportedOps())
 }
 
+func (a *lateAccountant) RequestFinish(*Context) {}
+
 func (a *lateAccountant) LateOps(*Context) func([]accountant.Operation) int {
 	return func(ops []accountant.Operation) int {
 		a.mu.Lock()

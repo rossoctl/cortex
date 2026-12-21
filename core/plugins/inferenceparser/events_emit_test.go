@@ -132,8 +132,9 @@ func toolDeclsAttr(t *testing.T, r log.Record) []map[string]any {
 // mutates it.
 type bareAccountant struct{}
 
-func (bareAccountant) RequestStart(*pipeline.Context) {}
-func (bareAccountant) RequestEnd(*pipeline.Context)   {}
+func (bareAccountant) RequestStart(*pipeline.Context)  {}
+func (bareAccountant) RequestEnd(*pipeline.Context)    {}
+func (bareAccountant) RequestFinish(*pipeline.Context) {}
 
 // runInferenceParserOnRequest runs pctx through a bare pipeline carrying only p, so
 // pctx.ClientBody() and pctx.Extensions.Inference are both populated the way production fills
@@ -316,8 +317,9 @@ func TestTimingFacts_CGEngineMS(t *testing.T) {
 // test pctx a ClientBody at all.
 type noopAccountant struct{}
 
-func (noopAccountant) RequestStart(*pipeline.Context) {}
-func (noopAccountant) RequestEnd(*pipeline.Context)   {}
+func (noopAccountant) RequestStart(*pipeline.Context)  {}
+func (noopAccountant) RequestEnd(*pipeline.Context)    {}
+func (noopAccountant) RequestFinish(*pipeline.Context) {}
 
 // TestAccountant_EmitsMessageShapeCounts checks that emitRequestEvent fills body.in.* and
 // body.out.* with the §6.5 message-shape counts (events_shape.go) from pctx.ClientBody() and
