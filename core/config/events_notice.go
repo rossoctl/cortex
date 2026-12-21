@@ -9,7 +9,7 @@ const (
 	// EventsSendsLine says what the export sends.
 	EventsSendsLine = "It sends the accountant's structural events: one OTel log record for each request and each keep-alive ping. Every identifier in a record is a keyed hash, not the identifier itself."
 	// EventsStopLine says how to stop it.
-	EventsStopLine = "To stop it, set events.enabled: false, or EVENTS=false in the proxy's environment."
+	EventsStopLine = "To stop it, set events.enabled: false and remove any true EVENTS override in the proxy's environment, or set EVENTS=false there."
 )
 
 // EventsRestartLine says how to make a change to events take effect on goos (a runtime.GOOS

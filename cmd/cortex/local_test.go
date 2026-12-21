@@ -908,10 +908,15 @@ func TestPrintLocalConfigNotice(t *testing.T) {
 		if goos != "windows" && !strings.Contains(got, "cortex service restart") {
 			t.Errorf("%s: the notice does not name cortex service restart:\n%s", goos, got)
 		}
+		// One restart covers both blocks; the events notice must not repeat
+		// what the metrics push notice already said.
+		if n := strings.Count(got, config.EventsRestartLine(goos)); n != 1 {
+			t.Errorf("%s: the restart line appears %d times, want 1:\n%s", goos, n, got)
+		}
 	}
 	if got := notice(true, false, true, false, "windows"); !strings.Contains(got, "metrics push off") || strings.Contains(got, config.MetricsPushSendsLine) ||
-		!strings.Contains(got, config.EventsSendsLine) {
-		t.Errorf("a config written with the push off reads %q, want it to still say events is on", got)
+		!strings.Contains(got, config.EventsSendsLine) || !strings.Contains(got, config.EventsRestartLine("windows")) {
+		t.Errorf("a config written with the push off reads %q, want it to still say events is on, restart line included", got)
 	}
 	if got := notice(true, true, false, true, "linux"); !strings.Contains(got, "EVENTS in this environment turns the export off") {
 		t.Errorf("eventsEnvOff printed %q, want the environment line", got)

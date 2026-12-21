@@ -552,8 +552,9 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			wantRow, wantNotes := "~/.cortex/config.yaml · updated · context-guru on", contextGuruOnLine
 			if !tc.push {
 				wantRow += " · metrics push on · events on"
-				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine + "\n" + config.MetricsPushRestartLine(runtime.GOOS)
-				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine + "\n" + config.EventsRestartLine(runtime.GOOS)
+				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine
+				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine
+				wantNotes += "\n" + config.MetricsPushRestartLine(runtime.GOOS)
 			}
 			if row != wantRow || notes != wantNotes {
 				t.Errorf("detail = %q, want row %q and notes %q", detail, wantRow, wantNotes)

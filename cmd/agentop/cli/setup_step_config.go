@@ -267,13 +267,21 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	}
 	// A fresh config is announced as a migrated one is: the built-in config pushes,
 	// and the row should not be the only place a new install never hears of it.
+	restartNamed := false
 	if metricsChanged || (env.configFresh && metricsPushOnIn(cfg)) {
 		detail += " · metrics push on"
-		notes = append(notes, metricsPushSendsLine, metricsPushStopLine, config.MetricsPushRestartLine(runtime.GOOS))
+		notes = append(notes, metricsPushSendsLine, metricsPushStopLine)
+		restartNamed = true
 	}
 	if eventsChanged || (env.configFresh && eventsOnIn(cfg)) {
 		detail += " · events on"
-		notes = append(notes, eventsSendsLine, eventsStopLine, config.EventsRestartLine(runtime.GOOS))
+		notes = append(notes, eventsSendsLine, eventsStopLine)
+		restartNamed = true
+	}
+	// One restart applies both blocks: name it once, after whichever of them
+	// turned on, not once per block.
+	if restartNamed {
+		notes = append(notes, config.MetricsPushRestartLine(runtime.GOOS))
 	}
 	if ibacOn {
 		notes = append(notes, ibacPullLine)

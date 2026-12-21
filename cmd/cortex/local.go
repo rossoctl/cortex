@@ -549,10 +549,12 @@ func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, en
 		if envOff {
 			fmt.Fprintln(w, "METRICS_PUSH in this environment turns the push off for a proxy started from it; the file still turns it on.")
 		}
-		printLocalEventsNotice(w, eventsEnvOff, goos)
+		// The metrics push notice above already named the one restart that
+		// applies both blocks; the events notice does not need its own.
+		printLocalEventsNotice(w, eventsEnvOff, true, goos)
 	case wrote:
 		fmt.Fprintf(w, "Wrote %s, with metrics push off (metrics_push.enabled: false).\n", path)
-		printLocalEventsNotice(w, eventsEnvOff, goos)
+		printLocalEventsNotice(w, eventsEnvOff, false, goos)
 	case flagSet:
 		fmt.Fprintf(w, "Kept the existing %s: --metrics-push applies only to a new config. Its metrics_push block is as it was; to change it, edit metrics_push.enabled there.\n", path)
 		fmt.Fprintln(w, config.MetricsPushRestartLine(goos))
@@ -561,9 +563,15 @@ func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, en
 
 // printLocalEventsNotice is the events half of printLocalConfigNotice: the
 // built-in config turns events on regardless of --metrics-push, so it is printed
-// in every branch that wrote a fresh file.
-func printLocalEventsNotice(w io.Writer, envOff bool, goos string) {
-	for _, l := range config.EventsOnNotice(builtinEventsURL, goos) {
+// in every branch that wrote a fresh file. skipRestart leaves out the restart
+// line when the metrics push notice printed just above it already named the
+// one restart that applies both blocks.
+func printLocalEventsNotice(w io.Writer, envOff, skipRestart bool, goos string) {
+	lines := config.EventsOnNotice(builtinEventsURL, goos)
+	if skipRestart {
+		lines = lines[:len(lines)-1]
+	}
+	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
 	if envOff {

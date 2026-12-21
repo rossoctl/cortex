@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // eventsBase is a config from before the built-in config exported events: no
@@ -73,6 +75,94 @@ func TestInsertEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A root merge key can supply events without a direct root key mappingEntry
+// would see; config.Parse resolves the merge, so insertEvents must treat that
+// the same as an explicit key and leave it alone.
+func TestInsertEvents_MergeKeySuppliesEvents(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	src := `x-defaults: &defaults
+  events:
+    enabled: false
+mode: proxy-sidecar
+listener:
+  roles: [forward]
+<<: *defaults
+`
+	updated, err := insertEvents(path, src)
+	if err != nil {
+		t.Fatalf("insertEvents: %v", err)
+	}
+	if updated != "" {
+		t.Fatalf("changed a config whose events comes from a merge key:\n%s", updated)
+	}
+}
+
+// config.Parse, like yaml.Unmarshal, reads only the first YAML document in a
+// multi-document file; the block must land there too, never after a second
+// "---" that starts another one, or verification rejects the candidate and
+// the migration reports an error instead of changing the file.
+func TestInsertEvents_StopsAtASecondDocument(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	src := eventsBase + "---\nsome: other-document\n"
+	updated, err := insertEvents(path, src)
+	if err != nil {
+		t.Fatalf("insertEvents: %v", err)
+	}
+	if updated == "" {
+		t.Fatal("reported no change")
+	}
+	if !strings.HasSuffix(updated, "---\nsome: other-document\n") {
+		t.Errorf("the second document was not left exactly as it was, at the end:\n%s", updated)
+	}
+	cfg, loaded, err := loadCandidate(updated)
+	if err != nil || !loaded {
+		t.Fatalf("result does not load (err %v):\n%s", err, updated)
+	}
+	if err := eventsVerify(cfg); err != nil {
+		t.Fatalf("verify: %v\n%s", err, updated)
+	}
+}
+
+// A keep-chomped block scalar (`|+`) needs its trailing blank line as part of
+// its own value. Trimming that line to find an insertion point, as a plain
+// "last non-blank line" search would, silently shortens the scalar.
+func TestInsertEvents_PreservesAKeepChompedScalarsTrailingBlankLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	src := eventsBase + "note: |+\n  abc\n\n"
+	updated, err := insertEvents(path, src)
+	if err != nil {
+		t.Fatalf("insertEvents: %v", err)
+	}
+	if updated == "" {
+		t.Fatal("reported no change")
+	}
+	cfg, loaded, err := loadCandidate(updated)
+	if err != nil || !loaded {
+		t.Fatalf("result does not load (err %v):\n%s", err, updated)
+	}
+	if err := eventsVerify(cfg); err != nil {
+		t.Fatalf("verify: %v\n%s", err, updated)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(updated), &doc); err != nil {
+		t.Fatalf("re-parsing the result: %v", err)
+	}
+	_, v := mappingEntry(doc.Content[0], "note")
+	if v == nil || v.Value != "abc\n\n" {
+		t.Errorf("note's keep-chomped trailing blank line was not preserved, got %q, want %q", valueOf(v), "abc\n\n")
+	}
+}
+
+func valueOf(n *yaml.Node) string {
+	if n == nil {
+		return "<nil>"
+	}
+	return n.Value
 }
 
 func TestIsDocumentEndMarker(t *testing.T) {

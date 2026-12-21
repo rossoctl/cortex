@@ -71,6 +71,16 @@ func migrateEvents(path string, stdout io.Writer) (changed bool, err error) {
 	if err != nil || updated == "" {
 		return false, err
 	}
+	// Verify in memory before touching anything on disk: the backup below must
+	// stay the config from before this run only when this run actually changes
+	// the file, as its own comment says.
+	cfg, verr := config.Parse([]byte(updated))
+	if verr == nil {
+		verr = eventsVerify(cfg)
+	}
+	if verr != nil {
+		return false, fmt.Errorf("the updated config is not what it should be (%w); not writing it", verr)
+	}
 
 	// This step's own backup, overwritten on each run that changes the file.
 	bak := path + ".before-agentop-events"
@@ -113,6 +123,12 @@ func insertEvents(path, src string) (string, error) {
 	if k, _ := mappingEntry(root, "events"); k != nil {
 		return "", nil
 	}
+	// mappingEntry sees only a direct root key, not one a root merge key
+	// (`<<: *anchor`) supplies. config.Parse resolves the merge, so a cfg.Events
+	// it finds without a direct key is still the operator's existing choice.
+	if cfg, perr := config.Parse([]byte(src)); perr == nil && cfg.Events != nil {
+		return "", nil
+	}
 	if root.Style&yaml.FlowStyle != 0 {
 		return "", fmt.Errorf("the config is written in flow style; add events by hand (see docs/laptop-service.md)")
 	}
@@ -125,17 +141,37 @@ func insertEvents(path, src string) (string, error) {
 		}
 	}
 
-	srcLines := strings.Split(src, "\n")
-	at := len(srcLines)
-	for at > 0 && strings.TrimSpace(srcLines[at-1]) == "" {
-		at--
+	// strings.Split leaves a trailing "" for a source ending in "\n" (virtually
+	// every config); that element is not a real blank line, so it is dropped
+	// before anything below looks at line content, and restored on return. A
+	// real trailing blank line -- including one a keep-chomped block scalar
+	// (`|+`) needs as its own content -- is never trimmed: doing that moved the
+	// insertion point ahead of it, which silently shortened the scalar's value.
+	hadTrailingNewline := strings.HasSuffix(src, "\n")
+	body := src
+	if hadTrailingNewline {
+		body = src[:len(src)-1]
 	}
-	// Look for a YAML document-end marker: insert before it, not after, or the
-	// block falls outside the document and yaml.Unmarshal silently drops it. The
-	// search skips blank and comment-only lines around the marker (an inline
-	// comment on the marker's own line is handled by isDocumentEndMarker), but
-	// only once a marker is actually found -- a config with no marker, trailing
-	// comment or not, keeps today's "after the last non-blank line" behavior.
+	srcLines := strings.Split(body, "\n")
+
+	// A config can hold more than one YAML document; config.Parse (like
+	// yaml.Unmarshal above) reads only the first, so the block must land in it
+	// too, never past a second "---" that starts another one. A leading "---"
+	// only opens the first document, so index 0 is not itself a separator.
+	limit := len(srcLines)
+	for i := 1; i < len(srcLines); i++ {
+		if isDocumentSeparator(srcLines[i]) {
+			limit = i
+			break
+		}
+	}
+
+	// Within that limit, look for a YAML document-end marker, skipping blank
+	// and comment-only lines while searching (an inline comment on the
+	// marker's own line is handled by isDocumentEndMarker). Insert immediately
+	// before the marker -- after it, the block falls outside the document and
+	// yaml.Unmarshal silently drops it.
+	at := limit
 	markerAt := at
 	for markerAt > 0 {
 		t := strings.TrimSpace(srcLines[markerAt-1])
@@ -146,11 +182,13 @@ func insertEvents(path, src string) (string, error) {
 	}
 	if markerAt > 0 && isDocumentEndMarker(srcLines[markerAt-1]) {
 		at = markerAt - 1
-		for at > 0 && strings.TrimSpace(srcLines[at-1]) == "" {
-			at--
-		}
 	}
-	return insertLines(srcLines, at, indented(lines, root.Column-1)), nil
+
+	result := insertLines(srcLines, at, indented(lines, root.Column-1))
+	if hadTrailingNewline {
+		result += "\n"
+	}
+	return result, nil
 }
 
 // isDocumentEndMarker reports whether line is a YAML document-end marker: "..."
@@ -158,6 +196,16 @@ func insertEvents(path, src string) (string, error) {
 // that is indented is block-scalar content, not a marker.
 func isDocumentEndMarker(line string) bool {
 	if !strings.HasPrefix(line, "...") {
+		return false
+	}
+	rest := strings.TrimSpace(line[3:])
+	return rest == "" || strings.HasPrefix(rest, "#")
+}
+
+// isDocumentSeparator reports whether line is a YAML document-start marker:
+// "---" at column zero, with nothing after it but blanks or a "#" comment.
+func isDocumentSeparator(line string) bool {
+	if !strings.HasPrefix(line, "---") {
 		return false
 	}
 	rest := strings.TrimSpace(line[3:])
