@@ -58,7 +58,10 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 // The conversion itself is accrec.PingFromReportAs (github.com/rossoctl/context-guru/accrec), the
 // same mapping context-guru's own proxy uses for its own PingFromReport, with Cortex's own host and
 // accountant thread (e.host/e.thread) in place of the report's own Route/Thread -- the flexible
-// variant accrec added for exactly this call site (accountant#85).
+// variant accrec added for exactly this call site (accountant#85). Host.Fields (cg.ping.outcome,
+// .index, .status, .tokens, §6.10) comes from accrec.PingFields(r), the same report-derived
+// mapping BuildPing uses for context-guru's own proxy: before this, Host stayed at its zero value,
+// so those fields never reached ClickHouse for a Cortex-sent ping (context-guru#1782).
 func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	e.logEmitter.KeepAlivePing(r)
 	if e.markSeen != nil {
@@ -69,6 +72,7 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 		e.events.Ping(events.Ping{
 			Ping:   ping,
 			Window: accountant.PingWindowID(ping.ThreadID, ping.Window),
+			Host:   events.PingHostFacts{Fields: accrec.PingFields(r)},
 		})
 	}
 	if e.acct == nil || e.session == "" {

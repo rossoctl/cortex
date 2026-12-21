@@ -70,7 +70,7 @@ func TestPingEmitter_EmitsOnePingEvent(t *testing.T) {
 	}
 	window := time.Unix(1_700_000_000, 0)
 	em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5",
-		CacheRead: 48_000, Output: 1, Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window})
+		CacheRead: 48_000, Output: 1, Status: 200, Pings: 1, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window})
 
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
@@ -84,6 +84,14 @@ func TestPingEmitter_EmitsOnePingEvent(t *testing.T) {
 	}
 	if !hasAttr(rec, "thread.id") {
 		t.Error("thread.id is absent, want it present: a ping carries thread.id")
+	}
+	// context-guru#1782: Host stayed at its zero value, so cg.ping.outcome and cg.ping.index
+	// (and cg.ping.status, cg.ping.tokens) never reached the event for a Cortex-sent ping.
+	if !hasAttr(rec, "cg.ping.outcome") {
+		t.Error("cg.ping.outcome is absent, want it present (context-guru#1782)")
+	}
+	if !hasAttr(rec, "cg.ping.index") {
+		t.Error("cg.ping.index is absent, want it present (context-guru#1782)")
 	}
 
 	// A request with no session id (pctx.SessionID == "") is only logged (pingEmitter's own doc):
