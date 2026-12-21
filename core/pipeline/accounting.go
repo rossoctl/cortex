@@ -19,9 +19,20 @@ import (
 // there is nothing to account for, and no work may start for it (Review Focus 1). Both calls
 // run on the request goroutine and must return at once: the host does its hashing on a
 // goroutine of its own.
+//
+// RequestFinish is called once per request too, from RunFinish, after the response has been
+// written to the wire -- whether or not anything downstream ever asked the host to price the
+// request (no inference extension, zero usage with no decided response, or a usage report
+// settle refused all mean no caller ever reaches Host.Compute). A host that keeps open
+// per-request state until it is priced, dropped or refused (core/accounting.Host, with
+// accountant/host/record.Recorder.TrackRequests on) needs this call to release that state for a
+// request nothing else ever asks it to finish pricing, or it leaks for the life of the process
+// (cortex#2556 round 3 review). Called even when RequestEnd was not (a Reject or a cancel): an
+// implementation reads no pctx state it would have set there as a result.
 type RequestAccountant interface {
 	RequestStart(pctx *Context)
 	RequestEnd(pctx *Context)
+	RequestFinish(pctx *Context)
 }
 
 // WithAccountant attaches the process's accountant host to the pipeline. With one set, Run

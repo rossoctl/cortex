@@ -1,7 +1,7 @@
 package accounting
 
 import (
-	"bytes"
+	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
@@ -184,19 +184,18 @@ type Options struct {
 // one trim (see billingModeEntry's doc comment), split so each store's eviction no longer depends
 // on the other's.
 type Host struct {
-	trackers *accountant.Trackers
+	// rec runs the accountant calls around one request (accountant/host/record.Recorder, with
+	// TrackRequests on): it holds Trackers (each thread's state), Siblings (EntryFacts.SharedWarm,
+	// cortex#2136/#2138), Tiers (the billed-tier bit, cortex#2136) and Thinking (the thinking-block
+	// count table, design D16, #2280 item 4) -- the four stores this host used to hold and bound by
+	// hand, now the library's own, and (with TrackRequests on) the per-request state that lets Price
+	// run LowerTTL's tier correction and the SharedWarm overrule itself, replacing this host's own
+	// billedOneHour/overruleSibling hand-rolling (cortex#2245).
+	rec      *record.Recorder
 	resolver pricing.Resolver
 	now      func() time.Time
 	weights  config.SubscriptionWeights
 	sink     *Sink
-	// thinking holds the token count of each thinking block a response made, by its signature's
-	// (or redacted_thinking data's) accountant.OpaqueKey. Compute records a response's blocks
-	// (recordThinking); end's wire.ParseCounted reads them when the client sends the blocks back,
-	// so the accountant prices each at its own count instead of the fixed price (design D16, #2280
-	// item 4). Bounded and process-wide; moved to accountant/host/thinkcount (accountant#150): this
-	// was a verbatim duplicate (core/accounting may not import context-guru's own copy,
-	// boundary_test.go), now the shared package.
-	thinking *thinkcount.Table
 	// observing counts the sink observations still running (observe); Close waits for them.
 	observing sync.WaitGroup
 
@@ -234,14 +233,10 @@ type Host struct {
 	// next priced request takes them (ping.go). accountant/host/record.PingStore has its own
 	// lock, independent of mu (accountant#167, #181): it is bounded and age-trimmed the same way
 	// billingMode is, just inside the package instead of by hand (PingStoreMax/PingStoreTrimTo,
-	// 10000/9000, same numbers as threadBillingCap/threadBillingTrimTo).
+	// 10000/9000, same numbers as threadBillingCap/threadBillingTrimTo). It stays its own field,
+	// not part of rec: a host passes it into Price as PriceIn.Pings, Recorder never owns one
+	// (accountant/host/record's own design -- see cortex#2245's plan).
 	pings *record.PingStore
-	// tiers remembers, per thread, whether its last write was billed at the 1h tier (billedOneHour,
-	// cortex#2136). A thread's billing mode and its billed tier used to share one map entry
-	// (threadBillingEntry); they are two unrelated facts with no call site that ever wrote both
-	// together, so they now live in two independently-bounded stores (billingModeEntry's doc
-	// comment). Never nil after New.
-	tiers *record.TierStore
 	// threadTiming holds each (session, thread)'s last request timing (t0, response end), so the
 	// next request on the thread can report the §6.4 idle gaps. Bounded like billingMode; see
 	// threadtiming.go. Process-local, not in the snapshot: a restart's first request has no previous.
@@ -256,12 +251,6 @@ type Host struct {
 	// listenerSeq gives the registration ids of both listener maps. One counter is enough:
 	// an id is only compared inside its own map.
 	listenerSeq uint64
-
-	// siblings holds each (session, thread)'s last forwarded body, for EntryFacts.SharedWarm
-	// (sibling.go, accountant R54). It has its own lock and bound (accountant/host/record,
-	// accountant#184 -- this host's own siblingStore moved there for parity with context-guru's
-	// accrec, so both hosts share one Forget/LowerOneHour/Export/Import implementation).
-	siblings record.SiblingStore
 
 	// Test hooks. beforeEnd runs first on the record's goroutine, computeHook just before the
 	// library's Compute, onEnd with the ops the record was given, metaHook with the
@@ -374,8 +363,10 @@ type threadTurnEntry struct {
 // fails open. So it returns no error, and a caller has no "accounting could not start" branch to
 // get wrong.
 func New(o Options) *Host {
+	rec := record.NewRecorder()
+	rec.TrackRequests = true
 	h := &Host{
-		trackers:     accountant.NewTrackers(),
+		rec:          rec,
 		resolver:     o.Resolver,
 		now:          o.Now,
 		snapshotPath: o.SnapshotPath,
@@ -383,9 +374,7 @@ func New(o Options) *Host {
 		stop:         make(chan struct{}),
 		weights:      config.DefaultSubscriptionWeights(),
 		sink:         o.Sink,
-		thinking:     thinkcount.NewTable(0),
 		pings:        record.NewPingStore(),
-		tiers:        record.NewTierStore(),
 	}
 	if o.SubscriptionWeights != nil {
 		h.weights = *o.SubscriptionWeights
@@ -471,33 +460,41 @@ type pending struct {
 	firstOnThread bool
 	// threadTurn is this request's thread.turn (accountant/events §6.2), from nextThreadTurn.
 	threadTurn int
-	// thread is the (session, thread) of the record, and tiered says its facts have an exact
-	// lifetime (Anthropic), so the billed tier applies to it. asked1h says the facts asked for
-	// the 1h tier. The record's goroutine sets them before it closes done (billedOneHour).
-	thread  threadBillingKey
-	tiered  bool
-	asked1h bool
+	// thread is the (session, thread) of the record. The record's goroutine sets it, and facts,
+	// before it closes done.
+	thread threadBillingKey
 	// unplaced is true when a plugin's billed-body hook could not describe its change to the
 	// library (pipeline.Context.BilledBody): Compute books no figure (deferral_unplaced).
 	unplaced bool
 
-	// accThread, fwdBody, fwdBPs and facts are what the record's goroutine ended the library
-	// request with (req.EndRequest's own arguments): compute's own overruleSibling needs them to
-	// end the request again, with EntryFacts.SharedWarm cleared, when this request's own usage
-	// disproves the credit (context-guru#1603). siblingRef is the entry that same goroutine wrote
-	// to the sibling store (sibling.go, Host.siblings), for compute to correct (lowerOneHour) or
-	// release (forget).
-	accThread  accountant.Thread
-	fwdBody    accountant.Body
-	fwdBPs     []accountant.Breakpoint
-	facts      accountant.EntryFacts
-	siblingRef record.SiblingRef
+	// accThread, fwdBody, fwdBPs and facts are what the record's goroutine (h.end, via h.rec.End)
+	// ended the library request with (EndRecord.Thread/Forwarded/Breakpoints/Facts): kept for
+	// EventRequestFacts, the only remaining reader (events_facts.go). Price's BeforeCompute hook
+	// also reads facts, passing it to h.rec.LowerTTL, which reads Facts.Lifetime/TTL to decide the
+	// tier correction (#2136); with Recorder.TrackRequests on, Price does the SharedWarm overrule
+	// and the sibling tier correction itself from its own tracked state, so this host no longer
+	// needs a sibling reference by hand for that (cortex#2245).
+	accThread accountant.Thread
+	fwdBody   accountant.Body
+	fwdBPs    []accountant.Breakpoint
+	facts     accountant.EntryFacts
 
 	computeMu sync.Mutex
 	computed  bool
 	// released is set when Compute gave up on the request (a skip, a timeout, no record): the
-	// answer is "no figure" and stays so.
+	// answer is "no figure" and stays so. Guarded by finishMu, not computeMu: end's own goroutine
+	// reads it without computeMu, which compute holds for its whole wait (see finishMu's own doc
+	// comment), so computeMu would make end wait out the full timeout on the common, fast path.
 	released bool
+	// finishMu guards the race between end's own goroutine publishing p.req and compute's timeout
+	// branch giving up on it first (release, called under computeMu, sets released here too): a
+	// request whose End finishes after Compute already timed out must not publish p.req, because
+	// nothing will call accountant/host/record.Recorder.Price or .Drop for it again, and with
+	// Recorder.TrackRequests on that leaves the library's own per-request state open forever
+	// (rossoctl/cortex#2245, PR #2556 round 2). Separate from computeMu so end need not wait for
+	// compute's full timeout to take it: this lock is only ever held for the few instructions that
+	// check or set released, never across a wait.
+	finishMu sync.Mutex
 	result   accountant.Result
 	ok       bool
 	// withheld is the W6.5 gate the Result failed (accountant.Withhold), or "": Host.Savings books
@@ -630,6 +627,45 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 	}()
 }
 
+// RequestFinish releases pctx's pending handle if nothing ever asked Compute to price it.
+// RequestEnd's own record goroutine (end) keeps per-request state in h.rec (Recorder.open, with
+// Recorder.TrackRequests on) from the moment it finishes until Compute reaches either Price or
+// release's own h.rec.Drop call -- but several real request shapes never call Compute AT ALL:
+// InferenceParser.accountant (core/plugins/inferenceparser/accounting.go) returns before ever
+// calling Savings when there is no inference extension, when there is no usage and the response
+// was never decided (a client that cancels before the first byte, an upstream connect failure,
+// an upstream timeout before headers), and when settle refused the usage report. None of those
+// requests reach release's own cleanup, which only runs from inside compute (cortex#2556 round 3
+// review). RequestFinish is the catch-all: pipeline.RunFinish calls it once per request, after
+// the response has been written to the wire, whatever InferenceParser or anything else decided.
+//
+// A request Compute already ran for (p.computed already true, whether priced or released) has
+// nothing left to do here: Price's own cleanup, or release's h.rec.Drop, already ran for it.
+// Only a request that reaches this method still uncomputed is new work: it is latched released,
+// the same way a skip reason latches one Compute does reach, so a later pass's own
+// InferenceParser.accountant call (if one somehow still ran Compute after this) reads the same
+// cached "no figure" answer instead of racing a second h.rec.Price/Drop call on the same request.
+//
+// release's own finishMu/released handshake (see end's own doc comment) already covers this
+// call racing against end's goroutine still running: if end finishes publishing p.req after this
+// call already marked the handle released, end's own tail drops it instead of leaking it.
+func (h *Host) RequestFinish(pctx *pipeline.Context) {
+	if h == nil || pctx == nil {
+		return
+	}
+	p := pipeline.GetState[pending](pctx, pendingKey)
+	if p == nil {
+		return
+	}
+	p.computeMu.Lock()
+	defer p.computeMu.Unlock()
+	if p.computed {
+		return
+	}
+	p.computed = true
+	h.release(p, "uncomputed")
+}
+
 // viewed returns client as view reads it, or client itself when there is no view or it panics.
 func viewed(view func([]byte) []byte, client []byte) (out []byte) {
 	if view == nil {
@@ -699,37 +735,6 @@ func (h *Host) nextThreadTurn(session, thread string) int {
 	return e.turn
 }
 
-// billedOneHour reports whether the thread's cache entry is billed at the 1h tier, from the
-// usage of its response and the thread's last write (#2136). A gateway can bill a 1h ask as 5m,
-// and the request's facts hold only the ask.
-//
-//   - A response that wrote to the cache bills its tier on the tokens it wrote: 1h when ANY of
-//     them are 1h, not only when all of them are (cortex#2259). A cache write is sequential --
-//     breakpoints apply from the start of the context -- so a mixed write (part 1h, part 5m) has
-//     a 1h HEAD and a 5m tail: the tokens before the later breakpoint, which a later request
-//     reads first, were written at 1h regardless of what the tail got. The thread remembers that
-//     tier.
-//   - A response that wrote nothing keeps the thread's last billed tier.
-//   - A thread with no write yet keeps asked1h, the tier the request asked for.
-//
-// This is context-guru's rule for the SAME decision: accrec.BilledTTL calls
-// keepalive.HeadLifetimeOneHour, not keepalive.BilledOneHour -- a same-named sibling that answers
-// a different question (whether the WHOLE write billed at 1h) for context-guru's own dashboard
-// reporting, with no caller on this decision's path. A thread whose entry was trimmed meets the
-// asked tier again on its next read-only turn.
-func (h *Host) billedOneHour(key threadBillingKey, asked1h bool, cacheWrite, cacheWrite1h int) bool {
-	tierKey := record.PingKey(key.session, key.thread)
-	if cacheWrite > 0 {
-		oneHour := cacheWrite1h > 0
-		h.tiers.Set(tierKey, oneHour, h.now())
-		return oneHour
-	}
-	if billed1h, ok := h.tiers.Get(tierKey); ok {
-		return billed1h
-	}
-	return asked1h
-}
-
 // trimBillingModeLocked drops the (session, thread) pairs seen longest ago, down to
 // threadBillingTrimTo, once billingMode holds more than threadBillingCap — the same amortized
 // trim accountant.Trackers.trim uses for its own thread bound (library
@@ -778,10 +783,25 @@ func (h *Host) trimThreadTurnLocked() {
 // on this goroutine would end the process.
 func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, client, forwarded, sent []byte,
 	ops []accountant.Operation, thread accountant.Thread, provider facts.Provider, endpoint, route string) {
+	// Declared here, not inside the BeginErr call below, so the deferred recover can drop it: a
+	// panic between BeginErr and End (peekPing/Apply, providerfacts.For, a plugin's ReadSetsTTL
+	// callback) would otherwise leave req's client-hash entry open in the Recorder forever -- End
+	// is the only other place that removes it (accountant/host/record.Recorder.Drop's own doc
+	// comment: "a panic between Begin and End makes the host send the original body, and End is
+	// the only other place that removes the entry").
+	var req *accountant.Request
 	defer close(p.done)
 	defer func() {
 		if r := recover(); r != nil {
-			p.req = nil
+			h.rec.Drop(req)
+			// p.req is NOT written here (review finding, round 3): it is a data race against
+			// release's own unguarded read of p.req (h.rec.Drop(p.req), after it unlocks
+			// finishMu). It is also redundant -- p.req is published in exactly one place below,
+			// inside the finishMu critical section, and nothing that can panic into this recover
+			// runs after that publish except the h.rec.Drop(req) call just above, which never
+			// touches p.req. So p.req is always still its zero value (nil) here on its own,
+			// whether this panic happened before the publish (the common case) or, in theory,
+			// from h.rec.Drop(req) itself right after it.
 			slog.Error("accounting: the record panicked; the request is recorded with no saving", "panic", r)
 		}
 	}()
@@ -794,27 +814,17 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 		p.serverHeld = true
 		return
 	}
-	// ParseCounted, not Parse: a thinking block the client sends back is priced at the token count
-	// its response reported (h.thinking, recorded in Compute), not the fixed price (#2280 item 4).
-	// Lookup is nil-safe, so a block never seen keeps the fixed price. Both the client body and the
-	// forwarded (billed) body read the same counts, like the context-guru proxy's accrec.Recorder.
-	count := h.thinking.Lookup
-	clientBody, clientBPs, err := wire.ParseCounted(format, client, count)
+	// h.rec.BeginErr parses the client body (accountant/host/record.Recorder's own ParseCounted,
+	// which calls the shared accountant/host/wire -- the same parse this package's own
+	// wire.ParseCounted calls, format ignored both ways, W6.3) and opens the library record. The
+	// Recorder keeps the client hash itself until End, so a request no plugin changed is not
+	// hashed twice there -- the same rule this code used to apply by hand.
+	var err error
+	req, err = h.rec.BeginErr(meta, client)
 	if err != nil {
 		slog.Debug("accounting: client body not parsed; no record", "error", err)
+		h.rec.Drop(req)
 		return
-	}
-	fwdBody, fwdBPs := clientBody, clientBPs
-	// A request no plugin changed is not hashed twice: a large body costs milliseconds.
-	if !bytes.Equal(client, forwarded) {
-		if fwdBody, fwdBPs, err = wire.ParseCounted(format, forwarded, count); err != nil {
-			slog.Debug("accounting: forwarded body not parsed; no record", "error", err)
-			return
-		}
-	}
-	req := h.trackers.BeginRequest(meta, clientBody, clientBPs)
-	for _, op := range ops {
-		req.Add(op)
 	}
 	// The cache facts come from the bytes sent: the marks there are the ones the provider reads.
 	// forwarded is the billed copy (RequestEnd), so the marks are read from sent.
@@ -832,31 +842,37 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	if rst := h.currentReadSetsTTL(); rst != nil {
 		f.Provider.ReadSetsTTL = rst(provider, endpoint, route, meta.Model, p.pinged)
 	}
-	// The prefix another thread of the session kept warm: the ping did not keep it alive, so
-	// the rescue leaves it out (accountant R54, #2138). accountant/host/record.SiblingStore.Enter
-	// takes this as its want argument (accountant#188) and skips the scan entirely when false,
-	// matching this host's own former enter. p.siblingRef lets compute correct or release this
-	// request's own entry once its usage is known (overruleSibling, billedOneHour; context-guru#1603).
-	pos, ref := h.siblings.Enter(meta, thread.ID, f.TTL, fwdBody, fwdBPs, p.pinged)
-	p.siblingRef = ref
-	if p.pinged {
-		f.SharedWarm = pos
-	}
-	if h.factsHook != nil {
-		h.factsHook(f)
-	}
-	// What Compute needs to check the ask against the bill (billedOneHour, #2136), and to end the
-	// request again if overruleSibling fires.
+	// h.rec.End parses forwarded (re-hashing only when it differs from client, the same rule),
+	// adds ops, enters the sibling store for EntryFacts.SharedWarm (the prefix another thread of
+	// the session kept warm; the ping did not keep it alive, so the rescue leaves it out,
+	// accountant R54, #2138; want is facts.PingWindow != "", which p.pinged also keys on), and
+	// ends the library request. It also keeps this request's thread, body, breakpoints, facts and
+	// sibling reference for Price to read later (LowerTTL's tier correction, the SharedWarm
+	// overrule, RatioFor) -- this host no longer tracks any of that by hand (cortex#2245).
+	rec := h.rec.End(req, thread, forwarded, ops, f)
 	p.thread = threadBillingKey{session: meta.Session, thread: thread.ID}
-	p.tiered = f.Lifetime == accountant.LifetimeExact
-	p.asked1h = p.tiered && f.TTL >= time.Hour
-	p.accThread, p.fwdBody, p.fwdBPs, p.facts = thread, fwdBody, fwdBPs, f
-	req.EndRequest(thread, fwdBody, fwdBPs, f)
+	p.accThread, p.fwdBody, p.fwdBPs, p.facts = rec.Thread, rec.Forwarded, rec.Breakpoints, rec.Facts
+	if h.factsHook != nil {
+		h.factsHook(rec.Facts)
+	}
 	h.dirty.Store(true)
 	if h.onEnd != nil {
 		h.onEnd(ops)
 	}
-	p.req = req
+	// finishMu settles the race against compute's own timeout branch (release, below): if compute
+	// already gave up on this request (released), nothing will ever call h.rec.Price or h.rec.Drop
+	// for it again, so this goroutine must drop the Recorder's own open state itself, rather than
+	// publish a req nobody will finish. The common, fast case (compute still waiting on p.done, or
+	// not yet called) takes the lock for one field read and publishes req as before.
+	p.finishMu.Lock()
+	released := p.released
+	if !released {
+		p.req = req
+	}
+	p.finishMu.Unlock()
+	if released {
+		h.rec.Drop(req)
+	}
 }
 
 // Compute prices pctx's request with the usage the response billed, once: a second call returns
@@ -892,13 +908,13 @@ const thinkingRecordedKey = "accounting.thinkingRecorded"
 
 type thinkingRecorded struct{}
 
-// recordThinking stores this response's thinking blocks in h.thinking, keyed by each block's
+// recordThinking stores this response's thinking blocks in h.rec.Thinking, keyed by each block's
 // opaque OpaqueKey, with the response's reasoning tokens split between them by length
 // (accountant.SplitOpaqueTokens). The signatures came off the response in the inference parser
 // (model.InferenceThinking.Opaques); ReasoningTokens is the response's thinking_tokens total. A
 // response with no blocks or no reasoning tokens records nothing. Latched per pctx.
 func (h *Host) recordThinking(pctx *pipeline.Context) {
-	if h == nil || h.thinking == nil {
+	if h == nil || h.rec == nil {
 		return
 	}
 	inf := pctx.Extensions.Inference
@@ -909,7 +925,7 @@ func (h *Host) recordThinking(pctx *pipeline.Context) {
 		return
 	}
 	pipeline.SetState(pctx, thinkingRecordedKey, &thinkingRecorded{})
-	h.thinking.Record(thinkcount.Response{
+	h.rec.RecordThinking(thinkcount.Response{
 		Opaques: inf.ResponseThinking.Opaques, Tokens: inf.ReasoningTokens, HasTokens: true,
 	})
 }
@@ -936,12 +952,6 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	// threadtiming.go.
 	h.recordRequestTiming(p, pctx)
 
-	in := skip.Input{Status: pctx.StatusCode, Rounds: 1 + len(pctx.ResendReasons()), SessionID: pctx.SessionID,
-		UnplacedDeferral: p.unplaced}
-	if why := skip.Reason(in); why != "" {
-		h.release(p, why)
-		return accountant.Result{}, false
-	}
 	wait := h.computeWait
 	if wait <= 0 {
 		wait = computeWait
@@ -956,14 +966,17 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		h.release(p, "timeout")
 		return accountant.Result{}, false
 	}
-	in.ServerHeldHistory = p.serverHeld
-	if why := skip.Reason(in); why != "" {
-		h.release(p, why)
+	// Server-held history is a fact of the request's shape, known before the response, decided
+	// upstream of Price (its own gate does not test it -- "moot here", accountant/host/record's
+	// Price doc comment: by the time Price runs, a session exists and server-held history was
+	// already decided).
+	if p.serverHeld {
+		h.release(p, skip.ReasonServerHeldHistory)
 		return accountant.Result{}, false
 	}
 	inf := pctx.Extensions.Inference
 	if p.req == nil || inf == nil {
-		h.release(p, "no_record")
+		h.release(p, skip.ReasonNoRecord)
 		return accountant.Result{}, false
 	}
 	// COUNTS NO REQUEST COULD HAVE REPORTED are refused, as settle refuses them: a negative or
@@ -983,66 +996,176 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	if h.usageHook != nil {
 		h.usageHook(usage)
 	}
-	// This request's own usage can disprove the shared-warm credit it was given: it reads
-	// overruleSibling's own doc comment. It must run before billedOneHour's LowerTTL below: a
-	// second EndRequest (which overruleSibling may make) takes a fresh copy of the thread's
-	// state, so a lowering made before it would be lost (context-guru#1603).
-	h.overruleSibling(p, usage)
-	// THE BILLED TIER, NOT THE ASKED ONE. providerfacts.For set the TTL from the marks before the
-	// response, so a 1h ask that a gateway billed as 5m still reads 1h. The library would then
-	// judge the next requests by a 1h entry (cortex-wiring.md W6.6, accountant#56). LowerTTL
-	// must run before Compute, and only for a downgrade the bill proves.
-	// billedOneHour runs for every exact-lifetime request, so the thread learns the tier of
-	// each write, also a write that asked 5m.
+	noResult := ""
+	if p.unplaced {
+		noResult = skip.ReasonDeferralUnplaced
+	}
 	lowered := false
-	if p.tiered {
-		oneHour := h.billedOneHour(p.thread, p.asked1h, usage.CacheWrite, usage.CacheWrite1h)
-		if p.asked1h && !oneHour {
-			p.req.LowerTTL(5 * time.Minute)
-			lowered = true
-		}
+	in := record.PriceIn{
+		Status:   pctx.StatusCode,
+		Rounds:   1 + len(pctx.ResendReasons()),
+		NoResult: noResult,
+		Usage: record.Usage{
+			FreshInput: int64(usage.Input), CacheRead: int64(usage.CacheRead),
+			CacheWrite: int64(usage.CacheWrite), CacheWrite1h: int64(usage.CacheWrite1h),
+		},
+		// BeforeCompute runs once, just before the library prices the request and only when it
+		// will (accountant/host/record.PriceIn's own doc comment): the rejected-status Forget
+		// rollback and the SharedWarm overrule (this request's own usage disproving a sibling
+		// credit, context-guru#1603) both already ran, automatically, by the time this runs.
+		//
+		// THE BILLED TIER, NOT THE ASKED ONE. providerfacts.For set the TTL from the marks before
+		// the response, so a 1h ask that a gateway billed as 5m still reads 1h. The library would
+		// then judge the next requests by a 1h entry (cortex-wiring.md W6.6, accountant#56).
+		// h.rec.LowerTTL must run here, before Compute, and only lowers the TTL for a downgrade
+		// the bill proves; with Recorder.TrackRequests on it also lowers the sibling store's own
+		// 1-hour breakpoints itself (context-guru#1603) -- this host no longer tracks the tier
+		// bit or the sibling reference by hand for that.
+		//
+		// KNOWN GAP (rossoctl/accountant#234, accepted for cortex#2556): unlike the deleted
+		// billedOneHour, which taught the tier store the tier of every exact-lifetime write, also
+		// one that asked 5m, h.rec.LowerTTL's own BilledTTL only teaches the tier store a WRITE's
+		// tier when that write asked 1h -- a write that asks 5m never updates the remembered tier.
+		// A thread whose last write asked 5m still reads its earlier, now-stale 1h entry on a
+		// later read-only turn. See TestHost_5mWriteDoesNotLowerTheRememberedTier.
+		BeforeCompute: func() {
+			key := record.PingKey(p.thread.session, p.thread.thread)
+			before := p.facts.TTL
+			p.facts = h.rec.LowerTTL(p.req, key, p.facts, int64(usage.CacheWrite), int64(usage.CacheWrite1h))
+			lowered = p.facts.TTL != before
+			if h.computeHook != nil {
+				h.computeHook()
+			}
+		},
+		// AfterCompute runs once with the result, right after the library priced the request
+		// (accountant/host/record.PriceIn's own doc comment): the request's ping facts are spent,
+		// and the rescue counter sees this request, only after it returns.
+		//
+		// Recovers its own panic, rather than let one reach priceSafe's outer recover: Price calls
+		// in.Pings.Drop and NoteRescueFactsMissing right after AfterCompute returns, in the same
+		// stack frame (recorder.go v0.22.0), so a panic that unwound past AfterCompute would also
+		// skip those -- leaving this thread's ping facts unspent for the next request to read again,
+		// even though Compute already priced and advanced the thread's state for this one (cortex
+		// #2556 round 2 review). Swallowing it here lets Price's own cleanup still run; the request
+		// is still priced (out.Priced/out.Result were already set before AfterCompute ran), only
+		// this one result's own booking (observe, the TTL-downgrade counter) may be incomplete.
+		AfterCompute: func(res accountant.Result) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("accounting: AfterCompute panicked; the request is still priced, but "+
+						"this result's own booking may be incomplete", "phase", "AfterCompute",
+						"panic", r, "request", p.meta.RequestID, "session", p.meta.Session)
+				}
+			}()
+			// The request ratio this result priced with, latched on the handle for the host to
+			// keep for the thread's next turn (RequestRatioOf; lifecycle.Fin.RatioTokens/RatioBytes;
+			// cortex#2280 item 5). Under computeMu, which this call holds. ratioText gives 0, 0
+			// when the ratio is not usable, and RequestRatioOf then reports none so the host keeps
+			// its last good ratio.
+			p.ratioTokens, p.ratioBytes = ratioText(res)
+			endpoint := pctx.Host
+			if _, redirected, ok := pctx.RedirectTarget(); ok {
+				endpoint = redirected
+			}
+			promptTotal := pricing.UsageFromInference(inf).PromptTotal()
+			// accountant v0.11.0+ measures the size bound itself, from the client messages
+			// (Result.MessageTokens, design §6.7): no host size. A host size here compared ratio
+			// tokens against a different, byte-uniform measure, so removed text denser than the
+			// request's average (hex, code) could fail an honest request as implausible_size
+			// (cortex#2159, accountant#126).
+			p.withheld = accountant.Withhold(res)
+			if p.withheld != "" {
+				slog.Warn("accounting: the accountant's figure failed a gate; the request books no saving",
+					"reason", p.withheld, "request", p.meta.RequestID, "session", p.meta.Session)
+			}
+			h.observe(p.meta, usage, inf.OutputTokens, res, endpoint, promptTotal, p.firstOnThread)
+			if lowered {
+				h.countTTLDowngrade(p.meta.Model)
+			}
+		},
+		Session: p.thread.session, Thread: p.thread.thread,
+		// KaPings stays 0: this host does not yet count keep-alive pings sent in the gap a
+		// request ended (accountant/host/record's own rescue-missing counter, RescueFactsMissing)
+		// -- a future enhancement, not part of this swap. The zero value only means the counter
+		// never increments; it changes no priced figure (PriceIn.KaPings's own doc comment).
+		PingWindow: p.pingWindow,
+		Pings:      h.pings,
 	}
-	if lowered {
-		// The sibling store holds this request's own 1-hour breakpoints too: they live 5 minutes,
-		// like the request's own entry, so a sibling reading them after this point gets the same
-		// tier the gateway actually billed (context-guru#1603).
-		h.siblings.LowerOneHour(p.siblingRef)
-	}
-	p.result, p.ok = h.computeSafe(p.req, usage)
+	out := h.priceSafe(p.req, in)
 	h.dirty.Store(true)
 	p.req = nil
-	if p.ok && p.pinged {
-		h.dropPing(p.ping.session, p.ping.thread, p.pingWindow)
-	}
-	if p.ok {
-		// The request ratio this result priced with, latched on the handle for the host to keep for
-		// the thread's next turn (RequestRatioOf; lifecycle.Fin.RatioTokens/RatioBytes; cortex#2280
-		// item 5). Under computeMu, which this call holds. ratioText gives 0, 0 when the ratio is
-		// not usable, and RequestRatioOf then reports none so the host keeps its last good ratio.
-		p.ratioTokens, p.ratioBytes = ratioText(p.result)
-		// Once per request: Compute is latched above. Priced at the endpoint and prompt total
-		// Host.Savings prices the ledger's figure at, so the two agree.
-		endpoint := pctx.Host
-		if _, redirected, ok := pctx.RedirectTarget(); ok {
-			endpoint = redirected
+	p.result, p.ok = out.Result, out.Priced
+	if !out.Priced {
+		// out.NoResult is "" for the multi-round gate (accountant/host/record's gate leaves Price's
+		// own reason unchanged there, and names it a later host step's job -- Price's own doc
+		// comment: "a later host step names the round count"). Base logged upstream_rounds=N for
+		// this case; name it the same way here rather than log an empty reason.
+		reason := out.NoResult
+		if reason == "" {
+			reason = fmt.Sprintf("upstream_rounds=%d", in.Rounds)
 		}
-		promptTotal := pricing.UsageFromInference(inf).PromptTotal()
-		// accountant v0.11.0+ measures the size bound itself, from the client messages
-		// (Result.MessageTokens, design §6.7): no host size. A host size here compared ratio
-		// tokens against a different, byte-uniform measure, so removed text denser than the
-		// request's average (hex, code) could fail an honest request as implausible_size
-		// (cortex#2159, accountant#126).
-		p.withheld = accountant.Withhold(p.result)
-		if p.withheld != "" {
-			slog.Warn("accounting: the accountant's figure failed a gate; the request books no saving",
-				"reason", p.withheld, "request", p.meta.RequestID, "session", p.meta.Session)
-		}
-		h.observe(p.meta, usage, inf.OutputTokens, p.result, endpoint, promptTotal, p.firstOnThread)
-		if lowered {
-			h.countTTLDowngrade(p.meta.Model)
-		}
+		h.release(p, reason)
 	}
 	return p.result, p.ok
+}
+
+// priceSafe is h.rec.Price under a recover. h.rec.Price's own ComputeSafe already recovers a
+// panic from the library's Compute call itself (accountant/host/record.Recorder.ComputeSafe,
+// reported as record.ReasonComputePanicked); this recovers one from this host's OWN code that
+// Price calls into -- BeforeCompute (h.rec.LowerTTL, computeHook) and AfterCompute (h.observe,
+// accountant.Withhold, ratioText, h.countTTLDowngrade) -- so a bug in either still fails open, the
+// same guarantee this host's own deleted computeSafe gave computeHook. The library keeps its own
+// state consistent either way: Price's open-state cleanup is a func-level defer, so it still runs
+// while a panic from BeforeCompute unwinds through Price's stack frame, before this recover ever
+// sees it.
+//
+// A panic caught here is reported with the same record.ReasonComputePanicked as a genuine
+// library-internal panic (callers already branch on that exact value), but the phase local below
+// lets the slog.Error line say which side actually panicked, so an on-call engineer is not misled
+// into chasing a library bug when the panic was really in this host's own code.
+//
+// phase is set on entry to AND exit from both closures, not just entry, so every stretch of code
+// that can run between them gets its own, distinct label (cortex#2556 round-2 review):
+//
+//   - "library (pre-BeforeCompute)": Price's own code before it calls BeforeCompute at all --
+//     overruleSibling, gate -- never this host's code. The library's own Compute call itself is
+//     NOT part of this phase, or any phase here: a panic there is already recovered inside
+//     Recorder.ComputeSafe, reported as its own "accountant: Compute panicked" line, and never
+//     reaches this recover.
+//   - "BeforeCompute": this host's own h.rec.LowerTTL call and computeHook.
+//   - "library": Price's own code between BeforeCompute returning and AfterCompute starting --
+//     today, none, but labeled for whatever Price grows there.
+//   - "AfterCompute": this host's own AfterCompute closure (h.observe, accountant.Withhold,
+//     ratioText, h.countTTLDowngrade). That closure now recovers its own panic (see its own doc
+//     comment), so in practice no panic should reach this recover while phase reads "AfterCompute"
+//     -- the label stays for the rare case a panic occurs between entering AfterCompute and its
+//     own deferred recover taking effect.
+//   - "library (post-AfterCompute)": Price's own code after AfterCompute returns -- in.Pings.Drop,
+//     NoteRescueFactsMissing.
+func (h *Host) priceSafe(req *accountant.Request, in record.PriceIn) (out record.PriceOut) {
+	phase := "library (pre-BeforeCompute)"
+	if before := in.BeforeCompute; before != nil {
+		in.BeforeCompute = func() {
+			phase = "BeforeCompute"
+			before()
+			phase = "library"
+		}
+	}
+	if after := in.AfterCompute; after != nil {
+		in.AfterCompute = func(res accountant.Result) {
+			phase = "AfterCompute"
+			after(res)
+			phase = "library (post-AfterCompute)"
+		}
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("accounting: Compute panicked; the request is recorded with no saving",
+				"phase", phase, "panic", r)
+			out = record.PriceOut{NoResult: record.ReasonComputePanicked}
+		}
+	}()
+	return h.rec.Price(req, in)
 }
 
 // billedKey is the pctx state key bill latches on. Compute's own latch is on the pending handle,
@@ -1120,6 +1243,12 @@ func (h *Host) withheld(pctx *pipeline.Context) string {
 
 // release marks a request's handle released: Compute will not run for it. Callers hold
 // p.computeMu.
+//
+// It does not forget the request's own sibling entry for a rejected status itself: with
+// Recorder.TrackRequests on, h.rec.Price does that rollback internally, before it ever returns,
+// for every request that reaches Price (accountant/host/record.Recorder.Price's own doc comment;
+// cortex#2245). release's own h.rec.Drop call below covers every path that releases a handle
+// WITHOUT ever reaching Price, which Price's internal rollback cannot run for.
 func (h *Host) release(p *pending, why string) {
 	// Only the handle goes: the record's goroutine may still be running, and it ends on its own.
 	// Once it has, nothing references the library record.
@@ -1128,93 +1257,21 @@ func (h *Host) release(p *pending, why string) {
 	// delete from a concurrent caller's skip path would be a map read racing a map write — a fatal
 	// error in Go, not just a -race report. The handle stays in the map; the
 	// computed latch (set before any release) answers every later call with "no figure".
+	//
+	// finishMu (not computeMu, which this call already holds) settles the race against end's own
+	// goroutine. On a timeout release, end has usually not finished yet, so p.req is still nil here
+	// -- h.rec.Drop(nil) is then a no-op, and it is end's own finishMu-guarded check, not this call,
+	// that drops the Recorder's state once End finishes late (see end's own comment). On every other
+	// release path (server-held history, no record, implausible usage, a NoResult Price itself
+	// gave), end already ran before compute reached this point, so p.req is whatever end published
+	// -- h.rec.Drop(p.req) here removes any Recorder.TrackRequests state End kept open for it, which
+	// Price would otherwise have been the only other call to remove (cortex#2556 round 2's
+	// "never computed"/"usage_implausible" OpenRequests leak). Nil-safe either way.
+	p.finishMu.Lock()
 	p.released = true
-	if why == "rejected_status" {
-		// A rejected response wrote nothing: it is no sibling (context-guru#1603). The record's
-		// goroutine (h.end) may still be running: siblingRef is one of the fields it writes
-		// before it closes p.done (pending's own doc comment), so this reads it only when that
-		// goroutine has already closed p.done. It normally has: h.end is a parse and two hashes,
-		// not an upstream call, so it finishes in milliseconds, long before a response (rejected
-		// or not) can return. On the rare chance it has not, this leaves the entry as it is
-		// rather than wait: release must not add a wait of its own (its own doc comment above).
-		select {
-		case <-p.done:
-			h.siblings.Forget(p.siblingRef)
-			h.dirty.Store(true) // the next periodic save persists the correction (review finding)
-		default:
-		}
-	}
+	p.finishMu.Unlock()
+	h.rec.Drop(p.req)
 	slog.Debug("accounting: no figure for this request", "reason", why)
-}
-
-// sharedWriteMargin is the allowance for the byte-to-token estimate of a shared prefix, as a
-// divisor: see overruleSibling.
-const sharedWriteMargin = 16
-
-// overruleSibling reverses a SharedWarm credit that this request's own usage disproves
-// (context-guru#1603). p.facts.SharedWarm says a sibling kept a prefix of p.fwdBody warm (sibling.go,
-// Host.siblings.enter), and the library takes that prefix off the ping rescue. If the response
-// shows that the request WROTE part of that prefix, it read less of it than the prefix holds, the
-// sibling's write was not readable to it (the two started almost together) and the request paid for
-// the prefix itself. Then the sibling credits nothing: SharedWarm is cleared and the library gets
-// the request again with the same thread, body, breakpoints and facts otherwise unchanged.
-// EndRequest takes a new copy of the thread's state, which is the state as of this call.
-func (h *Host) overruleSibling(p *pending, usage accountant.Usage) {
-	w := p.facts.SharedWarm
-	if w == nil || usage.CacheWrite <= 0 {
-		return
-	}
-	billed := usage.Input + usage.CacheRead + usage.CacheWrite
-	if billed <= 0 {
-		return
-	}
-	ratio := accountant.NewRatio(billed, p.fwdBody)
-	if !ratio.InRange() {
-		return
-	}
-	var idx int
-	switch w.Section {
-	case accountant.SectionTools:
-		idx = 0
-	case accountant.SectionSystem:
-		idx = 1
-	case accountant.SectionMessages:
-		idx = 2
-	default:
-		return
-	}
-	last := p.fwdBody.Start[idx] + w.Index
-	if w.Index < 0 || last >= len(p.fwdBody.Pos) {
-		return
-	}
-	// text leaves out the media and the opaque bytes, so shared is below the billed tokens of the
-	// prefix. That biases the overrule to "keep the credit" (the safe direction).
-	text := 0
-	for _, pos := range p.fwdBody.Pos[:last+1] {
-		text += int(pos.Bytes - pos.Media - pos.Opaque)
-	}
-	shared := ratio.Tokens(text)
-	// On a small prefix, shared/16 can be smaller than one 128-token read step, so a warm read
-	// short by one step can be judged a miss. The over-credit is then bounded by one read step.
-	if usage.CacheRead >= shared-shared/sharedWriteMargin {
-		return
-	}
-	p.facts.SharedWarm = nil
-	p.req.EndRequest(p.accThread, p.fwdBody, p.fwdBPs, p.facts)
-}
-
-// computeSafe is the library's Compute under a recover, as the library asks a host to wrap it.
-func (h *Host) computeSafe(req *accountant.Request, u accountant.Usage) (res accountant.Result, ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			slog.Error("accounting: Compute panicked; the request is recorded with no saving", "panic", r)
-			res, ok = accountant.Result{}, false
-		}
-	}()
-	if h.computeHook != nil {
-		h.computeHook()
-	}
-	return req.Compute(u), true
 }
 
 // modelChangePrefix starts the ChangeID of every modelChangeOp, so missCause can tell a break a

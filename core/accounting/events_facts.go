@@ -54,6 +54,15 @@ func (h *Host) EventRequestFacts(pctx *pipeline.Context) (facts RequestFacts, re
 		facts.Thread = p.accThread
 		facts.Forwarded = p.fwdBody
 		facts.ForwardBP = p.fwdBPs
+		// KNOWN GAP (rossoctl/accountant#235, accepted for cortex#2556): p.facts is
+		// this host's own copy from Recorder.End's EndRecord.Facts, taken before h.Compute (above)
+		// called Price. If this request's own usage disproved a sibling's SharedWarm credit, Price
+		// corrected that on the library's OWN internal copy (overruleSibling, requeststate.go), but
+		// has no way to return the correction: PriceOut is {Result, Priced, NoResult} only. So
+		// facts.Facts.SharedWarm can still read the pre-correction credit here, and a
+		// cache.shared_warm.* event can report a credit Price itself decided this request disproved
+		// and did not price. Pricing and the library request are correct either way -- only this
+		// event attribute can be stale. See rossoctl/accountant#235.
 		facts.Facts = p.facts
 	default:
 	}
