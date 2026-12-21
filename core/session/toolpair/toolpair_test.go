@@ -372,3 +372,126 @@ func TestCommonPrefix(t *testing.T) {
 		}
 	}
 }
+
+// TestParentsFromTheNamedAgentID is the strong match: an Agent call's result says which subagent
+// it started, so the link needs no guessing.
+func TestParentsFromTheNamedAgentID(t *testing.T) {
+	var r rec
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "a1", Name: "Agent"})
+	r.turn("", 2, 1, []model.InferenceMessage{user("go")},
+		[]model.InferenceToolResult{result("a1", "agentId: kid7")}, "end_turn")
+	r.turn("kid7", 3, 1, []model.InferenceMessage{user("work")}, nil, "end_turn")
+
+	res := Calls(r.events, Options{})
+	if got := res.Parents["kid7"]; got != MainAgent {
+		t.Errorf("Parents[kid7] = %q, want %q", got, MainAgent)
+	}
+	if got := res.SpawnTool["kid7"]; got != "a1" {
+		t.Errorf("SpawnTool[kid7] = %q, want a1", got)
+	}
+	if _, ok := res.FirstSeen["kid7"]; !ok {
+		t.Error("FirstSeen has no kid7")
+	}
+	if _, ok := res.Parents[MainAgent]; ok {
+		t.Error("Parents names the main agent, which has no parent")
+	}
+}
+
+// TestParentsFallBackToAskingOrder: a fork's result names no agent ("Fork started"), so the
+// child takes its parent's earliest unmatched Agent call that began before the child did.
+func TestParentsFallBackToAskingOrder(t *testing.T) {
+	var r rec
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "a1", Name: "Agent"})
+	r.turn("fork9", 2, 1, []model.InferenceMessage{user("work")}, nil, "end_turn")
+
+	res := Calls(r.events, Options{})
+	if got := res.Parents["fork9"]; got != MainAgent {
+		t.Errorf("Parents[fork9] = %q, want %q", got, MainAgent)
+	}
+	if got := res.SpawnTool["fork9"]; got != "a1" {
+		t.Errorf("SpawnTool[fork9] = %q, want a1: the only candidate that began before it", got)
+	}
+}
+
+// TestParentsUseSeqOrderNotWallClock is the regression on the one place this logic was NOT a
+// line-for-line move out of core/session/timeline.
+//
+// The old code decided parentage while ranging over agents in the order their first request was
+// WALKED, which is seq order. An early version of linkParents sorted by SessionEvent.At instead,
+// which is not the same: At is the listener's time.Now() when it builds the row and Seq is
+// stamped later at append, so two subagents racing their first request can arrive in either
+// relation. Both go through the asking-order fallback, and the fallback CONSUMES candidates, so
+// whichever is decided first takes the earlier spawn.
+//
+// Here "late" is appended first (lower seq) but carries the LATER At. Seq order must win.
+//
+// Mutation check: sort the ids by firstSeen in linkParents and this flips.
+func TestParentsUseSeqOrderNotWallClock(t *testing.T) {
+	var r rec
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "a1", Name: "Agent"},
+		model.InferenceToolCall{ID: "a2", Name: "Agent"})
+	// Neither result ever arrives, so neither spawn names its child: both fall back.
+	r.turn("late", 9, 1, []model.InferenceMessage{user("work")}, nil, "end_turn")
+	r.turn("early", 4, 1, []model.InferenceMessage{user("work")}, nil, "end_turn")
+
+	res := Calls(r.events, Options{})
+	if got := res.SpawnTool["late"]; got != "a1" {
+		t.Errorf("SpawnTool[late] = %q, want a1: it was walked first, whatever its At", got)
+	}
+	if got := res.SpawnTool["early"]; got != "a2" {
+		t.Errorf("SpawnTool[early] = %q, want a2: walked second, so it takes the later spawn", got)
+	}
+}
+
+// TestParentsPreferTheNamedIDOverTheHeader: a result that names its child wins over the client's
+// X-Claude-Code-Parent-Agent-Id, because it names the agent that actually made the call — and
+// SpawnTool has to agree with whatever Parents says.
+func TestParentsPreferTheNamedIDOverTheHeader(t *testing.T) {
+	var r rec
+	r.turn("mid", 0, 1, []model.InferenceMessage{user("go")}, nil, "tool_use",
+		model.InferenceToolCall{ID: "a1", Name: "Agent"})
+	r.turn("mid", 2, 1, []model.InferenceMessage{user("go")},
+		[]model.InferenceToolResult{result("a1", "agentId: deep")}, "end_turn")
+	// The client says the main agent is the parent; the result says "mid" started it.
+	r.add(model.SessionEvent{At: at(3), Phase: model.SessionRequest, RequestID: "reqz", Subagent: "deep",
+		ParentSubagent: MainAgent,
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleSubagent, Tools: manifest,
+			Messages: []model.InferenceMessage{user("work")}, Stream: true}})
+	r.add(model.SessionEvent{At: at(4), Phase: model.SessionResponse, RequestID: "reqz", Subagent: "deep",
+		StatusCode: 200, Duration: time.Second,
+		Inference: &model.InferenceExtension{FinishReason: "end_turn"}})
+
+	res := Calls(r.events, Options{})
+	if got := res.Parents["deep"]; got != "mid" {
+		t.Errorf("Parents[deep] = %q, want mid: the call's own result names its spawner", got)
+	}
+	if got := res.SpawnTool["deep"]; got != "a1" {
+		t.Errorf("SpawnTool[deep] = %q, want a1", got)
+	}
+}
+
+// TestParentsFromTheHeaderWhenNoSpawnMatches: with no Agent call to attribute, the client's
+// header is the answer and SpawnTool stays empty — a missing entry there means "no call could be
+// attributed", not "no parent".
+func TestParentsFromTheHeaderWhenNoSpawnMatches(t *testing.T) {
+	var r rec
+	r.turn("", 0, 1, []model.InferenceMessage{user("go")}, nil, "end_turn")
+	r.add(model.SessionEvent{At: at(2), Phase: model.SessionRequest, RequestID: "reqz", Subagent: "orphan",
+		ParentSubagent: "ghost",
+		Inference: &model.InferenceExtension{AgentRole: model.AgentRoleSubagent, Tools: manifest,
+			Messages: []model.InferenceMessage{user("work")}, Stream: true}})
+	r.add(model.SessionEvent{At: at(3), Phase: model.SessionResponse, RequestID: "reqz", Subagent: "orphan",
+		StatusCode: 200, Duration: time.Second,
+		Inference: &model.InferenceExtension{FinishReason: "end_turn"}})
+
+	res := Calls(r.events, Options{})
+	if got := res.Parents["orphan"]; got != "ghost" {
+		t.Errorf("Parents[orphan] = %q, want ghost", got)
+	}
+	if got, ok := res.SpawnTool["orphan"]; ok {
+		t.Errorf("SpawnTool[orphan] = %q, want absent: no Agent call to attribute", got)
+	}
+}

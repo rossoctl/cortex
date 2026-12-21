@@ -2,7 +2,6 @@ package timeline
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -11,17 +10,6 @@ import (
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/session/toolpair"
 )
-
-// spawnedIDRe reads the subagent id out of an Agent call's result ("agentId: …"), which is how
-// a spawned subagent is linked to the call that started it.
-//
-// THE ONLY MARKER PATTERN LEFT HERE. The agent-message, task-notification, background-job and
-// TaskStop patterns moved to core/session/toolpair with the scan that uses them. They are NOT
-// duplicated back: Go does not report an unused package-level var, so a copy here would compile,
-// pass vet, read as live beside this one — and silently do nothing when someone widened it,
-// because the pattern that runs is in the other package. Same for the progress and recap prompt
-// literals, which are matched against live traffic and change when Claude Code rewords them.
-var spawnedIDRe = regexp.MustCompile(`agentId: ([A-Za-z0-9_-]+)`)
 
 // failedFinish are the finish reasons of a reply that did not complete: none at all, a refusal
 // (Anthropic "refusal", OpenAI chat "content_filter"), and a Responses API status of "failed" or
@@ -37,15 +25,18 @@ type call struct {
 	agent     string
 }
 
-// spawn is an Agent tool call, waiting to be matched to the subagent it started.
+// spawn is what an Agent or Task call contributes to the ROW of the subagent it started: a
+// label, a type and the span whose start dates the spawn.
+//
+// WHO STARTED WHOM IS NOT HERE. core/session/toolpair decides that — it reads the client's
+// parent header and the "agentId: …" marker, and matches the rest by asking order — and returns
+// the answer as Result.Parents beside Result.SpawnTool. This struct is looked up BY that
+// answer's tool-use id. Re-deriving the match here is what would let a row's parent and its
+// spawnTool disagree.
 type spawn struct {
-	tool    *Tool
-	by      string // agent that made the call
-	turnAt  time.Time
-	desc    string
-	typ     string
-	childID string // from the tool's result ("agentId: …"), when the result names it
-	matched bool
+	tool *Tool
+	desc string
+	typ  string
 }
 
 // toolArgs are the arguments a preview or an agent label can come from. Decoding into a struct
@@ -102,7 +93,10 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 	// the same events, in core/session/toolpair — shared with the export, which needs the same
 	// pairing and the same five closing cases. Everything below is what only a timeline wants:
 	// turns, the agent tree, and the spans' previews.
-	paired := toolpair.Calls(events, toolpair.Options{Returns: true, Arguments: true, AgentResults: true})
+	// NO AgentResults: the agent id it was read for is now extracted inside the pairing, which
+	// returns the id alone (Result.SpawnTool). Asking for it again would copy the text of every
+	// Agent and Task result out of that package for nobody to read.
+	paired := toolpair.Calls(events, toolpair.Options{Returns: true, Arguments: true})
 	if len(paired.Turns) == 0 {
 		return
 	}
@@ -120,7 +114,7 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 	for _, r := range paired.Returns {
 		t.Returns = append(t.Returns, Return{Agent: r.Agent, Into: r.Into, At: r.At, Seq: r.Seq})
 	}
-	var spawns []*spawn
+	spawns := map[string]*spawn{} // tool-use id → what that Agent/Task call gives its child's row
 	// EXACT CAPACITY, AND A SPAWN HOLDS A POINTER INTO THIS SLICE. One Tool per paired call, so
 	// the append below never reallocates and the &t.Tools[…] a spawn keeps stays valid until
 	// linkAgents has consumed it. Growing this slice later, or appending to it anywhere else in
@@ -147,11 +141,17 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 			Preview: preview(k.Name, a), Error: k.IsError, Lost: lost, Seq: k.CallSeq,
 		})
 		if k.Name == "Agent" || k.Name == "Task" {
-			sp := &spawn{by: k.Agent, turnAt: k.AskedAt, desc: a.Description, typ: a.SubagentType, tool: &t.Tools[len(t.Tools)-1]}
-			if m := spawnedIDRe.FindStringSubmatch(paired.AgentResults[k.ToolUseID]); m != nil {
-				sp.childID = m[1]
+			// KEYED BY TOOL-USE ID, NOT MATCHED HERE. toolpair decided which spawn started which
+			// subagent (Result.Parents and Result.SpawnTool); this only remembers what a ROW
+			// needs from the call, to be looked up once that answer is in.
+			//
+			// FIRST ONE WINS, matching toolpair's own choice for a repeated id. Replayed or
+			// merged traffic can carry the same Agent tool-use id in two responses, and the
+			// pairing keeps the earlier spawn — so keeping the later one here would label the
+			// child from one call and date it from another.
+			if _, dup := spawns[k.ToolUseID]; !dup {
+				spawns[k.ToolUseID] = &spawn{desc: a.Description, typ: a.SubagentType, tool: &t.Tools[len(t.Tools)-1]}
 			}
-			spawns = append(spawns, sp)
 		}
 	}
 
@@ -234,7 +234,7 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 	for id, st := range agents {
 		first[id] = st.first
 	}
-	t.Agents = linkAgents(order, first, calls, spawns, t.Returns)
+	t.Agents = linkAgents(order, first, calls, spawns, paired.Parents, paired.SpawnTool, t.Returns)
 
 	// A marker can name an agent the session never recorded: one from another session quoted
 	// into this one, or a subagent whose every request was a side call.
@@ -246,26 +246,19 @@ func buildAgents(t *Timeline, events []model.SessionEvent) {
 	buildPrompts(t, mains)
 }
 
-// linkAgents builds the agent tree. A subagent is linked to the Agent call that started it by
-// the id the call's result names; a fork's result names none ("Fork started"), so a fork takes
-// the earliest unmatched call from its parent whose turn began before the fork's first request.
-// Matching on the turn's start, not the tool's, is deliberate: the fork's first request often
-// precedes the end of the response that spawned it.
-func linkAgents(order []string, first map[string]time.Time, calls []call, spawns []*spawn, returns []Return) []Agent {
-	parentHint := map[string]string{}
+// linkAgents builds the agent tree from the parentage core/session/toolpair already decided.
+//
+// WHAT THIS NO LONGER DOES. Which agent started which subagent, and which Agent/Task call did
+// it, come in as parents and spawnTool — the pairing reads the client's parent header and the
+// "agentId: …" the call's result names, and matches the rest by asking order (a fork's result
+// names no id, so it takes the earliest unmatched call of its parent that began before the
+// fork's first request). Everything left here is presentation: a row's label, its type, when it
+// was spawned and when it handed back.
+func linkAgents(order []string, first map[string]time.Time, calls []call, spawns map[string]*spawn, parents, spawnTool map[string]string, returns []Return) []Agent {
 	subtask := map[string]bool{}
 	for _, c := range calls {
-		if c.req.ParentSubagent != "" && parentHint[c.agent] == "" {
-			parentHint[c.agent] = c.req.ParentSubagent
-		}
 		if c.req.SubagentKind == model.SubagentKindSubtask {
 			subtask[c.agent] = true
-		}
-	}
-	byChild := map[string]*spawn{}
-	for _, sp := range spawns {
-		if sp.childID != "" && byChild[sp.childID] == nil {
-			byChild[sp.childID], sp.matched = sp, true
 		}
 	}
 
@@ -282,25 +275,18 @@ func linkAgents(order []string, first map[string]time.Time, calls []call, spawns
 			out = append(out, a)
 			continue
 		}
-		parent := parentHint[id]
-		if parent == "" {
-			parent = MainAgent
-		}
-		sp := byChild[id]
-		if sp == nil {
-			for _, cand := range spawns {
-				if !cand.matched && cand.by == parent && !cand.turnAt.After(first[id]) {
-					sp, cand.matched = cand, true
-					break
-				}
-			}
-		}
+		// Always set: order comes from the same calls the pairing walked, and Parents holds every
+		// agent it saw, defaulting to MainAgent. No local default, so the two cannot disagree
+		// about what "no parent found" means.
+		parent := parents[id]
+		sp := spawns[spawnTool[id]]
 		a.Label = "subagent " + shortID(id)
 		if subtask[id] {
 			a.Label, a.Type = "subtask "+shortID(id), model.SubagentKindSubtask
 		}
 		if sp != nil {
-			parent = sp.by
+			// No parent override here: parents[id] already came from this same spawn, which is
+			// the point of the two maps being decided together.
 			a.SpawnTool, a.Type = sp.tool.ID, sp.typ
 			if sp.desc != "" {
 				a.Label = sp.desc
