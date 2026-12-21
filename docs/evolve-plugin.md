@@ -237,8 +237,9 @@ env -u HTTPS_PROXY uvx --from altk-evolve evolve-mcp --transport sse --port 8201
 - Unset `HTTPS_PROXY` so evolve's own LLM calls do not route through Cortex and get recorded
   as agent traffic.
 - `EVOLVE_OTEL_ENABLED=false` stops evolve exporting telemetry to an absent collector.
-- Start it from a directory with no `evolve.hooks.yaml` or `.env`: evolve reads both from the
-  directory it starts in, and also `~/.config/evolve/hooks.yaml`.
+- Start it from a directory with no `evolve.hooks.yaml` or `.env`, which evolve reads from the
+  directory it starts in. It also reads `${XDG_CONFIG_HOME:-~/.config}/evolve/hooks.yaml` from
+  any directory, so make sure that file does not exist.
 - altk-evolve 1.10.0, the newest release, lacks `include_details` and the
   `environment-grounded` prompt. The plugin then reads guidelines with `list_entities`,
   silently, and learns with evolve's default prompt, warning once per connection. Claude models

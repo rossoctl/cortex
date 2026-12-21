@@ -98,8 +98,9 @@ echo "EVOLVE_SQLITE_PATH=$DEV/evolve.sqlite.db" >> $DEV/evolve.env
   rank guidelines by similarity to the task. The default mode matches the task text
   literally and on this backend returns almost nothing, so the plugin would inject nothing.
 - `EVOLVE_OTEL_ENABLED=false` — stops evolve exporting its own telemetry.
-- Evolve also reads an `evolve.hooks.yaml` and a `.env` from the directory it starts in, and
-  `~/.config/evolve/hooks.yaml`. Start it where neither exists, so the run is predictable.
+- Start evolve from a directory with no `evolve.hooks.yaml` or `.env`, which it reads from the
+  directory it starts in. It also reads `${XDG_CONFIG_HOME:-~/.config}/evolve/hooks.yaml` from
+  any directory, so make sure that file does not exist.
 
 The file holds a key, hence `umask 077`.
 
