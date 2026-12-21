@@ -883,18 +883,21 @@ func TestParseMetricsPushFlag(t *testing.T) {
 }
 
 // Every fresh config says what its push sends and how to stop it, with the restart step of the
-// OS it runs on; one written with the push off says that. A kept config prints nothing, unless
-// --metrics-push was given, which a kept config does not take.
+// OS it runs on; one written with the push off says that. Either way, the fresh config also says
+// events is on: --metrics-push only ever affects metrics_push, not events, which the built-in
+// config turns on unconditionally. A kept config prints nothing, unless --metrics-push was
+// given, which a kept config does not take.
 func TestPrintLocalConfigNotice(t *testing.T) {
 	const path = "/home/u/.cortex/config.yaml"
-	notice := func(wrote, pushOn, set bool, goos string) string {
+	notice := func(wrote, pushOn, set, eventsEnvOff bool, goos string) string {
 		var b bytes.Buffer
-		printLocalConfigNotice(&b, path, wrote, pushOn, set, false, goos)
+		printLocalConfigNotice(&b, path, wrote, pushOn, set, false, eventsEnvOff, goos)
 		return b.String()
 	}
 	for _, goos := range []string{"windows", "linux", "darwin"} {
-		got := notice(true, true, false, goos)
-		for _, want := range append([]string{"Wrote " + path + "."}, config.MetricsPushOnNotice(builtinMetricsPushURL, goos)...) {
+		got := notice(true, true, false, false, goos)
+		for _, want := range append(append([]string{"Wrote " + path + "."}, config.MetricsPushOnNotice(builtinMetricsPushURL, goos)...),
+			config.EventsOnNotice(builtinEventsURL, goos)...) {
 			if !strings.Contains(got, want+"\n") {
 				t.Errorf("%s: the fresh-config notice lacks %q:\n%s", goos, want, got)
 			}
@@ -906,13 +909,17 @@ func TestPrintLocalConfigNotice(t *testing.T) {
 			t.Errorf("%s: the notice does not name cortex service restart:\n%s", goos, got)
 		}
 	}
-	if got := notice(true, false, true, "windows"); !strings.Contains(got, "metrics push off") || strings.Contains(got, config.MetricsPushSendsLine) {
-		t.Errorf("a config written with the push off reads %q", got)
+	if got := notice(true, false, true, false, "windows"); !strings.Contains(got, "metrics push off") || strings.Contains(got, config.MetricsPushSendsLine) ||
+		!strings.Contains(got, config.EventsSendsLine) {
+		t.Errorf("a config written with the push off reads %q, want it to still say events is on", got)
 	}
-	if got := notice(false, true, false, "linux"); got != "" {
+	if got := notice(true, true, false, true, "linux"); !strings.Contains(got, "EVENTS in this environment turns the export off") {
+		t.Errorf("eventsEnvOff printed %q, want the environment line", got)
+	}
+	if got := notice(false, true, false, false, "linux"); got != "" {
 		t.Errorf("a kept config with no --metrics-push printed %q, want nothing", got)
 	}
-	if got := notice(false, false, true, "windows"); !strings.Contains(got, "Kept the existing "+path) || !strings.Contains(got, "applies only to a new config") {
+	if got := notice(false, false, true, false, "windows"); !strings.Contains(got, "Kept the existing "+path) || !strings.Contains(got, "applies only to a new config") {
 		t.Errorf("a kept config with --metrics-push=off reads %q; it must say the flag was not applied", got)
 	}
 }
@@ -929,8 +936,9 @@ func TestPrepareLocalConfig(t *testing.T) {
 		return dir, b.String(), err
 	}
 	if _, out, err := run("", false, noEnv); err != nil || !strings.Contains(out, config.MetricsPushSendsLine) ||
-		!strings.Contains(out, config.MetricsPushRestartLine("windows")) || strings.Contains(out, "METRICS_PUSH in this environment") {
-		t.Errorf("a fresh config printed %q (%v); want the notice, and no environment line", out, err)
+		!strings.Contains(out, config.MetricsPushRestartLine("windows")) || strings.Contains(out, "METRICS_PUSH in this environment") ||
+		!strings.Contains(out, config.EventsSendsLine) || strings.Contains(out, "EVENTS in this environment") {
+		t.Errorf("a fresh config printed %q (%v); want the metrics push and events notices, and no environment line", out, err)
 	}
 	envOff := func(k string) string {
 		if k == "METRICS_PUSH" {
@@ -941,9 +949,18 @@ func TestPrepareLocalConfig(t *testing.T) {
 	if _, out, err := run("", false, envOff); err != nil || !strings.Contains(out, "METRICS_PUSH in this environment turns the push off") {
 		t.Errorf("with METRICS_PUSH=false, a fresh config printed %q (%v); want it to say the environment turns the push off", out, err)
 	}
+	eventsEnvOff := func(k string) string {
+		if k == "EVENTS" {
+			return "false"
+		}
+		return ""
+	}
+	if _, out, err := run("", false, eventsEnvOff); err != nil || !strings.Contains(out, "EVENTS in this environment turns the export off") {
+		t.Errorf("with EVENTS=false, a fresh config printed %q (%v); want it to say the environment turns the export off", out, err)
+	}
 	dir, out, err := run("off", true, noEnv)
-	if err != nil || !strings.Contains(out, "with metrics push off") {
-		t.Fatalf("--metrics-push=off printed %q (%v)", out, err)
+	if err != nil || !strings.Contains(out, "with metrics push off") || !strings.Contains(out, config.EventsSendsLine) {
+		t.Fatalf("--metrics-push=off printed %q (%v), want it to still say events is on", out, err)
 	}
 	if c, err := config.Load(filepath.Join(dir, localConfigName)); err != nil || c.MetricsPush == nil || c.MetricsPush.IsEnabled() {
 		t.Errorf("--metrics-push=off wrote a config with metrics_push %+v (%v); want it off", c, err)

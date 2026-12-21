@@ -49,10 +49,12 @@ var eventsLines = []string{
 }
 
 // eventsSendsLine and eventsStopLine say what the export sends and how to stop
-// it. migrateEvents prints them, and so does agentop setup's config row.
+// it. migrateEvents prints them, and so does agentop setup's config row. They
+// are core/config's, which cortex --local prints too when it writes a fresh
+// config.
 const (
-	eventsSendsLine = "It sends the accountant's structural events: one OTel log record for each request and each keep-alive ping. Every identifier in a record is a keyed hash, not the identifier itself."
-	eventsStopLine  = "To stop it, set events.enabled: false, or EVENTS=false in the proxy's environment."
+	eventsSendsLine = config.EventsSendsLine
+	eventsStopLine  = config.EventsStopLine
 )
 
 // migrateEvents adds the events block to a config that has no events key. It
@@ -128,15 +130,38 @@ func insertEvents(path, src string) (string, error) {
 	for at > 0 && strings.TrimSpace(srcLines[at-1]) == "" {
 		at--
 	}
-	// A YAML document-end marker on its own line: insert before it, not after,
-	// or the block falls outside the document and yaml.Unmarshal silently drops it.
-	if at > 0 && strings.TrimSpace(srcLines[at-1]) == "..." {
-		at--
+	// Look for a YAML document-end marker: insert before it, not after, or the
+	// block falls outside the document and yaml.Unmarshal silently drops it. The
+	// search skips blank and comment-only lines around the marker (an inline
+	// comment on the marker's own line is handled by isDocumentEndMarker), but
+	// only once a marker is actually found -- a config with no marker, trailing
+	// comment or not, keeps today's "after the last non-blank line" behavior.
+	markerAt := at
+	for markerAt > 0 {
+		t := strings.TrimSpace(srcLines[markerAt-1])
+		if t != "" && !strings.HasPrefix(t, "#") {
+			break
+		}
+		markerAt--
+	}
+	if markerAt > 0 && isDocumentEndMarker(srcLines[markerAt-1]) {
+		at = markerAt - 1
 		for at > 0 && strings.TrimSpace(srcLines[at-1]) == "" {
 			at--
 		}
 	}
 	return insertLines(srcLines, at, indented(lines, root.Column-1)), nil
+}
+
+// isDocumentEndMarker reports whether line is a YAML document-end marker: "..."
+// at column zero, with nothing after it but blanks or a "#" comment. A "..."
+// that is indented is block-scalar content, not a marker.
+func isDocumentEndMarker(line string) bool {
+	if !strings.HasPrefix(line, "...") {
+		return false
+	}
+	rest := strings.TrimSpace(line[3:])
+	return rest == "" || strings.HasPrefix(rest, "#")
 }
 
 // yamlSingleQuotedForEvents is s as a YAML single-quoted scalar: in single

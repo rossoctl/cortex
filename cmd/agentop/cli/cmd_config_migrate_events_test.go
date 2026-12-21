@@ -35,6 +35,9 @@ func TestInsertEvents(t *testing.T) {
 		{"empty key", eventsBase + "events:\n", false},
 		{"two-space document indent", eventsIndentDoc(eventsBase), true},
 		{"document-end marker", eventsBase + "...\n", true},
+		{"document-end marker with inline comment", eventsBase + "... # end\n", true},
+		{"document-end marker then a comment line", eventsBase + "...\n# trailing comment\n", true},
+		{"indented ... in a trailing block scalar", eventsBase + "note: |\n  ...\n", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,6 +72,26 @@ func TestInsertEvents(t *testing.T) {
 				t.Errorf("events: is not at column %d:\n%s", col+1, updated)
 			}
 		})
+	}
+}
+
+func TestIsDocumentEndMarker(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{"...", true},
+		{"... ", true},
+		{"... # end", true},
+		{"...# end", true},
+		{"  ...", false}, // indented: block-scalar content, not a marker
+		{"....", false},  // not exactly the marker
+		{"... x", false}, // trailing content that is not a comment
+		{"", false},
+	} {
+		if got := isDocumentEndMarker(tc.line); got != tc.want {
+			t.Errorf("isDocumentEndMarker(%q) = %v, want %v", tc.line, got, tc.want)
+		}
 	}
 }
 

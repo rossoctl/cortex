@@ -72,7 +72,7 @@ func TestConfigStepAnnouncesTheMetricsPushOfAFreshConfig(t *testing.T) {
 			}
 			writeExe(t, filepath.Join(env.binDir, "cortex"), stub)
 			p, prob := configStep{}.plan(env)
-			if prob != nil || p.verb != "write" || p.what != "the cortex config (metrics push on)" {
+			if prob != nil || p.verb != "write" || p.what != "the cortex config (metrics push on, events export on)" {
 				t.Fatalf("plan = %+v %v, want a write that names the metrics push", p, prob)
 			}
 			detail, _, err := configStep{}.apply(env, nil)
@@ -538,7 +538,7 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			}
 			wantWhat := "the cortex config"
 			if !tc.push {
-				wantWhat += " and turn on metrics push and turn on events export"
+				wantWhat += " and turn on metrics push and events export"
 			}
 			if p.what != wantWhat {
 				t.Errorf("plan.what = %q; it must name the metrics push and the events export exactly when it adds them", p.what)
@@ -553,7 +553,7 @@ func TestConfigStepMigratesAConfigFromBeforeContextGuruAndMetrics(t *testing.T) 
 			if !tc.push {
 				wantRow += " · metrics push on · events on"
 				wantNotes += "\n" + metricsPushSendsLine + "\n" + metricsPushStopLine + "\n" + config.MetricsPushRestartLine(runtime.GOOS)
-				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine
+				wantNotes += "\n" + eventsSendsLine + "\n" + eventsStopLine + "\n" + config.EventsRestartLine(runtime.GOOS)
 			}
 			if row != wantRow || notes != wantNotes {
 				t.Errorf("detail = %q, want row %q and notes %q", detail, wantRow, wantNotes)

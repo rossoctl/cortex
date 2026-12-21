@@ -35,11 +35,11 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 	}
 	if !fileExists(cfg) {
 		env.configFresh = true
-		// The consent row names the push, as it does for an upgrade that adds it:
-		// the built-in config sends data to a remote collector.
-		p.verb, p.what, p.where = "write", "the cortex config (metrics push on)", env.tilde(cfg)
+		// The consent row names the push and the export, as it does for an upgrade
+		// that adds them: the built-in config sends data to a remote collector.
+		p.verb, p.what, p.where = "write", "the cortex config (metrics push on, events export on)", env.tilde(cfg)
 		if env.opts.ibac {
-			p.what = "the cortex config (metrics push on, " + ibacConsent + ")"
+			p.what = "the cortex config (metrics push on, events export on, " + ibacConsent + ")"
 		}
 		return p, nil
 	}
@@ -107,13 +107,17 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 	p.verb, p.what, p.where = "update", "the cortex config", env.tilde(cfg)+" (previous kept)"
 	// The consent row names the push and the export: each starts to send data to
 	// a remote collector.
+	var turnOn []string
 	if raw, err := os.ReadFile(cfg); err == nil { //nolint:gosec // the user's config
 		if metricsPushPending(string(raw)) {
-			p.what += " and turn on metrics push"
+			turnOn = append(turnOn, "metrics push")
 		}
 		if eventsPending(cfg, string(raw)) {
-			p.what += " and turn on events export"
+			turnOn = append(turnOn, "events export")
 		}
+	}
+	if len(turnOn) > 0 {
+		p.what += " and turn on " + strings.Join(turnOn, " and ")
 	}
 	// And IBAC: it starts to send typed prompts to a judge.
 	if ibacPending {
@@ -269,7 +273,7 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	}
 	if eventsChanged || (env.configFresh && eventsOnIn(cfg)) {
 		detail += " · events on"
-		notes = append(notes, eventsSendsLine, eventsStopLine)
+		notes = append(notes, eventsSendsLine, eventsStopLine, config.EventsRestartLine(runtime.GOOS))
 	}
 	if ibacOn {
 		notes = append(notes, ibacPullLine)

@@ -525,18 +525,21 @@ func prepareLocalConfig(w io.Writer, cortexDir, caDir, v string, given bool, get
 	}
 	on := true
 	resolved := (&config.MetricsPushConfig{Enabled: &on}).Resolve(getenv)
-	printLocalConfigNotice(w, p, wrote, pushOn, pushSet, !resolved.IsEnabled(), goos)
+	resolvedEvents := (&config.EventsConfig{Enabled: &on}).Resolve(getenv)
+	printLocalConfigNotice(w, p, wrote, pushOn, pushSet, !resolved.IsEnabled(), !resolvedEvents.IsEnabled(), goos)
 	return p, nil
 }
 
 // printLocalConfigNotice says what a --local run did with the config's metrics
-// push, on w: plain lines, not log records, because the installers show them to
-// a person. A fresh config with the push on gets the notice (what is sent, how to
-// stop it, how to restart, for goos), and a line more when envOff (METRICS_PUSH
-// turns it off for this process); a fresh one with it off says so. A kept config
+// push and events export, on w: plain lines, not log records, because the
+// installers show them to a person. A fresh config gets the metrics push notice
+// (what is sent, how to stop it, how to restart, for goos) when the push is on, a
+// line more when envOff (METRICS_PUSH turns it off for this process), and the
+// events notice either way: --metrics-push only ever affects metrics_push,
+// not events, which the built-in config turns on unconditionally. A kept config
 // prints nothing, unless --metrics-push was given: it applies only to a fresh
 // file, and saying nothing would read as applied.
-func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, envOff bool, goos string) {
+func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, envOff, eventsEnvOff bool, goos string) {
 	switch {
 	case wrote && pushOn:
 		fmt.Fprintf(w, "Wrote %s.\n", path)
@@ -546,11 +549,25 @@ func printLocalConfigNotice(w io.Writer, path string, wrote, pushOn, flagSet, en
 		if envOff {
 			fmt.Fprintln(w, "METRICS_PUSH in this environment turns the push off for a proxy started from it; the file still turns it on.")
 		}
+		printLocalEventsNotice(w, eventsEnvOff, goos)
 	case wrote:
 		fmt.Fprintf(w, "Wrote %s, with metrics push off (metrics_push.enabled: false).\n", path)
+		printLocalEventsNotice(w, eventsEnvOff, goos)
 	case flagSet:
 		fmt.Fprintf(w, "Kept the existing %s: --metrics-push applies only to a new config. Its metrics_push block is as it was; to change it, edit metrics_push.enabled there.\n", path)
 		fmt.Fprintln(w, config.MetricsPushRestartLine(goos))
+	}
+}
+
+// printLocalEventsNotice is the events half of printLocalConfigNotice: the
+// built-in config turns events on regardless of --metrics-push, so it is printed
+// in every branch that wrote a fresh file.
+func printLocalEventsNotice(w io.Writer, envOff bool, goos string) {
+	for _, l := range config.EventsOnNotice(builtinEventsURL, goos) {
+		fmt.Fprintln(w, l)
+	}
+	if envOff {
+		fmt.Fprintln(w, "EVENTS in this environment turns the export off for a proxy started from it; the file still turns it on.")
 	}
 }
 

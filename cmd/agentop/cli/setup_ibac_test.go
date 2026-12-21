@@ -261,7 +261,7 @@ func TestConfigStepNamesIBACOnAFreshConfig(t *testing.T) {
 	env := ibacStepEnv(t, ibacGuru)
 	_ = os.Remove(env.configPath())
 	p, prob := configStep{}.plan(env)
-	if prob != nil || p.what != "the cortex config (metrics push on, "+ibacConsent+")" {
+	if prob != nil || p.what != "the cortex config (metrics push on, events export on, "+ibacConsent+")" {
 		t.Errorf("plan = %+v %v", p, prob)
 	}
 }
