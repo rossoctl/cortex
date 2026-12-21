@@ -137,6 +137,10 @@ server's default prompt. It asks with the prompt again after reconnecting.
 
 ## Seeing what it did
 
+A reload logs only `reloader: pipelines swapped`, or `reloader: reload failed`. The first agent
+request shows whether evolve answers: if it cannot, the log warns `evolve: guideline fetch
+failed` and the request's `plugins.evolve` event has `"error": "evolve_unavailable"`.
+
 Every handled request records an invocation (`modify` when the block was added, `skip` with a
 reason otherwise) and publishes `plugins.evolve` on its session event:
 
@@ -160,6 +164,12 @@ After 6 failed sends the batch is dropped, with a warning and a `batches dropped
 
 ## Configuration
 
+Release builds include the plugin. To turn it on, start [evolve's
+server](#running-evolve-beside-cortex), then add an `evolve` entry to the end of the existing
+`pipeline.outbound.plugins` list in `~/.cortex/config.yaml`, after `context-guru`, which could
+otherwise compact the guidelines away. The proxy reloads the file on save, and `cortex setup`
+and updates keep the entry.
+
 ```yaml
 pipeline:
   outbound:
@@ -167,7 +177,8 @@ pipeline:
       - name: inference-parser
       - name: mcp-parser
       - name: a2a-parser
-      - name: tool-prune
+      - name: context-guru
+        # … its config, unchanged
       - name: evolve
         config:
           endpoint: http://127.0.0.1:8201/sse
@@ -198,25 +209,37 @@ pipeline:
 
 ## Running evolve beside Cortex
 
-For a step-by-step walkthrough that runs the whole loop against a real Claude Code session,
-without touching your everyday Cortex, see [evolve-plugin-e2e.md](evolve-plugin-e2e.md).
+Evolve's MCP server is the `evolve-mcp` command of the
+[`altk-evolve`](https://pypi.org/project/altk-evolve/) package.
+[uv](https://docs.astral.sh/uv/) runs it without an install, fetching Python 3.12 or later if
+it needs to:
 
 ```bash
 env -u HTTPS_PROXY \
+  EVOLVE_MODEL_NAME=<litellm model, such as litellm_proxy/Azure/gpt-4o> \
+  LITELLM_PROXY_API_BASE=<your litellm gateway> LITELLM_PROXY_API_KEY=<key> \
   EVOLVE_INJECTION_MODE=retrieval \
-  EVOLVE_BACKEND=filesystem EVOLVE_DATA_DIR=~/.evolve/data \
-  EVOLVE_MODEL_NAME=<litellm model for guideline generation> \
-  evolve-mcp --transport sse --port 8201
+  EVOLVE_BACKEND=filesystem EVOLVE_DATA_DIR="$HOME/.evolve/data" \
+  uvx --from altk-evolve evolve-mcp --transport sse --port 8201
 ```
 
-- `EVOLVE_INJECTION_MODE=retrieval` makes `get_guidelines_with_attribution` rank guidelines by
-  task similarity; the default mode matches the task text literally and on the filesystem
-  backend almost never returns anything.
+- `EVOLVE_MODEL_NAME` is the model evolve generates guidelines with: any litellm model, with
+  its provider's credentials (such as `OPENAI_API_KEY`) in place of `LITELLM_PROXY_*`.
+- `EVOLVE_INJECTION_MODE=retrieval` is **required**: the default mode matches the task text
+  literally and on the filesystem backend almost never returns anything.
+- `EVOLVE_BACKEND` and `EVOLVE_DATA_DIR` keep the guidelines as files under that directory.
+  Give it as an absolute path: evolve does not expand `~`.
 - Unset `HTTPS_PROXY` so evolve's own LLM calls do not route through Cortex and get recorded
   as agent traffic.
+- altk-evolve 1.10.0, the newest release, lacks `include_details` and the
+  `environment-grounded` prompt. The plugin falls back to `list_entities` and to evolve's
+  default prompt, warning once.
 - **The MCP server has no authentication**: any local process can read and change the
   guidelines it serves. Bind it to loopback (the default) and run it only on a single-user
   machine. A shared or remote Cortex needs an authenticated evolve before it can use this.
+
+[evolve-plugin-e2e.md](evolve-plugin-e2e.md) walks the whole loop on a separate development
+build of Cortex, which you need only to work on the plugin.
 
 ## Turning it off
 
