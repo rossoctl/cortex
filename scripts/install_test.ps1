@@ -72,18 +72,26 @@ function Assert-Installed([string]$Dir) {
 
 # New-FakeCortex writes a cortex.cmd that records each run's arguments, writes a config the way
 # --write-config does (under USERPROFILE, with the push on, or off for --metrics-push=off), prints
-# a notice line, and exits with Code. -Old is a release from before --metrics-push: it rejects the
-# flag with exit 2 and writes nothing. -NoPush writes a config with no metrics_push block, as a
-# release from before the push does.
+# a push notice line only when the push is on, an events notice line either way (the built-in
+# config turns events on regardless of --metrics-push, the same as printLocalConfigNotice), and
+# exits with Code. -Old is a release from before --metrics-push: it rejects the flag with exit 2
+# and writes nothing, and predates the notice entirely -- neither line prints. -NoPush writes a
+# config with no metrics_push block, as a release from before the push does.
 function New-FakeCortex([string]$Dir, [int]$Code = 0, [switch]$Old, [switch]$NoPush) {
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     $fake = Join-Path $Dir 'cortex.cmd'
     $cfg = '"%USERPROFILE%\.cortex\config.yaml"'
+    # cmd splits arguments at '=' too: --metrics-push=off is %3 and %4.
+    $pushOffArg = "`"%3 %4`"==`"--metrics-push off`""
     $push = if ($NoPush) { "echo mode: proxy-sidecar> $cfg`r`n" } else {
         "echo metrics_push:> $cfg`r`n" +
-        # cmd splits arguments at '=' too: --metrics-push=off is %3 and %4.
-        "if `"%3 %4`"==`"--metrics-push off`" (echo   enabled: false>> $cfg) else (echo   enabled: true>> $cfg)`r`n" +
+        "if $pushOffArg (echo   enabled: false>> $cfg) else (echo   enabled: true>> $cfg)`r`n" +
         "echo   url: https://collector.example.test/cortex>> $cfg`r`n"
+    }
+    $notice = if ($Old) { '' } else {
+        "echo Wrote %USERPROFILE%\.cortex\config.yaml.`r`n" +
+        $(if ($NoPush) { '' } else { "if not $pushOffArg echo FAKE NOTICE LINE`r`n" }) +
+        "echo FAKE EVENTS LINE`r`n"
     }
     $body = "@echo off`r`n" +
         "echo %*>> `"%~dp0args.txt`"`r`n" +
@@ -91,7 +99,7 @@ function New-FakeCortex([string]$Dir, [int]$Code = 0, [switch]$Old, [switch]$NoP
         $(if ($Old) { "if `"%3`"==`"--metrics-push`" (echo flag provided but not defined: -metrics-push 1>&2 & exit /b 2)`r`n" } else { '' }) +
         "mkdir `"%USERPROFILE%\.cortex`" 2>nul`r`n" +
         $push +
-        $(if (-not $Old) { "echo Wrote %USERPROFILE%\.cortex\config.yaml.`r`necho FAKE NOTICE LINE`r`n" } else { '' })
+        $notice
     [IO.File]::WriteAllText($fake, $body)
     return $fake
 }
@@ -293,11 +301,12 @@ try {
         $r = Invoke-ConfigStep $fake $h
         if ($r.Args -ne '--local --write-config') { throw "cortex was run with '$($r.Args)', want '--local --write-config'" }
         if (-not (Test-Path -LiteralPath (Join-Path $h '.cortex\config.yaml'))) { throw 'no config was written' }
-        if ($r.Printed -notmatch 'FAKE NOTICE LINE') { throw "cortex's notice was not shown: $($r.Printed)" }
+        if ($r.Printed -notmatch 'FAKE NOTICE LINE') { throw "cortex's push notice was not shown: $($r.Printed)" }
+        if ($r.Printed -notmatch 'FAKE EVENTS LINE') { throw "cortex's events notice was not shown: $($r.Printed)" }
         if ($r.Printed -match '(?m)^\s+Wrote ') { throw "cortex's Wrote line was shown as well as the step's: $($r.Printed)" }
     }
 
-    Check '-NoMetricsPush writes the new config with the push off' {
+    Check '-NoMetricsPush writes the new config with the push off, but still shows the events notice' {
         . Import-InstallFunction 'Write-Step', 'Initialize-CortexConfig'
         $fake = New-FakeCortex (Join-Path $root 'fake-off')
         $r = Invoke-ConfigStep $fake (Join-Path $root 'home-off') -NoMetricsPush
@@ -305,6 +314,7 @@ try {
         if ($r.Config -notmatch '(?m)^  enabled: false') { throw "the config does not have the push off: $($r.Config)" }
         if ($r.Printed -notmatch 'with metrics push off') { throw "it did not say the push is off: $($r.Printed)" }
         if ($r.Printed -match 'FAKE NOTICE LINE') { throw "it showed the push-on notice for a push-off config: $($r.Printed)" }
+        if ($r.Printed -notmatch 'FAKE EVENTS LINE') { throw "it dropped cortex's events notice for a push-off config: $($r.Printed)" }
     }
 
     Check '-NoMetricsPush with a release from before --metrics-push still writes the push off' {

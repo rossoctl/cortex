@@ -354,13 +354,16 @@ param(
             Write-Step "Wrote $config (this release has no metrics push)"
             return
         }
+        # cortex's own lines, without its "Wrote ..." line, which the Write-Step calls below say.
+        # -NoMetricsPush silences only the push; a cortex with no --metrics-push has no events
+        # block either, so this is the same $out either branch ran above.
+        $notice = @($out | Where-Object { $_ -and ("$_" -notmatch '^Wrote ') })
         if ($NoMetricsPush) {
             Write-Step "Wrote $config, with metrics push off (metrics_push.enabled: false)"
+            foreach ($line in $notice) { Write-Host "    $line" }
             return
         }
         Write-Step "Wrote $config"
-        # cortex's own lines, without its "Wrote ..." line, which the step above says.
-        $notice = @($out | Where-Object { $_ -and ("$_" -notmatch '^Wrote ') })
         if ($notice) {
             foreach ($line in $notice) { Write-Host "    $line" }
         } else {

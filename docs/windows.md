@@ -112,7 +112,13 @@ To turn it off:
 
 To turn it back on, set `enabled: true` and restart the same way. If `METRICS_PUSH=false` is set in the proxy's environment, remove it: the environment wins over the file.
 
-To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_METRICS_PUSH = '1'` (see [Install](#install)), or write the config yourself before the first run: `cortex serve --local --write-config --metrics-push=off`. Both apply to a new config only; an existing one keeps its setting.
+To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_METRICS_PUSH = '1'` (see [Install](#install)), or write the config yourself before the first run: `cortex serve --local --write-config --metrics-push=off`. Both apply to a new config only; an existing one keeps its setting. Either way, the built-in config still turns on structural events (below): `-NoMetricsPush` affects only `metrics_push`.
+
+## Structural events
+
+The built-in config also exports structural events (one record per request and per keep-alive ping) to the same central collector, on by default, as it does on macOS and Linux. [What it sends, in full](laptop-service.md#the-events-configuration).
+
+To turn it off, in `~/.cortex/config.yaml`, under `events:`, set `enabled: false`, then restart the proxy the same way as for the metrics push, above. There is no installer flag for this; edit the file.
 
 ## Update
 
