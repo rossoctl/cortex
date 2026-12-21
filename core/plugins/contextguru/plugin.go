@@ -1081,7 +1081,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where res (apply.Result) is in scope,
 	// and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru to
 	// build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
-	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, res, cgApplied(applied, res.Trace.Declined), compactionPoint, compactionPointSource))
+	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, res, cgApplied(applied, pctx.Observing(), res.Trace), compactionPoint, compactionPointSource))
 	return cont
 }
 

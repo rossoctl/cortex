@@ -5,6 +5,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accrec"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -54,12 +55,16 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 // records its spend and keeps its facts for the thread's next request, and — when the events
 // export is on — emits it as an accountant.ping event. KeepAliveReport is a context-guru type, so
 // the conversion happens here: core/accounting and accountant/events see only accountant types.
+// The conversion itself is accrec.PingFromReportAs (github.com/rossoctl/context-guru/accrec), the
+// same mapping context-guru's own proxy uses for its own PingFromReport, with Cortex's own host and
+// accountant thread (e.host/e.thread) in place of the report's own Route/Thread -- the flexible
+// variant accrec added for exactly this call site (accountant#85).
 func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	e.logEmitter.KeepAlivePing(r)
 	if e.markSeen != nil {
 		e.markSeen(r.Session, r.Thread, pingStart(r))
 	}
-	ping := pingFromReport(r, e.host, e.thread)
+	ping := accrec.PingFromReportAs(r, e.host, e.thread)
 	if e.events != nil && e.session != "" {
 		e.events.Ping(events.Ping{
 			Ping:   ping,
@@ -77,34 +82,6 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 		TimedOut:     r.TimedOut,
 		ProjectedUSD: r.CostUSD,
 	})
-}
-
-// pingFromReport maps a keeper report to the library's Ping (wiring W4.6), as the context-guru
-// proxy's pingFromReport does. host is the upstream the ping went to: in Cortex the report's Route
-// is the request PATH (keepalive.go's recordFor sets it so), so the upstream comes from the
-// request instead. thread is the accountant thread (pingEmitter.thread), for the same kind of
-// reason: r.Thread is the keeper's key. r.CostUSD is deliberately not carried: the host prices the
-// ping with its own rates. Only a timed-out ping, which has no usage to price, hands r.CostUSD
-// to the host, as PingInfo.ProjectedUSD (KeepAlivePing). CacheWrite1h is the part of CacheWrite billed at the one-hour rate, in
-// both types. TTL is the TTL the ping asked: 1 hour when the body carried every cache marker at the
-// 1-hour tier (r.OneHour; none since the old 1-hour-on-wait probe, context-guru v0.7.12), else not
-// known (0), matching the proxy's pingFromReport (accrec/ping.go).
-func pingFromReport(r cgcomponents.KeepAliveReport, host, thread string) accountant.Ping {
-	return accountant.Ping{
-		Session: r.Session, ThreadID: thread, Model: r.Model, Host: host,
-		Usage: accountant.CallUsage{Usage: accountant.Usage{Input: int(r.FreshInput), CacheRead: int(r.CacheRead),
-			CacheWrite: int(r.CacheWrite), CacheWrite1h: int(r.CacheWrite1h)}, Output: int(r.Output)},
-		At: pingStart(r), Window: r.Window, TTL: oneHourIf(r.OneHour),
-	}
-}
-
-// oneHourIf is time.Hour when on, else 0 (not known), as the proxy's oneHourIf does
-// (accrec/ping.go).
-func oneHourIf(on bool) time.Duration {
-	if on {
-		return time.Hour
-	}
-	return 0
 }
 
 // pingStart is when the ping began. The report's TS is when it was recorded, after the response,
