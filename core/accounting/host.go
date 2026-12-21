@@ -1,6 +1,7 @@
 package accounting
 
 import (
+	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
@@ -481,8 +482,19 @@ type pending struct {
 	computeMu sync.Mutex
 	computed  bool
 	// released is set when Compute gave up on the request (a skip, a timeout, no record): the
-	// answer is "no figure" and stays so.
+	// answer is "no figure" and stays so. Guarded by finishMu, not computeMu: end's own goroutine
+	// reads it without computeMu, which compute holds for its whole wait (see finishMu's own doc
+	// comment), so computeMu would make end wait out the full timeout on the common, fast path.
 	released bool
+	// finishMu guards the race between end's own goroutine publishing p.req and compute's timeout
+	// branch giving up on it first (release, called under computeMu, sets released here too): a
+	// request whose End finishes after Compute already timed out must not publish p.req, because
+	// nothing will call accountant/host/record.Recorder.Price or .Drop for it again, and with
+	// Recorder.TrackRequests on that leaves the library's own per-request state open forever
+	// (rossoctl/cortex#2245, PR #2556 round 2). Separate from computeMu so end need not wait for
+	// compute's full timeout to take it: this lock is only ever held for the few instructions that
+	// check or set released, never across a wait.
+	finishMu sync.Mutex
 	result   accountant.Result
 	ok       bool
 	// withheld is the W6.5 gate the Result failed (accountant.Withhold), or "": Host.Savings books
@@ -732,9 +744,17 @@ func (h *Host) trimThreadTurnLocked() {
 // on this goroutine would end the process.
 func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, client, forwarded, sent []byte,
 	ops []accountant.Operation, thread accountant.Thread, provider facts.Provider, endpoint, route string) {
+	// Declared here, not inside the BeginErr call below, so the deferred recover can drop it: a
+	// panic between BeginErr and End (peekPing/Apply, providerfacts.For, a plugin's ReadSetsTTL
+	// callback) would otherwise leave req's client-hash entry open in the Recorder forever -- End
+	// is the only other place that removes it (accountant/host/record.Recorder.Drop's own doc
+	// comment: "a panic between Begin and End makes the host send the original body, and End is
+	// the only other place that removes the entry").
+	var req *accountant.Request
 	defer close(p.done)
 	defer func() {
 		if r := recover(); r != nil {
+			h.rec.Drop(req)
 			p.req = nil
 			slog.Error("accounting: the record panicked; the request is recorded with no saving", "panic", r)
 		}
@@ -753,7 +773,8 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	// wire.ParseCounted calls, format ignored both ways, W6.3) and opens the library record. The
 	// Recorder keeps the client hash itself until End, so a request no plugin changed is not
 	// hashed twice there -- the same rule this code used to apply by hand.
-	req, err := h.rec.BeginErr(meta, client)
+	var err error
+	req, err = h.rec.BeginErr(meta, client)
 	if err != nil {
 		slog.Debug("accounting: client body not parsed; no record", "error", err)
 		h.rec.Drop(req)
@@ -792,7 +813,20 @@ func (h *Host) end(p *pending, format wire.Format, meta accountant.RequestMeta, 
 	if h.onEnd != nil {
 		h.onEnd(ops)
 	}
-	p.req = req
+	// finishMu settles the race against compute's own timeout branch (release, below): if compute
+	// already gave up on this request (released), nothing will ever call h.rec.Price or h.rec.Drop
+	// for it again, so this goroutine must drop the Recorder's own open state itself, rather than
+	// publish a req nobody will finish. The common, fast case (compute still waiting on p.done, or
+	// not yet called) takes the lock for one field read and publishes req as before.
+	p.finishMu.Lock()
+	released := p.released
+	if !released {
+		p.req = req
+	}
+	p.finishMu.Unlock()
+	if released {
+		h.rec.Drop(req)
+	}
 }
 
 // Compute prices pctx's request with the usage the response billed, once: a second call returns
@@ -939,9 +973,15 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		// then judge the next requests by a 1h entry (cortex-wiring.md W6.6, accountant#56).
 		// h.rec.LowerTTL must run here, before Compute, and only lowers the TTL for a downgrade
 		// the bill proves; with Recorder.TrackRequests on it also lowers the sibling store's own
-		// 1-hour breakpoints itself (context-guru#1603) and teaches the tier store the tier of
-		// every exact-lifetime write, also one that asked 5m (#2136, #2259) -- this host no
-		// longer tracks the tier bit or the sibling reference by hand for that.
+		// 1-hour breakpoints itself (context-guru#1603) -- this host no longer tracks the tier
+		// bit or the sibling reference by hand for that.
+		//
+		// KNOWN GAP (rossoctl/accountant#234, accepted for cortex#2556): unlike the deleted
+		// billedOneHour, which taught the tier store the tier of every exact-lifetime write, also
+		// one that asked 5m, h.rec.LowerTTL's own BilledTTL only teaches the tier store a WRITE's
+		// tier when that write asked 1h -- a write that asks 5m never updates the remembered tier.
+		// A thread whose last write asked 5m still reads its earlier, now-stale 1h entry on a
+		// later read-only turn. See TestHost_5mWriteDoesNotLowerTheRememberedTier.
 		BeforeCompute: func() {
 			key := record.PingKey(p.thread.session, p.thread.thread)
 			before := p.facts.TTL
@@ -954,7 +994,23 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		// AfterCompute runs once with the result, right after the library priced the request
 		// (accountant/host/record.PriceIn's own doc comment): the request's ping facts are spent,
 		// and the rescue counter sees this request, only after it returns.
+		//
+		// Recovers its own panic, rather than let one reach priceSafe's outer recover: Price calls
+		// in.Pings.Drop and NoteRescueFactsMissing right after AfterCompute returns, in the same
+		// stack frame (recorder.go v0.22.0), so a panic that unwound past AfterCompute would also
+		// skip those -- leaving this thread's ping facts unspent for the next request to read again,
+		// even though Compute already priced and advanced the thread's state for this one (cortex
+		// #2556 round 2 review). Swallowing it here lets Price's own cleanup still run; the request
+		// is still priced (out.Priced/out.Result were already set before AfterCompute ran), only
+		// this one result's own booking (observe, the TTL-downgrade counter) may be incomplete.
 		AfterCompute: func(res accountant.Result) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("accounting: AfterCompute panicked; the request is still priced, but "+
+						"this result's own booking may be incomplete", "phase", "AfterCompute",
+						"panic", r, "request", p.meta.RequestID, "session", p.meta.Session)
+				}
+			}()
 			// The request ratio this result priced with, latched on the handle for the host to
 			// keep for the thread's next turn (RequestRatioOf; lifecycle.Fin.RatioTokens/RatioBytes;
 			// cortex#2280 item 5). Under computeMu, which this call holds. ratioText gives 0, 0
@@ -994,7 +1050,15 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 	p.req = nil
 	p.result, p.ok = out.Result, out.Priced
 	if !out.Priced {
-		h.release(p, out.NoResult)
+		// out.NoResult is "" for the multi-round gate (accountant/host/record's gate leaves Price's
+		// own reason unchanged there, and names it a later host step's job -- Price's own doc
+		// comment: "a later host step names the round count"). Base logged upstream_rounds=N for
+		// this case; name it the same way here rather than log an empty reason.
+		reason := out.NoResult
+		if reason == "" {
+			reason = fmt.Sprintf("upstream_rounds=%d", in.Rounds)
+		}
+		h.release(p, reason)
 	}
 	return p.result, p.ok
 }
@@ -1012,20 +1076,40 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 // A panic caught here is reported with the same record.ReasonComputePanicked as a genuine
 // library-internal panic (callers already branch on that exact value), but the phase local below
 // lets the slog.Error line say which side actually panicked, so an on-call engineer is not misled
-// into chasing a library bug when the panic was really in this host's own AfterCompute code (for
-// example h.observe or a dashboard/metrics call it makes).
+// into chasing a library bug when the panic was really in this host's own code.
+//
+// phase is set on entry to AND exit from both closures, not just entry, so every stretch of code
+// that can run between them gets its own, distinct label (cortex#2556 round-2 review):
+//
+//   - "library (pre-BeforeCompute)": Price's own code before it calls BeforeCompute at all --
+//     overruleSibling, gate -- never this host's code. The library's own Compute call itself is
+//     NOT part of this phase, or any phase here: a panic there is already recovered inside
+//     Recorder.ComputeSafe, reported as its own "accountant: Compute panicked" line, and never
+//     reaches this recover.
+//   - "BeforeCompute": this host's own h.rec.LowerTTL call and computeHook.
+//   - "library": Price's own code between BeforeCompute returning and AfterCompute starting --
+//     today, none, but labeled for whatever Price grows there.
+//   - "AfterCompute": this host's own AfterCompute closure (h.observe, accountant.Withhold,
+//     ratioText, h.countTTLDowngrade). That closure now recovers its own panic (see its own doc
+//     comment), so in practice no panic should reach this recover while phase reads "AfterCompute"
+//     -- the label stays for the rare case a panic occurs between entering AfterCompute and its
+//     own deferred recover taking effect.
+//   - "library (post-AfterCompute)": Price's own code after AfterCompute returns -- in.Pings.Drop,
+//     NoteRescueFactsMissing.
 func (h *Host) priceSafe(req *accountant.Request, in record.PriceIn) (out record.PriceOut) {
-	phase := "BeforeCompute/library Compute"
+	phase := "library (pre-BeforeCompute)"
 	if before := in.BeforeCompute; before != nil {
 		in.BeforeCompute = func() {
+			phase = "BeforeCompute"
 			before()
-			phase = "library Compute"
+			phase = "library"
 		}
 	}
 	if after := in.AfterCompute; after != nil {
 		in.AfterCompute = func(res accountant.Result) {
 			phase = "AfterCompute"
 			after(res)
+			phase = "library (post-AfterCompute)"
 		}
 	}
 	defer func() {
@@ -1114,10 +1198,11 @@ func (h *Host) withheld(pctx *pipeline.Context) string {
 // release marks a request's handle released: Compute will not run for it. Callers hold
 // p.computeMu.
 //
-// It no longer forgets the request's own sibling entry on a rejected status itself: with
-// Recorder.TrackRequests on, h.rec.Price does that rollback internally, before it ever returns
-// (accountant/host/record.Recorder.Price's own doc comment; cortex#2245). release only marks the
-// handle and logs why -- Compute will not run for it.
+// It does not forget the request's own sibling entry for a rejected status itself: with
+// Recorder.TrackRequests on, h.rec.Price does that rollback internally, before it ever returns,
+// for every request that reaches Price (accountant/host/record.Recorder.Price's own doc comment;
+// cortex#2245). release's own h.rec.Drop call below covers every path that releases a handle
+// WITHOUT ever reaching Price, which Price's internal rollback cannot run for.
 func (h *Host) release(p *pending, why string) {
 	// Only the handle goes: the record's goroutine may still be running, and it ends on its own.
 	// Once it has, nothing references the library record.
@@ -1126,7 +1211,20 @@ func (h *Host) release(p *pending, why string) {
 	// delete from a concurrent caller's skip path would be a map read racing a map write — a fatal
 	// error in Go, not just a -race report. The handle stays in the map; the
 	// computed latch (set before any release) answers every later call with "no figure".
+	//
+	// finishMu (not computeMu, which this call already holds) settles the race against end's own
+	// goroutine. On a timeout release, end has usually not finished yet, so p.req is still nil here
+	// -- h.rec.Drop(nil) is then a no-op, and it is end's own finishMu-guarded check, not this call,
+	// that drops the Recorder's state once End finishes late (see end's own comment). On every other
+	// release path (server-held history, no record, implausible usage, a NoResult Price itself
+	// gave), end already ran before compute reached this point, so p.req is whatever end published
+	// -- h.rec.Drop(p.req) here removes any Recorder.TrackRequests state End kept open for it, which
+	// Price would otherwise have been the only other call to remove (cortex#2556 round 2's
+	// "never computed"/"usage_implausible" OpenRequests leak). Nil-safe either way.
+	p.finishMu.Lock()
 	p.released = true
+	p.finishMu.Unlock()
+	h.rec.Drop(p.req)
 	slog.Debug("accounting: no figure for this request", "reason", why)
 }
 
