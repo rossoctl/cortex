@@ -118,7 +118,7 @@ To install with it off from the start, use `-NoMetricsPush` or `$env:CORTEX_NO_M
 
 The built-in config also exports structural events (one record per request and per keep-alive ping) to the same central collector, on by default, as it does on macOS and Linux. [What it sends, in full](laptop-service.md#the-events-configuration).
 
-To turn it off, in `~/.cortex/config.yaml`, under `events:`, set `enabled: false`, then restart the proxy the same way as for the metrics push, above. There is no installer flag for this; edit the file.
+To turn it off, in `~/.cortex/config.yaml`, under `events:`, set `enabled: false`, then restart the proxy the same way as for the metrics push, above. If `EVENTS` is set to anything other than `false` in the proxy's environment, remove it or set it to `false`: the environment wins over the file. There is no installer flag for this; edit the file.
 
 ## Update
 

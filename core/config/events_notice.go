@@ -7,7 +7,7 @@ package config
 
 const (
 	// EventsSendsLine says what the export sends.
-	EventsSendsLine = "It sends the accountant's structural events: one OTel log record for each request and each keep-alive ping. Every identifier in a record is a keyed hash, not the identifier itself."
+	EventsSendsLine = "It sends the accountant's structural events: one OTel log record for each request and each keep-alive ping. Every identifier in a record is a keyed hash, not the identifier itself, but the OTel resource also carries the same random machine id as service.instance.id that metrics_push sends, so the two are linkable to the same machine."
 	// EventsStopLine says how to stop it.
 	EventsStopLine = "To stop it, set events.enabled: false and remove any true EVENTS override in the proxy's environment, or set EVENTS=false there."
 )

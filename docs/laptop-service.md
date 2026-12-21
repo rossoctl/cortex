@@ -1017,7 +1017,8 @@ environment.
 `config.yaml.before-agentop-events`. The export starts only after a restart, so this
 change always restarts the proxy. What it sends is in
 [the `events:` configuration](#the-events-configuration). To stop it, set
-`events.enabled: false` in the file, or `EVENTS=false` in the proxy's environment.
+`events.enabled: false` and remove any true `EVENTS` override in the proxy's environment
+(it wins over the file), or set `EVENTS=false` there.
 
 ### The `tls_bridge:` configuration
 
