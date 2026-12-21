@@ -1002,15 +1002,36 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 // priceSafe is h.rec.Price under a recover. h.rec.Price's own ComputeSafe already recovers a
 // panic from the library's Compute call itself (accountant/host/record.Recorder.ComputeSafe,
 // reported as record.ReasonComputePanicked); this recovers one from this host's OWN code that
-// Price calls into -- BeforeCompute (h.rec.LowerTTL, computeHook) and AfterCompute (h.observe and
-// the rest) -- so a bug in either still fails open, the same guarantee this host's own deleted
-// computeSafe gave computeHook. The library keeps its own state consistent either way: Price's
-// open-state cleanup is a func-level defer, so it still runs while a panic from BeforeCompute
-// unwinds through Price's stack frame, before this recover ever sees it.
+// Price calls into -- BeforeCompute (h.rec.LowerTTL, computeHook) and AfterCompute (h.observe,
+// accountant.Withhold, ratioText, h.countTTLDowngrade) -- so a bug in either still fails open, the
+// same guarantee this host's own deleted computeSafe gave computeHook. The library keeps its own
+// state consistent either way: Price's open-state cleanup is a func-level defer, so it still runs
+// while a panic from BeforeCompute unwinds through Price's stack frame, before this recover ever
+// sees it.
+//
+// A panic caught here is reported with the same record.ReasonComputePanicked as a genuine
+// library-internal panic (callers already branch on that exact value), but the phase local below
+// lets the slog.Error line say which side actually panicked, so an on-call engineer is not misled
+// into chasing a library bug when the panic was really in this host's own AfterCompute code (for
+// example h.observe or a dashboard/metrics call it makes).
 func (h *Host) priceSafe(req *accountant.Request, in record.PriceIn) (out record.PriceOut) {
+	phase := "BeforeCompute/library Compute"
+	if before := in.BeforeCompute; before != nil {
+		in.BeforeCompute = func() {
+			before()
+			phase = "library Compute"
+		}
+	}
+	if after := in.AfterCompute; after != nil {
+		in.AfterCompute = func(res accountant.Result) {
+			phase = "AfterCompute"
+			after(res)
+		}
+	}
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("accounting: Compute panicked; the request is recorded with no saving", "panic", r)
+			slog.Error("accounting: Compute panicked; the request is recorded with no saving",
+				"phase", phase, "panic", r)
 			out = record.PriceOut{NoResult: record.ReasonComputePanicked}
 		}
 	}()
