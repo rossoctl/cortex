@@ -285,6 +285,9 @@ func pemCertificatesProblem(b []byte) string {
 // EC-ACC on macOS, whose serial is negative (#2562).
 func trustBundleProblem(b, ca []byte) string {
 	want, _ := pem.Decode(ca)
+	if want == nil {
+		return "cannot be checked: ca.crt holds no certificate"
+	}
 	holds := false
 	for {
 		var blk *pem.Block
