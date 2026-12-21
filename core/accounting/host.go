@@ -119,9 +119,13 @@ func RequestRatioOf(pctx *pipeline.Context) (RequestRatio, bool) {
 }
 
 // ratioText is the request ratio Compute priced res with, in the text counts a thread keeps
-// (lifecycle.Fin.RatioTokens/RatioBytes). It mirrors context-guru's accrec.RatioTextFor: 0, 0
-// (keep none) when the result has no ratio — nothing was priced, or the ratio is out of range —
-// and 0, 0 when the ratio is capped, because then its text ratio is only a floor.
+// (lifecycle.Fin.RatioTokens/RatioBytes): 0, 0 (keep none) when the result has no ratio — nothing
+// was priced, or the ratio is out of range — and 0, 0 when the ratio is capped, because then its
+// text ratio is only a floor. This is the tail of the accountant's record.Recorder.RatioTextFor
+// (and so of context-guru's accrec.Recorder.RatioTextFor). Neither can be called here: both rebuild
+// the ratio from a tracked request (req, usage, status, rounds) on a record.Recorder, and this host
+// has none; it already holds the Result Compute priced. The accountant would have to export the
+// tail for a Result before this function can go.
 func ratioText(res accountant.Result) (tokens, bytes int) {
 	if res.Ratio == nil || res.Ratio.Capped() {
 		return 0, 0
