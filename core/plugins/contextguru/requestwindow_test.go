@@ -93,9 +93,8 @@ func TestOnRequestStashesTheLibrarysWindowFacts(t *testing.T) {
 // Claude Code on a native-1M model with no operator window: the guessed window is not handed on
 // (Window 0), but the client's assumed point is, as it is in the context-guru proxy. The accountant's
 // baseline then compacts at 367k, not at its 1M default, so its savings figures move for this whole
-// class of traffic. An operator window makes the window exact, and then the old copy sent the same
-// figures. With a guessed window,
-// the old copy in core/accounting sent (0, 0).
+// class of traffic. With a guessed window, the old copy in core/accounting sent (0, 0). An operator
+// window makes the window exact, and then the old copy sent the same figures.
 func TestOnRequestStashesTheAssumedPointOfClaudeCode(t *testing.T) {
 	stashed := func(t *testing.T, p *ContextGuru) accounting.RequestWindow {
 		t.Helper()
