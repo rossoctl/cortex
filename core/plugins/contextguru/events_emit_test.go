@@ -6,6 +6,7 @@ import (
 	"time"
 
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accrec"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"go.opentelemetry.io/otel/attribute"
@@ -118,4 +119,97 @@ func TestPingEmitter_NoEmitterSetEmitsNothing(t *testing.T) {
 	}
 	// Must not panic with a nil events field.
 	em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: "s1", Status: 200, Window: time.Now()})
+}
+
+// attrValue gives r's attribute at key, and whether it is present.
+func attrValue(r log.Record, key string) (attribute.Value, bool) {
+	var got attribute.Value
+	var ok bool
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		if string(kv.Key) == key {
+			got, ok = kv.Value, true
+		}
+		return true
+	})
+	return got, ok
+}
+
+// The accountant.ping event carries the cg.ping.* fields of the library's accrec.PingFields, for
+// each kind of ping the keeper reports. Before this, the host left Host.Fields empty, so every
+// column was absent and a summary substitute (context-guru#1790) was not told from a plain ping.
+func TestPingEmitter_EventCarriesPingFields(t *testing.T) {
+	window := time.Unix(1_700_000_000, 0)
+	base := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
+		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window, Pings: 2, DurationMs: 1500, CostUSD: 0.25}
+	with := func(f func(*cgcomponents.KeepAliveReport)) cgcomponents.KeepAliveReport {
+		r := base
+		f(&r)
+		return r
+	}
+	cases := []struct {
+		name    string
+		report  cgcomponents.KeepAliveReport
+		kind    string
+		outcome string
+		status  int64
+	}{
+		{"plain", base, "plain", "sent", 200},
+		{"manual", with(func(r *cgcomponents.KeepAliveReport) { r.Manual = true }), "manual", "sent", 200},
+		{"summary substitute", with(func(r *cgcomponents.KeepAliveReport) { r.SummarySubstitute = true }), "summary", "sent", 200},
+		{"sweep question", with(func(r *cgcomponents.KeepAliveReport) { r.SweepAnswerUSD = 0.5 }), "sweep_question", "sent", 200},
+		{"failed", with(func(r *cgcomponents.KeepAliveReport) { r.Status = 529 }), "plain", "failed", 529},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			emitter, logger := testEventsEmitter(t)
+			p := New()
+			p.SetEvents(emitter)
+			pctx := finishedPctx(200, pipeline.AgentRoleMain)
+			pctx.Host = "api.anthropic.com"
+			p.pingEmitter(pctx, "s1").(cgcomponents.KeepAliveEmitter).KeepAlivePing(c.report)
+			if len(logger.records) != 1 {
+				t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+			}
+			rec := logger.records[0]
+			want := accrec.PingFields(c.report) // what the proxy writes for the same report
+			if want.Kind != c.kind || want.Outcome != c.outcome {
+				t.Fatalf("PingFields = kind %q outcome %q, test table wants %q/%q", want.Kind, want.Outcome, c.kind, c.outcome)
+			}
+			str := func(key string) string {
+				v, ok := attrValue(rec, key)
+				if !ok {
+					t.Fatalf("%s is absent from the ping event", key)
+				}
+				return v.AsString()
+			}
+			num := func(key string) int64 {
+				v, ok := attrValue(rec, key)
+				if !ok {
+					t.Fatalf("%s is absent from the ping event", key)
+				}
+				return v.AsInt64()
+			}
+			if got := str("cg.ping.kind"); got != c.kind {
+				t.Errorf("cg.ping.kind = %q, want %q", got, c.kind)
+			}
+			if got := str("cg.ping.outcome"); got != c.outcome {
+				t.Errorf("cg.ping.outcome = %q, want %q", got, c.outcome)
+			}
+			if got := num("cg.ping.index"); got != 2 {
+				t.Errorf("cg.ping.index = %d, want 2", got)
+			}
+			if got := num("cg.ping.status"); got != c.status {
+				t.Errorf("cg.ping.status = %d, want %d", got, c.status)
+			}
+			if got := num("cg.ping.latency_ms"); got != 1500 {
+				t.Errorf("cg.ping.latency_ms = %d, want 1500", got)
+			}
+			if v, ok := attrValue(rec, "cg.ping.cost"); !ok || v.AsFloat64() != 0.25 {
+				t.Errorf("cg.ping.cost = %v (present %v), want 0.25", v, ok)
+			}
+			if got := str("cg.ping.currency"); got != "usd" {
+				t.Errorf("cg.ping.currency = %q, want usd", got)
+			}
+		})
+	}
 }
