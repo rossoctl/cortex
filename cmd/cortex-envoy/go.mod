@@ -92,7 +92,7 @@ require (
 	github.com/rossoctl/accountant/events v0.24.0 // indirect
 	github.com/rossoctl/accountant/host v0.24.0 // indirect
 	github.com/rossoctl/accountant/metrics v0.24.0 // indirect
-	github.com/rossoctl/context-guru v0.7.21-0.20261221083915-e8831a694054 // indirect
+	github.com/rossoctl/context-guru v0.7.21 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
