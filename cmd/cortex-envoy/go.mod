@@ -3,6 +3,9 @@ module github.com/rossoctl/cortex/cmd/cortex-envoy
 go 1.26.10
 
 replace (
+	// TEMPORARY: rossoctl/context-guru#1780 is not merged yet; replace with a real version bump
+	// once it is, then delete this line.
+	github.com/rossoctl/context-guru => /tmp/cg-wt-combined
 	github.com/rossoctl/cortex/core => ../../core
 	github.com/rossoctl/cortex/core/storage/redis => ../../core/storage/redis
 )
