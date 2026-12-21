@@ -399,6 +399,11 @@ func broken(err error) bool {
 	return errors.As(err, &te) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 }
 
+// Probe opens the session, if none is open, which checks that the server answers.
+func (e *mcpEvolve) Probe(ctx context.Context) error {
+	return e.use(ctx, func(*conn) error { return nil })
+}
+
 // use runs fn with the current session, connecting if there is none. Every
 // call fn makes goes over that one session, so what fn learns about evolve, and
 // the setup it does, apply to the session the calls use.

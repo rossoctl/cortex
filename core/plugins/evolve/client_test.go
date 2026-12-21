@@ -935,3 +935,22 @@ func TestPreview_StopsAtARuneBoundary(t *testing.T) {
 		t.Fatalf("preview = %q", got)
 	}
 }
+
+// Probe succeeds against a server that answers and fails as unavailable against one that does not.
+func TestMCPEvolve_ProbeChecksTheServerAnswers(t *testing.T) {
+	f := &fakeEvolveServer{}
+	up := newMCPEvolve(f.start(t), "cortex", "environment-grounded", time.Second)
+	defer up.Close()
+	if err := up.Probe(context.Background()); err != nil {
+		t.Errorf("Probe on a running server: %v", err)
+	}
+
+	gone := httptest.NewServer(http.NotFoundHandler())
+	url := gone.URL + "/sse"
+	gone.Close()
+	down := newMCPEvolve(url, "cortex", "environment-grounded", time.Second)
+	defer down.Close()
+	if err := down.Probe(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Probe on a stopped server = %v, want ErrUnavailable", err)
+	}
+}

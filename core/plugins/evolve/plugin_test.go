@@ -1,10 +1,12 @@
 package evolve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -1374,5 +1376,91 @@ func TestInject_TheBlockStaysUntilAServedGuidelineChanges(t *testing.T) {
 	// g1 is withdrawn: the block changes again.
 	if got := refresh(edited[1:]); strings.Contains(string(got.Body), "uv run pytest") {
 		t.Fatal("a withdrawn guideline is still served")
+	}
+}
+
+// probingEvolve is a fakeEvolve whose server check fails with err, and waits for hold, when set.
+type probingEvolve struct {
+	fakeEvolve
+	err  error
+	hold chan struct{}
+}
+
+func (f *probingEvolve) Probe(ctx context.Context) error {
+	if f.hold != nil {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return f.err
+}
+
+// captureLogs sends the default logger's lines to the returned buffer for the rest of the test.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+// The config and whether evolve answers are logged when the plugin starts, so a wrong endpoint
+// shows before the first agent request.
+func TestInitLogsTheConfigAndWhetherEvolveAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"evolve answers", nil, "evolve: reached the evolve server"},
+		{"evolve is down", fmt.Errorf("%w: connect: refused", ErrUnavailable), "evolve: cannot reach the evolve server"},
+	} {
+		logs := captureLogs(t)
+		fe := &probingEvolve{err: tc.err}
+		p := New()
+		p.client = fe
+		if err := p.Configure(json.RawMessage(`{"endpoint":"http://127.0.0.1:8201/sse","learn":false}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-p.probed
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		out := logs.String()
+		for _, w := range []string{`msg="evolve configured" endpoint=http://127.0.0.1:8201/sse`, tc.want} {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: logs lack %q:\n%s", tc.name, w, out)
+			}
+		}
+	}
+}
+
+// A shutdown during the check stops it and logs nothing about whether evolve answers.
+func TestShutdownStopsTheServerCheck(t *testing.T) {
+	logs := captureLogs(t)
+	fe := &probingEvolve{hold: make(chan struct{})}
+	p := New()
+	p.client = fe
+	if err := p.Configure(json.RawMessage(`{"endpoint":"http://127.0.0.1:8201/sse","learn":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.probed:
+	default:
+		t.Fatal("the server check is still running after Shutdown")
+	}
+	if out := logs.String(); strings.Contains(out, "reach the evolve server") {
+		t.Errorf("a check stopped by Shutdown logged a result:\n%s", out)
 	}
 }

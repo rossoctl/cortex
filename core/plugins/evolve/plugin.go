@@ -197,6 +197,8 @@ type Plugin struct {
 	tick   time.Duration
 	cancel context.CancelFunc
 	done   chan struct{}
+	// probed closes when the check that evolve answers has finished.
+	probed chan struct{}
 
 	// joinHook, when a test sets it, runs when a request joins a fetch in progress.
 	joinHook func()
@@ -258,16 +260,44 @@ func (p *Plugin) Configure(raw json.RawMessage) error {
 	return nil
 }
 
-// Init starts the idle-session sender.
+// prober is an Evolve that can check that its server answers.
+type prober interface {
+	Probe(ctx context.Context) error
+}
+
+// Init logs the configuration, checks in the background that evolve answers, and starts the
+// idle-session sender.
 func (p *Plugin) Init(context.Context) error {
+	slog.Info("evolve configured", "endpoint", p.cfg.Endpoint, "serveNamespace", p.cfg.ServeNamespace,
+		"learnNamespace", p.cfg.LearnNamespace, "learn", *p.cfg.Learn, "agents", p.cfg.Agents)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	if pr, ok := p.client.(prober); ok {
+		p.probed = make(chan struct{})
+		go p.probe(ctx, pr)
+	}
 	if !*p.cfg.Learn {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
 	p.done = make(chan struct{})
 	go p.learnLoop(ctx)
 	return nil
+}
+
+// probe reports whether evolve answers, so a wrong endpoint or a server that is not running
+// shows when the config loads rather than on the first agent request.
+func (p *Plugin) probe(ctx context.Context, pr prober) {
+	defer close(p.probed)
+	err := pr.Probe(ctx)
+	switch {
+	case ctx.Err() != nil:
+		// Shut down before the check finished.
+	case err != nil:
+		slog.Warn("evolve: cannot reach the evolve server; requests skip guidelines until it answers",
+			"endpoint", p.cfg.Endpoint, "err", err)
+	default:
+		slog.Info("evolve: reached the evolve server", "endpoint", p.cfg.Endpoint)
+	}
 }
 
 // Shutdown stops the sender. Unsent turns are dropped: learning is
@@ -275,9 +305,14 @@ func (p *Plugin) Init(context.Context) error {
 func (p *Plugin) Shutdown(ctx context.Context) error {
 	if p.cancel != nil {
 		p.cancel()
-		select {
-		case <-p.done:
-		case <-ctx.Done():
+		for _, ch := range []chan struct{}{p.done, p.probed} {
+			if ch == nil {
+				continue
+			}
+			select {
+			case <-ch:
+			case <-ctx.Done():
+			}
 		}
 	}
 	if c, ok := p.client.(interface{ Close() }); ok {
