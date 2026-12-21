@@ -35,11 +35,11 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 	}
 	if !fileExists(cfg) {
 		env.configFresh = true
-		// The consent row names the push, as it does for an upgrade that adds it:
-		// the built-in config sends data to a remote collector.
-		p.verb, p.what, p.where = "write", "the cortex config (metrics push on)", env.tilde(cfg)
+		// The consent row names the push and the export, as it does for an upgrade
+		// that adds them: the built-in config sends data to a remote collector.
+		p.verb, p.what, p.where = "write", "the cortex config (metrics push on, events export on)", env.tilde(cfg)
 		if env.opts.ibac {
-			p.what = "the cortex config (metrics push on, " + ibacConsent + ")"
+			p.what = "the cortex config (metrics push on, events export on, " + ibacConsent + ")"
 		}
 		return p, nil
 	}
@@ -105,9 +105,19 @@ func (configStep) plan(env *setupEnv) (stepPlan, *problem) {
 	// entry, as the pins, take effect only on a restart.
 	env.configPinsPending = listenerPinsPending(cfg) || praxisPending || configRestartPending(cfg)
 	p.verb, p.what, p.where = "update", "the cortex config", env.tilde(cfg)+" (previous kept)"
-	// The consent row names the push: it starts to send data to a remote collector.
-	if raw, err := os.ReadFile(cfg); err == nil && metricsPushPending(string(raw)) { //nolint:gosec // the user's config
-		p.what += " and turn on metrics push"
+	// The consent row names the push and the export: each starts to send data to
+	// a remote collector.
+	var turnOn []string
+	if raw, err := os.ReadFile(cfg); err == nil { //nolint:gosec // the user's config
+		if metricsPushPending(string(raw)) {
+			turnOn = append(turnOn, "metrics push")
+		}
+		if eventsPending(cfg, string(raw)) {
+			turnOn = append(turnOn, "events export")
+		}
+	}
+	if len(turnOn) > 0 {
+		p.what += " and turn on " + strings.Join(turnOn, " and ")
 	}
 	// And IBAC: it starts to send typed prompts to a judge.
 	if ibacPending {
@@ -130,7 +140,7 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	dirExisted := statErr == nil
 	var snaps []fileSnapshot
 	for _, f := range []string{cfg, cfg + ".before-agentop-migrate", cfg + ".before-agentop-pricing",
-		cfg + ".before-agentop-context-guru", cfg + ".before-agentop-metrics"} {
+		cfg + ".before-agentop-context-guru", cfg + ".before-agentop-metrics", cfg + ".before-agentop-events"} {
 		s, err := snapshotFile(f)
 		if err != nil {
 			return "", undo{}, err
@@ -184,8 +194,9 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	priced, bobErr := migrateBobPricing(cfg, &log)
 	cgChanged, cgRestart, cgErr := migrateContextGuru(cfg, &log)
 	metricsChanged, metricsErr := migrateMetricsPush(cfg, &log)
+	eventsChanged, eventsErr := migrateEvents(cfg, &log)
 	// Not a context-guru change alone: a running proxy reloads it from the file.
-	env.configPinsChanged = env.configPinsChanged || metricsChanged || cgRestart
+	env.configPinsChanged = env.configPinsChanged || metricsChanged || eventsChanged || cgRestart
 	// The backup of the first migration that ran holds the file from before this
 	// run. .before-agentop-migrate is written once, so it may be older than this
 	// run; each later migration rewrites its own backup.
@@ -197,6 +208,8 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 		u.manual = manual(".before-agentop-context-guru")
 	case metricsChanged:
 		u.manual = manual(".before-agentop-metrics")
+	case eventsChanged:
+		u.manual = manual(".before-agentop-events")
 	}
 	praxisOn := false
 	if env.opts.praxis {
@@ -216,7 +229,7 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 				detail: []string{firstLine(ierr), ibacHandFix}}
 		}
 	}
-	if !env.configFresh && (changed || priced || cgChanged || metricsChanged || praxisOn || ibacOn) {
+	if !env.configFresh && (changed || priced || cgChanged || metricsChanged || eventsChanged || praxisOn || ibacOn) {
 		detail += " · updated"
 	}
 	if praxisOn {
@@ -243,6 +256,9 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	if metricsErr != nil {
 		detail += " · metrics push not added (" + firstLine(metricsErr) + ")"
 	}
+	if eventsErr != nil {
+		detail += " · structural events not added (" + firstLine(eventsErr) + ")"
+	}
 	// What each new feature does goes under the row, as the migrations print it.
 	var notes []string
 	if cgChanged {
@@ -251,9 +267,21 @@ func (configStep) apply(env *setupEnv, _ *checklist.Running) (string, undo, erro
 	}
 	// A fresh config is announced as a migrated one is: the built-in config pushes,
 	// and the row should not be the only place a new install never hears of it.
+	restartNamed := false
 	if metricsChanged || (env.configFresh && metricsPushOnIn(cfg)) {
 		detail += " · metrics push on"
-		notes = append(notes, metricsPushSendsLine, metricsPushStopLine, config.MetricsPushRestartLine(runtime.GOOS))
+		notes = append(notes, metricsPushSendsLine, metricsPushStopLine)
+		restartNamed = true
+	}
+	if eventsChanged || (env.configFresh && eventsOnIn(cfg)) {
+		detail += " · events on"
+		notes = append(notes, eventsSendsLine, eventsStopLine)
+		restartNamed = true
+	}
+	// One restart applies both blocks: name it once, after whichever of them
+	// turned on, not once per block.
+	if restartNamed {
+		notes = append(notes, config.MetricsPushRestartLine(runtime.GOOS))
 	}
 	if ibacOn {
 		notes = append(notes, ibacPullLine)
@@ -273,6 +301,16 @@ func metricsPushOnIn(path string) bool {
 	}
 	m := c.MetricsPush
 	return m != nil && m.IsEnabled() && m.URL != ""
+}
+
+// eventsOnIn reports whether the config at path exports events: the block is on
+// and names a collector. A config that will not load reads as false.
+func eventsOnIn(path string) bool {
+	c, err := config.Load(path)
+	if err != nil {
+		return false
+	}
+	return c.Events != nil && c.Events.On()
 }
 
 // pinsRemedy is service install's remedy for listeners the pin migration cannot

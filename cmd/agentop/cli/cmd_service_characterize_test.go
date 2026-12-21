@@ -273,8 +273,9 @@ func TestCharacterize_ServiceInstall_Declined(t *testing.T) {
 	}
 }
 
-// wantMigratedStdout is what the context-guru and metrics push migrations print
-// for the scene's config: a parser and no context operator, and no metrics_push.
+// wantMigratedStdout is what the context-guru, metrics push and events migrations
+// print for the scene's config: a parser and no context operator, no metrics_push
+// and no events.
 const wantMigratedStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-context-guru):\n" +
 	"  + pipeline.outbound.plugins: context-guru (preset xhigh)\n" +
 	"  " + contextGuruOnLine + "\n" +
@@ -283,7 +284,12 @@ const wantMigratedStdout = "Updated $HOME/.cortex/config.yaml (previous kept as 
 	"  + metrics_push: on, to " + metricsPushURL + "\n" +
 	"  It sends the savings, inference, keep-alive and cache counters, with a random machine id as service.instance.id. It sends no prompt, path, host, session or key.\n" +
 	"  To stop it, set metrics_push.enabled: false, or METRICS_PUSH=false in the proxy's environment.\n" +
-	"  Metrics push starts only after a restart of the proxy.\n"
+	"  Metrics push starts only after a restart of the proxy.\n" +
+	"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-events):\n" +
+	"  + events: on, to " + eventsURL + "\n" +
+	"  " + eventsSendsLine + "\n" +
+	"  " + eventsStopLine + "\n" +
+	"  Events export starts only after a restart of the proxy.\n"
 
 // wantFreshStdout and wantFreshStderr are captured from serviceInstall as it was before
 // the split. To recapture, set both to "" and copy the values the test then prints.

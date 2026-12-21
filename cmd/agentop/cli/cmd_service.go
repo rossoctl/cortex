@@ -442,6 +442,12 @@ func runServiceInstall(p servicePaths, adopt int, forceRestart, announceUnit boo
 	} else if mChanged {
 		configChanged = true
 	}
+	if eChanged, eErr := migrateEvents(p.configFile, stdout); eErr != nil {
+		fmt.Fprintf(stderr, "cortex: could not add structural events to %s (%v); continuing without it\n",
+			p.configFile, eErr)
+	} else if eChanged {
+		configChanged = true
+	}
 
 	// Nothing to do is a valid outcome, and the common one: this command is what the
 	// one-liner runs every time, including when everything is already current. Without

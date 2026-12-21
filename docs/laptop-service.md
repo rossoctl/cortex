@@ -941,15 +941,15 @@ it.
 
 Cortex can also export structural events (accountant#85): one OTel log record for each request
 and each keep-alive ping, over OTLP/HTTP to the same collector `metrics_push` uses. The
-`~/.cortex/config.yaml` that `cortex setup` writes has the block, but **off by default**, unlike
-`metrics_push`: the central collector refuses a record with no bearer token, so there is nothing
-useful to turn on until you have one.
+`~/.cortex/config.yaml` that `cortex setup` writes has the block **on by default**, same as
+`metrics_push`: the collector's bearer-token check is off for its first rollout
+(context-guru#1776), so there is nothing to withhold a token for.
 
 ```yaml
 events:
-  enabled: false    # off by default: the collector needs a token (below) to accept anything
+  enabled: true
   url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/events
-  token: ""         # sent as Authorization: Bearer <token>, or EVENTS_TOKEN
+  token: ""         # sent as Authorization: Bearer <token>, or EVENTS_TOKEN -- not required today
   hash_key_file: ~/.cortex/events-hash.key   # auto-generated (hex-encoded, 0600) if missing
   hash_key_id: default
 ```
@@ -958,15 +958,16 @@ Every identifier an event carries is a keyed hash (accountant/events §5); the k
 `hash_key_file`, never in the config file itself. Cortex generates one there the first time it
 starts and finds the path missing, and never overwrites an existing one.
 
-**To turn events on:** set `enabled: true`, set `token` (or `EVENTS_TOKEN`) to a token the
-collector accepts, and run `cortex service restart` (or restart Cortex yourself, as for
+**To turn events off:** set `enabled: false`, remove `EVENTS` from the proxy's environment if it
+is set to anything other than `false` (the environment wins over the file, same as
+`metrics_push.enabled`), and run `cortex service restart` (or restart Cortex yourself, as for
 `metrics_push` above). The block is not hot-reloaded, for the same reason `metrics_push` is not.
 
 | Field | Environment override | Default | Meaning |
 |---|---|---|---|
-| `enabled` | `EVENTS` | `false` | A value that is not a boolean turns the export off. |
+| `enabled` | `EVENTS` | `true` | A value that is not a boolean turns the export off. |
 | `url` | `EVENTS_URL` | *(none; the built-in config sets the central collector)* | Same rules as `metrics_push.url`. |
-| `token` | `EVENTS_TOKEN` | *(none)* | Never logged. Required by the central collector. |
+| `token` | `EVENTS_TOKEN` | *(none)* | Never logged. Not required while the collector's bearer-token check is off (context-guru#1776); required again if that is re-enabled. |
 | `hash_key_file` | `EVENTS_HASH_KEY_FILE` | *(none)* | Required. A missing file is generated; an existing one is read and never touched. |
 | `hash_key_id` | `EVENTS_HASH_KEY_ID` | *(none)* | Which key the collector should look up by, if it holds more than one. |
 
@@ -1010,6 +1011,14 @@ this change always restarts the proxy. What it sends is in
 [the `metrics_push:` configuration](#the-metrics_push-configuration). To stop it, set
 `metrics_push.enabled: false` in the file, or `METRICS_PUSH=false` in the proxy's
 environment.
+
+**Events.** The step adds the `events:` block above when the config has no top-level
+`events:` key. An `events:` key with any value stays as it is. The backup is
+`config.yaml.before-agentop-events`. The export starts only after a restart, so this
+change always restarts the proxy. What it sends is in
+[the `events:` configuration](#the-events-configuration). To stop it, set
+`events.enabled: false` and remove any true `EVENTS` override in the proxy's environment
+(it wins over the file), or set `EVENTS=false` there.
 
 ### The `tls_bridge:` configuration
 

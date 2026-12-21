@@ -97,8 +97,8 @@ func stageDir(t *testing.T, cortexScript string) string {
 // systemd: --config <path>), and --fake-start, the line a
 // runningCortex load logs. Its config is deliberately unpinned, as
 // an old built-in one would be, so the config step's migrations have work to do.
-// It has context-guru and a metrics_push key, so the two migrations for those
-// have none: their own tests cover them.
+// It has context-guru, a metrics_push key and an events key, so the three
+// migrations for those have none: their own tests cover them.
 func cortexStub(t *testing.T, healthAddr string) string {
 	t.Helper()
 	t.Setenv("CORTEX_STUB_HEALTH", healthAddr)
@@ -124,6 +124,8 @@ pipeline:
       - name: inference-parser
       - name: context-guru
 metrics_push:
+  enabled: false
+events:
   enabled: false
 EOF
       chmod 600 "$HOME/.cortex/config.yaml"

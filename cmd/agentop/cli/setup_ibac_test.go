@@ -176,7 +176,7 @@ func ibacStepEnv(t *testing.T, chain string) *setupEnv {
 	ibacLinked = func() bool { return true }
 	t.Cleanup(func() { ibacLinked = linked })
 	writeExe(t, env.configPath(), ibacChainHead+chain)
-	for _, m := range []func(string, io.Writer) (bool, error){migrateConfig, migrateBobPricing, migrateMetricsPush} {
+	for _, m := range []func(string, io.Writer) (bool, error){migrateConfig, migrateBobPricing, migrateMetricsPush, migrateEvents} {
 		if _, err := m(env.configPath(), io.Discard); err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +261,7 @@ func TestConfigStepNamesIBACOnAFreshConfig(t *testing.T) {
 	env := ibacStepEnv(t, ibacGuru)
 	_ = os.Remove(env.configPath())
 	p, prob := configStep{}.plan(env)
-	if prob != nil || p.what != "the cortex config (metrics push on, "+ibacConsent+")" {
+	if prob != nil || p.what != "the cortex config (metrics push on, events export on, "+ibacConsent+")" {
 		t.Errorf("plan = %+v %v", p, prob)
 	}
 }
