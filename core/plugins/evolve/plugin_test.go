@@ -6,16 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/mark3labs/mcp-go/server"
 	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -1502,15 +1503,44 @@ func TestInitLogsTheEndpointWithoutCredentials(t *testing.T) {
 	}
 }
 
-// A failed fetch logs the error without the endpoint's username or query.
+// A failed fetch logs the client's error without the endpoint's username, query or session id.
 func TestInject_LogsAFailedFetchWithoutCredentials(t *testing.T) {
+	sw := &swappable{}
+	ts := httptest.NewServer(sw)
+	t.Cleanup(ts.Close)
+	sse := server.NewSSEServer((&fakeEvolveServer{}).mcpServer(), server.WithBaseURL(ts.URL))
+	// The session starts, then every tool call loses its connection.
+	sw.set(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte(`"tools/call"`)) {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		sse.ServeHTTP(w, r)
+	}))
 	logs := captureLogs(t)
-	refused := &url.Error{Op: "Get", URL: "http://alice:***@evolve/sse?token=abc", Err: errors.New("connection refused")}
-	fe := &fakeEvolve{err: fmt.Errorf("%w: connect: %w", ErrUnavailable, refused)}
-	p, _ := configured(t, `{"endpoint":"http://alice:s3cret@evolve/sse?token=abc"}`, fe)
+	cfg, err := json.Marshal(map[string]any{"endpoint": strings.Replace(ts.URL, "://", "://alice:s3cret@", 1) + "/sse?token=abc", "learn": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New()
+	if err := p.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
 	run(t, p, reqCtx("/v1/messages", anthropicBody))
 	out := logs.String()
-	if !strings.Contains(out, "guideline fetch failed") || strings.Contains(out, "alice") || strings.Contains(out, "token") {
-		t.Errorf("no warning, or credentials in it:\n%s", out)
+	if !strings.Contains(out, "guideline fetch failed") {
+		t.Fatalf("no warning:\n%s", out)
+	}
+	for _, secret := range []string{"alice", "s3cret", "token", "sessionId"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%q in the log:\n%s", secret, out)
+		}
 	}
 }

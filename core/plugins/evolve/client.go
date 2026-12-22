@@ -436,7 +436,7 @@ func (e *mcpEvolve) call(ctx context.Context, cn *conn, tool string, args map[st
 			}
 			e.mu.Unlock()
 		}
-		return "", fmt.Errorf("%w: %s: %v", ErrUnavailable, tool, err)
+		return "", fmt.Errorf("%w: %s: %w", ErrUnavailable, tool, err)
 	}
 	text := resultText(res)
 	if res.IsError {
