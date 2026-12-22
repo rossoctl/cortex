@@ -1508,7 +1508,8 @@ func TestInject_LogsAFailedFetchWithoutCredentials(t *testing.T) {
 	sw := &swappable{}
 	ts := httptest.NewServer(sw)
 	t.Cleanup(ts.Close)
-	sse := server.NewSSEServer((&fakeEvolveServer{}).mcpServer(), server.WithBaseURL(ts.URL))
+	// A relative message endpoint, which the client resolves against the endpoint, username and all.
+	sse := server.NewSSEServer((&fakeEvolveServer{}).mcpServer())
 	// The session starts, then every tool call loses its connection.
 	sw.set(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
