@@ -3,7 +3,7 @@ module github.com/rossoctl/cortex/cmd/cortex
 go 1.26.10
 
 require (
-	github.com/rossoctl/accountant/events v0.24.0
+	github.com/rossoctl/accountant/events v0.25.0
 	github.com/rossoctl/cortex/cmd/agentop v0.0.0
 	github.com/rossoctl/cortex/core v0.0.0
 	github.com/rossoctl/cortex/core/storage/redis v0.0.0
@@ -137,9 +137,9 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/rossoctl/accountant v0.24.0 // indirect
-	github.com/rossoctl/accountant/host v0.24.0 // indirect
-	github.com/rossoctl/accountant/metrics v0.24.0 // indirect
+	github.com/rossoctl/accountant v0.25.0 // indirect
+	github.com/rossoctl/accountant/host v0.25.0 // indirect
+	github.com/rossoctl/accountant/metrics v0.25.0 // indirect
 	github.com/rossoctl/context-guru v0.7.21 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
