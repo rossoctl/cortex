@@ -268,7 +268,7 @@ type prober interface {
 // Init logs the configuration, checks in the background that evolve answers, and starts the
 // idle-session sender.
 func (p *Plugin) Init(context.Context) error {
-	slog.Info("evolve configured", "endpoint", p.cfg.Endpoint, "serveNamespace", p.cfg.ServeNamespace,
+	slog.Info("evolve configured", "endpoint", shownEndpoint(p.cfg.Endpoint), "serveNamespace", p.cfg.ServeNamespace,
 		"learnNamespace", p.cfg.LearnNamespace, "learn", *p.cfg.Learn, "agents", p.cfg.Agents)
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -294,10 +294,30 @@ func (p *Plugin) probe(ctx context.Context, pr prober) {
 		// Shut down before the check finished.
 	case err != nil:
 		slog.Warn("evolve: cannot reach the evolve server; requests skip guidelines until it answers",
-			"endpoint", p.cfg.Endpoint, "err", err)
+			"endpoint", shownEndpoint(p.cfg.Endpoint), "err", withoutQuery(err, p.cfg.Endpoint))
 	default:
-		slog.Info("evolve: reached the evolve server", "endpoint", p.cfg.Endpoint)
+		slog.Info("evolve: reached the evolve server", "endpoint", shownEndpoint(p.cfg.Endpoint))
 	}
+}
+
+// shownEndpoint is the endpoint without credentials or query, as service logs get pasted into
+// issues.
+func shownEndpoint(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
+// withoutQuery is err's text without the endpoint's query, which the HTTP client's errors repeat.
+// They already mask a password.
+func withoutQuery(err error, endpoint string) string {
+	u, perr := url.Parse(endpoint)
+	if perr != nil || u.RawQuery == "" {
+		return err.Error()
+	}
+	return strings.ReplaceAll(err.Error(), "?"+u.RawQuery, "")
 }
 
 // Shutdown stops the sender. Unsent turns are dropped: learning is

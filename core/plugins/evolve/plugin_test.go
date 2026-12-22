@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -1462,5 +1463,28 @@ func TestShutdownStopsTheServerCheck(t *testing.T) {
 	}
 	if out := logs.String(); strings.Contains(out, "reach the evolve server") {
 		t.Errorf("a check stopped by Shutdown logged a result:\n%s", out)
+	}
+}
+
+// The log never shows credentials or a query from the endpoint, nor do the client's errors in it.
+func TestInitLogsTheEndpointWithoutCredentials(t *testing.T) {
+	logs := captureLogs(t)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	endpoint := strings.Replace(gone.URL, "://", "://user:s3cret@", 1) + "/sse?token=abc"
+	gone.Close()
+	p := New()
+	if err := p.Configure(json.RawMessage(`{"endpoint":"` + endpoint + `","learn":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-p.probed
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	if strings.Contains(out, "s3cret") || strings.Contains(out, "token=") || !strings.Contains(out, "evolve: cannot reach the evolve server") {
+		t.Errorf("credentials in the log, or no warning:\n%s", out)
 	}
 }
