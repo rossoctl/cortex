@@ -1022,12 +1022,10 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 		// 1-hour breakpoints itself (context-guru#1603) -- this host no longer tracks the tier
 		// bit or the sibling reference by hand for that.
 		//
-		// KNOWN GAP (rossoctl/accountant#234, accepted for cortex#2556): unlike the deleted
-		// billedOneHour, which taught the tier store the tier of every exact-lifetime write, also
-		// one that asked 5m, h.rec.LowerTTL's own BilledTTL only teaches the tier store a WRITE's
-		// tier when that write asked 1h -- a write that asks 5m never updates the remembered tier.
-		// A thread whose last write asked 5m still reads its earlier, now-stale 1h entry on a
-		// later read-only turn. See TestHost_5mWriteDoesNotLowerTheRememberedTier.
+		// rossoctl/accountant#234 (accepted as a known gap for cortex#2556, fixed upstream in
+		// accountant v0.25.0, accountant#237): h.rec.LowerTTL's own BilledTTL now teaches the
+		// tier store a WRITE's tier even when that write asked 5m, the same as the deleted
+		// billedOneHour did for every exact-lifetime write. See TestHost_5mWriteLowersTheRememberedTier.
 		BeforeCompute: func() {
 			key := record.PingKey(p.thread.session, p.thread.thread)
 			before := p.facts.TTL

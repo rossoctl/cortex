@@ -11,10 +11,10 @@ require (
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/maximhq/bifrost/core v1.7.15
 	github.com/open-policy-agent/opa v1.23.3
-	github.com/rossoctl/accountant v0.24.0
-	github.com/rossoctl/accountant/events v0.24.0
-	github.com/rossoctl/accountant/host v0.24.0
-	github.com/rossoctl/accountant/metrics v0.24.0
+	github.com/rossoctl/accountant v0.25.0
+	github.com/rossoctl/accountant/events v0.25.0
+	github.com/rossoctl/accountant/host v0.25.0
+	github.com/rossoctl/accountant/metrics v0.25.0
 	github.com/rossoctl/context-guru v0.7.21
 	github.com/spiffe/go-spiffe/v2 v2.11.0
 	github.com/tidwall/gjson v1.21.3
