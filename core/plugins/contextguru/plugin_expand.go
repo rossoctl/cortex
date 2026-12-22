@@ -16,6 +16,7 @@ import (
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/adjudicate"
+	"github.com/rossoctl/context-guru/cgevents"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/expand"
@@ -171,6 +172,10 @@ func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context)
 	}
 
 	var rounds [][]byte // every round this loop actually sent, raw, in order (bookExpandRounds)
+	// acc collects cg.expand.* for the whole loop (every round), the same two callbacks the
+	// context-guru proxy already wires (inband.Sinks.NoteExpand/.NoteSweepExpand) -- see
+	// fillExpandFacts (events_facts.go), called below once Drive returns.
+	acc := &cgevents.ExpandAccumulator{}
 	result := inband.Drive(inband.DriveRequest{
 		Turn: inband.Turn{
 			Wire:     wire,
@@ -179,6 +184,7 @@ func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context)
 			Store:    p.store,
 			Session:  th.session,
 			ThreadID: th.id,
+			Sinks:    inband.Sinks{NoteExpand: acc.NoteExpand, NoteSweepExpand: acc.NoteSweepExpand},
 		},
 		Send: p.expandSend(ctx, pctx, provider, &rounds),
 		// Aggregate turns each LATER round's raw Send response into the message Answer reads, the
@@ -199,6 +205,7 @@ func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context)
 		slog.Info("context-guru expand", "session", th.session, "resolved", result.Resolved,
 			"rounds", len(result.Rounds), "capped", result.Capped)
 	}
+	fillExpandFacts(pctx, acc)
 	// result.Body is nil only when Drive never ran a round of its own (round 0 held no expand
 	// call at all) -- pctx.ResponseBody is already right and is left alone. Otherwise apply it
 	// UNCONDITIONALLY, Capped included: this matches inband.Drive's own contract (DriveResult.Body
