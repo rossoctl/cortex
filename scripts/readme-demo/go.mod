@@ -5,7 +5,7 @@ go 1.26.10
 require (
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/lipgloss v1.1.1
-	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/muesli/termenv v0.16.0
 	github.com/rossoctl/cortex/cmd/agentop v0.0.0
 	github.com/rossoctl/cortex/core v0.0.0
