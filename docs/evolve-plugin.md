@@ -137,8 +137,8 @@ server's default prompt. It asks with the prompt again after reconnecting.
 
 ## Seeing what it did
 
-When the config loads, evolve logs `evolve configured` with its endpoint, namespaces and
-agents, then `evolve: reached the evolve server`, or the warning
+When the config loads, evolve logs `evolve configured` with its settings, defaults included,
+then `evolve: reached the evolve server`, or the warning
 `evolve: cannot reach the evolve server` when evolve cannot be reached at the endpoint. A
 request also shows it: when evolve cannot be reached, the first main-agent request in a
 session, from an agent in `agents`, with tools and task text (evolve skips other requests),

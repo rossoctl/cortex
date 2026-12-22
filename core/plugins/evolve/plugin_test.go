@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -1461,30 +1462,55 @@ func TestShutdownStopsTheServerCheck(t *testing.T) {
 	default:
 		t.Fatal("the server check is still running after Shutdown")
 	}
-	if out := logs.String(); strings.Contains(out, "reach the evolve server") {
+	if out := logs.String(); strings.Contains(out, "the evolve server") {
 		t.Errorf("a check stopped by Shutdown logged a result:\n%s", out)
 	}
 }
 
-// The log never shows credentials or a query from the endpoint, nor do the client's errors in it.
+// The log never shows credentials or a query from the endpoint, nor do the client's errors in it,
+// whatever the query holds.
 func TestInitLogsTheEndpointWithoutCredentials(t *testing.T) {
+	for _, query := range []string{"token=abc", `token=a"b\c`} {
+		logs := captureLogs(t)
+		gone := httptest.NewServer(http.NotFoundHandler())
+		endpoint := strings.Replace(gone.URL, "://", "://alice:s3cret@", 1) + "/sse?" + query
+		gone.Close()
+		cfg, err := json.Marshal(map[string]any{"endpoint": endpoint, "learn": false})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := New()
+		if err := p.Configure(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-p.probed
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		out := logs.String()
+		for _, secret := range []string{"alice", "s3cret", "token"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("query %s: %q in the log:\n%s", query, secret, out)
+			}
+		}
+		if !strings.Contains(out, "evolve: cannot reach the evolve server") {
+			t.Errorf("query %s: no warning:\n%s", query, out)
+		}
+	}
+}
+
+// A failed fetch logs the error without the endpoint's username or query.
+func TestInject_LogsAFailedFetchWithoutCredentials(t *testing.T) {
 	logs := captureLogs(t)
-	gone := httptest.NewServer(http.NotFoundHandler())
-	endpoint := strings.Replace(gone.URL, "://", "://user:s3cret@", 1) + "/sse?token=abc"
-	gone.Close()
-	p := New()
-	if err := p.Configure(json.RawMessage(`{"endpoint":"` + endpoint + `","learn":false}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Init(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	<-p.probed
-	if err := p.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	refused := &url.Error{Op: "Get", URL: "http://alice:***@evolve/sse?token=abc", Err: errors.New("connection refused")}
+	fe := &fakeEvolve{err: fmt.Errorf("%w: connect: %w", ErrUnavailable, refused)}
+	p, _ := configured(t, `{"endpoint":"http://alice:s3cret@evolve/sse?token=abc"}`, fe)
+	run(t, p, reqCtx("/v1/messages", anthropicBody))
 	out := logs.String()
-	if strings.Contains(out, "s3cret") || strings.Contains(out, "token=") || !strings.Contains(out, "evolve: cannot reach the evolve server") {
-		t.Errorf("credentials in the log, or no warning:\n%s", out)
+	if !strings.Contains(out, "guideline fetch failed") || strings.Contains(out, "alice") || strings.Contains(out, "token") {
+		t.Errorf("no warning, or credentials in it:\n%s", out)
 	}
 }

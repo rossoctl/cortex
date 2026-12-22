@@ -33,10 +33,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -269,7 +271,8 @@ type prober interface {
 // idle-session sender.
 func (p *Plugin) Init(context.Context) error {
 	slog.Info("evolve configured", "endpoint", shownEndpoint(p.cfg.Endpoint), "serveNamespace", p.cfg.ServeNamespace,
-		"learnNamespace", p.cfg.LearnNamespace, "learn", *p.cfg.Learn, "agents", p.cfg.Agents)
+		"learnNamespace", p.cfg.LearnNamespace, "inject", *p.cfg.Inject, "placement", p.cfg.Placement,
+		"learn", *p.cfg.Learn, "agents", p.cfg.Agents)
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	if pr, ok := p.client.(prober); ok {
@@ -294,7 +297,7 @@ func (p *Plugin) probe(ctx context.Context, pr prober) {
 		// Shut down before the check finished.
 	case err != nil:
 		slog.Warn("evolve: cannot reach the evolve server; requests skip guidelines until it answers",
-			"endpoint", shownEndpoint(p.cfg.Endpoint), "err", withoutQuery(err, p.cfg.Endpoint))
+			"endpoint", shownEndpoint(p.cfg.Endpoint), "err", p.loggedErr(err))
 	default:
 		slog.Info("evolve: reached the evolve server", "endpoint", shownEndpoint(p.cfg.Endpoint))
 	}
@@ -310,14 +313,18 @@ func shownEndpoint(endpoint string) string {
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
 }
 
-// withoutQuery is err's text without the endpoint's query, which the HTTP client's errors repeat.
-// They already mask a password.
-func withoutQuery(err error, endpoint string) string {
-	u, perr := url.Parse(endpoint)
-	if perr != nil || u.RawQuery == "" {
-		return err.Error()
+// loggedErr is err's text with the endpoint in it shown as shownEndpoint shows it. The HTTP
+// client's errors quote the URL they failed on, query and username included.
+func (p *Plugin) loggedErr(err error) string {
+	msg := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		msg = strings.ReplaceAll(msg, strconv.Quote(ue.URL), strconv.Quote(shownEndpoint(ue.URL)))
 	}
-	return strings.ReplaceAll(err.Error(), "?"+u.RawQuery, "")
+	if u, perr := url.Parse(p.cfg.Endpoint); perr == nil && u.RawQuery != "" {
+		msg = strings.ReplaceAll(msg, "?"+u.RawQuery, "")
+	}
+	return msg
 }
 
 // Shutdown stops the sender. Unsent turns are dropped: learning is
@@ -567,7 +574,7 @@ func (p *Plugin) fetch(ctx context.Context, sessionID, task string, previous *ca
 		// No session id: the failure is evolve's, not the session's, and the session's own
 		// event already records the skip. The id comes from a request header, which
 		// CodeQL's go/clear-text-logging treats as sensitive.
-		slog.Warn("evolve: guideline fetch failed; the session keeps its earlier guidelines, if it has any", "err", err)
+		slog.Warn("evolve: guideline fetch failed; the session keeps its earlier guidelines, if it has any", "err", p.loggedErr(err))
 		entry.failed = true
 		entry.expires = p.now().Add(time.Duration(p.cfg.RetryAfter) * time.Second)
 	default:
@@ -783,10 +790,10 @@ func (p *Plugin) learnOne(ctx context.Context, id string) {
 	case dropped:
 		p.m.inc(&p.m.learnDropped)
 		slog.Warn("evolve: giving up sending a session batch to learn from", "session", id,
-			"batch", t.Batch.BatchID, "attempts", maxLearnAttempts, "err", err)
+			"batch", t.Batch.BatchID, "attempts", maxLearnAttempts, "err", p.loggedErr(err))
 	case err != nil:
 		p.m.inc(&p.m.learnErrors)
-		slog.Warn("evolve: sending session to learn from failed; will retry", "session", id, "err", err)
+		slog.Warn("evolve: sending session to learn from failed; will retry", "session", id, "err", p.loggedErr(err))
 	default:
 		p.m.inc(&p.m.learned)
 		slog.Info("evolve: sent idle session to learn from", "session", id, "messages", len(t.Messages), "batch", t.Batch.BatchID)

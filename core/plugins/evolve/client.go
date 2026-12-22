@@ -276,6 +276,11 @@ func (e *mcpEvolve) session(ctx context.Context) (*conn, error) {
 	}
 	wait := e.connecting
 	if wait == nil {
+		// A caller that has given up starts nothing: after Close, a connect would outlive it.
+		if err := ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
 		wait = make(chan struct{})
 		e.connecting = wait
 		go e.connect(wait, e.gen)
@@ -410,7 +415,7 @@ func (e *mcpEvolve) Probe(ctx context.Context) error {
 func (e *mcpEvolve) use(ctx context.Context, fn func(*conn) error) error {
 	cn, err := e.session(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: connect: %v", ErrUnavailable, err)
+		return fmt.Errorf("%w: connect: %w", ErrUnavailable, err)
 	}
 	defer e.release(cn)
 	return fn(cn)
