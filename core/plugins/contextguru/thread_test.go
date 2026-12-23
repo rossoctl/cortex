@@ -117,7 +117,7 @@ func TestFinishEngine_WritesTheResolvedThread(t *testing.T) {
 	}
 	pctx.StatusCode = 200
 	pctx.Extensions.Inference = &pipeline.InferenceExtension{InputTokens: 100, CacheReadTokens: 900}
-	p.finishEngine(pctx)
+	p.finishEngine(pctx, func() {})
 
 	b, found := p.store.Get(cgstore.BilledThreadPrefix + thread.Key(engineKey(pctx), id))
 	if !found || string(b) != "1000" {

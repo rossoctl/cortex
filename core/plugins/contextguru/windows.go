@@ -313,10 +313,16 @@ func (p *ContextGuru) requestRatesFor(ctx context.Context, pctx *pipeline.Contex
 //     every turn, and cache_aware_summarizer never fires (#2130). Billed input is fresh + cache
 //     read + cache write: the ruler a context window is stated in.
 //
-// A request the engine did not run on (no cgThread) has nothing to finish.
-func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
+// touch is wired onto Fin.Touch, so lifecycle.Finish itself hands the finished request to the
+// keep-alive, first, before Ledger and the rest (context-guru#1811: Cortex used to call
+// p.keeper.Record on its own, after Finish returned, which left Fin.Touch unset and made
+// lifecycle.Fin.Check() log a false "Touch unset" WARN even though the request did reach the
+// keep-alive). A request the engine did not run on (no cgThread) still reaches the keep-alive:
+// touch runs directly, and Finish does not, because there is nothing else here to finish.
+func (p *ContextGuru) finishEngine(pctx *pipeline.Context, touch func()) {
 	th := pipeline.GetState[cgThread](pctx, cgThreadStateKey)
 	if th == nil {
+		touch()
 		return
 	}
 	var billed int64
@@ -350,6 +356,7 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context) {
 		RatioBytes:  ratio.Bytes,
 		Forwarded:   pctx.StatusCode >= 200 && pctx.StatusCode < 300,
 		CacheRead:   cacheRead,
+		Touch:       touch,
 	}
 	// Learning also runs under on_error: observe. That is fine: what it learns is the client's own
 	// compaction on a body that Cortex forwarded unchanged. It is not an effect of the discarded rewrite.

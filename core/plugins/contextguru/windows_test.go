@@ -162,6 +162,42 @@ func TestFinishEngine_NoRatioWhenHostHasNone(t *testing.T) {
 	}
 }
 
+// TestFinishEngine_WiresTouchOntoFinTouch is context-guru#1811: Cortex used to call
+// p.keeper.Record on its own, after lifecycle.Finish returned, leaving Fin.Touch unset and making
+// Fin.Check() log a false "Touch unset" WARN even though the request did reach the keep-alive.
+// finishEngine now passes touch as Fin.Touch, so Finish itself runs it (first, before Ledger and
+// the rest) whenever it runs on this request (cgThread is set).
+func TestFinishEngine_WiresTouchOntoFinTouch(t *testing.T) {
+	p := configured(t, `{`+offline+`}}`)
+	pctx := modelPctx("claude-sonnet-5")
+	invokeReq(p, pctx)
+	if th := pipeline.GetState[cgThread](pctx, cgThreadStateKey); th == nil {
+		t.Fatal("OnRequest did not record the engine's session and thread")
+	}
+	pctx.StatusCode = 200
+
+	ran := false
+	p.finishEngine(pctx, func() { ran = true })
+	if !ran {
+		t.Fatal("finishEngine did not run touch; want it wired onto lifecycle.Fin.Touch and run by Finish")
+	}
+}
+
+// TestFinishEngine_TouchRunsDirectlyWhenTheEngineDidNotRun is the other half of
+// context-guru#1811's fix: a request the engine did not run on (no cgThread) still must reach the
+// keep-alive, the same as before this fix moved that call onto Fin.Touch. finishEngine never calls
+// lifecycle.Finish here ("nothing to finish"), so it must call touch itself.
+func TestFinishEngine_TouchRunsDirectlyWhenTheEngineDidNotRun(t *testing.T) {
+	p := configured(t, `{`+offline+`}}`)
+	pctx := modelPctx("claude-sonnet-5") // no invokeReq: no cgThread state set
+
+	ran := false
+	p.finishEngine(pctx, func() { ran = true })
+	if !ran {
+		t.Fatal("finishEngine did not run touch for a request the engine did not run on")
+	}
+}
+
 // modeGrabber calls componentsModeFor inside OnRequest, as OnRequest and finishEngine do, and
 // keeps the result, so a test can read the mode the pipeline stamped on dispatch — a policy
 // invokeReq's bypass of SetCurrentPlugin cannot set.
