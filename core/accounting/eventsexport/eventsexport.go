@@ -100,11 +100,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 	if err != nil {
 		return nil, noop, err
 	}
-	res := resource.NewSchemaless(events.ResourceAttributes(producer)...)
-	lp := sdklog.NewLoggerProvider(
-		sdklog.WithResource(res),
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(exp)),
-	)
+	lp := newLoggerProvider(resource.NewSchemaless(events.ResourceAttributes(producer)...), sdklog.NewBatchProcessor(exp))
 	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, events.WithNames(names))
 	if err != nil {
 		_ = lp.Shutdown(context.Background())
@@ -117,6 +113,17 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 		return lp.Shutdown(ctx)
 	}
 	return emitter, shutdown, nil
+}
+
+// newLoggerProvider has no attribute count limit. The SDK default of 128 silently dropped every
+// attribute after the 128th, so cg.ka.* and cg.expand.* never reached the collector
+// (context-guru#1783, #1784). The collector's allowlist bounds what is stored.
+func newLoggerProvider(res *resource.Resource, proc sdklog.Processor) *sdklog.LoggerProvider {
+	return sdklog.NewLoggerProvider(
+		sdklog.WithResource(res),
+		sdklog.WithProcessor(proc),
+		sdklog.WithAttributeCountLimit(-1),
+	)
 }
 
 // producerVersionPattern is accountant/events' own producerVersionPattern (events/producer.go),
