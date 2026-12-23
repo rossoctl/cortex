@@ -183,6 +183,101 @@ func TestRunExpandLoop_FillsCGExpandFacts(t *testing.T) {
 	}
 }
 
+// repairBody is an Anthropic Messages request whose transcript already carries an UNANSWERED
+// context_guru_expand call from an earlier turn: the client answered it itself, with the "no such
+// tool" error every client that does not implement our tool sends back. This is what
+// repairExpandErrors (OnRequest, plugin_expand.go) must resolve before anything else reads the
+// body.
+func repairBody(hashID string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"model": "claude-sonnet-5", "max_tokens": 1024,
+		"messages": []map[string]any{
+			{"role": "user", "content": "hi"},
+			{"role": "assistant", "content": []map[string]any{{
+				"type": "tool_use", "id": "tu1", "name": expand.ToolName, "input": map[string]any{"id": hashID},
+			}}},
+			{"role": "user", "content": []map[string]any{{
+				"type": "tool_result", "tool_use_id": "tu1", "is_error": true,
+				"content": "Error: No such tool available: context_guru_expand",
+			}}},
+		},
+	})
+	return b
+}
+
+// TestRepairExpandErrors_FillsCGExpandFacts is the regression guard for context-guru#1784's
+// second gap: repairExpandErrors used to call expand.RepairToolResults directly and throw away
+// its restored count, so a repair -- a batched client tool, the round cap, a bypassed turn
+// carrying an older marker, all cases runExpandLoop's own in-band continuation structurally
+// cannot reach -- counted nothing toward cg.expand.*, even though the repair itself worked (the
+// client got the content back). This drives OnRequest alone (repairExpandErrors' own phase) and
+// OnFinish (fillExpandFactsForFinish, plugin.go), never OnResponse, since the repair this test
+// is about is entirely an OnRequest-time concern.
+func TestRepairExpandErrors_FillsCGExpandFacts(t *testing.T) {
+	p := configured(t, `{}`)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	pctx := inferencePctx("/v1/messages", repairBody("HASH1"))
+	pctx.Headers = http.Header{"X-Api-Key": {"sk-caller"}}
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnRequest action = %v, want Continue", act.Type)
+	}
+	if !strings.Contains(string(pctx.Body), "THE ORIGINAL CONTENT") {
+		t.Fatalf("premise: repairExpandErrors did not restore the content into the body: %s", pctx.Body)
+	}
+	pctx.StatusCode = 200
+	pctx.ResponseBody = anthropicTextResponse("done")
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-5"}
+	p.OnFinish(context.Background(), pctx)
+
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		t.Fatal("accounting.CGEngineFacts: not ok, want the CGEngineFacts OnRequest stashed")
+	}
+	if cg.Expand == nil {
+		t.Fatal("cg.Expand is nil, want a real ExpandFacts: repairExpandErrors resolved one call")
+	}
+	if cg.Expand.Calls != 1 {
+		t.Errorf("cg.Expand.Calls = %d, want 1", cg.Expand.Calls)
+	}
+	if cg.Expand.Tokens == 0 {
+		t.Error("cg.Expand.Tokens = 0, want the restored content's own token count")
+	}
+}
+
+// TestRepairExpandErrors_SurvivesAnEmptyResponse: runExpandLoop (OnResponse) returns before ever
+// touching the shared accumulator when the response it receives is empty -- a real case (an
+// upstream error with no body) -- and must not be the only place cg.expand.* gets filled, or an
+// OnRequest-time repair note would be silently lost on exactly the requests least able to retry.
+// OnFinish's own fillExpandFactsForFinish call is the safety net this test pins.
+func TestRepairExpandErrors_SurvivesAnEmptyResponse(t *testing.T) {
+	p := configured(t, `{}`)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	pctx := inferencePctx("/v1/messages", repairBody("HASH1"))
+	pctx.Headers = http.Header{"X-Api-Key": {"sk-caller"}}
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnRequest action = %v, want Continue", act.Type)
+	}
+	pctx.ResponseBody = nil // runExpandLoop's own len(pctx.ResponseBody) == 0 guard returns here
+
+	if act := invokeResp(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	pctx.StatusCode = 502
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-5"}
+	p.OnFinish(context.Background(), pctx)
+
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		t.Fatal("accounting.CGEngineFacts: not ok, want the CGEngineFacts OnRequest stashed")
+	}
+	if cg.Expand == nil || cg.Expand.Calls != 1 {
+		t.Fatalf("cg.Expand = %+v, want one call: runExpandLoop's own early return on an empty "+
+			"response must not drop the repair OnRequest already noted", cg.Expand)
+	}
+}
+
 // TestRunExpandLoop_SummaryModeLeavesCGExpandAbsent: with no offloader at all (markerModeFull
 // false), runExpandLoop returns before ever building an ExpandAccumulator, so cg.Expand must stay
 // nil -- "no expand was possible" (events/cgengine.go's own doc comment on a nil *ExpandFacts),
