@@ -89,3 +89,26 @@ func (p *ContextGuru) fillKeeperFacts(pctx *pipeline.Context, r keepalive.Record
 		StartedAt:         r.StartedAt,
 	})
 }
+
+// fillExpandFacts sets cg.expand.* on the CGEngineFacts buildCGEngineFacts already stashed for
+// pctx (SetCGEngineFacts), once runExpandLoop's own continuation loop has finished and acc (a
+// *cgevents.ExpandAccumulator, wired as plugin_expand.go's own inband.Turn.Sinks for the whole
+// loop) has every expand call this response made. Same ordering pattern as fillKeeperFacts above:
+// OnRequest always runs before OnResponse (plugin.go's own pipeline order), so
+// accounting.CGEngineFacts(pctx) is never nil here on any path that reaches OnResponse at all
+// (plugin.go's OnRequest sets it on every return path, including the bypass/skip one).
+//
+// acc is nil-safe through every ExpandAccumulator method (cgevents/expand.go's own doc comment),
+// so this is a no-op whenever runExpandLoop never built one (markerModeFull off, a self-call, a
+// path this plugin does not act on) -- the same "no expand was possible" nil events.CGEngineFacts
+// reports). Unlike this plugin's own context-guru proxy sibling (which already wires
+// inband.Sinks -- this is new wiring here: before this, Cortex's own expand loop passed no Sinks
+// at all, so NoteExpand/NoteSweepExpand were nil and every expand's tokens/count were silently
+// dropped, not merely unreported in cg.*).
+func fillExpandFacts(pctx *pipeline.Context, acc *cgevents.ExpandAccumulator) {
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		return
+	}
+	cg.Expand = acc.Facts()
+}

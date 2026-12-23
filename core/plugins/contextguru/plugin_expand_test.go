@@ -17,6 +17,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/expand"
+	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/tidwall/sjson"
 )
@@ -144,6 +145,69 @@ func TestRunExpandLoop_ResolvesAndSplicesAnswer(t *testing.T) {
 	}
 	if atomic.LoadInt32(&sawOriginal) == 0 {
 		t.Fatal("the follow-up request never carried the resolved original content")
+	}
+}
+
+// TestRunExpandLoop_FillsCGExpandFacts pins fillExpandFacts's own wiring (events_facts.go,
+// plugin_expand.go): a resolved expand call must leave cg.Expand (events.CGEngineFacts, read back
+// through accounting.CGEngineFacts, the same pointer buildCGEngineFacts stashed in OnRequest)
+// with real counts, not nil -- the gap context-guru#1784's reopened report found: before this
+// wiring, Cortex's own expand loop passed no inband.Sinks at all, so NoteExpand/NoteSweepExpand
+// were nil and cg.expand.* stayed absent on every record, even a resolved one.
+func TestRunExpandLoop_FillsCGExpandFacts(t *testing.T) {
+	final := anthropicTextResponse("done, here is the summary")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(final)
+	}))
+	t.Cleanup(srv.Close)
+
+	p := configured(t, `{}`)
+	pctx := expandPctx(t, p, stripScheme(srv.URL), anthropicExpandResponse("HASH1"))
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	if act := invokeResp(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		t.Fatal("accounting.CGEngineFacts: not ok, want the CGEngineFacts OnRequest stashed")
+	}
+	if cg.Expand == nil {
+		t.Fatal("cg.Expand is nil, want a real ExpandFacts: this request resolved one expand call")
+	}
+	if cg.Expand.Calls != 1 {
+		t.Errorf("cg.Expand.Calls = %d, want 1", cg.Expand.Calls)
+	}
+	if cg.Expand.Tokens == 0 {
+		t.Error("cg.Expand.Tokens = 0, want the restored content's own token count")
+	}
+}
+
+// TestRunExpandLoop_SummaryModeLeavesCGExpandAbsent: with no offloader at all (markerModeFull
+// false), runExpandLoop returns before ever building an ExpandAccumulator, so cg.Expand must stay
+// nil -- "no expand was possible" (events/cgengine.go's own doc comment on a nil *ExpandFacts),
+// not a zero-valued ExpandFacts standing in for it.
+func TestRunExpandLoop_SummaryModeLeavesCGExpandAbsent(t *testing.T) {
+	p := configured(t, `{"engine":{"pipeline":["toolfilter"]}}`)
+	if p.markerModeFull {
+		t.Fatal("premise: this pipeline has no offloader")
+	}
+	pctx := inferencePctx("/v1/messages", expandBody())
+	pctx.Headers = http.Header{"X-Api-Key": {"sk-caller"}}
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnRequest action = %v, want Continue", act.Type)
+	}
+	pctx.ResponseBody = anthropicExpandResponse("HASH1")
+
+	if act := invokeResp(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnResponse action = %v, want Continue", act.Type)
+	}
+	cg, ok := accounting.CGEngineFacts(pctx)
+	if !ok || cg == nil {
+		t.Fatal("accounting.CGEngineFacts: not ok, want the CGEngineFacts OnRequest stashed")
+	}
+	if cg.Expand != nil {
+		t.Errorf("cg.Expand = %+v, want nil: markerModeFull is off, runExpandLoop never ran the loop", cg.Expand)
 	}
 }
 
