@@ -935,3 +935,39 @@ func TestPreview_StopsAtARuneBoundary(t *testing.T) {
 		t.Fatalf("preview = %q", got)
 	}
 }
+
+// Probe succeeds against a server that answers and fails as unavailable against one that does not.
+func TestMCPEvolve_ProbeChecksTheServerAnswers(t *testing.T) {
+	f := &fakeEvolveServer{}
+	up := newMCPEvolve(f.start(t), "cortex", "environment-grounded", time.Second)
+	defer up.Close()
+	if err := up.Probe(context.Background()); err != nil {
+		t.Errorf("Probe on a running server: %v", err)
+	}
+
+	gone := httptest.NewServer(http.NotFoundHandler())
+	url := gone.URL + "/sse"
+	gone.Close()
+	down := newMCPEvolve(url, "cortex", "environment-grounded", time.Second)
+	defer down.Close()
+	if err := down.Probe(context.Background()); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("Probe on a stopped server = %v, want ErrUnavailable", err)
+	}
+}
+
+// A caller whose context has ended starts no connect, so none outlives a Close that ran before it.
+func TestMCPEvolve_ACanceledCallerStartsNoConnect(t *testing.T) {
+	f := &fakeEvolveServer{}
+	e := newMCPEvolve(f.start(t), "cortex", "environment-grounded", time.Second)
+	e.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := e.Probe(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Probe with a canceled context = %v, want context.Canceled", err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.connecting != nil || e.client != nil {
+		t.Error("a canceled Probe started a connect")
+	}
+}

@@ -33,10 +33,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -197,6 +199,8 @@ type Plugin struct {
 	tick   time.Duration
 	cancel context.CancelFunc
 	done   chan struct{}
+	// probed closes when the check that evolve answers has finished.
+	probed chan struct{}
 
 	// joinHook, when a test sets it, runs when a request joins a fetch in progress.
 	joinHook func()
@@ -258,16 +262,69 @@ func (p *Plugin) Configure(raw json.RawMessage) error {
 	return nil
 }
 
-// Init starts the idle-session sender.
+// prober is an Evolve that can check that its server answers.
+type prober interface {
+	Probe(ctx context.Context) error
+}
+
+// Init logs the configuration, checks in the background that evolve answers, and starts the
+// idle-session sender.
 func (p *Plugin) Init(context.Context) error {
+	slog.Info("evolve configured", "endpoint", shownEndpoint(p.cfg.Endpoint), "serveNamespace", p.cfg.ServeNamespace,
+		"learnNamespace", p.cfg.LearnNamespace, "inject", *p.cfg.Inject, "placement", p.cfg.Placement,
+		"learn", *p.cfg.Learn, "agents", p.cfg.Agents)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	if pr, ok := p.client.(prober); ok {
+		p.probed = make(chan struct{})
+		go p.probe(ctx, pr)
+	}
 	if !*p.cfg.Learn {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
 	p.done = make(chan struct{})
 	go p.learnLoop(ctx)
 	return nil
+}
+
+// probe reports whether evolve answers, so a wrong endpoint or a server that is not running
+// shows when the config loads rather than on the first agent request.
+func (p *Plugin) probe(ctx context.Context, pr prober) {
+	defer close(p.probed)
+	err := pr.Probe(ctx)
+	switch {
+	case ctx.Err() != nil:
+		// Shut down before the check finished.
+	case err != nil:
+		slog.Warn("evolve: cannot reach the evolve server; requests skip guidelines until it answers",
+			"endpoint", shownEndpoint(p.cfg.Endpoint), "err", p.loggedErr(err))
+	default:
+		slog.Info("evolve: reached the evolve server", "endpoint", shownEndpoint(p.cfg.Endpoint))
+	}
+}
+
+// shownEndpoint is the endpoint without credentials or query, as service logs get pasted into
+// issues.
+func shownEndpoint(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
+// loggedErr is err's text with the endpoint in it shown as shownEndpoint shows it. The HTTP
+// client's errors quote the URL they failed on, query and username included.
+func (p *Plugin) loggedErr(err error) string {
+	msg := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		msg = strings.ReplaceAll(msg, strconv.Quote(ue.URL), strconv.Quote(shownEndpoint(ue.URL)))
+	}
+	if u, perr := url.Parse(p.cfg.Endpoint); perr == nil && u.RawQuery != "" {
+		msg = strings.ReplaceAll(msg, "?"+u.RawQuery, "")
+	}
+	return msg
 }
 
 // Shutdown stops the sender. Unsent turns are dropped: learning is
@@ -275,9 +332,14 @@ func (p *Plugin) Init(context.Context) error {
 func (p *Plugin) Shutdown(ctx context.Context) error {
 	if p.cancel != nil {
 		p.cancel()
-		select {
-		case <-p.done:
-		case <-ctx.Done():
+		for _, ch := range []chan struct{}{p.done, p.probed} {
+			if ch == nil {
+				continue
+			}
+			select {
+			case <-ch:
+			case <-ctx.Done():
+			}
 		}
 	}
 	if c, ok := p.client.(interface{ Close() }); ok {
@@ -512,7 +574,7 @@ func (p *Plugin) fetch(ctx context.Context, sessionID, task string, previous *ca
 		// No session id: the failure is evolve's, not the session's, and the session's own
 		// event already records the skip. The id comes from a request header, which
 		// CodeQL's go/clear-text-logging treats as sensitive.
-		slog.Warn("evolve: guideline fetch failed; the session keeps its earlier guidelines, if it has any", "err", err)
+		slog.Warn("evolve: guideline fetch failed; the session keeps its earlier guidelines, if it has any", "err", p.loggedErr(err))
 		entry.failed = true
 		entry.expires = p.now().Add(time.Duration(p.cfg.RetryAfter) * time.Second)
 	default:
@@ -728,10 +790,10 @@ func (p *Plugin) learnOne(ctx context.Context, id string) {
 	case dropped:
 		p.m.inc(&p.m.learnDropped)
 		slog.Warn("evolve: giving up sending a session batch to learn from", "session", id,
-			"batch", t.Batch.BatchID, "attempts", maxLearnAttempts, "err", err)
+			"batch", t.Batch.BatchID, "attempts", maxLearnAttempts, "err", p.loggedErr(err))
 	case err != nil:
 		p.m.inc(&p.m.learnErrors)
-		slog.Warn("evolve: sending session to learn from failed; will retry", "session", id, "err", err)
+		slog.Warn("evolve: sending session to learn from failed; will retry", "session", id, "err", p.loggedErr(err))
 	default:
 		p.m.inc(&p.m.learned)
 		slog.Info("evolve: sent idle session to learn from", "session", id, "messages", len(t.Messages), "batch", t.Batch.BatchID)
