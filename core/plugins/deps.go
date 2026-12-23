@@ -106,16 +106,17 @@ type PortableConsumer interface {
 }
 
 // Check configures a new instance of the plugin registered as e.Name with e.Config, as
-// BuildWithDeps does, and returns what Configure refuses or what listener cannot honor. A
-// plugin that takes a dependency BuildWithDeps injects is not configured, since without it
-// Configure can refuse what startup accepts. It runs nothing.
+// BuildWithDeps does, and returns what Configure refuses or what listener cannot honor. An
+// entry with settings, of a plugin that takes a dependency BuildWithDeps injects, is not
+// configured, since its settings may need that dependency to validate. It runs nothing.
 func Check(e config.PluginEntry, listener pipeline.ListenerSupport) error {
 	factory, ok := factoryFor(e.Name)
 	if !ok {
 		return fmt.Errorf("unknown plugin %q", e.Name)
 	}
 	p := factory()
-	if c, ok := p.(pipeline.Configurable); ok && !takesDeps(p) {
+	hasSettings := len(e.Config) > 0 && string(e.Config) != "null" && string(e.Config) != "{}"
+	if c, ok := p.(pipeline.Configurable); ok && !(hasSettings && takesDeps(p)) {
 		if err := c.Configure(e.Config); err != nil {
 			return err
 		}
