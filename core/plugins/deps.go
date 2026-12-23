@@ -105,6 +105,40 @@ type PortableConsumer interface {
 	SetPortable(bool)
 }
 
+// Check configures a new instance of the plugin registered as e.Name with e.Config, as
+// BuildWithDeps does, and returns what Configure refuses or what listener cannot honor. An
+// entry with settings, of a plugin that takes a dependency BuildWithDeps injects, is not
+// configured, since its settings may need that dependency to validate. It runs nothing.
+func Check(e config.PluginEntry, listener pipeline.ListenerSupport) error {
+	factory, ok := factoryFor(e.Name)
+	if !ok {
+		return fmt.Errorf("unknown plugin %q", e.Name)
+	}
+	p := factory()
+	hasSettings := len(e.Config) > 0 && string(e.Config) != "null" && string(e.Config) != "{}"
+	if c, ok := p.(pipeline.Configurable); ok && !(hasSettings && takesDeps(p)) {
+		if err := c.Configure(e.Config); err != nil {
+			return err
+		}
+	} else if !ok && len(e.Config) > 0 {
+		return fmt.Errorf("plugin %q does not accept configuration", e.Name)
+	}
+	if c := listener.Unsupported(p.Capabilities()); c != "" {
+		return fmt.Errorf("it declares %s, which the %s does not honor", c, listener.Name())
+	}
+	return nil
+}
+
+// takesDeps reports whether p takes a dependency BuildWithDeps injects before Configure.
+func takesDeps(p pipeline.Plugin) bool {
+	switch p.(type) {
+	case spiffe.ProviderConsumer, pricing.ResolverConsumer, storage.StoreConsumer, session.HistoryConsumer,
+		AccountingConsumer, EventsConsumer:
+		return true
+	}
+	return false
+}
+
 // BuildWithDeps constructs a pipeline from an ordered list of plugin entries,
 // injecting each supplied dependency into the plugins that consume it.
 //

@@ -19,6 +19,9 @@ type ConfigWrite struct {
 	StatsURL string
 	// Changes are applied in order, each to the result of the one before.
 	Changes []ConfigChange
+	// Edit, when set, is applied after Changes, to the file as this write reads it. Its
+	// error is returned as it is, so it should not quote the file.
+	Edit func(src []byte) ([]byte, error)
 	// Verify, when set, checks the result after config.Load has accepted it. This is
 	// where a caller puts its plugin's own rules, which config.Load does not know:
 	// a result Verify refuses is never written.
@@ -102,6 +105,11 @@ func WritePluginConfig(ctx context.Context, w ConfigWrite) (WriteResult, error) 
 	for _, ch := range w.Changes {
 		if updated, err = SetPluginConfig(updated, ch); err != nil {
 			return WriteResult{}, fmt.Errorf("%s: %w", w.Path, err)
+		}
+	}
+	if w.Edit != nil {
+		if updated, err = w.Edit(updated); err != nil {
+			return WriteResult{}, err
 		}
 	}
 	if bytes.Equal(updated, orig) {

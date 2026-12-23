@@ -15,12 +15,12 @@ cortex service install     # set it up in the first place (cortex setup does thi
 cortex service uninstall   # stop it and remove the service
 ```
 
-Two commands cover the whole install rather than just the service. `cortex doctor`
-runs setup's checks, and its own of the CA and of the programs Cortex is not reading,
-without changing anything — the binaries, PATH, the config, the service, Claude Code's
-routing — and ends each problem with the command that fixes it, usually `cortex setup`.
-`cortex uninstall` removes it, and `~/.cortex` too with `--purge`, as
-[Remove it](#remove-it) describes.
+Two commands cover the whole install rather than just the service. `cortex doctor` runs
+setup's checks, and its own of the CA, of the programs Cortex is not reading and of the
+plugins in the config, without changing anything — the binaries, PATH, the config, the
+service, Claude Code's routing — and ends each problem with the command that fixes it,
+usually `cortex setup`. `cortex uninstall` removes it, and `~/.cortex` too with
+`--purge`, as [Remove it](#remove-it) describes.
 
 **Never use `kill` or `pkill` to stop it.** The proxy is supervised, so killing it gets
 it restarted within a couple of seconds, which looks like a process refusing to die.

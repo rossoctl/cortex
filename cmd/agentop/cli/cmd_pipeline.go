@@ -31,6 +31,16 @@ Usage:
   cortex pipeline get --json      the same, as JSON for a script
   cortex pipeline get --endpoint URL
                                    ask a specific proxy rather than the local one
+  cortex pipeline enable <plugin> [--config PATH]
+                                   turn a plugin on
+  cortex pipeline disable <plugin> [--config PATH]
+                                   turn a plugin off, keeping its settings
+
+enable and disable change the config Cortex runs with, and Cortex loads the
+change with no restart. disable sets on_error: off on the plugin's entry and
+keeps its settings, and enable takes it out again. enable on a plugin with no
+entry adds one with its default settings; a plugin that cannot start with them
+is refused, and its entry is yours to write.
 
 Shows the same composition as the viewer's Pipeline pane: every plugin in order,
 inbound chain then outbound, with the application between them.
@@ -58,6 +68,9 @@ func runPipeline(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, portableUsageText(pipelineUsage))
 			return 0
 		}
+	}
+	if len(args) > 0 && (args[0] == "enable" || args[0] == "disable") {
+		return runPipelineToggle(args[0], args[1:], stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "get" {
 		fmt.Fprint(stderr, portableUsageText(pipelineUsage))

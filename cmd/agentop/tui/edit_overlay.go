@@ -64,6 +64,8 @@ type editState struct {
 	// started Edit 2 would route Edit 1's reload result onto Edit 2's
 	// overlay (same phase, different transaction).
 	generation int
+	// toggle marks an edit O started, whose error offers $EDITOR rather than a re-edit.
+	toggle bool
 }
 
 // describeTarget is store.Describe() with a neutral fallback for a nil store.
@@ -151,7 +153,11 @@ func renderEditOverlay(s editState, width, height int) string {
 		b.WriteString("\n\n")
 		b.WriteString(s.err)
 		b.WriteString("\n\n")
-		b.WriteString(renderHints("[r] re-edit  [Esc] back to Pipeline"))
+		if s.toggle {
+			b.WriteString(renderHints("[r] edit by hand  [Esc] back to Pipeline"))
+		} else {
+			b.WriteString(renderHints("[r] re-edit  [Esc] back to Pipeline"))
+		}
 	}
 	return box.Render(b.String())
 }
@@ -179,7 +185,7 @@ func (m *model) handleEditKey(msg tea.KeyMsg) tea.Cmd {
 			return withGen(m.editState.generation, edit.ApplyCmd(
 				m.ctx, m.editState.store, m.editState.statusURL, m.editState.fetched, payload))
 		case "n", "N", "esc":
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 			return nil
 		}
 		return nil
@@ -203,7 +209,7 @@ func (m *model) handleEditKey(msg tea.KeyMsg) tea.Cmd {
 			m.editState.phase = editPhaseEditing
 			return openEditorCmd(m.editState.generation, m.editState.tempPath)
 		case "esc":
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 			return nil
 		}
 		return nil
@@ -218,7 +224,7 @@ func (m *model) handleEditKey(msg tea.KeyMsg) tea.Cmd {
 			m.editState.phase = editPhaseBackground
 			m.setFlash("hot-reload watch moved to background; you'll be notified")
 		default:
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 		}
 		return nil
 	}

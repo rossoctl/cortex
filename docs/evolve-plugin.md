@@ -52,7 +52,7 @@ A withdrawn guideline stops being injected once each session's cache expires
 (`cache_ttl_seconds`, default 30 minutes) and its guidelines are fetched again. If evolve
 can't be reached then, the session keeps the guidelines it had, withdrawn ones included, and
 its event says `refresh_failed`, until a refresh succeeds. To stop every guideline at once,
-remove the `evolve` entry from the pipeline.
+[turn evolve off](#turning-it-off).
 
 ### Serving what is learned, without review
 
@@ -143,6 +143,9 @@ in a session, from an agent in `agents`, with tools and task text, shows whether
 (evolve skips other requests): if it cannot, the log warns `evolve: guideline fetch failed` and
 the request's `plugins.evolve` event has `"error": "evolve_unavailable"`.
 
+`cortex doctor` lists the outbound plugins in `~/.cortex/config.yaml` and, for an `evolve`
+entry that is on, says whether its server answers, or why Cortex refuses its settings.
+
 Every handled request records an invocation (`modify` when the block was added, `skip` with a
 reason otherwise) and publishes `plugins.evolve` on its session event:
 
@@ -167,29 +170,27 @@ After 6 failed sends the batch is dropped, with a warning and a `batches dropped
 ## Configuration
 
 The default release builds include the plugin; the `hostegress` build does not. To turn it on,
-start [evolve's server](#running-evolve-beside-cortex), then add an `evolve` entry to the end
-of the existing `pipeline.outbound.plugins` list in `~/.cortex/config.yaml`, after
-`context-guru`, which could otherwise compact the guidelines away. The proxy reloads the file
-on save, and `cortex setup` and updates keep the entry.
+start [evolve's server](#running-evolve-beside-cortex), then run:
+
+```bash
+cortex pipeline enable evolve
+```
+
+Or press `O` on `evolve` in the Pipeline pane of `cortex observe`. Either adds an `evolve`
+entry to the end of `pipeline.outbound.plugins` in `~/.cortex/config.yaml`, after
+`context-guru`, which could otherwise compact the guidelines away. Cortex loads it without a
+restart, and `cortex setup` and updates keep the entry. To change a setting below, add it to
+the entry:
 
 ```yaml
-pipeline:
-  outbound:
-    plugins:
-      - name: inference-parser
-      - name: mcp-parser
-      - name: a2a-parser
-      - name: context-guru
-        # … its config, unchanged
       - name: evolve
         config:
-          endpoint: http://127.0.0.1:8201/sse
           agents: [claude-code]
 ```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `endpoint` | required | SSE URL of `evolve-mcp --transport sse`. |
+| `endpoint` | `http://127.0.0.1:8201/sse` | SSE URL of `evolve-mcp --transport sse`. Learning sends session turns to it, so it must be your own evolve server. |
 | `serve_namespace` | `cortex` | Guidelines injected from: the reviewed set, unless it is also `learn_namespace`. |
 | `learn_namespace` | `cortex-candidates` | Learned guidelines, for review. Set it to `serve_namespace` to serve them [without review](#serving-what-is-learned-without-review). |
 | `processing_profile` | `cortex` | Evolve profile created and used for learning. |
@@ -253,8 +254,9 @@ build of Cortex, which you need only to work on the plugin.
 
 ## Turning it off
 
-Remove the `evolve` entry (or set `on_error: off`); the config hot-reloads. Learned guidelines
-stay in evolve.
+Run `cortex pipeline disable evolve`, or press `O` on it in the Pipeline pane. That sets
+`on_error: off` on the entry and keeps its settings for `cortex pipeline enable evolve`.
+Learned guidelines stay in evolve.
 
 ## Not yet
 

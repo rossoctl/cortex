@@ -98,6 +98,8 @@ func relPath(path string) string {
 var transportsWithoutIdlePool = map[string]string{
 	// A single model-list fetch per refresh; no request ever reuses the pool.
 	"core/plugins/inferencerouter/routerconfig/models.go:NewModelsClient": "one-shot fetch; the pool is never reused",
+	// cortex doctor asks evolve's server for its response headers once, then closes the connection.
+	"cmd/agentop/cli/cmd_doctor_plugins.go:evolveAnswers": "one request; the connection is closed after it",
 }
 
 func TestTransportsSetIdleConnectionPool(t *testing.T) {

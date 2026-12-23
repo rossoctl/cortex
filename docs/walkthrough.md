@@ -167,7 +167,7 @@ To see what an import would add without changing anything, you can do a dry run 
 
 Plugins add features to Cortex. Every request passes through them in order, and each one can read the request or change it. Some cut your token use, such as `context-guru`. Some send each agent to the server that you choose, such as `inference-router`. Others make your agents' traffic safer, such as `opa`, which blocks the requests that a policy forbids, or set a daily spend cap, such as `litellm-budget-track`.
 
-`P` on Sessions opens the **Pipeline** pane, which lists the plugins that run, in order. Under `── available ──` are the plugins that this Cortex has but does not run. `Enter` on a plugin shows what it does and how it is set up. [Plugin catalog][plugins]
+`P` on Sessions opens the **Pipeline** pane, which lists the plugins that run, in order. Under `── available ──` are the plugins that this Cortex has but does not run. `Enter` on a plugin shows what it does and how it is set up, and `O` turns it on or off. [Plugin catalog][plugins]
 
 ![The Pipeline pane: the plugins that run, and the available ones below them](assets/walkthrough/pipeline.png)
 
