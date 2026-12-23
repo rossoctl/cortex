@@ -205,22 +205,23 @@ func TestHost_PanicBetweenBeginAndEndDropsClientHash(t *testing.T) {
 	}
 }
 
-// TestHost_5mWriteDoesNotLowerTheRememberedTier pins a real behaviour gap in
-// accountant/host/record (v0.22.0 through at least v0.24.1), filed as rossoctl/accountant#234:
-// BilledTTL returns before it ever calls Tiers.Set when f.TTL <= BaseTTL (the 5-minute lifetime),
-// so a 5-minute-ask write never teaches the tier store its own tier. The deleted host-side
-// billedOneHour did this for every exact-lifetime write, 1h or not.
+// TestHost_5mWriteLowersTheRememberedTier used to pin a real behaviour gap in
+// accountant/host/record (v0.22.0 through v0.24.1), filed as rossoctl/accountant#234:
+// BilledTTL returned before it ever called Tiers.Set when f.TTL <= BaseTTL (the 5-minute
+// lifetime), so a 5-minute-ask write never taught the tier store its own tier. The deleted
+// host-side billedOneHour did this for every exact-lifetime write, 1h or not.
+//
+// accountant#234 is fixed in v0.25.0 (accountant#237): BilledTTL now learns a 5-minute write's
+// tier even below an already-low ask.
 //
 // Sequence: a 1h-ask write bills 1h (the tier store learns "1h"). A 5m-ask write bills 5m. A later
-// 1h-ask, read-only turn on the same thread should then read the tier as 5m -- the bill of the
-// last actual WRITE -- and count llm.cache.ttl_downgrades. On base (pre-cortex#2245) this held;
-// here it does not, because BilledTTL never recorded the 5m write's own tier.
-//
-// cortex#2556 accepts this divergence for now (accountant#234 tracks fixing it upstream) rather
-// than reintroducing host-side tier tracking cortex#2245 removed. This test pins the CURRENT
-// (gap-affected) behaviour, so a library fix that changes it is a deliberate, visible update to
-// this test, not a silent regression.
-func TestHost_5mWriteDoesNotLowerTheRememberedTier(t *testing.T) {
+// 1h-ask, read-only turn on the same thread then reads the tier as 5m -- the bill of the last
+// actual WRITE -- and counts llm.cache.ttl_downgrades. This now matches base (pre-cortex#2245)
+// behaviour again: cortex#2556 accepted the gap for one release rather than reintroducing
+// host-side tier tracking cortex#2245 removed; this test now pins the FIXED behaviour, so a
+// library regression that changes it back is a deliberate, visible update to this test, not a
+// silent regression.
+func TestHost_5mWriteLowersTheRememberedTier(t *testing.T) {
 	now := pingT0
 	h, count := ttlHost(t, &now)
 
@@ -239,9 +240,9 @@ func TestHost_5mWriteDoesNotLowerTheRememberedTier(t *testing.T) {
 	// library instead still reads turn 1's "1h" entry, since turn 2 never updated it.
 	mustCompute(t, h, pruned1h(t, h, pipeline.InferenceExtension{InputTokens: 3, CacheReadTokens: 1800}))
 
-	if got := count("llm.cache.ttl_downgrades", nil); got != 0 {
-		t.Errorf("llm.cache.ttl_downgrades = %v, want 0 (accountant#234: BilledTTL does not yet "+
-			"learn a 5m write's own tier; base, and a library fix for #234, both want 1 here -- "+
-			"update this test, not silently inherit the new count, when #234 is fixed)", got)
+	if got := count("llm.cache.ttl_downgrades", nil); got != 1 {
+		t.Errorf("llm.cache.ttl_downgrades = %v, want 1 (accountant#234 is fixed in v0.25.0: "+
+			"BilledTTL now learns a 5m write's own tier, so turn 3 correctly sees a downgrade "+
+			"from it)", got)
 	}
 }

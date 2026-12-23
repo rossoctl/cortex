@@ -44,10 +44,10 @@ require (
 	github.com/muesli/ansi v0.0.0-20230316100256-276c6243b2f6 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
-	github.com/rossoctl/accountant v0.24.0 // indirect
-	github.com/rossoctl/accountant/events v0.24.0 // indirect
-	github.com/rossoctl/accountant/host v0.24.0 // indirect
-	github.com/rossoctl/accountant/metrics v0.24.0 // indirect
+	github.com/rossoctl/accountant v0.25.0 // indirect
+	github.com/rossoctl/accountant/events v0.25.0 // indirect
+	github.com/rossoctl/accountant/host v0.25.0 // indirect
+	github.com/rossoctl/accountant/metrics v0.25.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.11.0 // indirect
 	github.com/tidwall/gjson v1.21.3 // indirect
