@@ -34,49 +34,23 @@ func metaFor(t *testing.T, h *Host, w *RequestWindow) accountant.RequestMeta {
 	return meta
 }
 
-// TestHost_RequestEndFillsWindowAndCompactionPoint: the plugin's window facts reach
-// RequestMeta.Window and CompactionPoint, under the clamp rule RequestWindow.meta applies
-// (cortex#2280 item 3).
+// TestHost_RequestEndFillsWindowAndCompactionPoint: the host's window facts reach
+// RequestMeta.Window and CompactionPoint as they are (cortex#2280 item 3). RequestEnd adds no rule:
+// the decision is the library's accrec.ClientLimits, called by the context-guru plugin
+// (plugins/contextguru TestRequestWindowFor).
 func TestHost_RequestEndFillsWindowAndCompactionPoint(t *testing.T) {
 	h := newHost(t)
-	meta := metaFor(t, h, &RequestWindow{Window: 200000, Exact: true, CompactionPoint: 180000})
+	meta := metaFor(t, h, &RequestWindow{Window: 200000, CompactionPoint: 180000})
 	if meta.Window != 200000 {
-		t.Errorf("RequestMeta.Window = %d, want 200000 (exact window kept)", meta.Window)
+		t.Errorf("RequestMeta.Window = %d, want 200000", meta.Window)
 	}
 	if meta.CompactionPoint != 180000 {
 		t.Errorf("RequestMeta.CompactionPoint = %d, want 180000", meta.CompactionPoint)
 	}
-}
-
-// TestHost_RequestEndDropsInexactWindow: an inexact window is a family guess, so it is not handed
-// to the library (the library declines every fraction trigger on it anyway). The point is dropped
-// with it: the plugin's own compactionPointFor already collapsed the client's point and a
-// guessed-window fraction into one int, with no flag here to tell them apart, so a guessed window
-// must not come back as a hard cap (must-fix review; base sent 0 in every case).
-func TestHost_RequestEndDropsInexactWindow(t *testing.T) {
-	h := newHost(t)
-	meta := metaFor(t, h, &RequestWindow{Window: 200000, Exact: false, CompactionPoint: 50000})
-	if meta.Window != 0 {
-		t.Errorf("RequestMeta.Window = %d, want 0 (an inexact window is dropped)", meta.Window)
-	}
-	if meta.CompactionPoint != 0 {
-		t.Errorf("RequestMeta.CompactionPoint = %d, want 0 (an inexact window drops the point too)", meta.CompactionPoint)
-	}
-}
-
-// TestHost_RequestEndClampsCompactionPoint: a compaction point at or past a known window drops to
-// 0 (the window is the lower bound the library already applies), and a negative point never goes
-// below 0.
-func TestHost_RequestEndClampsCompactionPoint(t *testing.T) {
-	h := newHost(t)
-	atWindow := metaFor(t, h, &RequestWindow{Window: 100000, Exact: true, CompactionPoint: 100000})
-	if atWindow.Window != 100000 || atWindow.CompactionPoint != 0 {
-		t.Errorf("point at the window: Window=%d CompactionPoint=%d, want 100000 and 0",
-			atWindow.Window, atWindow.CompactionPoint)
-	}
-	negative := metaFor(t, h, &RequestWindow{Window: 100000, Exact: true, CompactionPoint: -5})
-	if negative.CompactionPoint != 0 {
-		t.Errorf("negative point: CompactionPoint = %d, want 0", negative.CompactionPoint)
+	// A point with no window is passed too: an absolute client point does not need the window.
+	meta = metaFor(t, h, &RequestWindow{CompactionPoint: 50000})
+	if meta.Window != 0 || meta.CompactionPoint != 50000 {
+		t.Errorf("Window=%d CompactionPoint=%d, want 0 and 50000", meta.Window, meta.CompactionPoint)
 	}
 }
 
@@ -87,31 +61,6 @@ func TestHost_RequestEndWithoutWindowFacts(t *testing.T) {
 	meta := metaFor(t, h, nil)
 	if meta.Window != 0 || meta.CompactionPoint != 0 {
 		t.Errorf("no window facts: Window=%d CompactionPoint=%d, want 0 and 0", meta.Window, meta.CompactionPoint)
-	}
-}
-
-// TestRequestWindow_MetaRule pins the clamp rule in one place, independent of the pipeline.
-func TestRequestWindow_MetaRule(t *testing.T) {
-	cases := []struct {
-		name      string
-		in        RequestWindow
-		win, comp int
-	}{
-		{"exact window and point", RequestWindow{Window: 200000, Exact: true, CompactionPoint: 180000}, 200000, 180000},
-		{"inexact window drops the point too", RequestWindow{Window: 200000, Exact: false, CompactionPoint: 180000}, 0, 0},
-		{"zero window drops the point too", RequestWindow{Window: 0, Exact: true, CompactionPoint: 7}, 0, 0},
-		{"point at the window", RequestWindow{Window: 100000, Exact: true, CompactionPoint: 100000}, 100000, 0},
-		{"point past the window", RequestWindow{Window: 100000, Exact: true, CompactionPoint: 120000}, 100000, 0},
-		{"negative point", RequestWindow{Window: 100000, Exact: true, CompactionPoint: -5}, 100000, 0},
-		{"nothing", RequestWindow{}, 0, 0},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			win, comp := c.in.meta()
-			if win != c.win || comp != c.comp {
-				t.Errorf("meta() = (%d, %d), want (%d, %d)", win, comp, c.win, c.comp)
-			}
-		})
 	}
 }
 

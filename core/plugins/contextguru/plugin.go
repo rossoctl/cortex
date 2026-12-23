@@ -921,12 +921,12 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// Taken BEFORE the pipeline: the clear below must spare a keep-alive candidate this request's
 	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
 	startedAt := time.Now()
-	compactionPoint, compactionPointSource := p.compactionPointFor(ctx, pctx, window)
+	compactionPoint, compactionPointSource, clientPoint := p.compactionPointFor(ctx, pctx, window)
 	p.noteLearn(pctx, pctx.Body)
 	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
 	// Hand the same window facts to the accountant's RequestEnd hook, which prices this request on
 	// a separate pipeline pass with no access to them (cortex#2280 item 3).
-	accounting.SetRequestWindow(pctx, accounting.RequestWindow{Window: window, Exact: exact, CompactionPoint: compactionPoint})
+	accounting.SetRequestWindow(pctx, requestWindowFor(window, exact, clientPoint))
 	// Computed once, here, while pctx.Observing() still reflects this dispatch's real policy;
 	// stashed for finishEngine, which runs under OnFinish's no-policy-of-its-own context (see
 	// cgMode's doc comment).

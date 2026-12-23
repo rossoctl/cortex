@@ -55,7 +55,8 @@ func learnTurnWith(t *testing.T, p *ContextGuru, compaction bool, billed int, ma
 func pointNow(p *ContextGuru) (int, string) {
 	pctx := modelPctx("claude-sonnet-5")
 	pctx.Headers = http.Header{"User-Agent": {claudeUA}}
-	return p.compactionPointFor(context.Background(), pctx, 1_000_000)
+	point, src, _ := p.compactionPointFor(context.Background(), pctx, 1_000_000)
+	return point, src
 }
 
 // The plugin writes the billed input of the turn before each client compaction. After
