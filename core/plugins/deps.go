@@ -106,20 +106,36 @@ type PortableConsumer interface {
 }
 
 // Check configures a new instance of the plugin registered as e.Name with e.Config, as
-// BuildWithDeps does, and returns what Configure refuses. It injects nothing and runs nothing.
-func Check(e config.PluginEntry) error {
+// BuildWithDeps does, and returns what Configure refuses or what listener cannot honor. A
+// plugin that takes a dependency BuildWithDeps injects is not configured, since without it
+// Configure can refuse what startup accepts. It runs nothing.
+func Check(e config.PluginEntry, listener pipeline.ListenerSupport) error {
 	factory, ok := factoryFor(e.Name)
 	if !ok {
 		return fmt.Errorf("unknown plugin %q", e.Name)
 	}
 	p := factory()
-	if c, ok := p.(pipeline.Configurable); ok {
-		return c.Configure(e.Config)
-	}
-	if len(e.Config) > 0 {
+	if c, ok := p.(pipeline.Configurable); ok && !takesDeps(p) {
+		if err := c.Configure(e.Config); err != nil {
+			return err
+		}
+	} else if !ok && len(e.Config) > 0 {
 		return fmt.Errorf("plugin %q does not accept configuration", e.Name)
 	}
+	if c := listener.Unsupported(p.Capabilities()); c != "" {
+		return fmt.Errorf("it declares %s, which the %s does not honor", c, listener.Name())
+	}
 	return nil
+}
+
+// takesDeps reports whether p takes a dependency BuildWithDeps injects before Configure.
+func takesDeps(p pipeline.Plugin) bool {
+	switch p.(type) {
+	case spiffe.ProviderConsumer, pricing.ResolverConsumer, storage.StoreConsumer, session.HistoryConsumer,
+		AccountingConsumer, EventsConsumer:
+		return true
+	}
+	return false
 }
 
 // BuildWithDeps constructs a pipeline from an ordered list of plugin entries,

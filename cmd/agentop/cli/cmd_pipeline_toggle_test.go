@@ -8,6 +8,7 @@ import (
 
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 func stubPluginCatalog(t *testing.T) {
@@ -54,10 +55,19 @@ func TestPipelineEnableDisable_TurnsAPluginOnAndOff(t *testing.T) {
 	}
 }
 
+func TestPipelineToggle_ReadsItsArguments(t *testing.T) {
+	if code, out, _ := runPipelineCmd("enable", "--help"); code != 0 || !strings.Contains(out, "cortex pipeline enable <plugin>") {
+		t.Errorf("--help: exit %d, stdout %q", code, out)
+	}
+	if code, _, errOut := runPipelineCmd("disable", "--config", "c.yaml", "evolve", "typo"); code != 2 || !strings.Contains(errOut, `unexpected argument "typo"`) {
+		t.Errorf("an extra argument: exit %d, stderr %q", code, errOut)
+	}
+}
+
 func TestPipelineEnable_RefusesAndSaysWhy(t *testing.T) {
 	stubPluginCatalog(t)
 	prev := checkPlugin
-	checkPlugin = func(e config.PluginEntry) error { return errors.New("bundle_url is required") }
+	checkPlugin = func(config.PluginEntry, pipeline.ListenerSupport) error { return errors.New("bundle_url is required") }
 	t.Cleanup(func() { checkPlugin = prev })
 	tests := []struct {
 		name, plugin string

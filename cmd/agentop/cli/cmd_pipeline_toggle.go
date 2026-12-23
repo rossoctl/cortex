@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/listener/forwardproxy"
+	"github.com/rossoctl/cortex/core/listener/reverseproxy"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/sessionapi"
@@ -46,13 +49,18 @@ func runPipelineToggle(action string, args []string, stdout, stderr io.Writer) i
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		name, args = args[0], args[1:]
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		fmt.Fprint(stdout, portableUsageText(pipelineUsage))
+		return 0
+	} else if err != nil {
 		return 2
 	}
-	if name == "" && fs.NArg() > 0 {
-		name = fs.Arg(0)
-	} else if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(0))
+	rest := fs.Args()
+	if name == "" && len(rest) > 0 {
+		name, rest = rest[0], rest[1:]
+	}
+	if len(rest) > 0 {
+		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, rest[0])
 		return 2
 	}
 	if name == "" {
@@ -84,13 +92,22 @@ func runPipelineToggle(action string, args []string, stdout, stderr io.Writer) i
 		// No Cortex reloads the change to test it, so the plugin is configured here, or
 		// the next start would fail on it.
 		w.Verify = func(c *config.Config) error {
-			for _, e := range append(c.Pipeline.Inbound.Plugins, c.Pipeline.Outbound.Plugins...) {
-				if e.Name != name || e.OnError.Resolved() == pipeline.ErrorPolicyOff {
-					continue
-				}
-				if err := checkPlugin(e); err != nil {
-					return fmt.Errorf("%s cannot start with these settings (%v); add what it needs to its entry by hand "+
-						"(see its page in docs/plugin-catalog.md)", name, err)
+			chains := []struct {
+				entries  []config.PluginEntry
+				listener pipeline.ListenerSupport
+			}{
+				{c.Pipeline.Inbound.Plugins, reverseproxy.Support()},
+				{c.Pipeline.Outbound.Plugins, forwardproxy.Support(c.MTLS != nil)},
+			}
+			for _, chain := range chains {
+				for _, e := range chain.entries {
+					if e.Name != name || e.OnError.Resolved() == pipeline.ErrorPolicyOff {
+						continue
+					}
+					if err := checkPlugin(e, chain.listener); err != nil {
+						return fmt.Errorf("%s cannot start with these settings (%v); add what it needs to its entry by hand "+
+							"(see its page in docs/plugin-catalog.md)", name, err)
+					}
 				}
 			}
 			return nil

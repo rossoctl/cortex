@@ -14,13 +14,17 @@ import (
 // onErrorOff is the on_error value that keeps an entry, with its settings, and does not run it.
 const onErrorOff = "off"
 
-// EnablePlugin returns src with the plugin named name turned on: each of its entries
-// under on_error: off gets back the on_error DisablePlugin noted, or loses the line, and
-// with no entry at all, one is added to pipeline.outbound with no settings. src itself comes back when the plugin already
-// runs. catalog is the plugins this Cortex has; with nil, nothing is checked.
+// EnablePlugin returns src with the plugin named name turned on: each of its entries under
+// on_error: off gets back the on_error DisablePlugin noted, or loses the line, and with no
+// entry at all, one is added to pipeline.outbound with no settings. src itself comes back
+// when the plugin already runs. catalog is the plugins this Cortex has; with nil, nothing is
+// checked.
 func EnablePlugin(src []byte, name string, catalog []apiclient.PluginCatalogEntry) ([]byte, error) {
 	chains, err := readChains(src)
 	if err != nil {
+		return nil, err
+	}
+	if err := chains.editable(name); err != nil {
 		return nil, err
 	}
 	entry, known := catalogEntry(catalog, name)
@@ -44,29 +48,33 @@ func EnablePlugin(src []byte, name string, catalog []apiclient.PluginCatalogEntr
 			return nil, fmt.Errorf("%s needs %s, %s; add its entry to the config by hand (see its page in docs/plugin-catalog.md)",
 				name, strings.Join(missing, " and "), which)
 		}
+		// At the end, unless a plugin it needs later, or one that needs it, comes sooner.
 		ch := ConfigChange{Chain: "outbound", Plugin: name, CreatePlugin: true}
-		// A plugin that needs another later in the chain goes ahead of the first of them.
 		for i, e := range chains["outbound"] {
-			if slices.Contains(entry.RequiresLater, e.name) {
+			other, _ := catalogEntry(catalog, e.name)
+			if !e.off && (slices.Contains(entry.RequiresLater, e.name) ||
+				slices.Contains(other.Requires, name) || slices.Contains(other.RequiresAny, name)) {
 				ch.BeforeEntry = i + 1
 				break
 			}
 		}
 		changes = append(changes, ch)
 	}
-	return applyToggle(src, changes, catalog, func(after chainSet) error {
+	return applyToggle(src, chains, changes, catalog, func(after chainSet) error {
 		return unmetNeeds(after, entry, func(need string) string { return "turn " + need + " on first" })
 	})
 }
 
-// DisablePlugin returns src with each entry of the plugin named name set to
-// on_error: off, which keeps its settings for EnablePlugin, and notes the on_error it had
-// in a comment. src itself comes back when
-// no entry runs. It refuses a change that leaves a running plugin without one it needed
-// and had.
+// DisablePlugin returns src with each entry of the plugin named name set to on_error: off,
+// which keeps its settings for EnablePlugin, and notes the on_error it had in a comment. src
+// itself comes back when no entry runs. It refuses a change that leaves a running plugin
+// without one it needed and had.
 func DisablePlugin(src []byte, name string, catalog []apiclient.PluginCatalogEntry) ([]byte, error) {
 	chains, err := readChains(src)
 	if err != nil {
+		return nil, err
+	}
+	if err := chains.editable(name); err != nil {
 		return nil, err
 	}
 	var changes []ConfigChange
@@ -76,15 +84,11 @@ func DisablePlugin(src []byte, name string, catalog []apiclient.PluginCatalogEnt
 				continue
 			}
 			ch := ConfigChange{Chain: chain, Plugin: name, EntryOnError: new(onErrorOff)}
-			switch e.onError {
-			case "":
-			case "enforce", "observe":
+			if e.onError != "" {
 				ch.EntryOnErrorNote = wasPrefix + e.onError
 				if e.comment != "" {
 					ch.EntryOnErrorNote += "  # " + e.comment
 				}
-			default:
-				return nil, fmt.Errorf("the %s entry's on_error is %q, not enforce or observe; edit it by hand", name, e.onError)
 			}
 			changes = append(changes, ch)
 		}
@@ -93,7 +97,7 @@ func DisablePlugin(src []byte, name string, catalog []apiclient.PluginCatalogEnt
 		// Cortex runs this one with no entry, and stops adding it once an entry is off.
 		changes = append(changes, ConfigChange{Chain: "outbound", Plugin: name, CreatePlugin: true, OnError: onErrorOff})
 	}
-	return applyToggle(src, changes, catalog, func(after chainSet) error {
+	return applyToggle(src, chains, changes, catalog, func(after chainSet) error {
 		for _, chain := range chainNames {
 			for _, e := range after.running(chain) {
 				other, _ := catalogEntry(catalog, e.name)
@@ -107,9 +111,11 @@ func DisablePlugin(src []byte, name string, catalog []apiclient.PluginCatalogEnt
 	})
 }
 
-// applyToggle applies changes to src, one entry per chain, then has check look at the
-// chains they leave. check is skipped without a catalog.
-func applyToggle(src []byte, changes []ConfigChange, catalog []apiclient.PluginCatalogEntry, check func(chainSet) error) ([]byte, error) {
+// applyToggle applies changes to src, then has check look at the chains they leave, and
+// refuses an order of plugins the proxy would refuse and before did not. Both checks are
+// skipped without a catalog.
+func applyToggle(src []byte, before chainSet, changes []ConfigChange, catalog []apiclient.PluginCatalogEntry,
+	check func(chainSet) error) ([]byte, error) {
 	if len(changes) == 0 {
 		return src, nil
 	}
@@ -130,7 +136,34 @@ func applyToggle(src []byte, changes []ConfigChange, catalog []apiclient.PluginC
 	if err := check(after); err != nil {
 		return nil, err
 	}
+	had := orderProblems(before, catalog)
+	for _, p := range orderProblems(after, catalog) {
+		if !slices.Contains(had, p) {
+			return nil, fmt.Errorf("%s; edit the config by hand", p)
+		}
+	}
 	return out, nil
+}
+
+// orderProblems is each way the running entries break the proxy's ordering rules.
+func orderProblems(chains chainSet, catalog []apiclient.PluginCatalogEntry) []string {
+	var out []string
+	for _, chain := range chainNames {
+		running := chains.running(chain)
+		positions := map[string]int{}
+		for i, e := range running {
+			if _, seen := positions[e.name]; !seen {
+				positions[e.name] = i + 1
+			}
+		}
+		for i, e := range running {
+			c, _ := catalogEntry(catalog, e.name)
+			for _, p := range CheckOrder(e.name, i+1, positions, c.Requires, c.RequiresAny, c.RequiresLater) {
+				out = append(out, e.name+" would be out of order in "+chain+": "+p)
+			}
+		}
+	}
+	return out
 }
 
 // unmetNeeds says which plugin entry needs and no running entry of its chain gives,
@@ -186,6 +219,7 @@ type chainEntry struct {
 	comment string // on_error's own comment, without "# " and without DisablePlugin's note
 	off     bool
 	was     string // under off, the on_error DisablePlugin noted: enforce, observe or ""
+	dir     string // a script slot's config.dir
 }
 
 // implicitPlugin is the plugin Cortex runs with no entry in the file: the default script slot.
@@ -204,6 +238,24 @@ func (c chainSet) has(name string) bool {
 		}
 	}
 	return false
+}
+
+// editable is why name's entries are left to edit by hand: script slots that cortex script
+// installed, or an on_error that is not enforce, observe or off, such as ${POLICY}.
+func (c chainSet) editable(name string) error {
+	for _, chain := range chainNames {
+		for _, e := range c[chain] {
+			switch {
+			case e.name != name:
+			case name == implicitPlugin && e.dir != "":
+				return errors.New("the config has script slots that `cortex script install` added; " +
+					"remove one with `cortex script remove <name>`, or edit the config by hand")
+			case e.onError != "" && e.onError != "enforce" && e.onError != "observe" && e.onError != onErrorOff:
+				return fmt.Errorf("the %s entry's on_error is %q, not enforce, observe or off; edit it by hand", name, e.onError)
+			}
+		}
+	}
+	return nil
 }
 
 // running is chain's entries that the proxy builds: all but those under on_error: off.
@@ -237,6 +289,10 @@ func readChains(src []byte) (chainSet, error) {
 			if n.Kind == yaml.MappingNode {
 				_, nv := mappingEntry(&n, "name")
 				_, ov := mappingEntry(&n, "on_error")
+				_, cv := mappingEntry(&n, "config")
+				if _, dv := mappingEntry(cv, "dir"); dv != nil {
+					e.dir = dv.Value
+				}
 				if nv != nil {
 					e.name = nv.Value
 				}

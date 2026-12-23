@@ -29,6 +29,8 @@ var toggleCatalog = []apiclient.PluginCatalogEntry{
 	{Name: "context-guru"},
 	{Name: "evolve", RequiresAny: []string{"inference-parser"}},
 	{Name: "litellm-budget-track", RequiresLater: []string{"inference-parser"}},
+	{Name: "mcp-parser"},
+	{Name: "guard", RequiresAny: []string{"inference-parser", "mcp-parser"}},
 	{Name: "ibac", Fields: []apiclient.PluginFieldEntry{
 		{Name: "judge_endpoint", Required: true},
 		{Name: "judge_model", Required: true, Default: "granite"},
@@ -108,6 +110,26 @@ func TestTogglePlugin(t *testing.T) {
 			name: "off refuses an on_error it cannot note", plugin: "context-guru",
 			src:     strings.Replace(toggleConfig, "on_error: enforce", "on_error: ${POLICY}", 1),
 			wantErr: `on_error is "${POLICY}"`,
+		},
+		{
+			name: "on puts a plugin ahead of one that needs it", enable: true, plugin: "mcp-parser",
+			src:  toggleConfig + "      - name: guard\n",
+			want: toggleConfig + "      - name: mcp-parser\n      - name: guard\n",
+		},
+		{
+			name: "on refuses an entry that would come back out of order", enable: true, plugin: "evolve",
+			src:     "pipeline:\n  outbound:\n    plugins:\n      - name: evolve\n        on_error: off\n      - name: inference-parser\n",
+			wantErr: "evolve would be out of order",
+		},
+		{
+			name: "on keeps the comment on on_error: off", enable: true, plugin: "context-guru",
+			src:  strings.Replace(toggleConfig, "on_error: enforce", "on_error: off  # canary", 1),
+			want: strings.Replace(toggleConfig, "on_error: enforce", "# canary", 1),
+		},
+		{
+			name: "off leaves slots cortex script added to it", plugin: "script",
+			src:     toggleConfig + "      - name: script\n        config:\n          dir: thinking-fill\n",
+			wantErr: "cortex script remove",
 		},
 		{
 			name: "off writes an entry for the script slot Cortex adds", plugin: "script",

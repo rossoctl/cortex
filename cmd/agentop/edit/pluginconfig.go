@@ -392,7 +392,11 @@ func setEntryOnError(lines []string, item *yaml.Node, value, note, plugin string
 	}
 	end := valueEnd(lines, pair{k, v}) + 1
 	if value == "" {
-		return splice(lines, k.Line-1, end, nil), nil
+		var keep []string
+		if note != "" {
+			keep = []string{pad(k.Column-1) + "# " + note}
+		}
+		return splice(lines, k.Line-1, end, keep), nil
 	}
 	if v.Kind == yaml.ScalarNode && v.Value == value && strings.TrimPrefix(v.LineComment, "# ") == note {
 		return nil, nil

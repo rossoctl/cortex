@@ -2413,7 +2413,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if bg {
 				m.setFlash("hot-reload succeeded")
 			}
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 			return m, m.loadPipelineCmd()
 		case edit.PollFailure, edit.PollTimeout:
 			// Reload didn't take. The running pipeline is still the previous
@@ -2447,7 +2447,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if mErr != nil {
 				if bg {
 					m.fail("hot-reload failed: " + reason + "; rollback build failed too")
-					m.editState = editState{phase: editPhaseDone}
+					m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 					return m, nil
 				}
 				m.editState.phase = editPhaseError
@@ -2483,7 +2483,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.fail("hot-reload failed: " + msg.ReloadErr +
 					"; rolled back to previous " + rbTarget.Noun)
 			}
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 			return m, nil
 		}
 		m.editState.phase = editPhaseError
@@ -3276,7 +3276,7 @@ func (m *model) reviewEdit(edited []byte) {
 	// Fix 3: surface "no changes" rather than silently transitioning to done.
 	if string(edited) == string(originalSubtree) {
 		m.setFlash("no changes; nothing to apply")
-		m.editState = editState{phase: editPhaseDone}
+		m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 		return
 	}
 	// Fix 4: preserve YAML parse error line/col for the overlay.

@@ -2,7 +2,7 @@ package cli
 
 import (
 	"bytes"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // sseServer answers as evolve's MCP server does: a 200 event stream that stays open.
@@ -85,16 +86,29 @@ func TestCheckPlugins_ChecksTheDefaultEndpoint(t *testing.T) {
 	}
 }
 
-// An entry evolve refuses says so, rather than checking a server it never reaches.
+// An entry evolve refuses says so, without the endpoint's credentials, rather than checking a
+// server it never reaches.
 func TestCheckPlugins_SaysCortexRefusesTheEntry(t *testing.T) {
 	prevLinked, prevCheck, prevDefault := evolveLinked, checkPlugin, evolveDefaultEndpoint
-	evolveLinked = func() bool { return true }
-	checkPlugin = func(e config.PluginEntry) error { return errors.New(`evolve config: json: unknown field "endpiont"`) }
+	const endpoint = "ftp://user:s3cret@127.0.0.1:1/sse?token=abc"
+	checkPlugin = func(config.PluginEntry, pipeline.ListenerSupport) error {
+		return fmt.Errorf("evolve config: endpoint must be an http(s) URL with a host, got %q", endpoint)
+	}
 	evolveDefaultEndpoint = "http://127.0.0.1:1/sse" // nothing listens, should the check not stop first
 	t.Cleanup(func() { evolveLinked, checkPlugin, evolveDefaultEndpoint = prevLinked, prevCheck, prevDefault })
-	out := doctorPlugins(t, "      - name: evolve\n        config:\n          endpiont: http://127.0.0.1:1/sse\n")
-	if want := `Cortex refuses this entry: evolve config: json: unknown field "endpiont"`; !strings.Contains(out, want) || strings.Contains(out, "listens") {
-		t.Errorf("doctor output = %q, want %q", out, want)
+	for _, tc := range []struct {
+		linked       bool
+		config, want string
+	}{
+		{true, "endpoint: " + endpoint, "Cortex refuses this entry: evolve config: endpoint must be an http(s) URL with a host, got ftp://127.0.0.1:1/sse"},
+		{false, "endpoint: " + endpoint, "its endpoint ftp://127.0.0.1:1/sse is not an http(s) URL"},
+		{false, "endpoint: 123", "Cortex refuses this entry: its endpoint is not text"},
+	} {
+		evolveLinked = func() bool { return tc.linked }
+		out := doctorPlugins(t, "      - name: evolve\n        config:\n          "+tc.config+"\n")
+		if !strings.Contains(out, tc.want) || strings.Contains(out, "s3cret") || strings.Contains(out, "token") || strings.Contains(out, "listens") {
+			t.Errorf("%s: doctor output = %q, want %q", tc.config, out, tc.want)
+		}
 	}
 }
 

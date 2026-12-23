@@ -185,7 +185,7 @@ func (m *model) handleEditKey(msg tea.KeyMsg) tea.Cmd {
 			return withGen(m.editState.generation, edit.ApplyCmd(
 				m.ctx, m.editState.store, m.editState.statusURL, m.editState.fetched, payload))
 		case "n", "N", "esc":
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 			return nil
 		}
 		return nil
@@ -209,7 +209,7 @@ func (m *model) handleEditKey(msg tea.KeyMsg) tea.Cmd {
 			m.editState.phase = editPhaseEditing
 			return openEditorCmd(m.editState.generation, m.editState.tempPath)
 		case "esc":
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 			return nil
 		}
 		return nil
@@ -224,7 +224,7 @@ func (m *model) handleEditKey(msg tea.KeyMsg) tea.Cmd {
 			m.editState.phase = editPhaseBackground
 			m.setFlash("hot-reload watch moved to background; you'll be notified")
 		default:
-			m.editState = editState{phase: editPhaseDone}
+			m.editState = editState{phase: editPhaseDone, generation: m.editState.generation}
 		}
 		return nil
 	}

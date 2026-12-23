@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -124,13 +123,16 @@ func TestPipelineToggle_TurnsAnOffEntryBackOnInTheLocalFile(t *testing.T) {
 	m.rebuildPipelineTable()
 	m.pipelineTbl.SetCursor(len(m.pipelineTbl.Rows()) - 1) // evolve, under available
 
+	// A toggle cancelled before its result lands is not taken for the next one.
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
-	msg := cmd().(toggledMsg)
-	m.Update(toggledMsg{gen: msg.gen - 1, err: errors.New("an earlier toggle's result")})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	stale := cmd().(toggledMsg)
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'O'}})
+	m.Update(stale)
 	if m.editState.phase != editPhaseFetching {
-		t.Fatalf("a stale result moved the edit to phase %v", m.editState.phase)
+		t.Fatalf("a cancelled toggle's result moved the edit to phase %v", m.editState.phase)
 	}
-	m.Update(msg)
+	m.Update(cmd().(toggledMsg))
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if applied := cmd().(genAppliedMsg); applied.Err != nil {
 		t.Fatal(applied.Err)

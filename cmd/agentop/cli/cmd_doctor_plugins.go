@@ -6,15 +6,18 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/rossoctl/cortex/cmd/agentop/checklist"
 	"github.com/rossoctl/cortex/core/config"
+	"github.com/rossoctl/cortex/core/listener/forwardproxy"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/plugins/evolve/evolveconfig"
@@ -59,23 +62,31 @@ func checkPlugins(env *setupEnv, ui *checklist.UI) {
 		if e.Name != "evolve" || e.OnError == pipeline.ErrorPolicyOff {
 			continue
 		}
-		if evolveLinked() {
-			if err := checkPlugin(e); err != nil {
-				ui.Advise(e.Name, idPrefix(e)+"Cortex refuses this entry: "+err.Error(),
-					"correct the evolve entry in "+env.tilde(env.configPath())+"; its settings are listed at "+evolveSettingsDocs)
-				continue
-			}
-		}
+		fix := "correct the evolve entry in " + env.tilde(env.configPath()) + "; its settings are listed at " + evolveSettingsDocs
 		var c struct {
 			Endpoint string `json:"endpoint"`
 		}
-		_ = json.Unmarshal(e.Config, &c)
+		if len(e.Config) > 0 && json.Unmarshal(e.Config, &c) != nil {
+			ui.Advise(e.Name, idPrefix(e)+"Cortex refuses this entry: its endpoint is not text", fix)
+			continue
+		}
 		if c.Endpoint == "" {
 			c.Endpoint = evolveDefaultEndpoint
 		}
 		u, err := url.Parse(c.Endpoint)
+		shown := "it" // the endpoint, without credentials or query
+		if err == nil {
+			shown = shownURL(u)
+		}
+		if evolveLinked() {
+			if err := checkPlugin(e, forwardproxy.Support(cfg.MTLS != nil)); err != nil {
+				why := strings.NewReplacer(strconv.Quote(c.Endpoint), shown, c.Endpoint, shown).Replace(err.Error())
+				ui.Advise(e.Name, idPrefix(e)+"Cortex refuses this entry: "+why, fix)
+				continue
+			}
+		}
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-			ui.Advise(e.Name, idPrefix(e)+"its endpoint "+c.Endpoint+" is not an http(s) URL with a host",
+			ui.Advise(e.Name, idPrefix(e)+"its endpoint "+shown+" is not an http(s) URL with a host",
 				"remove endpoint from the evolve entry in "+env.tilde(env.configPath())+" to use "+evolveDefaultEndpoint+
 					", or set it to your evolve server's SSE URL")
 			continue
@@ -146,9 +157,10 @@ func connectProblem(err error) string {
 	case errors.As(err, &verify), errors.As(err, &unknown):
 		return "its certificate is not trusted"
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err // its message repeats the URL, credentials and all
+	// Only a dial error is quoted: other errors, such as a bad redirect, can carry a URL.
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return "no answer (" + op.Error() + ")"
 	}
-	return "no answer (" + err.Error() + ")"
+	return "no answer"
 }
