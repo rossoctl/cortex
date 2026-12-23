@@ -217,6 +217,47 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 	return rec, true
 }
 
+// recordKeepAlive returns the function OnFinish wires onto lifecycle.Fin.Touch (context-guru#1811):
+// the step that hands a finished request to the keep-alive. *recorded is set to true right before
+// p.keeper.Record runs, so OnFinish's own deferred Depart (on `arrived`) knows Record already
+// departed this request's arrival and must not depart it a second time.
+//
+// It is called at most once per request, either as Fin.Touch (from inside lifecycle.Finish, for a
+// request the engine ran on) or directly by finishEngine (for one it did not): either way the
+// keep-alive sees the same request it always did, recordFor's own checks (sid, inference, replay,
+// thread key) decide whether that request is worth tracking, same as before this call moved onto
+// Touch.
+func (p *ContextGuru) recordKeepAlive(pctx *pipeline.Context, sid string, recorded *bool) func() {
+	return func() {
+		if p.keeper == nil || pipeline.GetState[kaShadow](pctx, kaShadowStateKey) != nil {
+			return
+		}
+		hdr := pctx.Headers
+		scheme, host, base := pctx.Scheme, pctx.Host, basePathOf(pctx.Path)
+		disp := p.disp
+		r, ok := recordFor(pctx, sid, p.kaPol, func() dispatch.Ref { return disp.holdAt(scheme, host, base, hdr) },
+			p.pingEmitter(pctx, sid))
+		if !ok {
+			return
+		}
+		*recorded = true
+		// Store carries the thread's 1-hour state (keepalive.Keeper.OneHourFirstStore,
+		// oneHourFirstFor above) across a restart: Record's write-through keeps it current
+		// (context-guru#1597).
+		r.Store = p.store
+		p.keeper.Record(r)
+		p.fillKeeperFacts(pctx, r)
+		// Updates the open-task tracker with THIS response's own body, strictly after Record:
+		// Record's own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks)
+		// for this response, as the state "as of the request before" (#2154). Observing here first
+		// would let a response see its own open tasks a turn early.
+		if p.waits != nil {
+			obs := p.waits.Observe(r.Key.Tenant, r.Key.Session, r.Key.Thread, r.Provider, pctx.Body, waitcause.ForClient(r.Identity))
+			p.waits.RecordOutcome(r.Key.Tenant, r.Key.Session, r.Key.Thread, obs.MsgCount, r.Status)
+		}
+	}
+}
+
 // openTasks reads the open background-task and teammate-wait counts of the request's own body
 // (Claude Code's own markers in the transcript), so a thread that is about to wait on a
 // background task or a teammate is not classified as an unknown wait (WaitingFor's fallback),
