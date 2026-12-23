@@ -105,6 +105,23 @@ type PortableConsumer interface {
 	SetPortable(bool)
 }
 
+// Check configures a new instance of the plugin registered as e.Name with e.Config, as
+// BuildWithDeps does, and returns what Configure refuses. It injects nothing and runs nothing.
+func Check(e config.PluginEntry) error {
+	factory, ok := factoryFor(e.Name)
+	if !ok {
+		return fmt.Errorf("unknown plugin %q", e.Name)
+	}
+	p := factory()
+	if c, ok := p.(pipeline.Configurable); ok {
+		return c.Configure(e.Config)
+	}
+	if len(e.Config) > 0 {
+		return fmt.Errorf("plugin %q does not accept configuration", e.Name)
+	}
+	return nil
+}
+
 // BuildWithDeps constructs a pipeline from an ordered list of plugin entries,
 // injecting each supplied dependency into the plugins that consume it.
 //

@@ -2321,6 +2321,10 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pane = paneSessions
 		return m, m.initSessionView()
 
+	case toggledMsg:
+		m.showToggle(msg)
+		return m, nil
+
 	case genFetchedMsg:
 		if msg.gen != m.editState.generation || m.editState.phase != editPhaseFetching {
 			return m, nil
@@ -2374,50 +2378,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(edited) > 0 && edited[len(edited)-1] != '\n' {
 			edited = append(edited, '\n')
 		}
-		m.editState.editedRaw = edited
-		originalSubtree := m.editState.fetched.InnerYAML[m.editState.fetched.PipelineStart:m.editState.fetched.PipelineEnd]
-		// Fix 3: surface "no changes" rather than silently transitioning to done.
-		if string(edited) == string(originalSubtree) {
-			m.setFlash("no changes; nothing to apply")
-			m.editState = editState{phase: editPhaseDone}
-			return m, nil
-		}
-		// Fix 4: preserve YAML parse error line/col for the overlay.
-		var yamlVal any
-		if err := yaml.Unmarshal(edited, &yamlVal); err != nil {
-			m.editState.phase = editPhaseError
-			m.editState.err = "invalid YAML: " + err.Error()
-			return m, nil
-		}
-		// The user's edited subtree parses standalone, but the framework
-		// loads the WHOLE inner YAML. An indentation mismatch between
-		// the user's edit and the splice site can produce a subtree that
-		// parses on its own yet breaks the combined doc. Splice + reparse
-		// to catch that here, instead of after a 60s kubelet round-trip.
-		previewInner := edit.Splice(
-			m.editState.fetched.InnerYAML,
-			m.editState.fetched.PipelineStart,
-			m.editState.fetched.PipelineEnd,
-			edited,
-		)
-		var combinedVal any
-		if err := yaml.Unmarshal(previewInner, &combinedVal); err != nil {
-			m.editState.phase = editPhaseError
-			m.editState.err = "invalid YAML after splice: " + err.Error() +
-				"\n(probably an indentation mismatch — the pipeline: subtree must start at column 0)"
-			return m, nil
-		}
-		// Pre-apply validation against the catalog. Skipped silently
-		// when the catalog hasn't been fetched yet (operator hasn't
-		// pressed P); the framework's validateRelationships is the
-		// source of truth and runs again on reload regardless.
-		var catalog []apiclient.PluginCatalogEntry
-		if m.catalog != nil {
-			catalog = m.catalog.Plugins
-		}
-		m.editState.validationErrs = edit.ValidatePipeline(edited, catalog)
-		m.editState.diff = edit.Diff(originalSubtree, edited)
-		m.editState.phase = editPhaseDiff
+		m.reviewEdit(edited)
 		return m, nil
 
 	case genAppliedMsg:
@@ -3305,4 +3266,53 @@ const renameQuitWait = 3 * time.Second
 func shortHost(endpoint string) string {
 	s := strings.TrimPrefix(endpoint, "http://")
 	return strings.TrimPrefix(s, "https://")
+}
+
+// reviewEdit checks edited, the pipeline subtree an edit proposes, and shows its diff
+// for y to apply, or says why it cannot.
+func (m *model) reviewEdit(edited []byte) {
+	m.editState.editedRaw = edited
+	originalSubtree := m.editState.fetched.InnerYAML[m.editState.fetched.PipelineStart:m.editState.fetched.PipelineEnd]
+	// Fix 3: surface "no changes" rather than silently transitioning to done.
+	if string(edited) == string(originalSubtree) {
+		m.setFlash("no changes; nothing to apply")
+		m.editState = editState{phase: editPhaseDone}
+		return
+	}
+	// Fix 4: preserve YAML parse error line/col for the overlay.
+	var yamlVal any
+	if err := yaml.Unmarshal(edited, &yamlVal); err != nil {
+		m.editState.phase = editPhaseError
+		m.editState.err = "invalid YAML: " + err.Error()
+		return
+	}
+	// The user's edited subtree parses standalone, but the framework
+	// loads the WHOLE inner YAML. An indentation mismatch between
+	// the user's edit and the splice site can produce a subtree that
+	// parses on its own yet breaks the combined doc. Splice + reparse
+	// to catch that here, instead of after a 60s kubelet round-trip.
+	previewInner := edit.Splice(
+		m.editState.fetched.InnerYAML,
+		m.editState.fetched.PipelineStart,
+		m.editState.fetched.PipelineEnd,
+		edited,
+	)
+	var combinedVal any
+	if err := yaml.Unmarshal(previewInner, &combinedVal); err != nil {
+		m.editState.phase = editPhaseError
+		m.editState.err = "invalid YAML after splice: " + err.Error() +
+			"\n(probably an indentation mismatch — the pipeline: subtree must start at column 0)"
+		return
+	}
+	// Pre-apply validation against the catalog. Skipped silently
+	// when the catalog hasn't been fetched yet (operator hasn't
+	// pressed P); the framework's validateRelationships is the
+	// source of truth and runs again on reload regardless.
+	var catalog []apiclient.PluginCatalogEntry
+	if m.catalog != nil {
+		catalog = m.catalog.Plugins
+	}
+	m.editState.validationErrs = edit.ValidatePipeline(edited, catalog)
+	m.editState.diff = edit.Diff(originalSubtree, edited)
+	m.editState.phase = editPhaseDiff
 }

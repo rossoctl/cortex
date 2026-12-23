@@ -846,7 +846,7 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// a bare `agentop` that auto-connected to a local Cortex passes no
 			// --endpoint at all, so it accused the operator of a flag they had
 			// not used and omitted the one that would have helped.
-			m.refuse("no pipeline to edit here — run `cortex observe --kubernetes` to pick a pod, or point cortex at a Cortex running on this machine")
+			m.refuse(noEditTarget)
 			return nil
 		}
 		if m.editState.phase != editPhaseDone {
@@ -855,6 +855,12 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		gen := m.editState.generation + 1
 		m.editState = editState{phase: editPhaseFetching, generation: gen, store: store, statusURL: statusURL}
 		return withGen(gen, edit.FetchCmd(m.ctx, store, m.client, catalogPlugins(m.catalog)))
+
+	case "O":
+		if m.pane != panePipeline {
+			return nil
+		}
+		return m.togglePlugin()
 
 	case "g":
 		m.goTop()
@@ -1304,7 +1310,7 @@ func (m *model) helpView() string {
 		// to pods" with a parent context, nothing without one. esc now returns to
 		// whichever pane opened this one in both modes, so there is nothing left for
 		// the branch to say differently.
-		base := "[↵] plugin detail  [e] edit  [esc] back"
+		base := "[↵] plugin detail  [O] on/off  [e] edit  [esc] back"
 		// Surface a count of plugins with unmet dependencies so a single "✗" in the
 		// DEPS column doesn't get lost in a long list. Before the essential hints,
 		// for the reason given in the paneEvents case: fitHintLine drops from the

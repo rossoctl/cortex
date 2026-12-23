@@ -111,6 +111,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 		failed = true
 	}
 	checkUnread(env, ui)
+	checkPlugins(env, ui)
 	checkPython(env, ui)
 	if checkUpdates(env, ui) {
 		failed = true
