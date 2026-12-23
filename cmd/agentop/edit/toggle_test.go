@@ -122,6 +122,11 @@ func TestTogglePlugin(t *testing.T) {
 			wantErr: "evolve would be out of order",
 		},
 		{
+			name: "off does not blame an order problem that was already there", plugin: "mcp-parser",
+			src:  "pipeline:\n  outbound:\n    plugins:\n      - name: mcp-parser\n      - name: evolve\n      - name: inference-parser\n",
+			want: "pipeline:\n  outbound:\n    plugins:\n      - name: mcp-parser\n        on_error: off\n      - name: evolve\n      - name: inference-parser\n",
+		},
+		{
 			name: "on keeps the comment on on_error: off", enable: true, plugin: "context-guru",
 			src:  strings.Replace(toggleConfig, "on_error: enforce", "on_error: off  # canary", 1),
 			want: strings.Replace(toggleConfig, "on_error: enforce", "# canary", 1),

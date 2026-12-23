@@ -3,6 +3,7 @@ package edit
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -136,14 +137,20 @@ func applyToggle(src []byte, before chainSet, changes []ConfigChange, catalog []
 	if err := check(after); err != nil {
 		return nil, err
 	}
-	had := orderProblems(before, catalog)
+	// Positions shift when an entry is turned on or off, so a problem is told apart without them.
+	var had []string
+	for _, p := range orderProblems(before, catalog) {
+		had = append(had, digits.ReplaceAllString(p, ""))
+	}
 	for _, p := range orderProblems(after, catalog) {
-		if !slices.Contains(had, p) {
+		if !slices.Contains(had, digits.ReplaceAllString(p, "")) {
 			return nil, fmt.Errorf("%s; edit the config by hand", p)
 		}
 	}
 	return out, nil
 }
+
+var digits = regexp.MustCompile(`[0-9]+`)
 
 // orderProblems is each way the running entries break the proxy's ordering rules.
 func orderProblems(chains chainSet, catalog []apiclient.PluginCatalogEntry) []string {
