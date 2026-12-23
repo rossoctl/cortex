@@ -91,20 +91,26 @@ func (p *ContextGuru) fillKeeperFacts(pctx *pipeline.Context, r keepalive.Record
 }
 
 // fillExpandFacts sets cg.expand.* on the CGEngineFacts buildCGEngineFacts already stashed for
-// pctx (SetCGEngineFacts), once runExpandLoop's own continuation loop has finished and acc (a
-// *cgevents.ExpandAccumulator, wired as plugin_expand.go's own inband.Turn.Sinks for the whole
-// loop) has every expand call this response made. Same ordering pattern as fillKeeperFacts above:
-// OnRequest always runs before OnResponse (plugin.go's own pipeline order), so
-// accounting.CGEngineFacts(pctx) is never nil here on any path that reaches OnResponse at all
-// (plugin.go's OnRequest sets it on every return path, including the bypass/skip one).
+// pctx (SetCGEngineFacts), from acc (a *cgevents.ExpandAccumulator, plugin_expand.go's
+// expandAccFor), once every call site that can note an expand this request has run: OnRequest's
+// repairExpandErrors (a client's own error answer to an earlier, unresolved call) and OnResponse's
+// runExpandLoop (the in-band continuation this response itself drove). Two callers, both
+// idempotent since acc.Facts() always rebuilds from acc's own running totals: runExpandLoop itself
+// (the common case, and what lets a direct OnResponse caller -- its own unit tests -- see the
+// right group with no OnFinish involved), and fillExpandFactsForFinish (plugin_expand.go), from
+// OnFinish, as the safety net for runExpandLoop's own early returns (markerModeFull off, an
+// unreconstructable SSE stream, no thread) that would otherwise drop a note repairExpandErrors
+// already made on the same acc earlier in this request (context-guru#1784's second gap). Same
+// ordering pattern as fillKeeperFacts above: OnRequest always runs before either caller (plugin.go's
+// own pipeline order), so accounting.CGEngineFacts(pctx) is never nil here on any path that reaches
+// this point at all (plugin.go's OnRequest sets it on every return path that continues past its
+// own self_call/actsOn gate, including the bypass/skip one -- the same gate OnFinish checks before
+// ever calling this).
 //
 // acc is nil-safe through every ExpandAccumulator method (cgevents/expand.go's own doc comment),
-// so this is a no-op whenever runExpandLoop never built one (markerModeFull off, a self-call, a
-// path this plugin does not act on) -- the same "no expand was possible" nil events.CGEngineFacts
-// reports). Unlike this plugin's own context-guru proxy sibling (which already wires
-// inband.Sinks -- this is new wiring here: before this, Cortex's own expand loop passed no Sinks
-// at all, so NoteExpand/NoteSweepExpand were nil and every expand's tokens/count were silently
-// dropped, not merely unreported in cg.*).
+// so this is a no-op whenever neither call site ever created one (markerModeFull off, a self-call,
+// a path this plugin does not act on, or simply no expand this request) -- the same "no expand was
+// possible" nil events.CGEngineFacts reports.
 func fillExpandFacts(pctx *pipeline.Context, acc *cgevents.ExpandAccumulator) {
 	cg, ok := accounting.CGEngineFacts(pctx)
 	if !ok || cg == nil {

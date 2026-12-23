@@ -99,17 +99,53 @@ func markerModeFullFor(pipe *cgcomponents.Pipeline) bool {
 // No client implements context_guru_expand -- it is this plugin's own tool -- so a client that
 // received an unanswered call (a batched client tool, the round cap, a bypassed turn carrying an
 // older marker) answers it with its own "no such tool" error, and that error reaches this plugin
-// again on the client's NEXT turn. expand.RepairToolResults is the one place every one of those
-// cases passes through.
-func (p *ContextGuru) repairExpandErrors(wire string, body []byte) []byte {
-	out, restored := expand.RepairToolResults(wire, body, func(hashID string) (string, bool) {
-		return expand.Resolve(p.store, hashID)
-	})
-	if len(restored) > 0 {
+// again on the client's NEXT turn.
+//
+// Calls inband.RepairExpandErrors, not expand.RepairToolResults directly (context-guru#1784's
+// second gap): the raw function only patches the body, it reports nothing. The wrapper also notes
+// every restoration on acc (expandAccFor), the same accumulator runExpandLoop's own Sinks write
+// to, via the session-keyed "charge once" rule (offload.KeptVerbatim) that keeps a stale error
+// repaired on ten later turns from counting as ten expands. sid is OnRequest's own resolved
+// session id (sessionID(pctx), read before resolveThread runs) -- cheaper than the bifrost proxy's
+// own lazy apply.EnforcedSessionIDFor re-derivation, and already exactly what this plugin uses to
+// key everything else about this request's identity.
+func (p *ContextGuru) repairExpandErrors(pctx *pipeline.Context, wire string, sid string, body []byte) []byte {
+	acc := expandAccFor(pctx)
+	out, n := inband.RepairExpandErrors(wire, body, p.store, func([]byte) string { return sid },
+		inband.Sinks{NoteExpand: acc.NoteExpand, NoteSweepExpand: acc.NoteSweepExpand})
+	if n > 0 {
 		slog.Debug("context-guru repaired an expand tool result the client answered itself",
-			"count", len(restored))
+			"count", n)
 	}
 	return out
+}
+
+// cgExpandAccStateKey is this plugin's key for cgevents.ExpandAccumulator (see pipeline.SetState).
+const cgExpandAccStateKey = "context-guru-expand-acc"
+
+// expandAccFor returns this request's one shared cgevents.ExpandAccumulator, creating it the
+// first time either repairExpandErrors (OnRequest) or runExpandLoop (OnResponse) needs to note an
+// expand call -- the same instance both write into, so a repair noted before the response even
+// comes back and a round the in-band loop drives both land in the one cg.expand.* group OnFinish's
+// fillExpandFacts (events_facts.go) builds. Reading it back never creates one: a request that
+// notes nothing leaves events_facts.go's GetState call its own nil, which every
+// cgevents.ExpandAccumulator method (and Facts()) already treats as "nothing to report".
+func expandAccFor(pctx *pipeline.Context) *cgevents.ExpandAccumulator {
+	if acc := pipeline.GetState[cgevents.ExpandAccumulator](pctx, cgExpandAccStateKey); acc != nil {
+		return acc
+	}
+	acc := &cgevents.ExpandAccumulator{}
+	pipeline.SetState(pctx, cgExpandAccStateKey, acc)
+	return acc
+}
+
+// fillExpandFactsForFinish is OnFinish's (plugin.go) own call into fillExpandFacts
+// (events_facts.go): it reads this request's accumulator back via GetState, never through
+// expandAccFor, so a request that noted nothing (no repair, no in-band loop) does not spuriously
+// create one just to build an empty group from it -- fillExpandFacts's own nil acc is already
+// "nothing to report".
+func fillExpandFactsForFinish(pctx *pipeline.Context) {
+	fillExpandFacts(pctx, pipeline.GetState[cgevents.ExpandAccumulator](pctx, cgExpandAccStateKey))
 }
 
 // injectExpandTool advertises context_guru_expand on a request this plugin rewrites: sticky,
@@ -173,9 +209,11 @@ func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context)
 
 	var rounds [][]byte // every round this loop actually sent, raw, in order (bookExpandRounds)
 	// acc collects cg.expand.* for the whole loop (every round), the same two callbacks the
-	// context-guru proxy already wires (inband.Sinks.NoteExpand/.NoteSweepExpand) -- see
-	// fillExpandFacts (events_facts.go), called below once Drive returns.
-	acc := &cgevents.ExpandAccumulator{}
+	// context-guru proxy already wires (inband.Sinks.NoteExpand/.NoteSweepExpand). expandAccFor,
+	// not a fresh ExpandAccumulator: this request's OnRequest-time repairExpandErrors call may
+	// already have noted a restoration on the SAME accumulator, and OnFinish's fillExpandFacts
+	// (events_facts.go) reads this one shared instance, not a per-call-site copy.
+	acc := expandAccFor(pctx)
 	result := inband.Drive(inband.DriveRequest{
 		Turn: inband.Turn{
 			Wire:     wire,
@@ -205,6 +243,12 @@ func (p *ContextGuru) runExpandLoop(ctx context.Context, pctx *pipeline.Context)
 		slog.Info("context-guru expand", "session", th.session, "resolved", result.Resolved,
 			"rounds", len(result.Rounds), "capped", result.Capped)
 	}
+	// Also re-filled, idempotently, by OnFinish's own fillExpandFactsForFinish call (plugin.go):
+	// this method returns early above on several paths (markerModeFull off, a self-call, an
+	// unreconstructable SSE stream, no thread) that must still not drop an OnRequest-time
+	// repairExpandErrors note already sitting on the same acc (context-guru#1784's second gap).
+	// Filling it here too, on the path that reaches this far, keeps a direct OnResponse caller
+	// (this method's own unit tests) seeing the correct group without having to drive OnFinish too.
 	fillExpandFacts(pctx, acc)
 	// result.Body is nil only when Drive never ran a round of its own (round 0 held no expand
 	// call at all) -- pctx.ResponseBody is already right and is left alone. Otherwise apply it

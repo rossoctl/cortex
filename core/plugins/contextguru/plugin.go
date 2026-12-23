@@ -870,7 +870,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// gate and order lifecycle.Prepare's own RepairExpand step uses in the bifrost proxy.
 	if p.markerModeFull && !pctx.Observing() {
 		provider0, api0 := dialectFor(pctx.Path)
-		if repaired := p.repairExpandErrors(schema.WireFor(string(provider0), api0), pctx.Body); !bytes.Equal(repaired, pctx.Body) {
+		if repaired := p.repairExpandErrors(pctx, schema.WireFor(string(provider0), api0), sid, pctx.Body); !bytes.Equal(repaired, pctx.Body) {
 			pctx.SetBody(repaired)
 		}
 	}
@@ -1327,6 +1327,14 @@ func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
 	}
 	p.finishDefer(pctx)
 	p.finishEffort(pctx)
+	// Unconditional: cg.expand.* must land whether or not runExpandLoop (OnResponse) itself
+	// reached its own fillExpandFacts call -- it still makes one, but several of its own early
+	// returns (markerModeFull off, an unreconstructable SSE stream, no thread) must not drop a
+	// note OnRequest's repairExpandErrors already made on the same accumulator (context-
+	// guru#1784). fillExpandFacts (events_facts.go) reads the accumulator back via GetState,
+	// never creating one: a request that noted nothing gets a nil acc, which is "nothing to
+	// report" (cg.Expand stays nil), not a zero-valued group standing in for it.
+	fillExpandFactsForFinish(pctx)
 }
 
 func isSubagent(pctx *pipeline.Context) bool {
