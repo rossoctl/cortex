@@ -139,6 +139,10 @@ func attrValue(r log.Record, key string) (attribute.Value, bool) {
 // column was absent and a summary substitute (context-guru#1790) was not told from a plain ping.
 func TestPingEmitter_EventCarriesPingFields(t *testing.T) {
 	window := time.Unix(1_700_000_000, 0)
+	// Currency is a real field since context-guru v0.7.23 (#1751): the production KeepAliveReport
+	// always carries it (the Keeper fills it from the price table's own unit), so this fixture
+	// names it too -- otherwise accrec.PingFields reads an empty Currency as "other", not "usd",
+	// which is correct for an unset report but wrong for this test's USD fixture.
 	base := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
 		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window, Pings: 2, DurationMs: 1500, CostUSD: 0.25,
 		// The keeper fills Currency with the price table's own unit (context-guru#1813). Empty reads as "other".
