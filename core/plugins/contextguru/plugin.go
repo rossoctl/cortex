@@ -690,6 +690,18 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	return nil
 }
 
+// keepaliveOptions is the keepalive.Options this plugin wires onto keepalive.New, pulled out of
+// Configure so hostcheck_test.go can call it directly and run keepalive.Options.Check() against
+// the real value, instead of a copy of the field list that can drift from Configure's own
+// (cortex#2323).
+func (p *ContextGuru) keepaliveOptions() keepalive.Options {
+	return keepalive.Options{Dispatcher: p.disp,
+		OpenTasks: func(tenant, session, thread string) (int, int) {
+			return p.waits.OpenCounts(tenant, session, thread)
+		},
+	}
+}
+
 // warnOnRetiredTopLevelKeys logs one WARN per retired top-level key raw still carries -- naming
 // it and where its settings live now -- the same pattern context-guru's own
 // decodeWithModelHint uses for a retired key (drop it, never refuse the document, always say

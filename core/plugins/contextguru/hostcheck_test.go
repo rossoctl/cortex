@@ -8,20 +8,20 @@ import (
 
 	"github.com/rossoctl/context-guru/apply"
 	cgcomponents "github.com/rossoctl/context-guru/components"
-	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
+	"github.com/rossoctl/context-guru/lifecycle"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // allowedUnset is this plugin's explicit allow-list: a Required field (apply.Opts.Check,
-// keepalive.Options.Check, keepalive.Record.Check) this plugin leaves unset on purpose, with the
-// reason it is safe here. checkAllowing fails on any Required field reported unset that is not
-// listed here (rossoctl/cortex#2323, context-guru#1616 layer 3).
+// keepalive.Options.Check, keepalive.Record.Check, lifecycle.Fin.Check) this plugin leaves unset
+// on purpose, with the reason it is safe here. checkAllowing fails on any Required field reported
+// unset that is not listed here (rossoctl/cortex#2323, context-guru#1616 layer 3).
 //
-// Empty today: every Required field apply.Opts, keepalive.Options and keepalive.Record classify
-// is wired (cortex#2277, #2280). Add an entry here, with a reason, only when a field is left
-// unset on purpose — never to silence a newly-unwired one.
+// Empty today: every Required field apply.Opts, keepalive.Options, keepalive.Record and
+// lifecycle.Fin classify is wired (cortex#2277, #2280). Add an entry here, with a reason, only
+// when a field is left unset on purpose — never to silence a newly-unwired one.
 var allowedUnset = map[string]string{}
 
 // checkAllowing fails t for every line in got ("<Field> unset: <effect>", hostcheck.Check's
@@ -84,17 +84,51 @@ func TestKeepaliveOptionsPassesHostCheck(t *testing.T) {
 	checkAllowing(t, "keepalive.Options", p.keepaliveOptions().Check())
 }
 
-// TestKeepaliveRecordPassesHostCheck builds the plugin's real keepalive.Record the same two steps
-// recordKeepAlive does — recordFor, then the write-through Store assignment (keepalive.go:247,
-// cortex#1616) — and asserts keepalive.Record.Check() reports nothing outside allowedUnset.
+// TestKeepaliveRecordPassesHostCheck builds the plugin's real keepalive.Record through
+// recordAndStore — recordKeepAlive's own two steps (recordFor, then the write-through Store
+// assignment, context-guru#1597), pulled into one function for exactly this test — and asserts
+// keepalive.Record.Check() reports nothing outside allowedUnset.
 func TestKeepaliveRecordPassesHostCheck(t *testing.T) {
 	p := configured(t, collapseEngine)
-	pol := cachePolicy(cgconfig.CacheConfig{KeepAlive: true})
-	r, ok := recordFor(finishedPctx(200, pipeline.AgentRoleMain), "s1", pol,
+	r, ok := p.recordAndStore(finishedPctx(200, pipeline.AgentRoleMain), "s1",
 		func() dispatch.Ref { return "" }, logEmitter{})
 	if !ok {
-		t.Fatal("recordFor declined a finished main-thread request; want a Record to check")
+		t.Fatal("recordAndStore declined a finished main-thread request; want a Record to check")
 	}
-	r.Store = p.store
 	checkAllowing(t, "keepalive.Record", r.Check())
+}
+
+// TestLifecycleFinPassesHostCheck builds the plugin's real lifecycle.Fin — the literal
+// finishEngine sends to lifecycle.Finish, captured through the lifecycleFinish seam rather than a
+// hand-copy of its field list — and asserts lifecycle.Fin.Check() reports nothing outside
+// allowedUnset (review finding: context-guru#1616 classifies lifecycle.Fin too, alongside
+// apply.Opts and keepalive.Options/Record).
+func TestLifecycleFinPassesHostCheck(t *testing.T) {
+	p := configured(t, `{"engine":{"pipeline":["collapse"],"components":{"collapse":{"max_tokens":10,"head_lines":2,"tail_lines":2}},"cache":{"strategy":"1-hour-always"}}}`)
+
+	var called bool
+	var got lifecycle.Fin
+	orig := lifecycleFinish
+	lifecycleFinish = func(f lifecycle.Fin) {
+		called, got = true, f
+		orig(f)
+	}
+	t.Cleanup(func() { lifecycleFinish = orig })
+
+	headers := http.Header{}
+	headers.Set("x-api-key", "test-key")
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: "POST", Scheme: "https",
+		Host: "api.anthropic.com", Path: "/v1/messages", Headers: headers,
+		Body:    cachedAnthropicBody(t, 1),
+		Session: &pipeline.SessionView{ID: "s2323fin"}, SessionID: "s2323fin",
+	}
+	invokeReq(p, pctx)
+	pctx.StatusCode = http.StatusOK
+	p.OnFinish(context.Background(), pctx)
+
+	if !called {
+		t.Fatal("lifecycleFinish was never called; the request did not reach finishEngine's lifecycle.Finish call")
+	}
+	checkAllowing(t, "lifecycle.Fin", got.Check())
 }
