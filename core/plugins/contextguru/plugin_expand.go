@@ -15,13 +15,11 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
-	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/cgevents"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/inband"
-	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/tidwall/gjson"
@@ -92,9 +90,9 @@ func markerModeFullFor(pipe *cgcomponents.Pipeline) bool {
 
 // repairExpandErrors is the bail fallback (Stage 3): it puts back the content a client's own
 // error answer to an EARLIER, unresolved context_guru_expand call replaced, before anything else
-// in this request reads the body. Gated the same way lifecycle.Prepare gates its own RepairExpand
-// step in the bifrost proxy: enforcing only (OnRequest's own caller checks !pctx.Observing() and
-// markerModeFull before calling this).
+// in this request reads the body. Wired as Pre.RepairExpand (issue #2503); lifecycle.Prepare
+// itself gates the step on Enforcing only, not markerModeFull -- the caller here no longer checks
+// either.
 //
 // No client implements context_guru_expand -- it is this plugin's own tool -- so a client that
 // received an unanswered call (a batched client tool, the round cap, a bypassed turn carrying an
@@ -146,14 +144,6 @@ func expandAccFor(pctx *pipeline.Context) *cgevents.ExpandAccumulator {
 // "nothing to report".
 func fillExpandFactsForFinish(pctx *pipeline.Context) {
 	fillExpandFacts(pctx, pipeline.GetState[cgevents.ExpandAccumulator](pctx, cgExpandAccStateKey))
-}
-
-// injectExpandTool advertises context_guru_expand on a request this plugin rewrites: sticky,
-// appended last, the same seam and gate lifecycle.Prepare's step 6 uses in the bifrost proxy
-// (lifecycle.InjectTools). adjudicate.InjectNever keeps the (unrelated) adjudication tool out --
-// Cortex wires no handler for it.
-func (p *ContextGuru) injectExpandTool(wire string, provider bschemas.ModelProvider, pipe *cgcomponents.Pipeline, body []byte) []byte {
-	return lifecycle.InjectTools(wire, provider, pipe, expand.InjectAuto, adjudicate.InjectNever, p.store.Persists(), body)
 }
 
 // runExpandLoop is OnResponse's whole body. It is a no-op whenever the expand wiring does not

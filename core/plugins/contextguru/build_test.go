@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/cortex/core/config"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
@@ -138,6 +139,33 @@ func runFinishedAnthropicRequest(t *testing.T, pipe *pipeline.Pipeline, sessionI
 	pipe.RunFinish(context.Background(), pctx, pipeline.Outcome{FinalAction: pipeline.OutcomeAllow, StatusCode: 200})
 }
 
+// runFinishedAnthropicRequestBypassed is runFinishedAnthropicRequest with apply.BypassHeader set,
+// so OnRequest takes the early bypass return instead of reaching lifecycle.Prepare.
+func runFinishedAnthropicRequestBypassed(t *testing.T, pipe *pipeline.Pipeline, sessionID string) {
+	t.Helper()
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: "POST", Scheme: "https",
+		Host: "api.anthropic.com", Path: "/v1/messages", Headers: http.Header{},
+		Body:      []byte(anthropicMessagesRequest),
+		Session:   &pipeline.SessionView{ID: sessionID},
+		StartedAt: time.Now(),
+	}
+	pctx.Headers.Set(apply.BypassHeader, "true")
+	if action := pipe.Run(context.Background(), pctx); action.Type == pipeline.Reject {
+		t.Fatalf("request pass rejected: %+v", action)
+	}
+	pctx.StatusCode = 200
+	pctx.ResponseHeaders = http.Header{}
+	pctx.ResponseBody = []byte(anthropicMessagesResponse)
+	if action := pipe.RunResponse(context.Background(), pctx); action.Type == pipeline.Reject {
+		t.Fatalf("response pass rejected: %+v", action)
+	}
+	if action := pipe.RunResponseFrame(context.Background(), pctx, pctx.ResponseBody, true); action.Type == pipeline.Reject {
+		t.Fatalf("response frame pass rejected: %+v", action)
+	}
+	pipe.RunFinish(context.Background(), pctx, pipeline.Outcome{FinalAction: pipeline.OutcomeAllow, StatusCode: 200})
+}
+
 // TestBuild_KeepAliveThroughPipeline exercises context-guru's keep-alive end
 // to end through a built pipeline, with inference-parser doing the real
 // Anthropic response parsing (no hand-set pctx.Extensions.Inference): two
@@ -216,5 +244,45 @@ func TestBuild_KeepAliveHoldsNothingUnderObserve(t *testing.T) {
 
 	if keys := cg.keeper.LiveSessionKeys(); len(keys) != 0 {
 		t.Fatalf("observe held %d keep-alive entries (%v), want none", len(keys), keys)
+	}
+}
+
+// TestBuild_KeepAliveHoldsNothingUnderObserve_Bypassed is #2503's review finding: lifecycle.Prepare
+// is never called for a bypassed request (apply.BypassHeader), so the kaShadow marker that keeps
+// recordKeepAlive a no-op under on_error: observe must be set before that early return, not inside
+// Pre.Arrive. A bypassed request under observe must still hold nothing, exactly like the
+// non-bypassed case above.
+func TestBuild_KeepAliveHoldsNothingUnderObserve_Bypassed(t *testing.T) {
+	pipe, err := plugins.Build([]config.PluginEntry{
+		{Name: "inference-parser"},
+		{Name: "context-guru", OnError: pipeline.ErrorPolicyObserve,
+			Config: json.RawMessage(`{"engine": {"cache": {"keepalive": true, "keepalive_min_prefix_tokens": 1, "keepalive_wait_plan": false}}}`)},
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	var cg *ContextGuru
+	for _, pl := range pipe.Plugins() {
+		if g, ok := unwrapConfigured(pl).(*ContextGuru); ok {
+			cg = g
+		}
+	}
+	if cg == nil || cg.keeper == nil {
+		t.Fatal("context-guru with a keeper not found in the built pipeline")
+	}
+	ctx := context.Background()
+	if err := pipe.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer pipe.Stop(ctx)
+
+	runFinishedAnthropicRequestBypassed(t, pipe, "s-shadow-bypass")
+	runFinishedAnthropicRequestBypassed(t, pipe, "s-shadow-bypass")
+
+	if n := cg.keeper.Stats().Live; n != 0 {
+		t.Fatalf("observe+bypass held %d live keep-alive entries, want 0", n)
+	}
+	if keys := cg.keeper.LiveSessionKeys(); len(keys) != 0 {
+		t.Fatalf("observe+bypass held %d keep-alive entries (%v), want none", len(keys), keys)
 	}
 }
