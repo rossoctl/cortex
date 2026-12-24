@@ -23,6 +23,9 @@ type ScanResult struct {
 	MarkerCheck bool                     `json:"markerCheck"`
 	ClientCheck bool                     `json:"clientCheck"`
 	Sessions    map[string]SessionLabels `json:"sessions"`
+	// RequestBody is the request-body choice the labels were read under, so a client can tell
+	// this Cortex honoured it: one from before the choice existed leaves it out.
+	RequestBody RequestBody `json:"requestBody,omitempty"`
 }
 
 // Scan runs the content label checks of an export (labels.go) over sessions, writing no content:
@@ -34,7 +37,7 @@ type ScanResult struct {
 // ctx ends the scan, within a session too: a client that gave up does not keep the archive being
 // read.
 func Scan(ctx context.Context, a *archive.Archive, f Filter) (ScanResult, error) {
-	res := ScanResult{Sessions: map[string]SessionLabels{}}
+	res := ScanResult{Sessions: map[string]SessionLabels{}, RequestBody: f.choice()}
 	known := map[string]bool{}
 	var all []string
 	for _, s := range a.Summaries() {
@@ -128,15 +131,25 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 		if err != nil || !ok || rq == nil {
 			continue // no content to check: Write marks such a line missing
 		}
-		body := rq.Forwarded
-		if len(body) == 0 {
-			body = rq.Original
+		// The request bodies Write would write under the same choice (requestBodies), each
+		// checked: a label found only in the client's body is still the line's label.
+		choice := f.choice()
+		body, origBody, _, missingOriginal := requestBodies(rq, choice)
+		if choice == RequestOriginal && missingOriginal {
+			continue // Write withholds such a call whole ("missing-original"), its response too
 		}
 		b, decoded := decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body})
+		var ob []byte
+		if decoded && origBody != nil {
+			ob, decoded = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: origBody})
+		}
 		if !decoded {
 			continue // Write withholds such a call whole ("undecodable"), its response too
 		}
 		lab.content(b, false, labels)
+		if ob != nil {
+			lab.content(ob, false, labels)
+		}
 		if err := ctx.Err(); err != nil {
 			return SessionLabels{}, err // before the response's capture, read apart
 		}

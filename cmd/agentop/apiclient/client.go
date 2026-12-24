@@ -6,6 +6,7 @@ package apiclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -244,7 +245,12 @@ func (c *Client) Export(ctx context.Context, sessions []string, since string, wi
 
 // ContentExport streams GET /v1/content-export: the named sessions' model calls with their
 // content, redacted unless raw (#1925). The proxy answers only a caller on its own machine.
-func (c *Client) ContentExport(ctx context.Context, sessions []string, since string, raw bool) (io.ReadCloser, error) {
+//
+// requestBody is which request body the lines carry, "" or "forwarded" for the default
+// (#2586). A proxy from before the choice ignores it and would send the forwarded body, so for
+// any other choice the answer must name it in its Cortex-Request-Body header, or the export is
+// ErrRequestBodyUnsupported before a byte of it is read.
+func (c *Client) ContentExport(ctx context.Context, sessions []string, since string, raw bool, requestBody string) (io.ReadCloser, error) {
 	q := url.Values{}
 	for _, id := range sessions {
 		if id != "" {
@@ -258,8 +264,29 @@ func (c *Client) ContentExport(ctx context.Context, sessions []string, since str
 	if raw {
 		q.Set("redact", "none")
 	}
-	return c.getBody(ctx, "/v1/content-export?"+q.Encode())
+	if nonDefaultRequestBody(requestBody) {
+		q.Set("request_body", requestBody)
+	}
+	body, err := c.getBody(ctx, "/v1/content-export?"+q.Encode())
+	if err != nil || !nonDefaultRequestBody(requestBody) {
+		return body, err
+	}
+	if got := Header(body, ContentExportRequestBodyHeader); got != requestBody {
+		_ = body.Close()
+		return nil, ErrRequestBodyUnsupported
+	}
+	return body, nil
 }
+
+// ContentExportRequestBodyHeader is the header a content export names its request-body choice in.
+const ContentExportRequestBodyHeader = "Cortex-Request-Body"
+
+// ErrRequestBodyUnsupported is a proxy that did not confirm the request-body choice asked for:
+// one from before the choice existed, which exports the forwarded body whatever is asked.
+var ErrRequestBodyUnsupported = errors.New("this Cortex cannot choose the request body: it predates --request-body (`cortex update`)")
+
+// nonDefaultRequestBody reports whether rb asks for something the default does not write.
+func nonDefaultRequestBody(rb string) bool { return rb != "" && rb != "forwarded" }
 
 // SessionLabels is one session's model calls and labels, from GET /v1/content-labels.
 type SessionLabels struct {
@@ -273,13 +300,17 @@ type ContentLabels struct {
 	MarkerCheck bool                     `json:"markerCheck"`
 	ClientCheck bool                     `json:"clientCheck"`
 	Sessions    map[string]SessionLabels `json:"sessions"`
+	// RequestBody is the request-body choice the labels were read under; a proxy from before the
+	// choice leaves it out.
+	RequestBody string `json:"requestBody,omitempty"`
 }
 
 // ContentLabels fetches the labels of sessions (every archived one when sessions is empty), over
-// the calls within since ("" for all), as an export with the same since would hold them. It
-// reads the archive's content, so it can take a while on a large one; the proxy answers only a
-// caller on its own machine. A proxy from before the route is ErrNotFound.
-func (c *Client) ContentLabels(ctx context.Context, sessions []string, since string) (ContentLabels, error) {
+// the calls within since ("" for all), as an export with the same since and requestBody would
+// hold them. It reads the archive's content, so it can take a while on a large one; the proxy
+// answers only a caller on its own machine. A proxy from before the route is ErrNotFound; one
+// from before the request-body choice, asked for a non-default one, is ErrRequestBodyUnsupported.
+func (c *Client) ContentLabels(ctx context.Context, sessions []string, since, requestBody string) (ContentLabels, error) {
 	q := url.Values{}
 	for _, id := range sessions {
 		if id != "" {
@@ -288,6 +319,9 @@ func (c *Client) ContentLabels(ctx context.Context, sessions []string, since str
 	}
 	if since != "" {
 		q.Set("since", since)
+	}
+	if nonDefaultRequestBody(requestBody) {
+		q.Set("request_body", requestBody)
 	}
 	path := "/v1/content-labels"
 	if len(q) > 0 {
@@ -301,6 +335,9 @@ func (c *Client) ContentLabels(ctx context.Context, sessions []string, since str
 	var out ContentLabels
 	if err := json.NewDecoder(io.LimitReader(body, 64<<20)).Decode(&out); err != nil {
 		return ContentLabels{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if nonDefaultRequestBody(requestBody) && out.RequestBody != requestBody {
+		return ContentLabels{}, ErrRequestBodyUnsupported
 	}
 	return out, nil
 }
@@ -585,6 +622,16 @@ func Trailer(body io.Reader, name string) string {
 		return ""
 	}
 	return b.resp.Trailer.Get(name)
+}
+
+// Header is the named header of the response body came with, "" when body is not one getBody
+// returned.
+func Header(body io.Reader, name string) string {
+	b, ok := body.(bodyWithCancel)
+	if !ok || b.resp == nil {
+		return ""
+	}
+	return b.resp.Header.Get(name)
 }
 
 // bodyWithCancel releases a request's deadline when the body is closed.

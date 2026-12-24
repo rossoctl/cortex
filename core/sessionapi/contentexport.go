@@ -21,8 +21,9 @@ import (
 // (C2), and it answers only a caller on this machine (contentExportLocal, C3).
 //
 // QUERY, parsed before the first byte as /v1/export does: `session=<id>` repeatable and required,
-// `since=<duration>` at most once, `format=wire` (the only format of version 1), and
-// `redact=none` for the raw content (C18). Anything else in those is a 400.
+// `since=<duration>` at most once, `format=wire` (the only format of version 1),
+// `redact=none` for the raw content (C18), and `request_body=forwarded|original|both` at most
+// once (#2586), answered in the Cortex-Request-Body header. Anything else in those is a 400.
 func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 	if s.archive == nil {
 		jsonError(w, `{"error":"session archive not enabled"}`, http.StatusNotFound)
@@ -78,7 +79,13 @@ func (s *Server) handleContentExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !requestBodyParam(w, q, &f) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
+	// Which request body the lines carry, so a client that asked for one can tell this Cortex
+	// honoured it: one from before the choice ignores request_body and sends no such header.
+	w.Header().Set(requestBodyHeader, string(f.RequestBody))
 	// Content: never kept by a browser or a cache, never sniffed as something else.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -157,6 +164,10 @@ func (s *Server) handleContentLabels(w http.ResponseWriter, r *http.Request) {
 			f.Since = s.clock().Add(-d)
 		}
 	}
+	// The labels of the bodies an export with the same choice would write.
+	if !requestBodyParam(w, q, &f) {
+		return
+	}
 	res, err := contentexport.Scan(r.Context(), s.archive, f)
 	if err != nil {
 		var unknown *contentexport.UnknownSessionsError
@@ -178,6 +189,33 @@ func (s *Server) handleContentLabels(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+// requestBodyHeader names the request-body choice a content export's lines carry
+// (contentexport.RequestBody).
+const requestBodyHeader = "Cortex-Request-Body"
+
+// requestBodyParam reads `request_body=forwarded|original|both` into f, at most once; absent or
+// empty is forwarded, the export as it was before the choice existed. A bad or repeated value is
+// answered 400 and false is returned.
+func requestBodyParam(w http.ResponseWriter, q url.Values, f *contentexport.Filter) bool {
+	vs := q["request_body"]
+	if len(vs) > 1 {
+		jsonError(w, `{"error":"request_body must appear at most once"}`, http.StatusBadRequest)
+		return false
+	}
+	v := ""
+	if len(vs) == 1 {
+		v = vs[0]
+	}
+	rb, err := contentexport.ParseRequestBody(v)
+	if err != nil {
+		// A fixed string: the endpoint never echoes the caller's own bytes back (writeUsageError).
+		jsonError(w, `{"error":"request_body must be forwarded, original or both"}`, http.StatusBadRequest)
+		return false
+	}
+	f.RequestBody = rb
+	return true
 }
 
 // labelsTrailer is the trailer the content export ends on: its label summary (labelsSummary).
