@@ -15,13 +15,14 @@ import (
 )
 
 // allowedUnset is this plugin's explicit allow-list: a Required field (apply.Opts.Check,
-// keepalive.Options.Check, keepalive.Record.Check, lifecycle.Fin.Check) this plugin leaves unset
-// on purpose, with the reason it is safe here. checkAllowing fails on any Required field reported
-// unset that is not listed here (rossoctl/cortex#2323, context-guru#1616 layer 3).
+// lifecycle.Pre.Check, lifecycle.Fin.Check, keepalive.Options.Check, keepalive.Record.Check) this
+// plugin leaves unset on purpose, with the reason it is safe here. checkAllowing fails on any
+// Required field reported unset that is not listed here (rossoctl/cortex#2323, context-guru#1616
+// layer 3).
 //
-// Empty today: every Required field apply.Opts, keepalive.Options, keepalive.Record and
-// lifecycle.Fin classify is wired (cortex#2277, #2280). Add an entry here, with a reason, only
-// when a field is left unset on purpose — never to silence a newly-unwired one.
+// Empty today: every Required field apply.Opts, lifecycle.Pre, lifecycle.Fin, keepalive.Options
+// and keepalive.Record classify is wired (cortex#2277, #2280). Add an entry here, with a reason,
+// only when a field is left unset on purpose — never to silence a newly-unwired one.
 var allowedUnset = map[string]string{}
 
 // checkAllowing fails t for every line in got ("<Field> unset: <effect>", hostcheck.Check's
@@ -71,6 +72,40 @@ func TestApplyOptsPassesHostCheck(t *testing.T) {
 		t.Fatal("applyBodyOpts was never called; the request did not reach the engine")
 	}
 	checkAllowing(t, "apply.Opts", got.Check())
+}
+
+// TestLifecyclePrePassesHostCheck builds the plugin's real lifecycle.Pre — the literal OnRequest
+// sends to lifecycle.Prepare since context-guru#2503's Pre/Prepare split, captured through the
+// lifecyclePrepare seam rather than a hand-copy of its field list — and asserts
+// lifecycle.Pre.Check() reports nothing outside allowedUnset. apply.Opts is still built inside
+// Pre.Apply (TestApplyOptsPassesHostCheck above checks it there); this test covers the Pre fields
+// Prepare itself reads unconditionally (Pipe, Store, Orig, Apply, Arrive, Account).
+func TestLifecyclePrePassesHostCheck(t *testing.T) {
+	p := configured(t, `{"engine":{"pipeline":["collapse"],"components":{"collapse":{"max_tokens":10,"head_lines":2,"tail_lines":2}},"cache":{"strategy":"1-hour-always"}}}`)
+
+	var called bool
+	var got lifecycle.Pre
+	orig := lifecyclePrepare
+	lifecyclePrepare = func(pre lifecycle.Pre) *lifecycle.Prepared {
+		called, got = true, pre
+		return orig(pre)
+	}
+	t.Cleanup(func() { lifecyclePrepare = orig })
+
+	headers := http.Header{}
+	headers.Set("x-api-key", "test-key")
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: "POST", Scheme: "https",
+		Host: "api.anthropic.com", Path: "/v1/messages", Headers: headers,
+		Body:    cachedAnthropicBody(t, 1),
+		Session: &pipeline.SessionView{ID: "s2323pre"}, SessionID: "s2323pre",
+	}
+	invokeReq(p, pctx)
+
+	if !called {
+		t.Fatal("lifecyclePrepare was never called; the request did not reach OnRequest's Prepare call")
+	}
+	checkAllowing(t, "lifecycle.Pre", got.Check())
 }
 
 // TestKeepaliveOptionsPassesHostCheck builds the plugin's real keepalive.Options the same way

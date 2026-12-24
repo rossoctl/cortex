@@ -45,17 +45,19 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
 	"github.com/rossoctl/context-guru/compactionpoint"
 	cgcomponents "github.com/rossoctl/context-guru/components"
-	"github.com/rossoctl/context-guru/components/offload"    // also registers the offload components
+	_ "github.com/rossoctl/context-guru/components/offload"  // also registers the offload components
 	_ "github.com/rossoctl/context-guru/components/reformat" // register reformat components
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/effortoffer"
 	"github.com/rossoctl/context-guru/keepalive"
+	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/modes"
 	"github.com/rossoctl/context-guru/schema"
@@ -808,6 +810,11 @@ func (p *ContextGuru) Init(context.Context) error {
 // rossoctl/context-guru#1616 went unnoticed).
 var applyBodyOpts = apply.BodyOpts
 
+// lifecyclePrepare is lifecycle.Prepare, indirected the same way as applyBodyOpts so
+// hostcheck_test.go can capture the real lifecycle.Pre this plugin builds below and run
+// lifecycle.Pre.Check() against it (cortex#2323, context-guru#2503's own Pre/Prepare split).
+var lifecyclePrepare = lifecycle.Prepare
+
 func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.Action {
 	cont := pipeline.Action{Type: pipeline.Continue}
 	// The plugin's own LLM calls carry the sentinel; never recurse into them.
@@ -832,36 +839,39 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// DIFFERENT id — or "" with no identity — so OnFinish would depart, record and
 	// touch the wrong key, or skip them (review finding).
 	pipeline.SetState(pctx, resolvedSessionStateKey, &resolvedSession{id: sid})
-	// The request's thread, found once, before anything keys by it (resolveThread).
+	// The request's thread, found once, before anything keys by it (resolveThread). Kept here,
+	// ahead of lifecycle.Prepare, because other code below (oneHourFirstFor, Pre.MakeThreadOf)
+	// needs the thread before Prepare runs (issue #2503's own step-mapping table flags this).
 	p.resolveThread(pctx, sid, pctx.Body)
-	// A real request on a thread ends that thread's idle span: the keeper drops the entry (and the
-	// credential it held) before this request goes upstream, so no ping races it. Only THIS
-	// request's thread (keeperKey): a subagent's request says nothing about whether the main
-	// thread is idle, and the reverse.
-	//
-	// keeperKey reads the thread resolveThread kept on pctx, so OnFinish gets the same key. The
-	// kaArrived marker holds the key THIS call arrived on, so OnFinish departs exactly the
-	// arrivals this call made — never fewer, never (on a thread a concurrent request shares) one
-	// too many.
-	//
-	// UNDER on_error: observe NOTHING IS HELD: a held turn is pinged upstream with the caller's own
-	// credential, and that ping is real, billed spend — the opposite of a shadow run, where
-	// nothing the plugin does takes effect. The marker tells OnFinish, which
-	// runs with no policy of its own, to record nothing for this request.
+	// UNDER on_error: observe NOTHING IS HELD: a held turn is pinged upstream with the caller's
+	// own credential, and that ping is real, billed spend -- the opposite of a shadow run, where
+	// nothing the plugin does takes effect. Set immediately, not inside lifecycle.Prepare's
+	// Pre.Arrive: Prepare is never called for a bypassed request (see below), but OnFinish's
+	// recordKeepAlive still runs for one and must see this marker to stay a no-op under
+	// on_error: observe (review finding).
 	if p.keeper != nil && pctx.Observing() {
 		pipeline.SetState(pctx, kaShadowStateKey, &kaShadow{})
-	} else if p.keeper != nil && !p.stopped.Load() && sid != "" {
-		if key, ok := keeperKey(pctx, sid); ok {
-			p.keeper.Arrive(key)
-			pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
-		}
 	}
 	// x-context-guru-bypass skips the rewrite steps and forwards the request unchanged, the
-	// same check the context-guru proxy and the bifrost adapter use (apply.Bypassed). The
-	// thread resolution and keeper Arrive above still run, like the proxy's lifecycle.Prepare,
-	// so a bypassed request still keeps its thread's keep-alive accounting in balance; only
-	// the deferred stripOwnHeaders and this early return skip the rewrite.
+	// same check the context-guru proxy and the bifrost adapter use (apply.Bypassed). The thread
+	// resolution above still runs, so a bypassed request still keeps its restart-grace bookkeeping
+	// in balance; only the deferred stripOwnHeaders and this early return skip the rewrite.
+	//
+	// The keeper's Arrive call used to run here, before this check, so a bypassed request still
+	// told the keeper a real request had arrived. For every OTHER early return and for the main
+	// path, it now runs inside lifecycle.Prepare's own Pre.Arrive hook, in Prepare's own order --
+	// after the pipeline, not before it (issue #2503 behavior change 1) -- and Prepare is never
+	// called for those paths (behavior change 2). A bypassed request is different: it still
+	// reaches OnFinish's Record, which unconditionally Departs this request's arrival, so skipping
+	// Arrive here would depart a CONCURRENT request's arrival on the same thread instead (review
+	// finding). So a bypassed request keeps its own direct Arrive call, exactly as before #2503.
 	if apply.Bypassed(pctx.Headers) {
+		if p.keeper != nil && !pctx.Observing() && !p.stopped.Load() && sid != "" {
+			if key, ok := keeperKey(pctx, sid); ok {
+				p.keeper.Arrive(key)
+				pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
+			}
+		}
 		pctx.Skip("bypass")
 		// cg.* (accountant/events §6.9.1): the engine never ran, so this is the minimal real
 		// answer -- Applied false (the client's own body went upstream unchanged) and
@@ -879,15 +889,9 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		})
 		return cont
 	}
-	// Bail fallback (Stage 3): put back the content a client's own error answer to an earlier,
-	// unresolved context_guru_expand replaced, before anything else reads this body -- the same
-	// gate and order lifecycle.Prepare's own RepairExpand step uses in the bifrost proxy.
-	if p.markerModeFull && !pctx.Observing() {
-		provider0, api0 := dialectFor(pctx.Path)
-		if repaired := p.repairExpandErrors(pctx, schema.WireFor(string(provider0), api0), sid, pctx.Body); !bytes.Equal(repaired, pctx.Body) {
-			pctx.SetBody(repaired)
-		}
-	}
+	// Bail fallback (Stage 3) now runs as lifecycle.Prepare's own RepairExpand step, below (Pre.RepairExpand),
+	// in Prepare's own order and gate (enforce: not observing, not bypassed) -- the same gate this used to
+	// apply by hand.
 	// cortex#2289: a subagent request runs subagentPipe, which lacks cache_aware_summarizer, so
 	// the summarizer never sees -- let alone splices -- a subagent's transcript. Everything else
 	// in the pipeline, including extract_llm_sweep, is unaffected: same components, same config.
@@ -906,7 +910,12 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 		return cont
 	}
 	provider, api := dialectFor(pctx.Path)
+	wire := schema.WireFor(string(provider), api)
 	models := p.modelsFor(pctx, provider, api)
+	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
+	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
+	// finalRes.Changed all read/compare the unrepaired bytes too. This is more accurate ("the body
+	// as this plugin received it"), but is a quiet shift for a request where repair actually fires.
 	before := len(pctx.Body)
 	window, exact := p.windowFor(ctx, pctx)
 	var asker cgcomponents.PrefixAsker
@@ -931,9 +940,6 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// HeadTTL1h/HeadTTLMinBytes are cache.strategy: 1-hour-head's whole effect (cachePolicy):
 	// without them here, that strategy resolved a policy nothing read, and OnRequest asked for
 	// the plain 5-minute tier regardless (review finding).
-	// Taken BEFORE the pipeline: the clear below must spare a keep-alive candidate this request's
-	// own run wrote (offload.ClearStaleKeepAliveCandidate; lifecycle.Prepare's order).
-	startedAt := time.Now()
 	compactionPoint, compactionPointSource, clientPoint := p.compactionPointFor(ctx, pctx, window)
 	p.noteLearn(pctx, pctx.Body)
 	selfRates, ratesFor := p.requestRatesFor(ctx, pctx)
@@ -953,148 +959,220 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	if len(p.cfg.Engine) > 0 {
 		accounting.SetEngineConfigJSON(pctx, string(p.cfg.Engine))
 	}
-	// engineStartedAt brackets the engine call itself (time.cg_engine_ms, accountant/events §6.4:
-	// "context-guru engine time inside pipeline_ms") -- apply.BodyOpts only, not the thread/window/
-	// rates setup before it or the tool-deferral/reportResult/SetBody work after it, so this stays a
-	// subset of PipelineMS (t0 to the forward) rather than double-counting unrelated OnRequest work.
-	// Stashed in core/accounting (SetCGEngineDurationMS below), not here: inferenceparser's
-	// events_emit.go, which builds TimingFacts, cannot import this package (the host-concept
-	// boundary, same reason SetEngineConfigJSON/SetCGEngineFacts are stashed there instead of here).
-	engineStartedAt := time.Now()
-	res := applyBodyOpts(ctx, pipe, p.store, apply.Opts{
+
+	// From here on, the request-side steps run through lifecycle.Prepare (issue #2503), in
+	// Prepare's own order, instead of a hand-copied re-implementation of it. The host-only parts
+	// (what Prepare cannot do itself) are the hooks below; everything else -- RepairExpand, the
+	// stray-adjudication-call answer (a no-op here: InjectAdjudicate stays adjudicate.InjectNever,
+	// so this plugin never advertises that tool and so never has a stray call to answer), the
+	// fixed-restore anchor (a no-op here: this pipeline's FixedRestore is off), the expand/
+	// adjudication tool injection and the stale keep-alive candidate clear -- is Prepare's own
+	// library code, not duplicated here.
+	//
+	// applyRes, deferPre, finalRes and appliedFlag are filled in by the hooks below and read again
+	// after Prepare returns, the same values OnRequest used to compute inline before this change.
+	var applyRes apply.Result
+	var deferPre []byte
+	var finalRes apply.Result
+	appliedFlag := true
+	client := agent.Identify(pctx.Headers)
+	pre := lifecycle.Pre{
+		Wire:     wire,
 		Provider: provider,
-		// The effort guide reads the client (Claude Code, main session): no client, no guide.
-		Client:      agent.Identify(pctx.Headers),
-		Body:        pctx.Body,
-		API:         api,
-		Session:     sid,
-		Models:      models,
-		Window:      window,
-		WindowExact: exact,
-		Mode:        mode,
-		// Without these, a component scales against the window instead of where the client's
-		// own compaction acts, and extract_llm treats its own-model call as unpriced instead of
-		// pricing it from Cortex's own rate table (cortex#2190 item 6; rossoctl/context-guru#1566
-		// part 2 — both now resolved through the library's own entry points).
-		CompactionPoint:       compactionPoint,
-		CompactionPointSource: compactionPointSource,
-		SelfRates:             selfRates,
-		RatesFor:              ratesFor,
-		PrefixAsk:             asker,
-		CacheMode:             p.cfg.CacheMode,
-		HeadTTL1h:             p.kaPol.HeadTTL1h,
-		HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
-		OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
-		ThreadOf:              threadOfFor(pctx),
-		Tracker:               p.cache,
-		Now:                   p.engineNow(),
-		// Without this, a component that keeps something for a ping (extract_llm_sweep) always
-		// sees "no host hook means no keep-alive" and keeps nothing (#2162). CanSweepAtPing, not
-		// the deprecated CanKeepAlive (issue #2190 item 7): provider is closed over here because
-		// the callback's own signature carries no provider, and a component must not keep a
-		// conversation copy for an OpenAI thread, which the sweep's question never reaches.
-		CanSweepAtPing: func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
-		// The effort marker is placed by apply (effortoffer.Place) and comes back as res.Trace.Effort. This
-		// host does the rest, for a request with a marker: noteEffort adds the beta on every send (the
-		// forward and the keep-alive ping, pingHeader), resendEffort sends Without(body) once on a 400 or
-		// 422, and finishEffort calls Settle. Only a listener that can resend opts in (effortHandles).
-		EffortHostHandles: pipe.EffortOffer() && effortHandles(pctx),
-	})
-	accounting.SetCGEngineDurationMS(pctx, int(time.Since(engineStartedAt).Milliseconds()))
-	// Advertise context_guru_expand, same gate and seam as lifecycle.InjectTools' own call site
-	// (lifecycle.Prepare step 6 in the bifrost proxy): sticky, appended last. Only the expand tool
-	// -- adjudicate.InjectNever, since Cortex wires no handler for the adjudication tool.
-	if p.markerModeFull && !pctx.Observing() {
-		wire := schema.WireFor(string(provider), api)
-		if injected := p.injectExpandTool(wire, provider, pipe, res.Body); !bytes.Equal(injected, res.Body) {
-			res.Body, res.Changed = injected, true
-		}
-	}
-	if res.Trace.Session != "" {
-		th, _ := requestThread(pctx)
-		pipeline.SetState(pctx, cgThreadStateKey, &cgThread{session: res.Trace.Session, id: th.ID})
-		offload.ClearStaleKeepAliveCandidate(thread.Key(res.Trace.Session, th.ID), startedAt)
-	}
-	// Issue #2190 item 4: recordFor reads this back to set keepalive.Record's own liveness-clock
-	// fields, which tool deferral (deferTools, below) would otherwise leave at their zero values.
-	pipeline.SetState(pctx, cgTouchStateKey, &cgTouch{alias: res.Trace.TouchAlias, atMs: res.Trace.TouchAtMs, seq: res.Trace.TouchSeq})
-	// Tool deferral runs LAST, on the final tools array, as in the proxy: the names list must see
-	// the tools as they go upstream.
-	body, pre := p.deferTools(pctx, provider, api, sid, res.Body)
-	if !bytes.Equal(body, res.Body) {
-		res.Body, res.Changed = body, true
-	}
-	out, changed, ops := reportResult(pctx, res, pre)
-	run, guide := res.Trace.Effort, res.Trace.EffortGuide
-	// runExpandLoop (plugin_expand.go) no longer needs a snapshot of `out` taken here: it reads
-	// pctx.Body fresh at OnResponse time instead, which is `out` for a request no later plugin
-	// resent, and the resent bytes for one a Resender did (tool deferral's Resend, effort-offer's
-	// resendEffort) -- exactly the body that was ACTUALLY forwarded for the call OnResponse is
-	// answering (cortex#2530 item 6).
-	// applied answers one question only: did this write reach the wire? (SetBody's own answer --
-	// true unless a non-observe writer ahead of this plugin already enforced its own bytes,
-	// pipeline/plugin-reference.md's shadow-write case). Every branch below (SetBilledBody,
-	// effortoffer.Retract, reportOps's DryRun stamp, the log message) depends on exactly that
-	// meaning: whether the bytes this plugin wrote are the ones going upstream. cg.applied
-	// (accountant/events §6.9.1, "the forwarded body is the compacted one") is a DIFFERENT
-	// question -- computed separately, below, as cgApplied -- because on a Declined rebuild the
-	// write can still land (SetBody true, envChanged/headTTL1h carrying the original
-	// unrewritten body plus header fixes) while the compacted body never reaches the wire at
-	// all. Conflating the two here once made a Declined request with effort-offer enabled take
-	// the "not applied" branch for a write that really did go upstream (review finding): it
-	// skipped the Anthropic-Beta marker's bookkeeping and stamped real ops DryRun.
-	applied := true
-	if changed && len(out) > 0 {
-		// SetBody decides whether this write actually applies (true unless a non-observe
-		// writer ahead of this plugin already enforced its own bytes — pipeline/plugin-reference.md's
-		// shadow-write case). Ops are stamped and reported AFTER this call, never before: reporting
-		// first would price a shadow write as a real saving, which can fail the library's
-		// client-vs-forwarded sum check and zero the whole request's figure, tool-prune's savings on
-		// it included. ReportOps's own DryRun stamp (on_error:
-		// observe) is a different, narrower case — see pipeline.Context.ReportOps's doc comment —
-		// and stampDryRun's OR leaves it untouched when it already applies.
-		applied = pctx.SetBody(out)
-		if !applied {
-			// The deferral this body carries did not go upstream, so the accountant reads what did. Neither
-			// did its effort marker: it is out of the totals again.
-			pctx.SetBilledBody(nil)
-			if run != nil {
-				effortoffer.Retract(run.Result)
+		Mode:     mode,
+		// Bypassed is always false here: a bypassed request returns before Prepare is ever built
+		// (the apply.Bypassed(pctx.Headers) check above).
+		Bypassed: false,
+		Pipe:     pipe,
+		Store:    p.store,
+		Client:   client,
+		Orig:     pctx.Body,
+		// Cortex wires no handler for the adjudication tool, so this stays off -- the same
+		// InjectNever the plugin's own injectExpandTool used to pass by hand.
+		InjectAdjudicate: adjudicate.InjectNever,
+		// TODO(#2503): EffortCanResend/EffortBodyApplied always decline, so lifecycle.Prepare's own
+		// effort-offer step never places a marker. The marker still comes from
+		// apply.Opts.EffortHostHandles inside Pre.Apply below, exactly as before this change:
+		// switching the PLACEMENT itself to Prepare's own step (effortoffer.Place, after Pre.Account)
+		// is a bigger, separately-reviewable behavior change -- it moves the marker from before
+		// SetBody to after it -- and is not one of the five behavior changes issue #2503's Proposal
+		// asked for. A host must not set both EffortHostHandles and let Prepare's own step place a
+		// marker (lifecycle.Prepare's own doc comment), so these hooks stay wired to false rather
+		// than left nil (nil means yes).
+		EffortCanResend:   func() bool { return false },
+		EffortBodyApplied: func() bool { return false },
+		MakeThreadOf: func() func(session string) thread.Result {
+			return threadOfFor(pctx)
+		},
+		RepairExpand: func(body []byte) ([]byte, int) {
+			return p.repairExpandErrors(pctx, wire, sid, body), 0
+		},
+		Apply: func(body []byte, threadOf func(session string) thread.Result) ([]byte, time.Duration, apply.Trace) {
+			// engineStartedAt brackets the engine call itself (time.cg_engine_ms, accountant/events
+			// §6.4: "context-guru engine time inside pipeline_ms") -- apply.BodyOpts only, not the
+			// thread/window/rates setup before it or the tool-deferral/reportResult/SetBody work
+			// after it.
+			engineStartedAt := time.Now()
+			applyRes = applyBodyOpts(ctx, pipe, p.store, apply.Opts{
+				Provider: provider,
+				// The effort guide reads the client (Claude Code, main session): no client, no guide.
+				Client:      client,
+				Body:        body,
+				API:         api,
+				Session:     sid,
+				Models:      models,
+				Window:      window,
+				WindowExact: exact,
+				Mode:        mode,
+				// Without these, a component scales against the window instead of where the
+				// client's own compaction acts, and extract_llm treats its own-model call as
+				// unpriced instead of pricing it from Cortex's own rate table (cortex#2190 item 6;
+				// rossoctl/context-guru#1566 part 2 — both now resolved through the library's own
+				// entry points).
+				CompactionPoint:       compactionPoint,
+				CompactionPointSource: compactionPointSource,
+				SelfRates:             selfRates,
+				RatesFor:              ratesFor,
+				PrefixAsk:             asker,
+				CacheMode:             p.cfg.CacheMode,
+				HeadTTL1h:             p.kaPol.HeadTTL1h,
+				HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
+				OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
+				ThreadOf:              threadOf,
+				Tracker:               p.cache,
+				Now:                   p.engineNow(),
+				// Without this, a component that keeps something for a ping (extract_llm_sweep)
+				// always sees "no host hook means no keep-alive" and keeps nothing (#2162).
+				// CanSweepAtPing, not the deprecated CanKeepAlive (issue #2190 item 7): provider is
+				// closed over here because the callback's own signature carries no provider, and a
+				// component must not keep a conversation copy for an OpenAI thread, which the
+				// sweep's question never reaches.
+				CanSweepAtPing: func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
+				// The effort marker is placed by apply (effortoffer.Place) and comes back as
+				// Trace.Effort. See the TODO on EffortCanResend/EffortBodyApplied above: this stays
+				// exactly as it was before issue #2503.
+				EffortHostHandles: pipe.EffortOffer() && effortHandles(pctx),
+			})
+			added := time.Since(engineStartedAt)
+			accounting.SetCGEngineDurationMS(pctx, int(added.Milliseconds()))
+			return applyRes.Body, added, applyRes.Trace
+		},
+		// Observed sets cg.* state once the thread is known, with no guard on tr.Session being
+		// non-empty (issue #2503 behavior change 3: cgTouch already had none; cgThread now matches).
+		Observed: func(th thread.Result, tr apply.Trace, added time.Duration) {
+			pipeline.SetState(pctx, cgThreadStateKey, &cgThread{session: tr.Session, id: th.ID})
+			// Issue #2190 item 4: recordFor reads this back to set keepalive.Record's own
+			// liveness-clock fields, which tool deferral (deferTools, below) would otherwise leave
+			// at their zero values.
+			pipeline.SetState(pctx, cgTouchStateKey, &cgTouch{alias: tr.TouchAlias, atMs: tr.TouchAtMs, seq: tr.TouchSeq})
+		},
+		// Arrive now runs after the pipeline, in lifecycle.Prepare's own order (issue #2503 behavior
+		// change 1), and not at all for a request that returns before Prepare is called -- self-call,
+		// not gated, or no body/session identity (behavior change 2; a bypassed request is handled
+		// separately, above, since it still reaches OnFinish's Record). The kaShadow marker is
+		// already set above, before Prepare runs, so observe mode just needs to skip the real Arrive
+		// here, not set it again.
+		Arrive: func(session, threadID string) {
+			if p.keeper == nil || pctx.Observing() {
+				return
 			}
-		} else {
-			// The engine took cg-skills lines out of the listing (they are no saving), and apply added the
-			// effort guide block (text Context Guru adds, no saving). The accountant reads the client body
-			// with the same changes, so the two bodies tie (apply.AccountantClient).
-			if res.Trace.CGSkills.Removed > 0 || guide.Present() {
-				trace := res.Trace
-				pctx.SetClientView(func(client []byte) []byte { return apply.AccountantClient(client, trace) })
+			if p.stopped.Load() || sid == "" {
+				return
 			}
-			// The beta on the request, and the state for the resend and the settle. The accountant prices
-			// the body without the marker, as in the proxy. With tool deferral on, its own hook
-			// (deferOps) strips the marker first.
-			if st := noteEffort(pctx, run, guide.Bytes); st != nil {
-				if d := pipeline.GetState[deferState](pctx, deferStateKey); d == nil || d.di == nil {
-					pctx.SetBilledBody(effortBilled(run))
+			if key, ok := keeperKey(pctx, sid); ok {
+				p.keeper.Arrive(key)
+				pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
+			}
+		},
+		// Tool deferral runs LAST, on the final tools array, as in the proxy: the names list must
+		// see the tools as they go upstream.
+		ToolDefer: func(tr *apply.Trace, th thread.Result, body []byte) []byte {
+			out, p2 := p.deferTools(pctx, provider, api, sid, body)
+			deferPre = p2
+			return out
+		},
+		Account: func(th thread.Result, body []byte, tr apply.Trace, client func() []byte, adjust func(own []byte) []byte) {
+			finalRes = apply.Result{Body: body, Changed: !bytes.Equal(body, pctx.Body), Trace: tr}
+			out, changed, ops := reportResult(pctx, finalRes, deferPre)
+			run, guide := tr.Effort, tr.EffortGuide
+			// runExpandLoop (plugin_expand.go) no longer needs a snapshot of `out` taken here: it
+			// reads pctx.Body fresh at OnResponse time instead, which is `out` for a request no
+			// later plugin resent, and the resent bytes for one a Resender did (tool deferral's
+			// Resend, effort-offer's resendEffort) -- exactly the body that was ACTUALLY forwarded
+			// for the call OnResponse is answering (cortex#2530 item 6).
+			//
+			// applied answers one question only: did this write reach the wire? (SetBody's own
+			// answer -- true unless a non-observe writer ahead of this plugin already enforced its
+			// own bytes, pipeline/plugin-reference.md's shadow-write case). Every branch below
+			// (SetBilledBody, effortoffer.Retract, reportOps's DryRun stamp, the log message)
+			// depends on exactly that meaning: whether the bytes this plugin wrote are the ones
+			// going upstream. cg.applied (accountant/events §6.9.1, "the forwarded body is the
+			// compacted one") is a DIFFERENT question -- computed separately, below, as cgApplied --
+			// because on a Declined rebuild the write can still land (SetBody true,
+			// envChanged/headTTL1h carrying the original unrewritten body plus header fixes) while
+			// the compacted body never reaches the wire at all.
+			appliedFlag = true
+			if changed && len(out) > 0 {
+				// SetBody decides whether this write actually applies (true unless a non-observe
+				// writer ahead of this plugin already enforced its own bytes —
+				// pipeline/plugin-reference.md's shadow-write case). Ops are stamped and reported
+				// AFTER this call, never before: reporting first would price a shadow write as a
+				// real saving, which can fail the library's client-vs-forwarded sum check and zero
+				// the whole request's figure, tool-prune's savings on it included.
+				appliedFlag = pctx.SetBody(out)
+				if !appliedFlag {
+					// The deferral this body carries did not go upstream, so the accountant reads
+					// what did. Neither did its effort marker: it is out of the totals again.
+					pctx.SetBilledBody(nil)
+					if run != nil {
+						effortoffer.Retract(run.Result)
+					}
+				} else {
+					// The engine took cg-skills lines out of the listing (they are no saving), and
+					// apply added the effort guide block (text Context Guru adds, no saving). The
+					// accountant reads the client body with the same changes, so the two bodies tie
+					// (apply.AccountantClient, here via Pre.Account's own adjust closure -- the
+					// gap-4 resolution this host now uses instead of building the same closure
+					// itself from Pre.Orig).
+					if tr.CGSkills.Removed > 0 || guide.Present() {
+						pctx.SetClientView(adjust)
+					}
+					// The beta on the request, and the state for the resend and the settle. The
+					// accountant prices the body without the marker, as in the proxy. With tool
+					// deferral on, its own hook (deferOps) strips the marker first.
+					if st := noteEffort(pctx, run, guide.Bytes); st != nil {
+						if d := pipeline.GetState[deferState](pctx, deferStateKey); d == nil || d.di == nil {
+							pctx.SetBilledBody(effortBilled(run))
+						}
+					} else if guide.Present() {
+						logEffortGuide(guide)
+					}
 				}
-			} else if guide.Present() {
-				logEffortGuide(guide)
+				reportOps(pctx, ops, !appliedFlag)
+				// Per-request byte-level view (the engine's token-level view is logged by
+				// logEmitter.Run). The framework also emits a body-mutation session event.
+				msg := "context-guru rewrote request body"
+				if !appliedFlag {
+					msg = "context-guru would rewrite request body (on_error: observe, not applied)"
+				}
+				slog.Info(msg,
+					"provider", provider, "path", pipeline.SanitizeLogValue(pctx.Path), "session", sid,
+					"bytesBefore", before, "bytesAfter", len(out), "pctSaved", pct(before, len(out)))
 			}
-		}
-		reportOps(pctx, ops, !applied)
-		// Per-request byte-level view (the engine's token-level view is logged by
-		// logEmitter.Run). The framework also emits a body-mutation session event.
-		msg := "context-guru rewrote request body"
-		if !applied {
-			msg = "context-guru would rewrite request body (on_error: observe, not applied)"
-		}
-		slog.Info(msg,
-			"provider", provider, "path", pipeline.SanitizeLogValue(pctx.Path), "session", sid,
-			"bytesBefore", before, "bytesAfter", len(out), "pctSaved", pct(before, len(out)))
+		},
 	}
-	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where res (apply.Result) is in scope,
-	// and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru to
-	// build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
-	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, res, cgApplied(applied, pctx.Observing(), res.Trace), compactionPoint, compactionPointSource))
+	if prep := lifecyclePrepare(pre); prep.Panic != nil {
+		// Prepare fails open on a panic in any step, hooks included: it forwards Pre.Orig
+		// unchanged, same as this plugin did before #2503. That means no engine step actually ran,
+		// so cg.applied must not claim a rewrite that never happened (issue #2503 open question 6).
+		slog.Error("context-guru: lifecycle.Prepare recovered a panic; request forwarded fail-open",
+			"panic", prep.Panic, "path", pipeline.SanitizeLogValue(pctx.Path))
+		appliedFlag = false
+	}
+	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where finalRes (apply.Result) is in
+	// scope, and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru
+	// to build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
+	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, finalRes, cgApplied(appliedFlag, pctx.Observing(), finalRes.Trace), compactionPoint, compactionPointSource))
 	return cont
 }
 
