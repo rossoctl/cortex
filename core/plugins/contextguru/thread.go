@@ -4,36 +4,11 @@ import (
 	"log/slog"
 
 	"github.com/rossoctl/accountant"
-	events "github.com/rossoctl/accountant/events"
 
-	"github.com/rossoctl/context-guru/accrec"
 	agentall "github.com/rossoctl/context-guru/agent/all"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
-
-// forgetEvictedThread is thread.WithOnEvict's callback: it tells em (nil when events export is
-// off) that this plugin dropped a thread from its own thread tracker (the per-session bound in
-// thread.Tracker, a stale-session prune, or the maxSessions wipe), so em drops its own
-// common_prefix cache entry for it (events.Emitter.ForgetThread) too. Without this, a later
-// request that resolves to the SAME thread id (the fingerprint rule can repeat one) would diff
-// against stale state from a thread this plugin no longer tracks (context-guru#1827).
-//
-// scope is WithOnEvict's own first argument: resolveThread calls ResolveSession with tenant ""
-// (this plugin is single-tenant), so scope is the joined "\x00"+session, never the plain session
-// events.Request keys Meta.Session on (see host.go:1195, pctx.SessionID). thread.SplitScope
-// recovers it. id is similarly the tracker's own thread.Primary ("") for the primary thread;
-// accrec.ThreadID gives the "main" events.Request's Thread.ID actually carries for it (the same
-// rule core/accounting.ThreadOf falls back to for a request with no subagent).
-func forgetEvictedThread(em *events.Emitter) func(scope, id string) {
-	return func(scope, id string) {
-		if em == nil {
-			return
-		}
-		_, session := thread.SplitScope(scope)
-		em.ForgetThread(session, accrec.ThreadID(id))
-	}
-}
 
 // resolveThread finds the thread of this request in its session (context-guru's package thread),
 // once, and keeps it on pctx (reqThread). It is the rule context-guru-proxy uses
