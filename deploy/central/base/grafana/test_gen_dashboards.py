@@ -214,6 +214,16 @@ class PromtoolTestInStepTest(unittest.TestCase):
             if title in ("Pings that paid", "Estimated ping cost", "Ping failure ratio"):
                 self.assertIn(filled(e), tested, title)
 
+    def test_the_gross_panels_are_tested(self):
+        # #2244: these panels net each cache effect before they split it by sign. promtool proves
+        # that a 1h write counts once, and that saved minus added is still NET SAVED.
+        with open(PROMTOOL_TEST) as f:
+            tested = f.read()
+        for _, title, e in exprs():
+            if title in ("Gross saved", "Added cost", "Saved vs added (USD)"):
+                self.assertNotIn("cache_effect_usd|", e, title)
+                self.assertIn(filled(e), tested, title)
+
 
 class MoneyTrendTest(unittest.TestCase):
     def test_no_money_panel_is_a_rate_times_3600(self):

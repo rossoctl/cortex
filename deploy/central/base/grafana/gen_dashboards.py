@@ -249,6 +249,38 @@ def added_side(by="", fn="inc", new_series_fallback=True):
     )
 
 
+def effect_nets(fn="inc"):
+    """Each cache effect's net, saved minus added, one series per effect. The sink books both legs of
+    one effect (a 1h write: the 5m write it avoided as saved, the 1h write as added), so a gross that
+    adds the legs counts the tier change twice (#2244). Each side is padded with the other side times
+    zero, as net() pads: a break has only an added side."""
+    side = (
+        (lambda e: inc("llm_savings_cache_effect_usd_total", "effect", extra=e))
+        if fn == "inc"
+        else (lambda e: bar("llm_savings_cache_effect_usd_total", "effect", e))
+    )
+    s, a = side(DIR_SAVED), side(DIR_ADDED)
+    return f"((({s}) or ({a}) * 0) - (({a}) or ({s}) * 0))"
+
+
+def gross(direction, fn="inc"):
+    """One side of the net with each cache effect counted once, as its net, as the session records
+    count it (core/accounting/savings.go): a positive net is saved, a negative net is added. This
+    nets each effect kind over the range, not each request. That is the same, because each kind has
+    one sign on every request (accountant internal/engine/result.go, CacheEffectKind: break,
+    ttl_premium and mark_premium cost; rescue, ttl_rescue and mark_payback save). The operations and the
+    interaction book one side per request already, so they stay as they are. gross("saved") minus
+    gross("added") is net()."""
+    side = (lambda m, e="": inc(m, extra=e)) if fn == "inc" else (lambda m, e="": bar(m, extra=e))
+    nets = effect_nets(fn)
+    if direction == "saved":
+        ops, eff, dir_ = "llm_savings_saved_usd_total", f"({nets}) > 0", DIR_SAVED
+    else:
+        ops, eff, dir_ = "llm_savings_added_usd_total", f"-({nets}) > 0", DIR_ADDED
+    terms = [side(ops), f"sum({eff})", side("llm_savings_interaction_usd_total", dir_)]
+    return " + ".join(f"(({t}) or vector(0))" for t in terms)
+
+
 def ratio(num, den):
     """num / den, with NO DATA where den is 0. Never divide by clamp_min(den, 1e-9): a zero den then
     shows num times a billion (2026-11-19: "Pings that paid" read 1164430250x). Never by
@@ -639,21 +671,22 @@ def fleet():
         stat(
             2,
             "Gross saved",
-            saved_side(),
+            gross("saved"),
             16,
             0,
             w=4,
             h=3,
             unit=USD,
             decimals=2,
-            desc="Cost the proxy removed, before what it cost to do so: the operations' saving, the cache effects that lowered the bill (a keep-alive rescue, a split) and the interaction.",
+            desc="Cost the proxy removed, before what it cost to do so: the operations' saving, the cache effects that lowered the bill (a keep-alive rescue, a split) and the interaction. "
+            "Each cache effect counts once, as its net: a 1h write shows only its premium, under Added cost.",
         )
     )
     P.append(
         stat(
             3,
             "Added cost",
-            added_side(),
+            gross("added"),
             20,
             0,
             w=4,
@@ -661,7 +694,8 @@ def fleet():
             unit=USD,
             decimals=2,
             c=ORANGE,
-            desc="What the proxy's own work cost: its model calls, its keep-alive pings, the cache writes it caused, and the cache effects that raised the bill (a break, a breakpoint premium).",
+            desc="What the proxy's own work cost: its model calls, its keep-alive pings, the cache writes it caused, and the cache effects that raised the bill (a break, a breakpoint premium). "
+            "Each cache effect counts once, as its net: a 1h write shows only its premium.",
         )
     )
     P.append(
@@ -710,7 +744,7 @@ def fleet():
         series(
             6,
             "Saved vs added (USD)",
-            [(saved_side(fn="bar"), "saved"), (f"-{added_side(fn='bar')}", "added")],
+            [(gross("saved", fn="bar"), "saved"), (f"-({gross('added', fn='bar')})", "added")],
             0,
             13,
             12,
@@ -720,7 +754,8 @@ def fleet():
             bars=True,
             interval=BAR,
             colors={"saved": GREEN, "added": ORANGE},
-            desc="Both sides of the net, cache effects included: saved above zero, added below." + BAR_DESC,
+            desc="Both sides of the net, cache effects included: saved above zero, added below. Each cache effect counts once, as its net, as in Gross saved and Added cost."
+            + BAR_DESC,
         )
     )
     P.append(
