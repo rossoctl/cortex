@@ -90,9 +90,9 @@ func markerModeFullFor(pipe *cgcomponents.Pipeline) bool {
 
 // repairExpandErrors is the bail fallback (Stage 3): it puts back the content a client's own
 // error answer to an EARLIER, unresolved context_guru_expand call replaced, before anything else
-// in this request reads the body. Gated the same way lifecycle.Prepare gates its own RepairExpand
-// step in the bifrost proxy: enforcing only (OnRequest's own caller checks !pctx.Observing() and
-// markerModeFull before calling this).
+// in this request reads the body. Wired as Pre.RepairExpand (issue #2503); lifecycle.Prepare
+// itself gates the step on Enforcing only, not markerModeFull -- the caller here no longer checks
+// either.
 //
 // No client implements context_guru_expand -- it is this plugin's own tool -- so a client that
 // received an unanswered call (a batched client tool, the round cap, a bypassed turn carrying an

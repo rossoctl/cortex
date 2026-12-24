@@ -824,18 +824,35 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// ahead of lifecycle.Prepare, because other code below (oneHourFirstFor, Pre.MakeThreadOf)
 	// needs the thread before Prepare runs (issue #2503's own step-mapping table flags this).
 	p.resolveThread(pctx, sid, pctx.Body)
+	// UNDER on_error: observe NOTHING IS HELD: a held turn is pinged upstream with the caller's
+	// own credential, and that ping is real, billed spend -- the opposite of a shadow run, where
+	// nothing the plugin does takes effect. Set immediately, not inside lifecycle.Prepare's
+	// Pre.Arrive: Prepare is never called for a bypassed request (see below), but OnFinish's
+	// recordKeepAlive still runs for one and must see this marker to stay a no-op under
+	// on_error: observe (review finding).
+	if p.keeper != nil && pctx.Observing() {
+		pipeline.SetState(pctx, kaShadowStateKey, &kaShadow{})
+	}
 	// x-context-guru-bypass skips the rewrite steps and forwards the request unchanged, the
 	// same check the context-guru proxy and the bifrost adapter use (apply.Bypassed). The thread
 	// resolution above still runs, so a bypassed request still keeps its restart-grace bookkeeping
 	// in balance; only the deferred stripOwnHeaders and this early return skip the rewrite.
 	//
 	// The keeper's Arrive call used to run here, before this check, so a bypassed request still
-	// told the keeper a real request had arrived. It now runs inside lifecycle.Prepare's own
-	// Pre.Arrive hook, in Prepare's own order -- after the pipeline, not before it (issue #2503
-	// behavior change 1) -- and Prepare is never called for a bypassed request, so a bypassed
-	// request no longer Arrives at all (issue #2503 behavior change 2). This is an intentional,
-	// approved behavior change: see the PR description.
+	// told the keeper a real request had arrived. For every OTHER early return and for the main
+	// path, it now runs inside lifecycle.Prepare's own Pre.Arrive hook, in Prepare's own order --
+	// after the pipeline, not before it (issue #2503 behavior change 1) -- and Prepare is never
+	// called for those paths (behavior change 2). A bypassed request is different: it still
+	// reaches OnFinish's Record, which unconditionally Departs this request's arrival, so skipping
+	// Arrive here would depart a CONCURRENT request's arrival on the same thread instead (review
+	// finding). So a bypassed request keeps its own direct Arrive call, exactly as before #2503.
 	if apply.Bypassed(pctx.Headers) {
+		if p.keeper != nil && !pctx.Observing() && !p.stopped.Load() && sid != "" {
+			if key, ok := keeperKey(pctx, sid); ok {
+				p.keeper.Arrive(key)
+				pipeline.SetState(pctx, kaArrivedStateKey, &kaArrived{key: key})
+			}
+		}
 		pctx.Skip("bypass")
 		// cg.* (accountant/events §6.9.1): the engine never ran, so this is the minimal real
 		// answer -- Applied false (the client's own body went upstream unchanged) and
@@ -876,6 +893,10 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	provider, api := dialectFor(pctx.Path)
 	wire := schema.WireFor(string(provider), api)
 	models := p.modelsFor(pctx, provider, api)
+	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
+	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
+	// finalRes.Changed all read/compare the unrepaired bytes too. This is more accurate ("the body
+	// as this plugin received it"), but is a quiet shift for a request where repair actually fires.
 	before := len(pctx.Body)
 	window, exact := p.windowFor(ctx, pctx)
 	var asker cgcomponents.PrefixAsker
@@ -1027,14 +1048,13 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			pipeline.SetState(pctx, cgTouchStateKey, &cgTouch{alias: tr.TouchAlias, atMs: tr.TouchAtMs, seq: tr.TouchSeq})
 		},
 		// Arrive now runs after the pipeline, in lifecycle.Prepare's own order (issue #2503 behavior
-		// change 1), and not at all for a request that returns before Prepare is called (behavior
-		// change 2: bypass, self-call, not gated, or no body/session identity).
+		// change 1), and not at all for a request that returns before Prepare is called -- self-call,
+		// not gated, or no body/session identity (behavior change 2; a bypassed request is handled
+		// separately, above, since it still reaches OnFinish's Record). The kaShadow marker is
+		// already set above, before Prepare runs, so observe mode just needs to skip the real Arrive
+		// here, not set it again.
 		Arrive: func(session, threadID string) {
-			if p.keeper == nil {
-				return
-			}
-			if pctx.Observing() {
-				pipeline.SetState(pctx, kaShadowStateKey, &kaShadow{})
+			if p.keeper == nil || pctx.Observing() {
 				return
 			}
 			if p.stopped.Load() || sid == "" {
@@ -1122,7 +1142,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			}
 		},
 	}
-	lifecycle.Prepare(pre)
+	if prep := lifecycle.Prepare(pre); prep.Panic != nil {
+		// Prepare fails open on a panic in any step, hooks included: it forwards Pre.Orig
+		// unchanged, same as this plugin did before #2503. That means no engine step actually ran,
+		// so cg.applied must not claim a rewrite that never happened (issue #2503 open question 6).
+		slog.Error("context-guru: lifecycle.Prepare recovered a panic; request forwarded fail-open",
+			"panic", prep.Panic, "path", pipeline.SanitizeLogValue(pctx.Path))
+		appliedFlag = false
+	}
 	// cg.* (accountant/events §6.9.1-§6.9.3): built here, where finalRes (apply.Result) is in
 	// scope, and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru
 	// to build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
