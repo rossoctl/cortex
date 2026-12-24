@@ -140,7 +140,9 @@ func attrValue(r log.Record, key string) (attribute.Value, bool) {
 func TestPingEmitter_EventCarriesPingFields(t *testing.T) {
 	window := time.Unix(1_700_000_000, 0)
 	base := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
-		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window, Pings: 2, DurationMs: 1500, CostUSD: 0.25}
+		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window, Pings: 2, DurationMs: 1500, CostUSD: 0.25,
+		// The keeper fills Currency with the price table's own unit (context-guru#1813). Empty reads as "other".
+		Currency: "USD"}
 	with := func(f func(*cgcomponents.KeepAliveReport)) cgcomponents.KeepAliveReport {
 		r := base
 		f(&r)
