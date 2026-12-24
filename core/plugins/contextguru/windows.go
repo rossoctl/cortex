@@ -333,7 +333,7 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context, touch func()) {
 	cacheRead := 0
 	inf := pctx.Extensions.Inference
 	if inf != nil {
-		billed = int64(inf.InputTokens) + int64(inf.CacheReadTokens) + int64(inf.CacheWriteTokens)
+		billed = lifecycle.BilledTokens(int64(inf.InputTokens), int64(inf.CacheReadTokens), int64(inf.CacheWriteTokens))
 		cacheRead = inf.CacheReadTokens
 	}
 	// The request ratio the accountant priced this turn with, kept for the thread's next turn
