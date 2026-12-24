@@ -217,6 +217,20 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 	return rec, true
 }
 
+// recordAndStore is recordFor plus the write-through Store assignment (context-guru#1597):
+// recordKeepAlive's own two steps, pulled into one function so hostcheck_test.go exercises the
+// same write-through recordKeepAlive does, instead of a copy that would miss a regression there
+// (cortex#2323, review finding).
+func (p *ContextGuru) recordAndStore(pctx *pipeline.Context, sid string, hold func() dispatch.Ref,
+	em cgcomponents.Emitter) (keepalive.Record, bool) {
+	r, ok := recordFor(pctx, sid, p.kaPol, hold, em)
+	if !ok {
+		return keepalive.Record{}, false
+	}
+	r.Store = p.store
+	return r, true
+}
+
 // recordKeepAlive returns the function OnFinish wires onto lifecycle.Fin.Touch (context-guru#1811):
 // the step that hands a finished request to the keep-alive. *recorded is set to true right before
 // p.keeper.Record runs, so OnFinish's own deferred Depart (on `arrived`) knows Record already
@@ -235,16 +249,15 @@ func (p *ContextGuru) recordKeepAlive(pctx *pipeline.Context, sid string, record
 		hdr := pctx.Headers
 		scheme, host, base := pctx.Scheme, pctx.Host, basePathOf(pctx.Path)
 		disp := p.disp
-		r, ok := recordFor(pctx, sid, p.kaPol, func() dispatch.Ref { return disp.holdAt(scheme, host, base, hdr) },
+		// recordAndStore's own Store assignment carries the thread's 1-hour state
+		// (keepalive.Keeper.OneHourFirstStore, oneHourFirstFor above) across a restart: Record's
+		// write-through keeps it current (context-guru#1597).
+		r, ok := p.recordAndStore(pctx, sid, func() dispatch.Ref { return disp.holdAt(scheme, host, base, hdr) },
 			p.pingEmitter(pctx, sid))
 		if !ok {
 			return
 		}
 		*recorded = true
-		// Store carries the thread's 1-hour state (keepalive.Keeper.OneHourFirstStore,
-		// oneHourFirstFor above) across a restart: Record's write-through keeps it current
-		// (context-guru#1597).
-		r.Store = p.store
 		p.keeper.Record(r)
 		p.fillKeeperFacts(pctx, r)
 		// Updates the open-task tracker with THIS response's own body, strictly after Record:

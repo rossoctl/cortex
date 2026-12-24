@@ -618,11 +618,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		p.disp.sentinel = p.sentinel
 		p.disp.rates = func() pricing.Resolver { return p.rates }
 		p.waits = waitcause.New()
-		p.keeper = keepalive.New(keepalive.Options{Dispatcher: p.disp,
-			OpenTasks: func(tenant, session, thread string) (int, int) {
-				return p.waits.OpenCounts(tenant, session, thread)
-			},
-		})
+		p.keeper = keepalive.New(p.keepaliveOptions())
 		args := []any{"idle", p.kaPol.Idle, "maxPings", p.kaPol.MaxPings, "maxUSDPerPing", p.kaPol.MaxUSDPerPing,
 			"minPrefixTokens", p.kaPol.MinPrefixTokens}
 		if p.acct == nil {
@@ -694,6 +690,18 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		"paths", inferencePaths, "modelConfigured", p.static != nil,
 		"engineBytes", len(engine), "stateDB", p.statePath)
 	return nil
+}
+
+// keepaliveOptions is the keepalive.Options this plugin wires onto keepalive.New, pulled out of
+// Configure so hostcheck_test.go can call it directly and run keepalive.Options.Check() against
+// the real value, instead of a copy of the field list that can drift from Configure's own
+// (cortex#2323).
+func (p *ContextGuru) keepaliveOptions() keepalive.Options {
+	return keepalive.Options{Dispatcher: p.disp,
+		OpenTasks: func(tenant, session, thread string) (int, int) {
+			return p.waits.OpenCounts(tenant, session, thread)
+		},
+	}
 }
 
 // warnOnRetiredTopLevelKeys logs one WARN per retired top-level key raw still carries -- naming
@@ -795,6 +803,17 @@ func (p *ContextGuru) Init(context.Context) error {
 	}
 	return nil
 }
+
+// applyBodyOpts is apply.BodyOpts, indirected so hostcheck_test.go can capture the real apply.Opts
+// this plugin builds below and run apply.Opts.Check() against it, instead of hand-copying the
+// field list into the test (cortex#2323; that copy is exactly how the gaps in #2280 and
+// rossoctl/context-guru#1616 went unnoticed).
+var applyBodyOpts = apply.BodyOpts
+
+// lifecyclePrepare is lifecycle.Prepare, indirected the same way as applyBodyOpts so
+// hostcheck_test.go can capture the real lifecycle.Pre this plugin builds below and run
+// lifecycle.Pre.Check() against it (cortex#2323, context-guru#2503's own Pre/Prepare split).
+var lifecyclePrepare = lifecycle.Prepare
 
 func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.Action {
 	cont := pipeline.Action{Type: pipeline.Continue}
@@ -994,7 +1013,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			// thread/window/rates setup before it or the tool-deferral/reportResult/SetBody work
 			// after it.
 			engineStartedAt := time.Now()
-			applyRes = apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
+			applyRes = applyBodyOpts(ctx, pipe, p.store, apply.Opts{
 				Provider: provider,
 				// The effort guide reads the client (Claude Code, main session): no client, no guide.
 				Client:      client,
@@ -1142,7 +1161,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			}
 		},
 	}
-	if prep := lifecycle.Prepare(pre); prep.Panic != nil {
+	if prep := lifecyclePrepare(pre); prep.Panic != nil {
 		// Prepare fails open on a panic in any step, hooks included: it forwards Pre.Orig
 		// unchanged, same as this plugin did before #2503. That means no engine step actually ran,
 		// so cg.applied must not claim a rewrite that never happened (issue #2503 open question 6).

@@ -313,6 +313,10 @@ func (p *ContextGuru) requestRatesFor(ctx context.Context, pctx *pipeline.Contex
 //     every turn, and cache_aware_summarizer never fires (#2130). Billed input is fresh + cache
 //     read + cache write: the ruler a context window is stated in.
 //
+// lifecycleFinish is lifecycle.Finish, indirected so hostcheck_test.go can capture the real
+// lifecycle.Fin this plugin builds below and run lifecycle.Fin.Check() against it (cortex#2323).
+var lifecycleFinish = lifecycle.Finish
+
 // touch is wired onto Fin.Touch, so lifecycle.Finish itself hands the finished request to the
 // keep-alive, first, before Ledger and the rest (context-guru#1811: Cortex used to call
 // p.keeper.Record on its own, after Finish returned, which left Fin.Touch unset and made
@@ -363,5 +367,5 @@ func (p *ContextGuru) finishEngine(pctx *pipeline.Context, touch func()) {
 	if learn != nil {
 		fin.Compaction, fin.Learn = learn.compaction, learn.key
 	}
-	lifecycle.Finish(fin)
+	lifecycleFinish(fin)
 }
