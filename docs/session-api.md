@@ -102,8 +102,8 @@ knowing by name:
   Its SAVED column is net of `keepAliveMicros`. These figures are the resident
   session's own: the archive keeps events, so a session's pings from before a
   restart are not in them. The billing mode comes from the shape of the client's
-  credential: a JWT-shaped bearer counts as a subscription login, and an opaque
-  bearer, a Gemini key or no credential as unknown. See
+  credential, or of the key a plugin writes: a JWT-shaped bearer counts as a
+  subscription login, and an opaque bearer or no credential as unknown. See
   [`pricing.md`](pricing.md#cost-records).
 - **`inferenceServer`** — the name of the inference-router server that the
   request which set `inferenceHost` was routed to, from that request's

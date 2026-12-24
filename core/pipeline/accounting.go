@@ -296,23 +296,40 @@ func (c *Context) ClientCompaction() accountant.CompactionTrigger {
 }
 
 // SetBillingOverride tells the accountant to price this request on mode instead of the client's
-// own credential (BillingSnapshot), because a plugin has replaced the outbound credential with
-// one of its own. inference-router's setAuth calls it with the destination server's own key's
-// mode on every request it routes: that key, not the client's, is what the server actually
-// bills, and BillingSnapshot was taken before setAuth ran (rossoctl/cortex#2074). setAuth never
-// passes an unclassifiable key through as mode == "" — BillingUnknown overrides on purpose there
-// (review finding on #2074's PR) — so the guard below is only for a caller that passes the zero
-// value, which leaves an earlier override, or the client's snapshot, in place. The LAST call
-// before RequestEnd wins, so a request routed more than once is billed on the credential that
-// actually went out.
-//
-// token-exchange and tokenbroker rewrite Authorization too, but to a credential they hold on the
-// CLIENT's behalf, not one of their own — the client still pays for it — so neither calls this.
+// own credential (BillingSnapshot), because a plugin has replaced the outbound credential.
+// BillingSnapshot was taken before any plugin ran, and the credential that went out is the one
+// the destination bills (rossoctl/cortex#2074). A plugin normally calls it through
+// SetBillingFromOwnKey or SetBillingIfAPIKey. A mode of "" leaves an earlier override, or the
+// client's snapshot, in place. The LAST call before RequestEnd wins, so a request routed more
+// than once is billed on the credential that actually went out.
 func (c *Context) SetBillingOverride(mode accountant.BillingMode) {
 	if mode == "" {
 		return
 	}
 	c.billingOverride, c.billingOverrideSet = mode, true
+}
+
+// SetBillingFromOwnKey overrides the basis with what the credential now on Headers implies. Call it
+// after a plugin writes a key from its own config (inference-router's server key, static-inject's
+// key). A shape that accountant.BillingFrom cannot read (a custom header, an opaque provider key)
+// counts as BillingAPI: a configured key is an API key, and BillingUnknown would drop its cost and
+// saving from every dollar total.
+func (c *Context) SetBillingFromOwnKey() {
+	mode := accountant.BillingFrom(c.Headers).Mode
+	if mode == accountant.BillingUnknown {
+		mode = accountant.BillingAPI
+	}
+	c.SetBillingOverride(mode)
+}
+
+// SetBillingIfAPIKey overrides the basis with BillingAPI only when the credential now on Headers
+// reads as an API key. Call it after a plugin writes a credential it got for the client
+// (token-exchange, tokenbroker). An API key is billed per token, whoever owns it. Any other shape,
+// such as an IdP's JWT, says nothing about how the destination bills, so the client's basis stays.
+func (c *Context) SetBillingIfAPIKey() {
+	if accountant.BillingFrom(c.Headers).Mode == accountant.BillingAPI {
+		c.SetBillingOverride(accountant.BillingAPI)
+	}
 }
 
 // BillingOverride returns the mode SetBillingOverride pinned, with ok false when no plugin

@@ -139,6 +139,9 @@ func TestSetAuth_OverridesBillingFromTheServersOwnKey(t *testing.T) {
 			route{key: "gsk_opaque_groq_style_key", authHeader: "api-key"}, "", accountant.BillingAPI},
 		{"default header, opaque server key (Mistral-style)", http.Header{"X-Api-Key": {"client-key"}},
 			route{key: "opaque-mistral-style-key"}, "", accountant.BillingAPI},
+		// A server with no key (a local model) is not billed per token, so it gets no fallback.
+		{"server with no key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
+			route{}, "", accountant.BillingUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pctx := &pipeline.Context{Headers: tc.clientHeader}

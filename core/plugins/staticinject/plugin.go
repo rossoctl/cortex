@@ -293,6 +293,7 @@ func (p *StaticInject) OnRequest(ctx context.Context, pctx *pipeline.Context) pi
 	if !strings.EqualFold(target, "Authorization") {
 		pctx.Headers.Del("Authorization")
 	}
+	pctx.SetBillingFromOwnKey()
 
 	return pipeline.Action{Type: pipeline.Continue}
 }

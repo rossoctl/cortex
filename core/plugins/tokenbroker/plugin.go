@@ -335,6 +335,7 @@ func (p *TokenBroker) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 
 	// Replace token in authorization header
 	pctx.Headers.Set("Authorization", "Bearer "+token)
+	pctx.SetBillingIfAPIKey()
 
 	slog.Info("token-broker: token acquired and added to request",
 		"server_url", pipeline.SanitizeLogValue(serverURL),
