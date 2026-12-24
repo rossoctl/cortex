@@ -158,7 +158,8 @@ func hasCredential(pctx *pipeline.Context) bool {
 // A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is not booked here:
 // when it replaces a ping (a committed summary substitute, a sweep question that renewed the
 // cache), the keeper books it on that ping row, and booking it here too would count it twice. A
-// marked call that does NOT replace the ping is booked by nobody: a known, accepted gap
+// marked call that does NOT replace the ping is booked by nobody here — ContextGuru.OnRequest
+// (plugin.go) registers billedElsewhereCallback on ctx before this, precisely for that case
 // (rossoctl/context-guru#1590).
 type meteredDispatcher struct {
 	*cortexDispatcher
@@ -185,6 +186,40 @@ func (m meteredDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 		}
 	}
 	return resp, err
+}
+
+// billedElsewhereCallback returns a components.BilledElsewhereCallback (rossoctl/cortex#2199)
+// that books usage report, lateDropped, host and model would have booked it with, had the call
+// not been marked components.WithBilledElsewhere in the first place. ContextGuru.OnRequest
+// registers it on ctx, with this request's own incoming host and model, before the engine runs —
+// meteredDispatcher.Do and cgModel.Complete both skip booking a marked call on the assumption
+// that the keeper's own ping row covers it instead; the library calls this back when that
+// assumption turns out wrong (a summary substitute or sweep question that did not end up
+// replacing the ping, or a panic that skipped the usual booking), so the call is still booked
+// once, here, rather than nowhere (rossoctl/context-guru#1590).
+func billedElsewhereCallback(report pipeline.OpReporter, lateDropped *atomic.Int64,
+	host, model string) cgcomponents.BilledElsewhereCallback {
+	return func(_ context.Context, usage cgcomponents.PrefixUsage) {
+		accepted := report.Report(accountant.Operation{
+			Kind: accountant.KindSpend,
+			Call: &accountant.ModelCall{
+				Host:  host,
+				Model: model,
+				Usage: accountant.CallUsage{
+					Usage: accountant.Usage{
+						Input:        usage.Fresh,
+						CacheRead:    usage.CacheRead,
+						CacheWrite:   usage.CacheWrite,
+						CacheWrite1h: usage.CacheWrite1h,
+					},
+					Output: usage.Output,
+				},
+			},
+		})
+		if !accepted && lateDropped != nil {
+			lateDropped.Add(1)
+		}
+	}
 }
 
 // anthropicCall reads the billed usage of one Anthropic Messages response. ok is false when the
