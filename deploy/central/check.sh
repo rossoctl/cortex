@@ -65,7 +65,7 @@ elif command -v oc >/dev/null 2>&1; then oc kustomize "$overlay" > "$rendered"
 else $run run --rm -v "$here:/c:ro" "$KUSTOMIZE_IMAGE" build /c/overlays/openshift > "$rendered"
 fi
 # Route is a built-in OpenShift API, not a CRD, so no public schema exists for it. kubeconform skips
-# it; `oc apply -k ... --dry-run=server` checks the Routes against the cluster (README.md).
+# it; `oc apply -k ... --server-side --dry-run=server` checks the Routes against the cluster (README.md).
 if command -v kubeconform >/dev/null 2>&1; then kc=kubeconform; else kc="$run run --rm -i $KUBECONFORM_IMAGE"; fi
 $kc -strict -summary -skip Route - < "$rendered"
 

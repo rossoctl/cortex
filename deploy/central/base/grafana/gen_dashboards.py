@@ -94,24 +94,29 @@ REWRITE_ADDED = (
     ',__name__=~"llm_savings_(added_usd|cache_effect_usd)_total",direction=~"added|",effect=~"break|",'
     f'component!~"{_CACHE_RE}"'
 )
-# Cache management: the cache operators (a keep-alive ping is a spend there), every cache effect
-# that is not a break (rescue, split, ttl_premium, ttl_rescue, mark_premium, mark_payback), and the
-# interaction, which only a rescued request has. The trailing "|" in component=~ admits the effects
-# and the interaction, which have no component. It cannot admit an operation, because every
-# operation has a component (accountant docs/metrics/metrics.md, rule 7).
+# Cache management: the cache operators (a keep-alive ping is a spend there) and every cache effect
+# that is not a break (rescue, split, ttl_premium, ttl_rescue, mark_premium, mark_payback). The
+# trailing "|" in component=~ admits the effects, which have no component. It cannot admit an
+# operation, because every operation has a component (accountant docs/metrics/metrics.md, rule 7).
 CACHE_SAVED = (
-    ',__name__=~"llm_savings_(saved_usd|cache_effect_usd|interaction_usd)_total",direction=~"saved|",'
+    ',__name__=~"llm_savings_(saved_usd|cache_effect_usd)_total",direction=~"saved|",'
     f'effect!="break",component=~"{_CACHE_RE}|"'
 )
 CACHE_ADDED = (
-    ',__name__=~"llm_savings_(added_usd|cache_effect_usd|interaction_usd)_total",direction=~"added|",'
+    ',__name__=~"llm_savings_(added_usd|cache_effect_usd)_total",direction=~"added|",'
     f'effect!="break",component=~"{_CACHE_RE}|"'
 )
-# Each series of SAVED_SIDE is in exactly one of REWRITE_SAVED and CACHE_SAVED, and the same holds
-# for the added side, so the two sources add up to net(). dashboards_test.yml proves it.
+# Interaction: the value no operation owns on a rescued request, which needs both the rescue and a
+# rewrite (accountant docs/design.md §6.2). It is its own source, because counting it under either
+# part overstates that part (#2244). The counter also holds the unowned re-rate, normally 0.
+INTERACTION_SAVED = ',__name__="llm_savings_interaction_usd_total",direction="saved"'
+INTERACTION_ADDED = ',__name__="llm_savings_interaction_usd_total",direction="added"'
+# Each series of SAVED_SIDE is in exactly one saved selector of SOURCES, and the same holds for the
+# added side, so the sources add up to net(). dashboards_test.yml proves it.
 SOURCES = {
     "Context rewrite": (REWRITE_SAVED, REWRITE_ADDED),
     "Cache management": (CACHE_SAVED, CACHE_ADDED),
+    "Interaction": (INTERACTION_SAVED, INTERACTION_ADDED),
 }
 # How far before a range inc() looks for a sample that makes a series OLD (see inc()). Matches
 # Prometheus's own retention.time (deployment.yaml): a shorter lookback misclassifies a series
@@ -242,6 +247,38 @@ def added_side(by="", fn="inc", new_series_fallback=True):
         if fn == "inc"
         else bar("", by, ADDED_SIDE)
     )
+
+
+def effect_nets(fn="inc"):
+    """Each cache effect's net, saved minus added, one series per effect. The sink books both legs of
+    one effect (a 1h write: the 5m write it avoided as saved, the 1h write as added), so a gross that
+    adds the legs counts the tier change twice (#2244). Each side is padded with the other side times
+    zero, as net() pads: a break has only an added side."""
+    side = (
+        (lambda e: inc("llm_savings_cache_effect_usd_total", "effect", extra=e))
+        if fn == "inc"
+        else (lambda e: bar("llm_savings_cache_effect_usd_total", "effect", e))
+    )
+    s, a = side(DIR_SAVED), side(DIR_ADDED)
+    return f"((({s}) or ({a}) * 0) - (({a}) or ({s}) * 0))"
+
+
+def gross(direction, fn="inc"):
+    """One side of the net with each cache effect counted once, as its net, as the session records
+    count it (core/accounting/savings.go): a positive net is saved, a negative net is added. This
+    nets each effect kind over the range, not each request. That is the same, because each kind has
+    one sign on every request (accountant internal/engine/result.go, CacheEffectKind: break,
+    ttl_premium and mark_premium cost; rescue, ttl_rescue and mark_payback save). The operations and the
+    interaction book one side per request already, so they stay as they are. gross("saved") minus
+    gross("added") is net()."""
+    side = (lambda m, e="": inc(m, extra=e)) if fn == "inc" else (lambda m, e="": bar(m, extra=e))
+    nets = effect_nets(fn)
+    if direction == "saved":
+        ops, eff, dir_ = "llm_savings_saved_usd_total", f"({nets}) > 0", DIR_SAVED
+    else:
+        ops, eff, dir_ = "llm_savings_added_usd_total", f"-({nets}) > 0", DIR_ADDED
+    terms = [side(ops), f"sum({eff})", side("llm_savings_interaction_usd_total", dir_)]
+    return " + ".join(f"(({t}) or vector(0))" for t in terms)
 
 
 def ratio(num, den):
@@ -376,7 +413,9 @@ def stat_with_rate(pid, title, expr, rate_expr, x, y, w, h, value_name, desc="",
     d = stat(pid, title, expr, x, y, w=w, h=h, unit=USD, desc=desc, decimals=2, c=c, big=True)
     d["targets"].append({"expr": rate_expr, "refId": "B", "instant": True, "datasource": DS})
     d["options"]["textMode"] = "value_and_name"
+    d["options"]["text"]["valueSize"] = 32
     d["options"]["text"]["titleSize"] = 14
+    d["options"]["orientation"] = "vertical"
     d["fieldConfig"]["overrides"] = [
         {"matcher": {"id": "byFrameRefID", "options": "A"}, "properties": [{"id": "displayName", "value": value_name}]},
         {
@@ -581,7 +620,8 @@ def source_table(pid, x, y, w, h):
         desc="Where NET SAVED comes from, as context-guru's dashboard splits it. "
         "Context rewrite: every operator that rewrites the request (its content, its tool declarations, its model), net of its own model calls and of the cache breaks the changes cause. "
         "Cache management: the keep-alive (its rescues, net of its pings), the prefix-cache split, the 1h head TTL and the breakpoints the proxy adds. "
-        "Of baseline: each net as a share of what the traffic would have cost without the proxy (spend plus net saved); the two sources add up to the Total. "
+        "Interaction: the value, a saving or a cost, that needs both a keep-alive rescue and a rewrite on the same request. No single part owns it, so it is in neither row. "
+        "Of baseline: each net as a share of what the traffic would have cost without the proxy (spend plus net saved); the sources add up to the Total. "
         'For proxy="context-guru", the split is right only for builds with rossoctl/context-guru#1362: an older build pushes the keep-alive, head-TTL and breakpoint operators as component="other", which counts under Context rewrite. The Total is right for every build.',
     )
     # A loss reads red, a saving green, in both value columns. The source column keeps the text colour.
@@ -633,21 +673,22 @@ def fleet():
         stat(
             2,
             "Gross saved",
-            saved_side(),
+            gross("saved"),
             16,
             0,
             w=4,
             h=3,
             unit=USD,
             decimals=2,
-            desc="Cost the proxy removed, before what it cost to do so: the operations' saving, the cache effects that lowered the bill (a keep-alive rescue, a split) and the interaction.",
+            desc="Cost the proxy removed, before what it cost to do so: the operations' saving, the cache effects that lowered the bill (a keep-alive rescue, a split) and the interaction. "
+            "Each cache effect counts once, as its net: a 1h write shows only its premium, under Added cost.",
         )
     )
     P.append(
         stat(
             3,
             "Added cost",
-            added_side(),
+            gross("added"),
             20,
             0,
             w=4,
@@ -655,7 +696,8 @@ def fleet():
             unit=USD,
             decimals=2,
             c=ORANGE,
-            desc="What the proxy's own work cost: its model calls, its keep-alive pings, the cache writes it caused, and the cache effects that raised the bill (a break, a breakpoint premium).",
+            desc="What the proxy's own work cost: its model calls, its keep-alive pings, the cache writes it caused, and the cache effects that raised the bill (a break, a breakpoint premium). "
+            "Each cache effect counts once, as its net: a 1h write shows only its premium.",
         )
     )
     P.append(
@@ -704,7 +746,7 @@ def fleet():
         series(
             6,
             "Saved vs added (USD)",
-            [(saved_side(fn="bar"), "saved"), (f"-{added_side(fn='bar')}", "added")],
+            [(gross("saved", fn="bar"), "saved"), (f"-({gross('added', fn='bar')})", "added")],
             0,
             13,
             12,
@@ -714,7 +756,8 @@ def fleet():
             bars=True,
             interval=BAR,
             colors={"saved": GREEN, "added": ORANGE},
-            desc="Both sides of the net, cache effects included: saved above zero, added below." + BAR_DESC,
+            desc="Both sides of the net, cache effects included: saved above zero, added below. Each cache effect counts once, as its net, as in Gross saved and Added cost."
+            + BAR_DESC,
         )
     )
     P.append(
