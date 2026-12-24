@@ -912,6 +912,20 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	provider, api := dialectFor(pctx.Path)
 	wire := schema.WireFor(string(provider), api)
 	models := p.modelsFor(pctx, provider, api)
+	// A keep-alive substitute (a summary, a sweep question) that replaces a ping is marked
+	// components.WithBilledElsewhere, so meteredDispatcher/cgModel skip booking it, trusting the
+	// keeper's own ping row to book it instead. When that call does not end up replacing the
+	// ping after all, nobody books it (rossoctl/context-guru#1590): registered here, before the
+	// engine runs, so the mark the library sets later still carries this callback (a
+	// context.Value lookup walks up to a parent's value). models.Incoming is nil under
+	// on_error: observe or with no credential/model for this request, the same condition under
+	// which neither meteredDispatcher nor cgModel is ever built, so no marked call can happen
+	// either — registering the callback regardless would be harmless, but gating on it keeps
+	// host/model from naming an incoming model this request never had.
+	if models.Incoming != nil {
+		ctx = cgcomponents.WithBilledElsewhereCallback(ctx,
+			billedElsewhereCallback(pctx.OpReporter(), &p.lateModelCalls, pctx.Host, modelFromBody(pctx.Body)))
+	}
 	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
 	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
 	// finalRes.Changed all read/compare the unrepaired bytes too. This is more accurate ("the body
