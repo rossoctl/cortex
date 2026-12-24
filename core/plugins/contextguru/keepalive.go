@@ -158,6 +158,18 @@ func pingWireMatches(path string) bool {
 //     recorded, for the same reason: its ping would be malformed (pingWireMatches). Codex logged in
 //     with ChatGPT is one.
 //
+// keepaliveOptions is the keepalive.Options this plugin wires onto keepalive.New, pulled out of
+// Configure so hostcheck_test.go can call it directly and run keepalive.Options.Check() against
+// the real value, instead of a copy of the field list that can drift from Configure's own
+// (cortex#2323).
+func (p *ContextGuru) keepaliveOptions() keepalive.Options {
+	return keepalive.Options{Dispatcher: p.disp,
+		OpenTasks: func(tenant, session, thread string) (int, int) {
+			return p.waits.OpenCounts(tenant, session, thread)
+		},
+	}
+}
+
 // em reports each ping the entry produces; OnFinish passes a pingEmitter, which also records its cost.
 func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold func() dispatch.Ref,
 	em cgcomponents.Emitter) (keepalive.Record, bool) {

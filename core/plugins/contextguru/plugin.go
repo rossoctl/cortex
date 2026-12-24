@@ -616,11 +616,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		p.disp.sentinel = p.sentinel
 		p.disp.rates = func() pricing.Resolver { return p.rates }
 		p.waits = waitcause.New()
-		p.keeper = keepalive.New(keepalive.Options{Dispatcher: p.disp,
-			OpenTasks: func(tenant, session, thread string) (int, int) {
-				return p.waits.OpenCounts(tenant, session, thread)
-			},
-		})
+		p.keeper = keepalive.New(p.keepaliveOptions())
 		args := []any{"idle", p.kaPol.Idle, "maxPings", p.kaPol.MaxPings, "maxUSDPerPing", p.kaPol.MaxUSDPerPing,
 			"minPrefixTokens", p.kaPol.MinPrefixTokens}
 		if p.acct == nil {
@@ -794,6 +790,12 @@ func (p *ContextGuru) Init(context.Context) error {
 	return nil
 }
 
+// applyBodyOpts is apply.BodyOpts, indirected so hostcheck_test.go can capture the real apply.Opts
+// this plugin builds below and run apply.Opts.Check() against it, instead of hand-copying the
+// field list into the test (cortex#2323; that copy is exactly how the gaps in #2280 and
+// rossoctl/context-guru#1616 went unnoticed).
+var applyBodyOpts = apply.BodyOpts
+
 func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pipeline.Action {
 	cont := pipeline.Action{Type: pipeline.Continue}
 	// The plugin's own LLM calls carry the sentinel; never recurse into them.
@@ -947,7 +949,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// events_emit.go, which builds TimingFacts, cannot import this package (the host-concept
 	// boundary, same reason SetEngineConfigJSON/SetCGEngineFacts are stashed there instead of here).
 	engineStartedAt := time.Now()
-	res := apply.BodyOpts(ctx, pipe, p.store, apply.Opts{
+	res := applyBodyOpts(ctx, pipe, p.store, apply.Opts{
 		Provider: provider,
 		// The effort guide reads the client (Claude Code, main session): no client, no guide.
 		Client:      agent.Identify(pctx.Headers),

@@ -103,3 +103,18 @@ func TestHost_ComputeStashesNoRatioForUnpricedRequest(t *testing.T) {
 		t.Errorf("RequestRatioOf = %+v (ok), want no ratio for an unpriced request", r)
 	}
 }
+
+// TestHost_RequestMetaPassesCheckRequestMeta: the accountant.RequestMeta RequestEnd builds —
+// captured through metaHook, the same input accountant#150's Trackers.BeginRequest keys and
+// orders a request by — passes accountant.CheckRequestMeta (RequestID and Session non-empty, At
+// not the zero time). This is the RequestMeta half of the conformance test
+// rossoctl/context-guru#1616 layer 3 and rossoctl/cortex#2323 ask for: a host construction that
+// stops setting RequestID, Session or At now fails this test instead of silently mis-keying a
+// request (see accountant.CheckRequestMeta's own doc for why Model is not checked).
+func TestHost_RequestMetaPassesCheckRequestMeta(t *testing.T) {
+	h := newHost(t)
+	meta := metaFor(t, h, &RequestWindow{Window: 200000, CompactionPoint: 180000})
+	if ok, reason := accountant.CheckRequestMeta(meta); !ok {
+		t.Errorf("CheckRequestMeta(%+v) = false, reason %q", meta, reason)
+	}
+}
