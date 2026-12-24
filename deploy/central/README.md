@@ -52,9 +52,12 @@ You need `oc`, logged in with edit rights in the namespace `cortex-central` (it 
 2. Check, then apply:
 
    ```sh
-   oc apply -k deploy/central/overlays/openshift --dry-run=server
-   oc apply -k deploy/central/overlays/openshift
+   oc apply -k deploy/central/overlays/openshift --server-side --dry-run=server
+   oc apply -k deploy/central/overlays/openshift --server-side
    ```
+
+   Use `--server-side`. A client-side apply copies each object into an annotation, which may hold
+   256 KiB at most, and the dashboards ConfigMap is bigger than that.
 
 3. Wait until four pods are ready: `oc -n cortex-central get pods`.
 
@@ -139,7 +142,7 @@ until you add a webhook, e-mail or Slack receiver to `base/alertmanager/alertman
 | Test | How to run | What it proves |
 |---|---|---|
 | Static checks | `sh deploy/central/check.sh` (needs docker or podman; CI runs it) | The rules parse and their unit tests pass; the collector config is valid; the dashboards match the generator; the overlay renders and passes kubeconform (Routes are skipped: no public schema). |
-| Server dry run | `oc apply -k deploy/central/overlays/openshift --dry-run=server` | The cluster accepts every object, including the Routes. |
+| Server dry run | `oc apply -k deploy/central/overlays/openshift --server-side --dry-run=server` | The cluster accepts every object, including the Routes. |
 | Smoke test | `CG_TOKEN=$(cat ~/.config/cortex-central/context-guru.txt) sh deploy/central/smoke.sh cortex-central.apps.epoc001.ete14.res.ibm.com` | The Cortex path accepts a push with or without a token; the context-guru path accepts the right token and refuses others with 401; plain http is refused; the stored series has the collector's `proxy`, not the sender's, and no extra label. |
 
 ## Why OTLP into Prometheus, not remote write
