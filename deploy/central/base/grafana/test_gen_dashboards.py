@@ -161,14 +161,16 @@ class SourceTest(unittest.TestCase):
             other = "added" if side == "saved" else "saved"
             self.assertEqual(self.source_of(other, labels), [], ("wrong side", side, labels))
 
-    def test_breaks_are_context_rewrite_and_the_cache_operators_are_cache_management(self):
+    def test_breaks_are_context_rewrite_the_cache_operators_cache_management_and_the_interaction_its_own(self):
         brk = {"__name__": "llm_savings_cache_effect_usd_total", "effect": "break", "direction": "added"}
         self.assertEqual(self.source_of("added", brk), ["Context rewrite"])
         for c in g.CACHE_COMPONENTS:
             op = {"__name__": "llm_savings_added_usd_total", "component": c, "kind": "spend"}
             self.assertEqual(self.source_of("added", op), ["Cache management"], c)
-        interaction = {"__name__": "llm_savings_interaction_usd_total", "direction": "saved"}
-        self.assertEqual(self.source_of("saved", interaction), ["Cache management"])
+        # #2244: the interaction needs both a rescue and a rewrite, so it is in neither of them.
+        for side in ("saved", "added"):
+            interaction = {"__name__": "llm_savings_interaction_usd_total", "direction": side}
+            self.assertEqual(self.source_of(side, interaction), ["Interaction"], side)
 
     def test_an_other_operator_is_context_rewrite(self):
         # The accountant's sink pushes an operator outside its allow-list as "other". An old

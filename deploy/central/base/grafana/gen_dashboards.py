@@ -94,24 +94,29 @@ REWRITE_ADDED = (
     ',__name__=~"llm_savings_(added_usd|cache_effect_usd)_total",direction=~"added|",effect=~"break|",'
     f'component!~"{_CACHE_RE}"'
 )
-# Cache management: the cache operators (a keep-alive ping is a spend there), every cache effect
-# that is not a break (rescue, split, ttl_premium, ttl_rescue, mark_premium, mark_payback), and the
-# interaction, which only a rescued request has. The trailing "|" in component=~ admits the effects
-# and the interaction, which have no component. It cannot admit an operation, because every
-# operation has a component (accountant docs/metrics/metrics.md, rule 7).
+# Cache management: the cache operators (a keep-alive ping is a spend there) and every cache effect
+# that is not a break (rescue, split, ttl_premium, ttl_rescue, mark_premium, mark_payback). The
+# trailing "|" in component=~ admits the effects, which have no component. It cannot admit an
+# operation, because every operation has a component (accountant docs/metrics/metrics.md, rule 7).
 CACHE_SAVED = (
-    ',__name__=~"llm_savings_(saved_usd|cache_effect_usd|interaction_usd)_total",direction=~"saved|",'
+    ',__name__=~"llm_savings_(saved_usd|cache_effect_usd)_total",direction=~"saved|",'
     f'effect!="break",component=~"{_CACHE_RE}|"'
 )
 CACHE_ADDED = (
-    ',__name__=~"llm_savings_(added_usd|cache_effect_usd|interaction_usd)_total",direction=~"added|",'
+    ',__name__=~"llm_savings_(added_usd|cache_effect_usd)_total",direction=~"added|",'
     f'effect!="break",component=~"{_CACHE_RE}|"'
 )
-# Each series of SAVED_SIDE is in exactly one of REWRITE_SAVED and CACHE_SAVED, and the same holds
-# for the added side, so the two sources add up to net(). dashboards_test.yml proves it.
+# Interaction: the value no operation owns on a rescued request, which needs both the rescue and a
+# rewrite (accountant docs/design.md §6.2). It is its own source, because counting it under either
+# part overstates that part (#2244). The counter also holds the unowned re-rate, normally 0.
+INTERACTION_SAVED = ',__name__="llm_savings_interaction_usd_total",direction="saved"'
+INTERACTION_ADDED = ',__name__="llm_savings_interaction_usd_total",direction="added"'
+# Each series of SAVED_SIDE is in exactly one saved selector of SOURCES, and the same holds for the
+# added side, so the sources add up to net(). dashboards_test.yml proves it.
 SOURCES = {
     "Context rewrite": (REWRITE_SAVED, REWRITE_ADDED),
     "Cache management": (CACHE_SAVED, CACHE_ADDED),
+    "Interaction": (INTERACTION_SAVED, INTERACTION_ADDED),
 }
 # How far before a range inc() looks for a sample that makes a series OLD (see inc()). Matches
 # Prometheus's own retention.time (deployment.yaml): a shorter lookback misclassifies a series
@@ -581,7 +586,8 @@ def source_table(pid, x, y, w, h):
         desc="Where NET SAVED comes from, as context-guru's dashboard splits it. "
         "Context rewrite: every operator that rewrites the request (its content, its tool declarations, its model), net of its own model calls and of the cache breaks the changes cause. "
         "Cache management: the keep-alive (its rescues, net of its pings), the prefix-cache split, the 1h head TTL and the breakpoints the proxy adds. "
-        "Of baseline: each net as a share of what the traffic would have cost without the proxy (spend plus net saved); the two sources add up to the Total. "
+        "Interaction: the saving that needs both a keep-alive rescue and a rewrite on the same request. No single part owns it, so it is in neither row. "
+        "Of baseline: each net as a share of what the traffic would have cost without the proxy (spend plus net saved); the sources add up to the Total. "
         'For proxy="context-guru", the split is right only for builds with rossoctl/context-guru#1362: an older build pushes the keep-alive, head-TTL and breakpoint operators as component="other", which counts under Context rewrite. The Total is right for every build.',
     )
     # A loss reads red, a saving green, in both value columns. The source column keeps the text colour.
