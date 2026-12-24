@@ -44,6 +44,7 @@ import (
 	"github.com/rossoctl/cortex/core/plugins/internal/cgfingerprint"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
@@ -513,7 +514,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 		return fmt.Errorf("context-guru config: cache_mode %q is not one of: auto, on, off", decoded.CacheMode)
 	}
 	p.cfg = decoded
-	p.threads = thread.New()
+	p.threads = thread.New(thread.WithOnEvict(accrec.ForgetEvictedThread(p.events)))
 	p.cache = modes.NewTracker(0)
 	// Seeds the restart grace from p.store (rossoctl/cortex#2277 item 1): without this, a fresh
 	// Tracker after a restart or a config reload knows no thread, so modes.Tracker's #759
