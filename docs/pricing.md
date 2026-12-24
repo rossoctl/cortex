@@ -765,18 +765,27 @@ credential, never its value, before any plugin can rewrite it (`pipeline.Context
 
 | client credential | basis |
 |---|---|
-| `x-api-key: …`, or `Authorization: Bearer sk-…` (but not `sk-ant-oat…`) | `usd` |
+| `x-api-key: …`, `x-goog-api-key: …` (Gemini) or `api-key: …` (Azure OpenAI) | `usd` |
+| `Authorization: AWS4-HMAC-SHA256 …` (a SigV4 signature, as Bedrock takes) | `usd` |
+| `Authorization: Bearer sk-…` (but not `sk-ant-oat…`), `Bearer AIza…` (a Gemini key) or `Bearer ya29.…` (a Google OAuth token, as Vertex takes) | `usd` |
 | `Authorization: Bearer sk-ant-oat…` (a Claude subscription login), or any JWT-shaped bearer (a ChatGPT login, but also a gateway's or Keycloak's token) | `subscriptionEquivalent` |
-| any other bearer (an opaque key), `x-goog-api-key`, or no credential | `unknown` |
+| any other bearer (an opaque key), any other scheme, or no credential | `unknown` |
 
-So a request that is billed per token can still read as `subscriptionEquivalent` or `unknown`, and
-its cost and saving are then in no dollar total. That covers a client that authenticates to a
-gateway with a JWT or an opaque key (#2074), and direct calls to Gemini (`x-goog-api-key`), Bedrock
-(a SigV4 `Authorization`), Azure OpenAI (`api-key`) and Vertex (an opaque `ya29.` bearer), which
-all read as `unknown`. A request that inference-router sends to a server with that server's own key
-takes the basis of that key instead. A key that `static-inject`, `tokenbroker` or `token-exchange`
-writes does not: the basis follows the client's placeholder, or its missing credential, so with
-accounting on that spend reads as unknown billing.
+A plugin that writes the outbound credential can change the basis, because the credential that
+leaves is the one the destination bills:
+
+| plugin | what it writes | basis |
+|---|---|---|
+| inference-router | a server's own key | what the key reads as; a shape `BillingFrom` cannot read counts as `usd`. A server with no key keeps what the request reads as |
+| `static-inject` | a key from its own config | the same as inference-router |
+| `tokenbroker`, `token-exchange` | a credential got for the client | `usd` if it reads as an API key; else the client's basis stays |
+
+Known gaps: a request that is billed per token can still read as `subscriptionEquivalent` or
+`unknown`, and its cost and saving are then in no dollar total. This happens when a client sends
+its own JWT (an Entra ID, Keycloak or gateway token, or a Vertex service-account token) or an opaque
+key straight to a per-token endpoint, and no plugin rewrites it (#2074). A `ya29.` token from a
+Google-account login (Gemini CLI on the free tier or Code Assist) reads as `usd`, although no money
+is spent.
 
 **Nothing in `avoided` is spend.** No consumer may add it to a cost, a budget or a usage
 total; a test in `core/cost/usage` asserts the aggregator's totals are unchanged by its

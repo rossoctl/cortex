@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 
@@ -332,5 +333,55 @@ func TestContext_ClientCompaction(t *testing.T) {
 	c.SetClientCompaction("")
 	if got := c.ClientCompaction(); got != accountant.CompactionUnknown {
 		t.Fatalf("ClientCompaction = %q, want %q", got, accountant.CompactionUnknown)
+	}
+}
+
+// A key from a plugin's own config overrides the client's basis with what the key implies. A
+// shape that BillingFrom cannot read counts as an API key, not as unknown.
+func TestSetBillingFromOwnKey(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		h    http.Header
+		want accountant.BillingMode
+	}{
+		{"api key", http.Header{"Authorization": {"Bearer sk-ant-api03-own"}}, accountant.BillingAPI},
+		{"subscription token", http.Header{"Authorization": {"Bearer sk-ant-oat01-own"}}, accountant.BillingSubscription},
+		{"opaque key in a custom header", http.Header{"X-Custom-Key": {"opaque"}}, accountant.BillingAPI},
+		{"opaque bearer", http.Header{"Authorization": {"Bearer gsk_opaque"}}, accountant.BillingAPI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Context{Headers: tc.h}
+			c.SetBillingFromOwnKey()
+			if got, ok := c.BillingOverride(); !ok || got != tc.want {
+				t.Errorf("BillingOverride = %q, %v; want %q, true", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+// A credential a plugin got for the client overrides the basis only when it reads as an API key.
+// Any other shape keeps the client's basis, and an earlier override stays.
+func TestSetBillingIfAPIKey(t *testing.T) {
+	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl"
+	for _, tc := range []struct {
+		name   string
+		h      http.Header
+		before accountant.BillingMode
+		want   accountant.BillingMode
+		wantOK bool
+	}{
+		{"api key overrides", http.Header{"Authorization": {"Bearer sk-vault-key"}}, "", accountant.BillingAPI, true},
+		{"IdP JWT does not override", http.Header{"Authorization": {"Bearer " + jwt}}, "", "", false},
+		{"opaque bearer does not override", http.Header{"Authorization": {"Bearer opaque"}}, "", "", false},
+		{"IdP JWT keeps an earlier override", http.Header{"Authorization": {"Bearer " + jwt}}, accountant.BillingSubscription, accountant.BillingSubscription, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Context{Headers: tc.h}
+			c.SetBillingOverride(tc.before)
+			c.SetBillingIfAPIKey()
+			if got, ok := c.BillingOverride(); ok != tc.wantOK || got != tc.want {
+				t.Errorf("BillingOverride = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
 	}
 }

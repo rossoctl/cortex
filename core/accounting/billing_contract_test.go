@@ -16,7 +16,7 @@ type billingContractCase struct {
 }
 
 // billingContractCases mirrors accountant's own TestBillingFrom table
-// (internal/engine/billing_test.go on the accountant branch feat/billing-from, commit db69f7e) —
+// (internal/engine/billing_test.go, as of accountant v0.26.0) —
 // same header cases, same expected modes — so a rule change in BillingFrom that this repo's
 // RequestStart has not caught up with fails here instead of surfacing as a silent mode mismatch
 // (design §5.7: "a contract test ... expects the same mode as the accountant test table").
@@ -63,6 +63,32 @@ func billingContractCases() []billingContractCase {
 				"X-Api-Key":     []string{"sk-ant-api03-abcdef"},
 				"Authorization": []string{"Bearer sk-ant-oat01-abcdef"},
 			}, accountant.BillingAPI},
+		{"x-goog-api-key present (Gemini) -> api",
+			http.Header{"X-Goog-Api-Key": []string{"AIzaSyabcdef"}}, accountant.BillingAPI},
+		{"api-key present (Azure OpenAI) -> api",
+			http.Header{"Api-Key": []string{"0123456789abcdef"}}, accountant.BillingAPI},
+		{"x-goog-api-key wins over a subscription Authorization header",
+			http.Header{
+				"x-goog-api-key": []string{"AIzaSyabcdef"},
+				"Authorization":  []string{"Bearer " + jwt},
+			}, accountant.BillingAPI},
+		{"empty api-key value is treated as absent, falls through to Authorization",
+			http.Header{
+				"Api-Key":       []string{""},
+				"Authorization": []string{"Bearer " + jwt},
+			}, accountant.BillingSubscription},
+		{"Authorization AWS SigV4 (Bedrock) -> api",
+			http.Header{"Authorization": []string{"AWS4-HMAC-SHA256 " +
+				"Credential=AKIDEXAMPLE/20261224/us-east-1/bedrock/aws4_request, " +
+				"SignedHeaders=host;x-amz-date, Signature=abcdef"}}, accountant.BillingAPI},
+		{`Authorization scheme is lowercase "aws4-hmac-sha256" -> api`,
+			http.Header{"Authorization": []string{"aws4-hmac-sha256 Credential=AKIDEXAMPLE/x, Signature=abc"}}, accountant.BillingAPI},
+		{"Authorization Bearer Gemini API key (OpenAI-compatible endpoint) -> api",
+			http.Header{"Authorization": []string{"Bearer AIzaSyabcdef"}}, accountant.BillingAPI},
+		{"Authorization Bearer Google OAuth access token (Vertex) -> api",
+			http.Header{"Authorization": []string{"Bearer ya29.a0AfH6SMabcdef"}}, accountant.BillingAPI},
+		{"Authorization Bearer opaque key -> unknown",
+			http.Header{"Authorization": []string{"Bearer gsk_abcdef123456"}}, accountant.BillingUnknown},
 	}
 }
 

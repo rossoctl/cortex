@@ -723,6 +723,7 @@ func (p *TokenExchange) OnRequest(ctx context.Context, pctx *pipeline.Context) p
 		return pipeline.DenyStatus(result.DenyStatus, code, result.DenyReason)
 	case auth.ActionReplaceToken:
 		pctx.Headers.Set("Authorization", "Bearer "+result.Token)
+		pctx.SetBillingIfAPIKey()
 		recordDelegationHop(pctx, authHeader, result)
 		reason := "token_replaced"
 		if result.CacheHit {

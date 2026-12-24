@@ -360,13 +360,49 @@ func TestSettleCost_RecordsTheBillingBasis(t *testing.T) {
 // For the same requests, the money the usage ring books equals the metrics push's cost_usd: an
 // API-key request counts in both, a subscription one in neither.
 func TestSettleCost_TheRingsMoneyMatchesTheMetricsPush(t *testing.T) {
+	pushed, ring := ringAndPushMicros(t, http.Header{"X-Api-Key": {"sk-ant-api03-test"}}, http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}})
+	if pushed == 0 || pushed != ring {
+		t.Errorf("metrics cost_usd = %d micros, ring CostMicros = %d; want them equal and nonzero", pushed, ring)
+	}
+}
+
+// A per-token credential that is not an Anthropic or OpenAI key still puts its cost in the
+// ring's money and in the metrics push, at the same amount as an x-api-key request
+// (rossoctl/cortex#2074).
+func TestSettleCost_PerTokenProviderCredentialsAreMoney(t *testing.T) {
+	want, _ := ringAndPushMicros(t, http.Header{"X-Api-Key": {"sk-ant-api03-test"}})
+	if want == 0 {
+		t.Fatal("x-api-key baseline cost = 0 micros, want nonzero")
+	}
+	for _, tc := range []struct {
+		name string
+		auth http.Header
+	}{
+		{"Bedrock SigV4", http.Header{"Authorization": {"AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261224/us-east-1/bedrock/aws4_request, SignedHeaders=host, Signature=abc"}}},
+		{"Gemini x-goog-api-key", http.Header{"X-Goog-Api-Key": {"AIzaSy-test"}}},
+		{"Azure api-key", http.Header{"Api-Key": {"0123456789abcdef"}}},
+		{"Vertex ya29 bearer", http.Header{"Authorization": {"Bearer ya29.a0-test"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pushed, ring := ringAndPushMicros(t, tc.auth)
+			if pushed != want || ring != want {
+				t.Errorf("metrics cost_usd = %d micros, ring CostMicros = %d; want both %d", pushed, ring, want)
+			}
+		})
+	}
+}
+
+// ringAndPushMicros settles one request for each credential and returns the cost the metrics
+// push and the usage ring each count as money, in micro-dollars.
+func ringAndPushMicros(t *testing.T, auths ...http.Header) (pushedMicros, ringMicros int64) {
+	t.Helper()
 	rates := bodylessRates(t)
 	rd := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(rd))
 	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
 	h := accounting.New(accounting.Options{Resolver: rates, Sink: accounting.NewSink(mp, rates)})
 	ring := usage.New(usage.WithPricing(rates))
-	for _, auth := range []http.Header{{"X-Api-Key": {"sk-ant-api03-test"}}, {"Authorization": {"Bearer sk-ant-oat01-test"}}} {
+	for _, auth := range auths {
 		pipe, err := pipeline.New(nil, pipeline.WithAccountant(h))
 		if err != nil {
 			t.Fatal(err)
@@ -406,7 +442,5 @@ func TestSettleCost_TheRingsMoneyMatchesTheMetricsPush(t *testing.T) {
 		}
 	}
 	tot := ring.Snapshot(10*usage.BucketWidth, usage.BucketWidth, "", usage.GroupNone).Totals
-	if got := int64(math.Round(pushed * 1e6)); got == 0 || got != tot.CostMicros {
-		t.Errorf("metrics cost_usd = %d micros, ring CostMicros = %d; want them equal and nonzero", got, tot.CostMicros)
-	}
+	return int64(math.Round(pushed * 1e6)), tot.CostMicros
 }
