@@ -15,13 +15,11 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/accountant"
-	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/cgevents"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/context-guru/inband"
-	"github.com/rossoctl/context-guru/lifecycle"
 	"github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/tidwall/gjson"
@@ -146,14 +144,6 @@ func expandAccFor(pctx *pipeline.Context) *cgevents.ExpandAccumulator {
 // "nothing to report".
 func fillExpandFactsForFinish(pctx *pipeline.Context) {
 	fillExpandFacts(pctx, pipeline.GetState[cgevents.ExpandAccumulator](pctx, cgExpandAccStateKey))
-}
-
-// injectExpandTool advertises context_guru_expand on a request this plugin rewrites: sticky,
-// appended last, the same seam and gate lifecycle.Prepare's step 6 uses in the bifrost proxy
-// (lifecycle.InjectTools). adjudicate.InjectNever keeps the (unrelated) adjudication tool out --
-// Cortex wires no handler for it.
-func (p *ContextGuru) injectExpandTool(wire string, provider bschemas.ModelProvider, pipe *cgcomponents.Pipeline, body []byte) []byte {
-	return lifecycle.InjectTools(wire, provider, pipe, expand.InjectAuto, adjudicate.InjectNever, p.store.Persists(), body)
 }
 
 // runExpandLoop is OnResponse's whole body. It is a no-op whenever the expand wiring does not
