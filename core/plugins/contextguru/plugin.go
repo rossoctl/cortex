@@ -1013,7 +1013,11 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			// thread/window/rates setup before it or the tool-deferral/reportResult/SetBody work
 			// after it.
 			engineStartedAt := time.Now()
-			applyRes = applyBodyOpts(ctx, pipe, p.store, apply.Opts{
+			// base carries the fields every caller of the pipeline shares (lifecycle.Request.Opts());
+			// lifecycle.ModeOpts adds the fields that are this host's own mode/rate/thread/keep-alive
+			// choices, the same assembly context-guru's own proxy uses (applyMode), so this plugin no
+			// longer hand-copies the field list (context-guru#1818, PR #1821).
+			base := lifecycle.Request{
 				Provider: provider,
 				// The effort guide reads the client (Claude Code, main session): no client, no guide.
 				Client:      client,
@@ -1023,7 +1027,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 				Models:      models,
 				Window:      window,
 				WindowExact: exact,
-				Mode:        mode,
+				CacheMode:   p.cfg.CacheMode,
 				// Without these, a component scales against the window instead of where the
 				// client's own compaction acts, and extract_llm treats its own-model call as
 				// unpriced instead of pricing it from Cortex's own rate table (cortex#2190 item 6;
@@ -1031,28 +1035,24 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 				// entry points).
 				CompactionPoint:       compactionPoint,
 				CompactionPointSource: compactionPointSource,
-				SelfRates:             selfRates,
-				RatesFor:              ratesFor,
-				PrefixAsk:             asker,
-				CacheMode:             p.cfg.CacheMode,
-				HeadTTL1h:             p.kaPol.HeadTTL1h,
-				HeadTTLMinBytes:       p.kaPol.HeadTTLMinBytes,
-				OneHourFirst:          p.oneHourFirstFor(pctx, sid, provider, pctx.Host),
-				ThreadOf:              threadOf,
 				Tracker:               p.cache,
-				Now:                   p.engineNow(),
+			}.Opts()
+			o := lifecycle.ModeOpts(base, false, selfRates, ratesFor, threadOf,
+				p.kaPol.HeadTTL1h, p.kaPol.HeadTTLMinBytes, mode, asker,
 				// Without this, a component that keeps something for a ping (extract_llm_sweep)
 				// always sees "no host hook means no keep-alive" and keeps nothing (#2162).
 				// CanSweepAtPing, not the deprecated CanKeepAlive (issue #2190 item 7): provider is
 				// closed over here because the callback's own signature carries no provider, and a
 				// component must not keep a conversation copy for an OpenAI thread, which the
 				// sweep's question never reaches.
-				CanSweepAtPing: func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
-				// The effort marker is placed by apply (effortoffer.Place) and comes back as
-				// Trace.Effort. See the TODO on EffortCanResend/EffortBodyApplied above: this stays
-				// exactly as it was before issue #2503.
-				EffortHostHandles: pipe.EffortOffer() && effortHandles(pctx),
-			})
+				func(session, thread string) bool { return p.canSweepAtPing(session, thread, provider) },
+				p.oneHourFirstFor(pctx, sid, provider, pctx.Host))
+			o.Now = p.engineNow()
+			// The effort marker is placed by apply (effortoffer.Place) and comes back as
+			// Trace.Effort. See the TODO on EffortCanResend/EffortBodyApplied above: this stays
+			// exactly as it was before issue #2503.
+			o.EffortHostHandles = pipe.EffortOffer() && effortHandles(pctx)
+			applyRes = applyBodyOpts(ctx, pipe, p.store, o)
 			added := time.Since(engineStartedAt)
 			accounting.SetCGEngineDurationMS(pctx, int(added.Milliseconds()))
 			return applyRes.Body, added, applyRes.Trace

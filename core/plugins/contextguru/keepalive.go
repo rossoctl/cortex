@@ -1,6 +1,8 @@
 package contextguru
 
 import (
+	"time"
+
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/agent"
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -231,10 +233,69 @@ func (p *ContextGuru) recordAndStore(pctx *pipeline.Context, sid string, hold fu
 	return r, true
 }
 
+// touchInputFrom builds the keepalive.TouchInput that Keeper.Touch needs from r, the mapping
+// recordFor already computed, plus the pieces Touch owns the step order of (context-guru#1818,
+// landed in #1821). Before this, recordKeepAlive called Keeper.Record directly with r.Policy
+// already resolved to the account's own cache policy: no time-window downgrade (#858/#1227) and
+// no learned campaign ever applied to it, because this plugin called neither
+// keepalive.ResolveWithWindows nor a campaign scorer anywhere. Routing through Touch is a real
+// behavior change, not only a dedup -- confirmed with the user before landing (issue thread for
+// context-guru#1818's Cortex follow-up).
+//
+// Every hook below maps to a piece this plugin genuinely has, or genuinely does not:
+//   - MayHold is always true: keepalive.MayHoldCredentials's own doc says a library host like
+//     Cortex never asks the audit-sink question, because its own dispatcher resolves the
+//     credential (unlike the standalone proxy, which can run hosted and multi-tenant).
+//   - Ended and ManualHoldRequested are always false: this plugin has no client-lifecycle signal
+//     and no manual-hold header (the proxy's Ping button) of its own, so Touch's documented
+//     fallback for each (not yet ended; did not ask) is exactly today's absence of the feature,
+//     unchanged.
+//   - Campaign is nil: this plugin has no learned-campaign state (the proxy's predictive.go);
+//     nil is Touch's own documented "never scored" fallback.
+//   - CauseOf and OneHourTier call k.WaitingFor and k.OneHourTier, the same *keepalive.Keeper
+//     methods the proxy's own CauseOf/OneHourTier hooks call (proxy/keepalive.go) -- already
+//     public, already host-agnostic, nothing new.
+//   - Resolve calls keepalive.Resolve with no Strategies, Campaign or Override: this plugin has
+//     no tenant strategy chain, no campaign and no admin override to supply yet. Resolve still
+//     corrects the one thing a bare pass-through missed -- an OpenAI account's Idle, which
+//     keepalive.Resolve derives from Policy.OpenAIIdle and this plugin's r.Policy never carried
+//     through before.
+//   - MarkRecording is nil: this plugin has no depart-on-panic discipline of its own (unlike the
+//     proxy's recordTouch) that needs to know the hand-off to Record happened.
+func touchInputFrom(k *keepalive.Keeper, r keepalive.Record) keepalive.TouchInput {
+	cred := r.Cred
+	return keepalive.TouchInput{
+		Key: r.Key, StartedAt: r.StartedAt, Body: r.Body,
+		TouchAlias: r.TouchAlias, TouchAtMs: r.TouchAtMs, TouchSeq: r.TouchSeq,
+		Provider: r.Provider, Endpoint: r.Endpoint, Route: r.Route, Status: r.Status,
+		Usage: r.Usage, UsageOK: r.UsageOK,
+		ToolUseNames: r.ToolUseNames, ToolUseIncomplete: r.ToolUseIncomplete,
+		Open:     r.OpenTasks,
+		Account:  r.Policy,
+		Identity: r.Identity, Client: r.Client, Preset: r.Preset, Header: r.Header,
+		Store: r.Store, Emitter: r.Emitter,
+		MayHold: true,
+		CauseOf: func(o *keepalive.TaskCounts) string {
+			return k.WaitingFor(r.Key, r.Identity, r.ToolUseNames, r.ToolUseIncomplete, r.Usage.StopReason, r.UsageOK, o)
+		},
+		OneHourTier: func() bool {
+			return k.OneHourTier(r.Key, r.Body, r.Usage, r.UsageOK, r.Provider)
+		},
+		Resolve: func(pol keepalive.Policy, ignoreWindows bool) (keepalive.Policy, string) {
+			return keepalive.Resolve(pol, keepalive.ResolveInput{
+				OpenAI: r.Provider == bschemas.OpenAI, Now: time.Now(), IgnoreWindows: ignoreWindows,
+			})
+		},
+		Cred: func() string { return cred },
+		Hold: r.Hold,
+	}
+}
+
 // recordKeepAlive returns the function OnFinish wires onto lifecycle.Fin.Touch (context-guru#1811):
 // the step that hands a finished request to the keep-alive. *recorded is set to true right before
-// p.keeper.Record runs, so OnFinish's own deferred Depart (on `arrived`) knows Record already
-// departed this request's arrival and must not depart it a second time.
+// p.keeper.Touch runs (which ends, on every path, in a call to Keeper.Record), so OnFinish's own
+// deferred Depart (on `arrived`) knows Record already departed this request's arrival and must
+// not depart it a second time.
 //
 // It is called at most once per request, either as Fin.Touch (from inside lifecycle.Finish, for a
 // request the engine ran on) or directly by finishEngine (for one it did not): either way the
@@ -258,7 +319,7 @@ func (p *ContextGuru) recordKeepAlive(pctx *pipeline.Context, sid string, record
 			return
 		}
 		*recorded = true
-		p.keeper.Record(r)
+		p.keeper.Touch(touchInputFrom(p.keeper, r))
 		p.fillKeeperFacts(pctx, r)
 		// Updates the open-task tracker with THIS response's own body, strictly after Record:
 		// Record's own WaitingFor call already read waits.OpenCounts (keepalive.Options.OpenTasks)
