@@ -156,9 +156,10 @@
         "graphMode": "none",
         "textMode": "value_and_name",
         "text": {
-          "valueSize": 56,
+          "valueSize": 32,
           "titleSize": 14
-        }
+        },
+        "orientation": "vertical"
       }
     },
     {

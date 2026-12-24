@@ -413,7 +413,9 @@ def stat_with_rate(pid, title, expr, rate_expr, x, y, w, h, value_name, desc="",
     d = stat(pid, title, expr, x, y, w=w, h=h, unit=USD, desc=desc, decimals=2, c=c, big=True)
     d["targets"].append({"expr": rate_expr, "refId": "B", "instant": True, "datasource": DS})
     d["options"]["textMode"] = "value_and_name"
+    d["options"]["text"]["valueSize"] = 32
     d["options"]["text"]["titleSize"] = 14
+    d["options"]["orientation"] = "vertical"
     d["fieldConfig"]["overrides"] = [
         {"matcher": {"id": "byFrameRefID", "options": "A"}, "properties": [{"id": "displayName", "value": value_name}]},
         {
