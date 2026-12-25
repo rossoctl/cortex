@@ -115,11 +115,12 @@ func readRequest(rq *model.RequestCapture, c RequestBody) requestRead {
 		return r
 	}
 	var ok bool
-	if c != RequestForwarded && len(body) == 0 {
-		// A body rewritten to nothing has nothing to decode: the client's Content-Encoding no
-		// longer applies to it (httpx.SetRequestBody drops it), and reading it as gzip would
-		// fail and withhold a line whose other content is readable. The default reads it as it
-		// always has.
+	if c == RequestBoth && rewritten && len(body) == 0 {
+		// The forwarded body of a call a plugin rewrote to nothing has nothing to decode: the
+		// client's Content-Encoding no longer applies to it (httpx.SetRequestBody drops it),
+		// and reading it as gzip would fail and withhold a line whose other content is readable.
+		// Only that body: an empty client's body is still read with its own headers, so one
+		// labelled gzip is withheld as undecodable, as before. The default reads as it always has.
 		r.body = body
 	} else if r.body, ok = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body}); !ok {
 		r.body, r.withheld = nil, "undecodable"

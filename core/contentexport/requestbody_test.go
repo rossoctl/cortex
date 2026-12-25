@@ -398,6 +398,37 @@ func TestWrite_RequestBodyEmptiedGzipRequest(t *testing.T) {
 	}
 }
 
+// An empty client's body labelled gzip that no plugin rewrote is not the emptied forwarded body
+// above: it is read with its headers, fails, and its line is withheld as undecodable under every
+// choice, as before #2592 (from #2592's review). Scan reads nothing of it either.
+func TestWrite_RequestBodyEmptyGzipOriginalNotRewritten(t *testing.T) {
+	a := withArchive(t, func(s *session.Store) {
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "r1",
+			HTTPPath: "/v1/messages", Inference: inf},
+			&pipeline.RequestCapture{Original: []byte{}, Header: http.Header{"Content-Encoding": {"gzip"}}})
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionResponse, RequestID: "r1", Inference: inf},
+			&pipeline.RequestCapture{Response: &pipeline.ResponseCapture{Status: 200,
+				Body: []byte(`{"content":[{"type":"text","text":"Example Confidential answer"}]}`)}})
+	})
+	labels := LabelConfig{Markers: []string{"Example Confidential"}}
+	for _, rb := range []RequestBody{RequestForwarded, RequestOriginal, RequestBoth} {
+		f := Filter{Sessions: []string{sessA}, Identity: testConfig(t), Labels: labels, RequestBody: rb}
+		lines, out := writeLines(t, a, f)
+		if len(lines) != 1 || lines[0].Cortex.Capture != "undecodable" || string(lines[0].Response) != "null" ||
+			strings.Contains(out, "answer") {
+			t.Errorf("%s: %s", rb, out)
+		}
+		res, err := Scan(context.Background(), a, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Sessions[sessA].Labels) != 0 {
+			t.Errorf("%s: Scan labelled a withheld line: %v", rb, res.Sessions[sessA].Labels)
+		}
+	}
+}
+
 // A line whose client's body is marked and whose response cannot be read counts once, as one
 // with a missing response does.
 func TestWrite_RequestBodyMarkedOriginalAndUndecodableResponse(t *testing.T) {

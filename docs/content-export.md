@@ -140,9 +140,10 @@ cortex export-content --session 0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b --request-b
   the bodies written: under `original` and `both`, a marking only in the client's body labels
   its call.
 - **A call no plugin rewrote** is written once: with `both`, it has no `originalRequest`. A
-  plugin that empties an HTTP request rewrote it, and `request` is then `null`, whatever the
-  client's body was encoded in. On a WebSocket, a plugin cannot empty a turn: the client's
-  message is sent as it was.
+  plugin that empties an HTTP request rewrote it, and with `both` its `request` is then
+  `null`, whatever the client's body was encoded in. On a WebSocket, `SetBody(nil)` leaves
+  the client's message as it was, so the call is not rewritten. `SetBody([]byte{})` sends an
+  empty message and is a rewrite to nothing.
 - **A call recorded without the client's body**, by a producer that sends only the forwarded
   one, is not called rewritten. With `original` it is marked `capture: "missing-original"`,
   and its `request` and `response` are `null`. With `both` it holds the forwarded body and the
