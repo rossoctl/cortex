@@ -133,22 +133,13 @@ func scanSession(ctx context.Context, a *archive.Archive, id string, f Filter, l
 		}
 		// The request bodies Write would write under the same choice (requestBodies), each
 		// checked: a label found only in the client's body is still the line's label.
-		choice := f.choice()
-		body, origBody, _, missingOriginal := requestBodies(rq, choice)
-		if choice == RequestOriginal && missingOriginal {
-			continue // Write withholds such a call whole ("missing-original"), its response too
+		rr := readRequest(rq, f.choice())
+		if rr.withheld != "" {
+			continue // Write withholds such a call whole, its response too
 		}
-		b, decoded := decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body})
-		var ob []byte
-		if decoded && origBody != nil {
-			ob, decoded = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: origBody})
-		}
-		if !decoded {
-			continue // Write withholds such a call whole ("undecodable"), its response too
-		}
-		lab.content(b, false, labels)
-		if ob != nil {
-			lab.content(ob, false, labels)
+		lab.content(rr.body, false, labels)
+		if rr.original != nil {
+			lab.content(rr.original, false, labels)
 		}
 		if err := ctx.Err(); err != nil {
 			return SessionLabels{}, err // before the response's capture, read apart

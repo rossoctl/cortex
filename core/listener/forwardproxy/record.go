@@ -25,6 +25,11 @@ func (s *Server) recordCapturedRequest(tl *tunnelLog, pctx *pipeline.Context, si
 	if c != nil && pctx.BodyMutated() {
 		cp := *c
 		cp.Forwarded = pctx.Body
+		if cp.Forwarded == nil {
+			// SetBody(nil) emptied the request: a rewrite to nothing, kept as an empty body,
+			// since a nil Forwarded says no plugin rewrote it (archive/capture.go).
+			cp.Forwarded = []byte{}
+		}
 		c = &cp
 	}
 	s.appendCaptured(tl, sid, sessionevent.Request(pctx, pipeline.Outbound), c)

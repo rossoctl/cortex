@@ -102,8 +102,10 @@ and --request-body both writes the forwarded one in "request" and the client's i
 "cortex.originalRequest", only for a call a plugin rewrote. Both mark such a call with
 "cortex.requestRewritten" and name the plugins in "cortex.requestRewrittenBy". Every body
 written is redacted, and labelled, the same way. The default, forwarded, writes the export
-as before. A call whose capture lacks the client's body is marked "cortex.capture":
-"missing-original".
+as before. A call whose capture lacks the client's body is withheld under original, marked
+"cortex.capture": "missing-original". Under both, its forwarded body is written, and
+"cortex.originalRequestCapture" says "missing", or "undecodable" for a client's body in an
+encoding Cortex does not read.
 
 "cortex.seq" is the seq of the call's request record and "cortex.responseSeq" that of its
 response record, which the content-free export ("cortex export --with-tool-calls") gives

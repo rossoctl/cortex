@@ -169,6 +169,20 @@ func TestCapture_AnUnrewrittenBodyHasNoForwardedCopy(t *testing.T) {
 	}
 }
 
+// A plugin that empties the request with SetBody(nil) rewrote it: the capture keeps an empty
+// forwarded body, not nil, which would say the origin got the client's bytes (#2591's review).
+func TestCapture_ABodySetToNilIsAnEmptyForwardedBody(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer backend.Close()
+	proxy, rec := proxyWithCaptures(t, inferenceparser.NewInferenceParser(), &bodyMutatorPlugin{newBody: nil})
+
+	postThrough(t, proxy, backend.URL+"/v1/messages", inferenceBody, nil)
+	got := rec.all()
+	if len(got) != 1 || string(got[0].Original) != inferenceBody || got[0].Forwarded == nil || len(got[0].Forwarded) != 0 {
+		t.Fatalf("captures %+v, want the original and an empty, non-nil forwarded body", got)
+	}
+}
+
 // A capture is taken before the pipeline runs: a plugin that edits the request's headers
 // changes what goes upstream, not what the agent is recorded as having sent.
 func TestCapture_HeadersAreTheAgents(t *testing.T) {
