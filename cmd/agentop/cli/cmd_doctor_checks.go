@@ -140,7 +140,7 @@ const presetDefersTools = "ultrahigh"
 // rather than asking the context-guru engine: that package's tooldefer, which
 // knows the rule exactly, also pulls in its model-probing deps (bifrost,
 // sonic, sqlite, …), and agentop builds without the plugin build tags that
-// gate those for the proxy (CLAUDE.md, "Plugins are opt-in build tags").
+// gate those for the proxy (AGENTS.md, "Plugins are opt-in build tags").
 func checkToolDeferConfig(env *setupEnv) *problem {
 	cfg, err := config.Load(env.configPath())
 	if err != nil {

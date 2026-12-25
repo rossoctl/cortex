@@ -4,7 +4,7 @@ Loaded by Claude Code when you read a file under `core/plugins/`. It covers the
 inbound JWT validation and outbound token exchange paths, which the
 `jwt-validation` and `token-exchange` plugins implement. The repo-wide rules,
 including the plugin capability and classification rules, are in the root
-[`CLAUDE.md`](../../CLAUDE.md). Paths in backticks are written from the repo root.
+[`AGENTS.md`](../../AGENTS.md). Paths in backticks are written from the repo root.
 
 ## Inbound and outbound auth paths
 
@@ -30,7 +30,7 @@ including the plugin capability and classification rules, are in the root
 - Most commonly, `host` is a plain Kubernetes service name (e.g., `github-tool-mcp`) because the HTTP client sets the Host header from the URL hostname
 - The routes file is read when `token-exchange` is configured — at startup and on a config hot-reload; nothing watches the routes file itself
 
-**Configuration loading:** (the config format is in the root `CLAUDE.md`, AuthBridge Binaries section.)
+**Configuration loading:** (the config format is in [`cmd/README.md`](../../cmd/README.md#configuration).)
 - Plugin settings are local to each plugin under `pipeline.*.plugins[].config`; the runtime YAML's other top-level blocks are `mode`, `listener`, `session`, `stats`, `mtls`, `spiffe`, `tls_bridge`, `memory`, `pricing` and `cost_ledger`. See [`docs/plugin-reference.md`](../../docs/plugin-reference.md) for the per-plugin decode pattern.
 - The operator-supplied env vars (`KEYCLOAK_URL`, `KEYCLOAK_REALM`, `TOKEN_URL`, `ISSUER`, `DEFAULT_OUTBOUND_POLICY`, `CLIENT_ID`) are consumed by the default `authbridge-runtime-config` via `${VAR}` expansion — they land inside the appropriate plugin's `config:` block rather than a top-level section.
 - `jwt-validation` derives `jwks_url` when omitted: from `keycloak_url` + `keycloak_realm` if both are set, else from `issuer` (appends `/protocol/openid-connect/certs`).
