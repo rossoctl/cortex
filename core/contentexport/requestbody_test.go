@@ -2,8 +2,10 @@ package contentexport
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +180,8 @@ func homeMarker(s string) string {
 }
 
 // A capture without the client's body (a producer that sent only the forwarded one): original
-// withholds the request, marked missing-original; both writes the forwarded body and marks it.
+// withholds the request, marked missing-original; both writes the forwarded body and says the
+// client's is missing in originalRequestCapture.
 func TestWrite_RequestBodyMissingOriginal(t *testing.T) {
 	a := withArchive(t, func(s *session.Store) { call(s, sessA, "r1", fwdBody, `{"content":[]}`) })
 	lines, out := writeLines(t, a, Filter{Sessions: []string{sessA}, Identity: testConfig(t), RequestBody: RequestOriginal})
@@ -187,7 +190,8 @@ func TestWrite_RequestBodyMissingOriginal(t *testing.T) {
 		t.Errorf("original: %s", out)
 	}
 	lines, out = writeLines(t, a, Filter{Sessions: []string{sessA}, Identity: testConfig(t), RequestBody: RequestBoth})
-	if len(lines) != 1 || lines[0].Cortex.Capture != "missing-original" || !strings.Contains(string(lines[0].Request), "compacted") ||
+	if len(lines) != 1 || lines[0].Cortex.Capture != "" || lines[0].Cortex.OriginalRequestCapture != "missing" ||
+		!strings.Contains(string(lines[0].Request), "compacted") ||
 		lines[0].Cortex.OriginalRequest != nil {
 		t.Errorf("both: %s", out)
 	}
@@ -307,7 +311,111 @@ func TestWrite_RequestBodyMissingOriginalAndResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := exportLines(t, out.Bytes())
-	if st.MissingCapture != 1 || len(lines) != 1 || lines[0].Cortex.RequestRewritten || lines[0].Cortex.Capture != "missing-response" {
+	// Both marks are kept: the response's in capture, the client's body's in its own field.
+	if st.MissingCapture != 1 || len(lines) != 1 || lines[0].Cortex.RequestRewritten || lines[0].Cortex.Capture != "missing-response" ||
+		lines[0].Cortex.OriginalRequestCapture != "missing" {
+		t.Errorf("MissingCapture %d: %s", st.MissingCapture, out.String())
+	}
+}
+
+// A client's body in an encoding not read, beside a readable forwarded one (#2591's review).
+// both writes the forwarded body and the response, marks the original undecodable, and counts
+// the line once; Scan labels the forwarded body as Write does. original withholds the line as
+// undecodable, since its request is the body that cannot be read. The default is as before.
+func TestWrite_RequestBodyUndecodableOriginal(t *testing.T) {
+	// Both bodies are read with the client's headers (gzip): the forwarded body is valid gzip, the
+	// client's is cut short, so only it cannot be read.
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte(`{"messages":[{"role":"user","content":"Example Confidential compacted"}]}`))
+	_ = zw.Close()
+	a := withArchive(t, func(s *session.Store) {
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "r1",
+			HTTPPath: "/v1/messages", Inference: inf},
+			&pipeline.RequestCapture{Original: gz.Bytes()[:12], Forwarded: gz.Bytes(),
+				Header: http.Header{"Content-Encoding": {"gzip"}}})
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionResponse, RequestID: "r1", Inference: inf},
+			&pipeline.RequestCapture{Response: &pipeline.ResponseCapture{Status: 200, Body: []byte(`{"content":[]}`)}})
+	})
+	labels := LabelConfig{Markers: []string{"Example Confidential"}}
+	f := Filter{Sessions: []string{sessA}, Identity: testConfig(t), Labels: labels, RequestBody: RequestBoth}
+	var out bytes.Buffer
+	st, err := Write(a, &out, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := exportLines(t, out.Bytes())
+	if len(lines) != 1 || !strings.Contains(string(lines[0].Request), "compacted") || lines[0].Cortex.OriginalRequest != nil ||
+		lines[0].Cortex.OriginalRequestCapture != "undecodable" || lines[0].Cortex.Capture != "" ||
+		string(lines[0].Response) == "null" || st.MissingCapture != 1 || !lines[0].Cortex.RequestRewritten {
+		t.Errorf("both: MissingCapture %d: %s", st.MissingCapture, out.String())
+	}
+	res, err := Scan(context.Background(), a, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(res.Sessions[sessA].Labels, ","), LabelMarker) ||
+		!strings.Contains(strings.Join(lines[0].Cortex.Labels, ","), LabelMarker) {
+		t.Errorf("both: Scan %v, Write %v, want the marker from the forwarded body", res.Sessions[sessA].Labels, lines[0].Cortex.Labels)
+	}
+	f.RequestBody = RequestOriginal
+	ol, oout := writeLines(t, a, f)
+	if len(ol) != 1 || ol[0].Cortex.Capture != "undecodable" || string(ol[0].Request) != "null" || ol[0].Cortex.OriginalRequestCapture != "" {
+		t.Errorf("original: %s", oout)
+	}
+	f.RequestBody = RequestForwarded
+	dl, dout := writeLines(t, a, f)
+	if len(dl) != 1 || dl[0].Cortex.Capture != "" || !strings.Contains(string(dl[0].Request), "compacted") {
+		t.Errorf("default: %s", dout)
+	}
+}
+
+// A gzip client's request that a plugin emptied: the empty forwarded body has nothing to decode,
+// so both writes it (null) beside the client's body and the response, as original does, rather
+// than withholding the line as undecodable (from the review).
+func TestWrite_RequestBodyEmptiedGzipRequest(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte(`{"messages":[{"role":"user","content":"made-up question"}]}`))
+	_ = zw.Close()
+	a := withArchive(t, func(s *session.Store) {
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "r1",
+			HTTPPath: "/v1/messages", Inference: inf},
+			&pipeline.RequestCapture{Original: gz.Bytes(), Forwarded: []byte{}, Header: http.Header{"Content-Encoding": {"gzip"}}})
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionResponse, RequestID: "r1", Inference: inf},
+			&pipeline.RequestCapture{Response: &pipeline.ResponseCapture{Status: 200, Body: []byte(`{"content":[{"type":"text","text":"made-up answer"}]}`)}})
+	})
+	for _, rb := range []RequestBody{RequestForwarded, RequestOriginal, RequestBoth} {
+		lines, out := writeLines(t, a, Filter{Sessions: []string{sessA}, Identity: testConfig(t), RequestBody: rb})
+		if len(lines) != 1 || lines[0].Cortex.Capture != "" || !strings.Contains(out, "made-up answer") {
+			t.Errorf("%s: %s", rb, out)
+		}
+		if rb == RequestBoth && (string(lines[0].Request) != "null" || !strings.Contains(string(lines[0].Cortex.OriginalRequest), "made-up question")) {
+			t.Errorf("both: %s", out)
+		}
+	}
+}
+
+// A line whose client's body is marked and whose response cannot be read counts once, as one
+// with a missing response does.
+func TestWrite_RequestBodyMarkedOriginalAndUndecodableResponse(t *testing.T) {
+	a := withArchive(t, func(s *session.Store) {
+		inf := &pipeline.InferenceExtension{Model: "claude-x"}
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionRequest, RequestID: "r1",
+			HTTPPath: "/v1/messages", Inference: inf}, &pipeline.RequestCapture{Forwarded: []byte(fwdBody)})
+		s.AppendCapture(sessA, pipeline.SessionEvent{At: time.Now(), Phase: pipeline.SessionResponse, RequestID: "r1", Inference: inf},
+			&pipeline.RequestCapture{Response: &pipeline.ResponseCapture{Status: 200, Body: []byte("not gzip"),
+				Header: http.Header{"Content-Encoding": {"gzip"}}}})
+	})
+	var out bytes.Buffer
+	st, err := Write(a, &out, Filter{Sessions: []string{sessA}, Identity: testConfig(t), RequestBody: RequestBoth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := exportLines(t, out.Bytes())
+	if st.MissingCapture != 1 || len(lines) != 1 || lines[0].Cortex.Capture != "undecodable" || lines[0].Cortex.OriginalRequestCapture != "missing" {
 		t.Errorf("MissingCapture %d: %s", st.MissingCapture, out.String())
 	}
 }

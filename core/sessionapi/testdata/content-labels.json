@@ -1,0 +1,8 @@
+{
+  "markerCheck": true,
+  "clientCheck": true,
+  "sessions": {
+    "s1": {"calls": 4, "labels": ["client-name"]}
+  },
+  "requestBody": "both"
+}

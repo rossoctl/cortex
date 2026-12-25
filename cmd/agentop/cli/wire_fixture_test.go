@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/rossoctl/cortex/cmd/agentop/apiclient"
 	"github.com/rossoctl/cortex/cmd/agentop/edit"
 	"github.com/rossoctl/cortex/core/tlsbridge"
 )
@@ -49,4 +50,21 @@ func TestStatsDecoders_ReadTheWireFixtures(t *testing.T) {
 	decodeWireFixture(t, "../../../core/cost/pricing/testdata/pricing-table.json", &describeBody{})
 	decodeWireFixture(t, "../../../core/cost/pricing/testdata/pricing-effective.json", &effective{})
 	decodeWireFixture(t, "../../../core/tlsbridge/testdata/unread.json", &tlsbridge.UnreadReport{})
+	decodeWireFixture(t, "../../../core/sessionapi/testdata/content-labels.json", &apiclient.ContentLabels{})
+}
+
+// The header a content export names its request-body choice in is the one the proxy sends, as
+// its own test checks against the same fixture (core/sessionapi/wire_fixture_test.go).
+func TestContentExportHeader_ReadsTheWireFixture(t *testing.T) {
+	raw, err := os.ReadFile("../../../core/sessionapi/testdata/content-export-headers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headers map[string]string
+	if err := json.Unmarshal(raw, &headers); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := headers[apiclient.ContentExportRequestBodyHeader]; !ok {
+		t.Errorf("the fixture %v does not name %s, the header the client reads", headers, apiclient.ContentExportRequestBodyHeader)
+	}
 }

@@ -139,11 +139,20 @@ cortex export-content --session 0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b --request-b
   and the same stand-ins, so one home folder reads the same in both. The labels are read from
   the bodies written: under `original` and `both`, a marking only in the client's body labels
   its call.
-- **A call no plugin rewrote** is written once: with `both`, it has no `originalRequest`.
+- **A call no plugin rewrote** is written once: with `both`, it has no `originalRequest`. A
+  plugin that empties an HTTP request rewrote it, and `request` is then `null`, whatever the
+  client's body was encoded in. On a WebSocket, a plugin cannot empty a turn: the client's
+  message is sent as it was.
 - **A call recorded without the client's body**, by a producer that sends only the forwarded
-  one, is marked `missing-original`, and is not called rewritten. With `original` its `request`
-  and `response` are `null`. With `both` it holds the forwarded body and the response, and a
-  missing or undecodable response replaces the mark with its own.
+  one, is not called rewritten. With `original` it is marked `capture: "missing-original"`,
+  and its `request` and `response` are `null`. With `both` it holds the forwarded body and the
+  response, and says `originalRequestCapture: "missing"`.
+- **A client's body Cortex cannot read** (an encoding it does not decode, or one cut short)
+  is not lost with the rest. With `both` the forwarded body and the response are written, and
+  the line says `originalRequestCapture: "undecodable"`. With `original` the line is withheld
+  as `capture: "undecodable"`, since its `request` is that body.
+- **With `both`, a line can say both:** `capture` for the forwarded body and the response,
+  `originalRequestCapture` for the client's body.
 - **A response is the upstream's answer to the forwarded request.** A plugin that rewrites the
   response or calls the model again does so after the capture, and the export does not show it.
 - **`--choose`, `--list` and `--raw` apply as with the default.** The screen and the list label
@@ -203,9 +212,10 @@ not tell the two apart.
 | `redactions` | How many values each rule replaced in this line, by category, the path, model id and tool names included. Never the values. Absent for a raw export |
 | `redactedThinking` | The thinking blocks a redaction changed. See [Privacy](#privacy) |
 | `originalRequest` | With `--request-body both`: the request body the client sent, when a plugin rewrote it. Redacted as `request` is |
+| `originalRequestCapture` | With `--request-body both`: why `originalRequest` is absent though the client's body should be there: `missing` (not recorded) or `undecodable` (an encoding Cortex does not read) |
 | `requestRewritten` | With `--request-body original` or `both`: `true` when a plugin rewrote the request, to other bytes or to nothing. Absent when the client's body was not recorded |
 | `requestRewrittenBy` | With it: the plugins that rewrote the request, in order, when Cortex recorded them. Redacted as the path is, then cut at 96 bytes, with control characters dropped. At most 16 names; a name over 1 KB is left out |
-| `capture` | Set when the content is not all here: `missing` (no capture), `missing-response` (the request only), `missing-original` (the client's body was not recorded, see [above](#the-request-as-the-client-sent-it)), `undecodable` (an encoding Cortex does not read) |
+| `capture` | Set when the content is not all here: `missing` (no capture), `missing-response` (the request only), `missing-original` (with `--request-body original`, the client's body was not recorded, see [above](#the-request-as-the-client-sent-it)), `undecodable` (an encoding Cortex does not read) |
 | `responseTruncated` | `true` when the response was captured cut short |
 | `raw` | `true` when the line was exported without redaction |
 | `labels` | The label checks the call failed: `confidential-marker`, `client-name`, `imported`, `truncated`. Never what matched. Absent when none did. See [Labels](#labels) |

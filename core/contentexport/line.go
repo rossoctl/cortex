@@ -98,6 +98,11 @@ type Cortex struct {
 	// record's body-mutation entry; absent when the record names none (an older archive, an
 	// ingested call). Redacted as the path is.
 	RequestRewrittenBy []string `json:"requestRewrittenBy,omitempty"`
+	// OriginalRequestCapture says why a RequestBoth line has no OriginalRequest though it
+	// should: "missing" (the capture holds only the forwarded body) or "undecodable" (the
+	// client's body is in an encoding not read). Apart from Capture, which says what is missing
+	// of request and response, so a line can say both.
+	OriginalRequestCapture string `json:"originalRequestCapture,omitempty"`
 }
 
 // RedactedThinking says which thinking blocks a redaction changed: in the request, by their
@@ -198,16 +203,15 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
-	choice := f.choice()
-	body, origBody, rewritten, missingOriginal := requestBodies(rq, choice)
-	if choice == RequestOriginal && missingOriginal {
+	rr := readRequest(rq, f.choice())
+	if rr.withheld == "missing-original" {
 		// The client's body was asked for and the capture has only the forwarded one: withheld
 		// whole, as an undecodable body is, rather than the forwarded body under the wrong name.
-		line.Cortex.Capture = "missing-original"
+		line.Cortex.Capture = rr.withheld
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
-	if rewritten {
+	if rr.rewritten {
 		line.Cortex.RequestRewritten = true
 		line.Cortex.RequestRewrittenBy = rewriters(req)
 		for i, name := range line.Cortex.RequestRewrittenBy {
@@ -218,21 +222,25 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 			line.Cortex.RequestRewrittenBy[i] = printable(name, maxWriterName)
 		}
 	}
-	// A compressed request body, rare, is decoded first or withheld, as a response's is. Both
-	// bodies are read with the client's headers, which describe the client's body. The forwarded
-	// one was read so before #2586 too, and is left so, so the default does not change: a plugin
-	// that rewrote a compressed body would leave plaintext (httpx.SetRequestBody), which then
-	// reads as undecodable. No plugin rewrites one: a compressed body is not JSON to them.
-	body, decoded := decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body})
-	var origDecoded []byte
-	if decoded && origBody != nil {
-		origDecoded, decoded = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: origBody})
-	}
-	if !decoded {
-		line.Cortex.Capture = "undecodable"
+	// A compressed request body, rare, is decoded first or withheld, as a response's is
+	// (readRequest). A plugin that rewrote a compressed body would leave plaintext
+	// (httpx.SetRequestBody), which then reads as undecodable. No plugin rewrites one: a
+	// compressed body is not JSON to them.
+	if rr.withheld != "" {
+		line.Cortex.Capture = rr.withheld
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
+	// A line counts once in MissingCapture, whichever of its marks come.
+	notWhole := false
+	if rr.originalMark != "" {
+		// The forwarded body is written, as asked; the client's, which is missing or cannot be
+		// read, is said so rather than left out without a word, beside any mark of the response.
+		line.Cortex.OriginalRequestCapture = rr.originalMark
+		st.MissingCapture++
+		notWhole = true
+	}
+	body, origDecoded := rr.body, rr.original
 	ps.lab.content(body, false, line.labels)
 	if origDecoded != nil {
 		ps.lab.content(origDecoded, false, line.labels)
@@ -254,13 +262,6 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 			line.Cortex.RedactedThinking.OriginalRequest = changed
 		}
 	}
-	if missingOriginal && choice == RequestBoth {
-		// The forwarded body is written, as asked; the client's, which the capture lacks, is
-		// said to be missing rather than left out without a word. A later mark (the response's)
-		// replaces it, and the line is counted once: either says the line is not whole.
-		line.Cortex.Capture = "missing-original"
-		st.MissingCapture++
-	}
 	// The response is captured on the response event; an older capture holds it on the request's.
 	r := rq.Response
 	if resp != nil {
@@ -270,8 +271,8 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 	}
 	if r == nil && resp != nil {
 		// The request was captured and its response was not: marked, not left as a silent null.
-		// A line already marked (missing-original) is counted once.
-		if line.Cortex.Capture == "" {
+		// A line already counted (its original's mark) is counted once.
+		if !notWhole {
 			st.MissingCapture++
 		}
 		line.Cortex.Capture = "missing-response"
@@ -287,7 +288,7 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 		// cannot decode is withheld, and the line says so.
 		body, ok := decodedBody(r)
 		if !ok {
-			if line.Cortex.Capture == "" {
+			if !notWhole {
 				st.MissingCapture++
 			}
 			line.Cortex.Capture = "undecodable"

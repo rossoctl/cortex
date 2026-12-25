@@ -89,6 +89,53 @@ func requestBodies(rq *model.RequestCapture, c RequestBody) (primary, original [
 	}
 }
 
+// requestRead is a request as a line writes it under one choice, decoded: what Write writes and
+// Scan labels, read in one place so the two cannot disagree.
+type requestRead struct {
+	body, original             []byte // decoded; original only under RequestBoth, for a rewritten call
+	rewritten, missingOriginal bool   // as requestBodies says
+	// withheld is the capture mark of a line whose request is not written at all, its response
+	// neither: "missing-original" (RequestOriginal, no client's body) or "undecodable".
+	withheld string
+	// originalMark is why a RequestBoth line has no original beside its forwarded body:
+	// "missing" or "undecodable". The forwarded body and the response are still written.
+	originalMark string
+}
+
+// readRequest decodes rq's request bodies for choice c. Both bodies are read with the client's
+// headers, which describe the client's body; the forwarded one was read so before #2586 too, so
+// the default does not change. A forwarded body that cannot be read withholds the line, as
+// before. Under RequestBoth, a client's body that cannot be read leaves the readable forwarded
+// body written and is marked, not the whole line lost.
+func readRequest(rq *model.RequestCapture, c RequestBody) requestRead {
+	body, orig, rewritten, missingOriginal := requestBodies(rq, c)
+	r := requestRead{rewritten: rewritten, missingOriginal: missingOriginal}
+	if c == RequestOriginal && missingOriginal {
+		r.withheld = "missing-original"
+		return r
+	}
+	var ok bool
+	if c != RequestForwarded && len(body) == 0 {
+		// A body rewritten to nothing has nothing to decode: the client's Content-Encoding no
+		// longer applies to it (httpx.SetRequestBody drops it), and reading it as gzip would
+		// fail and withhold a line whose other content is readable. The default reads it as it
+		// always has.
+		r.body = body
+	} else if r.body, ok = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body}); !ok {
+		r.body, r.withheld = nil, "undecodable"
+		return r
+	}
+	if orig != nil {
+		if r.original, ok = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: orig}); !ok {
+			r.original, r.originalMark = nil, "undecodable"
+		}
+	}
+	if c == RequestBoth && missingOriginal {
+		r.originalMark = "missing"
+	}
+	return r
+}
+
 // maxWriters and maxWriterName bound what a line says of the plugins that rewrote its request:
 // names come from the configuration, so a long or many-entried record cannot grow every line. A
 // name is cut to maxWriterName only after it is redacted, so a cut never splits a secret out of
