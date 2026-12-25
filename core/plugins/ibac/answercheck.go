@@ -12,6 +12,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/cost/settle"
 	"github.com/rossoctl/cortex/core/intent"
+	"github.com/rossoctl/cortex/core/internal/headerlist"
 	"github.com/rossoctl/cortex/core/parse/inference"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -43,10 +44,14 @@ func (p *IBAC) checkAnswer(ctx context.Context, pctx *pipeline.Context, path str
 	protocol := inference.ProtocolFor(path)
 	supported := protocol == inference.ProtocolAnthropicMessages || protocol == inference.ProtocolChatCompletions
 	trusted := pctx.Identity != nil && slices.Contains(p.cfg.TrustedRequesters, pctx.Identity.Subject())
-	if enc := pctx.ResponseHeaders.Get("Content-Encoding"); supported && !trusted && !pctx.ResponseDelivered() &&
-		enc != "" && !strings.EqualFold(enc, "identity") {
+	// Every line of Content-Encoding, not Get's first: a list can come on repeated lines
+	// (RFC 9110 §5.3), so a blank or identity first line would hide the gzip after it, and
+	// the fold would then find no tool calls in the compressed bytes and pass the answer.
+	enc := headerlist.Elements(pctx.ResponseHeaders, "Content-Encoding")
+	if supported && !trusted && !pctx.ResponseDelivered() &&
+		slices.ContainsFunc(enc, func(c string) bool { return !strings.EqualFold(c, "identity") }) {
 		// The fold cannot read a compressed answer, so its tool calls are unknown.
-		return rewriteFailed(pctx, fmt.Errorf("cannot read a response with Content-Encoding %q", enc))
+		return rewriteFailed(pctx, fmt.Errorf("cannot read a response with Content-Encoding %q", strings.Join(enc, ", ")))
 	}
 	if len(calls) == 0 {
 		return cont

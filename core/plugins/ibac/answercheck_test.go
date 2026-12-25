@@ -560,6 +560,38 @@ func TestAnswerCheck_CompressedAnswerIs502(t *testing.T) {
 			})
 		}
 	}
+	// Content-Encoding is a list, and a list can come on repeated lines. A coding on a
+	// later line compresses the body as surely as one on the first: read only the first,
+	// the fold finds no tool calls in the gzip bytes and the answer passes unjudged.
+	for _, tc := range []struct {
+		name  string
+		lines []string
+	}{
+		{"blank first line", []string{"", "gzip"}},
+		{"identity first line", []string{"identity", "gzip"}},
+	} {
+		t.Run("lines/"+tc.name, func(t *testing.T) {
+			stub, srv := newStubJudge(t, "")
+			p := newRefuseIBAC(t, srv, "")
+			f := rewriteFormats[0]
+			var gz bytes.Buffer
+			w := gzip.NewWriter(&gz)
+			_, _ = w.Write(readReply(t, f.fixture))
+			_ = w.Close()
+			pctx := answerPCtx(t, f, gz.Bytes())
+			pctx.ResponseHeaders["Content-Encoding"] = tc.lines
+			a := lastFrame(p, pctx)
+			if a.Type != pipeline.Reject || a.Violation == nil || a.Violation.Status != 502 || a.Violation.Code != "ibac.rewrite_failed" {
+				t.Fatalf("action = %+v, want the 502 a one-line gzip gets", a)
+			}
+			if invs := invocations(pctx); len(invs) != 1 || !strings.Contains(invs[0].Details["error"], "gzip") {
+				t.Errorf("invocations = %+v, want one naming gzip", invs)
+			}
+			if stub.calls.Load() != 0 {
+				t.Errorf("judge calls = %d, want 0", stub.calls.Load())
+			}
+		})
+	}
 	// Answers that IBAC does not check stay exempt when compressed.
 	for _, tc := range []struct {
 		name  string
