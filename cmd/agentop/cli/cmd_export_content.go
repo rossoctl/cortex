@@ -60,6 +60,7 @@ func runExportContent(args []string, stdout, stderr io.Writer) int {
 	list := fs.Bool("list", false, "list the sessions you can export, with their project, calls, tokens and labels, and exit")
 	choose := fs.Bool("choose", false, "choose the sessions on a screen, then export them to --out")
 	projectName := fs.String("project", "", "export every session of this `project`, as --list prints it, its subagents' sessions included")
+	requestBody := fs.String("request-body", "forwarded", "which request `body` each line carries: forwarded (as Cortex sent it), original (as the client sent it) or both")
 	fs.Usage = func() {
 		fmt.Fprint(portableUsageWriter(stderr), `cortex export-content — a session's model calls with their content
 
@@ -74,6 +75,8 @@ Usage:
                                                   more than the built-in budget, for a big export
   cortex export-content --project ~/src/app --out F --timeout 2h
                                                   every session of a project, subagents' too
+  cortex export-content --session ID --request-body original
+                                                  the requests as the client sent them
 
 --choose lists the sessions the archive holds, grouped by the folder they ran in, each with
 its date, length, model calls, tokens and labels (! marks a labelled one). Nothing is chosen
@@ -92,6 +95,15 @@ Each line is one model call as Inference-Perf's wire format reads it: the forwar
 request, the response as the upstream sent it (a stream stays a stream, event by event),
 its status, start time and duration, and a "cortex" object with the token split and the
 tool calls the response asked for.
+
+A plugin that rewrites requests (context-guru, tool-prune) makes the forwarded request
+differ from the one the client sent. --request-body original writes the client's instead,
+and --request-body both writes the forwarded one in "request" and the client's in
+"cortex.originalRequest", only for a call a plugin rewrote. Both mark such a call with
+"cortex.requestRewritten" and name the plugins in "cortex.requestRewrittenBy". Every body
+written is redacted, and labelled, the same way. The default, forwarded, writes the export
+as before. A call whose capture lacks the client's body is marked "cortex.capture":
+"missing-original".
 
 "cortex.seq" is the seq of the call's request record and "cortex.responseSeq" that of its
 response record, which the content-free export ("cortex export --with-tool-calls") gives
@@ -183,6 +195,14 @@ Flags:
 	if *timeout > 0 {
 		budget = *timeout
 	}
+	// Checked here with the other flags, so --choose never opens a screen for an export it
+	// would refuse. The empty value counts as the default, as the proxy reads it.
+	switch *requestBody {
+	case "", "forwarded", "original", "both":
+	default:
+		fmt.Fprintln(stderr, "cortex export-content: --request-body is forwarded, original or both")
+		return 2
+	}
 	// The output flags are checked first, so --choose never asks for a choice it cannot write.
 	if *force && *out == "" {
 		fmt.Fprintln(stderr, "cortex export-content: --force is for --out")
@@ -244,7 +264,7 @@ Flags:
 			fmt.Fprintln(stderr, "cortex export-content: no --endpoint given and no local Cortex is configured")
 			return 1
 		}
-		groups, checksOff, clientHint, err := exportGroups(apiclient.New(target), *since, stderr)
+		groups, checksOff, clientHint, err := exportGroups(apiclient.New(target), *since, *requestBody, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
 			if errors.Is(err, apiclient.ErrNotFound) {
@@ -339,7 +359,7 @@ Flags:
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	client := apiclient.New(target)
-	body, err := client.ContentExport(ctx, sessions.ids, *since, *raw)
+	body, err := client.ContentExport(ctx, sessions.ids, *since, *raw, *requestBody)
 	if err != nil {
 		fmt.Fprintf(stderr, "cortex export-content: %v\n", err)
 		if errors.Is(err, apiclient.ErrNotFound) {
@@ -493,10 +513,11 @@ func blockedWhy(rows []exportpick.Session, since string) []string {
 
 // exportGroups fetches the sessions the archive holds and their labels, for --list and --choose.
 // The labels are read from the content, which takes a while on a large archive, so it says so.
+// They are the labels of the request bodies requestBody writes, as the export will be.
 //
 // clientHint is "" when client names are set, and otherwise where to add them: each person keeps
 // their own list, on their own machine.
-func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups []exportpick.Group, checksOff, clientHint string, err error) {
+func exportGroups(c *apiclient.Client, since, requestBody string, stderr io.Writer) (groups []exportpick.Group, checksOff, clientHint string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), exportTimeout)
 	defer cancel()
 	list, err := c.ListSessionsArchived(ctx)
@@ -504,7 +525,7 @@ func exportGroups(c *apiclient.Client, since string, stderr io.Writer) (groups [
 		return nil, "", "", err
 	}
 	fmt.Fprintln(stderr, "  checking each session's labels…")
-	labels, err := c.ContentLabels(ctx, nil, since)
+	labels, err := c.ContentLabels(ctx, nil, since, requestBody)
 	if err != nil {
 		return nil, "", "", err
 	}

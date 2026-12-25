@@ -21,7 +21,8 @@ import (
 // (C6), with Cortex's own fields under Cortex (C7), which Inference-Perf ignores.
 type Line struct {
 	Path string `json:"path,omitempty"`
-	// Request is the forwarded request body, as a JSON value (a string when it is not JSON).
+	// Request is the request body, as a JSON value (a string when it is not JSON): the forwarded
+	// one by default, the client's with Filter.RequestBody RequestOriginal (requestbody.go).
 	Request json.RawMessage `json:"request"`
 	// Response is the response body as a JSON value, or the SSE text exactly as the upstream
 	// sent it, as a string.
@@ -86,13 +87,26 @@ type Cortex struct {
 	// one export, a body's pseudonym for that same host can therefore be read as it. Absent when
 	// the call has none, and for an imported call, whose traffic Cortex never saw.
 	Host string `json:"host,omitempty"`
+	// OriginalRequest is the request body as the client sent it, beside the forwarded one in
+	// request, with Filter.RequestBody RequestBoth and only when a plugin rewrote it: absent, the
+	// line's request is the client's own body. Redacted as request is.
+	OriginalRequest json.RawMessage `json:"originalRequest,omitempty"`
+	// RequestRewritten says a plugin rewrote the request, so the client's body and the forwarded
+	// one differ. Written with RequestOriginal and RequestBoth only; the default marks nothing.
+	RequestRewritten bool `json:"requestRewritten,omitempty"`
+	// RequestRewrittenBy names the plugins that rewrote it, in chain order, from the request
+	// record's body-mutation entry; absent when the record names none (an older archive, an
+	// ingested call). Redacted as the path is.
+	RequestRewrittenBy []string `json:"requestRewrittenBy,omitempty"`
 }
 
 // RedactedThinking says which thinking blocks a redaction changed: in the request, by their
-// position ("messages.3.content.0"); in the response, how many.
+// position ("messages.3.content.0"); in the response, how many. OriginalRequest is the same for
+// cortex.originalRequest.
 type RedactedThinking struct {
-	Request  []string `json:"request,omitempty"`
-	Response int      `json:"response,omitempty"`
+	Request         []string `json:"request,omitempty"`
+	Response        int      `json:"response,omitempty"`
+	OriginalRequest []string `json:"originalRequest,omitempty"`
 }
 
 // ToolCall is one tool call a response asked for, as toolpair pairs it. StartedAt and IsError
@@ -184,52 +198,69 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
-	body := rq.Forwarded
-	if len(body) == 0 {
-		body = rq.Original
+	choice := f.choice()
+	body, origBody, rewritten, missingOriginal := requestBodies(rq, choice)
+	if choice == RequestOriginal && missingOriginal {
+		// The client's body was asked for and the capture has only the forwarded one: withheld
+		// whole, as an undecodable body is, rather than the forwarded body under the wrong name.
+		line.Cortex.Capture = "missing-original"
+		st.MissingCapture++
+		return finish(line, meta, st), nil
 	}
-	// A compressed request body, rare, is decoded first or withheld, as a response's is.
+	if rewritten {
+		line.Cortex.RequestRewritten = true
+		line.Cortex.RequestRewrittenBy = rewriters(req)
+		for i, name := range line.Cortex.RequestRewrittenBy {
+			if !f.Raw {
+				name = metaString(name, red, ps, meta)
+			}
+			// Cut after redaction: a secret cut first would be out of every rule's reach.
+			line.Cortex.RequestRewrittenBy[i] = printable(name, maxWriterName)
+		}
+	}
+	// A compressed request body, rare, is decoded first or withheld, as a response's is. Both
+	// bodies are read with the client's headers, which describe the client's body. The forwarded
+	// one was read so before #2586 too, and is left so, so the default does not change: a plugin
+	// that rewrote a compressed body would leave plaintext (httpx.SetRequestBody), which then
+	// reads as undecodable. No plugin rewrites one: a compressed body is not JSON to them.
 	body, decoded := decodedBody(&model.ResponseCapture{Header: rq.Header, Body: body})
+	var origDecoded []byte
+	if decoded && origBody != nil {
+		origDecoded, decoded = decodedBody(&model.ResponseCapture{Header: rq.Header, Body: origBody})
+	}
 	if !decoded {
 		line.Cortex.Capture = "undecodable"
 		st.MissingCapture++
 		return finish(line, meta, st), nil
 	}
 	ps.lab.content(body, false, line.labels)
+	if origDecoded != nil {
+		ps.lab.content(origDecoded, false, line.labels)
+	}
 	counts := meta
-	reqOut := body
-	if !f.Raw {
-		out, js := red.JSON(toolNamesIn(body, toolNamesOf(req, resp), red, ps, counts))
-		reqOut = out
-		addStats(counts, js.Redacted)
-		if js.SkippedBinary > 0 {
-			counts["skipped_binary"] += js.SkippedBinary
-		}
-		st.SkippedBinary += js.SkippedBinary
-		st.SkippedBinaryBytes += js.SkippedBinaryBytes
-		// The ids that link a request to a person or a machine (pseudonym.go).
-		if out, n := ps.apply(reqOut, id); n > 0 {
-			reqOut = out
-			counts["user_id"] += n
-		}
-		// The person's instruction and memory files, as same-length filler (instructions.go).
-		if out, n := fillInstructions(reqOut); n > 0 {
-			reqOut = out
-			counts["instructions"] += n
-		}
-		if ps.idn != nil {
-			reqOut = ps.idn.applyBody(reqOut, counts)
-		}
-		// A thinking block any pass changed (a secret, or a home path the identity rules
-		// replaced) no longer matches its signature: marked, after every pass.
-		if !bytes.Equal(reqOut, body) {
-			if changed := changedThinking(body, reqOut); len(changed) > 0 {
-				line.Cortex.RedactedThinking = &RedactedThinking{Request: changed}
-				st.ThinkingRedacted += len(changed)
+	names := toolNamesOf(req, resp)
+	reqOut, changed := redactRequest(body, names, id, f, red, ps, counts, st)
+	line.Request = jsonValue(reqOut)
+	if len(changed) > 0 {
+		line.Cortex.RedactedThinking = &RedactedThinking{Request: changed}
+	}
+	if origDecoded != nil {
+		origOut, changed := redactRequest(origDecoded, names, id, f, red, ps, counts, st)
+		line.Cortex.OriginalRequest = jsonValue(origOut)
+		if len(changed) > 0 {
+			if line.Cortex.RedactedThinking == nil {
+				line.Cortex.RedactedThinking = &RedactedThinking{}
 			}
+			line.Cortex.RedactedThinking.OriginalRequest = changed
 		}
 	}
-	line.Request = jsonValue(reqOut)
+	if missingOriginal && choice == RequestBoth {
+		// The forwarded body is written, as asked; the client's, which the capture lacks, is
+		// said to be missing rather than left out without a word. A later mark (the response's)
+		// replaces it, and the line is counted once: either says the line is not whole.
+		line.Cortex.Capture = "missing-original"
+		st.MissingCapture++
+	}
 	// The response is captured on the response event; an older capture holds it on the request's.
 	r := rq.Response
 	if resp != nil {
@@ -239,8 +270,11 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 	}
 	if r == nil && resp != nil {
 		// The request was captured and its response was not: marked, not left as a silent null.
+		// A line already marked (missing-original) is counted once.
+		if line.Cortex.Capture == "" {
+			st.MissingCapture++
+		}
 		line.Cortex.Capture = "missing-response"
-		st.MissingCapture++
 		return finish(line, counts, st), nil
 	}
 	if r != nil {
@@ -253,8 +287,10 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 		// cannot decode is withheld, and the line says so.
 		body, ok := decodedBody(r)
 		if !ok {
+			if line.Cortex.Capture == "" {
+				st.MissingCapture++
+			}
 			line.Cortex.Capture = "undecodable"
-			st.MissingCapture++
 			return finish(line, counts, st), nil
 		}
 		respOut := body
@@ -311,6 +347,57 @@ func buildLine(capture captureFunc, id string, req, resp *model.SessionEvent, as
 		}
 	}
 	return finish(line, counts, st), nil
+}
+
+// redactRequest is a request body as a line writes it: every redaction pass in order, none for
+// a raw export, with its counts added to counts and st. changed is the positions of the thinking
+// blocks a pass changed (changedThinking), already counted in st. A line runs it on each request
+// body it writes, with the same pseudonyms, so one value reads the same in both.
+func redactRequest(body []byte, names []string, id string, f Filter, red *content.Redactor, ps *pseudonyms,
+	counts content.Stats, st *Stats) (out []byte, changed []string) {
+	if f.Raw {
+		return body, nil
+	}
+	reqOut, js := red.JSON(toolNamesIn(body, names, red, ps, counts))
+	addStats(counts, js.Redacted)
+	if js.SkippedBinary > 0 {
+		counts["skipped_binary"] += js.SkippedBinary
+	}
+	st.SkippedBinary += js.SkippedBinary
+	st.SkippedBinaryBytes += js.SkippedBinaryBytes
+	// The ids that link a request to a person or a machine (pseudonym.go).
+	if out, n := ps.apply(reqOut, id); n > 0 {
+		reqOut = out
+		counts["user_id"] += n
+	}
+	// The person's instruction and memory files, as same-length filler (instructions.go).
+	if out, n := fillInstructions(reqOut); n > 0 {
+		reqOut = out
+		counts["instructions"] += n
+	}
+	if ps.idn != nil {
+		reqOut = ps.idn.applyBody(reqOut, counts)
+	}
+	// A thinking block any pass changed (a secret, or a home path the identity rules replaced)
+	// no longer matches its signature: marked, after every pass.
+	if !bytes.Equal(reqOut, body) {
+		changed = changedThinking(body, reqOut)
+		st.ThinkingRedacted += len(changed)
+	}
+	return reqOut, changed
+}
+
+// metaString is a short recorded string (a plugin's name) redacted as the path and the model id
+// are: the secret rules, then the identity rules' meta pass.
+func metaString(s string, red *content.Redactor, ps *pseudonyms, meta content.Stats) string {
+	if out, st := red.String(s); len(st) > 0 {
+		s = out
+		addStats(meta, st)
+	}
+	if ps.idn != nil {
+		s = ps.idn.applyMeta(s, meta)
+	}
+	return s
 }
 
 // finish puts a line's redaction counts on it and into the totals.

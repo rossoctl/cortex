@@ -30,6 +30,9 @@ func TestExportContent_Usage(t *testing.T) {
 		// --project is a fourth way to pick the sessions, refused beside the other three.
 		"project with session": {[]string{"--session", "s1", "--project", "x"}, "drop --session"},
 		"project with choose":  {[]string{"--project", "x", "--choose", "--out", "f"}, "use one"},
+		// --request-body is checked before the proxy is asked, in the case written only.
+		"bad request body":  {[]string{"--session", "s1", "--request-body", "translated"}, "forwarded, original or both"},
+		"request body case": {[]string{"--session", "s1", "--request-body", "Original"}, "forwarded, original or both"},
 		// --list writes no export, so --timeout is refused beside the flags it cannot use.
 		"list with timeout": {[]string{"--list", "--timeout", "5m"}, "and --timeout"},
 	} {

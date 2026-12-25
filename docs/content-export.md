@@ -58,6 +58,7 @@ The summary goes to stderr. The lines go to the file, or to stdout without `--ou
 | `--out FILE` | Write to a file. The file is created with mode `0600`, readable by you only on Linux and macOS. Windows does not apply the mode. An existing file is refused without `--force` |
 | `--gzip` | Write the file gzip-compressed. Needs `--out`, and the name must end in `.gz` |
 | `--raw` | Export the content as recorded, **without redaction**. For a file that never leaves this machine |
+| `--request-body WHICH` | Which request body to write: `forwarded` (the default), `original` or `both`. See [The request as the client sent it](#the-request-as-the-client-sent-it) |
 | `--endpoint URL` | Ask a specific proxy rather than the local one |
 
 Lines come in order of time, then `seq`, oldest first, one session after another in the order
@@ -116,6 +117,40 @@ ids by hand:
 SESSION  PROJECT  START  DURATION  CALLS  TOKENS  LABELS  SUBAGENTS  TITLE
 ```
 
+### The request as the client sent it
+
+A plugin can rewrite a request before Cortex forwards it, such as context-guru compacting the
+messages. Cortex keeps both bodies, and `request` holds the forwarded one by default.
+`--request-body` picks the other:
+
+```sh
+cortex export-content --session 0a7c2f4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b --request-body both --out calls.jsonl
+```
+
+| Value | `request` holds | Also written |
+|---|---|---|
+| `forwarded` | The body Cortex forwarded, after every plugin. The export as without the flag | Nothing |
+| `original` | The body the client sent, before any plugin | `cortex.requestRewritten` and `cortex.requestRewrittenBy` |
+| `both` | The forwarded body, `null` when a plugin rewrote it to nothing | The same, and `cortex.originalRequest`, the client's body, for a call a plugin rewrote |
+
+- **The bodies are kept whole, not per plugin.** With several plugins rewriting one request,
+  the export has the body before the first and after the last, not the steps between.
+- **Every body written is redacted**, the client's as the forwarded one, with the same rules
+  and the same stand-ins, so one home folder reads the same in both. The labels are read from
+  the bodies written: under `original` and `both`, a marking only in the client's body labels
+  its call.
+- **A call no plugin rewrote** is written once: with `both`, it has no `originalRequest`.
+- **A call recorded without the client's body**, by a producer that sends only the forwarded
+  one, is marked `missing-original`, and is not called rewritten. With `original` its `request`
+  and `response` are `null`. With `both` it holds the forwarded body and the response, and a
+  missing or undecodable response replaces the mark with its own.
+- **A response is the upstream's answer to the forwarded request.** A plugin that rewrites the
+  response or calls the model again does so after the capture, and the export does not show it.
+- **`--choose`, `--list` and `--raw` apply as with the default.** The screen and the list label
+  the bodies the export would write.
+- **A Cortex older than the flag** ignores it. The command checks that the proxy wrote the body
+  it asked for, and stops with an error when it did not.
+
 ## What a line contains
 
 ```json
@@ -130,7 +165,7 @@ SESSION  PROJECT  START  DURATION  CALLS  TOKENS  LABELS  SUBAGENTS  TITLE
 | Key | Meaning |
 |---|---|
 | `path` | The request's URL path. Redacted like the content |
-| `request` | The request body Cortex forwarded, as JSON. A body that is not JSON is a string |
+| `request` | The request body Cortex forwarded, as JSON, or the client's with `--request-body original`. A body that is not JSON is a string |
 | `response` | A JSON response as JSON. A streamed response is the SSE text exactly as the upstream sent it, as one string, so a stream stays a stream |
 | `status` | The HTTP status the client got |
 | `start_unix` | When the request started, in seconds since 1970, with a fraction |
@@ -167,7 +202,10 @@ not tell the two apart.
 | `toolCalls` | The tool calls this call's response asked for. See below |
 | `redactions` | How many values each rule replaced in this line, by category, the path, model id and tool names included. Never the values. Absent for a raw export |
 | `redactedThinking` | The thinking blocks a redaction changed. See [Privacy](#privacy) |
-| `capture` | Set when the content is not all here: `missing` (no capture), `missing-response` (the request only), `undecodable` (an encoding Cortex does not read) |
+| `originalRequest` | With `--request-body both`: the request body the client sent, when a plugin rewrote it. Redacted as `request` is |
+| `requestRewritten` | With `--request-body original` or `both`: `true` when a plugin rewrote the request, to other bytes or to nothing. Absent when the client's body was not recorded |
+| `requestRewrittenBy` | With it: the plugins that rewrote the request, in order, when Cortex recorded them. Redacted as the path is, then cut at 96 bytes, with control characters dropped. At most 16 names; a name over 1 KB is left out |
+| `capture` | Set when the content is not all here: `missing` (no capture), `missing-response` (the request only), `missing-original` (the client's body was not recorded, see [above](#the-request-as-the-client-sent-it)), `undecodable` (an encoding Cortex does not read) |
 | `responseTruncated` | `true` when the response was captured cut short |
 | `raw` | `true` when the line was exported without redaction |
 | `labels` | The label checks the call failed: `confidential-marker`, `client-name`, `imported`, `truncated`. Never what matched. Absent when none did. See [Labels](#labels) |
@@ -263,6 +301,7 @@ the work and is kept.
 
 **A changed thinking block no longer matches its signature.** `cortex.redactedThinking` lists
 them: in the request by position, such as `messages.3.content.0`, and in the response by count.
+With `--request-body both`, `originalRequest` lists those of `cortex.originalRequest`.
 A replay to the same provider must drop those blocks before it resends the call.
 
 **`--raw` turns all of this off.** Each line then says `"raw": true`, and the command warns on
@@ -411,6 +450,10 @@ machine: a loopback connection, no forwarding headers, a loopback `Host`, and no
 | `since=<duration>` | At most once: `168h` or `7d` |
 | `format=wire` | The only format |
 | `redact=none` | At most once: the content without redaction. `redact=default` is the default |
+| `request_body=<which>` | At most once: `forwarded` (the default), `original` or `both`, as `--request-body` |
+
+The answer names the request body its lines hold in a `Cortex-Request-Body` header. A Cortex
+from before `request_body` sends no such header, and writes the forwarded body.
 
 Cortex parses every parameter before it writes the first line, so a bad value is a 400, not a
 cut stream. A walk that fails past its first line resets the connection, as `GET /v1/export`
@@ -419,8 +462,10 @@ does, so a cut export reaches a client as an error.
 `GET /v1/content-labels` gives the labels without the content, for choosing what to export. It
 answers only a caller on this machine, as the export does. `session=<id>` is repeatable, and
 with none it reads every session the archive holds. `since=<duration>` counts only the calls an
-export with the same `since` would hold. The answer is JSON: `markerCheck` and `clientCheck`,
-and `sessions`, each session's `calls` (its model calls) and `labels`. An id the archive does
+export with the same `since` would hold, and `request_body=<which>` labels the bodies an export
+with the same choice would write. The answer is JSON: `markerCheck` and `clientCheck`,
+`requestBody` (the choice), and `sessions`, each session's `calls` (its model calls) and
+`labels`. An id the archive does
 not hold is a 400. It checks the content only, not the gateway a call went to: that is left to
 whoever consumes the export.
 

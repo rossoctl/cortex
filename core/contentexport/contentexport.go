@@ -53,6 +53,10 @@ type Filter struct {
 	// Labels adds entries to the label lists (labels.go), which are read from Identity.ListDir.
 	// A raw export is labelled too.
 	Labels LabelConfig
+	// RequestBody is which request body each line carries (requestbody.go): "" is
+	// RequestForwarded, the export as it was before the choice existed. Scan labels the same
+	// bodies Write would write.
+	RequestBody RequestBody
 }
 
 // Stats is what Write exported.
