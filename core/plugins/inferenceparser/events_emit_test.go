@@ -376,6 +376,59 @@ func TestAccountant_EmitsMessageShapeCounts(t *testing.T) {
 	}
 }
 
+// TestAccountant_EmitsClientBodyCounts checks that emitRequestEvent fills body.in's A-sourced
+// counts (clientBodyFacts, events_shape.go) from the same pctx.ClientBody() bytes
+// TestAccountant_EmitsMessageShapeCounts already checks the H-sourced msg.*/blk.* shape from
+// (context-guru#1833: these used to come back 0, because this call site built req.Client from no
+// bytes at all).
+func TestAccountant_EmitsClientBodyCounts(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		result:   accountant.Result{},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	body := []byte(`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hey"}]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Body:            body,
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+	}
+	pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %v, want Continue", act.Type)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{
+		Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+	}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got := int64Attr(rec, "body.in.messages.count"); got != 2 {
+		t.Errorf("body.in.messages.count = %d, want 2", got)
+	}
+	if got := int64Attr(rec, "body.in.messages.bytes"); got == 0 {
+		t.Error("body.in.messages.bytes = 0, want > 0")
+	}
+}
+
 // With no accounting host (accounting off), the accountant method returns immediately and no
 // event is built, even with an Emitter set.
 func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {

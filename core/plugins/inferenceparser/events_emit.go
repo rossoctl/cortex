@@ -29,11 +29,22 @@ import (
 // filled from messageShapeFacts in events_shape.go: StructureIn from pctx.ClientBody(), the body
 // the client sent before any plugin; StructureOut from pctx.Body, the body that went upstream --
 // RequestEnd reads the same field as "sent" when it built facts.Forwarded, and no outbound plugin
-// touches the request body again after); everything else (Trigger, Cache, Ops' H fields, Extra,
-// Client/ClientBP, Route.Provider) is left at its zero value. HostFacts.CG comes from
-// accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during OnRequest/
-// OnFinish (the only package that can build it; it alone imports context-guru) -- nil on a
-// request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
+// touches the request body again after). Client/ClientBP (body.in's A-sourced counts) are filled
+// the same way, from clientBodyFacts in events_shape.go, on the same pctx.ClientBody() bytes --
+// RequestFacts (core/accounting/events_facts.go) does not carry them (its own doc comment: the
+// accounting host's RequestEnd parses them locally and never stores them past that call), so this
+// call site parses them itself, same as context-guru's own proxy does on a dropped record
+// (accrec.FallbackBody) when it has no stored copy either.
+//
+// Trigger and Extra are still left at their zero value (context-guru#1833): Trigger needs a
+// cross-request TriggerState this package cannot keep today (it classifies against the thread's
+// PREVIOUS request, not just this one), and Extra needs this host's own definition of the §6.12
+// booked_* splits (accounting.Extras uses different concepts -- UnattributedBreakUSD,
+// InteractionUSD -- not context-guru's preset/keepalive/defer/manual split), so each is its own
+// follow-up rather than a guess here. Cache and Ops' H fields are also still absent. HostFacts.CG
+// comes from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
+// OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil on
+// a request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
 // comment). Route.Provider stays absent: see routeFacts' own doc comment for why no cheap,
 // reliable source for it exists here.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension, settled settle.Settled) {
@@ -42,9 +53,12 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		return
 	}
 	route := routeFacts(pctx, inf)
+	clientBody, clientBP := clientBodyFacts(pctx.ClientBody())
 	req := events.Request{
 		Meta:      facts.Meta,
 		Thread:    facts.Thread,
+		Client:    clientBody,
+		ClientBP:  clientBP,
 		Forwarded: facts.Forwarded,
 		ForwardBP: facts.ForwardBP,
 		Facts:     facts.Facts,
