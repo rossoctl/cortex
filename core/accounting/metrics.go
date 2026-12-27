@@ -43,6 +43,7 @@ var Components = []string{
 	"toolschema", "toon", "usershrink",
 	// context-guru operators outside the registry (envelope and trace ops)
 	"adjudicate", "headttl", "tailbreakpoint", "toolcut", "tooldefer", "expand", "expand_restore",
+	"cacheanchor",
 }
 
 // The outcome label of llm.keepalive.pings, with context-guru's values (its observePing), so the
