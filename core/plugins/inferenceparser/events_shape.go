@@ -1,7 +1,9 @@
 package inferenceparser
 
 import (
+	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/eventfacts"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -23,6 +25,24 @@ func messageShapeFacts(raw []byte, dialect string) events.MessageShape {
 		return events.MessageShape{}
 	}
 	return eventfacts.BuildMessageShape(wire, raw)
+}
+
+// clientBodyFacts is body.in's A-sourced piece (§6.5): raw's accountant.Body (per-section
+// count/bytes/media_bytes/max_bytes, via accountant's own hashing) and its cache-mark
+// breakpoints. accwire.For picks the wire by sniffing raw itself (a top-level "messages" array,
+// or an "input" array/string), the same detection context-guru's own accrec.FallbackBody uses --
+// no route.dialect lookup needed here, unlike messageShapeFacts' H-sourced block counts, which
+// classify by a block vocabulary that does depend on the dialect. A nil OpaqueCount (no host
+// thinking-token table) still hashes and sizes every position correctly (accwire.Wire.Parse's own
+// doc comment): it only means an opaque (thinking-signature) position prices at the fixed rate
+// instead of a measured one, which does not matter here since body.in is read for its counts and
+// byte sums, never priced. raw with no messages/input array (or invalid JSON) gives the zero
+// Body (0 positions in every section), the correct "no conversation" answer, not a guess.
+func clientBodyFacts(raw []byte) (accountant.Body, []accountant.Breakpoint) {
+	if len(raw) == 0 {
+		return accountant.Body{}, nil
+	}
+	return accwire.For(raw).Parse(raw, nil)
 }
 
 // schemaWireForDialect maps route.dialect's own spelling to context-guru's schema package's own
