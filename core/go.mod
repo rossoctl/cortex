@@ -15,7 +15,7 @@ require (
 	github.com/rossoctl/accountant/events v0.26.0
 	github.com/rossoctl/accountant/host v0.26.0
 	github.com/rossoctl/accountant/metrics v0.26.0
-	github.com/rossoctl/context-guru v0.7.23
+	github.com/rossoctl/context-guru v0.7.24
 	github.com/spiffe/go-spiffe/v2 v2.11.0
 	github.com/tidwall/gjson v1.21.3
 	github.com/tidwall/sjson v1.2.12
