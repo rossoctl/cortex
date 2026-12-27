@@ -3,12 +3,15 @@ package contextguru
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rossoctl/accountant"
+	events "github.com/rossoctl/accountant/events"
 	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/accounting"
@@ -329,6 +332,74 @@ func TestAnAgentIDTheEngineRefusesKeepsItsAccountingThread(t *testing.T) {
 				t.Fatalf("accountant thread %+v, want {%s main}", got, id)
 			}
 		})
+	}
+}
+
+// TestForgetEvictedThreadReachesTheEmitter proves the plugin's wiring (plugin.go:
+// p.threads = thread.New(thread.WithOnEvict(accrec.ForgetEvictedThread(p.events)))), mirroring
+// accrec's own TestForgetEvictedThreadEndToEnd for the context-guru proxy (context-guru#1827):
+// when p.threads drops a thread from its own stores, the structural-events Emitter's
+// common_prefix cache for it must go too, or a later request that resolves to the SAME thread id
+// (the fingerprint rule can repeat one) would diff against stale state the plugin no longer
+// tracks. This plugin is single-tenant (resolveThread always calls ResolveSession with tenant
+// ""), so the scope WithOnEvict reports is "\x00"+session; accrec.ForgetEvictedThread's
+// thread.SplitScope must still recover the plain session events.Request keys Meta.Session on.
+func TestForgetEvictedThreadReachesTheEmitter(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	p := New()
+	p.SetEvents(emitter)
+	if err := p.Configure(json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	const session = "s1"
+
+	toolLess := func(text string) []byte {
+		return []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"` + text + `"}]}]}`)
+	}
+	primary, err := p.threads.ResolveSession("", session, "", toolLess("primary turn"), false)
+	if err != nil || primary.ID != thread.Primary {
+		t.Fatalf("precondition: want the primary thread, got %q, err %v", primary.ID, err)
+	}
+
+	forwarded := func(texts ...string) accountant.Body {
+		msgs := make([][]byte, len(texts))
+		for i, s := range texts {
+			msgs[i] = []byte(s)
+		}
+		return accountant.NewBody(nil, nil, msgs)
+	}
+	commonPrefixBytes := func() (int64, bool) {
+		t.Helper()
+		if len(logger.records) == 0 {
+			t.Fatal("no record captured")
+		}
+		v, ok := attrValue(logger.records[len(logger.records)-1], "body.out.common_prefix.bytes")
+		if !ok {
+			return 0, false
+		}
+		return v.AsInt64(), true
+	}
+
+	meta := accountant.RequestMeta{RequestID: "r1", Session: session, At: time.Now()}
+	emitter.Request(events.Request{Meta: meta, Thread: accountant.Thread{ID: "main"}, Forwarded: forwarded("m1")})
+	meta.RequestID = "r2"
+	emitter.Request(events.Request{Meta: meta, Thread: accountant.Thread{ID: "main"}, Forwarded: forwarded("m1", "m2")})
+	if _, ok := commonPrefixBytes(); !ok {
+		t.Fatal("precondition: the primary thread must report common_prefix before the eviction")
+	}
+
+	// Many more threads of the SAME session, well past the tracker's per-session bound, so it
+	// evicts the primary thread: it is the oldest, since nothing touches it again below.
+	for i := 0; i < 200; i++ {
+		if _, err := p.threads.ResolveSession("", session, "", toolLess(fmt.Sprintf("aux %d", i)), false); err != nil {
+			t.Fatalf("ResolveSession: %v", err)
+		}
+	}
+
+	meta.RequestID = "r3"
+	emitter.Request(events.Request{Meta: meta, Thread: accountant.Thread{ID: "main"}, Forwarded: forwarded("m1", "m2", "m3")})
+	if _, ok := commonPrefixBytes(); ok {
+		t.Fatal("the primary thread's eviction did not reach the Emitter: common_prefix still reports stale state")
 	}
 }
 
