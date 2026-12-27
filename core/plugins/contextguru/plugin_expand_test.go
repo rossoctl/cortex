@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/rossoctl/accountant"
+	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/expand"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -1093,5 +1094,32 @@ func TestRunExpandLoop_RoundDeadlineReservesTeardownBudget(t *testing.T) {
 	if string(pctx.ResponseBody) != string(original) {
 		t.Fatalf("ResponseBody = %s, want the ORIGINAL unresolved tool_use %s -- "+
 			"the round should have bailed on its own adjusted deadline instead of resolving", pctx.ResponseBody, original)
+	}
+}
+
+// TestRepairExpandErrors_ReportsTheRepairOps: the repair puts the stashed content back into a
+// message the client keeps answering with its error. The accountant reads the client body, so the
+// repair needs its own rewrite op (context-guru#1823, #1826). Without it the sum check of this
+// request, and of every later turn that still carries the error, fails by the repair's bytes.
+func TestRepairExpandErrors_ReportsTheRepairOps(t *testing.T) {
+	p := configured(t, `{}`)
+	p.store.Put("HASH1", []byte("THE ORIGINAL CONTENT"))
+
+	pctx := inferencePctx("/v1/messages", repairBody("HASH1"))
+	pctx.Headers = http.Header{"X-Api-Key": {"sk-caller"}}
+	if act := invokeReq(p, pctx); act.Type != pipeline.Continue {
+		t.Fatalf("OnRequest action = %v, want Continue", act.Type)
+	}
+	if !strings.Contains(string(pctx.Body), "THE ORIGINAL CONTENT") {
+		t.Fatalf("premise: the repair did not restore the content into the body: %s", pctx.Body)
+	}
+	var found bool
+	for _, op := range pctx.ReportedOps() {
+		if op.Kind == accountant.KindRewrite && op.ChangeID == "cg:"+accwire.OpExpand+":msg-rewritten:2" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no message-level expand rewrite op for the repair: %+v", pctx.ReportedOps())
 	}
 }
