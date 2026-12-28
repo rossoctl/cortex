@@ -159,7 +159,7 @@ func hasCredential(pctx *pipeline.Context) bool {
 // ONE BOOKING PATH (context-guru#1844): a call with purpose dispatch.PurposeCheapModel or
 // dispatch.PurposeKeepAlivePing is NOT booked here. The engine's cheapmodel client writes it to the
 // call's sink, the engine puts it in Report.Calls or in a deferred record, and the plugin books it
-// from there (callSpendOps, finishLateCalls). A keep-alive ping, and a substitute that replaced
+// from there (bookRunCalls, callRecordHook, finishRunCalls). A keep-alive ping, and a substitute that replaced
 // one, is booked by the keeper on its ping row (pingEmitter.KeepAlivePing).
 type meteredDispatcher struct {
 	*cortexDispatcher

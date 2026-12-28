@@ -169,14 +169,15 @@ sub-group (and `ConfigJSON`) comes from the context-guru engine, and a nil `CG` 
 - [x] One booking path (`core/plugins/contextguru/callbooking.go`). Cortex's own model (`cgModel`)
       writes each call to the cheapmodel sink (`cheapmodel.BeginCall`, `Call.End`), and the plugin
       books every engine call from `Report.Calls`:
-      - inline calls: `accrec.CallOps` spend ops before Compute, `HostFacts.Ops.Calls`, and one
-        `accountant.call` each (`accrec.InlineCalls`);
+      - inline calls: `accrec.CallOps` spend ops before Compute, and `HostFacts.Ops.Calls`;
       - late calls: when the call's record is written (`components.WithCallRecordHook`), a
-        detached spend (`accrec.LateSpendOps`, `accounting.Host.LateOps`) and one
-        `accountant.call` (`accrec.LateCall`). A late call that no hook booked is booked at the
-        OnFinish of the request that takes its record (`finishLateCalls`).
-      - Not yet booked: the cold sweep question, which is not in `Report.Calls`
-        (`TestOneBookingPath_ColdSweepQuestionBookedOnce` is skipped until context-guru records it).
+        detached spend (`accrec.LateSpendOps`, `accounting.Host.LateOps`) and its event
+        (`accrec.LateCall`). A late call that no hook booked gets its detached spend at the
+        OnFinish of the request that takes its record (`finishRunCalls`).
+      - events come from two places only: the hook, and `accrec.RunCalls(run, in)` at request
+        end (the inline calls, and the late calls that no hook sent).
+      - the rewrite that applied a call's result is named `cg:applied:<ChangeID>`
+        (`accrec.NameAppliedOps`, in `reportOps`), for `acct.ops[].applied_call`.
       The transport no longer books a `cheapmodel.complete` or `keepalive.ping` call
       (`meteredDispatcher`), and the #2585 billed-elsewhere callback is gone.
 

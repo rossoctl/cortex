@@ -335,7 +335,7 @@ func TestEmit_AppliedCall(t *testing.T) {
 	p.acct = &eventFactsAcct{
 		facts: accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
 		result: accountant.Result{Ops: []accountant.PricedOp{
-			{OpID: "op-sum", Kind: accountant.KindRewrite, Operator: "context-guru"},
+			{OpID: "cg:applied:cg:summarize:splice:1", Kind: accountant.KindRewrite, Operator: "context-guru"},
 			{OpID: "op-other", Kind: accountant.KindRewrite, Operator: "context-guru"},
 		}},
 		computed: true,
@@ -352,7 +352,7 @@ func TestEmit_AppliedCall(t *testing.T) {
 		Body:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`),
 	}
 	pipe.Run(ctx, pctx)
-	accounting.SetAppliedCalls(pctx, map[string]string{"op-sum": "call:r0:cache_aware_summarizer:x-1"})
+	accounting.SetAppliedCalls(pctx, map[string]string{"cg:applied:cg:summarize:splice:1": "call:r0:cache_aware_summarizer:x-1"})
 	pctx.UpstreamSentAt, pctx.StatusCode = time.Now(), http.StatusOK
 	pctx.ResponseHeaders = http.Header{"Content-Type": {"application/json"}}
 	pctx.ResponseBody = []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":1}}`)

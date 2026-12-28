@@ -194,7 +194,7 @@ var validCacheModes = map[string]bool{"auto": true, "on": true, "off": true}
 // The engine puts that record in Report.Calls (an inline call) or in a deferred record that a
 // later request of the session takes (a late call). The plugin books every call from there:
 // accrec.CallOps for the inline calls, before Compute, and the late calls at OnFinish
-// (finishLateCalls).
+// (callRecordHook, finishRunCalls).
 //
 // The engine calls Complete concurrently (its extract stage runs six calls at once) and
 // sometimes after OnRequest returned (summarize_async, cache_aware_async). So Complete reads
@@ -1141,13 +1141,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 						logEffortGuide(guide)
 					}
 				}
-				reportOps(pctx, ops, !appliedFlag)
-				// acct.ops[].applied_call (accountant/events §6.9): the rewrite that put an earlier
-				// call's result in the body (a summary from a checkpoint) names that call. After
-				// reportOps, so a rewrite that did not reach the wire (DryRun) names no call.
-				if tr.Run != nil {
-					accounting.SetAppliedCalls(pctx, accrec.AppliedCalls(*tr.Run, ops))
-				}
+				reportOps(pctx, tr.Run, ops, !appliedFlag)
 				// Per-request byte-level view (the engine's token-level view is logged by
 				// logEmitter.Run). The framework also emits a body-mutation session event.
 				msg := "context-guru rewrote request body"
@@ -1181,10 +1175,17 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 // host add no splice. core/accounting cannot import context-guru (boundary_test.go), so the call is
 // made here and not where RequestEnd reads the list. A splice without well-formed lists takes the
 // lists off every splice of the request, as the library needs (accwire.SpliceListsAllOrNothing).
-func reportOps(pctx *pipeline.Context, ops []accountant.Operation, dryRun bool) {
+//
+// acct.ops[].applied_call (accountant/events §6.9): accrec.NameAppliedOps gives each rewrite that put an
+// earlier call's result in the body (a summary from a checkpoint) the id cg:applied:<ChangeID>, and maps
+// it to that call (accounting.SetAppliedCalls). After the DryRun stamp, so a rewrite that did not reach
+// the wire names no call. run is the engine's run report, nil when there is none.
+func reportOps(pctx *pipeline.Context, run *cgcomponents.RunReport, ops []accountant.Operation, dryRun bool) {
 	// ReportOps stamps DryRun under on_error: observe too. Doing it first means a shadow splice does not count
 	// as a splice without lists.
 	stampDryRun(ops, dryRun || pctx.Observing())
+	ops, applied := accrec.NameAppliedOps(run, ops)
+	accounting.SetAppliedCalls(pctx, applied)
 	accwire.SpliceListsAllOrNothing(ops)
 	pctx.ReportOps(ops...)
 }
@@ -1366,9 +1367,9 @@ const cgModeStateKey = "context-guru-mode"
 // pctx.Body still holds the compacted bytes that went upstream. A mapping and one Record call —
 // no I/O — so it stays far inside the finish timeout and cannot change the outcome.
 func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
-	// First, before any early return: the late calls this request's run took were made and billed
-	// whatever happens to this request (callbooking.go).
-	p.finishLateCalls(pctx)
+	// First, before any early return: the calls of this request's run were made and billed whatever
+	// happens to this request (callbooking.go).
+	p.finishRunCalls(pctx)
 	// Not sessionID(pctx): OnRequest's deferred stripOwnHeaders has already deleted
 	// every x-context-guru-* header, x-context-guru-session included, by the time
 	// OnFinish runs, so a fresh call here can resolve a DIFFERENT id (or "" with no

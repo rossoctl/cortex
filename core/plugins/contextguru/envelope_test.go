@@ -33,7 +33,7 @@ func (r *rewriter) OnRequest(_ context.Context, pctx *pipeline.Context) pipeline
 		if r.filter != nil {
 			ops = r.filter(ops)
 		}
-		reportOps(pctx, ops, !applied)
+		reportOps(pctx, nil, ops, !applied)
 	}
 	return pipeline.Action{Type: pipeline.Continue}
 }

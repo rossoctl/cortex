@@ -3,6 +3,7 @@ package contextguru
 import (
 	"context"
 	"encoding/json"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/cortex/core/accounting/eventsexport"
 	"github.com/rossoctl/cortex/core/config"
@@ -37,7 +38,7 @@ import (
 //
 // So "before" below is CallUSD of the op the transport would have reported for the same billed usage,
 // and "after" is CallUSD of what the plugin now books: the inline ops it reports, and the detached ops
-// it hands the accountant (lateSpendOps, the exact list finishLateCalls books).
+// it hands the accountant (lateSpendOps, the exact list finishRunCalls books).
 
 var bookingRates = ratesOf(3e-6, 3.75e-6, 0.3e-6, 15e-6)
 
@@ -92,8 +93,8 @@ func runWithCalls(t *testing.T, p *ContextGuru, pctx *pipeline.Context, calls ..
 			inline = append(inline, *op.Call)
 		}
 	}
-	if st := pipeline.GetState[lateCalls](pctx, lateCallsKey); st != nil {
-		late = p.lateSpendOps(pctx, st.calls)
+	if st := pipeline.GetState[runCalls](pctx, runCallsKey); st != nil {
+		late = p.lateSpendOps(pctx, accrec.RunModelCalls(st.run))
 	}
 	return inline, late
 }
@@ -318,31 +319,41 @@ func TestOneBookingPath_ThroughThePipeline(t *testing.T) {
 	}
 }
 
-// §6.15.2: with 1 inline call, 1 late call booked by the record hook, and 1 keep-alive, each call.id
-// appears once among the call events, the inline op's acct.ops[].call.id equals its event's call.id,
-// the late call is in no request's acct.ops, and the keep-alive event has no call.id. The late call
-// is booked when its record is written (the hook), and not again when a later request takes the record
-// (the library marks it Booked).
+// The single send path (§6.15.2): every call.id has exactly one accountant.call, whether the event came
+// from the record hook or from the run at request end, and every spend has the event of its call. The
+// calls: 1 inline call, 1 late call booked by the hook (it comes back Booked on the next run), 1 late
+// call that no hook booked (it reaches a run from an earlier record), 1 late call that failed and billed
+// nothing, and 1 keep-alive (its event has no call.id).
 func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
 	ch := newCallHarness(t)
+	unhooked := lateSummary
+	unhooked.ID = "call:late-unhooked"
+	failed := cgcomponents.ModelCall{Component: "cache_aware_summarizer", Model: "claude-sonnet-5", ID: "call:failed",
+		Reason: cgcomponents.ReasonDeferred, Status: 529}
 	ch.inject = func(ctx context.Context, run *cgcomponents.RunReport) {
 		run.Components = append(run.Components, cgcomponents.Report{Component: "summarize",
-			Calls: []cgcomponents.ModelCall{inlineSummary}})
+			Calls: []cgcomponents.ModelCall{inlineSummary, unhooked}})
 		// The library writes the late call's record and calls the hook, on the call's goroutine.
-		cgcomponents.RunCallRecordHook(cgcomponents.CallRecordHookFrom(ctx), "s-once", lateSummary)
+		hook := cgcomponents.CallRecordHookFrom(ctx)
+		cgcomponents.RunCallRecordHook(hook, "s-once", lateSummary)
+		cgcomponents.RunCallRecordHook(hook, "s-once", failed)
 	}
 	runFinishedAnthropicRequest(t, ch.pipe, "s-once")
-	<-ch.booked // the hook's detached spend
-	// The next request takes the record: the call is Booked, so nothing is booked or sent again.
-	booked := lateSummary
-	booked.Booked = true
-	ch.withCalls(booked)
+	// Two detached spends: the hooked late call and the unhooked one (in either order). The failed
+	// call billed nothing, so it has no spend.
+	<-ch.booked
+	<-ch.booked
+	// The next request takes the record: both hooked calls are Booked, so nothing is booked or sent again.
+	again, againFailed := lateSummary, failed
+	again.Booked, againFailed.Booked = true, true
+	ch.withCalls(again, againFailed)
 	runFinishedAnthropicRequest(t, ch.pipe, "s-once")
 	ch.cg.pingEmitter(finishedPctx(200, pipeline.AgentRoleMain), "s-once").(cgcomponents.KeepAliveEmitter).KeepAlivePing(
 		cgcomponents.KeepAliveReport{Session: "s-once", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
 			Status: 200, TS: time.Now().UnixMilli(), Window: time.Now(), Pings: 1, DurationMs: 100, CostUSD: 0.01, Currency: "USD"})
 
 	ids := map[string]int{}
+	outcomes := map[string]int{}
 	var keepalives int
 	for _, r := range ch.events("accountant.call") {
 		if strOf(r, "call.reason") == "keepalive" {
@@ -353,14 +364,18 @@ func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
 			continue
 		}
 		ids[strOf(r, "call.id")]++
+		outcomes[strOf(r, "call.outcome")]++
 	}
-	if keepalives != 1 || len(ids) != 2 {
-		t.Fatalf("call events: %d keep-alive, ids %v; want 1 and 2 ids", keepalives, ids)
+	if keepalives != 1 || len(ids) != 4 {
+		t.Fatalf("call events: %d keep-alive, ids %v; want 1 and 4 ids", keepalives, ids)
 	}
 	for id, n := range ids {
 		if n != 1 {
 			t.Errorf("call.id %s appears %d times, want 1", id, n)
 		}
+	}
+	if outcomes["failed"] != 1 {
+		t.Errorf("call outcomes = %v, want 1 failed", outcomes)
 	}
 	var opIDs []string
 	for _, r := range ch.events("accountant.request") {
@@ -369,13 +384,108 @@ func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
 			opIDs = append(opIDs, id)
 		}
 	}
+	// The inline call's spend op names an event. The two late spends are detached (ledger), and each has
+	// its event above (ids holds the two late billed calls).
 	if len(opIDs) != 1 || ids[opIDs[0]] != 1 {
 		t.Errorf("acct.ops call ids %v, want exactly the inline call's event id", opIDs)
 	}
 	select {
 	case d := <-ch.booked:
-		t.Errorf("the late call was booked twice: %+v", d)
+		t.Errorf("a late call was booked twice: %+v", d)
 	default:
+	}
+}
+
+// The sweep question is always a late call (context-guru books it through its deferred record). When it
+// renewed the cache it is BilledElsewhere: the keeper books its cost on the ping, so it gets no spend
+// and an event with no cost. Otherwise (reason substitute or deferred) it gets one late spend and one
+// event with its cost. Each case is booked once, through the record hook.
+func TestOneBookingPath_SweepQuestionBookedOnce(t *testing.T) {
+	sweep := func(id, reason string, billedElsewhere bool) cgcomponents.ModelCall {
+		c := cgcomponents.ModelCall{Component: "extract_llm_sweep", Model: "claude-sonnet-5", ID: id,
+			Reason: reason, BilledElsewhere: billedElsewhere}
+		if !billedElsewhere {
+			c.PromptTokens, c.CacheRead, c.CompletionTokens = 50, 48_000, 40
+		}
+		return c
+	}
+	cases := []struct {
+		name      string
+		c         cgcomponents.ModelCall
+		wantSpend bool
+	}{
+		{"renewed the cache (billed on the ping)", sweep("call:sweep-be", cgcomponents.ReasonSubstitute, true), false},
+		{"substitute that did not replace the ping", sweep("call:sweep-sub", cgcomponents.ReasonSubstitute, false), true},
+		{"deferred", sweep("call:sweep-def", cgcomponents.ReasonDeferred, false), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := newCallHarness(t)
+			ch.inject = func(ctx context.Context, _ *cgcomponents.RunReport) {
+				cgcomponents.RunCallRecordHook(cgcomponents.CallRecordHookFrom(ctx), "s-sweep", tc.c)
+			}
+			runFinishedAnthropicRequest(t, ch.pipe, "s-sweep")
+			if tc.wantSpend {
+				d := <-ch.booked
+				want := usd(t, wireOp("api.anthropic.com", "claude-sonnet-5", 50, 48_000, 0, 0, 40))
+				if got := float64(d.Figures.PluginSpendMicros+d.Figures.PluginSpendUnknownMicros) / 1e6; math.Abs(got-want) > 1e-6 {
+					t.Errorf("sweep spend = $%.6f, want $%.6f", got, want)
+				}
+			}
+			// The record reaches the next request as Booked: nothing more.
+			again := tc.c
+			again.Booked = true
+			ch.withCalls(again)
+			runFinishedAnthropicRequest(t, ch.pipe, "s-sweep")
+			evs := ch.events("accountant.call")
+			if len(evs) != 1 {
+				t.Fatalf("call events = %d, want 1", len(evs))
+			}
+			if _, hasCost := attrValue(evs[0], "call.cost"); hasCost != tc.wantSpend {
+				t.Errorf("call.cost present = %v, want %v", hasCost, tc.wantSpend)
+			}
+			select {
+			case d := <-ch.booked:
+				t.Errorf("an extra spend was booked: %+v", d)
+			default:
+			}
+		})
+	}
+}
+
+// reportOps names the rewrite that applied an earlier call's result (accrec.NameAppliedOps): the op gets
+// the id cg:applied:<ChangeID>, and the stash maps it to the call, for acct.ops[].applied_call. A dry-run
+// rewrite (the write did not reach the wire) names no call.
+func TestReportOps_NamesTheAppliedRewrite(t *testing.T) {
+	run := &cgcomponents.RunReport{Components: []cgcomponents.Report{{Component: "cache_aware_summarizer",
+		AppliedCall: "call:r0:cache_aware_summarizer:x-1",
+		Changes:     []cgcomponents.Change{{Idx: 2, Splice: &cgcomponents.Splice{At: 2, Removed: 5, Inserted: 1}}}}}}
+	var change string
+	for c := range apply.AppliedCallsByChange(*run) {
+		change = c
+	}
+	if change == "" {
+		t.Fatal("the run report names no applied change")
+	}
+	for _, dry := range []bool{false, true} {
+		pctx := inferencePctx("/v1/messages", nil)
+		pctx.SetCurrentPlugin(pluginName, pipeline.InvocationPhaseRequest)
+		reportOps(pctx, run, []accountant.Operation{{Kind: accountant.KindRewrite, ChangeID: change}}, dry)
+		pctx.ClearCurrentPlugin()
+		ops := pctx.ReportedOps()
+		applied := accounting.AppliedCalls(pctx)
+		if dry {
+			if len(applied) != 0 || ops[0].ID != "" {
+				t.Errorf("dry run: op id %q, applied %v; want none", ops[0].ID, applied)
+			}
+			continue
+		}
+		if want := accrec.AppliedCallPrefix + change; len(ops) != 1 || ops[0].ID != want {
+			t.Fatalf("ops = %+v, want one op with id %s", ops, want)
+		}
+		if applied[ops[0].ID] != "call:r0:cache_aware_summarizer:x-1" {
+			t.Errorf("applied = %v, want the op mapped to the call", applied)
+		}
 	}
 }
 
@@ -453,17 +563,6 @@ func TestOneBookingPath_UnchangedBodyStillReportsCallOps(t *testing.T) {
 	}
 }
 
-// TODO(context-guru#1844): the cold sweep question (extract_llm_sweep asking a cold prefix,
-// components/offload/extract_sweep.go) is not in Report.Calls or a deferred record yet, and the
-// transport no longer books a cheapmodel.complete call (meteredDispatcher.transportBooked). So its
-// cost is booked nowhere until context-guru records it. When it does, this test must show it booked
-// once: drive a cold sweep through the built pipeline (callHarness, with extract_llm_sweep on and an
-// Anthropic upstream that answers the question), and assert exactly one booking of the
-// extract_llm_sweep call: one spend op or one detached spend, and one accountant.call.
-func TestOneBookingPath_ColdSweepQuestionBookedOnce(t *testing.T) {
-	t.Skip("TODO(context-guru#1844): the cold sweep question is not in Report.Calls yet; enable when context-guru records it")
-}
-
 // With the events export off, the late call is still booked in the ledger, and no event is sent.
 func TestOneBookingPath_LateCallWithEventsOff(t *testing.T) {
 	p := configured(t, `{`+offline+`}}`)
@@ -475,8 +574,8 @@ func TestOneBookingPath_LateCallWithEventsOff(t *testing.T) {
 	if len(ops) != 1 {
 		t.Fatalf("late ops = %d, want 1", len(ops))
 	}
-	p.finishLateCalls(pctx) // p.events is nil: no panic, nothing sent
-	if st := pipeline.GetState[lateCalls](pctx, lateCallsKey); st != nil {
-		t.Error("the late calls are still kept after finishLateCalls: a second OnFinish would book them again")
+	p.finishRunCalls(pctx) // p.events is nil: no panic, nothing sent
+	if st := pipeline.GetState[runCalls](pctx, runCallsKey); st != nil {
+		t.Error("the run is still kept after finishRunCalls: a second OnFinish would book it again")
 	}
 }

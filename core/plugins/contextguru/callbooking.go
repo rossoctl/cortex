@@ -17,38 +17,45 @@ import (
 
 // One booking path for the engine's own model calls (context-guru#1844, Option B).
 //
-// The engine records every model call it makes. The plugin books each call once, from that record:
+// The engine records every model call it makes. The plugin books each call once, from that record, and
+// sends each call's accountant.call event once.
 //
-//   - An inline call (Report.Calls of this run) is a spend op of this request (accrec.CallOps),
-//     reported before Compute, with its call facts (acct.ops[].call), and one accountant.call event
-//     (accrec.InlineCalls), with the same id (events.md §6.15.2 rules 1 and 2).
-//   - A late call is booked when its record is written (callRecordHook, components.CallRecordHook):
-//     a detached spend in the ledger (accrec.LateSpendOps, accounting.Host.LateOps) and one
-//     accountant.call event (accrec.LateCall). The library then marks the call Booked.
-//   - A late call that no hook booked (one started before this version, or by a request with no
-//     hook) reaches a later request's Report.Calls, and finishLateCalls books it there. LateSpendOps
-//     and LateCalls skip a Booked call, so no call is booked twice.
-//   - A call that another record books (BilledElsewhere: the keeper books a committed substitute or
-//     a sweep question on its ping) gets its event with no cost, and no ledger row.
+// EVENTS come from exactly two places:
+//
+//  1. The record hook (callRecordHook, components.CallRecordHook): when a late call's record is
+//     written, its event (accrec.LateCall). The library then marks the call Booked.
+//  2. Request end (finishRunCalls): accrec.RunCalls(run, in), the events of this run's calls: the
+//     inline calls, and the late calls that this run took from an earlier request's record and that
+//     no hook sent (RunCalls skips a Booked call).
+//
+// SPENDS send no event:
+//
+//   - An inline call is a spend op of this request (accrec.CallOps), reported before Compute, with its
+//     call facts (acct.ops[].call), keyed by the same id as its event (components.CallIDOf).
+//   - A late call is a detached spend in the ledger (accrec.LateSpendOps, accounting.Host.LateOps):
+//     from the hook, or at request end for a late call that no hook booked (LateSpendOps skips a
+//     Booked call).
+//   - A call that another record books (BilledElsewhere: the keeper books a committed substitute or a
+//     sweep question on its ping) makes no spend; its event has no cost.
 //
 // The transport books none of these calls (cgModel, meteredDispatcher.transportBooked), and the
 // #2585 billed-elsewhere callback is gone.
 
-// lateCallsKey is this plugin's state key for the late calls a run took, read once by OnFinish.
-const lateCallsKey = "context-guru.late-calls"
+// runCallsKey is this plugin's state key for the run whose calls finishRunCalls books and sends at
+// request end, once.
+const runCallsKey = "context-guru.run-calls"
 
-type lateCalls struct{ calls []cgcomponents.ModelCall }
+type runCalls struct{ run *cgcomponents.RunReport }
 
-// bookRunCalls books the inline model calls of run as spend ops of pctx's request and sends their
-// call events, and keeps the late calls it took for OnFinish (finishLateCalls). Called from the
-// Account hook, before Compute, on every request the engine ran on, whether or not the body changed.
+// bookRunCalls reports the inline model calls of run as spend ops of pctx's request, with their call
+// facts, and keeps run for request end (finishRunCalls). Called from the Account hook, before Compute,
+// on every request the engine ran on, whether or not the body changed.
 func (p *ContextGuru) bookRunCalls(pctx *pipeline.Context, run *cgcomponents.RunReport) {
-	calls := accrec.RunCalls(run)
+	calls := accrec.RunModelCalls(run)
 	if len(calls) == 0 {
 		return
 	}
-	pricer := p.callPricer(pctx)
-	ops, facts, _ := accrec.CallOps(calls, pricer, pctx.StartedAt)
+	ops, facts, _ := accrec.CallOps(calls, p.callPricer(pctx), pctx.StartedAt)
 	for i := range ops {
 		if ops[i].Call != nil {
 			ops[i].Call.Host = p.callHost(pctx, ops[i].Call.Model)
@@ -58,21 +65,7 @@ func (p *ContextGuru) bookRunCalls(pctx *pipeline.Context, run *cgcomponents.Run
 		pctx.ReportOps(ops...)
 	}
 	accounting.SetCallFacts(pctx, facts.Calls)
-	if p.events != nil && pctx.SessionID != "" {
-		for _, ev := range accrec.InlineCalls(calls, p.callIn(pctx, pctx.StartedAt)) {
-			ev.Call.Host = p.callHost(pctx, ev.Call.Model)
-			p.events.Call(ev)
-		}
-	}
-	var late []cgcomponents.ModelCall
-	for _, c := range calls {
-		if accrec.IsLateCall(c) {
-			late = append(late, c)
-		}
-	}
-	if len(late) > 0 {
-		pipeline.SetState(pctx, lateCallsKey, &lateCalls{calls: late})
-	}
+	pipeline.SetState(pctx, runCallsKey, &runCalls{run: run})
 }
 
 // callRecordHook books one late call of pctx's request when its record is written: a detached spend
@@ -109,19 +102,19 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) cgcomponents.CallRe
 	}
 }
 
-// finishLateCalls books the late calls bookRunCalls kept for pctx that no hook booked, once: each
-// billed call that no other record books as a detached spend (accounting.Host.LateOps), and each call
-// as one accountant.call event. LateSpendOps and LateCalls skip a Booked call. No event when the
-// events export is off.
-func (p *ContextGuru) finishLateCalls(pctx *pipeline.Context) {
-	st := pipeline.GetState[lateCalls](pctx, lateCallsKey)
+// finishRunCalls runs at request end (OnFinish), once: it books each late call of the run that no hook
+// booked as a detached spend (LateSpendOps skips a Booked call), and sends the events of the run
+// (accrec.RunCalls: the inline calls, and the late calls no hook sent). No event when the events export
+// is off.
+func (p *ContextGuru) finishRunCalls(pctx *pipeline.Context) {
+	st := pipeline.GetState[runCalls](pctx, runCallsKey)
 	if st == nil {
 		return
 	}
-	pipeline.SetState[lateCalls](pctx, lateCallsKey, nil)
+	pipeline.SetState[runCalls](pctx, runCallsKey, nil)
 	if p.acct != nil {
 		if book := p.acct.LateOps(pctx); book != nil {
-			if ops := p.lateSpendOps(pctx, st.calls); len(ops) > 0 {
+			if ops := p.lateSpendOps(pctx, accrec.RunModelCalls(st.run)); len(ops) > 0 {
 				book(ops)
 			}
 		}
@@ -129,15 +122,14 @@ func (p *ContextGuru) finishLateCalls(pctx *pipeline.Context) {
 	if p.events == nil || pctx.SessionID == "" {
 		return
 	}
-	// A record taken here keeps no parent time: the zero ParentAt prices at the call's own start.
-	for _, ev := range accrec.LateCalls(st.calls, p.callIn(pctx, time.Time{})) {
+	for _, ev := range accrec.RunCalls(st.run, p.callIn(pctx, pctx.StartedAt)) {
 		ev.Call.Host = p.callHost(pctx, ev.Call.Model)
 		p.events.Call(ev)
 	}
 }
 
-// lateSpendOps are the detached spend ops of calls (accrec.LateSpendOps), each at the host its call
-// went to.
+// lateSpendOps are the detached spend ops of the late calls of calls (accrec.LateSpendOps), each at the
+// host its call went to.
 func (p *ContextGuru) lateSpendOps(pctx *pipeline.Context, calls []cgcomponents.ModelCall) []accountant.Operation {
 	ops, _ := accrec.LateSpendOps(calls, p.callPricer(pctx), pctx.StartedAt)
 	for i := range ops {
