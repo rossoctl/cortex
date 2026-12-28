@@ -1,0 +1,90 @@
+# ClickHouse for accountant#85's structural events. A Deployment, not a StatefulSet (the design
+# doc's original choice): one replica, one PVC for /var/lib/clickhouse, and OpenShift's Recreate
+# strategy already gives it stable identity -- a StatefulSet buys nothing extra at one replica.
+#
+# The init container copies the DDL (a ConfigMap) and the two account-creation statements (a
+# Secret, so their embedded passwords never sit in a ConfigMap) into one emptyDir that
+# /docker-entrypoint-initdb.d reads. ClickHouse's own entrypoint only runs those scripts once, on
+# an empty data directory, and restarts into the real server when they finish (confirmed in
+# rossoctl/context-guru#1857's CI tests) -- a later schema change goes through upgrade-sql.sh
+# against the running server (../../../../README.md there), not a redeploy of this ConfigMap.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: events-clickhouse
+  labels:
+    app.kubernetes.io/name: events-clickhouse
+    app.kubernetes.io/part-of: cortex-central
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: events-clickhouse
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: events-clickhouse
+        app.kubernetes.io/part-of: cortex-central
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: assemble-initdb
+          image: docker.io/clickhouse/clickhouse-server:25.12
+          command: ["sh", "-c", "cp /cm-ddl/*.sql /secret-init/*.sql /initdb/"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: cm-ddl, mountPath: /cm-ddl, readOnly: true}
+            - {name: ch-init-secret, mountPath: /secret-init, readOnly: true}
+            - {name: initdb, mountPath: /initdb}
+      containers:
+        - name: clickhouse
+          image: docker.io/clickhouse/clickhouse-server:25.12
+          env:
+            - {name: CLICKHOUSE_SKIP_USER_SETUP, value: "1"}
+          ports:
+            - {name: http, containerPort: 8123}
+            - {name: native, containerPort: 9000}
+          readinessProbe:
+            tcpSocket: {port: native}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: native}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {memory: 8Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/clickhouse}
+            - {name: log, mountPath: /var/log/clickhouse-server}
+            - {name: initdb, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+            - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/system-logs.xml, subPath: system-logs.xml, readOnly: true}
+            - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/no-query-profiler.xml, subPath: no-query-profiler.xml, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: events-clickhouse-data
+        - name: log
+          emptyDir: {}
+        - name: initdb
+          emptyDir: {}
+        - name: cm-ddl
+          configMap:
+            name: events-clickhouse-ddl
+        - name: ch-init-secret
+          secret:
+            secretName: events-clickhouse-init
+        - name: clickhouse-config
+          configMap:
+            name: events-clickhouse-config

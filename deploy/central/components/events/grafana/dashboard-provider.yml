@@ -1,0 +1,11 @@
+# Tells Grafana where to find the events-collector dashboards, in their own folder, next to
+# base/grafana/'s own dashboards (base/grafana/provisioning/dashboards/central.yml).
+apiVersion: 1
+providers:
+  - name: events-collector
+    orgId: 1
+    folder: events-collector
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards/events-collector

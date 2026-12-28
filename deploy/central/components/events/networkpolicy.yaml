@@ -1,0 +1,53 @@
+# Same pattern as ../../overlays/openshift/networkpolicy.yaml's allow-router-to-* policies: the
+# default-deny from allow-same-namespace (there) blocks the router too, unless each Service this
+# component Routes to gets its own allowance.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-events-clickhouse
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: events-clickhouse
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - {port: 8123, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-events-collector
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: events-otel-collector
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - {port: 4320, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-events-download
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: events-download
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - {port: 8124, protocol: TCP}

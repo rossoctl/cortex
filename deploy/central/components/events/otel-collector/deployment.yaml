@@ -1,0 +1,62 @@
+# A separate collector from base/otel-collector/ (the metrics stack): a different image config
+# (config.yml here has the `logs/events` pipeline, not the metrics one), a different port range
+# (4320, 13134, 8889 vs 4318/4319, 13133, 8888), and a separate rollout -- an events-only release
+# must not restart the metrics path and vice versa. The design doc's "one collector, patched"
+# idea (docs/superpowers/specs/2026-11-18-central-collector-openshift-design.md §5.4) was not
+# followed: this is what is already running (README.md, "Events (ClickHouse)").
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: events-otel-collector
+  labels:
+    app.kubernetes.io/name: events-otel-collector
+    app.kubernetes.io/part-of: cortex-central
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: events-otel-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: events-otel-collector
+        app.kubernetes.io/part-of: cortex-central
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: otel-collector
+          image: docker.io/otel/opentelemetry-collector-contrib:0.165.0
+          args: ["--config=/etc/otelcol/config.yml"]
+          envFrom:
+            - secretRef: {name: events-clickhouse-collector-credentials}
+          ports:
+            - {name: otlp-events, containerPort: 4320}
+            - {name: health, containerPort: 13134}
+            - {name: metrics, containerPort: 8889}
+          readinessProbe:
+            httpGet: {path: /, port: health}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /, port: health}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/otelcol, readOnly: true}
+            - {name: tokens, mountPath: /etc/otelcol/tokens, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: events-otel-collector-config
+        - name: tokens
+          secret:
+            secretName: events-collector-token
+            defaultMode: 0440
