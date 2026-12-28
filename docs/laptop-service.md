@@ -965,8 +965,12 @@ starts and finds the path missing, and never overwrites an existing one.
   that call in `acct.ops[].applied_call`.
 - `accountant.call` with `call.reason` `keepalive`: one for each keep-alive ping. Cortex sends no
   `accountant.ping` (accountant `docs/events/events.md` §6.15.3, `events.WithKeepAliveCalls`).
-- Cortex sends no `accountant.call` for a summarizer or sweep call yet. Those calls are booked in
-  the ledger and in `/v1/usage`. An inline call is also a spend in `acct.ops`, with no `call.id`.
+- A model call that context-guru makes during the request (an inline summary or extraction) is a
+  spend in that request's `acct.ops`, with its call facts and its `call.id`.
+- `accountant.call`: one for each late model call (a detached or held summary, a sweep question,
+  a keep-alive substitute, a late call that failed). It goes out with the next request of the
+  session, which takes the call's record. A committed substitute has no cost on its event: the
+  keep-alive that it replaced carries the cost.
 
 **To turn events off:** set `enabled: false`, remove `EVENTS` from the proxy's environment if it
 is set to anything other than `false` (the environment wins over the file, same as

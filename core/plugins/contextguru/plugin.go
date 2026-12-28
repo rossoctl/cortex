@@ -23,7 +23,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -187,28 +186,24 @@ var inferencePaths = []string{"/v1/chat/completions", "/v1/completions", "/v1/me
 var validCacheModes = map[string]bool{"auto": true, "on": true, "off": true}
 
 // cgModel adapts an llmclient.Client to context-guru's components.Model interface
-// (single prompt in, text out). model/host identify the call for accounting
-// (accountant.ModelCall.Model/Host); report, when set, is the request this call was made
-// for, and Complete reports the call to it as a KindSpend context operation (W4.6) before
-// returning. report is captured at call time because it is per-request while a cgModel
-// wrapping the plugin's static model is shared across requests.
+// (single prompt in, text out). model is the model the call names; host is the upstream it goes
+// to, which the plugin gives the call's spend op (callSpendOps).
+//
+// ONE BOOKING PATH (context-guru#1844): Complete books nothing itself. It writes each round trip
+// to the call's cheapmodel sink (cheapmodel.BeginCall, Call.End), on the ctx the engine passes in.
+// The engine puts that record in Report.Calls (an inline call) or in a deferred record that a
+// later request of the session takes (a late call). The plugin books every call from there:
+// accrec.CallOps for the inline calls, before Compute, and the late calls at OnFinish
+// (finishLateCalls).
 //
 // The engine calls Complete concurrently (its extract stage runs six calls at once) and
 // sometimes after OnRequest returned (summarize_async, cache_aware_async). So Complete reads
-// nothing of pctx's dispatch state: report is a pipeline.OpReporter, captured on the request
-// goroutine (via pctx.OpReporter(), while the plugin is dispatched) when the model was built, so
-// Report is safe to call later from any goroutine and stamps the op with the plugin's own name
-// and its on_error: observe state without Complete having to know either. A call that returns
-// after the request was accounted is booked by the accountant as a detached spend, with
-// Call.Detached set by the pipeline (pipeline.LateOpsAccountant, cortex#2140). A call it cannot
-// book (no accountant, no session) is dropped and counted in lateDropped.
+// nothing of pctx.
 type cgModel struct {
-	c           *llmclient.Client
-	maxTokens   int
-	model       string
-	host        string
-	report      pipeline.OpReporter
-	lateDropped *atomic.Int64
+	c         *llmclient.Client
+	maxTokens int
+	model     string
+	host      string
 	// sem bounds concurrent calls to this model, process-wide. A channel, not a pointer: every
 	// per-request copy of cgModel (staticModelFor) shares the one built in Configure. nil only on
 	// a zero cgModel{} (tests that build one directly without going through Configure); Complete
@@ -222,20 +217,8 @@ type cgModel struct {
 	onAcquire func()
 }
 
-// pluginName is the plugin's registered name, and the Operator of its model-call spend ops.
+// pluginName is the plugin's registered name.
 const pluginName = "context-guru"
-
-// spend reports one model call as a KindSpend op. A zero usage means the cost is unknown.
-// Detached is false here: the pipeline sets it when the op comes after the request was accounted.
-func (m cgModel) spend(usage accountant.CallUsage) {
-	accepted := m.report.Report(accountant.Operation{
-		Kind: accountant.KindSpend,
-		Call: &accountant.ModelCall{Host: m.host, Model: m.model, Usage: usage, Detached: false},
-	})
-	if !accepted && m.lateDropped != nil {
-		m.lateDropped.Add(1)
-	}
-}
 
 func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if m.sem != nil {
@@ -249,38 +232,30 @@ func (m cgModel) Complete(ctx context.Context, prompt string) (string, error) {
 	if m.onAcquire != nil {
 		m.onAcquire()
 	}
-	// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is billed on the
-	// ping row it replaces when it commits, same as meteredDispatcher. See that type's doc
-	// comment for the gap this does not cover (a marked call that does not replace the ping).
-	billedElsewhere := cgcomponents.BilledElsewhere(ctx)
+	call := cheapmodel.BeginCall(ctx, m.model)
 	resp, err := m.c.CallRaw(ctx, &llmclient.ChatRequest{
 		Temperature: 0,
 		MaxTokens:   m.maxTokens,
 		Messages:    []llmclient.ChatMessage{{Role: "user", Content: prompt}},
 	})
 	if err != nil {
-		// The server answered, so the call may be billed: report it with its cost unknown. Any
-		// other error may come before the request was sent, and a call never sent costs nothing.
-		if errors.Is(err, llmclient.ErrResponded) && !billedElsewhere {
-			m.spend(accountant.CallUsage{})
-		}
+		// The status and the error body of an answer, else the transport error. End keeps only
+		// their class, never the text.
+		status, body, _ := llmclient.ResponseOf(err)
+		call.End(cheapmodel.CallOutcome{Status: status, Err: err, ErrorBody: body})
 		return "", err
 	}
-	var usage accountant.CallUsage
+	out := cheapmodel.CallOutcome{Status: http.StatusOK}
 	if u := resp.Usage; u != nil {
 		// prompt_tokens includes the cached tokens (the OpenAI convention ChatUsage states). A
 		// gateway that counts them apart can report more cached tokens than prompt tokens, and
-		// Input must not go negative.
+		// Fresh must not go negative.
 		cached := min(u.CachedTokens(), u.PromptTokens)
-		usage = accountant.CallUsage{
-			Usage:  accountant.Usage{Input: u.PromptTokens - cached, CacheRead: cached},
-			Output: u.CompletionTokens,
-		}
+		out.Usage = &cheapmodel.CallUsage{Fresh: u.PromptTokens - cached,
+			Output: u.CompletionTokens, CacheRead: cached}
 	}
-	// With no usage block, usage stays zero, which the accountant reads as "sent, cost unknown".
-	if !billedElsewhere {
-		m.spend(usage)
-	}
+	// With no usage block, the record has no tokens: the engine's call is unpriced.
+	call.End(out)
 	if len(resp.Choices) == 0 {
 		return "", fmt.Errorf("contextguru: model returned no choices")
 	}
@@ -527,7 +502,7 @@ func (p *ContextGuru) Configure(raw json.RawMessage) error {
 	// Engine config: default to the xhigh preset when none is supplied. xhigh includes the
 	// model-calling components (cache_aware_summarizer, extract_llm, extract_llm_sweep). They act
 	// only where a model client resolves (a model: block, or the request's own model), and each
-	// call they make is reported as a KindSpend op (cgModel, meteredDispatcher).
+	// call they make is booked from the engine's own record (callbooking.go).
 	//
 	// injectDefaultCacheStrategy then fills `cache: {strategy: auto}` ONLY when the operator's
 	// own engine: YAML has no cache: key at all -- keep-alive stays on by default on every
@@ -919,20 +894,6 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	provider, api := dialectFor(pctx.Path)
 	wire := schema.WireFor(string(provider), api)
 	models := p.modelsFor(pctx, provider, api)
-	// A keep-alive substitute (a summary, a sweep question) that replaces a ping is marked
-	// components.WithBilledElsewhere, so meteredDispatcher/cgModel skip booking it, trusting the
-	// keeper's own ping row to book it instead. When that call does not end up replacing the
-	// ping after all, nobody books it (rossoctl/context-guru#1590): registered here, before the
-	// engine runs, so the mark the library sets later still carries this callback (a
-	// context.Value lookup walks up to a parent's value). models.Incoming is nil under
-	// on_error: observe or with no credential/model for this request, the same condition under
-	// which neither meteredDispatcher nor cgModel is ever built, so no marked call can happen
-	// either — registering the callback regardless would be harmless, but gating on it keeps
-	// host/model from naming an incoming model this request never had.
-	if models.Incoming != nil {
-		ctx = cgcomponents.WithBilledElsewhereCallback(ctx,
-			billedElsewhereCallback(pctx.OpReporter(), &p.lateModelCalls, pctx.Host, modelFromBody(pctx.Body)))
-	}
 	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
 	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
 	// finalRes.Changed all read/compare the unrepaired bytes too. This is more accurate ("the body
@@ -1113,6 +1074,10 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			return out
 		},
 		Account: func(th thread.Result, body []byte, tr apply.Trace, client func() []byte, adjust func(own []byte) []byte) {
+			// The engine's own model calls, from its record (callbooking.go): the inline ones are
+			// spend ops of this request, reported here, before Compute; the late ones it took are
+			// booked at OnFinish.
+			p.bookRunCalls(pctx, tr.Run)
 			finalRes = apply.Result{Body: body, Changed: !bytes.Equal(body, pctx.Body), Trace: tr}
 			out, changed, ops := reportResult(pctx, finalRes, deferPre)
 			run, guide := tr.Effort, tr.EffortGuide
@@ -1394,6 +1359,9 @@ const cgModeStateKey = "context-guru-mode"
 // pctx.Body still holds the compacted bytes that went upstream. A mapping and one Record call —
 // no I/O — so it stays far inside the finish timeout and cannot change the outcome.
 func (p *ContextGuru) OnFinish(_ context.Context, pctx *pipeline.Context) {
+	// First, before any early return: the late calls this request's run took were made and billed
+	// whatever happens to this request (callbooking.go).
+	p.finishLateCalls(pctx)
 	// Not sessionID(pctx): OnRequest's deferred stripOwnHeaders has already deleted
 	// every x-context-guru-* header, x-context-guru-session included, by the time
 	// OnFinish runs, so a fresh call here can resolve a DIFFERENT id (or "" with no
@@ -1484,10 +1452,7 @@ func (p *ContextGuru) staticModelFor(pctx *pipeline.Context) cgcomponents.Model 
 	if p.static == nil {
 		return nil
 	}
-	m := *p.static
-	m.report = pctx.OpReporter()
-	m.lateDropped = &p.lateModelCalls
-	return m
+	return *p.static
 }
 
 // dialectFor maps the request path to the bifrost provider the engine parses the body as, and
@@ -1631,11 +1596,9 @@ func (p *ContextGuru) incomingModel(pctx *pipeline.Context, provider bschemas.Mo
 			SentinelValue:      p.sentinel,
 			HTTPClient:         modelHTTPClient(p.modelTO, p.localInstall),
 		}),
-		maxTokens:   p.modelMax,
-		model:       model,
-		host:        pctx.Host,
-		report:      pctx.OpReporter(),
-		lateDropped: &p.lateModelCalls,
+		maxTokens: p.modelMax,
+		model:     model,
+		host:      pctx.Host,
 	}
 }
 

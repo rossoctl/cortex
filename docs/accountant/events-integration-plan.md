@@ -166,11 +166,14 @@ sub-group (and `ConfigJSON`) comes from the context-guru engine, and a nil `CG` 
 - [x] `acct.ops[].applied_call`: `core/plugins/contextguru` computes `accrec.AppliedCalls` and
       stashes it (`accounting.SetAppliedCalls`), and `inferenceparser` reads it into
       `HostFacts.Ops.AppliedCalls`.
-- [ ] `acct.ops[].call` (`accrec.CallOps`) and `accountant.call` for late calls (`accrec.LateCall`).
-      Blocked. Cortex books a model call at its transport (`cgModel.spend`, `meteredDispatcher`),
-      and the transport does not know the call's id or reason. So an op cannot be joined to its
-      `components.ModelCall`, and a call that context-guru reports as late can already be an
-      inline spend in Cortex. The #2585 billed-elsewhere callback stays until this is solved.
+- [x] One booking path (`core/plugins/contextguru/callbooking.go`). Cortex's own model (`cgModel`)
+      writes each call to the cheapmodel sink (`cheapmodel.BeginCall`, `Call.End`), and the plugin
+      books every engine call from `Report.Calls`:
+      - inline calls: `accrec.CallOps` spend ops before Compute, and `HostFacts.Ops.Calls`;
+      - late calls: a detached spend (`accounting.Host.LateOps`) and one `accountant.call`
+        (`accrec.LateCalls`), at the OnFinish of the request that took the call's record.
+      The transport no longer books a `cheapmodel.complete` or `keepalive.ping` call
+      (`meteredDispatcher`), and the #2585 billed-elsewhere callback is gone.
 
 ## Suggested PR split
 

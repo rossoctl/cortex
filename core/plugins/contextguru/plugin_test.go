@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/rossoctl/context-guru/cheapmodel"
 	"io"
 	"log/slog"
 	"net/http"
@@ -727,29 +728,34 @@ func TestPlugin_SetsThread(t *testing.T) {
 	}
 }
 
-// cgModel.Complete reports its own in-request model call as a KindSpend op: Input is PromptTokens
-// minus the cached part, CacheRead is the cached part, Output is CompletionTokens. The op carries
-// no ChangeID (it is not a replayed change) and Detached is false (it finished before the request
-// it served was answered).
-// A call the server answered is reported even when its cost is not known: a zero CallUsage, which
-// the accountant keeps as missing rather than zero. A call that may never have been sent is not
-// reported. Off-spec usage never gives a negative Input.
-func TestCgModel_SpendOpEdgeCases(t *testing.T) {
+// cgModel.Complete books nothing itself (one booking path, context-guru#1844). It writes each round
+// trip to the call's cheapmodel sink: Fresh is prompt_tokens minus the cached part, CacheRead the
+// cached part, Output completion_tokens; the status and the error class on every path. The engine
+// reads that record into Report.Calls, and the plugin books the call from there (callbooking.go).
+// Off-spec usage never gives a negative Fresh.
+func TestCgModel_WritesTheCallToTheSink(t *testing.T) {
 	cases := []struct {
-		name    string
-		status  int
-		body    string
-		down    bool
-		wantOps int
-		want    accountant.CallUsage
+		name            string
+		status          int
+		body            string
+		down            bool
+		wantIn, wantOut int64
+		wantRead        int64
+		wantStatus      int
+		wantFailure     bool
+		wantErrClass    string
 	}{
-		{name: "no usage block", status: 200, body: `{"choices":[{"message":{"content":"ok"}}]}`, wantOps: 1},
+		{name: "usage", status: 200,
+			body:   `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}`,
+			wantIn: 60, wantOut: 20, wantRead: 40, wantStatus: 200},
+		{name: "no usage block", status: 200, body: `{"choices":[{"message":{"content":"ok"}}]}`, wantStatus: 200},
 		{name: "cached above prompt", status: 200,
-			body:    `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":30}}}`,
-			wantOps: 1, want: accountant.CallUsage{Usage: accountant.Usage{Input: 0, CacheRead: 10}, Output: 5}},
-		{name: "HTTP error", status: 500, body: `oops`, wantOps: 1},
-		{name: "undecodable body", status: 200, body: `{`, wantOps: 1},
-		{name: "server unreachable", down: true, wantOps: 0},
+			body:   `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":30}}}`,
+			wantIn: 0, wantOut: 5, wantRead: 10, wantStatus: 200},
+		{name: "HTTP 400 prompt too long", status: 400,
+			body:       `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}`,
+			wantStatus: 400, wantErrClass: "prompt_too_long"},
+		{name: "server unreachable", down: true, wantFailure: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -764,79 +770,35 @@ func TestCgModel_SpendOpEdgeCases(t *testing.T) {
 				defer srv.Close()
 			}
 			pctx := inferencePctx("/v1/chat/completions", nil)
-			pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
 			m := cgModel{
-				c:      llmclient.New(llmclient.Options{Endpoint: url, Model: "cheap-model"}),
-				model:  "cheap-model",
-				host:   "cheap-llm.svc",
-				report: pctx.OpReporter(),
+				c:     llmclient.New(llmclient.Options{Endpoint: url, Model: "cheap-model"}),
+				model: "cheap-model",
+				host:  "cheap-llm.svc",
 			}
-			pctx.ClearCurrentPlugin()
-			_, _ = m.Complete(context.Background(), "summarize this")
-			ops := pctx.ReportedOps()
-			if len(ops) != tc.wantOps {
-				t.Fatalf("ops = %+v, want %d", ops, tc.wantOps)
+			ctx, sink := cheapmodel.WithCallSink(context.Background())
+			_, _ = m.Complete(ctx, "summarize this")
+			if ops := pctx.ReportedOps(); len(ops) != 0 {
+				t.Fatalf("Complete reported ops %+v, want none: the engine's record books the call", ops)
 			}
-			if tc.wantOps == 1 && ops[0].Call.Usage != tc.want {
-				t.Errorf("Call.Usage = %+v, want %+v", ops[0].Call.Usage, tc.want)
+			_, in, out := sink.Totals()
+			_, read := sink.CacheTotals()
+			if in != tc.wantIn || out != tc.wantOut || read != tc.wantRead {
+				t.Errorf("sink usage = in %d out %d read %d, want %d/%d/%d", in, out, read, tc.wantIn, tc.wantOut, tc.wantRead)
+			}
+			r := sink.Result()
+			if r.Status != tc.wantStatus {
+				t.Errorf("sink status = %d, want %d", r.Status, tc.wantStatus)
+			}
+			if (r.Failure != "") != tc.wantFailure {
+				t.Errorf("sink failure = %q, want failure %v", r.Failure, tc.wantFailure)
+			}
+			if r.Error.Class != tc.wantErrClass {
+				t.Errorf("sink error class = %q, want %q", r.Error.Class, tc.wantErrClass)
+			}
+			if sink.Start().IsZero() {
+				t.Error("sink start is zero: BeginCall did not run")
 			}
 		})
-	}
-}
-
-func TestPlugin_ModelCallIsSpendOp(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}],`+
-			`"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}`)
-	}))
-	defer srv.Close()
-
-	pctx := inferencePctx("/v1/chat/completions", nil)
-	pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
-	defer pctx.ClearCurrentPlugin()
-
-	m := cgModel{
-		c:         llmclient.New(llmclient.Options{Endpoint: srv.URL, Model: "cheap-model"}),
-		maxTokens: 100,
-		model:     "cheap-model",
-		host:      "cheap-llm.svc",
-		report:    pctx.OpReporter(),
-	}
-	if _, err := m.Complete(context.Background(), "summarize this"); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-
-	ops := pctx.ReportedOps()
-	if len(ops) != 1 {
-		t.Fatalf("expected exactly one reported op, got %d: %+v", len(ops), ops)
-	}
-	op := ops[0]
-	if op.Kind != accountant.KindSpend {
-		t.Fatalf("op.Kind = %v, want KindSpend", op.Kind)
-	}
-	if op.Call == nil {
-		t.Fatal("op.Call is nil")
-	}
-	if op.Call.Model != "cheap-model" {
-		t.Errorf("Call.Model = %q, want %q", op.Call.Model, "cheap-model")
-	}
-	if op.Call.Usage.Input != 60 {
-		t.Errorf("Call.Usage.Input = %d, want 60", op.Call.Usage.Input)
-	}
-	if op.Call.Usage.CacheRead != 40 {
-		t.Errorf("Call.Usage.CacheRead = %d, want 40", op.Call.Usage.CacheRead)
-	}
-	if op.Call.Usage.Output != 20 {
-		t.Errorf("Call.Usage.Output = %d, want 20", op.Call.Usage.Output)
-	}
-	if op.ChangeID != "" {
-		t.Errorf("ChangeID = %q, want empty", op.ChangeID)
-	}
-	if op.Call.Detached {
-		t.Error("Detached = true, want false")
-	}
-	if op.Operator != "context-guru" {
-		t.Errorf("Operator = %q, want %q", op.Operator, "context-guru")
 	}
 }
 
@@ -883,30 +845,26 @@ func TestCgModel_ConcurrentCompleteOnOneRequest(t *testing.T) {
 	pctx := inferencePctx("/v1/chat/completions", nil)
 	pctx.SetCurrentPlugin("context-guru", pipeline.InvocationPhaseRequest)
 	m := p.staticModelFor(pctx)
+	ctx, sink := cheapmodel.WithCallSink(context.Background())
 	const n = 8
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := m.Complete(context.Background(), "summarize"); err != nil {
+			if _, err := m.Complete(ctx, "summarize"); err != nil {
 				t.Errorf("Complete: %v", err)
 			}
 		}()
 	}
-	// The request goroutine keeps dispatching meanwhile: another plugin's stamp must not leak in.
-	pctx.ClearCurrentPlugin()
-	pctx.SetCurrentPlugin("someone-else", pipeline.InvocationPhaseRequest)
 	wg.Wait()
 	pctx.ClearCurrentPlugin()
-	ops := pctx.ReportedOps()
-	if len(ops) != n {
-		t.Fatalf("ops = %d, want %d", len(ops), n)
+	// Every call reached the sink once, and none was reported as an op (one booking path).
+	if calls, _, _ := sink.Totals(); calls != n {
+		t.Fatalf("sink calls = %d, want %d", calls, n)
 	}
-	for _, op := range ops {
-		if op.Operator != "context-guru" || op.DryRun {
-			t.Errorf("op = {Operator:%q DryRun:%v}, want {context-guru false}", op.Operator, op.DryRun)
-		}
+	if ops := pctx.ReportedOps(); len(ops) != 0 {
+		t.Fatalf("ops = %d, want 0", len(ops))
 	}
 }
 
@@ -917,7 +875,7 @@ func TestCgModel_ConcurrentCompleteOnOneRequest(t *testing.T) {
 func TestCgModel_MaxConcurrentBoundsInFlightCalls(t *testing.T) {
 	const maxConc, n = 2, 6
 	release := make(chan struct{})
-	var inFlight, peak atomic.Int64
+	var inFlight, peak, completed atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		<-release
 		// Lower the count here, while the call is still inside Complete and so still holds its
@@ -967,7 +925,9 @@ func TestCgModel_MaxConcurrentBoundsInFlightCalls(t *testing.T) {
 			defer wg.Done()
 			if _, err := cm.Complete(context.Background(), "summarize"); err != nil {
 				t.Errorf("Complete: %v", err)
+				return
 			}
+			completed.Add(1)
 		}()
 	}
 	// Wait for the cap to actually bind before releasing: a genuinely bounded run reaches
@@ -980,39 +940,8 @@ func TestCgModel_MaxConcurrentBoundsInFlightCalls(t *testing.T) {
 	if got := peak.Load(); got > maxConc {
 		t.Fatalf("peak concurrent calls = %d, want at most %d (max_concurrent)", got, maxConc)
 	}
-	if ops := pctx.ReportedOps(); len(ops) != n {
-		t.Fatalf("ops = %d, want %d -- every call must still complete once released", len(ops), n)
-	}
-}
-
-// A model built while the plugin runs under on_error: observe reports its calls as DryRun and as
-// context-guru's, from what was captured at construction, not from whatever is dispatched when the
-// call returns: here the call returns while a later plugin, under enforce, is dispatched.
-func TestCgModel_OperatorAndDryRunCapturedAtConstruction(t *testing.T) {
-	srv := usageServer(t)
-	p := configured(t, `{"cheap_model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
-	release, called := make(chan struct{}), make(chan struct{})
-	grab := &modelGrabber{p: p, after: func(m cgcomponents.Model) {
-		go func() {
-			<-release
-			_, _ = m.Complete(context.Background(), "summarize")
-			close(called)
-		}()
-	}}
-	waiter := &waitPlugin{onReq: func() { close(release); <-called }}
-	pl, err := pipeline.New([]pipeline.Plugin{grab, waiter},
-		pipeline.WithPolicies(pipeline.ErrorPolicyObserve, pipeline.ErrorPolicyEnforce))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pctx := inferencePctx("/v1/chat/completions", nil)
-	pl.Run(context.Background(), pctx)
-	ops := pctx.ReportedOps()
-	if len(ops) != 1 {
-		t.Fatalf("ops = %+v, want 1", ops)
-	}
-	if ops[0].Operator != "context-guru" || !ops[0].DryRun {
-		t.Errorf("op = {Operator:%q DryRun:%v}, want {context-guru true}", ops[0].Operator, ops[0].DryRun)
+	if got := completed.Load(); got != n {
+		t.Fatalf("completed calls = %d, want %d -- every call must still complete once released", got, n)
 	}
 }
 
@@ -1026,42 +955,6 @@ func (w *waitPlugin) OnRequest(context.Context, *pipeline.Context) pipeline.Acti
 }
 func (w *waitPlugin) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
 	return pipeline.Action{Type: pipeline.Continue}
-}
-
-// A model call an engine detached from its request (summarize_async, cache_aware_async) can
-// return after Pipeline.Run handed the op list to the accountant. Its op is dropped and counted,
-// in the plugin's metrics and the pipeline's, and reading it races nothing. Run with -race.
-func TestCgModel_CompleteAfterRunIsDroppedAndCounted(t *testing.T) {
-	srv := usageServer(t)
-	p := configured(t, `{"cheap_model":{"base_url":"`+srv.URL+`","model":"cheap-model"}}`)
-	grab := &modelGrabber{p: p}
-	pl, err := pipeline.New([]pipeline.Plugin{grab})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pctx := inferencePctx("/v1/chat/completions", nil)
-	pl.Run(context.Background(), pctx)
-	if grab.m == nil {
-		t.Fatal("the plugin built no model")
-	}
-	before := pipeline.LateOpsDropped()
-	done := make(chan error)
-	go func() {
-		_, err := grab.m.Complete(context.Background(), "late")
-		done <- err
-	}()
-	if err := <-done; err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	if got := len(pctx.ReportedOps()); got != 0 {
-		t.Errorf("ops = %d after a late call, want 0", got)
-	}
-	if got := pipeline.LateOpsDropped() - before; got != 1 {
-		t.Errorf("pipeline.LateOpsDropped grew by %d, want 1", got)
-	}
-	if got := metricValue(p.Metrics(), "late_model_calls_dropped"); got != 1 {
-		t.Errorf("late_model_calls_dropped = %v, want 1", got)
-	}
 }
 
 // modelGrabber builds context-guru's static model inside OnRequest, as OnRequest does, and keeps

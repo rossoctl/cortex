@@ -405,13 +405,13 @@ func (c *Client) CallRaw(ctx context.Context, req *ChatRequest) (*ChatResponse, 
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		buf, _ := io.ReadAll(io.LimitReader(httpResp.Body, errorBodyLimit))
-		return nil, respondedError{fmt.Errorf("llmclient: HTTP %d: %s",
-			httpResp.StatusCode, strings.TrimSpace(string(buf)))}
+		return nil, respondedError{error: fmt.Errorf("llmclient: HTTP %d: %s",
+			httpResp.StatusCode, strings.TrimSpace(string(buf))), status: httpResp.StatusCode, body: buf}
 	}
 
 	var cr ChatResponse
 	if err := json.NewDecoder(io.LimitReader(httpResp.Body, responseBodyLimit)).Decode(&cr); err != nil {
-		return nil, respondedError{fmt.Errorf("llmclient: decode response: %w", err)}
+		return nil, respondedError{error: fmt.Errorf("llmclient: decode response: %w", err), status: httpResp.StatusCode}
 	}
 	return &cr, nil
 }
@@ -421,8 +421,25 @@ func (c *Client) CallRaw(ctx context.Context, req *ChatRequest) (*ChatResponse, 
 // been billed. Other errors may come before anything was sent.
 var ErrResponded = errors.New("llmclient: the server responded")
 
-// respondedError marks an error as ErrResponded and keeps its message unchanged.
-type respondedError struct{ error }
+// respondedError marks an error as ErrResponded and keeps its message unchanged. status and body are
+// the answer's status and its error body (bounded at errorBodyLimit; nil for a body that did not
+// decode), for ResponseOf.
+type respondedError struct {
+	error
+	status int
+	body   []byte
+}
+
+// ResponseOf gives the status and the error body of a CallRaw error that came after the server
+// answered (ErrResponded). ok is false for any other error. A caller keeps only metadata of the
+// body (a provider error class), never its text.
+func ResponseOf(err error) (status int, body []byte, ok bool) {
+	var re respondedError
+	if errors.As(err, &re) {
+		return re.status, re.body, true
+	}
+	return 0, nil, false
+}
 
 func (e respondedError) Unwrap() error        { return e.error }
 func (e respondedError) Is(target error) bool { return target == ErrResponded }
