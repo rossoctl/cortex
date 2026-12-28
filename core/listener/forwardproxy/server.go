@@ -516,6 +516,8 @@ func (s *Server) serveOutbound(w http.ResponseWriter, r *http.Request, tl *tunne
 	if s.Hop != nil {
 		stripHopHeaders(r.Header)
 	}
+	// Before the pipeline's copy of the headers is taken: see stripConnectionNamed.
+	stripConnectionNamed(r.Header)
 	pctx := &pipeline.Context{
 		Direction: pipeline.Outbound,
 		Method:    r.Method,
@@ -1374,6 +1376,27 @@ func copyResponseHeaders(w http.ResponseWriter, resp *http.Response) {
 		}
 		for _, value := range values {
 			w.Header().Add(key, value)
+		}
+	}
+}
+
+// stripConnectionNamed removes from h the headers that its Connection header names. A
+// client marks a header as its own hop's by naming it there (RFC 9110 §7.6.1), so it is
+// for the proxy and not the origin. stripForUpstream removes Connection itself, so a
+// named header that went on would reach the origin with nothing to say it was not meant
+// for it. copyResponseHeaders does the same for a response.
+//
+// It runs where the request enters, before the pipeline copies the headers, and not
+// beside stripForUpstream after the pipeline. Run there, a client's "Connection:
+// Authorization" would delete the token a plugin injected: httputil.ReverseProxy's
+// Director has that flaw, which is why Go 1.20 added Rewrite. The standard hop-by-hop
+// headers are left for stripForUpstream, which removes them anyway. Upgrade, which
+// "Connection: Upgrade" names on every WebSocket handshake, must survive until then:
+// the WebSocket checks and the Upgrade marker read it.
+func stripConnectionNamed(h http.Header) {
+	for _, name := range headerlist.Elements(h, "Connection") {
+		if k := http.CanonicalHeaderKey(name); !hopByHopHeaders[k] {
+			h.Del(k)
 		}
 	}
 }
