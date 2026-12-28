@@ -11,8 +11,10 @@ import (
 // (accountant docs/events/events.md §10.1). This is the one Cortex-side table; the rule from a
 // failure and a status to resp.error_kind is the accountant's.
 //
-// A kind with no generic class goes to the closest generic value, or to FailureNone when the
-// status alone says what happened. Each row says why.
+// A kind with no generic class goes to the closest generic value, or to failureOther. FailureNone
+// is only for a forwarded request whose status the upstream gave: events.ErrorKind reads a status of
+// 400 or more with FailureNone as upstream_error (accountant cortex-wiring.md W6.9, events.md §10.1
+// rule 4). So a status that Cortex writes itself never maps to FailureNone. Each row says why.
 var failureByKind = map[string]events.Failure{
 	// The transport kinds of pipeline.TransportError and pipeline.ExchangeFailure. They have the
 	// same spelling as the accountant's values.
@@ -28,8 +30,9 @@ var failureByKind = map[string]events.Failure{
 	// bodyread: the client's request body could not be read. Cortex failed the request at its own
 	// read, as for proxy_error.
 	"request_unreadable": events.FailureProxy,
-	// The upstream answered with an error status (a WebSocket turn's error event). That status is
-	// resp.status, so it is not a failure of the exchange: 429 and 529 still get their kind.
+	// The upstream answered with an error status (a WebSocket turn's error event). The upstream gave
+	// the status, so FailureNone is right: 429 is rate_limited, 529 overloaded, other 4xx/5xx
+	// upstream_error.
 	"backend_error": events.FailureNone,
 	// A guardrail block and a plugin's refusal (pipeline.DeriveError, sessionevent.Deny).
 	"blocked": events.FailureDenied,
@@ -37,9 +40,10 @@ var failureByKind = map[string]events.Failure{
 
 	// pipeline.ErrorKind* (model/session.go).
 	//
-	// upgrade_declined: Cortex answers a WebSocket upgrade with 426 so the client uses HTTPS. Not a
-	// failure (usage does not count it), and the 426 status says it.
-	pipeline.ErrorKindUpgradeDeclined: events.FailureNone,
+	// upgrade_declined: Cortex writes the 426 itself, so the client uses HTTPS. It is not an
+	// upstream error, not a failure of Cortex (proxy_error), and not a gate's refusal (denied): the
+	// client is told to retry another way. No generic class fits, so it is "other".
+	pipeline.ErrorKindUpgradeDeclined: failureOther,
 	// turn_interrupted: the client closed the WebSocket before the turn ended (Codex's Esc). That is
 	// client_canceled: "the client left before the response ended".
 	pipeline.ErrorKindTurnInterrupted: events.FailureClientCanceled,
@@ -69,23 +73,34 @@ var failureByKind = map[string]events.Failure{
 //  1. A request the pipeline denied (pctx.Outcome FinalAction deny) is FailureDenied. The gate is
 //     the plugins entry with action deny (events.md §6.9.4).
 //  2. Else the listener's explicit failure (pctx.Failure), through failureByKind.
-//  3. A kind that is not in the table goes through as it is. events.ErrorKind makes it "other" (E1),
-//     so a new kind shows up and is not lost.
-//  4. No explicit failure is FailureNone: the status alone decides (429 rate_limited, 529
-//     overloaded, else absent).
+//  3. A kind that is not in the table is failureOther. It is not passed through: a plugin's
+//     Violation.Code can be the kind (forwardproxy's response-binding refusal), and a code that
+//     happens to be an accountant value, such as rate_limited, must not become that kind.
+//  4. No explicit failure on a request that was not forwarded, with an error status, is
+//     failureOther: Cortex wrote that status itself, so it is not upstream_error.
+//  5. Else FailureNone: the upstream's status decides (429 rate_limited, 529 overloaded, other
+//     4xx/5xx upstream_error, else absent).
 func failureOf(pctx *pipeline.Context) events.Failure {
 	if o := pctx.Outcome(); o != nil && o.FinalAction == pipeline.OutcomeDeny {
 		return events.FailureDenied
 	}
 	fail := pctx.Failure()
-	if fail == nil || fail.Kind == "" {
-		return events.FailureNone
+	if fail != nil && fail.Kind != "" {
+		if f, ok := failureByKind[fail.Kind]; ok {
+			return f
+		}
+		return failureOther
 	}
-	if f, ok := failureByKind[fail.Kind]; ok {
-		return f
+	if pctx.UpstreamSentAt.IsZero() && pctx.StatusCode >= 400 {
+		return failureOther
 	}
-	return events.Failure(fail.Kind)
+	return events.FailureNone
 }
+
+// failureOther is resp.error_kind "other" (events.md §6.6): a failure with no generic class. The
+// accountant has no constant for it; a value outside its list is sent as "other" (E1), and this is
+// that value spelled out.
+const failureOther events.Failure = "other"
 
 // providerErrorFacts is resp.error.* (events.md §6.6.2) for an upstream 4xx: the provider's error
 // type, a fixed class and the numbers of the message, read from the error body by the accountant's

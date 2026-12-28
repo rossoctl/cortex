@@ -862,7 +862,8 @@ func (c *Context) setRejectingPlugin(name string) {
 //
 // A LISTENER'S STATEMENT, made where it records the response row, before RunFinish. The response
 // row needs a session store, but a Finisher reads this with or without one: inference-parser maps
-// it to the accountant.request event's resp.error_kind (events_emit.go).
+// it to the accountant.request event's resp.error_kind (events_emit.go). A request that failed
+// before any response pass gets no event yet: see rossoctl/cortex#2599.
 func (c *Context) SetFailure(fail *EventError) { c.failure = fail }
 
 // Failure is the explicit failure the listener reported with SetFailure, or nil. It is not

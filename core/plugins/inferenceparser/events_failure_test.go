@@ -29,11 +29,11 @@ func TestFailureOf_Table(t *testing.T) {
 		{"client_canceled", pipeline.StatusClientClosedRequest, "client_canceled"},
 		{"proxy_error", http.StatusBadGateway, "proxy_error"},
 		{"request_unreadable", http.StatusBadRequest, "proxy_error"},
-		{"backend_error", http.StatusInternalServerError, ""},
+		{"backend_error", http.StatusInternalServerError, "upstream_error"},
 		{"backend_error", http.StatusTooManyRequests, "rate_limited"},
 		{"blocked", http.StatusForbidden, "denied"},
 		{"policy", http.StatusForbidden, "denied"},
-		{pipeline.ErrorKindUpgradeDeclined, http.StatusUpgradeRequired, ""},
+		{pipeline.ErrorKindUpgradeDeclined, http.StatusUpgradeRequired, "other"},
 		{pipeline.ErrorKindTurnInterrupted, http.StatusOK, "client_canceled"},
 		{pipeline.ErrorKindDestinationPrivate, http.StatusForbidden, "denied"},
 		{pipeline.ErrorKindGatewayUnavailable, http.StatusServiceUnavailable, "upstream_error"},
@@ -42,8 +42,11 @@ func TestFailureOf_Table(t *testing.T) {
 		{pipeline.ErrorKindNotTLS, http.StatusOK, "denied"},
 		{"tls_handshake", http.StatusOK, "proxy_error"},
 		{"dial_failed", http.StatusBadGateway, "upstream_error"},
-		// A kind the table does not know goes through as it is, and ErrorKind makes it "other" (E1).
+		// A kind the table does not know is "other".
 		{"some_new_kind", http.StatusBadGateway, "other"},
+		// A plugin's Violation.Code that happens to be an accountant value is still "other".
+		{"rate_limited", http.StatusForbidden, "other"},
+		{"overloaded", http.StatusForbidden, "other"},
 	}
 	for _, c := range cases {
 		t.Run(c.kind, func(t *testing.T) {
@@ -63,6 +66,7 @@ func TestFailureByKind_ValuesAreGeneric(t *testing.T) {
 		events.FailureNone: true, events.FailureUpstreamTimeout: true, events.FailureUpstreamRefused: true,
 		events.FailureUpstreamDNS: true, events.FailureUpstreamTLS: true, events.FailureUpstream: true,
 		events.FailureClientCanceled: true, events.FailureProxy: true, events.FailureDenied: true,
+		failureOther: true,
 	}
 	for kind, f := range failureByKind {
 		if !known[f] {
@@ -73,7 +77,7 @@ func TestFailureByKind_ValuesAreGeneric(t *testing.T) {
 
 // No explicit failure is FailureNone: the status alone decides.
 func TestFailureOf_NoFailure(t *testing.T) {
-	pctx := &pipeline.Context{}
+	pctx := &pipeline.Context{UpstreamSentAt: time.Now(), StatusCode: http.StatusBadRequest}
 	if got := failureOf(pctx); got != events.FailureNone {
 		t.Errorf("failureOf = %q, want FailureNone", got)
 	}
@@ -81,6 +85,19 @@ func TestFailureOf_NoFailure(t *testing.T) {
 	pctx.SetFailure(nil) // a resent request's attempt with no failure clears the one before
 	if got := failureOf(pctx); got != events.FailureNone {
 		t.Errorf("failureOf after SetFailure(nil) = %q, want FailureNone", got)
+	}
+}
+
+// An error status that Cortex wrote itself (the request was not forwarded) with no reported kind
+// is "other", not upstream_error.
+func TestFailureOf_ErrorStatusNotForwarded(t *testing.T) {
+	pctx := &pipeline.Context{StatusCode: http.StatusBadRequest}
+	if got := events.ErrorKind(pctx.StatusCode, failureOf(pctx)); got != "other" {
+		t.Errorf("error kind = %q, want other", got)
+	}
+	pctx.StatusCode = http.StatusOK
+	if got := failureOf(pctx); got != events.FailureNone {
+		t.Errorf("failureOf on a 200 = %q, want FailureNone", got)
 	}
 }
 
@@ -168,13 +185,13 @@ func assertErrorAttrs(t *testing.T, got, want map[string]any) {
 	}
 }
 
-// An upstream 400 that says the prompt is too long gets the provider error class and its numbers.
-// resp.error_kind stays absent: the upstream answered, so the 400 in resp.status is the whole
-// transport fact (§10.1 rule 4). The message text is never sent.
+// An upstream 400 that says the prompt is too long is upstream_error (§10.1 rule 4), with the
+// provider error class and its numbers. The message text is never sent.
 func TestEmit_PromptTooLong400(t *testing.T) {
 	body := `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1,043,211 tokens > 1,000,000 maximum"}}`
 	got := emitFailureEvent(t, http.StatusBadRequest, body, nil)
 	assertErrorAttrs(t, got, map[string]any{
+		"resp.error_kind":          "upstream_error",
 		"resp.error.provider_type": "invalid_request_error",
 		"resp.error.class":         "prompt_too_long",
 		"resp.error.prompt_tokens": int64(1043211),
@@ -214,8 +231,15 @@ func TestEmit_OKHasNoError(t *testing.T) {
 	assertErrorAttrs(t, got, map[string]any{})
 }
 
-// A 400 body that is not a provider error document gives no class, and no field at all.
+// A 400 body that is not a provider error document gives no class. The kind is upstream_error.
 func TestEmit_Unclassified400(t *testing.T) {
 	got := emitFailureEvent(t, http.StatusBadRequest, `not json`, nil)
-	assertErrorAttrs(t, got, map[string]any{})
+	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "upstream_error"})
+}
+
+// An upstream 500 is upstream_error. The classifier reads 4xx only, so it has no class.
+func TestEmit_Upstream500(t *testing.T) {
+	body := `{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`
+	got := emitFailureEvent(t, http.StatusInternalServerError, body, nil)
+	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "upstream_error"})
 }
