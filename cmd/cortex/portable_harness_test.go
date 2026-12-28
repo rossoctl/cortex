@@ -637,9 +637,20 @@ func startPortableForTest(t *testing.T, bin, dir, home string, base int, extra .
 		case base != 0 || cmd.ProcessState.ExitCode() != exitPortInUse:
 			t.Fatalf("the proxy exited before it was ready (%v):\n%s", cmd.ProcessState, log.String())
 		case try == 2:
-			t.Skip("another process took a port of the default portable block, twice")
+			t.Skipf("another process took a port of the default portable block, twice: %s", portInUseLine(log.String()))
 		}
 	}
+}
+
+// portInUseLine is the line of the proxy's log that names the address another process holds,
+// and the process when the proxy could tell.
+func portInUseLine(log string) string {
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, "already in use") {
+			return strings.TrimSpace(l)
+		}
+	}
+	return "the proxy logged no line about it"
 }
 
 // startPortableOnce is one start for startPortableForTest: ready is false when the proxy exited
