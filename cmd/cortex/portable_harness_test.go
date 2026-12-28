@@ -623,7 +623,39 @@ func TestPortableNamed_ALinkRefusesToUpdateItself(t *testing.T) {
 
 // startPortableForTest starts `cortex --portable --yes` in dir, on base (0 is the default
 // block), with a decoy $HOME, and returns once it is serving. Stopped at cleanup.
+//
+// On the default block it starts once more when another process took a port, and then skips:
+// the block is shared with the rest of the machine, and the one test that uses it checks finding
+// the Cortex there, not listening, which other tests cover.
 func startPortableForTest(t *testing.T, bin, dir, home string, base int, extra ...string) *lockedBuffer {
+	t.Helper()
+	for try := 1; ; try++ {
+		log, cmd, ready := startPortableOnce(t, bin, dir, home, base, extra...)
+		switch {
+		case ready:
+			return log
+		case base != 0 || cmd.ProcessState.ExitCode() != exitPortInUse:
+			t.Fatalf("the proxy exited before it was ready (%v):\n%s", cmd.ProcessState, log.String())
+		case try == 2:
+			t.Skipf("another process took a port of the default portable block, twice: %s", portInUseLine(log.String()))
+		}
+	}
+}
+
+// portInUseLine is the line of the proxy's log that names the address another process holds,
+// and the process when the proxy could tell.
+func portInUseLine(log string) string {
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, "already in use") {
+			return strings.TrimSpace(l)
+		}
+	}
+	return "the proxy logged no line about it"
+}
+
+// startPortableOnce is one start for startPortableForTest: ready is false when the proxy exited
+// before serving.
+func startPortableOnce(t *testing.T, bin, dir, home string, base int, extra ...string) (*lockedBuffer, *exec.Cmd, bool) {
 	t.Helper()
 	args := append([]string{"--portable", "--yes"}, extra...)
 	if base != 0 {
@@ -652,12 +684,12 @@ func startPortableForTest(t *testing.T, bin, dir, home string, base int, extra .
 	for {
 		out, grew := log.snapshot()
 		if strings.Contains(out, "health server listening") {
-			return log
+			return log, cmd, true
 		}
 		select {
 		case <-grew:
 		case <-exited:
-			t.Fatalf("the proxy exited before it was ready (%v):\n%s", cmd.ProcessState, log.String())
+			return log, cmd, false
 		}
 	}
 }
@@ -818,6 +850,9 @@ func TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock(t *testing.T) 
 	if runtime.GOOS == "windows" {
 		t.Skip("uses /bin/sh")
 	}
+	bin := buildCortexForTest(t)
+	// Checked after the build, just before the proxy starts, to leave another process less
+	// time to take the block.
 	def := portable.DefaultPorts()
 	for i := 0; i < portable.PortBlockSize; i++ {
 		ln, err := net.Listen("tcp", portable.Addr(def.Base+i))
@@ -826,7 +861,6 @@ func TestPortable_AnotherDirectoryFindsTheCortexOnTheDefaultBlock(t *testing.T) 
 		}
 		_ = ln.Close()
 	}
-	bin := buildCortexForTest(t)
 	run := t.TempDir()
 	a, b, tmp, home := filepath.Join(run, "a"), filepath.Join(run, "b"), filepath.Join(run, "tmp"), filepath.Join(run, "home")
 	for _, d := range []string{a, b, tmp, home} {
