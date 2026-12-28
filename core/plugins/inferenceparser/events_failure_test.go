@@ -3,13 +3,13 @@ package inferenceparser
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting"
-	"github.com/rossoctl/cortex/core/cost/settle"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -132,9 +132,22 @@ func TestFailureOf_DeniedOutcome(t *testing.T) {
 	}
 }
 
-// emitFailureEvent drives one request through accountant and OnFinish, as the listener would after
-// it set status, body and failure, and gives the one record the Emitter got.
-func emitFailureEvent(t *testing.T, status int, body string, fail *pipeline.EventError) map[string]any {
+// exchange is one request as a listener drives it through the real pipeline. A buffered answer
+// has a status and a body. A broken stream has frames, and then the cut: the listener marks the
+// response delivered, resets StatusCode to 0 (forwardproxy's classifyBrokenStream) and sends the
+// terminal frame. fail is what the listener gives the response row, set before RunFinish.
+type exchange struct {
+	status int
+	body   string
+	frames []string // non-nil: a stream that broke after these frames
+	fail   *pipeline.EventError
+}
+
+// emitFailureEvent drives ex through pipeline.Run, the response pass and RunFinish, as a listener
+// does, and gives the error attributes of the one accountant.request record. Nothing calls
+// p.accountant directly, and no usage is made up: the event is owed only if the response pass
+// says so. Only the accounting host is a fake (eventFactsAcct).
+func emitFailureEvent(t *testing.T, ex exchange) map[string]any {
 	t.Helper()
 	emitter, logger := testEventsEmitter(t)
 	p := NewInferenceParser()
@@ -143,16 +156,41 @@ func emitFailureEvent(t *testing.T, status int, body string, fail *pipeline.Even
 		computed: true,
 	}
 	p.events = emitter
-	now := time.Now()
-	pctx := &pipeline.Context{
-		Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: status,
-		StartedAt: now, UpstreamSentAt: now, ResponseBody: []byte(body),
+	pipe, err := pipeline.New([]pipeline.Plugin{p})
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
 	}
-	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
-	pctx.SetFailure(fail)
+	ctx := context.Background()
+	stream := ex.frames != nil
+	req := `{"model":"claude-sonnet-4-5","max_tokens":100,"stream":` + strconv.FormatBool(stream) +
+		`,"messages":[{"role":"user","content":"hi"}]}`
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: http.MethodPost, Host: "api.anthropic.com", Path: "/v1/messages",
+		Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(req), StartedAt: time.Now(),
+	}
+	pipe.Run(ctx, pctx)
+	if pctx.Extensions.Inference == nil {
+		t.Fatal("inference-parser did not claim the request")
+	}
+	pctx.UpstreamSentAt = time.Now()
+	pctx.ResponseHeadersAt = time.Now()
+	pctx.StatusCode = ex.status
+	if stream {
+		pctx.ResponseHeaders = http.Header{"Content-Type": {"text/event-stream"}}
+		for _, f := range ex.frames {
+			pipe.RunResponseFrame(ctx, pctx, []byte(f), false)
+		}
+		pctx.MarkResponseDelivered()
+		pctx.StatusCode = 0
+		pipe.RunResponseFrame(ctx, pctx, nil, true)
+	} else {
+		pctx.ResponseHeaders = http.Header{"Content-Type": {"application/json"}}
+		pctx.ResponseBody = []byte(ex.body)
+		pipe.RunResponseFrame(ctx, pctx, pctx.ResponseBody, true)
+	}
+	pctx.SetFailure(ex.fail)
+	pipe.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
 
-	p.accountant(pctx, settle.Settled{})
-	p.OnFinish(context.Background(), pctx)
 	if len(logger.records) != 1 {
 		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
 	}
@@ -168,7 +206,18 @@ func emitFailureEvent(t *testing.T, status int, body string, fail *pipeline.Even
 			got[key] = int64Attr(rec, key)
 		}
 	}
+	if hasAttr(rec, "tokens.input") {
+		got["tokens.input"] = int64Attr(rec, "tokens.input")
+	}
 	return got
+}
+
+// streamFrames is the start of an Anthropic stream with no usage yet: the stream breaks before
+// message_delta, so the event has no tokens.
+var streamFrames = []string{
+	`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[]}}`,
+	`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+	`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}`,
 }
 
 func assertErrorAttrs(t *testing.T, got, want map[string]any) {
@@ -189,7 +238,7 @@ func assertErrorAttrs(t *testing.T, got, want map[string]any) {
 // provider error class and its numbers. The message text is never sent.
 func TestEmit_PromptTooLong400(t *testing.T) {
 	body := `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1,043,211 tokens > 1,000,000 maximum"}}`
-	got := emitFailureEvent(t, http.StatusBadRequest, body, nil)
+	got := emitFailureEvent(t, exchange{status: http.StatusBadRequest, body: body})
 	assertErrorAttrs(t, got, map[string]any{
 		"resp.error_kind":          "upstream_error",
 		"resp.error.provider_type": "invalid_request_error",
@@ -202,44 +251,75 @@ func TestEmit_PromptTooLong400(t *testing.T) {
 // An upstream 429 is rate_limited, and keeps the provider's error type.
 func TestEmit_RateLimited429(t *testing.T) {
 	body := `{"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}`
-	got := emitFailureEvent(t, http.StatusTooManyRequests, body, nil)
+	got := emitFailureEvent(t, exchange{status: http.StatusTooManyRequests, body: body})
 	assertErrorAttrs(t, got, map[string]any{
 		"resp.error_kind":          "rate_limited",
 		"resp.error.provider_type": "rate_limit_error",
 	})
 }
 
-// A timed-out upstream call is upstream_timeout. The 502 body is Cortex's own, so no class.
-func TestEmit_UpstreamTimeout(t *testing.T) {
+// A stream that timed out after the response began is upstream_timeout. The upstream's 200 was
+// sent, so there is no error class. The stream broke before its usage, so there are no tokens.
+//
+// A timeout BEFORE the response (a failed client.Do) gets no event at all today: no response pass
+// runs, so no event is owed (rossoctl/cortex#2599). TestEmit_PreResponseFailureHasNoEvent pins that.
+func TestEmit_MidStreamTimeout(t *testing.T) {
 	_, fail := pipeline.ExchangeFailure(context.Background(), context.DeadlineExceeded)
-	got := emitFailureEvent(t, http.StatusBadGateway, `{"error":{"type":"invalid_request_error"}}`, fail)
+	got := emitFailureEvent(t, exchange{status: http.StatusOK, frames: streamFrames, fail: fail})
 	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "upstream_timeout"})
 }
 
-// A client that left is client_canceled.
-func TestEmit_ClientCanceled(t *testing.T) {
+// A client that left in the middle of the stream is client_canceled.
+func TestEmit_MidStreamClientCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	status, fail := pipeline.ExchangeFailure(ctx, context.Canceled)
-	got := emitFailureEvent(t, status, "", fail)
+	_, fail := pipeline.ExchangeFailure(ctx, context.Canceled)
+	got := emitFailureEvent(t, exchange{status: http.StatusOK, frames: streamFrames, fail: fail})
 	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "client_canceled"})
 }
 
-// A 200 has no error kind and no error class.
+// A failure before the response pass gets no accountant.request today (rossoctl/cortex#2599). The
+// forward proxy's client.Do timeout leaves StatusCode at 0 and runs no response pass. When #2599
+// lands, this test must change to expect one record with upstream_timeout.
+func TestEmit_PreResponseFailureHasNoEvent(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	p := NewInferenceParser()
+	p.acct = &eventFactsAcct{computed: true}
+	p.events = emitter
+	pipe, err := pipeline.New([]pipeline.Plugin{p})
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	ctx := context.Background()
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: http.MethodPost, Host: "api.anthropic.com", Path: "/v1/messages",
+		Headers: http.Header{"Content-Type": {"application/json"}},
+		Body:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`),
+	}
+	pipe.Run(ctx, pctx)
+	_, fail := pipeline.ExchangeFailure(ctx, context.DeadlineExceeded)
+	pctx.SetFailure(fail)
+	pipe.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
+	if n := len(logger.records); n != 0 {
+		t.Errorf("Emitter got %d records, want 0 until rossoctl/cortex#2599", n)
+	}
+}
+
+// A 200 has no error kind and no error class. Its tokens come from the parsed body, not a fake.
 func TestEmit_OKHasNoError(t *testing.T) {
-	got := emitFailureEvent(t, http.StatusOK, `{"type":"message","content":[]}`, nil)
-	assertErrorAttrs(t, got, map[string]any{})
+	got := emitFailureEvent(t, exchange{status: http.StatusOK, body: `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":1}}`})
+	assertErrorAttrs(t, got, map[string]any{"tokens.input": int64(5)})
 }
 
 // A 400 body that is not a provider error document gives no class. The kind is upstream_error.
 func TestEmit_Unclassified400(t *testing.T) {
-	got := emitFailureEvent(t, http.StatusBadRequest, `not json`, nil)
+	got := emitFailureEvent(t, exchange{status: http.StatusBadRequest, body: `not json`})
 	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "upstream_error"})
 }
 
 // An upstream 500 is upstream_error. The classifier reads 4xx only, so it has no class.
 func TestEmit_Upstream500(t *testing.T) {
 	body := `{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`
-	got := emitFailureEvent(t, http.StatusInternalServerError, body, nil)
+	got := emitFailureEvent(t, exchange{status: http.StatusInternalServerError, body: body})
 	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "upstream_error"})
 }

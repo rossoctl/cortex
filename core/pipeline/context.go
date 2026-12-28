@@ -862,8 +862,12 @@ func (c *Context) setRejectingPlugin(name string) {
 //
 // A LISTENER'S STATEMENT, made where it records the response row, before RunFinish. The response
 // row needs a session store, but a Finisher reads this with or without one: inference-parser maps
-// it to the accountant.request event's resp.error_kind (events_emit.go). A request that failed
-// before any response pass gets no event yet: see rossoctl/cortex#2599.
+// it to the accountant.request event's resp.error_kind (events_emit.go).
+//
+// Only a failure after inference-parser's response pass reaches that event today: a stream that
+// broke, or a WebSocket turn. A request that failed before any response pass (a failed client.Do,
+// a request-phase deny, a buffered body over the limit) owes no event, so this value is read by
+// no one there yet: see rossoctl/cortex#2599. Only the forward proxy sets it.
 func (c *Context) SetFailure(fail *EventError) { c.failure = fail }
 
 // Failure is the explicit failure the listener reported with SetFailure, or nil. It is not
