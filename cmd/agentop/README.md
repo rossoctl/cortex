@@ -595,6 +595,19 @@ the viewer is for, and the others are surfaces you visit and leave.
   status line's total counts the matches in closed blocks too. Its `k/N` form
   counts stops, and a closed block is one stop.
 
+  TIME is a time of day, so a session that spans days would show 13:44 on two
+  different days the same way. When the main timeline (the top-level rows and the
+  block headers) spans more than one day, a separator row such as
+  `── Tue Dec 8 ──` starts each day, with the year when it is not this one. The
+  search matches it, so `/Dec 8` jumps to the day. A session whose top-level rows
+  are on one day has none. A subagent block sits under the day its first row is
+  on. A tool row, or a row in an open block, can run past midnight under the day
+  its exchange or block started: those rows are not in the main timeline, so no
+  separator goes between them. Like the blocks, separators exist only while the
+  table is chronological. The cursor steps over them, and `g` lands on the first
+  row under the top one; a search can land on one, where `Enter` does nothing.
+  The detail view's section titles carry the date too.
+
   Live-updates while in view — if the cursor is on the last row, it
   auto-follows new events.
 
@@ -632,7 +645,8 @@ the viewer is for, and the others are surfaces you visit and leave.
   parentheses — `−` for a counted saving, `~` for a projected one.
 - **Detail**: one exchange in full, at the full width of the terminal: a
   REQUEST section, then a RESPONSE section, each the event as the proxy recorded
-  it, under a title that names its time and the plugins that acted on it. The
+  it, under a title that names its date and time (`Dec 8 13:44:11.82`) and the
+  plugins that acted on it. The
   line above the JSON names the section at the top of the screen, then the
   exchange's figures. `Tab` moves to the other section's title, and `Enter` folds
   the section or node at the cursor. The response leaves out the fields equal to
@@ -1750,7 +1764,9 @@ included. Its flags:
 `cortex report events` prints every event that the proxy holds for the session, not
 only the newest 2,000 that the viewer loads first. One row is one exchange. The tool rows
 of an exchange follow it. The rows of a subagent print together under its header row, as
-an open block does in the viewer.
+an open block does in the viewer. When the main timeline spans more than one day, a
+separator row such as `── Tue Dec 8 ──` starts each day, as in the viewer, because TIME has
+no date.
 
 The calls that a process made before it named its session are kept in a `pending:`
 bucket. The report prints the calls of each bucket linked into the session among the
@@ -1769,7 +1785,7 @@ while the report reads are not counted as left out. Its flags:
 - `--columns <list>`: the columns to print, comma-separated, in that order. The default
   is the default set of the viewer. `--columns list` names every column.
 - `--sort <column>[:asc|:desc]`: order the rows by that column, ascending by default.
-  The rows then print flat, with no header rows, and a tool row stays under its
+  The rows then print flat, with no header rows and no day separators, and a tool row stays under its
   exchange. Ties keep their arrival order. `#` is the arrival order, so you cannot sort
   on it.
 - `--no-tools`: print no tool rows. The report then does not ask for the timeline of the

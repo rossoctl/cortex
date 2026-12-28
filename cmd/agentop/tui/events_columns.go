@@ -507,6 +507,8 @@ const (
 	eventRowQuiet
 	// eventRowToolKey is a tool row whose DURATION is its exchange's sort key: bold DURATION.
 	eventRowToolKey
+	// eventRowDay is a day separator (events_days.go).
+	eventRowDay
 )
 
 // eventCellStyle is the events table's cell style hook for the columns cols, in the order
@@ -523,8 +525,11 @@ func eventCellStyle(cols []eventColumn, kinds []eventRowKind, rows []table.Row) 
 		if r < len(kinds) {
 			kind = kinds[r]
 		}
-		if kind == eventRowHeader {
+		switch kind {
+		case eventRowHeader:
 			return styleAccent
+		case eventRowDay:
+			return styleMutedBold
 		}
 		v := strings.TrimSpace(row[col])
 		// A one-cell row spans the table: the older-events row.

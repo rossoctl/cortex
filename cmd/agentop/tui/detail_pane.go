@@ -129,10 +129,11 @@ func detailSection(path, name string, e, other *pipeline.SessionEvent, raw *pipe
 	return sec
 }
 
-// sectionTitle is a section's title line: the half, its time, and the plugins that acted on
-// it. The events row's ACTION cell merges both halves, so this is where the direction is.
+// sectionTitle is a section's title line: the half, its date and time, and the plugins that
+// acted on it. The events row's ACTION cell merges both halves, so this is where the
+// direction is. The date is here because the events table's TIME column has none.
 func sectionTitle(name string, e *pipeline.SessionEvent, invs []pipeline.Invocation) string {
-	t := "━━ " + name + " · " + e.At.Format("15:04:05.00")
+	t := "━━ " + name + " · " + e.At.Format("Jan 2 15:04:05.00")
 	if acted := actedPlugins(invs); acted != "" {
 		t += " · " + acted
 	}
