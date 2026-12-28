@@ -334,7 +334,8 @@ type ContextGuru struct {
 	// accounted through it (ping.go).
 	acct *accounting.Host
 	// events is the process's structural-events Emitter, nil when the events export is off.
-	// Keep-alive pings emit an accountant.ping event through it, beside acct (ping.go).
+	// Keep-alive pings emit through it (Emitter.Ping, sent as accountant.call with reason
+	// keepalive), beside acct (ping.go).
 	events *events.Emitter
 
 	// holds sends the engine's calls on an Anthropic request's own credential, and stash keeps
@@ -464,8 +465,8 @@ func (p *ContextGuru) SetPricingResolver(r pricing.Resolver) { p.rates = r }
 func (p *ContextGuru) SetAccounting(h *accounting.Host) { p.acct = h }
 
 // SetEvents receives the process's structural-events Emitter (plugins.Deps, before Configure),
-// nil when the events export is off. See ping.go: a keep-alive ping emits an accountant.ping
-// event through it, beside the existing accounting call.
+// nil when the events export is off. See ping.go: a keep-alive ping emits through it
+// (accountant.call with reason keepalive), beside the existing accounting call.
 func (p *ContextGuru) SetEvents(e *events.Emitter) {
 	if e == nil {
 		p.events = nil // not a typed nil: that would read as set, same reason as SetAccounting
@@ -1169,6 +1170,12 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 					}
 				}
 				reportOps(pctx, ops, !appliedFlag)
+				// acct.ops[].applied_call (accountant/events §6.9): the rewrite that put an earlier
+				// call's result in the body (a summary from a checkpoint) names that call. After
+				// reportOps, so a rewrite that did not reach the wire (DryRun) names no call.
+				if tr.Run != nil {
+					accounting.SetAppliedCalls(pctx, accrec.AppliedCalls(*tr.Run, ops))
+				}
 				// Per-request byte-level view (the engine's token-level view is logged by
 				// logEmitter.Run). The framework also emits a body-mutation session event.
 				msg := "context-guru rewrote request body"

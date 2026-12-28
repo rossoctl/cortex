@@ -2,8 +2,10 @@ package inferenceparser
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -322,4 +324,59 @@ func TestEmit_Upstream500(t *testing.T) {
 	body := `{"type":"error","error":{"type":"api_error","message":"Internal server error"}}`
 	got := emitFailureEvent(t, exchange{status: http.StatusInternalServerError, body: body})
 	assertErrorAttrs(t, got, map[string]any{"resp.error_kind": "upstream_error"})
+}
+
+// A rewrite that applied an earlier call's result carries acct.ops[].applied_call, from the map the
+// context-guru plugin stashes (accounting.SetAppliedCalls). The value is the hashed call id, so it
+// equals call.id of that call's accountant.call event (accountant docs/events/events.md §6.9).
+func TestEmit_AppliedCall(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	p := NewInferenceParser()
+	p.acct = &eventFactsAcct{
+		facts: accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		result: accountant.Result{Ops: []accountant.PricedOp{
+			{OpID: "op-sum", Kind: accountant.KindRewrite, Operator: "context-guru"},
+			{OpID: "op-other", Kind: accountant.KindRewrite, Operator: "context-guru"},
+		}},
+		computed: true,
+	}
+	p.events = emitter
+	pipe, err := pipeline.New([]pipeline.Plugin{p})
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	ctx := context.Background()
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: http.MethodPost, Host: "api.anthropic.com", Path: "/v1/messages",
+		Headers: http.Header{"Content-Type": {"application/json"}},
+		Body:    []byte(`{"model":"claude-sonnet-4-5","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`),
+	}
+	pipe.Run(ctx, pctx)
+	accounting.SetAppliedCalls(pctx, map[string]string{"op-sum": "call:r0:cache_aware_summarizer:x-1"})
+	pctx.UpstreamSentAt, pctx.StatusCode = time.Now(), http.StatusOK
+	pctx.ResponseHeaders = http.Header{"Content-Type": {"application/json"}}
+	pctx.ResponseBody = []byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":1}}`)
+	pipe.RunResponseFrame(ctx, pctx, pctx.ResponseBody, true)
+	pipe.RunFinish(ctx, pctx, pipeline.OutcomeFromContext(pctx))
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	raw, ok := stringAttr(logger.records[0], "acct.ops")
+	if !ok {
+		t.Fatal("acct.ops is absent")
+	}
+	var ops []map[string]any
+	if err := json.Unmarshal([]byte(raw), &ops); err != nil {
+		t.Fatalf("acct.ops: %v", err)
+	}
+	if len(ops) != 2 {
+		t.Fatalf("acct.ops has %d entries, want 2", len(ops))
+	}
+	got, _ := ops[0]["applied_call"].(string)
+	if got == "" || strings.Contains(got, "cache_aware_summarizer") {
+		t.Errorf("acct.ops[0].applied_call = %q, want the hashed call id", got)
+	}
+	if _, ok := ops[1]["applied_call"]; ok {
+		t.Errorf("acct.ops[1].applied_call = %v, want it absent", ops[1]["applied_call"])
+	}
 }

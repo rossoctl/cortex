@@ -958,6 +958,16 @@ Every identifier an event carries is a keyed hash (accountant/events §5); the k
 `hash_key_file`, never in the config file itself. Cortex generates one there the first time it
 starts and finds the path missing, and never overwrites an existing one.
 
+**Which events Cortex sends.**
+
+- `accountant.request`: one for each inference request that inference-parser answered. A rewrite
+  that put the result of an earlier model call in the body (a summary from a checkpoint) names
+  that call in `acct.ops[].applied_call`.
+- `accountant.call` with `call.reason` `keepalive`: one for each keep-alive ping. Cortex sends no
+  `accountant.ping` (accountant `docs/events/events.md` §6.15.3, `events.WithKeepAliveCalls`).
+- Cortex sends no `accountant.call` for a summarizer or sweep call yet. Those calls are booked in
+  the ledger and in `/v1/usage`. An inline call is also a spend in `acct.ops`, with no `call.id`.
+
 **To turn events off:** set `enabled: false`, remove `EVENTS` from the proxy's environment if it
 is set to anything other than `false` (the environment wins over the file, same as
 `metrics_push.enabled`), and run `cortex service restart` (or restart Cortex yourself, as for

@@ -159,6 +159,19 @@ sub-group (and `ConfigJSON`) comes from the context-guru engine, and a nil `CG` 
       `booked.*` extras question (accountant's open question 7) is resolved, since both hosts
       would likely declare the same ones.
 
+## Host calls (context-guru#1844, Phase 3b)
+
+- [x] Keep-alive pings go out as `accountant.call` with reason `keepalive`
+      (`eventsexport.EmitterOptions`, `events.WithKeepAliveCalls`).
+- [x] `acct.ops[].applied_call`: `core/plugins/contextguru` computes `accrec.AppliedCalls` and
+      stashes it (`accounting.SetAppliedCalls`), and `inferenceparser` reads it into
+      `HostFacts.Ops.AppliedCalls`.
+- [ ] `acct.ops[].call` (`accrec.CallOps`) and `accountant.call` for late calls (`accrec.LateCall`).
+      Blocked. Cortex books a model call at its transport (`cgModel.spend`, `meteredDispatcher`),
+      and the transport does not know the call's id or reason. So an op cannot be joined to its
+      `components.ModelCall`, and a call that context-guru reports as late can already be an
+      inline spend in Cortex. The #2585 billed-elsewhere callback stays until this is solved.
+
 ## Suggested PR split
 
 Same shape as context-guru's plan: roughly one PR per sub-plan (A-D), A first (smallest,

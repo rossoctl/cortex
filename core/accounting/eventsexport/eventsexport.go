@@ -101,7 +101,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 		return nil, noop, err
 	}
 	lp := newLoggerProvider(resource.NewSchemaless(events.ResourceAttributes(producer)...), sdklog.NewBatchProcessor(exp))
-	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, events.WithNames(names))
+	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, EmitterOptions(names)...)
 	if err != nil {
 		_ = lp.Shutdown(context.Background())
 		return nil, noop, fmt.Errorf("events export: %w", err)
@@ -339,4 +339,13 @@ func endpointURL(base string) string {
 		return base
 	}
 	return base + "/v1/logs"
+}
+
+// EmitterOptions are the options Start gives events.New. names is the host's allowlist
+// (events.WithNames). events.WithKeepAliveCalls sends each keep-alive as an accountant.call event
+// with call.reason "keepalive", not as the deprecated accountant.ping (accountant
+// docs/events/events.md §6.15.3). One run sends each keep-alive under one name only, so a consumer
+// reads keep-alives from call events from this version on.
+func EmitterOptions(names events.Names) []events.Option {
+	return []events.Option{events.WithNames(names), events.WithKeepAliveCalls()}
 }
