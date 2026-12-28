@@ -285,13 +285,14 @@ func (s *Server) recordOverCapResponse(fd *fullDuplexState) {
 	pipeline.SetState(pctx, responseRecordedKey, &responseRecorded{})
 	upstream := pctx.StatusCode
 	pctx.StatusCode = 0 // not delivered: OutcomeFromContext reports an error, not an allow
-	if s.Sessions == nil {
-		return
-	}
 	fail := &pipeline.EventError{
 		Kind:    "proxy_error",
 		Message: fmt.Sprintf("response body over the %d-byte buffer limit", s.BodyLimit()),
 		Code:    strconv.Itoa(upstream),
+	}
+	pctx.SetFailure(fail) // for the accountant.request event, with or without a session store
+	if s.Sessions == nil {
+		return
 	}
 	if fd.direction == "inbound" {
 		s.Sessions.Append(inboundSessionID(pctx), sessionevent.Response(pctx, pipeline.Inbound, http.StatusBadGateway, fail))

@@ -100,6 +100,9 @@ func (s *Server) rejectResponse(w http.ResponseWriter, r *http.Request, pctx *pi
 // the upstream sent. Nil when the response was delivered, leaving the error to
 // DeriveError.
 func (s *Server) recordOutboundResponseEvent(pctx *pipeline.Context, statusCode int, fail *pipeline.EventError) {
+	// Before every return below: the accountant.request event reads it in OnFinish, with or
+	// without a session store, and on a request the hop owns too (pipeline.Context.SetFailure).
+	pctx.SetFailure(fail)
 	if s.Sessions == nil {
 		return
 	}

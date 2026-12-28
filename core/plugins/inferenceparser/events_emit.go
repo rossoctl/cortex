@@ -45,14 +45,19 @@ import (
 // comes from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
 // OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil on
 // a request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
-// comment). Route.Provider stays absent: see routeFacts' own doc comment for why no cheap,
+// comment). Route.Provider stays absent: see routeHostFields' own doc comment for why no cheap,
 // reliable source for it exists here.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension, settled settle.Settled) {
 	facts, result, computed, ok := p.acct.EventRequestFacts(pctx)
 	if !ok {
 		return
 	}
-	route := routeFacts(pctx, inf)
+	host := hostFacts(pctx, inf, time.Now())
+	host.Identity.ThreadTurn = &facts.ThreadTurn
+	host.Plugins = pluginFacts(pctx)
+	host.StructureIn = events.StructureFacts{
+		Shape: messageShapeFacts(pctx.ClientBody(), host.Route.Dialect),
+	}
 	clientBody, clientBP := clientBodyFacts(pctx.ClientBody())
 	req := events.Request{
 		Meta:      facts.Meta,
@@ -63,22 +68,13 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		ForwardBP: facts.ForwardBP,
 		Facts:     facts.Facts,
 		Ops:       pctx.ReportedOps(),
-		Host: events.HostFacts{
-			Identity: events.IdentityFacts{ThreadTurn: &facts.ThreadTurn},
-			Route:    route,
-			Timing:   timingFacts(pctx),
-			Response: responseFacts(pctx, inf),
-			Plugins:  pluginFacts(pctx),
-			StructureIn: events.StructureFacts{
-				Shape: messageShapeFacts(pctx.ClientBody(), route.Dialect),
-			},
-		},
+		Host:      host,
 	}
 	// body.out does not apply when the request did not go upstream (§6.5); pctx.Body empty is
 	// this call site's signal for that, the same one facts.Forwarded's own zero value implies.
 	if len(pctx.Body) > 0 {
 		req.Host.StructureOut = events.StructureFacts{
-			Shape: messageShapeFacts(pctx.Body, route.Dialect),
+			Shape: messageShapeFacts(pctx.Body, host.Route.Dialect),
 		}
 	}
 	if computed {
@@ -157,28 +153,49 @@ func costRefused(settled settle.Settled) string {
 	return ""
 }
 
-// routeFacts fills the §6.3 fields this call site has cheaply: the model the client asked for
-// (before any plugin redirect), the stream/max_tokens/temperature/top_p params the parser already
-// read off the request, whether a plugin redirected the request to another host, and that host's
-// hash, the client's name from its User-Agent/headers, and the wire dialect of the request path.
-// Provider, ClientVersion, ContextWindow, ThinkingMode/Budget, Retry and Temperature's sibling TopP
-// enum fields are not derived here — no cheap, reliable source for them exists at this call site —
-// so RouteFacts leaves them at their zero value (absent, §7 E4). Provider in particular is NOT the
-// same question as Dialect: a gateway can front several providers over one wire dialect
-// (facts.Classify's own doc comment), so the dialect alone never says which provider actually
-// answered, and nothing else at this call site names it either.
-func routeFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events.RouteFacts {
-	var rf events.RouteFacts
-	rf.ClientName = clientNameFor(agent.Identify(pctx.Headers).Name)
+// hostFacts fills the identity, route, timing and response groups of the event. The accountant's
+// shared builder (events.BuildHostFacts, cortex-wiring.md W6.9) sets the fields every host has:
+// the client name, the model the client asked for, the §6.4 durations, resp.status,
+// resp.error_kind and resp.stop_reason. Then this host adds what the builder does not set: the
+// route fields of routeHostFields, the context-guru engine time, resp.bytes, resp.tool_use_by and
+// resp.error.*. now is the end point: the response has ended when OnFinish runs.
+//
+// Route.Provider and Route.ClientVersion stay absent: see routeHostFields. Identity's tenant and
+// project stay absent too, as before.
+func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.Time) events.HostFacts {
+	route := events.RouteInput{ClientName: clientNameFor(agent.Identify(pctx.Headers).Name)}
+	resp := events.ResponseInput{Status: pctx.StatusCode, Failure: failureOf(pctx)}
+	if inf != nil {
+		route.ModelRequested = inf.RequestedModel
+		if route.ModelRequested == "" {
+			route.ModelRequested = inf.Model
+		}
+		resp.StopReason = inf.FinishReason
+	}
+	host := events.BuildHostFacts(route, resp, timingPoints(pctx, now))
+	routeHostFields(&host.Route, pctx, inf)
+	if ms, ok := accounting.CGEngineDurationMS(pctx); ok {
+		host.Timing.CGEngineMS = &ms
+	}
+	responseHostFields(&host.Response, pctx, inf, resp.Failure)
+	return host
+}
+
+// routeHostFields adds the §6.3 fields that this call site has cheaply and the shared builder does
+// not set: the stream/max_tokens/temperature/top_p/tool_choice params the parser already read off
+// the request, whether a plugin redirected the request to another host, and that host's hash, and
+// the wire dialect of the request path. Provider, ClientVersion, ContextWindow, ThinkingMode/Budget
+// and Retry are not derived here — no cheap, reliable source for them exists at this call site — so
+// they stay at their zero value (absent, §7 E4). Provider in particular is NOT the same question as
+// Dialect: a gateway can front several providers over one wire dialect (facts.Classify's own doc
+// comment), so the dialect alone never says which provider actually answered, and nothing else at
+// this call site names it either.
+func routeHostFields(rf *events.RouteFacts, pctx *pipeline.Context, inf *model.InferenceExtension) {
 	if format, ok := wire.FormatOf(pctx.Path); ok {
 		rf.Dialect = dialectFor(format)
 	}
 	if inf == nil {
-		return rf
-	}
-	rf.ModelRequested = inf.RequestedModel
-	if rf.ModelRequested == "" {
-		rf.ModelRequested = inf.Model
+		return
 	}
 	stream := inf.Stream
 	rf.Stream = &stream
@@ -195,7 +212,6 @@ func routeFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events.Ro
 	}
 	rf.Redirected = &redirected
 	rf.HostHash = host
-	return rf
 }
 
 // clientNameFor maps agent.Identify's Client.Name to client.name's own spelling (§6.3): "claude" to
@@ -226,88 +242,70 @@ func dialectFor(format wire.Format) string {
 	}
 }
 
-// timingFacts fills the §6.4 fields this call site has: TotalMS and the optional points the
-// pipeline already stamps (UpstreamSentAt the forward, ResponseHeadersAt the first response byte,
-// FirstTokenAt the first streamed delta), each only when its two endpoints are both known.
-// BodyReadMS is always 0: this proxy buffers the whole client body before the pipeline runs (no
-// streaming request ingestion), so t0 to the last request byte is the true value, not a
-// placeholder. ConnectMS is never set, the same gap Sub-plan B's own doc records (no listener
-// captures a dial timestamp). TotalMS and ResponseEndMS are measured at call time (now), which is
-// after the response finished, same as the request's own duration elsewhere in this package.
+// timingPoints gives the shared builder the §6.4 points the pipeline already stamps: StartedAt is
+// t0, UpstreamSentAt the forward, ResponseHeadersAt the first response byte, FirstTokenAt the first
+// streamed delta, and now the end. Each duration is absent when one of its two points is zero.
 //
-// CGEngineMS (time.cg_engine_ms: "context-guru engine time inside pipeline_ms") is NOT measured
-// here: this package cannot import context-guru (the host-concept boundary, this repo's root
-// CLAUDE.md), so core/plugins/contextguru's OnRequest measures its own apply.BodyOpts call and
-// stashes the duration via core/accounting's SetCGEngineDurationMS, which this reads back by
-// accounting.CGEngineDurationMS -- the same cross-boundary stash pattern as EngineConfigJSON and
-// CGEngineFacts above. Absent (nil) when the engine's OnRequest never reached that call this
-// request (no engine configured, or an early return before it), not a fabricated 0.
-func timingFacts(pctx *pipeline.Context) events.TimingFacts {
-	var tf events.TimingFacts
-	now := time.Now()
-	if !pctx.StartedAt.IsZero() {
-		tf.TotalMS = int(now.Sub(pctx.StartedAt).Milliseconds())
+// LastRequestByte is StartedAt: this proxy buffers the whole client body before the pipeline runs
+// (no streaming request ingestion), so body_read_ms is 0 and pipeline_ms is t0 to the forward
+// (cortex-wiring.md W6.9, step 2). Connect is never set, the same gap Sub-plan B's own doc records
+// (no listener captures a dial timestamp), so connect_ms stays absent.
+//
+// time.cg_engine_ms is not a point: this package cannot import context-guru (the host-concept
+// boundary, this repo's root CLAUDE.md), so core/plugins/contextguru's OnRequest measures its own
+// apply.BodyOpts call and stashes the duration via core/accounting's SetCGEngineDurationMS, and
+// hostFacts reads it back by accounting.CGEngineDurationMS -- the same cross-boundary stash pattern
+// as EngineConfigJSON and CGEngineFacts. Absent (nil) when the engine's OnRequest never reached
+// that call this request (no engine configured, or an early return before it), not a fabricated 0.
+func timingPoints(pctx *pipeline.Context, now time.Time) events.TimingPoints {
+	return events.TimingPoints{
+		Start:           pctx.StartedAt,
+		LastRequestByte: pctx.StartedAt,
+		Forward:         pctx.UpstreamSentAt,
+		FirstByte:       pctx.ResponseHeadersAt,
+		FirstToken:      pctx.FirstTokenAt,
+		End:             now,
 	}
-	if !pctx.StartedAt.IsZero() && !pctx.UpstreamSentAt.IsZero() {
-		ms := int(pctx.UpstreamSentAt.Sub(pctx.StartedAt).Milliseconds())
-		tf.PipelineMS = &ms
-	}
-	if !pctx.UpstreamSentAt.IsZero() {
-		if !pctx.ResponseHeadersAt.IsZero() {
-			ms := int(pctx.ResponseHeadersAt.Sub(pctx.UpstreamSentAt).Milliseconds())
-			tf.TTFBMS = &ms
-		}
-		if !pctx.FirstTokenAt.IsZero() {
-			ms := int(pctx.FirstTokenAt.Sub(pctx.UpstreamSentAt).Milliseconds())
-			tf.FirstTokenMS = &ms
-		}
-		ms := int(now.Sub(pctx.UpstreamSentAt).Milliseconds())
-		tf.ResponseEndMS = &ms
-	}
-	if ms, ok := accounting.CGEngineDurationMS(pctx); ok {
-		tf.CGEngineMS = &ms
-	}
-	return tf
 }
 
-// responseFacts fills the §6.6 fields this call site has: the status sent to the client, the
-// model's own finish/stop reason (the Emitter normalizes an unknown value to "other", §7 E1),
-// resp.tool_use_by, built from the response's tool calls by raw name (the Emitter resolves each
-// key to its tool key before it encodes, §6.5.2), and resp.bytes, pctx.ResponseBytes -- every
-// response-body byte the listener counted on the wire (pipeline.Context's own doc on the field,
-// and core/listener/reverseproxy/server.go's bodycount.Wrap, which every listener runs unconditionally
-// on a forwarded response's body). Only set when pctx.UpstreamSentAt is non-zero, i.e. the request
-// was actually forwarded upstream (the same "the forward" signal timingFacts uses below): §6.6's
-// own doc says Bytes "does not apply when the request was not forwarded", and a denied or
-// pre-upstream-error request leaves ResponseBytes at its zero value with nothing counted, which is
-// not the same as a genuine zero-byte response. BlkText, BlkThinking, ErrorKind and SSEBuffered are
-// still not derived here and stay absent.
-func responseFacts(pctx *pipeline.Context, inf *model.InferenceExtension) events.ResponseFacts {
-	rf := events.ResponseFacts{Status: pctx.StatusCode}
+// responseHostFields adds the §6.6 fields that the shared builder does not set:
+//
+//   - resp.bytes is pctx.ResponseBytes -- every response-body byte the listener counted on the wire
+//     (pipeline.Context's own doc on the field, and core/listener/reverseproxy/server.go's
+//     bodycount.Wrap, which every listener runs unconditionally on a forwarded response's body).
+//     Only set when pctx.UpstreamSentAt is non-zero, i.e. the request was actually forwarded
+//     upstream: §6.6's own doc says Bytes "does not apply when the request was not forwarded", and
+//     a denied or pre-upstream-error request leaves ResponseBytes at its zero value with nothing
+//     counted, which is not the same as a genuine zero-byte response.
+//   - resp.tool_use_by is built from the response's tool calls by raw name (the Emitter resolves
+//     each key to its tool key before it encodes, §6.5.2).
+//   - resp.error.* (§6.6.2) is the class of an upstream error body: providerErrorFacts over
+//     pctx.ResponseBody, the same buffered body pipeline.DeriveError reads its error type from. Only
+//     for a status the upstream sent (forwarded, and failure is FailureNone), so a body Cortex
+//     wrote is never read as the provider's. The classifier reads 4xx only.
+//
+// BlkText, BlkThinking and SSEBuffered are still not derived here and stay absent.
+func responseHostFields(rf *events.ResponseFacts, pctx *pipeline.Context, inf *model.InferenceExtension, failure events.Failure) {
 	if !pctx.UpstreamSentAt.IsZero() {
 		b := int(pctx.ResponseBytes)
 		rf.Bytes = &b
-	}
-	if inf == nil {
-		return rf
-	}
-	if inf.FinishReason != "" {
-		reason := inf.FinishReason
-		rf.StopReason = &reason
-	}
-	if len(inf.ToolCalls) > 0 {
-		by := make(map[string]int, len(inf.ToolCalls))
-		for _, tc := range inf.ToolCalls {
-			if tc.Name == "" {
-				continue
-			}
-			by[tc.Name]++
-		}
-		if len(by) > 0 {
-			rf.ToolUseBy = by
+		if failure == events.FailureNone {
+			rf.Error = providerErrorFacts(pctx.StatusCode, pctx.ResponseBody)
 		}
 	}
-	return rf
+	if inf == nil || len(inf.ToolCalls) == 0 {
+		return
+	}
+	by := make(map[string]int, len(inf.ToolCalls))
+	for _, tc := range inf.ToolCalls {
+		if tc.Name == "" {
+			continue
+		}
+		by[tc.Name]++
+	}
+	if len(by) > 0 {
+		rf.ToolUseBy = by
+	}
 }
 
 // pluginFacts fills the §6.9.4 plugins list: one events.PluginFact per entry of

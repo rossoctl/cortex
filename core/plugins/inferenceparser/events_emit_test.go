@@ -284,14 +284,14 @@ func TestAccountant_EmitsNewGapFields(t *testing.T) {
 	}
 }
 
-// timingFacts surfaces time.cg_engine_ms when core/accounting has a stashed engine duration for
+// hostFacts surfaces time.cg_engine_ms when core/accounting has a stashed engine duration for
 // pctx (the cross-boundary stash core/plugins/contextguru's OnRequest fills via
 // accounting.SetCGEngineDurationMS), and leaves it absent when nothing stashed one -- same "nil
 // means didn't run" convention as the package's other optional timing fields.
 func TestTimingFacts_CGEngineMS(t *testing.T) {
 	t.Run("absent when the engine never ran", func(t *testing.T) {
 		pctx := &pipeline.Context{StartedAt: time.Now()}
-		tf := timingFacts(pctx)
+		tf := hostFacts(pctx, nil, time.Now()).Timing
 		if tf.CGEngineMS != nil {
 			t.Errorf("CGEngineMS = %v, want nil", *tf.CGEngineMS)
 		}
@@ -300,7 +300,7 @@ func TestTimingFacts_CGEngineMS(t *testing.T) {
 	t.Run("present when OnRequest stashed a duration", func(t *testing.T) {
 		pctx := &pipeline.Context{StartedAt: time.Now()}
 		accounting.SetCGEngineDurationMS(pctx, 42)
-		tf := timingFacts(pctx)
+		tf := hostFacts(pctx, nil, time.Now()).Timing
 		if tf.CGEngineMS == nil {
 			t.Fatal("CGEngineMS is nil, want 42")
 		}
@@ -989,5 +989,44 @@ func TestAccountant_ToolDecls_StatesAndNameMasking(t *testing.T) {
 	added := list[3]
 	if got := added["state"]; got != "added" {
 		t.Errorf("entry 3 (host_added_tool) state = %v, want added", got)
+	}
+}
+
+// The shared builder gives the same §6.4 durations Cortex measured before: body_read_ms 0 (the body
+// is buffered before the clock starts), pipeline_ms t0 to the forward, the rest from the forward,
+// and connect_ms absent.
+func TestHostFacts_TimingFromPipelinePoints(t *testing.T) {
+	t0 := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	pctx := &pipeline.Context{
+		StartedAt:         t0,
+		UpstreamSentAt:    t0.Add(30 * time.Millisecond),
+		ResponseHeadersAt: t0.Add(230 * time.Millisecond),
+		FirstTokenAt:      t0.Add(330 * time.Millisecond),
+	}
+	tf := hostFacts(pctx, nil, t0.Add(1030*time.Millisecond)).Timing
+	if tf.BodyReadMS != 0 || tf.TotalMS != 1030 {
+		t.Errorf("body_read_ms, total_ms = %d, %d, want 0, 1030", tf.BodyReadMS, tf.TotalMS)
+	}
+	for name, c := range map[string]struct {
+		got  *int
+		want int
+	}{
+		"pipeline_ms":     {tf.PipelineMS, 30},
+		"ttfb_ms":         {tf.TTFBMS, 200},
+		"first_token_ms":  {tf.FirstTokenMS, 300},
+		"response_end_ms": {tf.ResponseEndMS, 1000},
+	} {
+		if c.got == nil || *c.got != c.want {
+			t.Errorf("%s = %v, want %d", name, c.got, c.want)
+		}
+	}
+	if tf.ConnectMS != nil {
+		t.Errorf("connect_ms = %d, want absent", *tf.ConnectMS)
+	}
+
+	// Not forwarded: every duration from the forward is absent.
+	tf = hostFacts(&pipeline.Context{StartedAt: t0}, nil, t0.Add(time.Second)).Timing
+	if tf.PipelineMS != nil || tf.TTFBMS != nil || tf.FirstTokenMS != nil || tf.ResponseEndMS != nil {
+		t.Errorf("a request that was not forwarded has a duration from the forward: %+v", tf)
 	}
 }
