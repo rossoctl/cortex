@@ -78,11 +78,23 @@ three `CREATE USER` statements below are exactly `rossoctl/context-guru`
 and `create_download_account` -- not re-derived here, so a password-handling or grant mistake is
 fixed once, in one place.
 
-**One addition over what was already running:** the live `events-clickhouse-init` Secret only had
-the collector and Grafana statements (`010_test_collector_account.sql`,
-`011_grafana_account.sql`); `events_download`'s account had been created by hand, outside the
-init mechanism, and would be missing from a from-scratch rebuild. `012_download_account.sql`
-below adds it, so all three accounts the running system actually uses are created the same way.
+**Two additions over what was already running:**
+
+1. The live `events-clickhouse-init` Secret only had the collector and Grafana statements
+   (`010_test_collector_account.sql`, `011_grafana_account.sql`); `events_download`'s account
+   had been created by hand, outside the init mechanism, and would be missing from a
+   from-scratch rebuild. `012_download_account.sql` below adds it, so all three accounts the
+   running system actually uses are created the same way.
+2. **Found during this PR's review, confirmed live: ClickHouse's built-in `default` account had
+   no password and was reachable from any network, including through the public
+   `events-clickhouse` Route** — confirmed from outside the cluster, unauthenticated
+   `SELECT`/`INSERT`/`DROP`/`CREATE USER` access. `clickhouse/config/restrict-default.xml`
+   closes it (its own header comment has the detail); this Secret carries the SHA-256 hash of
+   the password that file's `from_env` reads, under `default-password-sha256-hex`. A hash, not
+   the password itself — `password_sha256_hex` is ClickHouse's own hashed-credential field, the
+   same kind of value `sha256_password` in the `CREATE USER` statements above produces
+   internally. Nothing authenticates as `default` day to day; this only needs to close the
+   account, not give it a working identity.
 
 ```sh
 umask 077; mkdir -p ~/.config/cortex-central; cd ~/.config/cortex-central
@@ -90,7 +102,7 @@ umask 077; mkdir -p ~/.config/cortex-central; cd ~/.config/cortex-central
 # events-clickhouse-init: account-creation statements the init container copies alongside the
 # DDL. Keys are file names under /docker-entrypoint-initdb.d, so they must sort after the 001-007
 # DDL files (ClickHouse runs init scripts in name order).
-for f in events-collector-password events-grafana-password events-download-password; do
+for f in events-collector-password events-grafana-password events-download-password events-default-password; do
   [ -s "$f" ] || openssl rand -hex 32 | tr -d '\n' > "$f"
 done
 cat > 010_test_collector_account.sql <<EOF
@@ -107,9 +119,10 @@ CREATE USER IF NOT EXISTS events_download IDENTIFIED WITH sha256_password BY '$(
 GRANT SELECT ON default.otel_logs TO events_download;
 ALTER QUOTA events_download_quota TO events_download;
 EOF
+printf '%s' "$(cat events-default-password)" | shasum -a 256 | cut -d' ' -f1 | tr -d '\n' > default-password-sha256-hex
 oc -n cortex-central create secret generic events-clickhouse-init \
   --from-file=010_test_collector_account.sql --from-file=011_grafana_account.sql \
-  --from-file=012_download_account.sql
+  --from-file=012_download_account.sql --from-file=default-password-sha256-hex
 
 # events-clickhouse-collector-credentials: the otel-collector clickhouse exporter's password,
 # the SAME value as events-collector-password above.
@@ -132,6 +145,44 @@ oc -n cortex-central create secret generic events-collector-token --from-file=ev
 oc -n cortex-central create secret generic events-download-credentials \
   --from-literal=password="$(cat events-download-password)"
 ```
+
+## Creating or rotating a ClickHouse account later
+
+`default` has no admin rights (`clickhouse/config/restrict-default.xml`'s whole point), so none of
+`010_test_collector_account.sql`/`011_grafana_account.sql`/`012_download_account.sql` above can run
+against an already-initialized server -- only against a from-scratch one, where the init container
+still runs as the stock, not-yet-restricted `default`. To add or rotate an account on a running
+server, bootstrap a temporary admin:
+
+1. Add a `<grants>` block to the live `events-clickhouse-config` ConfigMap's `restrict-default.xml`,
+   replacing the `<access_management>0</access_management>` line (the two cannot coexist on one user
+   -- ClickHouse rejects the config at startup with "Any other access control settings can't be
+   specified with `grants`" if both are present):
+   ```xml
+   <grants>
+     <query>GRANT CREATE USER, ALTER USER, DROP USER, CREATE QUOTA, ALTER QUOTA, DROP QUOTA, SELECT ON *.* WITH GRANT OPTION</query>
+   </grants>
+   ```
+2. Restart the `events-clickhouse` Deployment (a plain ConfigMap edit does not restart it --
+   `restrict-default.xml` is a `subPath` mount, so kubelet will not even hot-sync it -- use
+   `oc rollout restart deployment/events-clickhouse` and wait for `1/1 Ready`).
+3. As `default`, create a standing `events_admin` account with that same grant set, so the next
+   rotation does not need step 1 and 2 again:
+   ```sql
+   CREATE USER IF NOT EXISTS events_admin IDENTIFIED WITH sha256_password BY '<password>';
+   GRANT CREATE USER, ALTER USER, DROP USER, CREATE QUOTA, ALTER QUOTA, DROP QUOTA, SELECT ON *.* TO events_admin WITH GRANT OPTION;
+   ```
+4. Use `events_admin` (not `default`) for the actual `CREATE USER`/`GRANT`/`ALTER QUOTA` statements
+   for the account you are adding or rotating.
+5. Revert `restrict-default.xml` to the committed version (`<access_management>0</access_management>`,
+   no `<grants>`) and restart `events-clickhouse` again, so `default` goes back to having no admin
+   rights at all, inside the cluster or out. `events_admin` keeps working -- it is a normal SQL-managed
+   account, unaffected by `default`'s own lockdown.
+
+Keep `events_admin`'s password the same way as the other account passwords above (a file under
+`~/.config/cortex-central/`), not in a Secret the cluster reads -- nothing in this component ever
+needs to authenticate as `events_admin` on its own; it exists only for a human to run the occasional
+admin statement by hand.
 
 ## What is stored, and who can read it
 

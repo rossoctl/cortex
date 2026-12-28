@@ -1,0 +1,26 @@
+<!-- Found while reviewing this PR (not in the live cluster before it, not in context-guru's own
+     VM deploy either -- raised there separately): ClickHouse ships a `default` user with an
+     empty password and `<networks><ip>::/0</ip></networks>` (any network), in its own baked-in
+     users.xml. That storage is read-only at runtime (`ALTER USER default` fails with
+     ACCESS_STORAGE_READONLY) -- it can only be overridden by another XML file, like this one,
+     under users.d/. Nothing in this stack authenticates as `default` (every real consumer --
+     the collector, Grafana, download-event.py, a researcher -- has its own named, SQL-managed
+     account, clickhouse/007_access.sql), so this override only needs to close it, not give it a
+     working day-to-day identity. `replace="replace"`, not a plain merge: a merge would keep the
+     shipped `<networks><ip>::/0</ip></networks>` alongside this one, not narrow it.
+     `access_management: 0` strips `default`'s otherwise-automatic admin grants too, confirmed
+     live (SHOW GRANTS FOR, SHOW USERS both needed `access_management` before this). -->
+<clickhouse>
+  <users>
+    <default replace="replace">
+      <password_sha256_hex from_env="CLICKHOUSE_DEFAULT_PASSWORD_SHA256" />
+      <networks>
+        <ip>127.0.0.1</ip>
+        <ip>::1</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+      <access_management>0</access_management>
+    </default>
+  </users>
+</clickhouse>
