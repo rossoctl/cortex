@@ -18,6 +18,7 @@ import (
 	"github.com/rossoctl/context-guru/cheapmodel"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/dispatch"
+	cgstore "github.com/rossoctl/context-guru/store"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -634,3 +635,39 @@ func TestSubagentThreadIsStashedAndAnsweredForTheSweep(t *testing.T) {
 }
 
 // erase_test.go's TestErase_DropsTheForwardedBody covers subagentStash too (cortex#2289 item 4).
+
+// The engine's context carries the billed-elsewhere callback: a marked call that no ping row books
+// (rossoctl/context-guru#1590) comes back to the host through it and is booked once, as a KindSpend
+// op on this request (rossoctl/context-guru#1824). The library calls it from inside the engine, so
+// the test calls it from the applyBodyOpts seam, on the ctx the engine receives.
+func TestEngineCtxBooksAnUnbookedBilledElsewhereCall(t *testing.T) {
+	p := configured(t, `{`+offline+`}}`)
+	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
+
+	orig := applyBodyOpts
+	applyBodyOpts = func(ctx context.Context, pipe *cgcomponents.Pipeline, st cgstore.Store, o apply.Opts) apply.Result {
+		cgcomponents.ReportBilledElsewhereUnbooked(cgcomponents.WithBilledElsewhere(ctx),
+			cgcomponents.PrefixUsage{CacheRead: 90, CacheWrite: 30, CacheWrite1h: 10, Fresh: 7, Output: 5})
+		return orig(ctx, pipe, st, o)
+	}
+	t.Cleanup(func() { applyBodyOpts = orig })
+
+	invokeReq(p, pctx)
+
+	var calls []accountant.ModelCall
+	for _, op := range pctx.ReportedOps() {
+		if op.Kind == accountant.KindSpend && op.Call != nil {
+			calls = append(calls, *op.Call)
+		}
+	}
+	if len(calls) != 1 {
+		t.Fatalf("KindSpend ops = %d, want exactly 1 for the unbooked call: %+v", len(calls), pctx.ReportedOps())
+	}
+	want := accountant.CallUsage{
+		Usage:  accountant.Usage{Input: 7, CacheRead: 90, CacheWrite: 30, CacheWrite1h: 10},
+		Output: 5,
+	}
+	if calls[0].Usage != want || calls[0].Host != "gw" || calls[0].Model != "claude-sonnet-5" {
+		t.Fatalf("booked call = %+v, want host gw, model claude-sonnet-5, usage %+v", calls[0], want)
+	}
+}
