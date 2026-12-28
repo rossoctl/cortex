@@ -19,7 +19,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"math"
 	"strings"
 	"time"
 )
@@ -227,51 +226,30 @@ func (e *emitter) stateBody(i int, st State) string {
 		}
 		e.row(&b, i, ri, row)
 	}
-	// Rings go over the text, as an ellipse round the cells, so they do not cover any
-	// character of what they point at. A block too big for an ellipse inside the window
-	// gets a rounded rectangle instead.
-	width := padX*2 + float64(e.grid.Cols)*cellW
-	height := barH + padY*2 + float64(e.grid.Rows)*lineH
+	// Marks are rounded rectangles over the text, round the cells they point at, so they
+	// cover no character of it.
 	for _, m := range st.Marks {
-		x0, y0, w, h := markBox(m)
-		cx, cy, rx, ry := ringFor(x0, y0, w, h)
-		if cx-rx >= 1 && cx+rx <= width-1 && cy-ry >= barH && cy+ry <= height-1 {
-			fmt.Fprintf(&b, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="none" stroke="%s" stroke-width="2.5"/>`+"\n",
-				cx, cy, rx, ry, m.Color)
-			continue
-		}
-		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="12" fill="none" stroke="%s" stroke-width="2.5"/>`+"\n",
-			x0-ringPad, y0-2, w+2*ringPad, h+4, m.Color)
+		x, y, w, h := markRect(m)
+		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="%s" stroke-width="2.5"/>`+"\n",
+			x, y, w, h, markRadius, m.Color)
 	}
 	b.WriteString("</g>\n")
 	return b.String()
 }
 
-// markBox is the box of a mark's cells, in the SVG's pixels.
-func markBox(m Mark) (x0, y0, w, h float64) {
-	return padX + float64(m.Col)*cellW, barH + padY + float64(m.Row)*lineH - 1,
-		float64(m.Cols) * cellW, float64(m.Rows)*lineH + 2
+// markRect is the rectangle round a mark's cells, in the SVG's pixels: markPadX past
+// the first and last column, and the full height of its rows. Glyphs stop short of a
+// cell's top and bottom, so marks on rows next to each other touch and do not overlap.
+func markRect(m Mark) (x, y, w, h float64) {
+	return padX + float64(m.Col)*cellW - markPadX, barH + padY + float64(m.Row)*lineH,
+		float64(m.Cols)*cellW + 2*markPadX, float64(m.Rows) * lineH
 }
 
-// ringFor is the ellipse round a box: wider than it on each side by a fifth of its
-// width, kept between ringPad and ringPadMax, and as tall as it must be for the corners of
-// the box's glyphs to fall inside it. Glyphs stop short of a cell's top and bottom, so
-// a ring round one row crosses into the rows beside it by only a few pixels.
-func ringFor(x0, y0, w, h float64) (cx, cy, rx, ry float64) {
-	rx = w/2 + math.Min(math.Max(ringPad, w/5), ringPadMax)
-	k := (w / 2) / rx
-	ry = (h/2 - glyphInset) / math.Sqrt(1-k*k)
-	return x0 + w/2, y0 + h/2, rx, ry
-}
-
-// glyphInset is how far a glyph stops short of its cell's top and bottom.
-const glyphInset = 2.0
-
-// ringPad and ringPadMax are the least and the most a ring reaches past the ends of
-// the cells it surrounds.
+// markPadX is how far a mark reaches past the ends of its cells, and markRadius the
+// rounding of its corners.
 const (
-	ringPad    = 10.0
-	ringPadMax = 40.0
+	markPadX   = 5.0
+	markRadius = 6.0
 )
 
 // row draws one row into out: inline when it has a reveal, whose markup names its own

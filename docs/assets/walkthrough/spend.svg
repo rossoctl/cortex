@@ -147,6 +147,6 @@ clipPath rect{width:100000px}
 <use href="#r27"/>
 <use href="#r28"/>
 <use href="#r29"/>
-<rect x="31.2" y="77.0" width="843.2" height="114.0" rx="12" fill="none" stroke="#ff4d4d" stroke-width="2.5"/>
+<rect x="36.2" y="80.0" width="833.2" height="108.0" rx="6.0" fill="none" stroke="#ff4d4d" stroke-width="2.5"/>
 </g>
 </svg>

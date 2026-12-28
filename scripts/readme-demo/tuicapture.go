@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,7 @@ import (
 	"github.com/rossoctl/cortex/core/observe/claude"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
+	"github.com/rossoctl/cortex/core/session/archive"
 	"github.com/rossoctl/cortex/core/sessionapi"
 )
 
@@ -130,6 +132,16 @@ type Fixture struct {
 	// otherwise rewrites them to fixed digits. It needs a replay, which stops the clock,
 	// so the times are the same on every run.
 	KeepClock bool `yaml:"keep_clock"`
+	// Laptop makes the Cortex a laptop install's: its sessions are kept on disk as well, in
+	// the scratch HOME, so the erase dialog says it erases "in memory and on disk", and
+	// agentop is attached to it as this machine's Cortex, so S opens its server picker.
+	Laptop bool `yaml:"laptop"`
+	// Import serves POST /v1/import, for `cortex import`. It needs laptop, as the real route
+	// needs the archive. The importers read only the scratch HOME: see importOption.
+	Import bool `yaml:"import"`
+	// Transcripts are invented sessions in the agents' own transcript files, for an import
+	// to find.
+	Transcripts []Transcript `yaml:"transcripts"`
 }
 
 // agents is how many coding agents the fixture's sessions ran in. The replay is Claude
@@ -140,9 +152,17 @@ func (f Fixture) agents() int {
 		seen["claude-code"] = true
 	}
 	for _, s := range f.Sessions {
-		seen[cmp.Or(s.Agent, "claude-code")] = true
+		if len(s.Turns) > 0 { // a session with no turns sends nothing, so names no agent
+			seen[cmp.Or(s.Agent, "claude-code")] = true
+		}
 	}
 	return len(seen)
+}
+
+// runs reports whether the fixture's pipeline runs the plugin name. With no pipeline,
+// as in the animated demo, every plugin the events name counts as running.
+func (f Fixture) runs(name string) bool {
+	return len(f.Pipeline) == 0 || slices.ContainsFunc(f.Pipeline, func(p FixturePlugin) bool { return p.Name == name })
 }
 
 // Replay is one recorded session, scrubbed to what the timeline reads, replayed into
@@ -163,15 +183,20 @@ type Replay struct {
 	// call (see replayInvocations), so ACTION and PLUGIN show what Cortex did and the
 	// Pipeline pane's EVENTS column counts them. The recording has none.
 	Invocations bool `yaml:"invocations"`
+	// SpreadUsage files the replay's usage at each event's own time, so the Usage pane's
+	// chart has a bar for each stretch of the session. Off, the whole replay's usage is
+	// filed when the capture starts: see NewCapturer.
+	SpreadUsage bool `yaml:"spread_usage"`
 }
 
 // Capturer owns a live-but-synthetic cortex stack plus a TUI model attached to it.
 type Capturer struct {
-	store  *session.Store
-	usage  *usage.Aggregator
-	ledger *ledger.Writer
-	ts     *httptest.Server
-	cancel context.CancelFunc
+	store   *session.Store
+	usage   *usage.Aggregator
+	ledger  *ledger.Writer
+	archive *archive.Archive
+	ts      *httptest.Server
+	cancel  context.CancelFunc
 	// now is the one clock the whole stack reads — see demoAnchor.
 	now func() time.Time
 
@@ -194,6 +219,8 @@ type Capturer struct {
 	frozen atomic.Bool
 	// keepClock is Fixture.KeepClock.
 	keepClock bool
+	// spreadUsage is Replay.SpreadUsage.
+	spreadUsage bool
 	// inflight holds commands that outlived their deadline. Their goroutines
 	// still carry the model's timer chain, so the channels are kept and read
 	// later rather than discarded — see settle.
@@ -332,6 +359,26 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 	c.usage = usage.New(usage.WithClock(clock))
 	c.ledger = ledger
 	c.now = clock
+	var home string
+	if f.Laptop || len(f.Transcripts) > 0 {
+		if home, err = scratchHome(); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	if f.Laptop {
+		// Before anything is recorded, as cortex adds it at startup, so every session is
+		// on disk too.
+		if c.archive, err = openArchive(home); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("session archive: %w", err)
+		}
+		c.store.AddRecorder(c.archive)
+	}
+	if err := writeTranscripts(home, time.Now(), f.Transcripts); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("transcripts: %w", err)
+	}
 	c.cols, c.rows = cols, rows
 	c.perCmd = 400 * time.Millisecond
 
@@ -357,11 +404,14 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 		// spend band's spans poll on different cadences, so cost arriving mid-capture
 		// showed LAST 1H above THIS MONTH, as warm's comment describes. Dated now, not
 		// at its own time: a span's first fetch leaves out a cost dated after it.
+		c.spreadUsage = f.Replay.SpreadUsage
 		for i := range c.replay {
 			e := c.replay[i]
 			e.Client = demoClient
 			e.At = c.now()
-			c.usage.Record(c.replayID, &e)
+			if !c.spreadUsage {
+				c.usage.Record(c.replayID, &e)
+			}
 			c.ledger.Record(c.replayID, &e)
 		}
 		// The store dates a session's update by its own clock, so the clock must be at
@@ -378,6 +428,14 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 	if err != nil {
 		return nil, fmt.Errorf("fixture pipeline: %w", err)
 	}
+	if c.archive != nil {
+		// A laptop install's API is loopback-only, so its one user may erase and import.
+		opts = append(opts, sessionapi.WithArchive(c.archive), sessionapi.WithClearAllowed(true),
+			sessionapi.WithLoopbackOnly(true))
+	}
+	if f.Import {
+		opts = append(opts, importOption(home))
+	}
 	srv := sessionapi.New(":0", c.store, append([]sessionapi.Option{
 		sessionapi.WithHeartbeatInterval(time.Hour),
 		sessionapi.WithUsage(c.usage),
@@ -391,7 +449,13 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 	// Settings is agentop's process-wide view state, and keys such as w change it. Reset
 	// it, or a capture starts with the choices of the capture before it in this process.
 	tui.Settings = tui.UserSettings{}
-	c.m = tui.New(ctx, apiclient.New(c.ts.URL), tui.WithClock(c.now), tui.WithoutTitleScroll())
+	topts := []tui.Option{tui.WithClock(c.now), tui.WithoutTitleScroll()}
+	if f.Laptop {
+		// A laptop's cortex observe is attached to this machine's Cortex, and S changes
+		// only that one. The config file is never read or written: no beat applies a choice.
+		topts = append(topts, tui.WithLocalCortex(c.ts.URL, filepath.Join(home, ".cortex", "config.yaml"), c.ts.URL))
+	}
+	c.m = tui.New(ctx, apiclient.New(c.ts.URL), topts...)
 	c.pump(c.m.Init())
 	c.resize()
 
@@ -444,6 +508,15 @@ type pendingEvent struct {
 func (c *Capturer) build(f Fixture) []pendingEvent {
 	var out []pendingEvent
 	now := c.now()
+	// The plugins a response records: litellm-budget-track only where the fixture's
+	// pipeline runs it, or there is no pipeline, so Detail and Pipeline agree.
+	responseRuns := []pipeline.Invocation{
+		{Plugin: "inference-parser", Action: pipeline.ActionObserve, Phase: pipeline.InvocationPhaseResponse},
+	}
+	if f.runs("litellm-budget-track") {
+		responseRuns = append(responseRuns, pipeline.Invocation{Plugin: "litellm-budget-track",
+			Action: pipeline.ActionObserve, Phase: pipeline.InvocationPhaseResponse})
+	}
 	for si, s := range f.Sessions {
 		prof, _ := s.profile() // checked when the script loaded
 		client := pipeline.ParseUserAgent(prof.userAgent)
@@ -519,13 +592,8 @@ func (c *Capturer) build(f Fixture) []pendingEvent {
 					// Reasoning is NOT added: it is already inside Output.
 					TotalTokens: t.Input + t.CacheRead + t.CacheWrite + t.Output,
 				},
-				Plugins: costPlugins(t),
-				Invocations: &pipeline.Invocations{Outbound: []pipeline.Invocation{
-					{Plugin: "inference-parser", Action: pipeline.ActionObserve,
-						Phase: pipeline.InvocationPhaseResponse},
-					{Plugin: "litellm-budget-track", Action: pipeline.ActionObserve,
-						Phase: pipeline.InvocationPhaseResponse},
-				}},
+				Plugins:     costPlugins(t),
+				Invocations: &pipeline.Invocations{Outbound: responseRuns},
 			}})
 			if t.ToolCall != "" {
 				turn = append(turn, pendingEvent{s.ID, pipeline.SessionEvent{
@@ -575,7 +643,9 @@ func (c *Capturer) loadReplay(r Replay) error {
 	}
 	d := demoAnchor.Sub(v.Events[0].At)
 	for i := range v.Events {
-		v.Events[i].At = v.Events[i].At.Add(d)
+		// In the demo's zone, not the recording's: the Events pane formats a time in its own
+		// zone, and the Timeline in time.Local, which is demoZone.
+		v.Events[i].At = v.Events[i].At.Add(d).In(demoZone)
 		v.Events[i].Seq = 0 // the store numbers what it is given
 		if r.Project != "" {
 			v.Events[i].Project = r.Project
@@ -698,6 +768,9 @@ func (c *Capturer) feed(at time.Duration) {
 			e.Client = demoClient
 		}
 		c.store.Append(c.replayID, e) // its cost is already in: see NewCapturer
+		if c.spreadUsage {
+			c.usage.Record(c.replayID, &e) // dated e.At, so the chart spreads it out
+		}
 		c.replay = c.replay[1:]
 	}
 }
@@ -883,6 +956,12 @@ var eventRate = regexp.MustCompile(`\d+\.\d events/sec`)
 
 const canonicalRate = "12.4 events/sec"
 
+// usageAge matches the Usage pane's "updated 2s ago", which agentop measures over real
+// time as well; canonicalUsageAge is the one age it becomes.
+var usageAge = regexp.MustCompile(`updated \d+s ago`)
+
+const canonicalUsageAge = "updated 1s ago"
+
 // barGap is the padding bottomBar puts before the right-aligned status.
 var barGap = regexp.MustCompile(` {3,}`)
 
@@ -986,8 +1065,9 @@ func (c *Capturer) Screen() string {
 			view = strings.ReplaceAll(view, ":"+port, ":"+localSessionPort)
 		}
 	}
-	// The rate moves with the real clock, which keeps running while the demo's is
-	// stopped, so it is rewritten even when the times are kept.
+	// The rate and the Usage pane's age move with the real clock, which keeps running
+	// while the demo's is stopped, so they are rewritten even when the times are kept.
+	view = usageAge.ReplaceAllString(view, canonicalUsageAge)
 	if c.keepClock {
 		return fixRate(view)
 	}
@@ -1012,5 +1092,8 @@ func (c *Capturer) Close() {
 	}
 	if c.store != nil {
 		c.store.Close()
+	}
+	if c.archive != nil {
+		_ = c.archive.Close()
 	}
 }

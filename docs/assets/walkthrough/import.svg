@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1107 184" width="1107" height="184" font-size="14" role="img" aria-label="The output of cortex import --dry-run: for each of claude-code, bob, codex, opencode and pi, how many sessions an import would add, and how many it would skip because Cortex recorded them or because they are too old.">
+<style>
+text{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;white-space:pre}
+g.st{opacity:0}
+.rv{visibility:hidden}
+.cur{fill:#58a6ff}
+@keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0.15}}
+@keyframes st0{0.0000%,100%{opacity:1}}
+g.st0{animation:st0 1s linear infinite}
+@media (prefers-reduced-motion:reduce){
+g.st,.rv,.cur,clipPath rect{animation:none!important}
+g.st{opacity:0}
+g.st.final{opacity:1}
+.rv{visibility:visible}
+.cur{visibility:hidden}
+clipPath rect{width:100000px}
+}
+</style>
+<rect width="1107" height="184" rx="8" fill="#0d1117"/>
+<path d="M0 8a8 8 0 0 1 8-8h1091a8 8 0 0 1 8 8v22H0z" fill="#161b22"/>
+<circle cx="18" cy="15" r="5" fill="#ff5f57"/>
+<circle cx="36" cy="15" r="5" fill="#febc2e"/>
+<circle cx="54" cy="15" r="5" fill="#28c840"/>
+<text x="554" y="19.0" fill="#6e7681" font-size="12" text-anchor="middle">cortex</text>
+<defs>
+<g id="r0"><text y="58.0"><tspan x="16.0" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#3fb950" font-weight="600">$ </tspan><tspan x="32.8" textLength="193.2" lengthAdjust="spacingAndGlyphs" fill="#c9d1d9">cortex import --dry-run</tspan></text>
+</g>
+<g id="r1"><text y="76.0"><tspan x="16.0" textLength="1075.2" lengthAdjust="spacingAndGlyphs" fill="#c9d1d9">dry run: claude-code: 4 imported, 0 replaced, 2 skipped (live), 0 skipped (current), 1 skipped (expired), 0 lines not recognized</tspan></text>
+</g>
+<g id="r2"><text y="94.0"><tspan x="16.0" textLength="1008.0" lengthAdjust="spacingAndGlyphs" fill="#c9d1d9">dry run: bob: 0 imported, 0 replaced, 0 skipped (live), 0 skipped (current), 0 skipped (expired), 0 lines not recognized</tspan></text>
+</g>
+<g id="r3"><text y="112.0"><tspan x="16.0" textLength="1024.8" lengthAdjust="spacingAndGlyphs" fill="#c9d1d9">dry run: codex: 2 imported, 0 replaced, 0 skipped (live), 0 skipped (current), 0 skipped (expired), 0 lines not recognized</tspan></text>
+</g>
+<g id="r4"><text y="130.0"><tspan x="16.0" textLength="1050.0" lengthAdjust="spacingAndGlyphs" fill="#c9d1d9">dry run: opencode: 0 imported, 0 replaced, 0 skipped (live), 0 skipped (current), 0 skipped (expired), 0 lines not recognized</tspan></text>
+</g>
+<g id="r5"><text y="148.0"><tspan x="16.0" textLength="999.6" lengthAdjust="spacingAndGlyphs" fill="#c9d1d9">dry run: pi: 0 imported, 0 replaced, 0 skipped (live), 0 skipped (current), 0 skipped (expired), 0 lines not recognized</tspan></text>
+</g>
+<g id="r6"><text y="166.0"><tspan x="16.0" textLength="16.8" lengthAdjust="spacingAndGlyphs" fill="#3fb950" font-weight="600">$ </tspan></text>
+</g>
+</defs>
+<g class="st st0 final lbl-import">
+<use href="#r0"/>
+<use href="#r1"/>
+<use href="#r2"/>
+<use href="#r3"/>
+<use href="#r4"/>
+<use href="#r5"/>
+<use href="#r6"/>
+</g>
+</svg>

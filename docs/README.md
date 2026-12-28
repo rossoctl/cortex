@@ -9,7 +9,7 @@ holds the repo-level pieces; this file is the index.
 |---|---|
 | Install and run Cortex on Windows (preview) | [Cortex on Windows](windows.md) |
 | Route your agent through Cortex | [Claude Code](agents/claude-code.md), [Codex](agents/codex.md), [OpenCode](agents/opencode.md), [IBM Bob](agents/bob.md), [Pi](agents/pi.md), [any other agent](agents/any-agent.md) |
-| See what using Cortex looks like, with screenshots from real sessions | [A walkthrough of Cortex](walkthrough.md) |
+| See what using Cortex looks like, screen by screen | [A walkthrough of Cortex](walkthrough.md) |
 | See what `cortex` can do, with a screen for each task — start here after the README quick start | [Using cortex](using-cortex.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |
 | Know what Cortex records, and what it sends | [Your data](your-data.md) |

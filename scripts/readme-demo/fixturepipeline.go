@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -21,6 +22,10 @@ type FixturePlugin struct {
 	// as the real plugin declares them: the Pipeline pane's DEPS column checks them.
 	Requires    []string `yaml:"requires"`
 	RequiresAny []string `yaml:"requires_any"`
+	// Config is the plugin's running config, as /v1/pipeline serves it (keys redacted). The
+	// inference-router's is what the SERVER columns and the S picker read. Invented: no
+	// server in it is anyone's.
+	Config map[string]any `yaml:"config"`
 }
 
 func (f FixturePlugin) capabilities() pipeline.PluginCapabilities {
@@ -47,6 +52,28 @@ func (stubPlugin) OnResponse(context.Context, *pipeline.Context) pipeline.Action
 	return pipeline.Action{Type: pipeline.Continue}
 }
 
+// configuredStub is a stub plugin with a running config. A separate type, so a plugin with
+// no config serves none, as before.
+type configuredStub struct {
+	stubPlugin
+	raw json.RawMessage
+}
+
+func (p configuredStub) RawConfig() json.RawMessage { return p.raw }
+
+// plugin is the stand-in the pipeline runs for f.
+func (f FixturePlugin) plugin() (pipeline.Plugin, error) {
+	stub := stubPlugin{f.Name, f.capabilities()}
+	if f.Config == nil {
+		return stub, nil
+	}
+	raw, err := json.Marshal(f.Config)
+	if err != nil {
+		return nil, fmt.Errorf("plugin %s config: %w", f.Name, err)
+	}
+	return configuredStub{stub, raw}, nil
+}
+
 // pipelineOptions returns the session API options that serve fs as the outbound
 // pipeline, and fs and available as the catalog: a plugin in the catalog and not in
 // the pipeline is one this Cortex has but does not run. None when fs is empty, as for
@@ -61,7 +88,11 @@ func pipelineOptions(fs, available []FixturePlugin) ([]sessionapi.Option, error)
 	plugins := make([]pipeline.Plugin, 0, len(fs))
 	catalog := make([]sessionapi.CatalogEntry, 0, len(fs)+len(available))
 	for _, f := range fs {
-		plugins = append(plugins, stubPlugin{f.Name, f.capabilities()})
+		p, err := f.plugin()
+		if err != nil {
+			return nil, err
+		}
+		plugins = append(plugins, p)
 		catalog = append(catalog, f.catalogEntry())
 	}
 	for _, f := range available {

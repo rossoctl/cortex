@@ -76,6 +76,9 @@ func writeStill(path string, st State, g Grid) error {
 		st.Rows[i].Reveal = Reveal{}
 	}
 	st.At, st.Final = 0, true
+	if st.Fit {
+		g = fitGrid(st.Rows, g)
+	}
 	var b strings.Builder
 	if err := emitSVG(&b, []State{st}, st.Dur, g, st.Alt); err != nil {
 		return err

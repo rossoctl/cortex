@@ -64,6 +64,10 @@ type Beat struct {
 	// text on the screen rather than a position, so it moves with the text when the
 	// layout changes, and the run fails when the text is not there.
 	Marks []MarkSpec `yaml:"marks"`
+	// Shell, in place of keys, is a cortex command line, such as "cortex cost --window 7d",
+	// run against the fixture's Cortex: the beat's screen is the command and what it
+	// printed, as a terminal shows them.
+	Shell string `yaml:"shell"`
 }
 
 // MarkSpec names one part of a screen to ring: the nth place, counted from the top
@@ -167,6 +171,9 @@ func (s *Script) normalize() error {
 			if j > 0 && b.At < a.Beats[j-1].At {
 				return fmt.Errorf("act %d (%q) beat %q: at goes back in time", i, a.Name, b.Label)
 			}
+			if b.Shell != "" && (len(b.Keys) > 0 || b.Frames > 1) {
+				return fmt.Errorf("act %d (%q) beat %q: a shell beat has no keys or frames", i, a.Name, b.Label)
+			}
 		}
 		a.Beats = expandFrames(a.Beats)
 		for k := range a.Fixture.Sessions {
@@ -187,6 +194,15 @@ func (s *Script) normalize() error {
 			}
 			if _, err := fs.profile(); err != nil {
 				return fmt.Errorf("act %d (%q): %w", i, a.Name, err)
+			}
+		}
+		for k := range a.Fixture.Transcripts {
+			t := &a.Fixture.Transcripts[k]
+			if t.Ago, err = time.ParseDuration(t.AgoStr); err != nil {
+				return fmt.Errorf("act %d (%q) transcript %s ago: %w", i, a.Name, t.ID, err)
+			}
+			if t.Turns <= 0 || t.Project == "" || t.Model == "" || t.Prompt == "" {
+				return fmt.Errorf("act %d (%q) transcript %s: needs a project, a model, a prompt and turns", i, a.Name, t.ID)
 			}
 		}
 	}
@@ -247,6 +263,9 @@ func (s *Script) validate() error {
 			}
 			if a.Fixture.KeepClock && a.Fixture.Replay == nil {
 				return fmt.Errorf("act %d (%q): keep_clock needs a replay, which stops the clock", i, a.Name)
+			}
+			if a.Fixture.Import && !a.Fixture.Laptop {
+				return fmt.Errorf("act %d (%q): import needs laptop, as cortex import needs the archive", i, a.Name)
 			}
 		default:
 			return fmt.Errorf("act %d (%q): unknown kind %q (want shell, windows or tui)", i, a.Name, a.Kind)

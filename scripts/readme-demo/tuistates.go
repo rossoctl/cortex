@@ -43,9 +43,22 @@ func TUIStates(a Act, start time.Duration, g Grid, home, ledgerDir string) ([]St
 		if a.Fixture.Replay != nil {
 			c.advance(b.At)
 		}
-		c.Press(b.Keys...)
-		rows := screenRows(c.Screen(), g)
-		marks, err := resolveMarks(rows, b.Marks)
+		var rows []Row
+		if b.Shell != "" {
+			out, err := c.RunCLI(b.Shell)
+			if err != nil {
+				return nil, fmt.Errorf("act %q: beat %q: %w", a.Name, b.Label, err)
+			}
+			rows = cliRows(b.Shell, out)
+			if len(rows) > g.Rows {
+				return nil, fmt.Errorf("act %q: beat %q: %s printed %d lines, more than the %d-row grid holds",
+					a.Name, b.Label, b.Shell, len(rows), g.Rows)
+			}
+		} else {
+			c.Press(b.Keys...)
+			rows = screenRows(c.Screen(), g)
+		}
+		marks, err := resolveMarks(rows, g.Cols, b.Marks)
 		if err != nil {
 			return nil, fmt.Errorf("act %q: beat %q: %w\n%s", a.Name, b.Label, err, plainRows(State{Rows: rows}))
 		}
@@ -59,6 +72,7 @@ func TUIStates(a Act, start time.Duration, g Grid, home, ledgerDir string) ([]St
 			At:    at,
 			Dur:   b.Hold,
 			Marks: marks,
+			Fit:   b.Shell != "",
 		})
 		at += b.Hold
 	}

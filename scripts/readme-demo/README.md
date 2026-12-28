@@ -38,19 +38,23 @@ of one color on rows next to each other become one.
   `bob` or `codex`, and `ago` moves it back in time, such as `26h`. With two agents
   or more, agentop opens on the Agents pane, and the capture goes to Sessions first.
 - On the replay: `name_subagents: true` names each subagent block by the task of the
-  Agent call that started it, and `invocations: true` adds the plugin runs that a
-  laptop install records on each model call.
+  Agent call that started it, `invocations: true` adds the plugin runs that a
+  laptop install records on each model call, and `spread_usage: true` files its
+  usage at each event's own time, so the Usage pane has a bar for each stretch of it.
 - `keep_clock: true` keeps the times on the screen as agentop draws them. It needs a
   replay, which stops the clock.
 - A plugin's `requires` and `requires_any` are the dependencies the Pipeline pane's
-  DEPS column checks.
-
-Five of the walkthrough's screens are still PNGs taken by hand
-([#2484](https://github.com/rossoctl/cortex/issues/2484)): the Usage pane,
-the server picker and the erase confirmation need fixture support that the generator
-does not have yet (a usage series, inference servers, a session archive), and the
-outputs of `cortex cost` and `cortex import --dry-run` need an act that runs the real
-command. The staleness test counts SVGs only, so it leaves them alone.
+  DEPS column checks, and its `config` is the running config that `/v1/pipeline`
+  serves. The inference-router's `servers` are what the server picker lists.
+- `laptop: true` makes the Cortex a laptop install's: the sessions are kept on disk
+  too, in a session archive in the scratch HOME, and agentop is attached to it as
+  this machine's Cortex, so `S` opens. `import: true` serves `cortex import`, and
+  `transcripts` are invented sessions in Claude Code's and Codex's own transcript
+  files for it to find. The importers read the scratch HOME only.
+- On a beat, `shell` runs a `cortex` command line, such as `cortex cost --window 7d`,
+  against the fixture's Cortex, in place of keys. The still is the command and what
+  it printed, as tall as the output and as wide as its longest line. The command is
+  the real one, so its output in the still changes when the command's does.
 
 ## What it is
 

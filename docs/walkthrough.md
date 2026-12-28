@@ -82,7 +82,7 @@ Not every model call is one that you asked for. Agents also make calls on their 
 
 ### Open a subagent block
 
-When your agent hands work to subagents, Cortex shows what each one did and what it cost, apart from the main agent. Events groups each subagent's calls under one header row with its messages, tokens and cost. `Enter` on the header opens or closes the block.
+When your agent hands work to subagents, Cortex shows what each one did and what it cost, apart from the main agent. Events groups each subagent's calls under one header row with the subagent's task, its messages, tokens and cost. `Enter` on the header opens or closes the block.
 
 ![The Events pane: an open subagent block, with its header circled](assets/walkthrough/subagent-block.svg)
 
@@ -133,7 +133,7 @@ The **Usage** pane shows trends over time, such as a spike in tokens or in error
 - `w` changes the window: 10 minutes, 1 hour or 6 hours.
 - `o` splits each bar, for example by status or by host.
 
-![The Usage pane: one session's tokens over the last 6 hours](assets/walkthrough/usage.png)
+![The Usage pane: the tokens of all sessions over the last 10 minutes](assets/walkthrough/usage.svg)
 
 ### Check your week's cost
 
@@ -145,7 +145,7 @@ cortex cost --window 7d
 
 It shows what your agents spent in the last seven days, split by token type, and what Cortex saved. `--by agent`, `--by model` or `--by project` give one row for each label. [Guide][cost]
 
-![The output of cortex cost --window 7d](assets/walkthrough/cost.png)
+![The output of cortex cost --window 7d](assets/walkthrough/cost.svg)
 
 ### Import your old history
 
@@ -159,7 +159,7 @@ In Sessions, an imported session has `(*)` before its title, and its cost counts
 
 To see what an import would add without changing anything, you can do a dry run with `--dry-run`, like the following. It prints, for each agent, how many sessions an import would add and how many it would skip.
 
-![The output of cortex import --dry-run](assets/walkthrough/import.png)
+![The output of cortex import --dry-run](assets/walkthrough/import.svg)
 
 ## Change what Cortex does
 
@@ -187,7 +187,7 @@ When a server is down or you run out of tokens on it, Cortex can send your agent
 
 `S` on a session in Sessions moves that one session. The picker shows how many tokens of the session's context the new server has to cache again. `S` on an agent in Agents sends all of that agent's new sessions to the server.
 
-![The server picker over the Sessions pane, moving one session to litellm-internal](assets/walkthrough/server-picker.png)
+![The server picker over the Sessions pane, moving one session to litellm](assets/walkthrough/server-picker.svg)
 
 ## Keep your data private
 
@@ -201,7 +201,7 @@ Cortex keeps a record of your sessions, and that record stays on your laptop: Co
 
 You can also remove a session after the fact. `x` on a session, then `y`, deletes it from memory and from disk, and you cannot get it back. Your cost history stays. If an agent is still using the session, its next request brings the session back. [Guide][erase]
 
-![The confirmation before Cortex erases a session](assets/walkthrough/erase.png)
+![The confirmation before Cortex erases a session](assets/walkthrough/erase.svg)
 
 [ctx]: ../cmd/agentop/README.md#how-ctx-is-derived
 [cost]: ../cmd/agentop/README.md#what-your-agents-have-spent-cortex-cost

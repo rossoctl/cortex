@@ -89,6 +89,9 @@ type State struct {
 	Final bool
 	// Marks are the outlines drawn over the state's rows: see Beat.Marks.
 	Marks []Mark
+	// Fit makes a still only as tall as its rows, and as wide as its longest, for a
+	// command's output, which ends where a full-screen pane does not (fitGrid).
+	Fit bool
 }
 
 // Mark is one ring, in grid cells: Rows rows from Row and Cols columns from Col, in
@@ -98,13 +101,13 @@ type Mark struct {
 	Color                string
 }
 
-// resolveMarks finds each spec's text on the screen. A spec whose text is not there,
-// or whose ring would leave the grid, is an error: a ring in the wrong place would
-// point the reader at the wrong thing.
+// resolveMarks finds each spec's text on the screen, which is cols cells wide. A spec
+// whose text is not there, or whose mark would leave the grid on any side, is an
+// error: a mark in the wrong place would point the reader at the wrong thing.
 //
 // Rings of one color and the same columns on rows next to each other become one ring,
 // as a hand would draw it round a run of tool rows.
-func resolveMarks(rows []Row, specs []MarkSpec) ([]Mark, error) {
+func resolveMarks(rows []Row, cols int, specs []MarkSpec) ([]Mark, error) {
 	var marks []Mark
 	for _, sp := range specs {
 		if sp.Text == "" {
@@ -119,6 +122,9 @@ func resolveMarks(rows []Row, specs []MarkSpec) ([]Mark, error) {
 		}
 		if sp.To != "" && sp.Width != 0 {
 			return nil, fmt.Errorf("mark %q: to and width do not go together", sp.Text)
+		}
+		if sp.Width < 0 || sp.Down < 0 || sp.Nth < 0 {
+			return nil, fmt.Errorf("mark %q: width, down and nth cannot be negative", sp.Text)
 		}
 		nth := max(sp.Nth, 1)
 		w := sp.Width
@@ -156,6 +162,9 @@ func resolveMarks(rows []Row, specs []MarkSpec) ([]Mark, error) {
 						return nil, fmt.Errorf("mark %q: %q is not on its rows, after it", sp.Text, sp.To)
 					}
 					m.Cols = end - m.Col
+				}
+				if m.Col+m.Cols > cols {
+					return nil, fmt.Errorf("mark %q: %d cells from column %d leaves the %d-column screen", sp.Text, m.Cols, m.Col, cols)
 				}
 				marks = append(marks, m)
 				if !sp.All {
