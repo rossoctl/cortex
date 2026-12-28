@@ -645,6 +645,13 @@ jobs:
       # hostegress is built only here, and is the one profile that may link the
       # moca driver: the driver's cmd/cortex tests run only in this loop, and its
       # darwin and windows files compile only in its cross-builds.
+      # cmd/cortex's tests listen on the portable default block (47800-47804) and on free blocks
+      # from 50810. Both are in Linux's ephemeral range, so an outgoing connection could hold one
+      # of their ports; reserved, the kernel does not hand them out.
+      - name: Reserve the ports cmd/cortex's tests listen on
+        if: matrix.binary == 'cortex'
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=47800-47804,50810-51199
+
       - name: Build + test each shipped profile
         if: matrix.binary == 'cortex' || matrix.binary == 'cortex-envoy'
         run: |
