@@ -4,6 +4,7 @@ import (
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/eventfacts"
 	"github.com/rossoctl/context-guru/schema"
 )
@@ -43,6 +44,22 @@ func clientBodyFacts(raw []byte) (accountant.Body, []accountant.Breakpoint) {
 		return accountant.Body{}, nil
 	}
 	return accwire.For(raw).Parse(raw, nil)
+}
+
+// triggerInput is trigger.kind's own §6.5.1 TriggerInput (eventfacts.BuildTriggerInput), read off
+// the same client body clientBodyFacts already parsed. hasParent/compaction come from facts this
+// call site already has cheaply (Thread.Parent, RequestMeta.Compaction); retryCount stays 0, the
+// same as context-guru's own proxy (events_emit.go's own doc comment: no host reads a retry header
+// today). bodyHash is the client body's own last cumulative hash (clientBody.Pos's own hashing,
+// not a second hash of anything): absent (hasBodyHash false) when the body has no positions at
+// all, the correct "nothing to compare a retry against" case, not a guess at 0.
+func triggerInput(wire string, raw []byte, clientBody accountant.Body, hasParent, compaction bool, cl agent.Client) eventfacts.TriggerInput {
+	var bodyHash uint64
+	hasBodyHash := len(clientBody.Pos) > 0
+	if hasBodyHash {
+		bodyHash = clientBody.Pos[len(clientBody.Pos)-1].Hash
+	}
+	return eventfacts.BuildTriggerInput(wire, raw, hasParent, compaction, 0, bodyHash, hasBodyHash, cl)
 }
 
 // schemaWireForDialect maps route.dialect's own spelling to context-guru's schema package's own
