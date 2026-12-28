@@ -894,6 +894,10 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	provider, api := dialectFor(pctx.Path)
 	wire := schema.WireFor(string(provider), api)
 	models := p.modelsFor(pctx, provider, api)
+	// A late call of this request (a detached or held summary, a sweep question, a keep-alive
+	// substitute) is booked when its record is written, through this hook (callbooking.go). A late
+	// call keeps this request's ctx, so the library finds the hook when the call ends.
+	ctx = cgcomponents.WithCallRecordHook(ctx, p.callRecordHook(pctx))
 	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
 	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
 	// finalRes.Changed all read/compare the unrepaired bytes too. This is more accurate ("the body
@@ -1002,10 +1006,13 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			base := lifecycle.Request{
 				Provider: provider,
 				// The effort guide reads the client (Claude Code, main session): no client, no guide.
-				Client:      client,
-				Body:        body,
-				API:         api,
-				Session:     sid,
+				Client:  client,
+				Body:    body,
+				API:     api,
+				Session: sid,
+				// The parent request id of each model call the engine makes (ModelCall.ParentRequestID),
+				// so call.parent_request_hash joins the call to this request's event.
+				RequestID:   pctx.RequestID(),
 				Models:      models,
 				Window:      window,
 				WindowExact: exact,

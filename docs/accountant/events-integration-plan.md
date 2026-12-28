@@ -169,9 +169,14 @@ sub-group (and `ConfigJSON`) comes from the context-guru engine, and a nil `CG` 
 - [x] One booking path (`core/plugins/contextguru/callbooking.go`). Cortex's own model (`cgModel`)
       writes each call to the cheapmodel sink (`cheapmodel.BeginCall`, `Call.End`), and the plugin
       books every engine call from `Report.Calls`:
-      - inline calls: `accrec.CallOps` spend ops before Compute, and `HostFacts.Ops.Calls`;
-      - late calls: a detached spend (`accounting.Host.LateOps`) and one `accountant.call`
-        (`accrec.LateCalls`), at the OnFinish of the request that took the call's record.
+      - inline calls: `accrec.CallOps` spend ops before Compute, `HostFacts.Ops.Calls`, and one
+        `accountant.call` each (`accrec.InlineCalls`);
+      - late calls: when the call's record is written (`components.WithCallRecordHook`), a
+        detached spend (`accrec.LateSpendOps`, `accounting.Host.LateOps`) and one
+        `accountant.call` (`accrec.LateCall`). A late call that no hook booked is booked at the
+        OnFinish of the request that takes its record (`finishLateCalls`).
+      - Not yet booked: the cold sweep question, which is not in `Report.Calls`
+        (`TestOneBookingPath_ColdSweepQuestionBookedOnce` is skipped until context-guru records it).
       The transport no longer books a `cheapmodel.complete` or `keepalive.ping` call
       (`meteredDispatcher`), and the #2585 billed-elsewhere callback is gone.
 

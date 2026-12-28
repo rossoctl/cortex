@@ -95,8 +95,9 @@ type DetachedSpend struct {
 type DetachedSpendListener func(DetachedSpend)
 
 // AddDetachedSpendListener registers fn for every detached model call booked from now on, and
-// returns the function that removes it. cmd/cortex's session store uses it: a detached call is
-// not an event, so it reaches the store no other way.
+// returns the function that removes it. cmd/cortex's session store uses it: a detached call has no
+// session event (no request row), so it reaches the store no other way. Its accountant.call event
+// (accountant/events §6.15) goes to the events export, not to the session store.
 func (h *Host) AddDetachedSpendListener(fn DetachedSpendListener) (remove func()) {
 	if h == nil || fn == nil {
 		return func() {}
