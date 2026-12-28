@@ -533,6 +533,9 @@ type Context struct {
 	accountingThread    string
 	accountingParent    string
 	accountingThreadSet bool
+	// threadInherits holds SetThreadInherits's verdict: this request's thread was brand new to
+	// the tracker and inherited another thread's content.
+	threadInherits bool
 	// clientCompaction holds SetClientCompaction's verdict: "" or an accountant.CompactionTrigger.
 	clientCompaction accountant.CompactionTrigger
 	// billingOverride and billingOverrideSet hold SetBillingOverride's pin.

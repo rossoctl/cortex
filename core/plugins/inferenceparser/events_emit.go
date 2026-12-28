@@ -73,7 +73,7 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	if wire, ok := schemaWireForDialect(host.Route.Dialect); ok {
 		triggerKey := facts.Meta.Session + "\x00" + facts.Thread.ID
 		cl := agent.Identify(pctx.Headers)
-		in := triggerInput(wire, pctx.ClientBody(), clientBody, facts.Thread.Parent != "", facts.Meta.Compaction != "", cl)
+		in := triggerInput(wire, pctx.ClientBody(), clientBody, pctx.ThreadInherits(), facts.Meta.Compaction != "", cl)
 		req.Host.Trigger = p.triggers.Classify(triggerKey, in)
 		if inf != nil {
 			p.triggers.RecordStopReason(triggerKey, inf.FinishReason)

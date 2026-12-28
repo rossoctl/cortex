@@ -47,12 +47,16 @@ func clientBodyFacts(raw []byte) (accountant.Body, []accountant.Breakpoint) {
 }
 
 // triggerInput is trigger.kind's own §6.5.1 TriggerInput (eventfacts.BuildTriggerInput), read off
-// the same client body clientBodyFacts already parsed. hasParent/compaction come from facts this
-// call site already has cheaply (Thread.Parent, RequestMeta.Compaction); retryCount stays 0, the
-// same as context-guru's own proxy (events_emit.go's own doc comment: no host reads a retry header
-// today). bodyHash is the client body's own last cumulative hash (clientBody.Pos's own hashing,
-// not a second hash of anything): absent (hasBodyHash false) when the body has no positions at
-// all, the correct "nothing to compare a retry against" case, not a guess at 0.
+// the same client body clientBodyFacts already parsed. hasParent is pctx.ThreadInherits(): a
+// one-request signal (true only the request a thread id is first seen, header-named or
+// prefix-continuity alike), never the accounting Thread.Parent -- that is the thread's lineage,
+// the same on every one of its requests, and would make every request of a header-named subagent
+// thread report hasParent. compaction comes from a fact this call site already has cheaply
+// (RequestMeta.Compaction); retryCount stays 0, the same as context-guru's own proxy
+// (events_emit.go's own doc comment: no host reads a retry header today). bodyHash is the client
+// body's own last cumulative hash (clientBody.Pos's own hashing, not a second hash of anything):
+// absent (hasBodyHash false) when the body has no positions at all, the correct "nothing to
+// compare a retry against" case, not a guess at 0.
 func triggerInput(wire string, raw []byte, clientBody accountant.Body, hasParent, compaction bool, cl agent.Client) eventfacts.TriggerInput {
 	var bodyHash uint64
 	hasBodyHash := len(clientBody.Pos) > 0
