@@ -100,6 +100,11 @@ func (s *Server) rejectResponse(w http.ResponseWriter, r *http.Request, pctx *pi
 // the upstream sent. Nil when the response was delivered, leaving the error to
 // DeriveError.
 func (s *Server) recordOutboundResponseEvent(pctx *pipeline.Context, statusCode int, fail *pipeline.EventError) {
+	// Before every return below, so OnFinish reads it with or without a session store, and on a
+	// request the hop owns too. Today it reaches the accountant.request event only for a failure
+	// after the response pass (a broken stream, a WebSocket turn); a pre-response failure owes no
+	// event yet (pipeline.Context.SetFailure, rossoctl/cortex#2599).
+	pctx.SetFailure(fail)
 	if s.Sessions == nil {
 		return
 	}

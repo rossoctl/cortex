@@ -479,6 +479,11 @@ type Context struct {
 	// zero-value contract.
 	outcome *Outcome
 
+	// failure is the explicit failure the listener last reported for this exchange, when it
+	// recorded the response row. Nil when the listener reported none. Set by SetFailure, read by
+	// Failure.
+	failure *EventError
+
 	// inFinish is true while RunFinish is dispatching OnFinish on one
 	// of the Finisher plugins. Read by Record / SetBody / SetResponseBody
 	// to enforce the "SessionEvent is frozen during OnFinish" contract
@@ -850,6 +855,24 @@ func (c *Context) setRejectingPlugin(name string) {
 		c.rejectedAfterDelivery = c.responseDelivered
 	}
 }
+
+// SetFailure records the explicit failure the listener reports for this exchange: the same fail
+// it gives the response row (sessionevent.Response). nil means the listener reports none, and
+// clears an earlier value, so a resent request does not keep the failure of the attempt before.
+//
+// A LISTENER'S STATEMENT, made where it records the response row, before RunFinish. The response
+// row needs a session store, but a Finisher reads this with or without one: inference-parser maps
+// it to the accountant.request event's resp.error_kind (events_emit.go).
+//
+// Only a failure after inference-parser's response pass reaches that event today: a stream that
+// broke, or a WebSocket turn. A request that failed before any response pass (a failed client.Do,
+// a request-phase deny, a buffered body over the limit) owes no event, so this value is read by
+// no one there yet: see rossoctl/cortex#2599. Only the forward proxy sets it.
+func (c *Context) SetFailure(fail *EventError) { c.failure = fail }
+
+// Failure is the explicit failure the listener reported with SetFailure, or nil. It is not
+// DeriveError: a status the upstream sent is not a failure of the exchange.
+func (c *Context) Failure() *EventError { return c.failure }
 
 // MarkResponseDelivered records that the response has already gone downstream, so any refusal
 // from here on cannot take effect.
