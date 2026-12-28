@@ -1278,7 +1278,7 @@ func reportResult(pctx *pipeline.Context, res apply.Result, pre []byte) (out []b
 		if pre != nil {
 			ops = append(ops, deferOps(pctx, in, accPre, acc)...)
 		} else {
-			ops = append(ops, accwire.For(in).EnvelopeOps(in, acc)...)
+			ops = append(ops, accrec.EnvelopeOpsFor(in, acc, nil)...)
 		}
 	}
 	return out, changed, ops

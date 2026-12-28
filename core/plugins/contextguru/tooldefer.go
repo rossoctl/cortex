@@ -299,7 +299,7 @@ func deferOps(pctx *pipeline.Context, in, pre, out []byte) []accountant.Operatio
 	})
 	if noResult != "" {
 		// The accountant books no figure for this request (deferral_unplaced).
-		return append(ops, accwire.For(in).EnvelopeOps(in, out)...)
+		return append(ops, accrec.EnvelopeOpsFor(in, out, nil)...)
 	}
 	// The tools change is read against the billed body, with deferral's edits given to the tooldefer
 	// operator (rossoctl/context-guru#908). Only this plugin's input in is passed, never the end-to-end client
