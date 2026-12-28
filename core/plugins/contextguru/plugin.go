@@ -48,6 +48,7 @@ import (
 	"github.com/rossoctl/context-guru/accwire"
 	"github.com/rossoctl/context-guru/adjudicate"
 	"github.com/rossoctl/context-guru/agent"
+	agentall "github.com/rossoctl/context-guru/agent/all"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/bodystash"
 	"github.com/rossoctl/context-guru/cheapmodel"
@@ -840,6 +841,10 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// DIFFERENT id — or "" with no identity — so OnFinish would depart, record and
 	// touch the wrong key, or skip them (review finding).
 	pipeline.SetState(pctx, resolvedSessionStateKey, &resolvedSession{id: sid})
+	// The client's own compaction, found once on the body as received and with the headers still
+	// present. OnFinish reads it for the keep-alive (keepalive.Record.Compaction): by then
+	// stripOwnHeaders has deleted x-context-guru-request-kind, so a second check there can be wrong.
+	pipeline.SetState(pctx, cgCompactionStateKey, &cgCompaction{on: agentall.IsClientCompaction(pctx.Headers, pctx.Body)})
 	// The request's thread, found once, before anything keys by it (resolveThread). Kept here,
 	// ahead of lifecycle.Prepare, because other code below (oneHourFirstFor, Pre.MakeThreadOf)
 	// needs the thread before Prepare runs (issue #2503's own step-mapping table flags this).
