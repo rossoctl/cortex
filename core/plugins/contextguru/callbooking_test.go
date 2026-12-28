@@ -321,7 +321,7 @@ func TestOneBookingPath_ThroughThePipeline(t *testing.T) {
 
 // The single send path (§6.15.2): every call.id has exactly one accountant.call, whether the event came
 // from the record hook or from the run at request end, and every spend has the event of its call. The
-// calls: 1 inline call, 1 late call booked by the hook (it comes back Booked on the next run), 1 late
+// calls: 1 inline call, 1 late call booked by the hook (it comes back EventSent and SpendBooked on the next run), 1 late
 // call that no hook booked (it reaches a run from an earlier record), 1 late call that failed and billed
 // nothing, and 1 keep-alive (its event has no call.id).
 func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
@@ -334,7 +334,11 @@ func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
 		run.Components = append(run.Components, cgcomponents.Report{Component: "summarize",
 			Calls: []cgcomponents.ModelCall{inlineSummary, unhooked}})
 		// The library writes the late call's record and calls the hook, on the call's goroutine.
-		hook := cgcomponents.CallRecordHookFrom(ctx)
+		hook, books := cgcomponents.CallRecordHookFrom(ctx)
+		// Cortex's hook books both the event and the ledger spend.
+		if books != (cgcomponents.CallBooking{Event: true, Spend: true}) {
+			t.Errorf("hook books %+v, want both the event and the spend", books)
+		}
 		cgcomponents.RunCallRecordHook(hook, "s-once", lateSummary)
 		cgcomponents.RunCallRecordHook(hook, "s-once", failed)
 	}
@@ -343,9 +347,10 @@ func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
 	// call billed nothing, so it has no spend.
 	<-ch.booked
 	<-ch.booked
-	// The next request takes the record: both hooked calls are Booked, so nothing is booked or sent again.
+	// The next request takes the record: both hooked calls are EventSent and SpendBooked, so nothing is booked or sent again.
 	again, againFailed := lateSummary, failed
-	again.Booked, againFailed.Booked = true, true
+	again.EventSent, again.SpendBooked = true, true
+	againFailed.EventSent, againFailed.SpendBooked = true, true
 	ch.withCalls(again, againFailed)
 	runFinishedAnthropicRequest(t, ch.pipe, "s-once")
 	ch.cg.pingEmitter(finishedPctx(200, pipeline.AgentRoleMain), "s-once").(cgcomponents.KeepAliveEmitter).KeepAlivePing(
@@ -422,7 +427,8 @@ func TestOneBookingPath_SweepQuestionBookedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ch := newCallHarness(t)
 			ch.inject = func(ctx context.Context, _ *cgcomponents.RunReport) {
-				cgcomponents.RunCallRecordHook(cgcomponents.CallRecordHookFrom(ctx), "s-sweep", tc.c)
+				hook, _ := cgcomponents.CallRecordHookFrom(ctx)
+				cgcomponents.RunCallRecordHook(hook, "s-sweep", tc.c)
 			}
 			runFinishedAnthropicRequest(t, ch.pipe, "s-sweep")
 			if tc.wantSpend {
@@ -432,9 +438,9 @@ func TestOneBookingPath_SweepQuestionBookedOnce(t *testing.T) {
 					t.Errorf("sweep spend = $%.6f, want $%.6f", got, want)
 				}
 			}
-			// The record reaches the next request as Booked: nothing more.
+			// The record reaches the next request marked EventSent and SpendBooked: nothing more.
 			again := tc.c
-			again.Booked = true
+			again.EventSent, again.SpendBooked = true, true
 			ch.withCalls(again)
 			runFinishedAnthropicRequest(t, ch.pipe, "s-sweep")
 			evs := ch.events("accountant.call")

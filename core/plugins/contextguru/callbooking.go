@@ -23,10 +23,10 @@ import (
 // EVENTS come from exactly two places:
 //
 //  1. The record hook (callRecordHook, components.CallRecordHook): when a late call's record is
-//     written, its event (accrec.LateCall). The library then marks the call Booked.
+//     written, its event (accrec.LateCall). The library then marks the call EventSent.
 //  2. Request end (finishRunCalls): accrec.RunCalls(run, in), the events of this run's calls: the
 //     inline calls, and the late calls that this run took from an earlier request's record and that
-//     no hook sent (RunCalls skips a Booked call).
+//     no hook sent (RunCalls skips an EventSent call).
 //
 // SPENDS send no event:
 //
@@ -34,7 +34,7 @@ import (
 //     call facts (acct.ops[].call), keyed by the same id as its event (components.CallIDOf).
 //   - A late call is a detached spend in the ledger (accrec.LateSpendOps, accounting.Host.LateOps):
 //     from the hook, or at request end for a late call that no hook booked (LateSpendOps skips a
-//     Booked call).
+//     SpendBooked call).
 //   - A call that another record books (BilledElsewhere: the keeper books a committed substitute or a
 //     sweep question on its ping) makes no spend; its event has no cost.
 //
@@ -72,15 +72,18 @@ func (p *ContextGuru) bookRunCalls(pctx *pipeline.Context, run *cgcomponents.Run
 // when it bills and no other record books it, and its accountant.call event. Everything it needs is
 // read here, on the request goroutine; the hook runs later, on the call's goroutine, and reads no
 // pctx.
-func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) cgcomponents.CallRecordHook {
+func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (cgcomponents.CallRecordHook, cgcomponents.CallBooking) {
 	var book func([]accountant.Operation) int
 	if p.acct != nil {
 		book = p.acct.LateOps(pctx)
 	}
 	emit := p.events != nil && pctx.SessionID != ""
 	if book == nil && !emit {
-		return nil
+		return nil, cgcomponents.CallBooking{}
 	}
+	// What the hook books, so the library marks only that (EventSent, SpendBooked), and the request that
+	// later takes the record books the rest. With both on, as in production, it books both.
+	books := cgcomponents.CallBooking{Event: emit, Spend: book != nil}
 	pricer, at, in := p.callPricer(pctx), pctx.StartedAt, p.callIn(pctx, pctx.StartedAt)
 	hostOf := p.hostOf(pctx)
 	events := p.events
@@ -99,11 +102,11 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) cgcomponents.CallRe
 				events.Call(ev)
 			}
 		}
-	}
+	}, books
 }
 
 // finishRunCalls runs at request end (OnFinish), once: it books each late call of the run that no hook
-// booked as a detached spend (LateSpendOps skips a Booked call), and sends the events of the run
+// booked as a detached spend (LateSpendOps skips a SpendBooked call), and sends the events of the run
 // (accrec.RunCalls: the inline calls, and the late calls no hook sent). No event when the events export
 // is off.
 func (p *ContextGuru) finishRunCalls(pctx *pipeline.Context) {

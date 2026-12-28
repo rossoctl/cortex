@@ -897,7 +897,8 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// A late call of this request (a detached or held summary, a sweep question, a keep-alive
 	// substitute) is booked when its record is written, through this hook (callbooking.go). A late
 	// call keeps this request's ctx, so the library finds the hook when the call ends.
-	ctx = cgcomponents.WithCallRecordHook(ctx, p.callRecordHook(pctx))
+	hook, books := p.callRecordHook(pctx)
+	ctx = cgcomponents.WithCallRecordHook(ctx, hook, books)
 	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
 	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
 	// finalRes.Changed all read/compare the unrepaired bytes too. This is more accurate ("the body
