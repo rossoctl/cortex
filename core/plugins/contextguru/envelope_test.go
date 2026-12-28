@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/accountant"
-	"github.com/rossoctl/context-guru/accwire"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -113,9 +113,9 @@ func TestSystemOps_CountChangeReturnsNil(t *testing.T) {
 }
 
 // envelopeOps is the envelope diff of this plugin's input and output: context-guru's own reporter,
-// the same one the proxy calls (accwire), and not a copy of it.
+// the same one the proxy calls (accrec.EnvelopeOpsFor), and not a copy of it.
 func envelopeOps(in, out []byte) []accountant.Operation {
-	return accwire.For(in).EnvelopeOps(in, out)
+	return accrec.EnvelopeOpsFor(in, out, nil)
 }
 
 // toolfilter drops declarations and reports no op: one removal op covers them.
