@@ -205,8 +205,8 @@ github.com/rossoctl/accountant/host v0.28.1 h1:inkfXZrvZ0eqZ6+TNvB/+Gajk2uIxHQ5f
 github.com/rossoctl/accountant/host v0.28.1/go.mod h1:MjceKACZI3MVtleDxJNYUuw9Mh1ZJTfVZpOL0KY2YPQ=
 github.com/rossoctl/accountant/metrics v0.28.1 h1:2WqU4PeXdJyrgeJkTETtpeBdFRH0sHgzGn4Pw59pZik=
 github.com/rossoctl/accountant/metrics v0.28.1/go.mod h1:Xf+Jo1zvockTUOyj6n8zofItDvvHvUHo2+MCUBGB/q4=
-github.com/rossoctl/context-guru v0.7.25 h1:lHMmuMV49ZVzcVOBDsD2IDHW/qlP6hyVOcyZOhQbweI=
-github.com/rossoctl/context-guru v0.7.25/go.mod h1:WQRKSRiCriQ86Q0rMDkatLl1gAbSTQ3sMQmfT0nGIn0=
+github.com/rossoctl/context-guru v0.7.26 h1:+J5U1N6ldb8CYcENr93rODC//ol94Fq7rk6jV6p3Hlo=
+github.com/rossoctl/context-guru v0.7.26/go.mod h1:WQRKSRiCriQ86Q0rMDkatLl1gAbSTQ3sMQmfT0nGIn0=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=

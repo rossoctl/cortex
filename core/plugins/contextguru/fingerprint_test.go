@@ -195,16 +195,15 @@ func toolBody(ttl string) []byte {
 // SetsTTL. A "5m" mark and a "1h" mark have the same size, so the size rules cannot see the relabel stop. When
 // the host stops it, the accountant ends the change with fingerprints.
 //
-// The envelope reporter is the accountant's host/wire.EnvelopeOps (accrec.EnvelopeOpsFor), the same one the
-// context-guru proxy calls. It always carries the fingerprints: CG_FINGERPRINTS=off does not reach it. So the
-// relabel ends with the switch off too. The switch still turns off the fingerprints of the operations apply
-// reports (see TestFingerprints_SameSizeTakeOverPassesTheSumCheckOnlyWithThem).
+// The envelope reporter is accrec.EnvelopeOpsFor, the same one the context-guru proxy calls. Since context-guru
+// v0.7.26 (#1869) it honors CG_FINGERPRINTS=off: the operations carry no fingerprints. The size rules cannot see
+// the stop of a same-size relabel, so with the switch off the relabel stays active.
 func TestFingerprints_StoppedToolRelabelEndsOnlyWithThem(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		on         bool
 		wantActive int
-	}{{"fingerprints on", true, 0}, {"fingerprints off", false, 0}} {
+	}{{"fingerprints on", true, 0}, {"fingerprints off", false, 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			withFingerprints(t, tc.on)
 			client := toolBody("5m")
@@ -423,13 +422,13 @@ func TestRootRelabel_StaysActiveWhileTheHostKeepsRelabelling(t *testing.T) {
 }
 
 // (b) The host stops the relabel on request 2 (the forwarded body has no 1h root mark): the op ends, and no check
-// fails. The envelope reporter always carries fingerprints (host/wire), so CG_FINGERPRINTS=off does not change
-// this: the op ends with the switch on or off.
+// fails. With fingerprints on, the op ends. With CG_FINGERPRINTS=off (context-guru #1869) the envelope ops carry
+// no fingerprints, and the op stays active: the size rules cannot see a same-size relabel stop.
 func TestRootRelabel_EndsWhenTheHostStops(t *testing.T) {
 	for _, tc := range []struct {
 		on         bool
 		wantActive int
-	}{{true, 0}, {false, 0}} {
+	}{{true, 0}, {false, 1}} {
 		t.Run(map[bool]string{true: "fingerprints on", false: "fingerprints off"}[tc.on], func(t *testing.T) {
 			withFingerprints(t, tc.on)
 			for _, shape := range []string{"messages", "system", "tools"} {

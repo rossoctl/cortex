@@ -189,17 +189,20 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 	// without them (issue #2190 item 4). A request the engine did not run on (no cgTouch, e.g. a
 	// subagent request OnRequest skipped) leaves every field at zero, same as before this change.
 	touch := pipeline.GetState[cgTouch](pctx, cgTouchStateKey)
+	// Set in OnRequest, before stripOwnHeaders. No stash (OnRequest did not reach it) is false: today's behavior.
+	compaction := pipeline.GetState[cgCompaction](pctx, cgCompactionStateKey)
 	// Cred is the caller's own credential as an opaque per-process id (credID), so a refusal marks
 	// that credential dead instead of tripping the route for every caller of the endpoint.
 	rec := keepalive.Record{
-		Key:       key,
-		Cred:      credID(pctx.Headers),
-		StartedAt: pctx.StartedAt,
-		Body:      pctx.Body,
-		Provider:  provider,
-		Endpoint:  pctx.Host,
-		Route:     pctx.Path,
-		Status:    pctx.StatusCode,
+		Key:        key,
+		Compaction: compaction != nil && compaction.on,
+		Cred:       credID(pctx.Headers),
+		StartedAt:  pctx.StartedAt,
+		Body:       pctx.Body,
+		Provider:   provider,
+		Endpoint:   pctx.Host,
+		Route:      pctx.Path,
+		Status:     pctx.StatusCode,
 		Usage: keepalive.Usage{FreshInput: int64(inf.InputTokens), CacheRead: int64(inf.CacheReadTokens),
 			CacheWrite: int64(inf.CacheWriteTokens), CacheWrite1h: int64(inf.CacheWrite1hTokens),
 			Output: int64(inf.OutputTokens), StopReason: inf.FinishReason},
@@ -265,7 +268,7 @@ func (p *ContextGuru) recordAndStore(pctx *pipeline.Context, sid string, hold fu
 func touchInputFrom(k *keepalive.Keeper, r keepalive.Record) keepalive.TouchInput {
 	cred := r.Cred
 	return keepalive.TouchInput{
-		Key: r.Key, StartedAt: r.StartedAt, Body: r.Body,
+		Key: r.Key, StartedAt: r.StartedAt, Body: r.Body, Compaction: r.Compaction,
 		TouchAlias: r.TouchAlias, TouchAtMs: r.TouchAtMs, TouchSeq: r.TouchSeq,
 		Provider: r.Provider, Endpoint: r.Endpoint, Route: r.Route, Status: r.Status,
 		Usage: r.Usage, UsageOK: r.UsageOK,
@@ -348,3 +351,11 @@ func openTasks(provider bschemas.ModelProvider, body []byte, identity agent.Clie
 	}
 	return &keepalive.TaskCounts{Background: s.OpenBackground, Teammate: s.OpenTeammate}
 }
+
+// cgCompaction is whether the request is the client's own compaction. OnRequest computes it once, on the body as
+// received and before stripOwnHeaders deletes x-context-guru-request-kind. OnFinish reads it back for the
+// keep-alive record (keepalive.Record.Compaction, context-guru#1858).
+type cgCompaction struct{ on bool }
+
+// cgCompactionStateKey is this plugin's key for cgCompaction (see pipeline.SetState).
+const cgCompactionStateKey = "context-guru-client-compaction"
