@@ -8,7 +8,9 @@
 # deploy/events-collector/ at commit eb21433300efcb482f502454ba7d80a1a91589dd (one change on
 # purpose: grafana/datasource.yml and the events-overview dashboard point at this cluster's
 # Routes, not the VM's localhost ports). As with base/ (../../README.md), this directory is their
-# source of truth from here on; it does not follow later changes there.
+# source of truth from here on; it does not follow later changes there. The accountant.call schema
+# (005_call_events.sql and new 002/003/006/007, the events-overview dashboard) came later, from
+# context-guru commit 4af1b4dcff114516b63cc28558a23535346523e9 (README.md).
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
@@ -38,6 +40,7 @@ configMapGenerator:
       - clickhouse/002_request_events.sql
       - clickhouse/003_ping_events.sql
       - clickhouse/004_signal_events.sql
+      - clickhouse/005_call_events.sql
       - clickhouse/005_stats_events.sql
       - clickhouse/006_curated_views.sql
       - clickhouse/007_access.sql

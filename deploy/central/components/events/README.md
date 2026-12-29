@@ -12,6 +12,18 @@ from files that were never checked in anywhere), not a fresh design. The files u
 `eb21433300efcb482f502454ba7d80a1a91589dd`. As with `base/` (../../README.md), this directory is
 their source of truth from here on.
 
+The `accountant.call` schema (rossoctl/context-guru#1876, #1844 Phase 4) came later, from
+`rossoctl/context-guru` commit `4af1b4dcff114516b63cc28558a23535346523e9`:
+
+- `clickhouse/005_call_events.sql` is new.
+- `clickhouse/002_request_events.sql`, `003_ping_events.sql`, `006_curated_views.sql` and
+  `007_access.sql` were replaced.
+- `grafana/dashboards/events-overview.json` was replaced. Its download links still point at this
+  cluster's Route.
+
+The live database needs that PR's `upgrade-sql.sh` run (its "Deploy notes", step B). This
+ConfigMap only builds a new database.
+
 Also adds, to what §5.4 described: three Routes (`events-clickhouse`, direct SQL-over-HTTP for a
 researcher's own client; `collector-events`, sharing `base/otel-collector/`'s Routes' host, split
 by path; `events-download`), three matching NetworkPolicies (same `allow-router-to-*` pattern as
@@ -188,8 +200,8 @@ admin statement by hand.
 
 Same design as the VM stack (`rossoctl/context-guru` `deploy/events-collector/README.md`,
 `docs/events/events.md`): raw request/ping/signal/stats events land in `otel_logs` (a 7-day TTL,
-`clickhouse/001_otel_logs.sql`) and four typed tables (a 180-day TTL by default,
-`REQUEST_EVENTS_RETENTION_DAYS` and its three siblings in `clickhouse/00{2,3,4,5}_*.sql` --
+`clickhouse/001_otel_logs.sql`) and five typed tables, call events too (a 180-day TTL by default,
+`REQUEST_EVENTS_RETENTION_DAYS` and its four siblings in `clickhouse/00{2,3,4,5}_*.sql` --
 `install.sh`'s own install-time knob in the VM stack; here, a fixed 180 days, since this
 component has no install-time templating). A researcher or Grafana account gets `SELECT` on the
 curated views
