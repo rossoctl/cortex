@@ -3,6 +3,7 @@ package contextguru
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rossoctl/accountant"
@@ -14,6 +15,11 @@ import (
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
+
+// lateBook is a request's LateOps handler, read by a late call's hook (bookPtr below). A nil
+// *lateBook, or a nil bookPtr, means: the accountant was not asked yet (OnRequest's Account hook,
+// where pctx's accounting thread becomes final, has not run), not that there is no accountant.
+type lateBook = func([]accountant.Operation) int
 
 // One booking path for the engine's own model calls (context-guru#1844, Option B).
 //
@@ -72,23 +78,44 @@ func (p *ContextGuru) bookRunCalls(pctx *pipeline.Context, run *cgcomponents.Run
 // when it bills and no other record books it, and its accountant.call event. Everything it needs is
 // read here, on the request goroutine; the hook runs later, on the call's goroutine, and reads no
 // pctx.
-func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (cgcomponents.CallRecordHook, cgcomponents.CallBooking) {
-	var book func([]accountant.Operation) int
-	if p.acct != nil {
-		book = p.acct.LateOps(pctx)
-	}
+//
+// The spend's LateOps handler is NOT taken here. pctx.SetAccountingThread (OnRequest's Account hook,
+// through reportResult) runs after this, so a handler taken now would always keep the thread the
+// default rule gives pctx at this point -- "main" on a prefix-continuity thread, never the "p:<id>"
+// the request ends up on (review finding on PR #2617: the ledger then disagreed with the call's own
+// accountant.call event, which names the thread from the call's own ParentThread field instead).
+// bookPtr carries the handler Account fills in once that is settled; a hook that fires before Account
+// ran (bookPtr still empty) falls back to asking the accountant itself, same as a request with no
+// Account hook at all (lifecycle.Prepare's own fail-open panic path).
+func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.CallRecordHook, books cgcomponents.CallBooking, bookPtr *atomic.Pointer[lateBook]) {
+	haveAcct := p.acct != nil && pctx.SessionID != ""
 	emit := p.events != nil && pctx.SessionID != ""
-	if book == nil && !emit {
-		return nil, cgcomponents.CallBooking{}
+	if !haveAcct && !emit {
+		return nil, cgcomponents.CallBooking{}, nil
+	}
+	if haveAcct {
+		bookPtr = new(atomic.Pointer[lateBook])
 	}
 	// What the hook books, so the library marks only that (EventSent, SpendBooked), and the request that
 	// later takes the record books the rest. With both on, as in production, it books both.
-	books := cgcomponents.CallBooking{Event: emit, Spend: book != nil}
+	books = cgcomponents.CallBooking{Event: emit, Spend: haveAcct}
 	pricer, at, in := p.callPricer(pctx), pctx.StartedAt, p.callIn(pctx, pctx.StartedAt)
 	hostOf := p.hostOf(pctx)
 	events := p.events
+	acct := p.acct
 	return func(_ string, call cgcomponents.ModelCall) {
-		if book != nil {
+		if haveAcct {
+			// The common case: this hook fires well after the request, Account hook included, is
+			// done, so bookPtr already holds the handler Account took once pctx.SetAccountingThread
+			// named the real thread. Ask the accountant directly, reading pctx again from this
+			// goroutine, only as a fallback -- a hook that fires before Account ran, or a request
+			// whose Account hook never ran at all (lifecycle.Prepare's fail-open panic path).
+			var book lateBook
+			if b := bookPtr.Load(); b != nil {
+				book = *b
+			} else {
+				book = acct.LateOps(pctx)
+			}
 			if ops, _ := accrec.LateSpendOps([]cgcomponents.ModelCall{call}, pricer, at); len(ops) > 0 {
 				for i := range ops {
 					ops[i].Call.Host = hostOf(ops[i].Call.Model)
@@ -102,7 +129,7 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (cgcomponents.CallR
 				events.Call(ev)
 			}
 		}
-	}, books
+	}, books, bookPtr
 }
 
 // finishRunCalls runs at request end (OnFinish), once: it books each late call of the run that no hook

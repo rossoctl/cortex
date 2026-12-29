@@ -19,6 +19,7 @@ import (
 	"github.com/rossoctl/context-guru/apply"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	cgstore "github.com/rossoctl/context-guru/store"
+	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -661,6 +662,49 @@ func TestOneBookingPath_LateCallThreadIsTheAccountingThread(t *testing.T) {
 		if got[id] != w {
 			t.Errorf("%s: thread.id = %q, want %q", id, got[id], w)
 		}
+	}
+}
+
+// A late call the record hook books must land in the ledger on the request's own accounting thread,
+// the same thread request end's late calls use -- even when the hook fires after that thread is known
+// (the realistic case: a background call that outlives the request). Review finding on PR #2617: the
+// hook's LateOps handler was captured eagerly in OnRequest, before reportResult (the Account hook)
+// named the thread with pctx.SetAccountingThread -- so a hooked call on a prefix-continuity thread
+// ("p:<id>") was booked on "main" in the ledger, while its own accountant.call event, and an unhooked
+// late call of the same request, correctly carried "p:<id>". Here the engine's own Trace.Thread is
+// stubbed directly (bypassing the real engine, which would not resolve a prefix thread for a single
+// fresh session), and the hook is called only after the whole request -- Account included -- has run.
+func TestOneBookingPath_HookedLateCallBooksTheAccountingThread(t *testing.T) {
+	ch := newCallHarness(t)
+	var hook cgcomponents.CallRecordHook
+	orig := applyBodyOpts
+	applyBodyOpts = func(ctx context.Context, _ *cgcomponents.Pipeline, _ cgstore.Store, o apply.Opts) apply.Result {
+		hook, _ = cgcomponents.CallRecordHookFrom(ctx)
+		return apply.Result{
+			Body:    o.Body,
+			Changed: false,
+			Trace: apply.Trace{
+				Session:        o.Session,
+				ThreadResolved: true,
+				Thread:         thread.Result{ID: "p:abc123", Source: thread.SourcePrefix},
+			},
+		}
+	}
+	t.Cleanup(func() { applyBodyOpts = orig })
+
+	runFinishedAnthropicRequest(t, ch.pipe, "s-late")
+	if hook == nil {
+		t.Fatal("no call-record hook was registered: the accountant was not wired to this request")
+	}
+
+	// The late call finishes after OnFinish ran: by now the request's accounting thread is settled.
+	late := lateSummary
+	late.ID = "call:hooked-late"
+	cgcomponents.RunCallRecordHook(hook, "s-late", late)
+
+	d := <-ch.booked
+	if d.Thread != "p:abc123" {
+		t.Errorf("hooked late call: DetachedSpend.Thread = %q, want p:abc123 (the request's accounting thread)", d.Thread)
 	}
 }
 

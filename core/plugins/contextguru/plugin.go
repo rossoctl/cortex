@@ -900,7 +900,7 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// A late call of this request (a detached or held summary, a sweep question, a keep-alive
 	// substitute) is booked when its record is written, through this hook (callbooking.go). A late
 	// call keeps this request's ctx, so the library finds the hook when the call ends.
-	hook, books := p.callRecordHook(pctx)
+	hook, books, lateBookPtr := p.callRecordHook(pctx)
 	ctx = cgcomponents.WithCallRecordHook(ctx, hook, books)
 	// Since repair moved into lifecycle.Prepare's own RepairExpand step (above), pctx.Body here is
 	// the client's body as received, not the repaired one -- so before, pendingBody, noteLearn and
@@ -1091,6 +1091,14 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			p.bookRunCalls(pctx, tr.Run)
 			finalRes = apply.Result{Body: body, Changed: !bytes.Equal(body, pctx.Body), Trace: tr}
 			out, changed, ops := reportResult(pctx, finalRes, deferPre)
+			// pctx's accounting thread is now final (reportResult's SetAccountingThread, above): a
+			// late call whose hook fires from here on reads lateBookPtr instead of taking its own
+			// LateOps handler, which would still see the default rule (review finding on PR #2617,
+			// callbooking.go's doc comment on callRecordHook).
+			if lateBookPtr != nil {
+				book := p.acct.LateOps(pctx)
+				lateBookPtr.Store(&book)
+			}
 			run, guide := tr.Effort, tr.EffortGuide
 			// runExpandLoop (plugin_expand.go) no longer needs a snapshot of `out` taken here: it
 			// reads pctx.Body fresh at OnResponse time instead, which is `out` for a request no
