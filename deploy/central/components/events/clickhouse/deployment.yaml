@@ -55,6 +55,16 @@ spec:
             - name: CLICKHOUSE_DEFAULT_PASSWORD_SHA256
               valueFrom:
                 secretKeyRef: {name: events-clickhouse-init, key: default-password-sha256-hex}
+            # The entrypoint's own init client (which runs clickhouse/*.sql against a
+            # from-scratch data directory) authenticates as $CLICKHOUSE_USER/$CLICKHOUSE_PASSWORD,
+            # not as the server's own restricted `default`. These two give it the matching
+            # plaintext password for the hash above, same underlying value, so a from-scratch
+            # rebuild can actually log in and run 007_access.sql's CREATE ROLE/GRANT statements
+            # (README.md's "Secrets" section).
+            - {name: CLICKHOUSE_USER, value: default}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: events-clickhouse-init, key: default-password}
           ports:
             - {name: http, containerPort: 8123}
             - {name: native, containerPort: 9000}

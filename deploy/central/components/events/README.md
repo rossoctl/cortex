@@ -101,12 +101,15 @@ fixed once, in one place.
    no password and was reachable from any network, including through the public
    `events-clickhouse` Route** — confirmed from outside the cluster, unauthenticated
    `SELECT`/`INSERT`/`DROP`/`CREATE USER` access. `clickhouse/config/restrict-default.xml`
-   closes it (its own header comment has the detail); this Secret carries the SHA-256 hash of
-   the password that file's `from_env` reads, under `default-password-sha256-hex`. A hash, not
-   the password itself — `password_sha256_hex` is ClickHouse's own hashed-credential field, the
-   same kind of value `sha256_password` in the `CREATE USER` statements above produces
-   internally. Nothing authenticates as `default` day to day; this only needs to close the
-   account, not give it a working identity.
+   restricts `default` to loopback only (its own header comment has the detail); this Secret
+   carries two forms of the same password for that account: the plaintext, under
+   `default-password` (read by the `clickhouse` container's `CLICKHOUSE_USER`/
+   `CLICKHOUSE_PASSWORD` env vars, so the entrypoint's own init client can authenticate as
+   `default` on a from-scratch data directory and run `clickhouse/*.sql`), and its SHA-256 hash,
+   under `default-password-sha256-hex` (read by `restrict-default.xml`'s own `from_env`, the
+   server's side of the same credential). Nothing authenticates as `default` from outside the
+   pod, day to day; `default` only ever answers on loopback, so this password is only usable by
+   the init client and by an operator who has already `oc exec`'d into the pod.
 
 ```sh
 umask 077; mkdir -p ~/.config/cortex-central; cd ~/.config/cortex-central
@@ -134,7 +137,8 @@ EOF
 printf '%s' "$(cat events-default-password)" | shasum -a 256 | cut -d' ' -f1 | tr -d '\n' > default-password-sha256-hex
 oc -n cortex-central create secret generic events-clickhouse-init \
   --from-file=010_test_collector_account.sql --from-file=011_grafana_account.sql \
-  --from-file=012_download_account.sql --from-file=default-password-sha256-hex
+  --from-file=012_download_account.sql --from-file=default-password-sha256-hex \
+  --from-file=default-password=events-default-password
 
 # events-clickhouse-collector-credentials: the otel-collector clickhouse exporter's password,
 # the SAME value as events-collector-password above.
@@ -160,41 +164,17 @@ oc -n cortex-central create secret generic events-download-credentials \
 
 ## Creating or rotating a ClickHouse account later
 
-`default` has no admin rights (`clickhouse/config/restrict-default.xml`'s whole point), so none of
-`010_test_collector_account.sql`/`011_grafana_account.sql`/`012_download_account.sql` above can run
-against an already-initialized server -- only against a from-scratch one, where the init container
-still runs as the stock, not-yet-restricted `default`. To add or rotate an account on a running
-server, bootstrap a temporary admin:
+`default` keeps admin rights, but only over loopback (`clickhouse/config/restrict-default.xml`'s
+`<networks>` block, `access_management: 1`): it is still refused from the `events-clickhouse`
+Route and from any other pod in the namespace, exactly as before. To add or rotate an account on
+a running server, `oc exec` into the pod and connect as `default` from there:
 
-1. Add a `<grants>` block to the live `events-clickhouse-config` ConfigMap's `restrict-default.xml`,
-   replacing the `<access_management>0</access_management>` line (the two cannot coexist on one user
-   -- ClickHouse rejects the config at startup with "Any other access control settings can't be
-   specified with `grants`" if both are present):
-   ```xml
-   <grants>
-     <query>GRANT CREATE USER, ALTER USER, DROP USER, CREATE QUOTA, ALTER QUOTA, DROP QUOTA, SELECT ON *.* WITH GRANT OPTION</query>
-   </grants>
-   ```
-2. Restart the `events-clickhouse` Deployment (a plain ConfigMap edit does not restart it --
-   `restrict-default.xml` is a `subPath` mount, so kubelet will not even hot-sync it -- use
-   `oc rollout restart deployment/events-clickhouse` and wait for `1/1 Ready`).
-3. As `default`, create a standing `events_admin` account with that same grant set, so the next
-   rotation does not need step 1 and 2 again:
-   ```sql
-   CREATE USER IF NOT EXISTS events_admin IDENTIFIED WITH sha256_password BY '<password>';
-   GRANT CREATE USER, ALTER USER, DROP USER, CREATE QUOTA, ALTER QUOTA, DROP QUOTA, SELECT ON *.* TO events_admin WITH GRANT OPTION;
-   ```
-4. Use `events_admin` (not `default`) for the actual `CREATE USER`/`GRANT`/`ALTER QUOTA` statements
-   for the account you are adding or rotating.
-5. Revert `restrict-default.xml` to the committed version (`<access_management>0</access_management>`,
-   no `<grants>`) and restart `events-clickhouse` again, so `default` goes back to having no admin
-   rights at all, inside the cluster or out. `events_admin` keeps working -- it is a normal SQL-managed
-   account, unaffected by `default`'s own lockdown.
-
-Keep `events_admin`'s password the same way as the other account passwords above (a file under
-`~/.config/cortex-central/`), not in a Secret the cluster reads -- nothing in this component ever
-needs to authenticate as `events_admin` on its own; it exists only for a human to run the occasional
-admin statement by hand.
+1. `oc -n cortex-central exec -it deployment/events-clickhouse -- clickhouse-client --password <value in ~/.config/cortex-central/events-default-password>`
+2. Run the `CREATE USER`/`GRANT`/`ALTER QUOTA` statements for the account you are adding or
+   rotating directly at that prompt -- no config edit, no restart, and no separate `events_admin`
+   account is needed just for this. (If `events_admin` already exists on this cluster from before
+   this change, it is a normal, separately-created account; leave it alone -- this section no
+   longer depends on it.)
 
 ## What is stored, and who can read it
 
