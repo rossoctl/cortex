@@ -1,0 +1,41 @@
+# Layers the events-collector datasource/dashboards onto base/grafana/'s own Deployment: the
+# `datasources` and `dashboard-providers` volumes become `projected` (two ConfigMap sources
+# combined into one mount, since Grafana reads each provisioning directory as a whole), and a
+# fourth volume mounts the dashboard JSON under its own folder (grafana/dashboard-provider.yml's
+# `path`). `configMap: null` drops the old single-source field; a strategic-merge patch does not
+# do that on its own when a sibling field is added instead.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+spec:
+  template:
+    spec:
+      containers:
+        - name: grafana
+          env:
+            # Only Grafana Labs' own ClickHouse plugin is pinned here (not loaded in base/, which
+            # has no ClickHouse datasource) -- no GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS needed,
+            # it is signed.
+            - {name: GF_INSTALL_PLUGINS, value: grafana-clickhouse-datasource}
+            - name: EVENTS_GRAFANA_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: events-clickhouse-grafana-credentials, key: EVENTS_GRAFANA_PASSWORD}
+          volumeMounts:
+            - {name: events-dashboards, mountPath: /var/lib/grafana/dashboards/events-collector, readOnly: true}
+      volumes:
+        - name: datasources
+          configMap: null
+          projected:
+            sources:
+              - configMap: {name: grafana-provisioning-datasources}
+              - configMap: {name: events-grafana-datasource}
+        - name: dashboard-providers
+          configMap: null
+          projected:
+            sources:
+              - configMap: {name: grafana-provisioning-dashboards}
+              - configMap: {name: events-grafana-dashboard-provider}
+        - name: events-dashboards
+          configMap:
+            name: events-grafana-dashboards

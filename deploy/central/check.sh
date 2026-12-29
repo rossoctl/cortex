@@ -6,13 +6,15 @@
 #   sh deploy/central/check.sh
 #
 # Checks, in order: the Prometheus rules parse; the rule and dashboard-query unit tests pass; the
-# collector config is valid; the committed dashboards match gen_dashboards.py; the generator's own
+# collector config is valid (both the metrics collector and, when present, components/events/'s
+# own collector config); the committed dashboards match gen_dashboards.py; the generator's own
 # tests pass; the OpenShift overlay renders and every
 # object passes kubeconform.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 base="$here/base"
+events="$here/components/events"
 overlay="$here/overlays/openshift"
 
 PROM_IMAGE="${PROM_IMAGE:-docker.io/prom/prometheus:v3.16.0}"
@@ -45,6 +47,20 @@ chmod 0755 "$tokens"
 $run run --rm -v "$base/otel-collector/otel-collector.yml:/etc/otelcol/config.yml:ro" \
   -v "$tokens:/etc/otelcol/tokens:ro" "$OTELCOL_IMAGE" validate --config=/etc/otelcol/config.yml
 echo "collector config valid"
+
+if [ -f "$events/otel-collector/config.yml" ]; then
+  step "otelcol-contrib validate (events)"
+  # events.txt: the dormant bearertokenauth/events extension (components/events/otel-collector/
+  # config.yml's own header comment). CLICKHOUSE_COLLECTOR_PASSWORD: the clickhouse exporter's
+  # ${env:...} expansion -- a real value comes from the events-clickhouse-collector-credentials
+  # Secret at deploy time (README.md), never from this file.
+  echo placeholder > "$tokens/events.txt"
+  chmod 0644 "$tokens/events.txt"
+  $run run --rm -v "$events/otel-collector/config.yml:/etc/otelcol/config.yml:ro" \
+    -v "$tokens:/etc/otelcol/tokens:ro" -e CLICKHOUSE_COLLECTOR_PASSWORD=placeholder \
+    "$OTELCOL_IMAGE" validate --config=/etc/otelcol/config.yml
+  echo "events collector config valid"
+fi
 
 step "dashboards up to date"
 python3 "$base/grafana/gen_dashboards.py" --check

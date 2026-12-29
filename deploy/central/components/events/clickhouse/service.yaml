@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: events-clickhouse
+  labels:
+    app.kubernetes.io/name: events-clickhouse
+    app.kubernetes.io/part-of: cortex-central
+spec:
+  selector:
+    app.kubernetes.io/name: events-clickhouse
+  ports:
+    - {name: http, port: 8123, targetPort: http}
+    - {name: native, port: 9000, targetPort: native}

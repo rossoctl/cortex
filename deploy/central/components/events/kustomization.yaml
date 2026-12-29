@@ -1,0 +1,68 @@
+# ClickHouse (StatefulSet in the design, a Deployment here -- see clickhouse/deployment.yaml) for
+# accountant#85's structural events, a dedicated collector for the logs pipeline, and the
+# download service (events.md, download-event.py). A Component, not a base/overlay: an
+# environment that wants the metrics stack without events omits it (components/README.md).
+#
+# Files under clickhouse/*.sql, clickhouse/config/*.xml, otel-collector/config.yml,
+# download/download-event.py and grafana/dashboards/*.json were copied from rossoctl/context-guru
+# deploy/events-collector/ at commit eb21433300efcb482f502454ba7d80a1a91589dd (one change on
+# purpose: grafana/datasource.yml and the events-overview dashboard point at this cluster's
+# Routes, not the VM's localhost ports). As with base/ (../../README.md), this directory is their
+# source of truth from here on; it does not follow later changes there. The accountant.call schema
+# (005_call_events.sql and new 002/003/006/007, the events-overview dashboard) came later, from
+# context-guru commit 4af1b4dcff114516b63cc28558a23535346523e9 (README.md).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - clickhouse/deployment.yaml
+  - clickhouse/service.yaml
+  - clickhouse/pvc.yaml
+  - clickhouse/route.yaml
+  - otel-collector/deployment.yaml
+  - otel-collector/service.yaml
+  - otel-collector/route.yaml
+  - download/deployment.yaml
+  - download/service.yaml
+  - download/route.yaml
+  - networkpolicy.yaml
+  - clickhouse/backup/rbac.yaml
+  - clickhouse/backup/cronjob.yaml
+
+# Layers onto base/grafana/'s Deployment (grafana/patch.yaml's own header comment).
+patches:
+  - path: grafana/patch.yaml
+
+configMapGenerator:
+  - name: events-clickhouse-ddl
+    files:
+      - clickhouse/001_otel_logs.sql
+      - clickhouse/002_request_events.sql
+      - clickhouse/003_ping_events.sql
+      - clickhouse/004_signal_events.sql
+      - clickhouse/005_call_events.sql
+      - clickhouse/005_stats_events.sql
+      - clickhouse/006_curated_views.sql
+      - clickhouse/007_access.sql
+  - name: events-clickhouse-config
+    files:
+      - clickhouse/config/system-logs.xml
+      - clickhouse/config/no-query-profiler.xml
+      - clickhouse/config/restrict-default.xml
+  - name: events-otel-collector-config
+    files:
+      - otel-collector/config.yml
+  - name: events-download-script
+    files:
+      - download/download-event.py
+  - name: events-grafana-datasource
+    files:
+      - events.yml=grafana/datasource.yml
+  - name: events-grafana-dashboard-provider
+    files:
+      - events.yml=grafana/dashboard-provider.yml
+  - name: events-grafana-dashboards
+    files:
+      - grafana/dashboards/events-overview.json
+      - grafana/dashboards/sessions.json
+      - grafana/dashboards/traffic-mix.json

@@ -1,0 +1,18 @@
+# The Grafana overview dashboard's event-download link (grafana/dashboards/events-overview.json)
+# points at this host.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: events-download
+  labels:
+    app.kubernetes.io/name: events-download
+spec:
+  host: events-download-cortex-central.apps.epoc001.ete14.res.ibm.com
+  to:
+    kind: Service
+    name: events-download
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

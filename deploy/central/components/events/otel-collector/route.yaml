@@ -1,0 +1,21 @@
+# Shares the host base/otel-collector/'s two Routes use, split by path like they are
+# (../../README.md §5.3): /events reaches this component's own collector, not the metrics one.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: collector-events
+  labels:
+    app.kubernetes.io/name: events-otel-collector
+  annotations:
+    haproxy.router.openshift.io/rewrite-target: /
+spec:
+  host: cortex-central.apps.epoc001.ete14.res.ibm.com
+  path: /events
+  to:
+    kind: Service
+    name: events-otel-collector
+  port:
+    targetPort: otlp-events
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: None
