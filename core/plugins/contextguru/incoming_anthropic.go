@@ -33,9 +33,9 @@ import (
 //   - On Anthropic the summarizer asks through a components.PrefixAsker: one question appended
 //     to the previous turn's FORWARDED body, so the provider's prompt cache serves the whole
 //     transcript. The plugin keeps that body in a bodystash.Stash.
-//   - Each call is reported to the request it was made for as a KindSpend op, as cgModel does
-//     for the OpenAI path (meteredDispatcher) — except a call the keeper already books on a ping
-//     row, which neither reports (rossoctl/cortex#2199).
+//   - The client writes each call to the call's cheapmodel sink, and the plugin books it from the
+//     engine's record (callbooking.go): one booking path for both dialects (context-guru#1844).
+//     meteredDispatcher books only a call of another purpose, such as a tool-deferral probe.
 
 // incomingHoldTTL is how long a caller's credential stays held after the last request that used
 // it. Matches the engine proxy's IncomingRefTTL.
@@ -149,18 +149,18 @@ func hasCredential(pctx *pipeline.Context) bool {
 	return false
 }
 
-// meteredDispatcher reports each call it sends as a KindSpend op on the request it was made for,
-// from the usage block of the Anthropic response, as cgModel.Complete does from llmclient's. Like
-// cgModel, it captures pctx, dryRun and the late-drop counter on the request goroutine. A call
-// that returns after the request was accounted is booked by the accountant as a detached spend
+// meteredDispatcher reports a call it sends as a KindSpend op on the request it was made for, from
+// the usage block of the Anthropic response, for the calls the engine does not record itself: a
+// tool-deferral probe (tooldefer.PurposeProbe) and any other purpose. Like cgModel, it captures the
+// reporter and the late-drop counter on the request goroutine. A call that returns after the
+// request was accounted is booked by the accountant as a detached spend
 // (pipeline.LateOpsAccountant); one that it cannot book is counted in lateDropped.
 //
-// A call made with a components.BilledElsewhere ctx (rossoctl/cortex#2199) is not booked here:
-// when it replaces a ping (a committed summary substitute, a sweep question that renewed the
-// cache), the keeper books it on that ping row, and booking it here too would count it twice. A
-// marked call that does NOT replace the ping is booked by nobody here — ContextGuru.OnRequest
-// (plugin.go) registers billedElsewhereCallback on ctx before this, precisely for that case
-// (rossoctl/context-guru#1590).
+// ONE BOOKING PATH (context-guru#1844): a call with purpose dispatch.PurposeCheapModel or
+// dispatch.PurposeKeepAlivePing is NOT booked here. The engine's cheapmodel client writes it to the
+// call's sink, the engine puts it in Report.Calls or in a deferred record, and the plugin books it
+// from there (bookRunCalls, callRecordHook, finishRunCalls). A keep-alive ping, and a substitute that replaced
+// one, is booked by the keeper on its ping row (pingEmitter.KeepAlivePing).
 type meteredDispatcher struct {
 	*cortexDispatcher
 	host, model string
@@ -173,7 +173,7 @@ func (m meteredDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 	if err != nil || resp.Status < 200 || resp.Status > 299 {
 		return resp, err
 	}
-	if cgcomponents.BilledElsewhere(ctx) {
+	if !transportBooked(req.Purpose) {
 		return resp, err
 	}
 	if call, ok := anthropicCall(resp.Body, m.host, m.model); ok {
@@ -188,38 +188,11 @@ func (m meteredDispatcher) Do(ctx context.Context, req dispatch.Request) (dispat
 	return resp, err
 }
 
-// billedElsewhereCallback returns a components.BilledElsewhereCallback (rossoctl/cortex#2199)
-// that books usage report, lateDropped, host and model would have booked it with, had the call
-// not been marked components.WithBilledElsewhere in the first place. ContextGuru.OnRequest
-// registers it on ctx, with this request's own incoming host and model, before the engine runs —
-// meteredDispatcher.Do and cgModel.Complete both skip booking a marked call on the assumption
-// that the keeper's own ping row covers it instead; the library calls this back when that
-// assumption turns out wrong (a summary substitute or sweep question that did not end up
-// replacing the ping, or a panic that skipped the usual booking), so the call is still booked
-// once, here, rather than nowhere (rossoctl/context-guru#1590).
-func billedElsewhereCallback(report pipeline.OpReporter, lateDropped *atomic.Int64,
-	host, model string) cgcomponents.BilledElsewhereCallback {
-	return func(_ context.Context, usage cgcomponents.PrefixUsage) {
-		accepted := report.Report(accountant.Operation{
-			Kind: accountant.KindSpend,
-			Call: &accountant.ModelCall{
-				Host:  host,
-				Model: model,
-				Usage: accountant.CallUsage{
-					Usage: accountant.Usage{
-						Input:        usage.Fresh,
-						CacheRead:    usage.CacheRead,
-						CacheWrite:   usage.CacheWrite,
-						CacheWrite1h: usage.CacheWrite1h,
-					},
-					Output: usage.Output,
-				},
-			},
-		})
-		if !accepted && lateDropped != nil {
-			lateDropped.Add(1)
-		}
-	}
+// transportBooked says whether meteredDispatcher books a call of this purpose itself. The engine
+// records a cheap-model call and a keep-alive ping on its own path, so those are booked from
+// Report.Calls or by the keeper, never here (one booking path, context-guru#1844).
+func transportBooked(purpose string) bool {
+	return purpose != dispatch.PurposeCheapModel && purpose != dispatch.PurposeKeepAlivePing
 }
 
 // anthropicCall reads the billed usage of one Anthropic Messages response. ok is false when the

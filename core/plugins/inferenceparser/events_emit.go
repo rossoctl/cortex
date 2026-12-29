@@ -97,6 +97,11 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	if cg, ok := accounting.CGEngineFacts(pctx); ok {
 		req.Host.CG = cg
 	}
+	// acct.ops[].applied_call (§6.9), from the context-guru plugin's stash (accounting.AppliedCalls).
+	req.Host.Ops.AppliedCalls = accounting.AppliedCalls(pctx)
+	// acct.ops[].call (§6.9): the facts of each inline model call, keyed by its spend op's id
+	// (accrec.CallOps, from the context-guru plugin's stash).
+	req.Host.Ops.Calls = accounting.CallFacts(pctx)
 	if inf != nil {
 		req.Usage = accountant.Usage{
 			Input:        inf.InputTokens,

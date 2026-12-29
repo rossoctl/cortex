@@ -556,7 +556,7 @@ func TestReportOps_SpliceListsAreAllOrNothing(t *testing.T) {
 	bare := accountant.Operation{Kind: accountant.KindRewrite, MessageSplice: &accountant.MessageSplice{At: 3, Inserted: 1}}
 	report := func(ops ...accountant.Operation) []accountant.Operation {
 		pctx := &pipeline.Context{}
-		reportOps(pctx, ops, false)
+		reportOps(pctx, nil, ops, false)
 		return pctx.ReportedOps()
 	}
 	if got := report(good(), good()); got[0].InsertedHashes == nil || got[1].RemovedSizes == nil {
@@ -569,7 +569,7 @@ func TestReportOps_SpliceListsAreAllOrNothing(t *testing.T) {
 	// A splice that is a shadow write (not applied) does not count.
 	got = report(good(), bare)
 	pctx := &pipeline.Context{}
-	reportOps(pctx, []accountant.Operation{good(), bare}, true)
+	reportOps(pctx, nil, []accountant.Operation{good(), bare}, true)
 	if r := pctx.ReportedOps(); r[0].InsertedHashes == nil || !r[0].DryRun {
 		t.Errorf("a dry-run splice without lists turned the lists off: %+v", r)
 	}

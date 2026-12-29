@@ -127,6 +127,56 @@ func CGEngineFacts(pctx *pipeline.Context) (facts *events.CGEngineFacts, ok bool
 	return f, true
 }
 
+// appliedCalls holds the pctx value SetAppliedCalls stashes, for AppliedCalls.
+type appliedCalls struct{ byOp map[string]string }
+
+// appliedCallsKey is this package's state key for appliedCalls. Same pattern as cgEngineFactsKey:
+// core/plugins/contextguru builds the map (accrec.AppliedCalls needs the engine's run report), and
+// core/plugins/inferenceparser reads it into events.OpsHostFacts.AppliedCalls.
+const appliedCallsKey = "accounting.applied_calls"
+
+// SetAppliedCalls stashes byOp for AppliedCalls: each rewrite operation of pctx's request that
+// applied the result of an earlier model call, by op id, mapped to that call's id
+// (acct.ops[].applied_call, accountant/events §6.9). A nil or empty map stashes nothing.
+func SetAppliedCalls(pctx *pipeline.Context, byOp map[string]string) {
+	if len(byOp) == 0 {
+		return
+	}
+	pipeline.SetState(pctx, appliedCallsKey, &appliedCalls{byOp: byOp})
+}
+
+// AppliedCalls gives back the map SetAppliedCalls stashed for pctx, or nil when none was.
+func AppliedCalls(pctx *pipeline.Context) map[string]string {
+	if a := pipeline.GetState[appliedCalls](pctx, appliedCallsKey); a != nil {
+		return a.byOp
+	}
+	return nil
+}
+
+// callFacts holds the pctx value SetCallFacts stashes, for CallFacts.
+type callFacts struct{ byOp map[string]events.CallFacts }
+
+// callFactsKey is this package's state key for callFacts, same pattern as appliedCallsKey.
+const callFactsKey = "accounting.call_facts"
+
+// SetCallFacts stashes byOp for CallFacts: the acct.ops[].call host facts of each inline model
+// call of pctx's request, keyed by its spend op's id (accrec.CallOps, accountant/events §6.9). A nil
+// or empty map stashes nothing.
+func SetCallFacts(pctx *pipeline.Context, byOp map[string]events.CallFacts) {
+	if len(byOp) == 0 {
+		return
+	}
+	pipeline.SetState(pctx, callFactsKey, &callFacts{byOp: byOp})
+}
+
+// CallFacts gives back the map SetCallFacts stashed for pctx, or nil when none was.
+func CallFacts(pctx *pipeline.Context) map[string]events.CallFacts {
+	if c := pipeline.GetState[callFacts](pctx, callFactsKey); c != nil {
+		return c.byOp
+	}
+	return nil
+}
+
 // cgEngineDurationMS holds the pctx value SetCGEngineDurationMS stashes, for CGEngineDurationMS.
 type cgEngineDurationMS struct{ ms int }
 

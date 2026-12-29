@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/rossoctl/context-guru/tooldefer"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -442,9 +443,11 @@ func TestPrefixAskerAskCovered(t *testing.T) {
 	}
 }
 
-// Each call the incoming Anthropic model makes is one KindSpend op on the request it was made
-// for, from the response's usage block, as cgModel does on the OpenAI path.
-func TestAnthropicIncomingCallIsSpendOp(t *testing.T) {
+// One booking path (context-guru#1844): a cheap-model call of the incoming Anthropic model reports no
+// op at the transport. The cheapmodel client writes it to the call's sink, which the engine reads into
+// Report.Calls, and the plugin books it from there (callbooking.go). A call of another purpose (a
+// tool-deferral probe) the engine does not record, so the transport still books it.
+func TestAnthropicIncomingCallIsBookedFromTheRecordOnly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"model":"claude-sonnet-5-20261101","content":[{"type":"text","text":"ok"}],`+
 			`"usage":{"input_tokens":7,"cache_read_input_tokens":90,"cache_creation_input_tokens":30,`+
@@ -461,52 +464,29 @@ func TestAnthropicIncomingCallIsSpendOp(t *testing.T) {
 	if !ok {
 		t.Fatal("no incoming model")
 	}
-	if _, err := cli.Complete(context.Background(), "summarize this"); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	ops := pctx.ReportedOps()
-	if len(ops) != 1 {
-		t.Fatalf("reported ops = %d, want 1: %+v", len(ops), ops)
-	}
-	op := ops[0]
-	if op.Kind != accountant.KindSpend || op.Call == nil || op.Operator != pluginName {
-		t.Fatalf("op = %+v, want a KindSpend op from %s", op, pluginName)
-	}
-	want := accountant.ModelCall{Host: u.Host, Model: "claude-sonnet-5-20261101", Usage: accountant.CallUsage{
-		Usage:  accountant.Usage{Input: 7, CacheRead: 90, CacheWrite: 30, CacheWrite1h: 10},
-		Output: 5,
-	}}
-	if op.Call.Host != want.Host || op.Call.Model != want.Model || op.Call.Usage != want.Usage {
-		t.Fatalf("Call = %+v, want %+v", *op.Call, want)
-	}
-}
-
-// A call made with a context-guru.BilledElsewhere ctx reports no op: the keeper already books it
-// on the ping row it replaced (a summary or sweep substitute), so meteredDispatcher must not book
-// it again (rossoctl/cortex#2199).
-func TestAnthropicIncomingBilledElsewhereCallReportsNothing(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"model":"claude-sonnet-5-20261101","content":[{"type":"text","text":"ok"}],`+
-			`"usage":{"input_tokens":7,"cache_read_input_tokens":90,"cache_creation_input_tokens":30,`+
-			`"cache_creation":{"ephemeral_1h_input_tokens":10},"output_tokens":5}}`)
-	}))
-	defer srv.Close()
-	u, _ := url.Parse(srv.URL)
-	p := configured(t, `{`+offline+`}}`)
-	pctx := anthropicPctx(u.Host, pipeline.AgentRoleMain)
-	pctx.Scheme = "http"
-	pctx.SetCurrentPlugin(pluginName, pipeline.InvocationPhaseRequest)
-	defer pctx.ClearCurrentPlugin()
-	cli, ok := p.anthropicIncoming(pctx)
-	if !ok {
-		t.Fatal("no incoming model")
-	}
-	ctx := cgcomponents.WithBilledElsewhere(context.Background())
+	ctx, sink := cheapmodel.WithCallSink(context.Background())
 	if _, err := cli.Complete(ctx, "summarize this"); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	if ops := pctx.ReportedOps(); len(ops) != 0 {
-		t.Fatalf("reported ops = %+v, want none for a call billed elsewhere", ops)
+		t.Fatalf("reported ops = %+v, want none for a cheap-model call", ops)
+	}
+	if calls, in, out := sink.Totals(); calls != 1 || in != 7 || out != 5 {
+		t.Fatalf("sink = %d calls, in %d, out %d; want 1, 7, 5", calls, in, out)
+	}
+
+	resp, err := cli.D.Do(context.Background(), dispatch.Request{Purpose: tooldefer.PurposeProbe, Ref: cli.Ref,
+		Method: http.MethodPost, Path: "/v1/messages", Body: []byte(`{}`)})
+	if err != nil || resp.Status != http.StatusOK {
+		t.Fatalf("probe Do = %d, %v", resp.Status, err)
+	}
+	ops := pctx.ReportedOps()
+	if len(ops) != 1 || ops[0].Kind != accountant.KindSpend || ops[0].Call == nil {
+		t.Fatalf("reported ops = %+v, want one spend for the probe", ops)
+	}
+	want := accountant.CallUsage{Usage: accountant.Usage{Input: 7, CacheRead: 90, CacheWrite: 30, CacheWrite1h: 10}, Output: 5}
+	if ops[0].Call.Host != u.Host || ops[0].Call.Usage != want {
+		t.Fatalf("probe Call = %+v, want host %s, usage %+v", *ops[0].Call, u.Host, want)
 	}
 }
 
@@ -636,11 +616,11 @@ func TestSubagentThreadIsStashedAndAnsweredForTheSweep(t *testing.T) {
 
 // erase_test.go's TestErase_DropsTheForwardedBody covers subagentStash too (cortex#2289 item 4).
 
-// The engine's context carries the billed-elsewhere callback: a marked call that no ping row books
-// (rossoctl/context-guru#1590) comes back to the host through it and is booked once, as a KindSpend
-// op on this request (rossoctl/context-guru#1824). The library calls it from inside the engine, so
-// the test calls it from the applyBodyOpts seam, on the ctx the engine receives.
-func TestEngineCtxBooksAnUnbookedBilledElsewhereCall(t *testing.T) {
+// The #2585 billed-elsewhere callback is gone (one booking path, context-guru#1844): a marked call that
+// no ping row books is a late call with reason substitute, booked from the session's deferred record
+// on a later request (callbooking.go). So the engine's ctx carries no callback, and the library's
+// ReportBilledElsewhereUnbooked books nothing on this request.
+func TestEngineCtxCarriesNoBilledElsewhereCallback(t *testing.T) {
 	p := configured(t, `{`+offline+`}}`)
 	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
 
@@ -654,20 +634,9 @@ func TestEngineCtxBooksAnUnbookedBilledElsewhereCall(t *testing.T) {
 
 	invokeReq(p, pctx)
 
-	var calls []accountant.ModelCall
 	for _, op := range pctx.ReportedOps() {
-		if op.Kind == accountant.KindSpend && op.Call != nil {
-			calls = append(calls, *op.Call)
+		if op.Kind == accountant.KindSpend {
+			t.Fatalf("a spend was booked through the removed callback: %+v", op)
 		}
-	}
-	if len(calls) != 1 {
-		t.Fatalf("KindSpend ops = %d, want exactly 1 for the unbooked call: %+v", len(calls), pctx.ReportedOps())
-	}
-	want := accountant.CallUsage{
-		Usage:  accountant.Usage{Input: 7, CacheRead: 90, CacheWrite: 30, CacheWrite1h: 10},
-		Output: 5,
-	}
-	if calls[0].Usage != want || calls[0].Host != "gw" || calls[0].Model != "claude-sonnet-5" {
-		t.Fatalf("booked call = %+v, want host gw, model claude-sonnet-5, usage %+v", calls[0], want)
 	}
 }

@@ -84,7 +84,7 @@ type AccountingConsumer interface {
 }
 
 // EventsConsumer is implemented by plugins that emit the structural accountant.request /
-// accountant.ping events (accountant#85, docs/events/events.md §8): the inference parser, once
+// keep-alive (accountant.call, reason keepalive) events (accountant#85, docs/events/events.md §8): the inference parser, once
 // per completed request, and context-guru, once per keep-alive ping.
 type EventsConsumer interface {
 	SetEvents(*events.Emitter)

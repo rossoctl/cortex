@@ -14,8 +14,9 @@ import (
 // pingEmitter is the keep-alive emitter for the entry a finished request establishes. Each keeper
 // Record carries its own emitter, so a ping knows the session, the agent and the upstream it is
 // accounted to. It logs each ping, as logEmitter does, accounts for it through the accountant
-// host (design §5.8), and — when the events export is on — emits it as an accountant.ping event
-// (accountant#85).
+// host (design §5.8), and — when the events export is on — emits it through Emitter.Ping
+// (accountant#85). The production emitter has events.WithKeepAliveCalls, so the record is an
+// accountant.call with reason keepalive, not an accountant.ping (eventsexport.EmitterOptions).
 type pingEmitter struct {
 	logEmitter
 	acct    *accounting.Host

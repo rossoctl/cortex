@@ -2,6 +2,8 @@ package contextguru
 
 import (
 	"context"
+	"github.com/rossoctl/context-guru/cgevents"
+	"github.com/rossoctl/cortex/core/accounting/eventsexport"
 	"testing"
 	"time"
 
@@ -24,7 +26,7 @@ type recordingLogger struct {
 func (l *recordingLogger) Emit(_ context.Context, r log.Record)                { l.records = append(l.records, r) }
 func (l *recordingLogger) Enabled(context.Context, log.EnabledParameters) bool { return true }
 
-func testEventsEmitter(t *testing.T) (*events.Emitter, *recordingLogger) {
+func testEventsEmitter(t *testing.T, opts ...events.Option) (*events.Emitter, *recordingLogger) {
 	t.Helper()
 	key := make([]byte, 32)
 	for i := range key {
@@ -39,7 +41,7 @@ func testEventsEmitter(t *testing.T) (*events.Emitter, *recordingLogger) {
 		t.Fatalf("NewProducer: %v", err)
 	}
 	logger := &recordingLogger{}
-	e, err := events.New(logger, h, p)
+	e, err := events.New(logger, h, p, opts...)
 	if err != nil {
 		t.Fatalf("events.New: %v", err)
 	}
@@ -217,5 +219,37 @@ func TestPingEmitter_EventCarriesPingFields(t *testing.T) {
 				t.Errorf("cg.ping.currency = %q, want usd", got)
 			}
 		})
+	}
+}
+
+// With the production emitter options (eventsexport.EmitterOptions), a keep-alive ping goes out as one
+// accountant.call event with call.reason "keepalive", and no accountant.ping (accountant
+// docs/events/events.md §6.15.3).
+func TestPingEmitter_KeepAliveCallWithProductionOptions(t *testing.T) {
+	window := time.Unix(1_700_000_000, 0)
+	r := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
+		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window, Pings: 2, DurationMs: 1500,
+		CostUSD: 0.25, Currency: "USD"}
+	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names())...)
+	p := New()
+	p.SetEvents(emitter)
+	pctx := finishedPctx(200, pipeline.AgentRoleMain)
+	pctx.Host = "api.anthropic.com"
+	p.pingEmitter(pctx, "s1").(cgcomponents.KeepAliveEmitter).KeepAlivePing(r)
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got := rec.EventName(); got != "accountant.call" {
+		t.Fatalf("event name = %q, want accountant.call", got)
+	}
+	if v, ok := attrValue(rec, "call.reason"); !ok || v.AsString() != "keepalive" {
+		t.Errorf("call.reason = %v (present %v), want keepalive", v, ok)
+	}
+	if v, ok := attrValue(rec, "call.cost"); !ok || v.AsFloat64() != 0.25 {
+		t.Errorf("call.cost = %v (present %v), want 0.25", v, ok)
+	}
+	if hasAttr(rec, "cg.ping.kind") {
+		t.Error("cg.ping.kind is present: the keep-alive went out as a ping")
 	}
 }

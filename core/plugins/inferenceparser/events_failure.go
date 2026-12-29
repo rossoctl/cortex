@@ -121,27 +121,10 @@ const failureOther events.Failure = "other"
 
 // providerErrorFacts is resp.error.* (events.md §6.6.2) for an upstream 4xx: the provider's error
 // type, a fixed class and the numbers of the message, read from the error body by the accountant's
-// classifier. It never keeps the message text. nil when the classifier found neither a type nor a
-// class. A 0 number means the message did not state it, so it stays absent.
+// classifier (providerfacts.ClassifyProviderError) and mapped by the accountant's one shared rule
+// (events.ErrorClass). It never keeps the message text. nil when the classifier found neither a type
+// nor a class. A number of 0 (not stated) is absent.
 func providerErrorFacts(status int, body []byte) *events.ErrorClassFacts {
 	pe := providerfacts.ClassifyProviderError(status, body)
-	if pe.Type == "" && pe.Class == "" {
-		return nil
-	}
-	return &events.ErrorClassFacts{
-		ProviderType: pe.Type,
-		Class:        pe.Class,
-		PromptTokens: positive(pe.PromptTokens),
-		MaxTokens:    positive(pe.MaxTokens),
-		LimitTokens:  positive(pe.Limit),
-	}
-}
-
-// positive is a pointer to n as an int, or nil when n is 0 (not stated).
-func positive(n int64) *int {
-	if n <= 0 {
-		return nil
-	}
-	v := int(n)
-	return &v
+	return events.ErrorClass(pe.Type, pe.Class, pe.PromptTokens, pe.MaxTokens, pe.Limit)
 }
