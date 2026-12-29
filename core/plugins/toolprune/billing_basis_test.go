@@ -9,9 +9,12 @@ import (
 )
 
 // TestPricing_SavingCountsAsMoneyByCredential replays the table from the review of #2057: the same
-// pruned request with a different client credential each time. A per-token credential counts its
-// saving in dollars. A subscription login, an opaque key and no credential do not
-// (rossoctl/cortex#2074).
+// pruned request with a different client credential each time, against api.anthropic.com — not a
+// ChatGPT or Gemini Code Assist destination. A per-token credential counts its saving in dollars.
+// A subscription login and no credential do not. Since accountant v0.29.0 (rossoctl/cortex#2590),
+// a gateway JWT and an opaque bearer also count in dollars: BillingFrom's default for any
+// credential it cannot place more specifically is now BillingAPI, closing the known gap
+// rossoctl/cortex#2074 described.
 func TestPricing_SavingCountsAsMoneyByCredential(t *testing.T) {
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl"
 	for _, tc := range []struct {
@@ -26,9 +29,8 @@ func TestPricing_SavingCountsAsMoneyByCredential(t *testing.T) {
 		{"SigV4 (Bedrock)", http.Header{"Authorization": {"AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261224/us-east-1/bedrock/aws4_request, SignedHeaders=host, Signature=abc"}}, true},
 		{"Bearer ya29. (Vertex)", http.Header{"Authorization": {"Bearer ya29.a0-test"}}, true},
 		{"Bearer sk-ant-oat (subscription login)", http.Header{"Authorization": {"Bearer sk-ant-oat01-test"}}, false},
-		// Known gap: a gateway's or Keycloak's JWT reads as a subscription login.
-		{"Bearer JWT", http.Header{"Authorization": {"Bearer " + jwt}}, false},
-		{"Bearer opaque key", http.Header{"Authorization": {"Bearer gsk_opaque"}}, false},
+		{"Bearer JWT (gateway/Keycloak, api by default)", http.Header{"Authorization": {"Bearer " + jwt}}, true},
+		{"Bearer opaque key (api by default)", http.Header{"Authorization": {"Bearer gsk_opaque"}}, true},
 		{"no credential", http.Header{}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

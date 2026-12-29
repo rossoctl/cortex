@@ -760,32 +760,49 @@ the Cortex figure is not measured.
 A withheld request keeps its `cost_usd` and its `spends[]`, because each spend is priced from
 its own model call. Its `avoided[]` is empty, and its `unattributed_break_usd` and `interaction_usd` are 0.
 
-**How the basis is chosen.** `accountant.BillingFrom` reads the shape of the **client's**
-credential, never its value, before any plugin can rewrite it (`pipeline.Context.BillingSnapshot`):
+**How the basis is chosen.** `pipeline.Context.BillingSnapshot` classifies the **client's**
+request — its credential header, destination host and path — before any plugin can rewrite the
+credential or redirect the request. It calls `accountant.BillingClassifier.Classify`
+(`accountant.BillingRequest{Header, Host, Path}`), accountant v0.29.0's request-based classifier
+(design §7.1), in this order:
 
-| client credential | basis |
-|---|---|
-| `x-api-key: …`, `x-goog-api-key: …` (Gemini) or `api-key: …` (Azure OpenAI) | `usd` |
-| `Authorization: AWS4-HMAC-SHA256 …` (a SigV4 signature, as Bedrock takes) | `usd` |
-| `Authorization: Bearer sk-…` (but not `sk-ant-oat…`), `Bearer AIza…` (a Gemini key) or `Bearer ya29.…` (a Google OAuth token, as Vertex takes) | `usd` |
-| `Authorization: Bearer sk-ant-oat…` (a Claude subscription login), or any JWT-shaped bearer (a ChatGPT login, but also a gateway's or Keycloak's token) | `subscriptionEquivalent` |
-| any other bearer (an opaque key), any other scheme, or no credential | `unknown` |
+1. **The host's own rules.** Cortex adds none yet (rossoctl/cortex#2590): `BillingSnapshot` runs a
+   classifier with no rules, the seam a later change fills (`core/pipeline/accounting.go`).
+2. **accountant's fixed list**, keyed on the header alone or on the header together with the
+   destination:
+
+   | client credential (and, where noted, destination) | basis |
+   |---|---|
+   | `x-api-key: …`, `x-goog-api-key: …` (Gemini) or `api-key: …` (Azure OpenAI) | `usd` |
+   | `Authorization: AWS4-HMAC-SHA256 …` (a SigV4 signature, as Bedrock takes) | `usd` |
+   | `Authorization: Basic …` | `unknown` |
+   | `Authorization: Bearer sk-ant-oat…` (a Claude subscription login) | `subscriptionEquivalent` |
+   | `Chatgpt-Account-Id: …`, or `Authorization` to `chatgpt.com` + path `/backend-api/codex/…` (a ChatGPT login) | `subscriptionEquivalent` |
+   | `ya29.…` (a Google OAuth token) to `cloudcode-pa.googleapis.com` + path `/v1internal:…` (Gemini Code Assist) | `subscriptionEquivalent` |
+   | `Authorization: Bearer sk-…`, `Bearer AIza…` (a Gemini key) or `Bearer ya29.…` to any other destination (as Vertex takes) | `usd` |
+
+3. **The default**, for any request the fixed list did not match: `usd` for any other credential at
+   all — a gateway JWT, an opaque bearer, any other `Authorization` scheme — and `unknown` for no
+   credential (a blank `Authorization` value, a bare `Bearer`, or the header absent).
 
 A plugin that writes the outbound credential can change the basis, because the credential that
 leaves is the one the destination bills:
 
 | plugin | what it writes | basis |
 |---|---|---|
-| inference-router | a server's own key | what the key reads as; a shape `BillingFrom` cannot read counts as `usd`. A server with no key keeps what the request reads as |
+| inference-router | a server's own key | what the key reads as on `accountant.BillingFrom` (the fixed list and default, headers only); a shape it cannot place more specifically counts as `usd`. A server with no key keeps what the request reads as |
 | `static-inject` | a key from its own config | the same as inference-router |
-| `tokenbroker`, `token-exchange` | a credential got for the client | `usd` if it reads as an API key; else the client's basis stays |
+| `tokenbroker`, `token-exchange` | a credential got for the client | `usd` if it reads as an API key on `accountant.BillingFrom`; else the client's basis stays |
 
-Known gaps: a request that is billed per token can still read as `subscriptionEquivalent` or
-`unknown`, and its cost and saving are then in no dollar total. This happens when a client sends
-its own JWT (an Entra ID, Keycloak or gateway token, or a Vertex service-account token) or an opaque
-key straight to a per-token endpoint, and no plugin rewrites it (#2074). A `ya29.` token from a
-Google-account login (Gemini CLI on the free tier or Code Assist) reads as `usd`, although no money
-is spent.
+Since v0.29.0, that last row fires more often than before: a gateway or Keycloak JWT with no
+ChatGPT or Gemini Code Assist marker now reads as `usd` by default, not `subscriptionEquivalent` —
+so `tokenbroker`/`token-exchange`'s credential now overrides an earlier subscription basis instead
+of leaving it in place. This closes the known gap rossoctl/cortex#2074 and #2590 described: a
+gateway JWT or an opaque bearer sent straight to a per-token endpoint used to read as
+`subscriptionEquivalent` or `unknown` and so dropped out of every dollar total; it now reads as
+`usd`. A `ya29.` token from a Google-account login still reads as `usd` unless the destination is
+specifically `cloudcode-pa.googleapis.com`'s `/v1internal:` path (Gemini Code Assist), in which
+case it reads as `subscriptionEquivalent`, although no money is spent.
 
 **Nothing in `avoided` is spend.** No consumer may add it to a cost, a budget or a usage
 total; a test in `core/cost/usage` asserts the aggregator's totals are unchanged by its

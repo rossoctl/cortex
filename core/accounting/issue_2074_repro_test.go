@@ -8,18 +8,21 @@ import (
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
-// TestIssue2074_JWTFromGatewayMisclassifiedAsSubscription documents rossoctl/cortex#2074's
-// "wrong shape" case, which this package does not fix. A JWT-shaped bearer token issued by a
-// gateway or Keycloak, not a ChatGPT subscription login, is still read as BillingSubscription by
-// accountant.BillingFrom (it only checks the token's gross shape, never its issuer). Every saving
-// on this request is priced on basis "subscriptionEquivalent" and so drops out of every dollar
-// total, even though nothing here says this traffic is on a subscription at all. Fixing it needs
-// a BillingFrom signature change in rossoctl/accountant (issue #2074, "JWT" proposal) — out of
-// scope for the router-swap fix in this package.
-func TestIssue2074_JWTFromGatewayMisclassifiedAsSubscription(t *testing.T) {
+// TestIssue2074_JWTFromGatewayNowClassifiedAsAPI is the regression test for rossoctl/cortex#2074's
+// "wrong shape" case (folded into rossoctl/cortex#2590 and fixed there, in
+// rossoctl/accountant#252 / accountant v0.29.0). A JWT-shaped bearer token issued by a gateway or
+// Keycloak, not a ChatGPT subscription login, used to be read as BillingSubscription by
+// accountant.BillingFrom — it only checked the token's gross shape, never its issuer — so every
+// saving on the request dropped out of every dollar total. accountant v0.29.0 changed the
+// default: any credential accountant.BillingFrom cannot place more specifically (a gateway JWT, an
+// opaque bearer) is now BillingAPI, not BillingSubscription. A real ChatGPT subscription login
+// still classifies as BillingSubscription (tested elsewhere via the chatgpt-account-id header or
+// chatgpt.com host and path) because this pctx carries neither.
+func TestIssue2074_JWTFromGatewayNowClassifiedAsAPI(t *testing.T) {
 	// A JWT a Keycloak-fronted gateway issued to the client. Shape only: three base64url
 	// segments, same as a ChatGPT login token, but this one authenticates to an internal
-	// gateway that pays per token.
+	// gateway that pays per token, and the pctx carries no chatgpt-account-id header and no
+	// chatgpt.com destination to say otherwise.
 	keycloakJWT := "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJrZXljbG9hayIsInN1YiI6ImdhdGV3YXkifQ.c2lnbmF0dXJl"
 
 	h := &Host{}
@@ -32,16 +35,14 @@ func TestIssue2074_JWTFromGatewayMisclassifiedAsSubscription(t *testing.T) {
 	if got == nil {
 		t.Fatal("RequestStart stored no billing mode")
 	}
-	if got.Mode != accountant.BillingSubscription {
-		t.Fatalf("mode = %q, want %q (known-gap assumption changed — see accountant.BillingFrom)",
-			got.Mode, accountant.BillingSubscription)
+	if got.Mode != accountant.BillingAPI {
+		t.Fatalf("mode = %q, want %q (accountant v0.29.0's new default for an unplaced credential)",
+			got.Mode, accountant.BillingAPI)
 	}
 	basis := BasisOf(got.Mode)
-	if basis == BasisUSD {
-		t.Fatalf("basis = %q, want anything but %q", basis, BasisUSD)
+	if basis != BasisUSD {
+		t.Fatalf("basis = %q, want %q: this request's saving must count in the dollar totals", basis, BasisUSD)
 	}
-	t.Logf("issue #2074 known gap: gateway JWT classified as %q, basis %q — its saving is excluded from every dollar total",
-		got.Mode, basis)
 }
 
 // TestIssue2074_RouterSwapNoLongerKeepsClientBasis is the regression test for rossoctl/cortex#2074's

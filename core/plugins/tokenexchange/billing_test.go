@@ -12,6 +12,11 @@ import (
 
 // An exchanged token overrides the client's basis only when it is an API key. The usual IdP JWT
 // keeps the client's basis (rossoctl/cortex#2074).
+// Since accountant v0.29.0, BillingFrom's default for any credential it cannot place more
+// specifically is BillingAPI, not BillingUnknown — so the exchanged IdP JWT now overrides the
+// basis too (rossoctl/cortex#2590): the credential this plugin hands the destination is what the
+// destination bills, and a plain IdP JWT with no ChatGPT or Gemini Code Assist marker is not a
+// subscription login.
 func TestTokenExchange_OverridesBillingOnlyForAnAPIKey(t *testing.T) {
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl"
 	for _, tc := range []struct {
@@ -19,7 +24,7 @@ func TestTokenExchange_OverridesBillingOnlyForAnAPIKey(t *testing.T) {
 		want        accountant.BillingMode
 		wantOK      bool
 	}{
-		{"IdP JWT", jwt, "", false},
+		{"IdP JWT", jwt, accountant.BillingAPI, true},
 		{"sk- API key", "sk-exchanged-key", accountant.BillingAPI, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

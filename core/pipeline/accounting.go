@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"log/slog"
+	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/rossoctl/accountant"
@@ -332,13 +334,46 @@ func (c *Context) SetBillingOverride(mode accountant.BillingMode) {
 	c.billingOverride, c.billingOverrideSet = mode, true
 }
 
+// ownCredentialHeaders are the headers a credential-writing plugin (inference-router's setAuth,
+// static-inject) can actually replace. credentialHeadersOnly copies only these out of Headers.
+var ownCredentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
+
+// credentialHeadersOnly returns a new http.Header carrying only h's ownCredentialHeaders values,
+// matched case-insensitively (a header map built from a non-Go source, or one the client itself
+// set, may carry any case — accountant.BillingFrom's own headerGet scans this way too). It does
+// not modify h.
+//
+// SetBillingFromOwnKey and SetBillingIfAPIKey call BillingFrom on this, not on the full outbound
+// Headers: since accountant v0.29.0 checks a host-and-path rule (ChatGPT's chatgpt-account-id)
+// ahead of a header-only one (an sk- API key), a client header neither helper's plugin ever
+// touches — Chatgpt-Account-Id from a Codex client on a ChatGPT login — would otherwise outrank
+// the server's own freshly written key and misclassify it as a subscription login
+// (rossoctl/cortex#2590 review finding).
+func credentialHeadersOnly(h http.Header) http.Header {
+	out := http.Header{}
+	for k, v := range h {
+		for _, name := range ownCredentialHeaders {
+			if strings.EqualFold(k, name) {
+				out[k] = v
+				break
+			}
+		}
+	}
+	return out
+}
+
 // SetBillingFromOwnKey overrides the basis with what the credential now on Headers implies. Call it
 // after a plugin writes a key from its own config (inference-router's server key, static-inject's
-// key). A shape that accountant.BillingFrom cannot read (a custom header, an opaque provider key)
-// counts as BillingAPI: a configured key is an API key, and BillingUnknown would drop its cost and
-// saving from every dollar total.
+// key). It reads accountant.BillingFrom (the fixed list only, no destination) on
+// credentialHeadersOnly, not the full outbound Headers, and not BillingSnapshot's classifier: a
+// server's own configured key names no client destination to match a host rule against, and a
+// leftover client header the plugin never wrote must not outrank it. Since accountant v0.29.0 any
+// credential BillingFrom cannot place more specifically already defaults to BillingAPI. The
+// manual BillingUnknown -> BillingAPI step below still matters for the shapes that default stops
+// short of — no credential at all, or Basic auth — because a configured key is always an API key,
+// and BillingUnknown would drop its cost and saving from every dollar total.
 func (c *Context) SetBillingFromOwnKey() {
-	mode := accountant.BillingFrom(c.Headers).Mode
+	mode := accountant.BillingFrom(credentialHeadersOnly(c.Headers)).Mode
 	if mode == accountant.BillingUnknown {
 		mode = accountant.BillingAPI
 	}
@@ -347,10 +382,20 @@ func (c *Context) SetBillingFromOwnKey() {
 
 // SetBillingIfAPIKey overrides the basis with BillingAPI only when the credential now on Headers
 // reads as an API key. Call it after a plugin writes a credential it got for the client
-// (token-exchange, tokenbroker). An API key is billed per token, whoever owns it. Any other shape,
-// such as an IdP's JWT, says nothing about how the destination bills, so the client's basis stays.
+// (token-exchange, tokenbroker). An API key is billed per token, whoever owns it. Like
+// SetBillingFromOwnKey, it reads accountant.BillingFrom on credentialHeadersOnly, not the full
+// outbound Headers: a leftover client header the plugin never wrote (Chatgpt-Account-Id, say)
+// must not outrank the credential the plugin actually set.
+//
+// Since accountant v0.29.0, BillingFrom's default is BillingAPI for any credential it cannot
+// place more specifically — an IdP's JWT included, unless its header or host names a known
+// subscription login (ChatGPT's chatgpt-account-id, Gemini Code Assist's host and path). So a
+// token-exchange or tokenbroker JWT that carries no such marker now overrides the basis to
+// BillingAPI here, where it used to leave an earlier override (the client's own BillingSnapshot,
+// or a prior plugin's call) in place. That is the fix: the credential this server hands the
+// destination is what the destination bills, and a plain IdP JWT is not a subscription login.
 func (c *Context) SetBillingIfAPIKey() {
-	if accountant.BillingFrom(c.Headers).Mode == accountant.BillingAPI {
+	if accountant.BillingFrom(credentialHeadersOnly(c.Headers)).Mode == accountant.BillingAPI {
 		c.SetBillingOverride(accountant.BillingAPI)
 	}
 }
@@ -362,25 +407,41 @@ func (c *Context) BillingOverride() (mode accountant.BillingMode, ok bool) {
 	return c.billingOverride, c.billingOverrideSet
 }
 
-// BillingSnapshot returns accountant.BillingFrom(c.Headers) as it stood the FIRST time this pctx
-// was handed to a Pipeline.Run — before any plugin, inbound or outbound, can have rewritten the
-// credential header BillingFrom reads. Computed and cached lazily, so a caller that reaches it
-// before any Run (a test, or a listener that reads it itself) still gets a stable answer: once
-// taken, the snapshot never changes, even if Headers does later.
+// billingClassifier is the classifier BillingSnapshot calls. nil runs accountant's fixed list
+// only, with no host rules — the same behavior accountant.BillingFrom gave before v0.29.0 added
+// accountant.BillingClassifier. Cortex adds no rule of its own yet (rossoctl/cortex#2590); this
+// is the seam a later change fills, replacing nil with the result of
+// accountant.NewBillingClassifier(rules...), to add them without touching BillingSnapshot.
+var billingClassifier *accountant.BillingClassifier
+
+// BillingSnapshot returns billingClassifier.Classify of the client's request — its credential
+// header, destination host and path — as they stood the FIRST time this pctx was handed to a
+// Pipeline.Run — before any plugin, inbound or outbound, can have rewritten the credential header
+// or redirected the request. Computed and cached lazily, so a caller that reaches it before any
+// Run (a test, or a listener that reads it itself) still gets a stable answer: once taken, the
+// snapshot never changes, even if Headers, Host or Path change later.
 //
-// Why it has to be this early: what BillingFrom must see is the CLIENT's credential, and the
-// outbound chain's own plugins replace it before the request leaves — token-exchange, tokenbroker,
-// inference-router's setKey and staticinject all rewrite Authorization. Read after them, the mode
-// would be misclassified (often as "unknown", which drops every saving out of the dollar totals).
+// Why it has to be this early: what the classifier must see is the CLIENT's own credential and
+// destination, and the outbound chain's own plugins replace the credential before the request
+// leaves — token-exchange, tokenbroker, inference-router's setKey and staticinject all rewrite
+// Authorization — and a routing plugin's Redirect (destination.go) replaces Host and Path in
+// place, in the same fields this reads. Read after either, the mode would be misclassified (often
+// as "unknown", which drops every saving out of the dollar totals), or priced against the wrong
+// destination.
 //
 // No shipped listener shares one pctx between chains: extproc builds a fresh one in each of
 // handleInbound, handleInboundBody, handleOutbound and handleOutboundBody; reverseproxy runs only
 // the inbound chain and forwardproxy only the outbound one. Pipeline.Run still calls this on every
 // direction's Pipeline, so a listener that did run both chains on one pctx would get the
-// snapshot from the first Run, before an inbound rewrite (jwt-validation's placeholder_mode) too.
+// snapshot from the first Run, before an inbound rewrite (jwt-validation's placeholder_mode) or a
+// redirect too.
 func (c *Context) BillingSnapshot() accountant.Billing {
 	if !c.billingSet {
-		c.billing, c.billingSet = accountant.BillingFrom(c.Headers), true
+		c.billing, c.billingSet = billingClassifier.Classify(accountant.BillingRequest{
+			Header: c.Headers,
+			Host:   c.Host,
+			Path:   c.Path,
+		}), true
 	}
 	return c.billing
 }
