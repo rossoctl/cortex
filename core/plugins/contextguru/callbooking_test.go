@@ -3,6 +3,7 @@ package contextguru
 import (
 	"context"
 	"encoding/json"
+	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/cortex/core/accounting/eventsexport"
@@ -180,15 +181,22 @@ func TestOneBookingPath_DollarsBeforeAndAfter(t *testing.T) {
 // engine's run report under the test's control (inject) and every detached spend the host books
 // (booked).
 type callHarness struct {
-	pipe   *pipeline.Pipeline
-	cg     *ContextGuru
-	logger *recordingLogger
-	booked chan accounting.DetachedSpend
+	pipe    *pipeline.Pipeline
+	cg      *ContextGuru
+	logger  *recordingLogger
+	emitter *events.Emitter
+	booked  chan accounting.DetachedSpend
 	// inject, when set, edits the run report of the next request; it gets the engine's ctx.
 	inject func(ctx context.Context, run *cgcomponents.RunReport)
 }
 
 func newCallHarness(t *testing.T) *callHarness {
+	t.Helper()
+	return newCallHarnessWith(t, `{}`)
+}
+
+// newCallHarnessWith is newCallHarness with cfg as the context-guru plugin's config.
+func newCallHarnessWith(t *testing.T, cfg string) *callHarness {
 	t.Helper()
 	h := accounting.New(accounting.Options{Resolver: configuredResolver{}})
 	t.Cleanup(func() { _ = h.Close() })
@@ -196,10 +204,10 @@ func newCallHarness(t *testing.T) *callHarness {
 	t.Cleanup(h.AddDetachedSpendListener(func(d accounting.DetachedSpend) { ch.booked <- d }))
 	// The production options: the names keep call.reason, and a keep-alive is an accountant.call.
 	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names())...)
-	ch.logger = logger
+	ch.logger, ch.emitter = logger, emitter
 	pipe, err := plugins.BuildWithDeps([]config.PluginEntry{
 		{Name: "inference-parser"},
-		{Name: "context-guru", Config: json.RawMessage(`{}`)},
+		{Name: "context-guru", Config: json.RawMessage(cfg)},
 	}, plugins.Deps{Accounting: h, Events: emitter})
 	if err != nil {
 		t.Fatalf("BuildWithDeps: %v", err)
@@ -583,5 +591,120 @@ func TestOneBookingPath_LateCallWithEventsOff(t *testing.T) {
 	p.finishRunCalls(pctx) // p.events is nil: no panic, nothing sent
 	if st := pipeline.GetState[runCalls](pctx, runCallsKey); st != nil {
 		t.Error("the run is still kept after finishRunCalls: a second OnFinish would book it again")
+	}
+}
+
+// refAttr emits one reference accountant.call through the harness's emitter and gives its attribute key:
+// the hashed form of a value, as the emitter writes it. The record is removed again.
+func (ch *callHarness) refAttr(t *testing.T, c events.Call, key string) string {
+	t.Helper()
+	n := len(ch.logger.records)
+	ch.emitter.Call(c)
+	if len(ch.logger.records) != n+1 {
+		t.Fatalf("the reference call was not emitted")
+	}
+	v := strOf(ch.logger.records[n], key)
+	ch.logger.records = ch.logger.records[:n]
+	if v == "" {
+		t.Fatalf("the reference call has no %s", key)
+	}
+	return v
+}
+
+// A late call carries the engine's thread id (ModelCall.ParentThread). Its accountant.call names the
+// thread Cortex's request events name (LateCallIn.ThreadOf = accountingThreadOf): the primary thread ""
+// is "main", a header-named agent's "a:<id>" is "<id>", and any other engine thread keeps its id. Both
+// send paths are checked: the record hook, and request end for a late call that no hook sent.
+func TestOneBookingPath_LateCallThreadIsTheAccountingThread(t *testing.T) {
+	ch := newCallHarness(t)
+	late := func(id, thread string) cgcomponents.ModelCall {
+		c := lateSummary
+		c.ID, c.ParentThread = id, thread
+		return c
+	}
+	ch.inject = func(ctx context.Context, run *cgcomponents.RunReport) {
+		hook, _ := cgcomponents.CallRecordHookFrom(ctx)
+		cgcomponents.RunCallRecordHook(hook, "s-thread", late("call:primary", ""))
+		cgcomponents.RunCallRecordHook(hook, "s-thread", late("call:agent", "a:agent7"))
+		cgcomponents.RunCallRecordHook(hook, "s-thread", late("call:prefix", "p:abc123"))
+		// One that no hook sent: request end sends it.
+		run.Components = append(run.Components, cgcomponents.Report{Component: "cache_aware_summarizer",
+			Calls: []cgcomponents.ModelCall{late("call:agent-unhooked", "a:agent8")}})
+	}
+	runFinishedAnthropicRequest(t, ch.pipe, "s-thread")
+	for range 4 {
+		<-ch.booked
+	}
+	ref := func(thread string) string {
+		return ch.refAttr(t, events.Call{Session: "ref", Thread: accountant.Thread{ID: thread}, ID: "ref"}, "thread.id")
+	}
+	want := map[string]string{
+		"call:primary":        "main",
+		"call:agent":          ref("agent7"),
+		"call:prefix":         ref("p:abc123"),
+		"call:agent-unhooked": ref("agent8"),
+	}
+	if want["call:agent"] == ref("a:agent7") {
+		t.Fatal("the hash of a:agent7 equals the hash of agent7: the test would prove nothing")
+	}
+	byID := map[string]string{}
+	for id := range want {
+		byID[ch.refAttr(t, events.Call{Session: "ref", Thread: accountant.Thread{ID: "x"}, ID: id}, "call.id")] = id
+	}
+	got := map[string]string{}
+	for _, r := range ch.events("accountant.call") {
+		if id, ok := byID[strOf(r, "call.id")]; ok {
+			got[id] = strOf(r, "thread.id")
+		}
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("%s: thread.id = %q, want %q", id, got[id], w)
+		}
+	}
+}
+
+// Call.Host is set on every booking path (callbooking.go): the inline spend op, the hook's detached spend
+// and event, and request end's events and detached spend. A static model with its own host makes an empty
+// Host visible: the ledger falls back to the request's host, and the events would have no host hash.
+func TestOneBookingPath_EveryPathSetsTheCallHost(t *testing.T) {
+	ch := newCallHarnessWith(t, `{"cheap_model":{"base_url":"http://cheap-llm.svc","model":"cheap-model"}}`)
+	onStatic := func(c cgcomponents.ModelCall, id string) cgcomponents.ModelCall {
+		c.Model, c.ID = "cheap-model", id
+		return c
+	}
+	ch.inject = func(ctx context.Context, run *cgcomponents.RunReport) {
+		hook, _ := cgcomponents.CallRecordHookFrom(ctx)
+		cgcomponents.RunCallRecordHook(hook, "s-host", onStatic(lateSummary, "call:hooked"))
+		run.Components = append(run.Components, cgcomponents.Report{Component: "summarize",
+			Calls: []cgcomponents.ModelCall{onStatic(inlineSummary, "call:inline"), onStatic(lateSummary, "call:unhooked")}})
+	}
+	runFinishedAnthropicRequest(t, ch.pipe, "s-host")
+	// The ledger: the hook's detached spend and request end's.
+	for range 2 {
+		if d := <-ch.booked; d.Host != "cheap-llm.svc" {
+			t.Errorf("detached spend host = %q, want cheap-llm.svc", d.Host)
+		}
+	}
+	want := ch.refAttr(t, events.Call{Session: "ref", Thread: accountant.Thread{ID: "x"}, ID: "ref",
+		Call: accountant.ModelCall{Host: "cheap-llm.svc", Model: "m"}}, "call.route.host_hash")
+	// The events: the hook's, and request end's (the inline call and the unhooked late call).
+	evs := ch.events("accountant.call")
+	if len(evs) != 3 {
+		t.Fatalf("call events = %d, want 3", len(evs))
+	}
+	for _, r := range evs {
+		if got := strOf(r, "call.route.host_hash"); got != want {
+			t.Errorf("%s call: call.route.host_hash = %q, want the static model's host", strOf(r, "call.reason"), got)
+		}
+	}
+	// The inline spend op on the request event.
+	calls := opCalls(t, ch.events("accountant.request")[0])
+	if len(calls) != 1 {
+		t.Fatalf("acct.ops calls = %d, want 1", len(calls))
+	}
+	route, _ := calls[0]["route"].(map[string]any)
+	if route["host_hash"] != want {
+		t.Errorf("acct.ops[].call.route.host_hash = %v, want the static model's host", route["host_hash"])
 	}
 }
