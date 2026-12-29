@@ -103,6 +103,19 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.
 	var early lateBook
 	if haveAcct {
 		bookPtr = new(atomic.Pointer[lateBook])
+		// OnRequest already resolved the request's thread (resolveThread, before this is called)
+		// -- name it now, on the request goroutine, the same values reportResult names it with
+		// again, redundantly, once Account runs (SetAccountingThread, idempotent). Without this, a
+		// call whose hook fires before Account -- not only Prepare's fail-open panic path, also a
+		// plain detached call that returns quickly -- took early on the default-rule thread
+		// ("main" on a prefix-continuity request), while its own accountant.call event (which maps
+		// call.ParentThread independently of pctx) correctly named "p:<id>": CodeRabbit review on
+		// PR #2617.
+		if th, ok := requestThread(pctx); ok {
+			if id, parent, ok := accountingThread(th); ok && pctx.Subagent() == "" {
+				pctx.SetAccountingThread(id, parent)
+			}
+		}
 		early = p.acct.LateOps(pctx)
 	}
 	// What the hook books, so the library marks only that (EventSent, SpendBooked), and the request that

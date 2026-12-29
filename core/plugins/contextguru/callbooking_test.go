@@ -708,6 +708,47 @@ func TestOneBookingPath_HookedLateCallBooksTheAccountingThread(t *testing.T) {
 	}
 }
 
+// early (callRecordHook's eager LateOps handler) must book on the request's own resolved thread,
+// not the default rule, even when the hook fires before Account -- the common case, not only
+// Prepare's fail-open panic path: a plain detached call can return, and have its hook fire, while
+// Account has not run yet. OnRequest's own resolveThread (plugin.go, before callRecordHook is
+// called) already knows the thread by then. CodeRabbit review on PR #2617: before the fix, a hook
+// firing this early took early on the default rule ("main" on a prefix-continuity thread), not the
+// "p:<id>" its own accountant.call event (which maps call.ParentThread on its own, regardless of
+// pctx) correctly named.
+//
+// This calls callRecordHook directly, with the thread resolveThread would have found already set
+// on pctx (reqThreadStateKey) -- exactly OnRequest's own order, without needing the full pipeline
+// or a real prefix-continuity session to produce one.
+func TestOneBookingPath_EarlyHandlerUsesTheResolvedThread(t *testing.T) {
+	h := accounting.New(accounting.Options{Resolver: configuredResolver{}})
+	t.Cleanup(func() { _ = h.Close() })
+	booked := make(chan accounting.DetachedSpend, 4)
+	t.Cleanup(h.AddDetachedSpendListener(func(d accounting.DetachedSpend) { booked <- d }))
+
+	p := configured(t, `{`+offline+`}}`)
+	p.SetAccounting(h)
+	pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
+	pctx.SessionID = "s-early"
+	pctx.StartedAt = time.Unix(1_700_000_000, 0)
+	// What resolveThread would already have put on pctx by the time OnRequest calls
+	// callRecordHook (plugin.go:828 runs before plugin.go:903).
+	pipeline.SetState(pctx, reqThreadStateKey, &reqThread{res: thread.Result{ID: "p:abc123", Source: thread.SourcePrefix}})
+
+	hook, _, _ := p.callRecordHook(pctx)
+	if hook == nil {
+		t.Fatal("no call-record hook: the accountant was not wired")
+	}
+	late := lateSummary
+	late.ID = "call:early"
+	cgcomponents.RunCallRecordHook(hook, "s-early", late)
+
+	d := <-booked
+	if d.Thread != "p:abc123" {
+		t.Errorf("DetachedSpend.Thread = %q, want p:abc123 (the request's already-resolved thread)", d.Thread)
+	}
+}
+
 // A late call's hook must not read the live pctx from its own goroutine: pctx is the request
 // goroutine's (callRecordHook's own doc comment). Review finding on PR #2617, comment 5084193009: the
 // fallback this PR's thread fix added (callRecordHook, when bookPtr is still empty) called
