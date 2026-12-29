@@ -180,5 +180,6 @@ is not tested: a TSDB written by 3.16.0 may not open in 3.2.1.
 ## Not built yet
 
 - Tokens for each install (rossoctl/context-guru#1130).
-- Backups of the PVCs, including `events-clickhouse-data` (rossoctl/context-guru#1854 item 4).
+- Backups of `base/`'s own PVCs (Prometheus, Alertmanager, Grafana) -- `events-clickhouse-data`
+  has a `VolumeSnapshot` schedule now (`components/events/README.md`, "Backups").
 - See `components/events/README.md` for that component's own gaps.

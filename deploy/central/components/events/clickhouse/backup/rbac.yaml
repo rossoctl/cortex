@@ -1,0 +1,39 @@
+# Scoped to exactly what cronjob.yaml's container runs: create a VolumeSnapshot of
+# events-clickhouse-data, list this namespace's own VolumeSnapshots to find the oldest ones, and
+# delete those past the retention count. No access to PersistentVolumes or StorageClasses (both
+# cluster-scoped) -- the PV's own reclaim policy is a one-time, by-hand step for whoever has
+# cluster-admin (README.md, "Restoring from a snapshot, and the PV's reclaim policy").
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: events-clickhouse-backup
+  labels:
+    app.kubernetes.io/name: events-clickhouse-backup
+    app.kubernetes.io/part-of: cortex-central
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: events-clickhouse-backup
+  labels:
+    app.kubernetes.io/name: events-clickhouse-backup
+    app.kubernetes.io/part-of: cortex-central
+rules:
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [get, list, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: events-clickhouse-backup
+  labels:
+    app.kubernetes.io/name: events-clickhouse-backup
+    app.kubernetes.io/part-of: cortex-central
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: events-clickhouse-backup
+subjects:
+  - kind: ServiceAccount
+    name: events-clickhouse-backup

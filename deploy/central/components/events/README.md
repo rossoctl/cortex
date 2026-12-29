@@ -187,17 +187,79 @@ admin statement by hand.
 ## What is stored, and who can read it
 
 Same design as the VM stack (`rossoctl/context-guru` `deploy/events-collector/README.md`,
-`docs/events/events.md`): raw request/ping/signal/stats events land in `otel_logs` and four typed
-tables, each with a 7-day TTL. A researcher or Grafana account gets `SELECT` on the curated views
+`docs/events/events.md`): raw request/ping/signal/stats events land in `otel_logs` (a 7-day TTL,
+`clickhouse/001_otel_logs.sql`) and four typed tables (a 180-day TTL by default,
+`REQUEST_EVENTS_RETENTION_DAYS` and its three siblings in `clickhouse/00{2,3,4,5}_*.sql` --
+`install.sh`'s own install-time knob in the VM stack; here, a fixed 180 days, since this
+component has no install-time templating). A researcher or Grafana account gets `SELECT` on the
+curated views
 in `006_curated_views.sql` only — never the typed tables or `otel_logs` directly
 (`007_access.sql`). Creating a named researcher account is an operator step
 (`events-clickhouse-init`'s pattern above, one `CREATE USER ... GRANT events_researcher TO
 <name>`), not committed here, for the same reason the two account-creation statements above are a
 Secret and not a ConfigMap.
 
-## Not built yet
+## Backups (context-guru#1854 item 4)
 
-- Backups: the PV's reclaim policy and a `VolumeSnapshot` schedule for `events-clickhouse-data`
-  (rossoctl/context-guru#1854 item 4). Tracked as a follow-up to this PR.
+`events-clickhouse-data` is the only thing here with no copy anywhere else, so it is the only
+PVC in this component with a backup. Two independent halves: a `VolumeSnapshot` schedule (this
+PR, namespace-scoped, applies with ordinary edit rights) and the PV's own reclaim policy (not
+this PR -- cluster-scoped, needs a cluster-admin, see below).
+
+### Restoring from a snapshot
+
+`clickhouse/backup/cronjob.yaml` takes a `VolumeSnapshot` of `events-clickhouse-data` daily at
+03:00, and keeps the newest 3 (`backup.cortex-central/for: events-clickhouse-data`,
+`app.kubernetes.io/name: events-clickhouse-backup`) -- a 2-to-3-day recovery window, not a
+long-term archive. Each snapshot is a full point-in-time copy of the whole volume, including
+whatever `clickhouse/00{1..5}_*.sql`'s own TTLs ("What is stored", above) had not yet expired at
+that moment -- not an incremental diff since the last one.
+
+To restore:
+
+1. `oc get volumesnapshot -l app.kubernetes.io/name=events-clickhouse-backup` -- pick one.
+2. Create a new PVC with that snapshot as its `dataSource`:
+   ```yaml
+   apiVersion: v1
+   kind: PersistentVolumeClaim
+   metadata:
+     name: events-clickhouse-data-restored
+   spec:
+     accessModes: [ReadWriteOnce]
+     resources:
+       requests:
+         storage: 20Gi
+     dataSource:
+       name: <snapshot name from step 1>
+       kind: VolumeSnapshot
+       apiGroup: snapshot.storage.k8s.io
+   ```
+3. Scale `events-clickhouse` to 0 (`oc scale deployment/events-clickhouse --replicas=0`), swap
+   `clickhouse/pvc.yaml`'s `claimName` to `events-clickhouse-data-restored` (or delete the old
+   PVC and rename the new one, if nothing else references the old name), scale back to 1.
+4. Data restored is only as fresh as the snapshot -- anything written between it and the restore
+   is gone, by design (that is what makes this a backup and not replication).
+
+### The PV's reclaim policy (cluster-admin, not in this PR)
+
+The storage class this PVC uses (`ocs-storagecluster-ceph-rbd`, `clickhouse/pvc.yaml`) has
+`reclaimPolicy: Delete`: deleting the PVC deletes the underlying volume, snapshots or not
+surviving that (a `VolumeSnapshot`'s own data is independent of its source PVC once taken, but a
+deleted PV cannot be un-deleted to recreate one from scratch the same way; the snapshot still
+restores fine per above -- the risk `Retain` guards against is a stray deletion mid-investigation
+losing the volume before anyone thinks to check for a snapshot). Changing a `StorageClass`'s
+`reclaimPolicy` is cluster-scoped (`oc auth can-i patch persistentvolumes` -- this component's own
+namespace-edit rights say no) and does not retroactively change an already-bound PV's policy
+either way. The one-time fix, for whoever has cluster-admin:
+
+```sh
+pv=$(oc get pvc events-clickhouse-data -n cortex-central -o jsonpath='{.spec.volumeName}')
+oc patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+```
+
+No new `StorageClass`, no PVC recreation, no downtime -- a PV's `persistentVolumeReclaimPolicy` is
+mutable in place even though the `StorageClass` field that set it originally is not. Re-run after
+any future recreation of this PVC (a fresh PV from the same `StorageClass` starts at `Delete`
+again).
 - Tokens for the collector's `logs/events` receiver (the dormant `bearertokenauth/events`
   extension) and for `download-event.py`.

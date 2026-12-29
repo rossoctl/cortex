@@ -1,0 +1,54 @@
+# Daily VolumeSnapshot of events-clickhouse-data, keeping the newest 3 (README.md, "Restoring
+# from a snapshot"). volumeSnapshotClassName matches the PVC's own provisioner
+# (openshift-storage.rbd.csi.ceph.com, clickhouse/pvc.yaml's storage class) -- confirmed present
+# on this cluster as `ocs-storagecluster-rbdplugin-snapclass`; a cluster without it needs its own
+# equivalent class name here.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: events-clickhouse-backup
+  labels:
+    app.kubernetes.io/name: events-clickhouse-backup
+    app.kubernetes.io/part-of: cortex-central
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: events-clickhouse-backup
+        spec:
+          serviceAccountName: events-clickhouse-backup
+          restartPolicy: OnFailure
+          containers:
+            - name: snapshot
+              image: docker.io/bitnami/kubectl:1.31
+              command: [/bin/bash, -ceu]
+              args:
+                - |
+                  name="events-clickhouse-data-$(date -u +%Y%m%d-%H%M%S)"
+                  cat <<YAML | kubectl apply -f -
+                  apiVersion: snapshot.storage.k8s.io/v1
+                  kind: VolumeSnapshot
+                  metadata:
+                    name: $name
+                    labels:
+                      app.kubernetes.io/name: events-clickhouse-backup
+                  spec:
+                    volumeSnapshotClassName: ocs-storagecluster-rbdplugin-snapclass
+                    source:
+                      persistentVolumeClaimName: events-clickhouse-data
+                  YAML
+
+                  keep=3
+                  kubectl get volumesnapshot -l app.kubernetes.io/name=events-clickhouse-backup \
+                    -o jsonpath='{range .items[*]}{.metadata.creationTimestamp}{" "}{.metadata.name}{"\n"}{end}' \
+                    | sort \
+                    | head -n -"$keep" \
+                    | awk '{print $2}' \
+                    | xargs -r -n1 kubectl delete volumesnapshot

@@ -24,6 +24,8 @@ resources:
   - download/service.yaml
   - download/route.yaml
   - networkpolicy.yaml
+  - clickhouse/backup/rbac.yaml
+  - clickhouse/backup/cronjob.yaml
 
 # Layers onto base/grafana/'s Deployment (grafana/patch.yaml's own header comment).
 patches:
