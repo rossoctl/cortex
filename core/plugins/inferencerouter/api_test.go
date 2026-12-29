@@ -120,6 +120,11 @@ func TestSetAuth_TranslatedToAnthropic(t *testing.T) {
 // setAuth puts the server's own key on the wire, and that key — not the client's subscription
 // login — is what the server bills. setAuth must say so (rossoctl/cortex#2074), overriding
 // whatever BillingSnapshot captured from the client's own credential.
+//
+// accountant v0.29.0's new default (any unplaced credential -> api) does not change any case
+// here: every recognized key keeps the mode its prefix or header always implied, and the
+// "server with no key" case clears Authorization to "Bearer " first (setKey with an empty key),
+// which both the old and the new engine read as no credential at all, not an unplaced one.
 func TestSetAuth_OverridesBillingFromTheServersOwnKey(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

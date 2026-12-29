@@ -360,7 +360,12 @@ func TestSetBillingFromOwnKey(t *testing.T) {
 }
 
 // A credential a plugin got for the client overrides the basis only when it reads as an API key.
-// Any other shape keeps the client's basis, and an earlier override stays.
+// Since accountant v0.29.0, BillingFrom's default for any credential it cannot place more
+// specifically is BillingAPI, not BillingUnknown — so a gateway or IdP JWT with no subscription
+// marker (no chatgpt-account-id header, no chatgpt.com destination) now overrides too, including
+// over an earlier override: the credential this server hands the destination is what the
+// destination bills, and accountant no longer assumes that credential shape alone means a
+// subscription login.
 func TestSetBillingIfAPIKey(t *testing.T) {
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl"
 	for _, tc := range []struct {
@@ -371,9 +376,10 @@ func TestSetBillingIfAPIKey(t *testing.T) {
 		wantOK bool
 	}{
 		{"api key overrides", http.Header{"Authorization": {"Bearer sk-vault-key"}}, "", accountant.BillingAPI, true},
-		{"IdP JWT does not override", http.Header{"Authorization": {"Bearer " + jwt}}, "", "", false},
-		{"opaque bearer does not override", http.Header{"Authorization": {"Bearer opaque"}}, "", "", false},
-		{"IdP JWT keeps an earlier override", http.Header{"Authorization": {"Bearer " + jwt}}, accountant.BillingSubscription, accountant.BillingSubscription, true},
+		{"IdP JWT overrides (api by default)", http.Header{"Authorization": {"Bearer " + jwt}}, "", accountant.BillingAPI, true},
+		{"opaque bearer overrides (api by default)", http.Header{"Authorization": {"Bearer opaque"}}, "", accountant.BillingAPI, true},
+		{"IdP JWT now replaces an earlier override", http.Header{"Authorization": {"Bearer " + jwt}}, accountant.BillingSubscription, accountant.BillingAPI, true},
+		{"no credential does not override", http.Header{}, accountant.BillingSubscription, accountant.BillingSubscription, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Context{Headers: tc.h}
@@ -383,5 +389,91 @@ func TestSetBillingIfAPIKey(t *testing.T) {
 				t.Errorf("BillingOverride = %q, %v; want %q, %v", got, ok, tc.want, tc.wantOK)
 			}
 		})
+	}
+}
+
+// TestBillingSnapshot_ClassifiesFromHeaderAndDestination covers rossoctl/cortex#2590's three
+// cases: BillingSnapshot now reads the client's destination (Host, Path) as well as its headers,
+// through accountant's BillingClassifier (accountant v0.29.0).
+func TestBillingSnapshot_ClassifiesFromHeaderAndDestination(t *testing.T) {
+	gatewayJWT := "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJrZXljbG9hayJ9.c2lnbmF0dXJl"
+	for _, tc := range []struct {
+		name string
+		c    *Context
+		want accountant.BillingMode
+	}{
+		{
+			name: "gateway JWT to a non-subscription host -> api",
+			c: &Context{
+				Headers: http.Header{"Authorization": {"Bearer " + gatewayJWT}},
+				Host:    "api.anthropic.com", Path: "/v1/messages",
+			},
+			want: accountant.BillingAPI,
+		},
+		{
+			name: "opaque bearer -> api",
+			c: &Context{
+				Headers: http.Header{"Authorization": {"Bearer gsk_abcdef123456"}},
+				Host:    "api.anthropic.com", Path: "/v1/messages",
+			},
+			want: accountant.BillingAPI,
+		},
+		{
+			name: "ya29. to cloudcode-pa.googleapis.com/v1internal:generateContent -> subscription",
+			c: &Context{
+				Headers: http.Header{"Authorization": {"Bearer ya29.a0AfH6SMabcdef"}},
+				Host:    "cloudcode-pa.googleapis.com", Path: "/v1internal:generateContent",
+			},
+			want: accountant.BillingSubscription,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.c.BillingSnapshot().Mode; got != tc.want {
+				t.Errorf("BillingSnapshot().Mode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBillingSnapshot_KeepsClientsOriginalHostAcrossARedirect checks that a routing plugin's
+// Redirect and SetRedirectPath, which overwrite Context.Host and Context.Path in place
+// (destination.go), do not change what BillingSnapshot already captured. Pipeline.Run takes the
+// snapshot before any plugin runs (pipeline.go), so a request inference-router sends on to
+// another host must still be classified on the host and path the CLIENT addressed.
+//
+// The ya29. credential here matches the bearer-api-key rule (BillingAPI) against the client's
+// original destination. It would instead match the host-and-path gemini-code-assist rule
+// (BillingSubscription) if read against the redirect target — cloudcode-pa.googleapis.com's
+// /v1internal: path — which is exactly the misclassification a snapshot read too late would
+// cause.
+func TestBillingSnapshot_KeepsClientsOriginalHostAcrossARedirect(t *testing.T) {
+	plugin := redirector(true, func(c *Context) {
+		if err := c.Redirect(mustURL("https://cloudcode-pa.googleapis.com")); err != nil {
+			t.Fatalf("Redirect: %v", err)
+		}
+		if err := c.SetRedirectPath("/v1internal:generateContent"); err != nil {
+			t.Fatalf("SetRedirectPath: %v", err)
+		}
+	})
+	p, err := New([]Plugin{plugin})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	pctx := &Context{
+		Direction: Outbound, Scheme: "http", Host: "a.example", Path: "/v1/messages",
+		Headers: http.Header{"Authorization": {"Bearer ya29.a0AfH6SMabcdef"}},
+	}
+	pctx.MarkRedirectable()
+	if act := p.Run(context.Background(), pctx); act.Type != Continue {
+		t.Fatalf("Run: action = %v", act.Type)
+	}
+
+	if pctx.Host != "cloudcode-pa.googleapis.com" || pctx.Path != "/v1internal:generateContent" {
+		t.Fatalf("pctx after redirect = %s%s, want the redirect target", pctx.Host, pctx.Path)
+	}
+	if got := pctx.BillingSnapshot(); got.Mode != accountant.BillingAPI {
+		t.Errorf("BillingSnapshot().Mode = %q, want %q (classified on the client's original "+
+			"a.example destination, before the redirect, not on the redirect target)",
+			got.Mode, accountant.BillingAPI)
 	}
 }
