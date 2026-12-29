@@ -206,6 +206,110 @@ tests:
               summary: "The collector fails to write to Prometheus"
               description: "Check Prometheus and the remote-write receiver."
 
+  # ---- events-clickhouse: RSS, MEMORY_LIMIT_EXCEEDED, failed inserts, pipeline silence ----------
+  - name: ClickHouseMemoryHigh fires when RSS stays above 70% of the limit
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_MemoryResident{instance="events-clickhouse:9363"}'
+        values: '7000000000x20'   # ~7GB, above the 6012954214.4 threshold
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ClickHouseMemoryHigh
+        exp_alerts: []          # not yet: the condition has not held for 10 minutes
+      - eval_time: 15m
+        alertname: ClickHouseMemoryHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "events-clickhouse:9363"}
+            exp_annotations:
+              summary: "events-clickhouse RSS is above 70% of its memory limit"
+              description: "Resident memory has been above 70% of the 8Gi pod limit for 10 minutes. See system-logs.xml's header comment for the last incident this metric would have caught 5 days early."
+
+  - name: ClickHouseMemoryHigh stays quiet below the threshold
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_MemoryResident{instance="events-clickhouse:9363"}'
+        values: '4000000000x20'   # ~4GB, below the threshold
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ClickHouseMemoryHigh
+        exp_alerts: []
+
+  - name: ClickHouseMemoryLimitExceeded fires on a rising count
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseProfileEvents_QueryMemoryLimitExceeded{instance="events-clickhouse:9363"}'
+        values: '0x5 1+0x15'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: ClickHouseMemoryLimitExceeded
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "events-clickhouse:9363"}
+            exp_annotations:
+              summary: "events-clickhouse: a query failed with MEMORY_LIMIT_EXCEEDED"
+              description: "At least one query was killed for exceeding its memory limit in the last 15 minutes."
+
+  - name: ClickHouseMemoryLimitExceeded stays quiet when the count never rises
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseProfileEvents_QueryMemoryLimitExceeded{instance="events-clickhouse:9363"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: ClickHouseMemoryLimitExceeded
+        exp_alerts: []
+
+  - name: ClickHouseInsertFailing fires on a rising failed-insert count
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseProfileEvents_FailedInsertQuery{instance="events-clickhouse:9363"}'
+        values: '0x5 1+0x15'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: ClickHouseInsertFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "events-clickhouse:9363"}
+            exp_annotations:
+              summary: "events-clickhouse: an INSERT failed"
+              description: "At least one INSERT failed in the last 15 minutes. The collector's own retry (retry_on_failure) may have already succeeded on a later attempt -- this is not confirmed data loss, only a failure worth checking."
+
+  - name: ClickHouseInsertFailing stays quiet when no insert fails
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseProfileEvents_FailedInsertQuery{instance="events-clickhouse:9363"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: ClickHouseInsertFailing
+        exp_alerts: []
+
+  - name: EventsPipelineSilent fires when no log record is sent for 30 minutes
+    interval: 1m
+    input_series:
+      # Sends records for 10 minutes, then stops.
+      - series: 'otelcol_exporter_sent_log_records_total{exporter="clickhouse"}'
+        values: '0+10x10 100x50'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: EventsPipelineSilent
+        exp_alerts: []          # still inside the 30-minute window since the last increase
+      - eval_time: 45m
+        alertname: EventsPipelineSilent
+        exp_alerts:
+          - exp_labels: {severity: warning, exporter: clickhouse}
+            exp_annotations:
+              summary: "No new otel_logs event in 30 minutes"
+              description: "The events collector has sent no log record to ClickHouse in the last 30 minutes. Check events-otel-collector and events-clickhouse."
+
+  - name: EventsPipelineSilent stays quiet while records keep arriving
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_sent_log_records_total{exporter="clickhouse"}'
+        values: '0+10x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: EventsPipelineSilent
+        exp_alerts: []
+
   # ---- Keep-alive: a rescue is net of the reads that replaced the writes ------------------------
   - name: keep-alive net counts both sides of the rescue
     interval: 1m

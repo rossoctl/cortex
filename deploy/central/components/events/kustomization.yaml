@@ -49,6 +49,7 @@ configMapGenerator:
       - clickhouse/config/system-logs.xml
       - clickhouse/config/no-query-profiler.xml
       - clickhouse/config/restrict-default.xml
+      - clickhouse/config/prometheus.xml
   - name: events-otel-collector-config
     files:
       - otel-collector/config.yml

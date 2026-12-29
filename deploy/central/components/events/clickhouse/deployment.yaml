@@ -68,6 +68,7 @@ spec:
           ports:
             - {name: http, containerPort: 8123}
             - {name: native, containerPort: 9000}
+            - {name: metrics, containerPort: 9363}
           readinessProbe:
             tcpSocket: {port: native}
             initialDelaySeconds: 10
@@ -89,6 +90,7 @@ spec:
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/system-logs.xml, subPath: system-logs.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/no-query-profiler.xml, subPath: no-query-profiler.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/restrict-default.xml, subPath: restrict-default.xml, readOnly: true}
+            - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/prometheus.xml, subPath: prometheus.xml, readOnly: true}
       volumes:
         - name: data
           persistentVolumeClaim:

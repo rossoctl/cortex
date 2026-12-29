@@ -10,3 +10,4 @@ spec:
     app.kubernetes.io/name: events-otel-collector
   ports:
     - {name: otlp-events, port: 4320, targetPort: otlp-events}
+    - {name: metrics, port: 8889, targetPort: metrics}

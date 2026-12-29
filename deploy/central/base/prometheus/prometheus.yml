@@ -35,3 +35,12 @@ scrape_configs:
   - job_name: alertmanager
     static_configs:
       - targets: ['alertmanager:9093']
+  # The events component (components/events/), scraped only where that component is present.
+  # context-guru#1854 item 3: alert on ClickHouse's own memory/error metrics and on the events
+  # collector's own export counters.
+  - job_name: events-clickhouse
+    static_configs:
+      - targets: ['events-clickhouse:9363']
+  - job_name: events-otel-collector
+    static_configs:
+      - targets: ['events-otel-collector:8889']
