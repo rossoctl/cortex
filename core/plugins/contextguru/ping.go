@@ -62,7 +62,10 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 // variant accrec added for exactly this call site (accountant#85). Host.Fields (cg.ping.outcome,
 // .index, .status, .tokens, §6.10) comes from accrec.PingFields(r), the same report-derived
 // mapping BuildPing uses for context-guru's own proxy: before this, Host stayed at its zero value,
-// so those fields never reached ClickHouse for a Cortex-sent ping (context-guru#1782).
+// so those fields never reached ClickHouse for a Cortex-sent ping (context-guru#1782). CallID is
+// copied straight from r.CallID (context-guru v0.7.27, accountant#254), the same field accrec's own
+// BuildPing sets for context-guru's own proxy: PingFromReportAs returns accountant.Ping, which has
+// no CallID (it lives on events.Ping, not accountant.Ping), so this is set here, not by that call.
 func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	e.logEmitter.KeepAlivePing(r)
 	if e.markSeen != nil {
@@ -73,6 +76,11 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 		e.events.Ping(events.Ping{
 			Ping:   ping,
 			Window: accountant.PingWindowID(ping.ThreadID, ping.Window),
+			// CallID carries the committed cache_aware_summarizer call's id (set only when
+			// r.SummarySubstitute), so the converted accountant.call event's call.id matches the
+			// one a later rewrite's applied_call names (events.md §6.15.3, accountant#254). Same
+			// field context-guru's own accrec.BuildPing sets for its own proxy.
+			CallID: r.CallID,
 			Host:   events.PingHostFacts{Fields: accrec.PingFields(r)},
 		})
 	}
