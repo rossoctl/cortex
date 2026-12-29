@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"log/slog"
+	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/rossoctl/accountant"
@@ -332,17 +334,46 @@ func (c *Context) SetBillingOverride(mode accountant.BillingMode) {
 	c.billingOverride, c.billingOverrideSet = mode, true
 }
 
+// ownCredentialHeaders are the headers a credential-writing plugin (inference-router's setAuth,
+// static-inject) can actually replace. credentialHeadersOnly copies only these out of Headers.
+var ownCredentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
+
+// credentialHeadersOnly returns a new http.Header carrying only h's ownCredentialHeaders values,
+// matched case-insensitively (a header map built from a non-Go source, or one the client itself
+// set, may carry any case — accountant.BillingFrom's own headerGet scans this way too). It does
+// not modify h.
+//
+// SetBillingFromOwnKey and SetBillingIfAPIKey call BillingFrom on this, not on the full outbound
+// Headers: since accountant v0.29.0 checks a host-and-path rule (ChatGPT's chatgpt-account-id)
+// ahead of a header-only one (an sk- API key), a client header neither helper's plugin ever
+// touches — Chatgpt-Account-Id from a Codex client on a ChatGPT login — would otherwise outrank
+// the server's own freshly written key and misclassify it as a subscription login
+// (rossoctl/cortex#2590 review finding).
+func credentialHeadersOnly(h http.Header) http.Header {
+	out := http.Header{}
+	for k, v := range h {
+		for _, name := range ownCredentialHeaders {
+			if strings.EqualFold(k, name) {
+				out[k] = v
+				break
+			}
+		}
+	}
+	return out
+}
+
 // SetBillingFromOwnKey overrides the basis with what the credential now on Headers implies. Call it
 // after a plugin writes a key from its own config (inference-router's server key, static-inject's
-// key). It reads accountant.BillingFrom (the fixed list only, no destination), not
-// BillingSnapshot's classifier: a server's own configured key names no client destination to
-// match a host rule against, and since accountant v0.29.0 any credential BillingFrom cannot place
-// more specifically already defaults to BillingAPI. The manual BillingUnknown -> BillingAPI step
-// below still matters for the shapes that default stops short of — no credential at all, or
-// Basic auth — because a configured key is always an API key, and BillingUnknown would drop its
-// cost and saving from every dollar total.
+// key). It reads accountant.BillingFrom (the fixed list only, no destination) on
+// credentialHeadersOnly, not the full outbound Headers, and not BillingSnapshot's classifier: a
+// server's own configured key names no client destination to match a host rule against, and a
+// leftover client header the plugin never wrote must not outrank it. Since accountant v0.29.0 any
+// credential BillingFrom cannot place more specifically already defaults to BillingAPI. The
+// manual BillingUnknown -> BillingAPI step below still matters for the shapes that default stops
+// short of — no credential at all, or Basic auth — because a configured key is always an API key,
+// and BillingUnknown would drop its cost and saving from every dollar total.
 func (c *Context) SetBillingFromOwnKey() {
-	mode := accountant.BillingFrom(c.Headers).Mode
+	mode := accountant.BillingFrom(credentialHeadersOnly(c.Headers)).Mode
 	if mode == accountant.BillingUnknown {
 		mode = accountant.BillingAPI
 	}
@@ -351,7 +382,10 @@ func (c *Context) SetBillingFromOwnKey() {
 
 // SetBillingIfAPIKey overrides the basis with BillingAPI only when the credential now on Headers
 // reads as an API key. Call it after a plugin writes a credential it got for the client
-// (token-exchange, tokenbroker). An API key is billed per token, whoever owns it.
+// (token-exchange, tokenbroker). An API key is billed per token, whoever owns it. Like
+// SetBillingFromOwnKey, it reads accountant.BillingFrom on credentialHeadersOnly, not the full
+// outbound Headers: a leftover client header the plugin never wrote (Chatgpt-Account-Id, say)
+// must not outrank the credential the plugin actually set.
 //
 // Since accountant v0.29.0, BillingFrom's default is BillingAPI for any credential it cannot
 // place more specifically — an IdP's JWT included, unless its header or host names a known
@@ -361,7 +395,7 @@ func (c *Context) SetBillingFromOwnKey() {
 // or a prior plugin's call) in place. That is the fix: the credential this server hands the
 // destination is what the destination bills, and a plain IdP JWT is not a subscription login.
 func (c *Context) SetBillingIfAPIKey() {
-	if accountant.BillingFrom(c.Headers).Mode == accountant.BillingAPI {
+	if accountant.BillingFrom(credentialHeadersOnly(c.Headers)).Mode == accountant.BillingAPI {
 		c.SetBillingOverride(accountant.BillingAPI)
 	}
 }

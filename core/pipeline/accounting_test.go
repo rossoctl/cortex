@@ -338,6 +338,12 @@ func TestContext_ClientCompaction(t *testing.T) {
 
 // A key from a plugin's own config overrides the client's basis with what the key implies. A
 // shape that BillingFrom cannot read counts as an API key, not as unknown.
+//
+// SetBillingFromOwnKey reads only the credential headers a plugin can actually write
+// (credentialHeadersOnly): a leftover client header the plugin never touched, such as
+// Chatgpt-Account-Id from a Codex client on a ChatGPT login, must not outrank the server's own
+// key — accountant v0.29.0 checks its chatgpt-codex rule ahead of its header-only
+// bearer-api-key rule (rossoctl/cortex#2590 review finding).
 func TestSetBillingFromOwnKey(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -348,6 +354,10 @@ func TestSetBillingFromOwnKey(t *testing.T) {
 		{"subscription token", http.Header{"Authorization": {"Bearer sk-ant-oat01-own"}}, accountant.BillingSubscription},
 		{"opaque key in a custom header", http.Header{"X-Custom-Key": {"opaque"}}, accountant.BillingAPI},
 		{"opaque bearer", http.Header{"Authorization": {"Bearer gsk_opaque"}}, accountant.BillingAPI},
+		{"leftover Chatgpt-Account-Id, sk- key written",
+			http.Header{"Authorization": {"Bearer sk-ant-api03-own"}, "Chatgpt-Account-Id": {"acct_123"}}, accountant.BillingAPI},
+		{"leftover Chatgpt-Account-Id under a non-canonical key, sk- key written",
+			http.Header{"Authorization": {"Bearer sk-ant-api03-own"}, "CHATGPT-ACCOUNT-ID": {"acct_123"}}, accountant.BillingAPI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Context{Headers: tc.h}
@@ -380,6 +390,8 @@ func TestSetBillingIfAPIKey(t *testing.T) {
 		{"opaque bearer overrides (api by default)", http.Header{"Authorization": {"Bearer opaque"}}, "", accountant.BillingAPI, true},
 		{"IdP JWT now replaces an earlier override", http.Header{"Authorization": {"Bearer " + jwt}}, accountant.BillingSubscription, accountant.BillingAPI, true},
 		{"no credential does not override", http.Header{}, accountant.BillingSubscription, accountant.BillingSubscription, true},
+		{"sk- key overrides despite a leftover Chatgpt-Account-Id",
+			http.Header{"Authorization": {"Bearer sk-vault-key"}, "Chatgpt-Account-Id": {"acct_123"}}, "", accountant.BillingAPI, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Context{Headers: tc.h}

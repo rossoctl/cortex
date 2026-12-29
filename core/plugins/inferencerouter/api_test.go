@@ -121,11 +121,16 @@ func TestSetAuth_TranslatedToAnthropic(t *testing.T) {
 // login — is what the server bills. setAuth must say so (rossoctl/cortex#2074), overriding
 // whatever BillingSnapshot captured from the client's own credential.
 //
-// accountant v0.29.0's new default (any unplaced credential -> api) does not change any case
-// here: every recognized key keeps the mode its prefix or header always implied, and the
-// "server with no key" case clears Authorization to "Bearer " first (setKey with an empty key),
-// which both the old and the new engine read as no credential at all, not an unplaced one.
+// accountant v0.29.0 checks its chatgpt-codex rule (Chatgpt-Account-Id, or chatgpt.com plus a
+// codex path) ahead of its header-only bearer-api-key rule. setAuth (like static-inject) only
+// ever replaces Authorization, X-Api-Key and Api-Key, so a Codex client's leftover
+// Chatgpt-Account-Id header survives every one of setAuth's paths and, read unfiltered, would
+// outrank the server's own freshly written sk- key and misclassify it as a subscription login
+// (rossoctl/cortex#2590 review finding). SetBillingFromOwnKey reads only the credential headers
+// a plugin can actually write (credentialHeadersOnly, core/pipeline/accounting.go), so every case
+// below still classifies on the server's own key, whatever else the client sent.
 func TestSetAuth_OverridesBillingFromTheServersOwnKey(t *testing.T) {
+	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl"
 	for _, tc := range []struct {
 		name         string
 		clientHeader http.Header
@@ -147,6 +152,22 @@ func TestSetAuth_OverridesBillingFromTheServersOwnKey(t *testing.T) {
 		// A server with no key (a local model) is not billed per token, so it gets no fallback.
 		{"server with no key", http.Header{"Authorization": {"Bearer sk-ant-oat01-client-subscription"}},
 			route{}, "", accountant.BillingUnknown},
+		// rossoctl/cortex#2590 review finding: a Codex client's leftover Chatgpt-Account-Id
+		// header must not outrank the server's own key on any of setAuth's three paths.
+		{"setKey path, leftover Chatgpt-Account-Id, server key is an sk- key",
+			http.Header{"Authorization": {"Bearer " + jwt}, "Chatgpt-Account-Id": {"acct_123"}},
+			route{key: "sk-proj-server-owned"}, "", accountant.BillingAPI},
+		{"translated to chat, leftover Chatgpt-Account-Id, server key is an sk- key",
+			http.Header{"Authorization": {"Bearer " + jwt}, "Chatgpt-Account-Id": {"acct_123"}},
+			route{key: "sk-proj-server-owned"}, "chat-completions", accountant.BillingAPI},
+		{"translated to anthropic, leftover Chatgpt-Account-Id, server key is an sk- key",
+			http.Header{"Authorization": {"Bearer " + jwt}, "Chatgpt-Account-Id": {"acct_123"}},
+			route{key: "sk-proj-server-owned"}, "anthropic-messages", accountant.BillingAPI},
+		// The leftover header under a non-canonical key, as a non-Go source (an Envoy ext_proc
+		// header map) may send it.
+		{"setKey path, leftover Chatgpt-Account-Id under a non-canonical key, server key is an sk- key",
+			http.Header{"Authorization": {"Bearer " + jwt}, "CHATGPT-ACCOUNT-ID": {"acct_123"}},
+			route{key: "sk-proj-server-owned"}, "", accountant.BillingAPI},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pctx := &pipeline.Context{Headers: tc.clientHeader}
