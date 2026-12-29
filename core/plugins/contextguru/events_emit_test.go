@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/accrec"
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -252,4 +253,72 @@ func TestPingEmitter_KeepAliveCallWithProductionOptions(t *testing.T) {
 	if hasAttr(rec, "cg.ping.kind") {
 		t.Error("cg.ping.kind is present: the keep-alive went out as a ping")
 	}
+}
+
+// A committed cache_aware_summarizer substitute's call id (KeepAliveReport.CallID, context-guru
+// v0.7.27) reaches call.id on the one accountant.call its keep-alive ping becomes
+// (pingEmitter.KeepAlivePing now sets events.Ping.CallID, accountant#254): call.id =
+// id_hash("call", CallID), the same hash a later rewrite's applied_call would name
+// (TestReportOps_NamesTheAppliedRewrite's ids come from the same id_hash("call", ...) form). A plain
+// ping and a sweep-question substitute's ping both leave CallID "" (only recordSummarySubstitute sets
+// it), so neither carries call.id.
+func TestPingEmitter_CommittedSubstituteCallIDReachesTheCallEvent(t *testing.T) {
+	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names(), true)...)
+	p := New()
+	p.SetEvents(emitter)
+	pctx := finishedPctx(200, pipeline.AgentRoleMain)
+	pctx.Host = "api.anthropic.com"
+	em := p.pingEmitter(pctx, "s1").(cgcomponents.KeepAliveEmitter)
+	window := time.Unix(1_700_000_000, 0)
+	base := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000,
+		Output: 1, Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window}
+
+	committed := base
+	committed.SummarySubstitute, committed.CallID = true, "call:sub-1"
+	em.KeepAlivePing(committed)
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got := rec.EventName(); got != "accountant.call" {
+		t.Fatalf("event name = %q, want accountant.call", got)
+	}
+	gotID := strOf(rec, "call.id")
+	wantID := refCallID(t, emitter, logger, "call:sub-1")
+	if gotID == "" || gotID != wantID {
+		t.Errorf("call.id = %q, want %q (id_hash of the substitute's own call id)", gotID, wantID)
+	}
+
+	// A plain ping and a sweep-question substitute: both leave CallID "", so neither event has call.id.
+	logger.records = nil
+	em.KeepAlivePing(base)
+	sweepSubstitute := base
+	sweepSubstitute.SweepAnswerUSD = 0.001
+	em.KeepAlivePing(sweepSubstitute)
+	if len(logger.records) != 2 {
+		t.Fatalf("Emitter got %d records, want 2", len(logger.records))
+	}
+	for _, r := range logger.records {
+		if hasAttr(r, "call.id") {
+			t.Errorf("event %s has call.id, want absent with no committed substitute", strOf(r, "call.id"))
+		}
+	}
+}
+
+// refCallID gives the call.id a reference accountant.call with ID id would get, the same hashed form
+// the emitter writes for a real one. The reference record is appended to logger.records and then
+// removed again, so a caller mid-assertion over logger.records sees it come and go.
+func refCallID(t *testing.T, emitter *events.Emitter, logger *recordingLogger, id string) string {
+	t.Helper()
+	n := len(logger.records)
+	emitter.Call(events.Call{Session: "ref", Thread: accountant.Thread{ID: "x"}, ID: id})
+	if len(logger.records) != n+1 {
+		t.Fatalf("the reference call was not emitted")
+	}
+	v := strOf(logger.records[n], "call.id")
+	logger.records = logger.records[:n]
+	if v == "" {
+		t.Fatalf("the reference call has no call.id")
+	}
+	return v
 }
