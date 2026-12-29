@@ -952,6 +952,7 @@ events:
   token: ""         # sent as Authorization: Bearer <token>, or EVENTS_TOKEN -- not required today
   hash_key_file: ~/.cortex/events-hash.key   # auto-generated (hex-encoded, 0600) if missing
   hash_key_id: default
+  # prefix_at_messages: true   # default; set to false, or EVENTS_PREFIX_AT_MESSAGES=false, to turn it off
 ```
 
 Every identifier an event carries is a keyed hash (accountant/events §5); the key lives at
@@ -991,6 +992,7 @@ is set to anything other than `false` (the environment wins over the file, same 
 | `token` | `EVENTS_TOKEN` | *(none)* | Never logged. Not required while the collector's bearer-token check is off (context-guru#1776); required again if that is re-enabled. |
 | `hash_key_file` | `EVENTS_HASH_KEY_FILE` | *(none)* | Required. A missing file is generated; an existing one is read and never touched. |
 | `hash_key_id` | `EVENTS_HASH_KEY_ID` | *(none)* | Which key the collector should look up by, if it holds more than one. |
+| `prefix_at_messages` | `EVENTS_PREFIX_AT_MESSAGES` | `true` | One keyed hash plus a cumulative byte count per message, on `body.out.prefix_at_messages` (accountant#243). On by default in Cortex -- unlike the accountant option's own default, and unlike context-guru's own `events.prefix_at_messages`, which is off by default there (context-guru#1842). |
 
 ### The upgrade migrations
 

@@ -230,7 +230,7 @@ func TestPingEmitter_KeepAliveCallWithProductionOptions(t *testing.T) {
 	r := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
 		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window, Pings: 2, DurationMs: 1500,
 		CostUSD: 0.25, Currency: "USD"}
-	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names())...)
+	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names(), true)...)
 	p := New()
 	p.SetEvents(emitter)
 	pctx := finishedPctx(200, pipeline.AgentRoleMain)

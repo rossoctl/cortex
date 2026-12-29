@@ -101,7 +101,7 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 		return nil, noop, err
 	}
 	lp := newLoggerProvider(resource.NewSchemaless(events.ResourceAttributes(producer)...), sdklog.NewBatchProcessor(exp))
-	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, EmitterOptions(names)...)
+	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, EmitterOptions(names, cfg.IsPrefixAtMessagesOn())...)
 	if err != nil {
 		_ = lp.Shutdown(context.Background())
 		return nil, noop, fmt.Errorf("events export: %w", err)
@@ -346,6 +346,16 @@ func endpointURL(base string) string {
 // with call.reason "keepalive", not as the deprecated accountant.ping (accountant
 // docs/events/events.md §6.15.3). One run sends each keep-alive under one name only, so a consumer
 // reads keep-alives from call events from this version on.
-func EmitterOptions(names events.Names) []events.Option {
-	return []events.Option{events.WithNames(names), events.WithKeepAliveCalls()}
+//
+// prefixAtMessages turns on events.WithPrefixAtMessages (accountant#243): a {hash, bytes} pair per
+// message position of body.out, the forwarded body. It comes from
+// config.EventsConfig.IsPrefixAtMessagesOn, which defaults it to true in Cortex -- unlike the
+// option's own default, and unlike context-guru's own events.prefix_at_messages, which is off by
+// default there (rossoctl/context-guru#1842).
+func EmitterOptions(names events.Names, prefixAtMessages bool) []events.Option {
+	opts := []events.Option{events.WithNames(names), events.WithKeepAliveCalls()}
+	if prefixAtMessages {
+		opts = append(opts, events.WithPrefixAtMessages())
+	}
+	return opts
 }

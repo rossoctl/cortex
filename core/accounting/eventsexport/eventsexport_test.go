@@ -256,6 +256,44 @@ func TestWriteHashKey_RoundTripsKeysEndingInNewline(t *testing.T) {
 	}
 }
 
+// EmitterOptions turns on events.WithPrefixAtMessages when prefixAtMessages is true, and leaves
+// it off when false. The option's own wire-level effect on a real request is accountant's to
+// test (events#243); this only checks Start/EmitterOptions build a valid Emitter either way, and
+// that the option list's length differs by exactly one entry (events.WithPrefixAtMessages),
+// mirroring context-guru's own TestStartPrefixAtMessagesBuildsEmitter (context-guru#1842).
+func TestEmitterOptions_PrefixAtMessages(t *testing.T) {
+	on := EmitterOptions(events.Names{}, true)
+	off := EmitterOptions(events.Names{}, false)
+	if len(on) != len(off)+1 {
+		t.Fatalf("len(on)=%d, len(off)=%d, want on to carry exactly one more option", len(on), len(off))
+	}
+}
+
+// Start builds a valid Emitter whether events.prefix_at_messages is on (the Cortex default) or
+// explicitly off.
+func TestStart_PrefixAtMessagesEitherWayBuildsEmitter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	off := false
+	for _, c := range []struct {
+		name string
+		cfg  config.EventsConfig
+	}{
+		{"default (on)", config.EventsConfig{URL: srv.URL, HashKeyFile: writeKey(t, 32), HashKeyID: "k1"}},
+		{"explicit off", config.EventsConfig{URL: srv.URL, HashKeyFile: writeKey(t, 32), HashKeyID: "k1", PrefixAtMessages: &off}},
+	} {
+		em, shutdown, err := Start(c.cfg, "1.2.3", "", events.Names{})
+		if err != nil || em == nil {
+			t.Fatalf("%s: Start = %v, %v, want an emitter and no error", c.name, em, err)
+		}
+		if err := shutdown(context.Background()); err != nil {
+			t.Errorf("%s: shutdown = %v", c.name, err)
+		}
+	}
+}
+
 // endpointURL appends /v1/logs once.
 func TestEndpointURL(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
