@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/rossoctl/cortex/core/accounting"
+	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
 
 	cgcomponents "github.com/rossoctl/context-guru/components"
@@ -343,5 +344,34 @@ func TestPlugin_ModelInfoDefaultFollowsLocalInstall(t *testing.T) {
 		if got := hasLiteLLM(p.windows); got != local {
 			t.Errorf("local=%v: LiteLLM in chain = %v, want %v", local, got, local)
 		}
+	}
+}
+
+// resolverPricer.Price must carry the resolver's own configured currency (CurrencyFor), not the
+// models.Price zero value, which modelinfo.Price.Unit() reads as USD. Before this fix, every call
+// priced through the engine's own Pricer (acct.ops[].call.cost, call.cost) was labelled "usd" even
+// on a credits-billed endpoint, while the detached ledger (CallUSDCurrency, which does read the
+// resolver's currency) correctly said "credits" -- CodeRabbit review on PR #2617.
+func TestResolverPricer_PriceKeepsTheConfiguredCurrency(t *testing.T) {
+	boolPtr := func(b bool) *bool { return &b }
+	tbl, err := pricing.Build(&pricing.Config{
+		Bundled: boolPtr(false),
+		Endpoints: []pricing.EndpointConfig{{
+			Hosts: []string{"api.us-east.bob.ibm.com"},
+			Unit:  "credits",
+			Models: map[string]pricing.ModelConfig{
+				"premium-ide": {TierRates: pricing.TierRates{InputCostPerMillion: 2}},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	price, ok := resolverPricer{res: tbl, endpoint: "api.us-east.bob.ibm.com"}.Price(context.Background(), "premium-ide")
+	if !ok {
+		t.Fatal("Price: no price for a configured model")
+	}
+	if price.Currency != "credits" {
+		t.Errorf("price.Currency = %q, want credits", price.Currency)
 	}
 }

@@ -240,7 +240,13 @@ func (r resolverPricer) Price(_ context.Context, model string) (models.Price, bo
 	if !ok {
 		write = in
 	}
-	pr := models.Price{Input: in, Output: out, CacheRead: read, CacheWrite: write}
+	// CurrencyFor, not Resolve's own Provenance, which the raw path above intentionally does not
+	// read: the two agree on the unit for one endpoint+model pair regardless (table.go's own rule,
+	// "a multiplier cannot change it"). Without this, every call priced here defaulted to USD
+	// (models.Price.Currency's own zero value), so a credits-billed endpoint's accountant.call and
+	// acct.ops[].call events carried call.currency="usd" while the detached ledger (CallUSDCurrency,
+	// which does read it) correctly kept "credits" -- CodeRabbit review on PR #2617.
+	pr := models.Price{Input: in, Output: out, CacheRead: read, CacheWrite: write, Currency: r.res.CurrencyFor(r.endpoint, model)}
 	return withTiers(pr, rates.Thresholds), true
 }
 

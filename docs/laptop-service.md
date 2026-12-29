@@ -960,17 +960,23 @@ starts and finds the path missing, and never overwrites an existing one.
 
 **Which events Cortex sends.**
 
-- `accountant.request`: one for each inference request that inference-parser answered. A rewrite
-  that put the result of an earlier model call in the body (a summary from a checkpoint) names
-  that call in `acct.ops[].applied_call`.
+- `accountant.request`: one for each inference request that inference-parser answered, with usage
+  it accepted as plausible. A request whose usage inference-parser rejected as implausible
+  (`settle.UsageRefused`, or `RejectedImplausibleUsage`) gets no event, so an event count is not a
+  request count. A rewrite that put the result of an earlier model call in the body (a summary
+  from a checkpoint) names that call in `acct.ops[].applied_call`.
 - `accountant.call` with `call.reason` `keepalive`: one for each keep-alive ping. Cortex sends no
   `accountant.ping` (accountant `docs/events/events.md` §6.15.3, `events.WithKeepAliveCalls`).
 - `accountant.call`: one for each model call that context-guru makes. Count host calls from these
-  events (accountant `docs/events/events.md` §6.15.2).
+  events (accountant `docs/events/events.md` §6.15.2), except a committed substitute: its own
+  event and the keep-alive event it replaced both name the same model call, so count that pair as
+  one host call, not two.
   - An inline call (a summary or an extraction during the request) is also a spend in that
     request's `acct.ops`. Its `acct.ops[].call.id` equals the event's `call.id`.
   - A late call (a detached or held summary, a sweep question, a keep-alive substitute, a late
-    call that failed) goes out when the call ends, and is booked in the ledger then.
+    call that failed) goes out when the call ends. It is booked in the ledger then too, unless it
+    failed with no billing (an event with no spend) or no hook booked it in time, in which case
+    the request that later takes its record books it instead.
   - A committed substitute has no cost on its event: the keep-alive that it replaced carries it.
 
 **To turn events off:** set `enabled: false`, remove `EVENTS` from the proxy's environment if it
