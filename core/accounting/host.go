@@ -504,16 +504,17 @@ type pending struct {
 
 // RequestStart implements pipeline.RequestAccountant. It reads pctx.BillingSnapshot() — captured
 // by the FIRST Pipeline.Run call on this pctx, before any plugin of either direction can rewrite
-// the credential header BillingFrom reads — and stores the billing mode it implies for
-// RequestEnd. It does NOT call accountant.BillingFrom itself: this hook runs on the outbound
-// Pipeline, which on every listener runs its Run AFTER the inbound chain's own Run on the same
-// pctx, so reading the header fresh here would see jwt-validation's placeholder_mode or
+// the credential header or redirect the request the classifier reads — and stores the billing
+// mode it implies for RequestEnd. It does NOT call the classifier itself: this hook runs on the
+// outbound Pipeline, which on every listener runs its Run AFTER the inbound chain's own Run on
+// the same pctx, so reading the header fresh here would see jwt-validation's placeholder_mode or
 // token-exchange's rewrite of Authorization instead of the client's own credential — silently
 // misclassifying the billing mode as "unknown" and zeroing every saving's dollar total for the
 // request. BillingSnapshot's own doc comment has the detail.
 //
-// accountant.BillingFrom reads only the credential's type and returns no part of the credential
-// itself (accountant R2); only the resulting mode is stored, never the header value.
+// accountant's classifier reads only the credential's type and the request's destination; it
+// never returns, stores or logs any part of the credential itself (accountant R2). Only the
+// resulting mode is stored here, never the header value.
 func (h *Host) RequestStart(pctx *pipeline.Context) {
 	if h == nil || pctx == nil {
 		return

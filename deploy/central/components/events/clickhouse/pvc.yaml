@@ -1,0 +1,16 @@
+# 20Gi, the size already running live (README.md, "Events (ClickHouse)"). No storageClassName,
+# same as the rest of the stack: the cluster default (ocs-storagecluster-ceph-rbd) is used.
+# Backups (a VolumeSnapshot schedule, and the PV's reclaim policy) are tracked separately
+# (README.md, "Not built yet") -- this PR only commits what already runs.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: events-clickhouse-data
+  labels:
+    app.kubernetes.io/name: events-clickhouse
+    app.kubernetes.io/part-of: cortex-central
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi

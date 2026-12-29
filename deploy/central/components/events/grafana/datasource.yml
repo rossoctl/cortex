@@ -1,0 +1,20 @@
+# ClickHouse datasource for the events-collector dashboards. uid is pinned because the dashboard
+# JSON (rossoctl/context-guru's grafana/gen_dashboards.py) names it -- change it here and every
+# panel loses its data. isDefault: false, unlike context-guru's own copy of this file (its
+# standalone Grafana has no other datasource): base/grafana/provisioning/datasources/central.yml
+# already sets Prometheus as the default, and Grafana allows only one.
+apiVersion: 1
+datasources:
+  - name: events-clickhouse
+    uid: events-clickhouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    isDefault: false
+    jsonData:
+      host: events-clickhouse
+      port: 8123
+      protocol: http
+      defaultDatabase: default
+      username: grafana
+    secureJsonData:
+      password: ${EVENTS_GRAFANA_PASSWORD}

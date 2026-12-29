@@ -13,6 +13,13 @@ import (
 // The injected key, not the client's placeholder, is what the destination bills, so static-inject
 // overrides the billing basis with what the key implies (rossoctl/cortex#2074). A key that
 // BillingFrom cannot read is still an API key.
+//
+// The client's placeholder ("Bearer PLACEHOLDER") itself now classifies as BillingAPI, not
+// BillingUnknown: accountant v0.29.0 defaults any credential it cannot place more specifically to
+// api. The test still starts from that snapshot to show static-inject's override is a real
+// override call (BillingOverride ok == true), not a side effect of the snapshot already matching
+// — most visibly in the subscription case, where the override changes the mode from the
+// snapshot's api.
 func TestOnRequest_OverridesBillingFromTheInjectedKey(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, header string
@@ -34,8 +41,8 @@ func TestOnRequest_OverridesBillingFromTheInjectedKey(t *testing.T) {
 				t.Fatalf("Configure: %v", err)
 			}
 			pctx := &pipeline.Context{Host: "api.example.com", Headers: http.Header{"Authorization": {"Bearer PLACEHOLDER"}}}
-			if mode := pctx.BillingSnapshot().Mode; mode != accountant.BillingUnknown {
-				t.Fatalf("client snapshot = %q, want %q", mode, accountant.BillingUnknown)
+			if mode := pctx.BillingSnapshot().Mode; mode != accountant.BillingAPI {
+				t.Fatalf("client snapshot = %q, want %q", mode, accountant.BillingAPI)
 			}
 			if act := p.OnRequest(context.Background(), pctx); act.Type != pipeline.Continue {
 				t.Fatalf("action = %v, want Continue (violation: %+v)", act.Type, act.Violation)
