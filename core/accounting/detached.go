@@ -149,11 +149,8 @@ func (h *Host) bookDetached(d detachedRequest, ops []accountant.Operation) {
 	}
 	h.mu.Lock()
 	recs := append([]session.Recorder(nil), h.recorders...)
-	fns := make([]DetachedSpendListener, 0, len(h.detachedListeners))
-	for _, fn := range h.detachedListeners {
-		fns = append(fns, fn)
-	}
 	h.mu.Unlock()
+	fns := h.detachedListenersSnapshot()
 	for _, op := range res.Ops {
 		if op.Call == nil {
 			continue
@@ -164,20 +161,38 @@ func (h *Host) bookDetached(d detachedRequest, ops []accountant.Operation) {
 			Spends: []event.SpendRecord{r}}
 		h.recordDetached(recs, d, r, rec, at)
 		figs := rec.Figures()
-		for _, fn := range fns {
-			func() {
-				defer func() {
-					if p := recover(); p != nil {
-						slog.Error("accounting: detached-spend listener panicked", "panic", p)
-					}
-				}()
-				fn(DetachedSpend{Session: d.session, Thread: d.thread, Operator: op.Operator, Model: r.Model,
-					Host: r.Host, At: at, Figures: figs})
-			}()
-		}
+		notifyDetachedSpend(fns, DetachedSpend{Session: d.session, Thread: d.thread, Operator: op.Operator, Model: r.Model,
+			Host: r.Host, At: at, Figures: figs})
 	}
 	h.sink.ObserveDetached(accountant.RequestMeta{RequestID: d.requestID, Session: d.session, At: at,
 		Billing: d.billing}, res, d.host)
+}
+
+// detachedListenersSnapshot copies the registered detached-spend listeners under h.mu, for a
+// caller that notifies them outside the lock (bookDetached, and Host.Ping's own extra spends).
+func (h *Host) detachedListenersSnapshot() []DetachedSpendListener {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fns := make([]DetachedSpendListener, 0, len(h.detachedListeners))
+	for _, fn := range h.detachedListeners {
+		fns = append(fns, fn)
+	}
+	return fns
+}
+
+// notifyDetachedSpend calls each of fns with s, recovering a panic in any one so the others still
+// run.
+func notifyDetachedSpend(fns []DetachedSpendListener, s DetachedSpend) {
+	for _, fn := range fns {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					slog.Error("accounting: detached-spend listener panicked", "panic", p)
+				}
+			}()
+			fn(s)
+		}()
+	}
 }
 
 // recordDetached writes one detached call's cost event to every cost recorder.
