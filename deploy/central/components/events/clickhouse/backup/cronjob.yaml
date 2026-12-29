@@ -27,7 +27,12 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: snapshot
-              image: docker.io/bitnami/kubectl:1.31
+              # bitnami/kubectl's own versioned tags (1.31 etc.) moved behind "bitnamilegacy"
+              # when Bitnami changed its free-tier distribution policy -- confirmed live:
+              # docker.io/bitnami/kubectl:1.31 404s, docker.io/bitnamilegacy/kubectl:1.31 pulls
+              # fine and has both bash and kubectl (unlike docker.io/rancher/kubectl:v1.31.0,
+              # which is kubectl-only, no shell at all, so the heredoc below can't run in it).
+              image: docker.io/bitnamilegacy/kubectl:1.31
               command: [/bin/bash, -ceu]
               args:
                 - |
