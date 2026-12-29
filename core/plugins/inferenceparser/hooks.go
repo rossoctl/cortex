@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/rossoctl/context-guru/eventfacts"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/cost/settle"
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
@@ -33,9 +34,16 @@ type InferenceParser struct {
 	// events is the structural-events Emitter, injected by plugins.BuildWithDeps on the outbound
 	// build when the events export is on; nil otherwise. See accounting.go.
 	events eventEmitter
+	// triggers holds trigger.kind's own per-thread history (events_shape.go's triggerFacts, §6.5.1
+	// Trigger) across requests of a thread: the previous request's body hash, whether the thread
+	// ever carried a tool declaration, and the previous response's stop_reason. One instance for
+	// the process's whole lifetime, same as acct/events above.
+	triggers *eventfacts.TriggerState
 }
 
-func NewInferenceParser() *InferenceParser { return &InferenceParser{} }
+func NewInferenceParser() *InferenceParser {
+	return &InferenceParser{triggers: eventfacts.NewTriggerState()}
+}
 
 func init() {
 	plugins.RegisterPlugin("inference-parser", func() pipeline.Plugin { return NewInferenceParser() })

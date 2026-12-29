@@ -36,12 +36,12 @@ import (
 // call site parses them itself, same as context-guru's own proxy does on a dropped record
 // (accrec.FallbackBody) when it has no stored copy either.
 //
-// Trigger and Extra are still left at their zero value (context-guru#1833): Trigger needs a
-// cross-request TriggerState this package cannot keep today (it classifies against the thread's
-// PREVIOUS request, not just this one), and Extra needs this host's own definition of the §6.12
-// booked_* splits (accounting.Extras uses different concepts -- UnattributedBreakUSD,
-// InteractionUSD -- not context-guru's preset/keepalive/defer/manual split), so each is its own
-// follow-up rather than a guess here. Cache and Ops' H fields are also still absent. HostFacts.CG
+// Trigger (events_shape.go's triggerInput, classified by p.triggers, a *eventfacts.TriggerState
+// the plugin keeps for the process's whole lifetime) is filled below. Extra is still left at its
+// zero value (context-guru#1833): it needs this host's own definition of the §6.12 booked_*
+// splits (accounting.Extras uses different concepts -- UnattributedBreakUSD, InteractionUSD --
+// not context-guru's preset/keepalive/defer/manual split), so it is its own follow-up rather than
+// a guess here. Cache and Ops' H fields are also still absent. HostFacts.CG
 // comes from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
 // OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil on
 // a request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
@@ -69,6 +69,15 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		Facts:     facts.Facts,
 		Ops:       pctx.ReportedOps(),
 		Host:      host,
+	}
+	if wire, ok := schemaWireForDialect(host.Route.Dialect); ok {
+		triggerKey := facts.Meta.Session + "\x00" + facts.Thread.ID
+		cl := agent.Identify(pctx.Headers)
+		in := triggerInput(wire, pctx.ClientBody(), clientBody, pctx.ThreadInherits(), facts.Meta.Compaction != "", cl)
+		req.Host.Trigger = p.triggers.Classify(triggerKey, in)
+		if inf != nil {
+			p.triggers.RecordStopReason(triggerKey, inf.FinishReason)
+		}
 	}
 	// body.out does not apply when the request did not go upstream (§6.5); pctx.Body empty is
 	// this call site's signal for that, the same one facts.Forwarded's own zero value implies.

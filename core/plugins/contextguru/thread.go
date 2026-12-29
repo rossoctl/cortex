@@ -59,6 +59,13 @@ func (p *ContextGuru) resolveThread(pctx *pipeline.Context, scope string, body [
 		// "unknown" (as in context-guru's proxy).
 		pctx.SetClientCompaction(accountant.CompactionUnknown)
 	}
+	if _, inherits := res.InheritsFrom(); inherits {
+		// Unlike accountingThread's parent (a thread's lineage, same on every one of its
+		// requests), this is a one-request signal: InheritsFrom is true only the one time a
+		// thread id is first seen, on a header-named thread exactly as on a prefix-continuity
+		// one. See SetThreadInherits's own doc comment.
+		pctx.SetThreadInherits(true)
+	}
 	pipeline.SetState(pctx, reqThreadStateKey, &reqThread{res: res})
 	return res, true
 }

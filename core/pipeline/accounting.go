@@ -295,6 +295,29 @@ func (c *Context) ClientCompaction() accountant.CompactionTrigger {
 	return c.clientCompaction
 }
 
+// SetThreadInherits records that this request's thread is brand new to the tracker AND inherited
+// another thread's content (context-guru's thread.Result.InheritsFrom, true only the one time a
+// thread id is first seen -- never again on that same thread's later requests). The context-guru
+// plugin calls it from its thread tracker, for a header-named subagent thread exactly as for a
+// prefix-continuity one. This is NOT the same thing as the accounting Thread.Parent
+// (SetAccountingThread/core/accounting.ThreadOf): that is a thread's lineage, set the same on
+// every one of its requests; this is a one-request signal, for callers such as
+// eventfacts.TriggerInput.HasParent (trigger.kind's subagent_start rule) that need to know only
+// the thread's first request. false is ignored, so a plugin that saw no inherit leaves an earlier
+// true in place -- there is at most one true verdict to record per request.
+func (c *Context) SetThreadInherits(inherits bool) {
+	if !inherits {
+		return
+	}
+	c.threadInherits = true
+}
+
+// ThreadInherits returns what SetThreadInherits last recorded for this request, false when no
+// plugin called it.
+func (c *Context) ThreadInherits() bool {
+	return c.threadInherits
+}
+
 // SetBillingOverride tells the accountant to price this request on mode instead of the client's
 // own credential (BillingSnapshot), because a plugin has replaced the outbound credential.
 // BillingSnapshot was taken before any plugin ran, and the credential that went out is the one

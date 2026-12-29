@@ -429,6 +429,115 @@ func TestAccountant_EmitsClientBodyCounts(t *testing.T) {
 	}
 }
 
+// TestAccountant_EmitsTriggerKind checks that emitRequestEvent fills trigger.kind/.basis
+// (triggerInput, events_shape.go; p.triggers.Classify) from the same pctx.ClientBody() bytes
+// clientBodyFacts already parsed -- context-guru#1833's trigger.kind follow-up.
+func TestAccountant_EmitsTriggerKind(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		result:   accountant.Result{},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	body := []byte(`{"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"ok"}]}
+	]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Body:            body,
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+	}
+	pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %v, want Continue", act.Type)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{
+		Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+	}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := stringAttr(rec, "trigger.kind"); !ok || got != "tool_result" {
+		t.Errorf("trigger.kind = %q, ok=%v, want tool_result", got, ok)
+	}
+	if got, ok := stringAttr(rec, "trigger.basis"); !ok || got != "structure" {
+		t.Errorf("trigger.basis = %q, ok=%v, want structure", got, ok)
+	}
+}
+
+// TestAccountant_TriggerKindIgnoresAccountingThreadParent checks that trigger.kind's hasParent
+// comes from pctx.ThreadInherits(), not from the accounting Thread.Parent -- a header-named
+// subagent thread sets Thread.Parent on EVERY one of its requests (core/accounting.ThreadOf's own
+// default rule), so using it directly would report subagent_start on every request of such a
+// thread, not only its first. Here Thread.Parent is set but ThreadInherits is not (as on a
+// subagent thread's second-or-later request), so the tool_result body still classifies as
+// tool_result, not subagent_start.
+func TestAccountant_TriggerKindIgnoresAccountingThreadParent(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Thread: accountant.Thread{ID: "subagent-1", Parent: "main"},
+		},
+		result:   accountant.Result{},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	body := []byte(`{"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"ok"}]}
+	]}`)
+	pctx := &pipeline.Context{
+		Path:            "/v1/messages",
+		Body:            body,
+		ResponseHeaders: http.Header{},
+		StatusCode:      200,
+		StartedAt:       time.Now(),
+	}
+	pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %v, want Continue", act.Type)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{
+		Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+	}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	rec := logger.records[0]
+	if got, ok := stringAttr(rec, "trigger.kind"); !ok || got != "tool_result" {
+		t.Errorf("trigger.kind = %q, ok=%v, want tool_result", got, ok)
+	}
+}
+
 // With no accounting host (accounting off), the accountant method returns immediately and no
 // event is built, even with an Emitter set.
 func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
