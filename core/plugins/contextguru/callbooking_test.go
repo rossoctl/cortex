@@ -708,6 +708,53 @@ func TestOneBookingPath_HookedLateCallBooksTheAccountingThread(t *testing.T) {
 	}
 }
 
+// A late call's hook must not read the live pctx from its own goroutine: pctx is the request
+// goroutine's (callRecordHook's own doc comment). Review finding on PR #2617, comment 5084193009: the
+// fallback this PR's thread fix added (callRecordHook, when bookPtr is still empty) called
+// acct.LateOps(pctx) on the hook's goroutine. LateOps reads pctx.Extensions.Custom
+// (GetState[accountant.Billing]) and more; none of it is synchronized against the request goroutine,
+// which can still be writing the same pctx -- for instance lifecycle.Prepare's own fail-open panic
+// path, where Account (and so bookPtr) never runs, while inferenceparser's OnResponseFrame
+// (settleCost, SetState) keeps running on pctx after OnRequest returns.
+//
+// This reproduces exactly that: Prepare's Apply step panics (so Account never runs and bookPtr stays
+// empty), and the late call's hook fires concurrently with RunResponse/RunResponseFrame/RunFinish,
+// which write pctx state through inferenceparser. Run with -race: at dacf867b3 this is a Go runtime
+// "concurrent map read and map write" (unrecoverable -- RunCallRecordHook's own recover cannot catch
+// it), or at least a -race report of GetState racing SetState. After the fix (early is taken once, on
+// the request goroutine, before the hook can fire), the hook's goroutine never touches pctx.
+func TestOneBookingPath_HookDoesNotReadLivePctxWhenAccountNeverRan(t *testing.T) {
+	ch := newCallHarness(t)
+	// Events off on this plugin instance only: inferenceparser's own OnFinish still emits through
+	// the harness's shared (non-goroutine-safe) recordingLogger, same as always, but the hook no
+	// longer does -- so a -race report here can only be the one this test targets, the hook's
+	// goroutine reading pctx through LateOps, not that test-only logger's.
+	ch.cg.events = nil
+	orig := applyBodyOpts
+	done := make(chan struct{})
+	applyBodyOpts = func(ctx context.Context, _ *cgcomponents.Pipeline, _ cgstore.Store, _ apply.Opts) apply.Result {
+		hook, _ := cgcomponents.CallRecordHookFrom(ctx)
+		late := lateSummary
+		late.ID = "call:race"
+		go func() {
+			defer close(done)
+			cgcomponents.RunCallRecordHook(hook, "s-race", late)
+		}()
+		// Simulates a later Prepare step panicking (Observed, Arrive, Settled, ToolDefer, Done):
+		// lifecycle.Prepare recovers it, sets Prepared.Panic, and never calls Account -- so bookPtr
+		// stays empty for the whole life of this request.
+		panic("simulated Prepare step panic: Account never runs")
+	}
+	t.Cleanup(func() { applyBodyOpts = orig })
+
+	runFinishedAnthropicRequest(t, ch.pipe, "s-race")
+	<-done
+	select {
+	case <-ch.booked:
+	default:
+	}
+}
+
 // Call.Host is set on every booking path (callbooking.go): the inline spend op, the hook's detached spend
 // and event, and request end's events and detached spend. A static model with its own host makes an empty
 // Host visible: the ledger falls back to the request's host, and the events would have no host hash.

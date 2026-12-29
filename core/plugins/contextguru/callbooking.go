@@ -79,22 +79,31 @@ func (p *ContextGuru) bookRunCalls(pctx *pipeline.Context, run *cgcomponents.Run
 // read here, on the request goroutine; the hook runs later, on the call's goroutine, and reads no
 // pctx.
 //
-// The spend's LateOps handler is NOT taken here. pctx.SetAccountingThread (OnRequest's Account hook,
-// through reportResult) runs after this, so a handler taken now would always keep the thread the
-// default rule gives pctx at this point -- "main" on a prefix-continuity thread, never the "p:<id>"
-// the request ends up on (review finding on PR #2617: the ledger then disagreed with the call's own
-// accountant.call event, which names the thread from the call's own ParentThread field instead).
-// bookPtr carries the handler Account fills in once that is settled; a hook that fires before Account
-// ran (bookPtr still empty) falls back to asking the accountant itself, same as a request with no
-// Account hook at all (lifecycle.Prepare's own fail-open panic path).
+// early is the LateOps handler taken here, on the request goroutine, before pctx's accounting
+// thread is final (reportResult's SetAccountingThread, inside OnRequest's Account hook, runs after
+// this): a late call that takes it books on the default-rule thread ("main" on a prefix-continuity
+// thread, never the request's own "p:<id>"; review finding on PR #2617, the ledger then disagreed
+// with the call's own accountant.call event). bookPtr carries the handler Account takes once the
+// thread is settled; the hook prefers that one, read on its own goroutine, and falls back to early
+// only when bookPtr is still empty -- Account has not run yet, or never will (lifecycle.Prepare's
+// own fail-open panic path). The fallback must not call LateOps itself here: a late call's own
+// goroutine must not read the live pctx (review finding on PR #2617, comment 5084193009) --
+// accounting.Host.LateOps reads pctx.Extensions.Custom (SetState/GetState) and the redirect and
+// thread fields, none of it synchronized against the request goroutine still writing pctx (for
+// example inferenceparser.settleCost's SetState, while a request whose Account hook panicked is
+// still in RunResponseFrame/RunFinish). Taking early here, instead, reads pctx exactly once, on the
+// request goroutine, the same guarantee the hook's own doc comment above gives every other field it
+// closes over (pricer, at, in, hostOf).
 func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.CallRecordHook, books cgcomponents.CallBooking, bookPtr *atomic.Pointer[lateBook]) {
 	haveAcct := p.acct != nil && pctx.SessionID != ""
 	emit := p.events != nil && pctx.SessionID != ""
 	if !haveAcct && !emit {
 		return nil, cgcomponents.CallBooking{}, nil
 	}
+	var early lateBook
 	if haveAcct {
 		bookPtr = new(atomic.Pointer[lateBook])
+		early = p.acct.LateOps(pctx)
 	}
 	// What the hook books, so the library marks only that (EventSent, SpendBooked), and the request that
 	// later takes the record books the rest. With both on, as in production, it books both.
@@ -102,19 +111,11 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.
 	pricer, at, in := p.callPricer(pctx), pctx.StartedAt, p.callIn(pctx, pctx.StartedAt)
 	hostOf := p.hostOf(pctx)
 	events := p.events
-	acct := p.acct
 	return func(_ string, call cgcomponents.ModelCall) {
 		if haveAcct {
-			// The common case: this hook fires well after the request, Account hook included, is
-			// done, so bookPtr already holds the handler Account took once pctx.SetAccountingThread
-			// named the real thread. Ask the accountant directly, reading pctx again from this
-			// goroutine, only as a fallback -- a hook that fires before Account ran, or a request
-			// whose Account hook never ran at all (lifecycle.Prepare's fail-open panic path).
-			var book lateBook
+			book := early
 			if b := bookPtr.Load(); b != nil {
 				book = *b
-			} else {
-				book = acct.LateOps(pctx)
 			}
 			if ops, _ := accrec.LateSpendOps([]cgcomponents.ModelCall{call}, pricer, at); len(ops) > 0 {
 				for i := range ops {
