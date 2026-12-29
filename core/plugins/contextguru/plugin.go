@@ -187,7 +187,8 @@ var validCacheModes = map[string]bool{"auto": true, "on": true, "off": true}
 
 // cgModel adapts an llmclient.Client to context-guru's components.Model interface
 // (single prompt in, text out). model is the model the call names; host is the upstream it goes
-// to, which the plugin gives the call's spend op (callSpendOps).
+// to, which the plugin gives the call's spend op and event (hostOf and callHost in callbooking.go,
+// from bookRunCalls, callRecordHook and lateSpendOps).
 //
 // ONE BOOKING PATH (context-guru#1844): Complete books nothing itself. It writes each round trip
 // to the call's cheapmodel sink (cheapmodel.BeginCall, Call.End), on the ctx the engine passes in.
@@ -373,8 +374,10 @@ type ContextGuru struct {
 	// has set stopped, no OnFinish that passed the check is still on its way to Record, and the
 	// keeper's Shutdown sweep releases every hold there will be.
 	stopMu sync.RWMutex
-	// lateModelCalls counts model calls whose spend op was dropped because the call returned
-	// after its request was accounted (cgModel). Reported by Metrics.
+	// lateModelCalls counts billed model calls whose spend no accountant booked: a late engine call
+	// whose detached spend was refused or had no accountant (callbooking.go bookLate), and a probe or
+	// expand round reported after its request was accounted with no late handler. Reported by Metrics
+	// as late_model_calls_dropped.
 	lateModelCalls atomic.Int64
 
 	// deferOn says the engine's pipeline asks for tool deferral (toolfilter `defer: auto`, which

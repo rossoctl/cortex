@@ -708,3 +708,40 @@ func TestOneBookingPath_EveryPathSetsTheCallHost(t *testing.T) {
 		t.Errorf("acct.ops[].call.route.host_hash = %v, want the static model's host", route["host_hash"])
 	}
 }
+
+// late_model_calls_dropped counts a billed late call whose detached spend no accountant booked: at
+// request end with no accountant, and in the record hook when the accounting host refuses the booking
+// (it is closed). A booked call is not counted.
+func TestOneBookingPath_UnbookedLateSpendIsCountedAsDropped(t *testing.T) {
+	t.Run("request end, no accountant", func(t *testing.T) {
+		p := configured(t, `{`+offline+`}}`)
+		pctx := anthropicPctx("gw", pipeline.AgentRoleMain)
+		pctx.SessionID = "s1"
+		runWithCalls(t, p, pctx, lateSummary, inlineSummary)
+		p.finishRunCalls(pctx)
+		if got := metricValue(p.Metrics(), "late_model_calls_dropped"); got != 1 {
+			t.Errorf("late_model_calls_dropped = %v, want 1 (the late call; the inline one is a spend op)", got)
+		}
+	})
+	t.Run("record hook, the host refuses", func(t *testing.T) {
+		ch := newCallHarness(t)
+		ch.inject = func(ctx context.Context, _ *cgcomponents.RunReport) {
+			hook, _ := cgcomponents.CallRecordHookFrom(ctx)
+			ch.cg.acct.Close() // the late call ends after the host shut down
+			cgcomponents.RunCallRecordHook(hook, "s-drop", lateSummary)
+		}
+		runFinishedAnthropicRequest(t, ch.pipe, "s-drop")
+		if got := metricValue(ch.cg.Metrics(), "late_model_calls_dropped"); got != 1 {
+			t.Errorf("late_model_calls_dropped = %v, want 1", got)
+		}
+	})
+	t.Run("booked, not counted", func(t *testing.T) {
+		ch := newCallHarness(t)
+		ch.withCalls(lateSummary)
+		runFinishedAnthropicRequest(t, ch.pipe, "s-ok")
+		<-ch.booked
+		if got := metricValue(ch.cg.Metrics(), "late_model_calls_dropped"); got != 0 {
+			t.Errorf("late_model_calls_dropped = %v, want 0", got)
+		}
+	})
+}

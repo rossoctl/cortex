@@ -93,7 +93,7 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (cgcomponents.CallR
 				for i := range ops {
 					ops[i].Call.Host = hostOf(ops[i].Call.Model)
 				}
-				book(ops)
+				p.bookLate(book, ops)
 			}
 		}
 		if emit {
@@ -115,12 +115,12 @@ func (p *ContextGuru) finishRunCalls(pctx *pipeline.Context) {
 		return
 	}
 	pipeline.SetState[runCalls](pctx, runCallsKey, nil)
-	if p.acct != nil {
-		if book := p.acct.LateOps(pctx); book != nil {
-			if ops := p.lateSpendOps(pctx, accrec.RunModelCalls(st.run)); len(ops) > 0 {
-				book(ops)
-			}
+	if ops := p.lateSpendOps(pctx, accrec.RunModelCalls(st.run)); len(ops) > 0 {
+		var book func([]accountant.Operation) int
+		if p.acct != nil {
+			book = p.acct.LateOps(pctx)
 		}
+		p.bookLate(book, ops)
 	}
 	if p.events == nil || pctx.SessionID == "" {
 		return
@@ -128,6 +128,20 @@ func (p *ContextGuru) finishRunCalls(pctx *pipeline.Context) {
 	for _, ev := range accrec.RunCalls(st.run, p.callIn(pctx, pctx.StartedAt)) {
 		ev.Call.Host = p.callHost(pctx, ev.Call.Model)
 		p.events.Call(ev)
+	}
+}
+
+// bookLate books ops, the detached spends of billed late calls, with book (accounting.Host.LateOps), and
+// counts in late_model_calls_dropped each one that no accountant booked: book is nil (no accountant, or
+// a request with no session), or it accepted fewer (the host is closed). The counter keeps its meaning:
+// a billed model call whose spend no accountant booked.
+func (p *ContextGuru) bookLate(book func([]accountant.Operation) int, ops []accountant.Operation) {
+	n := 0
+	if book != nil {
+		n = book(ops)
+	}
+	if dropped := len(ops) - n; dropped > 0 {
+		p.lateModelCalls.Add(int64(dropped))
 	}
 }
 
