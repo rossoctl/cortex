@@ -17,7 +17,7 @@ require (
 	github.com/rossoctl/accountant/metrics v0.28.1
 	github.com/rossoctl/context-guru v0.7.26
 	github.com/spiffe/go-spiffe/v2 v2.11.0
-	github.com/tidwall/gjson v1.21.3
+	github.com/tidwall/gjson v1.22.2
 	github.com/tidwall/sjson v1.2.12
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	go.opentelemetry.io/otel v1.48.0
@@ -113,8 +113,8 @@ require (
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/tetratelabs/wazero v1.12.0 // indirect
-	github.com/tidwall/match v1.2.0 // indirect
-	github.com/tidwall/pretty v1.3.1 // indirect
+	github.com/tidwall/match v1.2.3 // indirect
+	github.com/tidwall/pretty v1.3.2 // indirect
 	github.com/tiktoken-go/tokenizer v0.7.0 // indirect
 	github.com/tree-sitter/go-tree-sitter v0.25.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
