@@ -346,12 +346,19 @@ metrics_push:
 # directly.
 #
 # Restart-only, not hot-reloaded, same as metrics_push above.
+#
+# prefix_at_messages adds a {hash, bytes} pair per message of the forwarded
+# body to each accountant.request event (accountant#243). On by default here
+# -- unlike context-guru's own events.prefix_at_messages, off by default
+# there (context-guru#1842). Set it to false, or EVENTS_PREFIX_AT_MESSAGES=
+# false, to turn it off.
 events:
   enabled: true
   url: ` + builtinEventsURL + `
   # token: ""                  # or EVENTS_TOKEN; sent as Authorization: Bearer
   hash_key_file: ` + yamlSingleQuoted(filepath.Join(cortexDir, "events-hash.key")) + `
   hash_key_id: default
+  # prefix_at_messages: true   # default; or EVENTS_PREFIX_AT_MESSAGES
 # Session bucketing: which request headers are used to group traffic into
 # sessions visible in cortex. Each listed header is tried in order; the first
 # non-empty value wins.

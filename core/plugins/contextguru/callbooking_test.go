@@ -204,7 +204,7 @@ func newCallHarnessWith(t *testing.T, cfg string) *callHarness {
 	ch := &callHarness{booked: make(chan accounting.DetachedSpend, 8)}
 	t.Cleanup(h.AddDetachedSpendListener(func(d accounting.DetachedSpend) { ch.booked <- d }))
 	// The production options: the names keep call.reason, and a keep-alive is an accountant.call.
-	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names())...)
+	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names(), true)...)
 	ch.logger, ch.emitter = logger, emitter
 	pipe, err := plugins.BuildWithDeps([]config.PluginEntry{
 		{Name: "inference-parser"},

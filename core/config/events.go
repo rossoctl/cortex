@@ -18,6 +18,7 @@ import (
 //	  token: ""               # EVENTS_TOKEN; sent as Authorization: Bearer <token>
 //	  hash_key_file: ""       # EVENTS_HASH_KEY_FILE; a file with the HMAC key that hashes every id
 //	  hash_key_id: ""         # EVENTS_HASH_KEY_ID; names the key, so a rotation never joins old hashes
+//	  prefix_at_messages: true # default true in Cortex; EVENTS_PREFIX_AT_MESSAGES overrides
 //
 // There is no default URL in code: with no URL nothing leaves the machine. Every identifier in an
 // event is a keyed hash (accountant/events §5); the key is read from hash_key_file, never from the
@@ -41,11 +42,19 @@ type EventsConfig struct {
 	// HashKeyID names the key the hashes were made with (accountant/events §6.1 hash_key_id). It
 	// must match ^[a-z0-9][a-z0-9_.-]{0,31}$; accountant/events NewHasher checks it again.
 	HashKeyID string `yaml:"hash_key_id,omitempty" json:"hash_key_id,omitempty"`
+	// PrefixAtMessages is nil for the default, true, which turns on accountant/events'
+	// WithPrefixAtMessages option (accountant#243): one keyed hash plus a cumulative byte count
+	// per message position, on the forwarded body only (body.out, never body.in or a denied
+	// response). This is ON by default in Cortex, unlike the option's own default and unlike
+	// context-guru's own events.prefix_at_messages (off by default there,
+	// rossoctl/context-guru#1842) -- a deliberate product decision for Cortex, not a copy of
+	// context-guru's choice. Set it to false to turn it off; EVENTS_PREFIX_AT_MESSAGES overrides.
+	PrefixAtMessages *bool `yaml:"prefix_at_messages,omitempty" json:"prefix_at_messages,omitempty"`
 }
 
 // Resolve returns the block with the environment applied: EVENTS (a boolean), EVENTS_URL,
-// EVENTS_TOKEN, EVENTS_HASH_KEY_FILE and EVENTS_HASH_KEY_ID override the file. Safe on a nil
-// receiver; the receiver is not changed.
+// EVENTS_TOKEN, EVENTS_HASH_KEY_FILE, EVENTS_HASH_KEY_ID and EVENTS_PREFIX_AT_MESSAGES override
+// the file. Safe on a nil receiver; the receiver is not changed.
 //
 // An EVENTS that is not a boolean turns the export off, so a typo never sends anything (the same
 // rule as METRICS_PUSH).
@@ -56,6 +65,10 @@ func (e *EventsConfig) Resolve(env func(string) string) EventsConfig {
 		if e.Enabled != nil {
 			v := *e.Enabled
 			out.Enabled = &v
+		}
+		if e.PrefixAtMessages != nil {
+			v := *e.PrefixAtMessages
+			out.PrefixAtMessages = &v
 		}
 	}
 	if env == nil {
@@ -80,7 +93,21 @@ func (e *EventsConfig) Resolve(env func(string) string) EventsConfig {
 	if v := strings.TrimSpace(env("EVENTS_HASH_KEY_ID")); v != "" {
 		out.HashKeyID = v
 	}
+	if v := strings.TrimSpace(env("EVENTS_PREFIX_AT_MESSAGES")); v != "" {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			on = false
+		}
+		out.PrefixAtMessages = &on
+	}
 	return out
+}
+
+// IsPrefixAtMessagesOn is PrefixAtMessages with its default, true: an absent key, or an absent
+// EVENTS_PREFIX_AT_MESSAGES override, leaves body.out.prefix_at_messages on; an explicit false (in
+// the file or the environment) turns it off.
+func (e EventsConfig) IsPrefixAtMessagesOn() bool {
+	return e.PrefixAtMessages == nil || *e.PrefixAtMessages
 }
 
 // IsEnabled is Enabled with its default, true.
