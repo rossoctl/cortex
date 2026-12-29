@@ -411,9 +411,10 @@ func TestOneBookingPath_EachCallIDOnce(t *testing.T) {
 }
 
 // The sweep question is always a late call (context-guru books it through its deferred record). When it
-// renewed the cache it is BilledElsewhere: the keeper books its cost on the ping, so it gets no spend
-// and an event with no cost. Otherwise (reason substitute or deferred) it gets one late spend and one
-// event with its cost. Each case is booked once, through the record hook.
+// renewed the cache it is BilledElsewhere: the keeper books its cost on the ping, so it gets no spend and
+// (context-guru v0.7.27, accrec #1878/#1844) no call event either -- the ping it replaced already has the
+// one event for it. Otherwise (reason substitute or deferred) it gets one late spend and one event with
+// its cost. Each case is booked once, through the record hook.
 func TestOneBookingPath_SweepQuestionBookedOnce(t *testing.T) {
 	sweep := func(id, reason string, billedElsewhere bool) cgcomponents.ModelCall {
 		c := cgcomponents.ModelCall{Component: "extract_llm_sweep", Model: "claude-sonnet-5", ID: id,
@@ -453,11 +454,19 @@ func TestOneBookingPath_SweepQuestionBookedOnce(t *testing.T) {
 			ch.withCalls(again)
 			runFinishedAnthropicRequest(t, ch.pipe, "s-sweep")
 			evs := ch.events("accountant.call")
-			if len(evs) != 1 {
-				t.Fatalf("call events = %d, want 1", len(evs))
+			// A BilledElsewhere call gets no event at all (#1878): the ping it replaced already has the
+			// one event for it. Every other case gets exactly one, from the first run.
+			wantEvents := 1
+			if tc.c.BilledElsewhere {
+				wantEvents = 0
 			}
-			if _, hasCost := attrValue(evs[0], "call.cost"); hasCost != tc.wantSpend {
-				t.Errorf("call.cost present = %v, want %v", hasCost, tc.wantSpend)
+			if len(evs) != wantEvents {
+				t.Fatalf("call events = %d, want %d", len(evs), wantEvents)
+			}
+			if wantEvents == 1 {
+				if _, hasCost := attrValue(evs[0], "call.cost"); hasCost != tc.wantSpend {
+					t.Errorf("call.cost present = %v, want %v", hasCost, tc.wantSpend)
+				}
 			}
 			select {
 			case d := <-ch.booked:
