@@ -48,8 +48,4 @@ repos:
         args: ['--fix']
         exclude: ^tests/
       - id: ruff-format
-        # download-event.py is a verbatim copy of rossoctl/context-guru's
-        # deploy/events-collector/download-event.py. check-shared.sh compares
-        # the two files byte for byte, so this file must not reformat here.
-        # Format it in context-guru instead.
-        exclude: ^tests/|^deploy/central/components/events/download/download-event\.py$
+        exclude: ^tests/

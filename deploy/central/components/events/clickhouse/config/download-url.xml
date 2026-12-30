@@ -1,6 +1,6 @@
 <!-- Cortex's own copy of the ClickHouse server macro the dashboard's hidden `download_url`
      variable reads (context-guru deploy/events-collector/grafana/gen_dashboards.py's
-     download_url_var(), `SELECT getMacro('events_download_url')`) -- context-guru#1887, CX-2.
+     download_url_var(), `SELECT getMacro('events_download_url')`); context-guru#1887, CX-2.
      The shared kustomize base (deploy/events-collector/kustomization.yaml) deliberately leaves
      this macro's value out of its own events-clickhouse-config ConfigMap, because the value is
      per host, not shared: context-guru's VM install writes a localhost URL; this cluster's is

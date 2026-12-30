@@ -102,6 +102,22 @@ if [ -f "$events/kustomization.yaml" ] && grep -q '^\s*- https://github.com/ross
   esac
 fi
 
+chconfig="$events/clickhouse/config"
+if [ -d "$chconfig" ]; then
+  step "clickhouse config XML is well-formed"
+  # ClickHouse's own config parser is XML too; a malformed file here (e.g. a `--` inside a
+  # comment) only surfaces as a crash loop on a live cluster, not at kustomize render time
+  # (context-guru#1887, CX-2). Catch it here instead.
+  for f in "$chconfig"/*.xml; do
+    if command -v xmllint >/dev/null 2>&1; then
+      xmllint --noout "$f"
+    else
+      python3 -c 'import sys, xml.dom.minidom; xml.dom.minidom.parse(sys.argv[1])' "$f"
+    fi
+    echo "ok: $f"
+  done
+fi
+
 step "dashboards up to date"
 python3 "$base/grafana/gen_dashboards.py" --check
 

@@ -23,6 +23,24 @@ resources:
 This replaces the earlier hand-copy-and-compare setup (`CONTEXT_GURU_REF`, `check-shared.sh`,
 #2627/CX-1): there is only ever one copy of these files now, so nothing can drift.
 
+**Needs network access to github.com.** `oc apply -k` and `kubectl kustomize` both fetch the
+remote base over `git` at apply/render time, not just in CI. If the deploy host cannot reach
+`github.com`, the apply fails before it touches the cluster, with an error like:
+
+```
+error: accumulating resources: accumulation err='accumulating resources from
+'https://github.com/rossoctl/context-guru//deploy/events-collector?ref=<tag>':
+Get "https://...": dial tcp: ...': failed to run '.../git fetch --depth=1
+https://github.com/rossoctl/context-guru <ref>': fatal: unable to access
+'https://github.com/rossoctl/context-guru/': Could not resolve host / Connection refused
+: exit status 128
+```
+
+If the deploy host has no path to `github.com`, this component cannot be applied as-is; the fix
+is to vendor the base into this repo at the pinned ref (copy `deploy/events-collector` from
+context-guru at that commit into a local directory and point `resources:` at it instead of the
+remote URL), trading the single-copy guarantee above for something that works offline.
+
 **Still copied here, each for a reason that has no context-guru analog:**
 
 | File | Why it stays here |
@@ -45,6 +63,14 @@ plan, "Facts") — one database serves both hosts, so the schema must follow the
    or view, so a schema change needs this step on every bump that touches `clickhouse/`, the same
    as on a VM upgrade. context-guru's own release notes list each schema change by file
    (`RELEASING.md` there), so this step is never missed.
+
+**A bad bump cannot be rolled back by lowering `?ref=` alone.** Step 3's `upgrade-sql.sh` runs
+DDL that is `CREATE ... IF NOT EXISTS` only; it adds tables, views and columns, never drops or
+alters one. Reverting `?ref=` to an older tag and re-applying only reverts the ConfigMaps and
+the collector/dashboard config back to that older version -- it does not undo any schema change
+`upgrade-sql.sh` already ran against the live database. Undoing a bad schema change needs a
+manual, reviewed `ALTER`/`DROP` against the live ClickHouse server, the same as any other
+production schema fix; there is no automatic rollback path for it.
 
 **What a bump touches live, even when file content is unchanged.** The first apply after CX-2
 merges, and every apply after that changes `events-clickhouse-config` or

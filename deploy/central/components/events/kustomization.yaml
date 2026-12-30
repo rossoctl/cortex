@@ -24,7 +24,7 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
 resources:
-  - https://github.com/rossoctl/context-guru//deploy/events-collector?ref=224e1c80d617c5cb3add1560146519e8bd1ed490
+  - https://github.com/rossoctl/context-guru//deploy/events-collector?ref=44e71e9d32409e50c2de7da0b43ea0e91ef868dd
   - clickhouse/deployment.yaml
   - clickhouse/service.yaml
   - clickhouse/pvc.yaml
