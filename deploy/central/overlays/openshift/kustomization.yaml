@@ -1,7 +1,12 @@
-# The central metrics stack on OpenShift (cluster epoc001). Deploy with
+# The central metrics stack on OpenShift. Deploy with
 #   oc apply -k deploy/central/overlays/openshift
 # after creating the Secrets (../../README.md). The namespace must exist; this overlay does not
 # create it.
+#
+# The real cluster host names live in cluster.env, not here or in routes.yaml. Change a host
+# there; `replacements` below copies each value into the Route it belongs to. cluster-hosts is a
+# `local-config` ConfigMap: kustomize uses it to render the replacements below, then drops it from
+# the final output, so `oc apply -k` creates no extra object for it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -14,3 +19,45 @@ resources:
 
 components:
   - ../../components/events
+
+configMapGenerator:
+  - name: cluster-hosts
+    envs: [cluster.env]
+    options:
+      disableNameSuffixHash: true
+      annotations:
+        config.kubernetes.io/local-config: "true"
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: cluster-hosts
+      fieldPath: data.CENTRAL_HOST
+    targets:
+      - select: {kind: Route, name: collector-cortex}
+        fieldPaths: [spec.host]
+      - select: {kind: Route, name: collector-context-guru}
+        fieldPaths: [spec.host]
+      - select: {kind: Route, name: collector-events}
+        fieldPaths: [spec.host]
+  - source:
+      kind: ConfigMap
+      name: cluster-hosts
+      fieldPath: data.GRAFANA_HOST
+    targets:
+      - select: {kind: Route, name: grafana}
+        fieldPaths: [spec.host]
+  - source:
+      kind: ConfigMap
+      name: cluster-hosts
+      fieldPath: data.CLICKHOUSE_HOST
+    targets:
+      - select: {kind: Route, name: events-clickhouse}
+        fieldPaths: [spec.host]
+  - source:
+      kind: ConfigMap
+      name: cluster-hosts
+      fieldPath: data.DOWNLOAD_HOST
+    targets:
+      - select: {kind: Route, name: events-download}
+        fieldPaths: [spec.host]

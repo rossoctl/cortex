@@ -1,6 +1,9 @@
 # Direct SQL-over-HTTP access for a researcher's own client (clickhouse-client, DataGrip), edge
 # TLS so it is not plain http on the public router. ClickHouse's own per-account auth is the only
 # gate -- no bearer token, no IP allowlist (../../README.md's own Routes make the same trade-off).
+#
+# `host:` is a placeholder. ../../overlays/openshift/kustomization.yaml's `replacements` set it
+# from ../../overlays/openshift/cluster.env's CLICKHOUSE_HOST at render time.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
@@ -8,7 +11,7 @@ metadata:
   labels:
     app.kubernetes.io/name: events-clickhouse
 spec:
-  host: clickhouse-cortex-central.apps.epoc001.ete14.res.ibm.com
+  host: clickhouse.example.com
   to:
     kind: Service
     name: events-clickhouse

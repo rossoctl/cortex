@@ -1,5 +1,8 @@
 # Shares the host base/otel-collector/'s two Routes use, split by path like they are
 # (../../README.md §5.3): /events reaches this component's own collector, not the metrics one.
+#
+# `host:` is a placeholder. ../../overlays/openshift/kustomization.yaml's `replacements` set it
+# from ../../overlays/openshift/cluster.env's CENTRAL_HOST at render time.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
@@ -9,7 +12,7 @@ metadata:
   annotations:
     haproxy.router.openshift.io/rewrite-target: /
 spec:
-  host: cortex-central.apps.epoc001.ete14.res.ibm.com
+  host: central.example.com
   path: /events
   to:
     kind: Service
