@@ -61,3 +61,11 @@ replacements:
     targets:
       - select: {kind: Route, name: events-download}
         fieldPaths: [spec.host]
+      # events-clickhouse's own events_download_url macro (clickhouse/config/download-url.xml,
+      # `from_env`) reads this env var. `delimiter`/`index` replace only the host part of
+      # `https://download.example.com`, keeping the `https://` scheme the placeholder already
+      # has (components/events/clickhouse/deployment.yaml).
+      - select: {kind: Deployment, name: events-clickhouse}
+        fieldPaths:
+          - "spec.template.spec.containers.[name=clickhouse].env.[name=EVENTS_DOWNLOAD_URL].value"
+        options: {delimiter: "//", index: 1}

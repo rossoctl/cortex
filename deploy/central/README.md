@@ -42,13 +42,14 @@ these are host names, not credentials.
 `overlays/openshift/kustomization.yaml` reads it into a `local-config` ConfigMap, then uses
 `replacements` to set each Route's `spec.host` from it. kustomize drops a `local-config` resource
 from its final output, so `oc apply -k` creates no object for it -- it exists only to drive the
-render. `components/events/grafana/gen_events_dashboard.py` reads the same file's `DOWNLOAD_HOST`
-to fill in the events-overview dashboard's download links (`components/events/README.md`), so the
-Route and the dashboard link always agree.
+render. `DOWNLOAD_HOST` also sets the `events-clickhouse` Deployment's `EVENTS_DOWNLOAD_URL` env
+var; the events-overview dashboard's download links read that value from ClickHouse, by way of
+the `events_download_url` macro (`components/events/README.md`, "Dashboard download link"), so
+the Route and the dashboard link always agree.
 
 To move this stack to a different cluster: edit `cluster.env`, then re-apply. Do not edit a host
-into a Route file, `cluster.env`'s own ConfigMap is not read anywhere else, and no other file
-should carry one of these four host names.
+into a Route file or a Deployment env var, `cluster.env`'s own ConfigMap is not read anywhere
+else, and no other file should carry one of these four host names.
 
 ## Deploy
 

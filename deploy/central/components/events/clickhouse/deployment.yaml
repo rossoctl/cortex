@@ -67,6 +67,11 @@ spec:
             - name: CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef: {name: events-clickhouse-init, key: default-password}
+            # config/download-url.xml's events_download_url macro reads this (`from_env`). The
+            # value here is a placeholder; ../../../overlays/openshift/kustomization.yaml's
+            # `replacements` overwrite it from ../../../overlays/openshift/cluster.env's
+            # DOWNLOAD_HOST at render time -- edit the host there, not here.
+            - {name: EVENTS_DOWNLOAD_URL, value: "https://download.example.com"}
           ports:
             - {name: http, containerPort: 8123}
             - {name: native, containerPort: 9000}
