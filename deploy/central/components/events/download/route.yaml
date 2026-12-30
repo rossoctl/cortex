@@ -1,6 +1,13 @@
 # The Grafana overview dashboard's event-download link (`rossoctl/context-guru`
 # `deploy/events-collector/grafana/dashboards/events-overview.json`, pinned by
-# `components/events/kustomization.yaml`'s `?ref=`) points at this host.
+# `components/events/kustomization.yaml`'s `?ref=`) points at this host, by way of a
+# ClickHouse server macro (README.md, "Dashboard download link").
+#
+# `host:` is a placeholder. ../../overlays/openshift/kustomization.yaml's `replacements` set it
+# from ../../overlays/openshift/cluster.env's DOWNLOAD_HOST at render time. The same value feeds
+# the `events-clickhouse` Deployment's `EVENTS_DOWNLOAD_URL` env var
+# (`clickhouse/deployment.yaml`, `clickhouse/config/download-url.xml`), so this Route and the
+# dashboard's macro always agree.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
@@ -8,7 +15,7 @@ metadata:
   labels:
     app.kubernetes.io/name: events-download
 spec:
-  host: events-download-cortex-central.apps.epoc001.ete14.res.ibm.com
+  host: download.example.com
   to:
     kind: Service
     name: events-download
