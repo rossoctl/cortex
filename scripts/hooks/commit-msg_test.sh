@@ -54,6 +54,11 @@ run() {
 	message "${text}"
 }
 
+# hasnt <case> <line>: the trailers do not include this line.
+hasnt() {
+	if printf '%s\n' "${TRAILERS}" | grep -Fxq -- "$2"; then bad "$1" "the trailer '$2' is still there"; else ok "$1"; fi
+}
+
 # keeps <case> <line>: the message has exactly this line, as a trailer or not.
 keeps() {
 	if grep -Fxq -- "$2" "${MSG}"; then ok "$1"; else bad "$1" "no line '$2' in the message"; fi
@@ -124,6 +129,10 @@ has "--- in the body: sign-off still a trailer" 'Signed-off-by: Dev <dev@example
 message 'docs: Explain the hook\n\nThe hook turns a line like this one:\nCo-authored-by: Codex <noreply@openai.com>\ninto an Assisted-By line.\n\nSigned-off-by: Dev <dev@example.com>\n'
 keeps "quoted in the body: the line stays" 'Co-authored-by: Codex <noreply@openai.com>'
 lacks "quoted in the body: no Assisted-By added" '^assisted-by:'
+message 'docs: Explain the hook\n\nThe hook rewrites:\n\nCo-authored-by: Cursor <cursoragent@cursor.com>\n\nlike so.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>\nSigned-off-by: Dev <dev@example.com>\n'
+count "quoted and also a trailer: the body copy stays" 'Co-authored-by: Cursor <cursoragent@cursor.com>' 1
+hasnt "quoted and also a trailer: the trailer is rewritten" 'Co-authored-by: Cursor <cursoragent@cursor.com>'
+has "quoted and also a trailer: Cursor's line" 'Assisted-By: Cursor <cursoragent@cursor.com>'
 run 'Made-with:' 'Co-Authored-By: Claude <noreply@anthropic.com>'
 # git writes an empty trailer back as "Made-with: ", with a space after the colon.
 if grep -Eq '^Made-with: ?$' "${MSG}"; then ok "empty Made-with: the line stays"; else
@@ -166,6 +175,22 @@ has "commit: signed off" 'Signed-off-by: Dev <dev@example.com>'
 has "commit: Cursor's line" 'Assisted-By: Cursor <cursoragent@cursor.com>'
 lacks "commit: no co-author" '^co-authored-by:'
 lacks "commit: comment stripped" '^#'
+
+echo "A real commit with -v, whose diff has the same line"
+# `git commit -v` adds the diff below the message, and git indents each line of
+# it. A diff line that holds the trailer's text must not count as a copy of it.
+printf 'a\nCo-authored-by: Cursor <cursoragent@cursor.com>\nb\n' >"${REPO}/g"
+g add g
+g commit -q -m 'docs: Add g'
+printf 'a\nCo-authored-by: Cursor <cursoragent@cursor.com>\nc\n' >"${REPO}/g"
+g add g
+printf 'fix: Change g\n\nBody.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>\n' >"${TMP}/commit2.txt"
+# GIT_EDITOR=true leaves the message as -F wrote it, so no editor opens.
+(GIT_EDITOR=true && export GIT_EDITOR && g commit -q -s -v -e -F "${TMP}/commit2.txt")
+TRAILERS=$(g log -1 --format='%(trailers)')
+has "commit -v: Cursor's line" 'Assisted-By: Cursor <cursoragent@cursor.com>'
+hasnt "commit -v: no co-author trailer" 'Co-authored-by: Cursor <cursoragent@cursor.com>'
+has "commit -v: signed off" 'Signed-off-by: Dev <dev@example.com>'
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [ "${FAIL}" -eq 0 ]

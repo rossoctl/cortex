@@ -53,13 +53,23 @@ awk -v adds="$tmp/adds" '
   # value: the text after the first colon, with the spaces around it removed.
   function value(s) { return trim(substr(s, index(s, ":") + 1)) }
   # key: a trailer line as "key:value", with the key in lower case, so that a line
-  # of the message can be compared with the line that git printed for it.
-  function key(s) { return tolower(trim(substr(s, 1, index(s, ":") - 1))) ":" value(s) }
-  FILENAME == ARGV[1] { trailer[key($0)] = 1; next }
+  # of the message can be compared with the line that git printed for it. Spaces
+  # before the key are kept: git reads an indented line as part of the line above,
+  # not as a trailer, and the diff that `git commit -v` appends indents its lines.
+  function key(s,   t) {
+    t = substr(s, 1, index(s, ":") - 1)
+    sub(/[ \t]+$/, "", t)
+    return tolower(t) ":" value(s)
+  }
+  # The trailer block is at the end of the message. So if a line appears n times
+  # and git printed it m times, only the last m copies are trailers, and the
+  # earlier ones are body text. The first pass over the message counts the copies.
+  FILENAME == ARGV[1] { trailer[key($0)]++; next }
+  pass != 2 { k = key($0); if (k in trailer) copies[k]++; next }
   {
     low = tolower($0)
     k = key($0)
-    if (!(k in trailer)) { print; next }
+    if (!(k in trailer) || ++seen[k] <= copies[k] - trailer[k]) { print; next }
     if (low ~ /^co-authored-by:/ && match(low, /<[^>]*>/)) {
       addr = substr(low, RSTART + 1, RLENGTH - 2)
       if (is_ai(addr)) {
@@ -78,7 +88,7 @@ awk -v adds="$tmp/adds" '
     }
     print
   }
-' "$tmp/trailers" "$msg" >"$tmp/kept"
+' "$tmp/trailers" "$msg" pass=2 "$msg" >"$tmp/kept"
 
 # Nothing to rewrite: leave the message byte for byte as it was.
 [ -s "$tmp/adds" ] || exit 0
