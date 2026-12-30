@@ -16,7 +16,7 @@ import (
 	"github.com/rossoctl/cortex/core/cost/settle"
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
 	"github.com/rossoctl/cortex/core/model"
-	"github.com/rossoctl/cortex/core/parse/inference"
+	"github.com/rossoctl/cortex/core/parse/inference/bifrostprovider"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
 
@@ -204,13 +204,14 @@ func costRefused(settled settle.Settled) string {
 // provider_request_hash (userHashFor, providerRequestHashFor) are filled here. Project (hashed
 // into project_hash) is filled from apply.ProjectFor, the same lookup context-guru's own proxy
 // runs on a request's pristine body (cortex#2647): the bifrost provider comes from
-// inference.ProviderFor(pctx.Path), the body from pctx.ClientBody() -- never pctx.Body, which the
-// context-guru engine may have rewritten (it can replace the environment block that carries the
-// working directory, e.g. on compaction) -- so the project key always comes from what the client
-// actually sent. Identity's tenant stays absent, as before: no host-side source for it exists yet.
+// bifrostprovider.ProviderFor(pctx.Path), the body from pctx.ClientBody() -- never pctx.Body,
+// which the context-guru engine may have rewritten (it can replace the environment block that
+// carries the working directory, e.g. on compaction) -- so the project key always comes from
+// what the client actually sent. Identity's tenant stays absent, as before: no host-side source
+// for it exists yet.
 func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.Time) events.HostFacts {
 	cl := agent.Identify(pctx.Headers)
-	provider, _ := inference.ProviderFor(pctx.Path)
+	provider, _ := bifrostprovider.ProviderFor(pctx.Path)
 	route := events.RouteInput{
 		ClientName:    clientNameFor(cl.Name),
 		ClientVersion: cl.Version,

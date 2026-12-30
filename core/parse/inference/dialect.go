@@ -1,10 +1,6 @@
 package inference
 
-import (
-	"strings"
-
-	bschemas "github.com/maximhq/bifrost/core/schemas"
-)
+import "strings"
 
 // dialect is the wire format an inference endpoint speaks, which decides how both its
 // request and its response are read.
@@ -93,21 +89,4 @@ func ProtocolFor(path string) string {
 		return ProtocolResponses
 	}
 	return ""
-}
-
-// ProviderFor names the bifrost provider path's body is read as, and the wire API variant within
-// it: bschemas.Anthropic for an Anthropic Messages path, bschemas.OpenAI (api "responses") for a
-// Responses-API path (by the same rule as ProtocolFor/ProtocolResponses, so the two cannot
-// disagree), and bschemas.OpenAI (api "") for everything else, Chat Completions included — the
-// same host-independent provider/api pair core/plugins/contextguru used to compute on its own
-// (cortex#2647), moved here so core/plugins/inferenceparser can call it too without either
-// package importing the other's host concept.
-func ProviderFor(path string) (bschemas.ModelProvider, string) {
-	switch {
-	case strings.HasSuffix(path, anthropicMessagesPath):
-		return bschemas.Anthropic, ""
-	case ProtocolFor(path) == ProtocolResponses:
-		return bschemas.OpenAI, "responses"
-	}
-	return bschemas.OpenAI, ""
 }
