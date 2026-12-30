@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,9 @@ import (
 
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/config"
+	"go.opentelemetry.io/otel"
+	collogpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // writeKey writes a hash key that decodes to n bytes, hex-encoded as ensureHashKey expects, to a
@@ -292,6 +297,80 @@ func TestStart_PrefixAtMessagesEitherWayBuildsEmitter(t *testing.T) {
 			t.Errorf("%s: shutdown = %v", c.name, err)
 		}
 	}
+}
+
+// Start registers the Emitter's ExportErrorHandler as the GLOBAL OTel error handler (#2630), so
+// otel.Handle counts into the final accountant.stats snapshot's stats.export_errors, the same as a
+// real export failure would. Without this registration, stats.export_errors stays 0 forever: this
+// is the bug #2630 reports.
+func TestStart_RegistersExportErrorHandler(t *testing.T) {
+	prev := otel.GetErrorHandler()
+	t.Cleanup(func() { otel.SetErrorHandler(prev) })
+
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the export body: %v", err)
+		}
+		body = b
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := config.EventsConfig{
+		URL:         srv.URL,
+		HashKeyFile: writeKey(t, 32),
+		HashKeyID:   "k1",
+	}
+	em, shutdown, err := Start(cfg, "1.2.3", "", events.Names{})
+	if err != nil || em == nil {
+		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
+	}
+
+	// Simulate an export failure the way the OTel SDK itself reports one: through the global
+	// handler Start registered, not through the Emitter directly.
+	otel.Handle(errors.New("simulated export failure"))
+
+	// Close's final accountant.stats snapshot (docs/events/events.md §6.11) is where
+	// stats.export_errors becomes observable. Shutdown flushes it to srv.
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown = %v", err)
+	}
+
+	got, ok := statsExportErrors(t, body)
+	if !ok {
+		t.Fatalf("no accountant.stats record with a stats.export_errors attribute was exported; body = %x", body)
+	}
+	if got != 1 {
+		t.Errorf("stats.export_errors = %d, want 1", got)
+	}
+}
+
+// statsExportErrors decodes an OTLP/HTTP logs export request body (protobuf, otlploghttp's
+// default encoding) and returns the stats.export_errors attribute of the accountant.stats record
+// in it, and whether one was found.
+func statsExportErrors(t *testing.T, body []byte) (int64, bool) {
+	t.Helper()
+	var req collogpb.ExportLogsServiceRequest
+	if err := proto.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decoding the OTLP logs export request: %v", err)
+	}
+	for _, rl := range req.GetResourceLogs() {
+		for _, sl := range rl.GetScopeLogs() {
+			for _, rec := range sl.GetLogRecords() {
+				if rec.GetEventName() != "accountant.stats" {
+					continue
+				}
+				for _, kv := range rec.GetAttributes() {
+					if kv.GetKey() == "stats.export_errors" {
+						return kv.GetValue().GetIntValue(), true
+					}
+				}
+			}
+		}
+	}
+	return 0, false
 }
 
 // endpointURL appends /v1/logs once.

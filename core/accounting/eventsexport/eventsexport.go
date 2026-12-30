@@ -30,6 +30,7 @@ import (
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/accounting/push"
 	"github.com/rossoctl/cortex/core/config"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -106,6 +107,11 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 		_ = lp.Shutdown(context.Background())
 		return nil, noop, fmt.Errorf("events export: %w", err)
 	}
+	// The handler is GLOBAL (otel.SetErrorHandler), so it also counts errors from Cortex's other
+	// OTel exporters (the metrics push in core/accounting/push), not only this one's export path.
+	// accountant docs/events/events.md §6.11 already says to read stats.export_errors as a signal,
+	// not an exact count of this Emitter's own failures, for that reason.
+	otel.SetErrorHandler(emitter.ExportErrorHandler())
 	slog.Info("events export on", "url", config.SafeURL(cfg.URL), "hash_key_id", cfg.HashKeyID, "token", cfg.Token != "")
 	shutdown := func(ctx context.Context) error {
 		// Close emits the final accountant.stats snapshot through lp, so it runs before Shutdown.
