@@ -8,12 +8,30 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rossoctl/accountant"
 )
+
+// logIntField returns the int value of key=NNN in logs, the last match if more than one.
+// It fails the test if the key is not present or is not an int.
+func logIntField(t *testing.T, logs *bytes.Buffer, key string) int {
+	t.Helper()
+	re := regexp.MustCompile(key + `=(-?\d+)`)
+	matches := re.FindAllStringSubmatch(logs.String(), -1)
+	if len(matches) == 0 {
+		t.Fatalf("no %s= field in logs:\n%s", key, logs)
+	}
+	n, err := strconv.Atoi(matches[len(matches)-1][1])
+	if err != nil {
+		t.Fatalf("%s field %q is not an int: %v", key, matches[len(matches)-1][1], err)
+	}
+	return n
+}
 
 // captureWarn sends WARN and above to a buffer for the rest of the test.
 func captureWarn(t *testing.T) *bytes.Buffer {
@@ -414,6 +432,14 @@ func TestSnapshot_OverTheCapDropsTheOldestThreads(t *testing.T) {
 	if n := strings.Count(logs.String(), "over its size limit"); n != 1 {
 		t.Errorf("%d WARNs for three saves over the cap, want 1:\n%s", n, logs)
 	}
+	// The logged limit is the state budget that triggered the trim (raw bytes), not the file cap
+	// (base64 bytes plus overhead): bytes must be over limit, and fileLimit must be the file cap.
+	if logged, bytes := logIntField(t, logs, "limit"), logIntField(t, logs, "bytes"); logged >= bytes {
+		t.Errorf("logged limit=%d, bytes=%d: the limit that triggered a trim must be under bytes", logged, bytes)
+	}
+	if got := logIntField(t, logs, "fileLimit"); got != snapshotMaxBytes {
+		t.Errorf("logged fileLimit=%d, want snapshotMaxBytes=%d", got, snapshotMaxBytes)
+	}
 
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -482,5 +508,13 @@ func TestSnapshot_UntrimmableOverTheCapRemovesTheFile(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "could not be trimmed"); n != 1 {
 		t.Errorf("%d WARNs for two saves, want 1:\n%s", n, logs)
+	}
+	// Same fix on the untrimmable path: limit is the (tiny) state budget that triggered the
+	// removal, not the file cap, and fileLimit carries the file cap.
+	if logged, bytes := logIntField(t, logs, "limit"), logIntField(t, logs, "bytes"); logged >= bytes {
+		t.Errorf("logged limit=%d, bytes=%d: the limit that triggered a trim must be under bytes", logged, bytes)
+	}
+	if got := logIntField(t, logs, "fileLimit"); got != snapshotMaxBytes {
+		t.Errorf("logged fileLimit=%d, want snapshotMaxBytes=%d", got, snapshotMaxBytes)
 	}
 }

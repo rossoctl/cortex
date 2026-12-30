@@ -129,7 +129,7 @@ func (h *Host) save() error {
 			if !h.snapshotTooBig {
 				h.snapshotTooBig = true
 				slog.Warn("accounting: the accountant state is too large to save and could not be trimmed; a restart will start fresh",
-					"path", h.snapshotPath, "bytes", len(state), "limit", snapshotMaxBytes, "error", terr)
+					"path", h.snapshotPath, "bytes", len(state), "limit", stateBudget, "fileLimit", snapshotMaxBytes, "error", terr)
 			}
 			if err := os.Remove(h.snapshotPath); err != nil && !os.IsNotExist(err) {
 				return err
@@ -140,7 +140,7 @@ func (h *Host) save() error {
 		if !h.snapshotTooBig {
 			h.snapshotTooBig = true
 			slog.Warn("accounting: the accountant state is over its size limit; the threads seen longest ago are left out of the saved file",
-				"path", h.snapshotPath, "bytes", len(state), "limit", snapshotMaxBytes, "threadsLeftOut", dropped)
+				"path", h.snapshotPath, "bytes", len(state), "limit", stateBudget, "fileLimit", snapshotMaxBytes, "threadsLeftOut", dropped)
 		}
 		state = trimmed
 	} else {
