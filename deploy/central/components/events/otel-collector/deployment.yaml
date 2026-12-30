@@ -22,11 +22,21 @@ metadata:
 spec:
   replicas: 1
   # The queue PVC below is ReadWriteOnce: a rolling update briefly runs the old and new pod
-  # together, and the second one could not mount an already-mounted RWO volume. Recreate (the
-  # same pattern clickhouse/deployment.yaml already uses for its own RWO PVC) avoids that --
-  # accepted downtime during a rollout, which this component already has for ClickHouse itself.
+  # together, and the second one could not mount an already-mounted RWO volume. `Recreate` would
+  # be the simple fix (the same pattern clickhouse/deployment.yaml already uses for its own RWO
+  # PVC), but it does not survive `oc apply -k ... --server-side` on the live Deployment here: the
+  # existing object has no `strategy`, so the API server already defaulted
+  # `rollingUpdate: {maxSurge: 25%, maxUnavailable: 25%}` with no field manager owning it. A
+  # server-side apply that sets only `type: Recreate` leaves that defaulted `rollingUpdate` in
+  # place, and validation rejects `spec.strategy.rollingUpdate` together with `type: Recreate`.
+  # `maxSurge: 0` keeps the same one-pod-at-a-time behaviour Recreate would give (replicas: 1, so
+  # the old pod is torn down before the new one starts and the RWO PVC is free) while keeping
+  # `rollingUpdate` set, which server-side apply accepts.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: events-otel-collector

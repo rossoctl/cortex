@@ -54,7 +54,10 @@ plan, "Facts") — one database serves both hosts, so the schema must follow the
 
 1. Raise `?ref=` in `kustomization.yaml` to the new tag, as a normal PR, reviewed and merged the
    same way as any other change here.
-2. Apply it: `oc apply -k deploy/central/overlays/openshift --server-side`. The DDL files' own
+2. Dry-run it first, the same way `../../README.md`'s own check table does:
+   `oc apply -k deploy/central/overlays/openshift --server-side --dry-run=server` -- the cluster
+   must accept every object before anything changes live. Then apply it for real:
+   `oc apply -k deploy/central/overlays/openshift --server-side`. The DDL files' own
    `CREATE ... IF NOT EXISTS` make this safe on an already-running cluster — a re-apply only adds
    what is missing; it never alters an existing table or materialized view.
 3. Run `./upgrade-sql.sh` (`rossoctl/context-guru` `deploy/events-collector/README.md`, "Upgrade a
@@ -78,7 +81,10 @@ merges, and every apply after that changes `events-clickhouse-config` or
 
 - `events-clickhouse` restarts once (`strategy: Recreate`) — expected, the same as any ConfigMap
   content change today.
-- `events-otel-collector` also restarts once, and now mounts a new PVC
+- `events-otel-collector` also restarts once (`strategy: RollingUpdate` with
+  `maxSurge: 0, maxUnavailable: 1`, not `Recreate` -- a server-side apply on the live Deployment
+  rejects `Recreate` once the API server has already defaulted `rollingUpdate`; see
+  `otel-collector/deployment.yaml`'s own comment), and now mounts a new PVC
   (`events-otel-collector-queue`, `otel-collector/pvc.yaml`) at `/var/lib/otelcol/file_storage`
   for the base's disk-backed `sending_queue`. This is a real behavior change on this cluster, not
   just a config diff: before CX-2, a ClickHouse outage only had a 300s in-memory retry window; the
@@ -164,9 +170,12 @@ last set by `oc set volume` (field manager `kubectl-patch`) to the plain ConfigM
 `events-clickhouse-config`; this component's `configMapGenerator` manages a hashed name instead
 (`events-clickhouse-config-<hash>`, same convention as every other ConfigMap in `base/`). A plain
 `--server-side` apply reports this one as a real conflict (a different manager holds a different
-value), not just a migration note. Add `--force-conflicts` for the first apply only:
+value), not just a migration note. Add `--force-conflicts` for the first apply only. Dry-run it first, the same way
+`../../README.md`'s own check table does -- the cluster must accept every object before anything
+changes live:
 
 ```sh
+oc apply -k deploy/central/overlays/openshift --server-side --force-conflicts --dry-run=server
 oc apply -k deploy/central/overlays/openshift --server-side --force-conflicts
 ```
 
@@ -291,7 +300,8 @@ now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
 
 - **`ClickHouseMemoryHigh`** (`warning`): RSS above 70% of the pod's 8Gi memory limit for 10
   minutes. Last incident, this would have fired 5 days before the server actually hit its limit
-  (`clickhouse/config/system-logs.xml`'s own header comment).
+  (`rossoctl/context-guru` `deploy/events-collector/clickhouse-config/system-logs.xml`'s own
+  header comment, pinned by `kustomization.yaml`'s `?ref=`).
 - **`ClickHouseMemoryLimitExceeded`** (`critical`): a query was killed with
   `MEMORY_LIMIT_EXCEEDED` in the last 15 minutes. A query already lost, not a warning sign.
 - **`ClickHouseInsertFailing`** (`warning`): an `INSERT` failed in the last 15 minutes. The
@@ -302,8 +312,9 @@ now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
   (there is no per-table "last insert" metric on the ClickHouse side). No `_total` suffix: this
   collector build (0.165.0) exposes its own counters without one, the same as
   `base/otel-collector`'s `CollectorRefusingData` alert already relies on. The `exporter` label
-  value matches the `clickhouse:` key in `otel-collector/config.yml`'s own `exporters:` block,
-  the same convention `CollectorRefusingData`'s test case uses.
+  value matches the `clickhouse:` key in `rossoctl/context-guru`
+  `deploy/events-collector/otel-collector.yml`'s own `exporters:` block (pinned by
+  `kustomization.yaml`'s `?ref=`), the same convention `CollectorRefusingData`'s test case uses.
 
 ## Backups (context-guru#1854 item 4)
 

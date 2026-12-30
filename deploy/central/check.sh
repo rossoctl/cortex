@@ -88,7 +88,13 @@ elif [ -f "$events/kustomization.yaml" ] && grep -q '^\s*- https://github.com/ro
       "$OTELCOL_IMAGE" validate --config=/etc/otelcol/config.yml
     echo "events collector config (from context-guru@$ref) valid"
   else
-    echo "could not fetch context-guru's otel-collector.yml at $ref; skipping" >&2
+    echo "could not fetch context-guru's otel-collector.yml at $ref" >&2
+    # The kustomize render below already needs network access to github.com, so a fetch failure
+    # here is never an offline run worth tolerating -- it is either a transient GitHub/
+    # raw.githubusercontent.com outage or a bumped '?ref=' whose path moved. Either way, this is
+    # the only validation of the events collector config left once config.yml stops living in
+    # this repo, so fail CI instead of silently skipping it.
+    exit 1
   fi
 fi
 
