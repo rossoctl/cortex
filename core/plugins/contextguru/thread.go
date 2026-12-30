@@ -5,6 +5,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 
+	"github.com/rossoctl/context-guru/agent"
 	agentall "github.com/rossoctl/context-guru/agent/all"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -12,7 +13,7 @@ import (
 
 // resolveThread finds the thread of this request in its session (context-guru's package thread),
 // once, and keeps it on pctx (reqThread). It is the rule context-guru-proxy uses
-// (thread.ResolveSession):
+// (thread.ResolveSessionFacts):
 //   - A request whose agent names itself is that agent's thread, "a:<agent id>". The agent id is
 //     pctx.Subagent(): Claude Code's X-Claude-Code-Agent-Id, a Bob child's task id, or a Codex or
 //     OpenCode subagent's own id.
@@ -31,7 +32,12 @@ import (
 // would break the very prefix continuity matches on. scope is the Cortex session id (sessionID):
 // the tracker only needs one stable key per session.
 //
-// It fails open: ResolveSession recovers a panic and gives the primary thread, and the panic is
+// The client facts come from agent.Identify(pctx.Headers), the same identification the plugin uses
+// elsewhere (keepalive.go, windows.go). A client that marks every subagent request (Claude Code:
+// agent.Client.MarksSubagents) gets "" back for its main agent after a re-key (context-guru #1906).
+// Every other client, and a request with no usable headers, gets the old rules.
+//
+// It fails open: ResolveSessionFacts recovers a panic and gives the primary thread, and the panic is
 // only logged.
 func (p *ContextGuru) resolveThread(pctx *pipeline.Context, scope string, body []byte) (thread.Result, bool) {
 	if p.threads == nil || scope == "" {
@@ -49,7 +55,8 @@ func (p *ContextGuru) resolveThread(pctx *pipeline.Context, scope string, body [
 	}
 	// Tenant "": one process, one deployment (oneHourFirstFor passes "" to the keeper the same way).
 	compactionCall := agentall.IsClientCompaction(pctx.Headers, body)
-	res, err := p.threads.ResolveSession("", scope, agentID, body, compactionCall)
+	facts := thread.ClientFacts{MarksSubagents: agent.Identify(pctx.Headers).MarksSubagents()}
+	res, err := p.threads.ResolveSessionFacts("", scope, agentID, body, compactionCall, facts)
 	if err != nil {
 		slog.Error("context-guru recovered from a panic in thread identification; using the session", "err", err)
 	}

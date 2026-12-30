@@ -341,7 +341,7 @@ func TestAnAgentIDTheEngineRefusesKeepsItsAccountingThread(t *testing.T) {
 // when p.threads drops a thread from its own stores, the structural-events Emitter's
 // common_prefix cache for it must go too, or a later request that resolves to the SAME thread id
 // (the fingerprint rule can repeat one) would diff against stale state the plugin no longer
-// tracks. This plugin is single-tenant (resolveThread always calls ResolveSession with tenant
+// tracks. This plugin is single-tenant (resolveThread always calls ResolveSessionFacts with tenant
 // ""), so the scope WithOnEvict reports is "\x00"+session; accrec.ForgetEvictedThread's
 // thread.SplitScope must still recover the plain session events.Request keys Meta.Session on.
 func TestForgetEvictedThreadReachesTheEmitter(t *testing.T) {
