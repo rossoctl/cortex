@@ -1,5 +1,6 @@
-# The Grafana overview dashboard's event-download link (grafana/dashboards/events-overview.json)
-# points at this host.
+# The Grafana overview dashboard's event-download link (`rossoctl/context-guru`
+# `grafana/dashboards/events-overview.json`, pinned by
+# `components/events/kustomization.yaml`'s `?ref=`) points at this host.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:

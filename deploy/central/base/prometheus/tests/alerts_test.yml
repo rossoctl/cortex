@@ -222,7 +222,7 @@ tests:
           - exp_labels: {severity: warning, instance: "events-clickhouse:9363"}
             exp_annotations:
               summary: "events-clickhouse RSS is above 70% of its memory limit"
-              description: "Resident memory has been above 70% of the 8Gi pod limit for 10 minutes. See system-logs.xml's header comment for the last incident this metric would have caught 5 days early."
+              description: "Resident memory has been above 70% of the 8Gi pod limit for 10 minutes. See rossoctl/context-guru's deploy/events-collector/clickhouse-config/system-logs.xml header comment for the last incident this metric would have caught 5 days early."
 
   - name: ClickHouseMemoryHigh stays quiet below the threshold
     interval: 1m

@@ -1,0 +1,22 @@
+# The disk-backed sending_queue's own storage (context-guru#1887, CX-2; context-guru#1854 item 7
+# upstream): context-guru's kustomize base now ships otel-collector.yml with a
+# `file_storage/events_queue` extension at /var/lib/otelcol/file_storage, so queued batches
+# survive a collector restart during a ClickHouse outage instead of only a live retry loop. An
+# `emptyDir` is NOT acceptable here: it is node-local and deleted on pod eviction/reschedule,
+# which would silently drop the very queue this PVC exists to keep durable. A small RWO PVC, same
+# pattern as clickhouse/pvc.yaml (no storageClassName -- the cluster default,
+# ocs-storagecluster-ceph-rbd). 1Gi: the queue is bounded by the collector's own batching and a
+# 3600s max_elapsed_time, not unbounded growth; raise this if a real outage fills it (watch
+# otelcol_exporter_queue_size, this component's own metrics port).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: events-otel-collector-queue
+  labels:
+    app.kubernetes.io/name: events-otel-collector
+    app.kubernetes.io/part-of: cortex-central
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

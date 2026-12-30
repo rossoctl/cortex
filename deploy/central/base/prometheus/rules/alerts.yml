@@ -129,7 +129,9 @@ groups:
       - alert: ClickHouseMemoryHigh
         # RSS over 70% of the pod's 8Gi memory limit (clickhouse/deployment.yaml). Last time the
         # system logs grew unchecked, RSS crossed this line 5 days before the server actually hit
-        # its limit (system-logs.xml's own header comment) -- so `for: 10m` only guards against a
+        # its limit (`rossoctl/context-guru` `deploy/events-collector/clickhouse-config/
+        # system-logs.xml`'s own header comment, pinned by `components/events/kustomization.yaml`'s
+        # `?ref=`) -- so `for: 10m` only guards against a
         # single-scrape blip, not against sitting here a while. `warning`, not `critical`: it was
         # the MISSING channel-visible warning that let that run 5 days unnoticed, not a need to
         # page someone at minute 10. A sustained warning gives a person days to act before OOM.
@@ -138,7 +140,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "events-clickhouse RSS is above 70% of its memory limit"
-          description: "Resident memory has been above 70% of the 8Gi pod limit for 10 minutes. See system-logs.xml's header comment for the last incident this metric would have caught 5 days early."
+          description: "Resident memory has been above 70% of the 8Gi pod limit for 10 minutes. See rossoctl/context-guru's deploy/events-collector/clickhouse-config/system-logs.xml header comment for the last incident this metric would have caught 5 days early."
 
       - alert: ClickHouseMemoryLimitExceeded
         # A query already failed with MEMORY_LIMIT_EXCEEDED: this is not a warning sign, it is a
@@ -151,7 +153,9 @@ groups:
           description: "At least one query was killed for exceeding its memory limit in the last 15 minutes."
 
       - alert: ClickHouseInsertFailing
-        # The collector may retry a failed INSERT (otel-collector/config.yml's retry_on_failure),
+        # The collector may retry a failed INSERT (`rossoctl/context-guru`
+        # `deploy/events-collector/otel-collector.yml`'s retry_on_failure, pinned by
+        # `components/events/kustomization.yaml`'s `?ref=`),
         # so this is not proven data loss -- see the description. `warning`: worth a look, but
         # the retry means it is not yet a confirmed outage.
         expr: increase(ClickHouseProfileEvents_FailedInsertQuery[15m]) > 0

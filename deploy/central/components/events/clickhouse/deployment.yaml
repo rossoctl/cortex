@@ -55,8 +55,10 @@ spec:
             - name: CLICKHOUSE_DEFAULT_PASSWORD_SHA256
               valueFrom:
                 secretKeyRef: {name: events-clickhouse-init, key: default-password-sha256-hex}
-            # The entrypoint's own init client (which runs clickhouse/*.sql against a
-            # from-scratch data directory) authenticates as $CLICKHOUSE_USER/$CLICKHOUSE_PASSWORD,
+            # The entrypoint's own init client (which runs the mounted DDL -- `rossoctl/
+            # context-guru` `deploy/events-collector/clickhouse/*.sql`, pinned by
+            # `kustomization.yaml`'s `?ref=` -- against a from-scratch data directory)
+            # authenticates as $CLICKHOUSE_USER/$CLICKHOUSE_PASSWORD,
             # not as the server's own restricted `default`. These two give it the matching
             # plaintext password for the hash above, same underlying value, so a from-scratch
             # rebuild can actually log in and run 007_access.sql's CREATE ROLE/GRANT statements
@@ -90,6 +92,10 @@ spec:
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/system-logs.xml, subPath: system-logs.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/no-query-profiler.xml, subPath: no-query-profiler.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/restrict-default.xml, subPath: restrict-default.xml, readOnly: true}
+            # This cluster's own events_download_url macro (clickhouse/config/download-url.xml's
+            # own header comment; context-guru#1887, CX-2). config.d, not users.d: it is a server
+            # macro, not a user/profile override.
+            - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/download-url.xml, subPath: download-url.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/prometheus.xml, subPath: prometheus.xml, readOnly: true}
       volumes:
         - name: data

@@ -4,6 +4,14 @@
 # must not restart the metrics path and vice versa. The design doc's "one collector, patched"
 # idea (docs/superpowers/specs/2026-11-18-central-collector-openshift-design.md §5.4) was not
 # followed: this is what is already running (README.md, "Events (ClickHouse)").
+#
+# context-guru#1887, CX-2: config.yml now comes from context-guru's own kustomize base
+# (kustomization.yaml), which carries #1856's disk-backed sending_queue
+# (file_storage/events_queue at /var/lib/otelcol/file_storage, max_elapsed_time: 3600s, not this
+# component's previous 300s). That needs a real, writable, persistent volume at that path -- see
+# queue (below) and otel-collector/pvc.yaml. CLICKHOUSE_HOST also comes from the base's config.yml
+# (`${env:CLICKHOUSE_HOST:-clickhouse}`); this component sets it to its own Service name instead
+# of the VM's default.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -13,6 +21,22 @@ metadata:
     app.kubernetes.io/part-of: cortex-central
 spec:
   replicas: 1
+  # The queue PVC below is ReadWriteOnce: a rolling update briefly runs the old and new pod
+  # together, and the second one could not mount an already-mounted RWO volume. `Recreate` would
+  # be the simple fix (the same pattern clickhouse/deployment.yaml already uses for its own RWO
+  # PVC), but it does not survive `oc apply -k ... --server-side` on the live Deployment here: the
+  # existing object has no `strategy`, so the API server already defaulted
+  # `rollingUpdate: {maxSurge: 25%, maxUnavailable: 25%}` with no field manager owning it. A
+  # server-side apply that sets only `type: Recreate` leaves that defaulted `rollingUpdate` in
+  # place, and validation rejects `spec.strategy.rollingUpdate` together with `type: Recreate`.
+  # `maxSurge: 0` keeps the same one-pod-at-a-time behaviour Recreate would give (replicas: 1, so
+  # the old pod is torn down before the new one starts and the RWO PVC is free) while keeping
+  # `rollingUpdate` set, which server-side apply accepts.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: events-otel-collector
@@ -30,6 +54,11 @@ spec:
         - name: otel-collector
           image: docker.io/otel/opentelemetry-collector-contrib:0.165.0
           args: ["--config=/etc/otelcol/config.yml"]
+          env:
+            # This component's own ClickHouse Service name (clickhouse/service.yaml), not
+            # context-guru's VM default ("clickhouse", compose.yaml's network alias) -- the
+            # base's config.yml reads this with `${env:CLICKHOUSE_HOST:-clickhouse}`.
+            - {name: CLICKHOUSE_HOST, value: events-clickhouse}
           envFrom:
             - secretRef: {name: events-clickhouse-collector-credentials}
           ports:
@@ -52,6 +81,15 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/otelcol, readOnly: true}
             - {name: tokens, mountPath: /etc/otelcol/tokens, readOnly: true}
+            # The disk-backed sending_queue's own directory (config.yml's file_storage/
+            # events_queue extension) -- see otel-collector/pvc.yaml and this Deployment's own
+            # header comment. No explicit fsGroup here, same choice clickhouse/deployment.yaml
+            # already makes for its own RWO PVC: this namespace's restricted SCC assigns a
+            # default fsGroup automatically (its own annotation range) even when the pod spec
+            # does not ask for one, and that already proves out live for ClickHouse's data PVC on
+            # this cluster -- the collector's queue PVC is the same CSI storage class, so the
+            # same ownership handling applies without repeating it here.
+            - {name: queue, mountPath: /var/lib/otelcol/file_storage}
       volumes:
         - name: config
           configMap:
@@ -60,3 +98,6 @@ spec:
           secret:
             secretName: events-collector-token
             defaultMode: 0440
+        - name: queue
+          persistentVolumeClaim:
+            claimName: events-otel-collector-queue
