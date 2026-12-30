@@ -128,6 +128,12 @@ func (h *Host) AddDetachedSpendListener(fn DetachedSpendListener) (remove func()
 //   - The metrics sink gets the Result (Sink.ObserveDetached), and the listeners get the figures.
 //     The library sink counts each Result it observes in llm.savings.requests, so a detached call
 //     adds 1 there, as a priced keep-alive ping does.
+//   - A priced, non-dry-run, non-refused op also pushes its own Tier 1 figure
+//     (observePluginSpend, into llm.plugin.*, labelled with the op's own Operator), priced at the
+//     call's own prompt size (CallUSDCurrency's callPromptTotal): the call really is its own
+//     request, unlike a ping's extra op (recordPingExtras), which takes the whole ping call's
+//     size instead. This is the counterpart of recordPingExtras's own push (cortex#2629 follow-up):
+//     together, every booking of pluginSpendMicros pushes to llm.plugin.* once.
 //
 // It runs on a goroutine of its own (goObserve). A panic costs this call's figure and nothing
 // else.
@@ -157,6 +163,17 @@ func (h *Host) bookDetached(d detachedRequest, ops []accountant.Operation) {
 		}
 		r := spendRecord(op, spend, d.host, basis, h.weights)
 		r.Projected, r.Refused, r.Thread = op.DryRun, refused[op.OpID], d.thread
+		if !op.DryRun && !refused[op.OpID] {
+			// The detached call's own Tier 1 figure (llm.plugin.*, labelled operator=op.Operator),
+			// priced at its own prompt size (callPromptTotal), same as the ledger entry above: the
+			// call stands in for its own request, so it takes no bigger call's tier (recordPingExtras's
+			// own doc contrasts the two). Pushed through h.sink directly, not the h.observePluginSpend
+			// wrapper: bookDetached already runs on its own goroutine (lateOps's own goObserve), and
+			// a second goObserve layer here could lose the push to a Close race (closed is set, then
+			// waited for, before this inner goroutine would even start).
+			h.sink.ObservePluginSpend(op.Operator, r.Model, op.Call.Usage.Usage, op.Call.Usage.Output, r.Host,
+				callPromptTotal(op.Call), d.billing.Mode == accountant.BillingAPI)
+		}
 		rec := event.Event{Purpose: event.PurposeDetachedSpend, Thread: d.thread, Currency: r.Currency,
 			Spends: []event.SpendRecord{r}}
 		h.recordDetached(recs, d, r, rec, at)

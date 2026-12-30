@@ -215,7 +215,8 @@ func NewSink(mp metric.MeterProvider, r pricing.Resolver) *Sink {
 		// one operator's spend apart from another's, or sum every operator's to get that part of
 		// the whole call. A split keep-alive's whole cost is llm.keepalive.cost_usd +
 		// llm.plugin.cost_usd (summed over every operator); llm.inference.* holds none of it. A
-		// detached spend (Host.bookDetached) does not push here yet (open question, PR #2629).
+		// detached spend (Host.bookDetached) pushes here too, at its own prompt size
+		// (cortex#2629 follow-up): every booking of pluginSpendMicros has a home here now.
 		{"llm.plugin.tokens", func() (err error) {
 			s.pluginTokens, err = meter.Int64Counter("llm.plugin.tokens",
 				metric.WithDescription("Provider-billed tokens per tier, for a host's own context operator's model call (for example a keep-alive's sweep question), by operator."))
@@ -317,17 +318,19 @@ func (s *Sink) ObservePing(meta accountant.RequestMeta, savingsUsage accountant.
 // labelled with operator beside the usual model/tier attributes. It never touches llm.keepalive.*
 // (ObservePing's tierUsage keeps that to the reduced ping alone, cortex#2618 review) or
 // llm.inference.* (reserved for the agent's own calls, PR #2629). The call is real inference
-// work the provider billed, so its tokens and cost still need a Tier 1 home -- unlike a plain
-// detached spend (Host.bookDetached, a background call with no request of its own to stand in
-// for and no operator label today), which does not push here yet (open question, PR #2629). It
-// pushes no llm.inference.requests, llm.inference.errors or llm.cache.* figure: the op is not a
-// request the agent made and not a cache read of its own, so only the tokens it billed and what
-// they cost are Tier 1 facts here.
+// work the provider billed, so its tokens and cost still need a Tier 1 home. Host.bookDetached
+// (a background call with no request of its own to stand in for) calls this too, one call per
+// detached spend (cortex#2629 follow-up): every booking of the ledger's pluginSpendMicros has a
+// home here now, each exactly once. It pushes no llm.inference.requests, llm.inference.errors or
+// llm.cache.* figure: the op is not a request the agent made and not a cache read of its own, so
+// only the tokens it billed and what they cost are Tier 1 facts here.
 //
-// endpoint and promptTotal bind the pricer the same way Host.Ping's own ledger entry for this op
-// does (CallUSDCurrencyAt with the WHOLE call's PromptTokens): the provider billed this op as
-// part of the one bigger call, at that call's own rate tier. billedAPI gates every dollar counter
-// here, the same rule observeInferenceMetrics applies. Safe on a nil Sink.
+// endpoint and promptTotal bind the pricer the same way the caller's own ledger entry for this op
+// does: Host.Ping's recordPingExtras passes the WHOLE call's PromptTokens (the provider billed
+// this op as part of one bigger call, at that call's own rate tier); Host.bookDetached passes the
+// call's own prompt size instead (callPromptTotal), since a detached call really is its own
+// request. billedAPI gates every dollar counter here, the same rule observeInferenceMetrics
+// applies. Safe on a nil Sink.
 func (s *Sink) ObservePluginSpend(operator, model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
 	if s == nil || s.sink == nil {
 		return
@@ -737,7 +740,11 @@ func (h *Host) observePing(meta accountant.RequestMeta, savingsUsage accountant.
 
 // observePluginSpend pushes one of a keep-alive's extra ops to llm.plugin.* (Sink.
 // ObservePluginSpend), off the caller's goroutine like observe. recordPingExtras calls this for
-// each extra op it records, beside writing the op's own ledger entry.
+// each extra op it records, beside writing the op's own ledger entry. bookDetached pushes the same
+// way for a detached spend, but calls h.sink.ObservePluginSpend directly instead: it already runs
+// off-goroutine (lateOps's own goObserve), so a second goObserve layer here would risk losing the
+// push to a Close race. Together the two cover every booking of pluginSpendMicros exactly once
+// (cortex#2629 follow-up).
 func (h *Host) observePluginSpend(operator, model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
 	if h.sink == nil {
 		return

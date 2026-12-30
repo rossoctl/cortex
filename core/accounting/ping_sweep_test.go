@@ -434,3 +434,91 @@ func TestPing_NoSweepKeepaliveMetricIsUnchanged(t *testing.T) {
 		t.Errorf("llm.keepalive.cost_usd = %v, want > 0 (the whole ping, as before the split)", got)
 	}
 }
+
+// TestPing_SweepRefusedPushesNoPluginMetric: a sweep answer with unknown usage (the provider
+// answered with an error, as TestLateOps_RefusedPushesNoPluginMetric checks for a detached call)
+// is refused by ComputeStandalone. recordPingExtras's own observePluginSpend call must skip it,
+// the same gate bookDetached applies, so llm.plugin.* stays at 0 for the refused part.
+func TestPing_SweepRefusedPushesNoPluginMetric(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	t.Cleanup(func() { _ = h.Close() })
+	h.setThreadBilling("s1", "main", accountant.BillingAPI)
+
+	// A negative Output is implausible (engine check 8: badCall), so this op is refused -- but its
+	// Input is real and nonzero, so a mutated gate that let a refused op through would still show
+	// up here, unlike an op with literally no usage at all.
+	sweep := accountant.Operation{ID: "sweep-answer", Kind: accountant.KindSpend, Operator: sweepOperator,
+		Call: &accountant.ModelCall{Host: "api.anthropic.com", Model: "claude-sonnet-4-5",
+			Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 600}, Output: -1}}}
+	whole, ping := sweepWhole(), sweepPing()
+	info := okInfo()
+	info.Whole, info.Extra = &whole, []accountant.Operation{sweep}
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", ping, info); !ok {
+		t.Fatal("ping refused")
+	}
+	h.observing.Wait()
+
+	if got := sum(t, rd, "llm.plugin.cost_usd", map[string]string{"operator": sweepOperator}); got != 0 {
+		t.Errorf("llm.plugin.cost_usd{operator=%q} = %v, want 0 (refused, unpriced)", sweepOperator, got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", map[string]string{"operator": sweepOperator}); got != 0 {
+		t.Errorf("llm.plugin.tokens{operator=%q} = %v, want 0 (refused, unpriced)", sweepOperator, got)
+	}
+}
+
+// TestPing_SweepDryRunPushesNoPluginMetric: a dry-run sweep answer is computed but never sent
+// (R12), so it counts in no ledger total; recordPingExtras's observePluginSpend call must skip it
+// too, the same gate as bookDetached's (TestLateOps_DryRunPushesNoPluginMetric).
+func TestPing_SweepDryRunPushesNoPluginMetric(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	t.Cleanup(func() { _ = h.Close() })
+	h.setThreadBilling("s1", "main", accountant.BillingAPI)
+
+	sweep := sweepExtraOp("api.anthropic.com")
+	sweep.DryRun = true
+	whole, ping := sweepWhole(), sweepPing()
+	info := okInfo()
+	info.Whole, info.Extra = &whole, []accountant.Operation{sweep}
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", ping, info); !ok {
+		t.Fatal("ping refused")
+	}
+	h.observing.Wait()
+
+	if got := sum(t, rd, "llm.plugin.cost_usd", map[string]string{"operator": sweepOperator}); got != 0 {
+		t.Errorf("llm.plugin.cost_usd{operator=%q} = %v, want 0 (dry run)", sweepOperator, got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", map[string]string{"operator": sweepOperator}); got != 0 {
+		t.Errorf("llm.plugin.tokens{operator=%q} = %v, want 0 (dry run)", sweepOperator, got)
+	}
+}
+
+// TestPing_SweepSubscriptionModePushesTokensNotDollars: on a subscription thread, the sweep's own
+// dollar counter must stay at 0 (observePluginSpend's billedAPI gate), but its token counter still
+// moves -- the same gate TestLateOps_SubscriptionModePushesTokensNotDollars checks for a detached
+// call.
+func TestPing_SweepSubscriptionModePushesTokensNotDollars(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	t.Cleanup(func() { _ = h.Close() })
+	h.setThreadBilling("s1", "main", accountant.BillingSubscription)
+
+	whole, ping, sweep := sweepWhole(), sweepPing(), sweepExtraOp("api.anthropic.com")
+	info := okInfo()
+	info.Whole, info.Extra = &whole, []accountant.Operation{sweep}
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", ping, info); !ok {
+		t.Fatal("ping refused")
+	}
+	h.observing.Wait()
+
+	if got := sum(t, rd, "llm.plugin.cost_usd", map[string]string{"operator": sweepOperator}); got != 0 {
+		t.Errorf("llm.plugin.cost_usd{operator=%q} = %v, want 0 (subscription mode, not API billing)", sweepOperator, got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", map[string]string{"operator": sweepOperator}); got != 900 {
+		t.Errorf("llm.plugin.tokens{operator=%q} = %v, want 900 (600 input + 300 output, regardless of billing mode)", sweepOperator, got)
+	}
+}

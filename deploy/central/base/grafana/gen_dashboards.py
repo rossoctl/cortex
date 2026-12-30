@@ -1181,10 +1181,11 @@ def cache():
             stack=True,
             bars=True,
             interval=BAR,
-            desc="What a host's own context operator's model call cost, by operator -- for example a keep-alive's "
-            "sweep question, split out of the ping (rossoctl/cortex#2618). Not the ping's own cost (Keep-alive: "
-            "cost, rescue and net, above) and not the agent's own calls (the Inference dashboard): add this to "
-            "the ping cost above for the whole keep-alive call's own price." + BAR_DESC,
+            desc="Every context operator's own model call cost, by operator -- a keep-alive's sweep question, "
+            "split out of the ping (rossoctl/cortex#2618), AND a detached call that finished after its request "
+            "(rossoctl/cortex#2629). Not the ping's own cost (Keep-alive: cost, rescue and net, above) and not "
+            "the agent's own calls (the Inference dashboard): add this to the ping cost above for the whole "
+            "keep-alive call's own price." + BAR_DESC,
         )
     )
     P.append(
