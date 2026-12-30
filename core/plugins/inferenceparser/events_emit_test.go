@@ -50,6 +50,7 @@ func testEventsEmitter(t *testing.T, opts ...events.Option) (*events.Emitter, *r
 	if err != nil {
 		t.Fatalf("events.New: %v", err)
 	}
+	t.Cleanup(func() { e.Close() })
 	return e, logger
 }
 
