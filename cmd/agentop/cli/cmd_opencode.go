@@ -128,6 +128,15 @@ func runOpenCode(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	action, yes, home := a.action, a.yes, a.home
+	// The flags that chose this run's config and opencode, for a command a refusal names:
+	// without them, the line run in a terminal could act on another config or opencode.
+	given := ""
+	if *cortexCfgPath != "" {
+		given += " --config " + shellQuote(*cortexCfgPath)
+	}
+	if *bin != "" {
+		given += " --opencode " + shellQuote(*bin)
+	}
 	if *cortexCfgPath == "" {
 		*cortexCfgPath = filepath.Join(home, cortexCfgRel)
 	}
@@ -151,9 +160,9 @@ func runOpenCode(args []string, stdout, stderr io.Writer) int {
 
 	switch action {
 	case "enable":
-		return openCodeEnable(*bin, *cortexCfgPath, statePath, yes, stdout, stderr)
+		return openCodeEnable(*bin, *cortexCfgPath, statePath, given, yes, stdout, stderr)
 	case "disable":
-		return openCodeDisable(*bin, *cortexCfgPath, statePath, yes, stdout, stderr)
+		return openCodeDisable(*bin, *cortexCfgPath, statePath, given, yes, stdout, stderr)
 	default:
 		return openCodeStatus(*bin, *cortexCfgPath, stdout, stderr)
 	}
@@ -342,7 +351,8 @@ const openCodeRunsThisWhy = "OpenCode itself is running this command, and saving
 // it again, and agentop does not restart it with its environment half changed or probe it.
 const openCodeStoppedMidway = "  OpenCode's background service may be stopped; re-run this command to finish.\n"
 
-func openCodeEnable(bin, cortexCfgPath, statePath string, yes bool, stdout, stderr io.Writer) int {
+// given is the flags that chose cortexCfgPath and bin, for the command a refusal names.
+func openCodeEnable(bin, cortexCfgPath, statePath, given string, yes bool, stdout, stderr io.Writer) int {
 	pl, err := planOpenCodeEnable(bin, cortexCfgPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "cortex: %v\n", err)
@@ -354,7 +364,7 @@ func openCodeEnable(bin, cortexCfgPath, statePath string, yes bool, stdout, stde
 		return 0
 	}
 	if openCodeCannotChangeFromInside(bin) {
-		return refuseOpenCodeFromInside("cortex configure opencode enable", stderr)
+		return refuseOpenCodeFromInside("cortex configure opencode enable"+given, stderr)
 	}
 	// Where claude-code prints it, and for its reason: the go and gh the service runs
 	// read SSL_CERT_FILE no more than Claude Code's do. See darwinGoNote.
@@ -466,7 +476,8 @@ func openCodePrior(st *managedState, k string) *string {
 	return st.Prior[k]
 }
 
-func openCodeDisable(bin, cortexCfgPath, statePath string, yes bool, stdout, stderr io.Writer) int {
+// given is as for openCodeEnable.
+func openCodeDisable(bin, cortexCfgPath, statePath, given string, yes bool, stdout, stderr io.Writer) int {
 	// The config is not required: disable has to work when Cortex is gone. Without it,
 	// only isCortexValue says which values are Cortex's.
 	want, cortexProxy := map[string]string{}, ""
@@ -493,7 +504,7 @@ func openCodeDisable(bin, cortexCfgPath, statePath string, yes bool, stdout, std
 		return 0
 	}
 	if openCodeCannotChangeFromInside(bin) {
-		return refuseOpenCodeFromInside("cortex configure opencode disable", stderr)
+		return refuseOpenCodeFromInside("cortex configure opencode disable"+given, stderr)
 	}
 	wasRunning := noteOpenCodeServiceRestarts(bin, stdout)
 	fmt.Fprintln(stdout)

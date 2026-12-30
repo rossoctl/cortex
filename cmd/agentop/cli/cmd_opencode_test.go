@@ -1649,7 +1649,7 @@ func TestOpenCodeChange_FromInsideAnOpenCodeSessionChangesNothing(t *testing.T) 
 					"  OpenCode itself is running this command, and saving the settings stops OpenCode's background service,\n"+
 					"  which is running this session and this command.\n"+
 					"  To finish, run this in a terminal outside OpenCode:\n"+
-					"    cortex configure opencode "+action+"\n")
+					"    cortex configure opencode "+action+" --opencode "+fakeOpenCodePath+"\n")
 				if w := f.writes(); len(w) != 0 || f.restarts() != 0 {
 					t.Errorf("changed the service environment %v and restarted it %d times, want neither", w, f.restarts())
 				}
@@ -1677,5 +1677,24 @@ func TestOpenCodeEnable_RestartsWhenAnotherAgentRunsIt(t *testing.T) {
 	t.Setenv("CODEX_THREAD_ID", "019a-thread")
 	if code, out, errOut := runOC("enable", "--yes"); code != 0 || f.restarts() != 1 {
 		t.Errorf("exit %d after %d restarts, want 0 after 1:\n%s%s", code, f.restarts(), out, errOut)
+	}
+}
+
+// The command a refusal names repeats the flags that chose the config and the opencode, as
+// the shell takes them, so the line run in a terminal acts on the same ones (#2452 review).
+func TestOpenCodeChange_FromInsideNamesTheFlagsItWasGiven(t *testing.T) {
+	f := &openCodeCLI{running: true}
+	home := stubOpenCodeCLI(t, f)
+	cfg := filepath.Join(home, "my cortex.yaml")
+	if err := os.WriteFile(cfg, []byte(cortexCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
+	code, out, errOut := runOC("enable", "--yes", "--config", cfg)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1:\n%s%s", code, out, errOut)
+	}
+	if want := "    cortex configure opencode enable --config " + shellQuote(cfg) + " --opencode " + fakeOpenCodePath + "\n"; !strings.Contains(errOut, want) {
+		t.Errorf("want %q in stderr:\n%s", want, errOut)
 	}
 }
