@@ -52,7 +52,7 @@ func TestDescribe_ShowsBundledRowsAndMultipliers(t *testing.T) {
 func TestDescribe_EffectiveForHostAppliesTheMultiplier(t *testing.T) {
 	reg := NewRegistry(mustBuild(t, nil))
 
-	eff := reg.EffectiveFor("ete-litellm.ai-models.vpc-int.res.ibm.com")
+	eff := reg.EffectiveFor("gateway.res.ibm.com")
 	if eff.Multiplier != 0.76 {
 		t.Errorf("Multiplier = %v, want 0.76", eff.Multiplier)
 	}

@@ -91,7 +91,7 @@ func TestBuildWithList_KeepsTheShippedDiscountAndFreeRates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildWithList: %v", err)
 	}
-	r, _ := tab.Resolve("ete-litellm.ai-models.vpc-int.res.ibm.com", "claude-opus-5-5", 0)
+	r, _ := tab.Resolve("gateway.res.ibm.com", "claude-opus-5-5", 0)
 	if got := inputPerMillion(r); !near(got, 3.04) {
 		t.Errorf("gateway input rate = %v, want 3.04 (0.76 x the list's 4.00)", got)
 	}

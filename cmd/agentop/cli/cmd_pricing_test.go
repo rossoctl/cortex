@@ -29,7 +29,7 @@ func TestRunPricing_HostViewShowsTheDiscountApplied(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runPricing([]string{
 		"--stats-url", realStatServer(t),
-		"--host", "ete-litellm.ai-models.vpc-int.res.ibm.com",
+		"--host", "gateway.res.ibm.com",
 	}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr: %s", code, errb.String())
@@ -38,7 +38,7 @@ func TestRunPricing_HostViewShowsTheDiscountApplied(t *testing.T) {
 	t.Logf("\n%s", got)
 
 	// The measured gateway rates for opus-5: 3.8 in, 19 out.
-	for _, want := range []string{"claude-opus-5", "3.8", "19", "multiplier 0.76", "ete-litellm"} {
+	for _, want := range []string{"claude-opus-5", "3.8", "19", "multiplier 0.76", "gateway.res.ibm.com"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q", want)
 		}
