@@ -57,7 +57,7 @@ keep a patch small was a freeze on `main`, and 40 PRs waited.
 
 Do these steps for each mode.
 
-1. Work in your own worktree (see CLAUDE.md). Get all the tags from upstream. Your
+1. Work in your own worktree (see AGENTS.md). Get all the tags from upstream. Your
    local tags can be old:
 
    ```bash
@@ -163,7 +163,7 @@ Do these steps for each mode.
    git show refs/base/release-X.Y:.github/workflows/ci.yaml | sed -n '/^  push:/,/^[^ ]/p'
    ```
 
-4. Run the checks in CLAUDE.md ("Checks before you push") for each module that the
+4. Run the checks in AGENTS.md ("Checks before you push") for each module that the
    fixes touch. Push the branch to your fork. Open one PR to `release-X.Y`:
    - Title: `Fix: Backport #A, #B to release-X.Y`.
    - Body: one line for each PR, and why it is critical.

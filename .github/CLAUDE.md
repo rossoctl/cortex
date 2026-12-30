@@ -2,7 +2,7 @@
 
 Loaded by Claude Code when you read a file under `.github/`. The repo-wide rules,
 including the PR title format and the Go checks that CI gates on, are in the root
-[`CLAUDE.md`](../CLAUDE.md).
+[`AGENTS.md`](../AGENTS.md).
 
 ## CI/CD Workflows
 
