@@ -1,13 +1,15 @@
 #!/bin/sh
 # Static checks for the central metrics stack. Needs docker or podman; uses kubectl or oc for the
 # Kustomize render when one is installed, else a Kustomize container; uses a kubeconform binary on
-# PATH when there is one, else the kubeconform container.
+# PATH when there is one, else the kubeconform container. When components/events/CONTEXT_GURU_REF
+# exists, also needs curl and network access to context-guru on GitHub (check-shared.sh).
 #
 #   sh deploy/central/check.sh
 #
 # Checks, in order: the Prometheus rules parse; the rule and dashboard-query unit tests pass; the
 # collector config is valid (both the metrics collector and, when present, components/events/'s
-# own collector config); the committed dashboards match gen_dashboards.py; the generator's own
+# own collector config); when pinned, components/events/'s shared files match context-guru
+# (check-shared.sh); the committed dashboards match gen_dashboards.py; the generator's own
 # tests pass; the OpenShift overlay renders and every
 # object passes kubeconform.
 set -eu
@@ -60,6 +62,11 @@ if [ -f "$events/otel-collector/config.yml" ]; then
     -v "$tokens:/etc/otelcol/tokens:ro" -e CLICKHOUSE_COLLECTOR_PASSWORD=placeholder \
     "$OTELCOL_IMAGE" validate --config=/etc/otelcol/config.yml
   echo "events collector config valid"
+fi
+
+if [ -f "$events/CONTEXT_GURU_REF" ]; then
+  step "events files match context-guru (CONTEXT_GURU_REF)"
+  sh "$events/check-shared.sh"
 fi
 
 step "dashboards up to date"

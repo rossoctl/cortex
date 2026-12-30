@@ -22,7 +22,6 @@ GET /events/download?id=<32 lowercase hex chars>
   502  ClickHouse itself could not be reached or refused the query. The body is a fixed string, so
        no ClickHouse error text (which could name an internal host or a query) reaches the client.
 """
-
 from __future__ import annotations
 
 import argparse

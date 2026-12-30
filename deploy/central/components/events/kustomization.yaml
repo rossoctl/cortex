@@ -10,7 +10,9 @@
 # Routes, not the VM's localhost ports). As with base/ (../../README.md), this directory is their
 # source of truth from here on; it does not follow later changes there. The accountant.call schema
 # (005_call_events.sql and new 002/003/006/007, the events-overview dashboard) came later, from
-# context-guru commit 4af1b4dcff114516b63cc28558a23535346523e9 (README.md).
+# context-guru commit 4af1b4dcff114516b63cc28558a23535346523e9 (README.md). To change a shared
+# file, change it in context-guru first, then copy it here and raise CONTEXT_GURU_REF -- check.sh
+# runs check-shared.sh, which fails CI if a copy drifts from context-guru at that ref.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 

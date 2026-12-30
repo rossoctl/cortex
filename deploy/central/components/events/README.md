@@ -10,7 +10,29 @@ from files that were never checked in anywhere), not a fresh design. The files u
 `download/download-event.py` and `grafana/dashboards/*.json` were copied from
 `rossoctl/context-guru` `deploy/events-collector/` at commit
 `eb21433300efcb482f502454ba7d80a1a91589dd`. As with `base/` (../../README.md), this directory is
-their source of truth from here on.
+their source of truth from here on: to change one of these files, change it in context-guru
+first, then copy it here and raise `CONTEXT_GURU_REF`.
+
+`check-shared.sh` compares these files against context-guru at the ref in `CONTEXT_GURU_REF`, and
+fails CI (`check.sh`) on any difference, so a copy here cannot silently drift:
+
+- `clickhouse/*.sql`, all 8 files, same name on both sides.
+- `grafana/dashboards/sessions.json` and `traffic-mix.json`.
+- `clickhouse/config/system-logs.xml` and `no-query-profiler.xml` (named
+  `clickhouse-config/*.xml` on context-guru's side).
+- `download/download-event.py`.
+- a listing check that fails if context-guru adds a new top-level `clickhouse/*.sql` file this
+  component has no copy of yet.
+
+Not compared, with the reason:
+
+- `grafana/dashboards/events-overview.json`: its download links point at this cluster's Route;
+  context-guru's point at a local VM port.
+- `otel-collector/config.yml`: the ClickHouse host name differs, and context-guru carries
+  #1856's disk-backed sending queue, which this component does not have yet.
+- context-guru's `clickhouse-config/small-pod.xml` and `small-pod-profile.xml`: this component
+  has no copy of either. Whether the cluster needs them is still open
+  (rossoctl/context-guru#1856, #1882).
 
 The `accountant.call` schema (rossoctl/context-guru#1876, #1844 Phase 4) came later, from
 `rossoctl/context-guru` commit `4af1b4dcff114516b63cc28558a23535346523e9`:
