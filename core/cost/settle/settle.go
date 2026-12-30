@@ -511,6 +511,11 @@ type Input struct {
 	Inference *pipeline.InferenceExtension
 	// ResponseHeaders hold the gateway cost headers and the Content-Type.
 	ResponseHeaders http.Header
+	// PromptTokens, when above 0, is the prompt size that picks the rate tier, in place of
+	// Inference's own usage total: the prompt size of the WHOLE provider call, for a host that
+	// split one call's tokens into more than one ledger entry (accountant.ModelCall.PromptTokens's
+	// own doc; cortex#2618). 0 or less means Inference's own total, as before this field existed.
+	PromptTokens int64
 }
 
 func inputOf(pctx *pipeline.Context) Input {
@@ -552,6 +557,9 @@ func SettleInput(in Input, rates pricing.Resolver) Settled {
 	// is stamped whichever of the two wins below.
 	out.Currency = pricing.UnitOf(rates, in.Host, model)
 	promptTotal := usage.PromptTotal()
+	if in.PromptTokens > 0 {
+		promptTotal = int(in.PromptTokens)
+	}
 	micros, tiers, prov, ok, refusal, estimated1h := modelledCost(rates, in.Host, model, usage, promptTotal)
 	if ok {
 		out.ModelledUSD, out.HasModelled, out.ModelledProv = float64(micros)/1e6, true, prov

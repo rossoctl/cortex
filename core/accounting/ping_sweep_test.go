@@ -1,6 +1,7 @@
 package accounting
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/rossoctl/accountant"
@@ -17,17 +18,24 @@ const sweepOperator = "context-guru.extract_llm_sweep"
 // sweepPing is the reduced keep-alive ping of a sweep_question call: testPing's cache read,
 // minus the sweep answer's own tokens (600 input tokens, 300 output tokens), as context-guru's
 // accrec.KeepAliveEntriesAs would give it.
-func sweepPing() accountant.Ping {
+func sweepPing() accountant.Ping { return sweepPingN(1800) }
+
+// sweepPingN is sweepPing with its own cache read set to n, for a case that crosses a
+// long-context threshold.
+func sweepPingN(n int) accountant.Ping {
 	p := testPing()
-	p.Usage = accountant.CallUsage{Usage: accountant.Usage{CacheRead: 1800}}
+	p.Usage = accountant.CallUsage{Usage: accountant.Usage{CacheRead: n}}
 	return p
 }
 
 // sweepWhole is the WHOLE call sweepPing was reduced from: the ping's own read, plus the sweep
 // answer's 600 input tokens and 300 output tokens.
-func sweepWhole() accountant.Ping {
-	w := sweepPing()
-	w.Usage = accountant.CallUsage{Usage: accountant.Usage{Input: 600, CacheRead: 1800}, Output: 300}
+func sweepWhole() accountant.Ping { return sweepWholeN(1800) }
+
+// sweepWholeN is sweepWhole with its own cache read set to n (sweepPingN's own).
+func sweepWholeN(n int) accountant.Ping {
+	w := sweepPingN(n)
+	w.Usage = accountant.CallUsage{Usage: accountant.Usage{Input: 600, CacheRead: n}, Output: 300}
 	return w
 }
 
@@ -120,6 +128,93 @@ func TestPing_SweepSplitBooksBothEntries(t *testing.T) {
 	wantRecOut, _ := event.Record(wantEvs[0])
 	if got, want := pingCost+sweepCost, wantRecOut.CostUSD; got < want-1e-9 || got > want+1e-9 {
 		t.Errorf("ping+sweep = %v, want the whole call's own price %v", got, want)
+	}
+}
+
+// bundledRates is the process rate table (pricing.Bundled()): real models, real thresholds. Used
+// where a test needs a long-context threshold to cross, which pingRates has none of.
+func bundledRates(t *testing.T) pricing.Resolver {
+	t.Helper()
+	tab, err := pricing.NewTable(pricing.Bundled())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pricing.NewRegistry(tab)
+}
+
+// TestPing_SweepSplitPricesBothPartsAtTheWholeCallsPromptSize: above a long-context threshold,
+// pricing the reduced ping and the sweep separately at their OWN (smaller) prompt sizes
+// under-bills the call -- claude-sonnet-4-5 doubles every rate above 200,000 prompt tokens
+// (pricing.Bundled()), and a 199,700-token read plus a 600-token sweep answer each sit under that
+// line on their own, though their sum (200,300) is over it. PingInfo.Whole/.Extra's own doc says
+// the split must cost what one plain ping over the whole call would -- which is only true if both
+// parts are priced at the WHOLE call's prompt size (cortex#2618 review). Mutation-check: feed
+// Host.Ping's wholePromptTokens as 0 (the old behavior, each part priced at its own size) and the
+// N=199,700 and N=250,000 cases fail; N=1,800 still passes because it never nears the threshold.
+func TestPing_SweepSplitPricesBothPartsAtTheWholeCallsPromptSize(t *testing.T) {
+	for _, n := range []int{1800, 199_700, 250_000} {
+		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
+			rec := &fakeRecorder{}
+			h := New(Options{Resolver: bundledRates(t), CostRecorders: []session.Recorder{rec}})
+			t.Cleanup(func() { _ = h.Close() })
+			h.setThreadBilling("s1", "main", accountant.BillingAPI)
+			var pings []PingSpend
+			h.AddPingListener(func(s PingSpend) { pings = append(pings, s) })
+			var detached []DetachedSpend
+			h.AddDetachedSpendListener(func(s DetachedSpend) { detached = append(detached, s) })
+
+			whole, ping, sweep := sweepWholeN(n), sweepPingN(n), sweepExtraOp("api.anthropic.com")
+			info := okInfo()
+			info.Whole, info.Extra = &whole, []accountant.Operation{sweep}
+			if _, ok := h.Ping("s1", nil, "api.anthropic.com", ping, info); !ok {
+				t.Fatal("ping refused")
+			}
+
+			_, evs := rec.got()
+			if len(evs) != 2 {
+				t.Fatalf("recorder got %d events, want 2", len(evs))
+			}
+			var splitUSD float64
+			for _, e := range evs {
+				r, ok := event.Record(e)
+				if !ok {
+					t.Fatalf("event %+v has no cost record", e)
+				}
+				if r.Purpose == PingPurpose {
+					splitUSD += r.CostUSD
+				} else {
+					for _, sp := range r.Spends {
+						splitUSD += sp.USD
+					}
+				}
+			}
+
+			// The same call, booked as one plain ping with no split, at the same rates.
+			wantRec := &fakeRecorder{}
+			h2 := New(Options{Resolver: bundledRates(t), CostRecorders: []session.Recorder{wantRec}})
+			t.Cleanup(func() { _ = h2.Close() })
+			h2.setThreadBilling("s2", "main", accountant.BillingAPI)
+			if _, ok := h2.Ping("s2", nil, "api.anthropic.com", whole, okInfo()); !ok {
+				t.Fatal("whole-call ping refused")
+			}
+			_, wantEvs := wantRec.got()
+			if len(wantEvs) != 1 {
+				t.Fatalf("whole-call recorder got %d events, want 1", len(wantEvs))
+			}
+			wantRecOut, _ := event.Record(wantEvs[0])
+			if got, want := splitUSD, wantRecOut.CostUSD; got < want-1e-9 || got > want+1e-9 {
+				t.Errorf("split USD = %v, want the whole call's own price %v (under-booked by %v)", got, want, want-got)
+			}
+
+			// The listener figures must add up the same way.
+			if len(pings) != 1 || len(detached) != 1 {
+				t.Fatalf("pings=%d detached=%d, want 1 and 1", len(pings), len(detached))
+			}
+			wantMicros := pricing.MicrosOrZero(wantRecOut.CostUSD)
+			if got := pings[0].Figures.KeepAliveMicros + detached[0].Figures.PluginSpendMicros; got != wantMicros {
+				t.Errorf("ping+sweep micros = %d, want the whole call's %d", got, wantMicros)
+			}
+		})
 	}
 }
 

@@ -40,8 +40,12 @@ type PingInfo struct {
 	// Whole is p as the WHOLE call, when it differs from p: a keep-alive that carried a sweep
 	// question, whose answer context-guru's accrec.KeepAliveEntriesAs split out of the ping
 	// (context-guru#1844, cortex#2618). The outcome, zero-usage and PlausibleUsage gates below,
-	// and the facts putPing stores for the thread's next request, read Whole instead of p. nil
-	// means p already is the whole call: the ping behaves exactly as before this field existed.
+	// and the facts putPing stores for the thread's next request, read Whole instead of p. Whole
+	// is also where p's and each Extra op's PromptTokens come from when 0 or below (see Extra):
+	// the provider billed the WHOLE call's prompt size, above a long-context threshold included,
+	// so both parts of the split must be priced at it, not at their own smaller tokens
+	// (accountant.ModelCall.PromptTokens's own doc). nil means p already is the whole call: the
+	// ping behaves exactly as before this field existed.
 	Whole *accountant.Ping
 	// Extra is the ledger entries that came from the same call as p, beside the ping's own spend
 	// -- for example the sweep's own spend (context-guru's accrec.SweepOperator). Priced in the
@@ -49,7 +53,9 @@ type PingInfo struct {
 	// context-guru's own accrec.PingSavings does. Each op is recorded as its own cost event,
 	// Purpose event.PurposeDetachedSpend, on the ping's thread -- a reader sees it as its own
 	// operator beside the ping, never folded into the ping's cost. Each must carry a Call:
-	// ComputeStandalone prices a spend op only through it.
+	// ComputeStandalone prices a spend op only through it. Ping sets each Call's PromptTokens to
+	// Whole's prompt size when it is 0 or below, so a host (or a future context-guru) that
+	// already set it is left alone.
 	Extra []accountant.Operation
 }
 
@@ -143,9 +149,24 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 	if p.Host == "" {
 		p.Host = host
 	}
+	// wholePromptTokens is the WHOLE call's prompt size: the rate tier a provider billed p and
+	// every op in info.Extra at, because the two are parts of the one request it sent, not
+	// requests of their own (accountant.ModelCall.PromptTokens's own doc; cortex#2618,
+	// context-guru#1844). 0 or below on p or an extra op's Call means "not set yet" -- a host
+	// whose split already carries it (a future context-guru) is left alone.
+	wholePromptTokens := int64(whole.Usage.Input + whole.Usage.CacheRead + whole.Usage.CacheWrite)
+	if p.PromptTokens <= 0 {
+		p.PromptTokens = wholePromptTokens
+	}
 	for i := range info.Extra {
-		if info.Extra[i].Call != nil && info.Extra[i].Call.Host == "" {
+		if info.Extra[i].Call == nil {
+			continue
+		}
+		if info.Extra[i].Call.Host == "" {
 			info.Extra[i].Call.Host = host
+		}
+		if info.Extra[i].Call.PromptTokens <= 0 {
+			info.Extra[i].Call.PromptTokens = wholePromptTokens
 		}
 	}
 	ops, _ := pingOps(p, billing)
@@ -308,7 +329,10 @@ func (h *Host) recordPing(sessionID string, client *model.EventClient, host stri
 		CacheWrite1hTokens: p.Usage.CacheWrite1h,
 		OutputTokens:       p.Usage.Output,
 	}
-	settled := settle.SettleInput(settle.Input{Host: host, Inference: inf}, h.resolver)
+	// PromptTokens picks the rate tier at the WHOLE call's prompt size, not inf's own (reduced)
+	// tokens, when p carries one (PingInfo.Whole/.Extra's own doc; cortex#2618): the provider
+	// billed this ping as part of one bigger request, at that request's own long-context tier.
+	settled := settle.SettleInput(settle.Input{Host: host, Inference: inf, PromptTokens: p.PromptTokens}, h.resolver)
 	rec := settle.NewRecord(settled, nil)
 	rec.Purpose = PingPurpose
 	rec.Basis = BasisOf(mode)
@@ -375,8 +399,16 @@ func (h *Host) recordPingExtras(sessionID string, client *model.EventClient, thr
 	h.mu.Unlock()
 	fns := h.detachedListenersSnapshot()
 	basis := BasisOf(mode)
-	spend := func(c *accountant.ModelCall, at string) (float64, bool, string) {
-		return CallUSDCurrency(h.resolver, c, at)
+	// Priced at c.PromptTokens, the WHOLE call's prompt size Host.Ping set on each op's Call,
+	// rather than CallUSDCurrency's own callPromptTotal(c) -- unlike bookDetached's spend, whose
+	// call really is its own request (CallUSD's own doc), a ping's extra op is part of the
+	// ping's one provider call and must take that call's own long-context tier (cortex#2618).
+	spend := func(c *accountant.ModelCall, host string) (float64, bool, string) {
+		total := callPromptTotal(c)
+		if c.PromptTokens > 0 {
+			total = int(c.PromptTokens)
+		}
+		return CallUSDCurrencyAt(h.resolver, c, host, total)
 	}
 	for i, op := range extraOps {
 		if op.Call == nil {
