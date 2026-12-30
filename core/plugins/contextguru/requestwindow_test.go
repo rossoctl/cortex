@@ -110,7 +110,7 @@ func TestOnRequestStashesTheAssumedPointOfClaudeCode(t *testing.T) {
 
 	t.Run("hosted: built-in window, assumed point", func(t *testing.T) {
 		got := stashed(t, configuredInstall(t, false))
-		if got != (accounting.RequestWindow{Window: 0, CompactionPoint: 367_000}) {
+		if got != (accounting.RequestWindow{Window: 0, CompactionPoint: 367_000, ModelWindow: 1_000_000, Exact: false}) {
 			t.Errorf("stashed %+v, want Window 0 and CompactionPoint 367000 (claude_assumed)", got)
 		}
 	})
@@ -125,7 +125,7 @@ func TestOnRequestStashesTheAssumedPointOfClaudeCode(t *testing.T) {
 	t.Run("an operator window makes the window exact: the figures are the old ones", func(t *testing.T) {
 		p := configured(t, `{`+offline+`, "windows": {"claude-sonnet-5": 1000000}}}`)
 		got := stashed(t, p)
-		if got != (accounting.RequestWindow{Window: 1_000_000, CompactionPoint: 367_000}) {
+		if got != (accounting.RequestWindow{Window: 1_000_000, CompactionPoint: 367_000, ModelWindow: 1_000_000, Exact: true}) {
 			t.Errorf("stashed %+v, want the exact 1M window and 367000, as the old copy also sent", got)
 		}
 	})

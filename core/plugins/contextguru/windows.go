@@ -145,14 +145,21 @@ func (p *ContextGuru) compactionPointFor(ctx context.Context, pctx *pipeline.Con
 	return cp.Tokens(window), string(cp.Source), cp
 }
 
-// requestWindowFor is what the accountant gets as RequestMeta.Window and CompactionPoint. The rule is
-// the library's accrec.ClientLimits, the one the context-guru proxy uses: only an exact window passes,
-// an absolute point always passes, a fractional point passes only with an exact window, and a point at
-// or past the window is dropped. core/accounting cannot import context-guru (boundary_test.go), so it
-// takes the two numbers as they are.
+// requestWindowFor is what the accountant gets as RequestMeta.Window and CompactionPoint, plus the
+// raw window and its exactness for the accountant.request event (model.context_window/
+// .context_window_exact, §6.3, rossoctl/cortex#2631 part 1). The pricing rule is the library's
+// accrec.ClientLimits, the one the context-guru proxy uses: only an exact window passes, an
+// absolute point always passes, a fractional point passes only with an exact window, and a point
+// at or past the window is dropped. ModelWindow/Exact carry window/exact UNCHANGED beside that --
+// Window is 0 whenever exact is false (ClientLimits' own pricing-only zeroing), but the event
+// attribute wants the raw figure even then. core/accounting cannot import context-guru
+// (boundary_test.go), so it takes the numbers as they are.
 func requestWindowFor(window int, exact bool, cp compactionpoint.Point) accounting.RequestWindow {
 	w, point := accrec.ClientLimits(window, exact, cp)
-	return accounting.RequestWindow{Window: w, CompactionPoint: point}
+	return accounting.RequestWindow{
+		Window: w, CompactionPoint: point,
+		ModelWindow: window, Exact: exact,
+	}
 }
 
 // compactionSource is the library's CompactionSource for this request: the operator's window

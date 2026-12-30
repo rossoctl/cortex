@@ -67,6 +67,15 @@ type RequestWindow struct {
 	// CompactionPoint is where the client's own compaction acts, in provider-billed tokens; 0 when
 	// the host does not know it.
 	CompactionPoint int
+	// ModelWindow is the model's context window in tokens as the host's own resolver answered it,
+	// exact or not -- unlike Window, which accrec.ClientLimits already zeroed whenever Exact is
+	// false (that rule is for pricing; a §6.3 model.context_window event attribute wants the raw
+	// figure instead, accrec.ClientLimits' own zeroing is pricing-only). 0 when the host's resolver
+	// had no answer at all (rossoctl/cortex#2631 part 1).
+	ModelWindow int
+	// Exact says ModelWindow came from the model catalogue (a fixed table or the LiteLLM map), not
+	// the engine's built-in guess table. model.context_window_exact (§6.3) mirrors it verbatim.
+	Exact bool
 }
 
 // SetRequestWindow stashes a host's window facts on pctx for RequestEnd to read. A host that

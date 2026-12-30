@@ -59,12 +59,16 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	host := hostFacts(pctx, inf, time.Now())
 	host.Identity.ThreadTurn = &facts.ThreadTurn
 	host.Plugins = pluginFacts(pctx)
+	meta := facts.Meta
+	if inf != nil && inf.Effort != "" {
+		meta.Params = withEffort(meta.Params, inf.Effort)
+	}
 	host.StructureIn = events.StructureFacts{
 		Shape: messageShapeFacts(pctx.ClientBody(), host.Route.Dialect),
 	}
 	clientBody, clientBP := clientBodyFacts(pctx.ClientBody())
 	req := events.Request{
-		Meta:      facts.Meta,
+		Meta:      meta,
 		Thread:    facts.Thread,
 		Client:    clientBody,
 		ClientBP:  clientBP,
@@ -152,6 +156,21 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	p.events.Request(req)
 }
 
+// withEffort gives the event's own copy of params, with "effort" set to effort: a clone, never a
+// write into params itself. params is facts.Meta.Params, the SAME map Compute's own RequestMeta
+// (p.meta, core/accounting/host.go) carries -- req.Meta is a struct copy of facts.Meta, but Params
+// is a map, a reference type, so without this clone a write through req.Meta.Params would mutate
+// the accountant's own state out from under it. effort is never "" here: the caller only calls this
+// when inf.Effort is non-empty.
+func withEffort(params map[string]string, effort string) map[string]string {
+	out := make(map[string]string, len(params)+1)
+	for k, v := range params {
+		out[k] = v
+	}
+	out["effort"] = effort
+	return out
+}
+
 // costRefused is cost.refused (§6.7): the host refused a cost figure, named by Cortex's own
 // settle.Settled -- RejectedReason (event.RejectedImplausible, event.RejectedImplausibleUsage) for
 // a figure declined outright, or Incomplete for one kept but disclosed as not exact (settle.go's own
@@ -179,10 +198,12 @@ func costRefused(settled settle.Settled) string {
 // resp.error.*. now is the end point: the response has ended when OnFinish runs.
 //
 // Route.Provider is filled by routeHostFields, from the post-redirect upstream host; see its own
-// doc comment. Route.ClientVersion stays absent: see routeHostFields. Identity's tenant and project
-// stay absent too, as before.
+// doc comment. ClientVersion (from agent.Identify) and the identity fields user_hash and
+// provider_request_hash (userHashFor, providerRequestHashFor) are filled here. Identity's tenant
+// and project stay absent too, as before.
 func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.Time) events.HostFacts {
-	route := events.RouteInput{ClientName: clientNameFor(agent.Identify(pctx.Headers).Name)}
+	cl := agent.Identify(pctx.Headers)
+	route := events.RouteInput{ClientName: clientNameFor(cl.Name), ClientVersion: cl.Version}
 	resp := events.ResponseInput{Status: pctx.StatusCode, Failure: failureOf(pctx)}
 	if inf != nil {
 		route.ModelRequested = inf.RequestedModel
@@ -192,6 +213,8 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 		resp.StopReason = inf.FinishReason
 	}
 	host := events.BuildHostFacts(route, resp, timingPoints(pctx, now))
+	host.Identity.UserHash = userHashFor(pctx)
+	host.Identity.ProviderRequestHash = providerRequestHashFor(pctx)
 	routeHostFields(&host.Route, pctx, inf)
 	if ms, ok := accounting.CGEngineDurationMS(pctx); ok {
 		host.Timing.CGEngineMS = &ms
@@ -200,12 +223,42 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 	return host
 }
 
+// userHashFor is user_hash (§6.2, H): pctx.Identity.Subject(), the subject the auth plugin
+// established for this request. "" (absent, §7 E4) when the request carries no Identity -- no
+// auth plugin ran, or the listener never set one -- or when Subject() itself answers "". The
+// module hashes the value (IdentityFacts.UserHash's own doc comment); this call site never does.
+func userHashFor(pctx *pipeline.Context) string {
+	if pctx == nil || pctx.Identity == nil {
+		return ""
+	}
+	return pctx.Identity.Subject()
+}
+
+// providerRequestHashFor is provider_request_hash (§6.2, H): the provider's own request-id
+// response header, checked in order -- "request-id" (Anthropic), "x-request-id" (OpenAI),
+// "x-amzn-requestid" (Bedrock) -- the first one present wins. "" (absent) when the request never
+// got a response (pctx.ResponseHeaders nil or empty) or the response carried none of the three.
+// This is the PROVIDER's response header, never the client's own X-Request-Id REQUEST header --
+// those name two different requests. The module hashes the value
+// (IdentityFacts.ProviderRequestHash's own doc comment); this call site never does.
+func providerRequestHashFor(pctx *pipeline.Context) string {
+	if pctx == nil {
+		return ""
+	}
+	for _, h := range []string{"request-id", "x-request-id", "x-amzn-requestid"} {
+		if v := pctx.ResponseHeaders.Get(h); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // routeHostFields adds the §6.3 fields that this call site has cheaply and the shared builder does
 // not set: the stream/max_tokens/temperature/top_p/tool_choice params the parser already read off
 // the request, whether a plugin redirected the request to another host, that host's hash, the wire
-// dialect of the request path, and Provider (below). ClientVersion, ContextWindow, ThinkingMode/
-// Budget and Retry are not derived here — no cheap, reliable source for them exists at this call
-// site — so they stay at their zero value (absent, §7 E4).
+// dialect of the request path, Provider (below), and model.context_window/.context_window_exact
+// (below). ThinkingMode/Budget and Retry are not derived here — no cheap, reliable source for them
+// exists at this call site — so they stay at their zero value (absent, §7 E4).
 //
 // Provider is NOT the same question as Dialect: a gateway can front several providers over one wire
 // dialect (facts.Classify's own doc comment), so the dialect alone never says which provider
@@ -217,6 +270,17 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 func routeHostFields(rf *events.RouteFacts, pctx *pipeline.Context, inf *model.InferenceExtension) {
 	if format, ok := wire.FormatOf(pctx.Path); ok {
 		rf.Dialect = dialectFor(format)
+	}
+	// model.context_window/.context_window_exact come from the context-guru plugin's own window
+	// stash (accounting.SetRequestWindow, core/plugins/contextguru/plugin.go), read back here by
+	// accounting.RequestWindowOf. Absent when no context-guru hook ran on this request (ok false),
+	// or when it ran but the window itself is unknown (ModelWindow 0, the resolver's own "no exact
+	// or inexact answer" case) — never a fabricated 0.
+	if w, ok := accounting.RequestWindowOf(pctx); ok && w.ModelWindow > 0 {
+		window := w.ModelWindow
+		exact := w.Exact
+		rf.ContextWindow = &window
+		rf.ContextWindowExact = &exact
 	}
 	if inf == nil {
 		return
