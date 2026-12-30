@@ -13,8 +13,9 @@
 #   Made-with: <tool>                    ->  Assisted-By: <tool>
 #
 # The hook recognizes a trailer by its address, not by its name. A person called
-# Claude keeps their Co-authored-by line. Every line that the hook does not
-# rewrite stays as it is.
+# Claude keeps their Co-authored-by line. It rewrites only the lines that git
+# itself reads as trailers, so a Co-authored-by line quoted in the body stays
+# text. Every line that the hook does not rewrite stays as it is.
 #
 # The new lines go into the message's trailer block through
 # `git interpret-trailers`, so `Signed-off-by` stays a trailer, and the hook does
@@ -25,11 +26,18 @@
 set -euo pipefail
 
 msg="$1"
-kept=$(mktemp)
-adds=$(mktemp)
-trap 'rm -f "$kept" "$adds"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-awk -v adds="$adds" '
+# trailers: git interpret-trailers, with the settings that the hook depends on
+# fixed, so that a contributor's own trailer.* config cannot change them.
+# --no-divider: a "---" line in the body is text, not the start of a patch.
+trailers() { git -c trailer.separators=: interpret-trailers --no-divider "$@"; }
+
+# The trailers that git reads in the message. Only these lines are rewritten.
+trailers --parse "$msg" >"$tmp/trailers"
+
+awk -v adds="$tmp/adds" '
   # is_ai: the address (lower case) is one that an AI tool writes in its trailer.
   function is_ai(a) {
     return a == "noreply@anthropic.com" ||                                 # Claude Code
@@ -41,10 +49,17 @@ awk -v adds="$adds" '
       a == "gemini-code-assist@google.com" ||                              # Gemini CLI
       a ~ /^[0-9]+\+gemini-code-assist\[bot\]@users\.noreply\.github\.com$/ # Gemini Code Assist
   }
+  function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
   # value: the text after the first colon, with the spaces around it removed.
-  function value(s) { sub(/^[^:]*:[ \t]*/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+  function value(s) { return trim(substr(s, index(s, ":") + 1)) }
+  # key: a trailer line as "key:value", with the key in lower case, so that a line
+  # of the message can be compared with the line that git printed for it.
+  function key(s) { return tolower(trim(substr(s, 1, index(s, ":") - 1))) ":" value(s) }
+  FILENAME == ARGV[1] { trailer[key($0)] = 1; next }
   {
     low = tolower($0)
+    k = key($0)
+    if (!(k in trailer)) { print; next }
     if (low ~ /^co-authored-by:/ && match(low, /<[^>]*>/)) {
       addr = substr(low, RSTART + 1, RLENGTH - 2)
       if (is_ai(addr)) {
@@ -56,20 +71,22 @@ awk -v adds="$adds" '
       }
     } else if (low ~ /^made-with:/) {
       v = value($0)
-      if (v != "") print "Assisted-By: " v > adds
-      next
+      if (v != "") {
+        print "Assisted-By: " v > adds
+        next
+      }
     }
     print
   }
-' "$msg" >"$kept"
+' "$tmp/trailers" "$msg" >"$tmp/kept"
 
 # Nothing to rewrite: leave the message byte for byte as it was.
-[ -s "$adds" ] || exit 0
+[ -s "$tmp/adds" ] || exit 0
 
 # Remove the blank lines that a deleted trailer leaves at the end.
-awk '/^[[:space:]]*$/ { buf = buf $0 ORS; next } { printf "%s", buf; buf = ""; print }' "$kept" >"$msg"
+awk '/^[[:space:]]*$/ { buf = buf $0 ORS; next } { printf "%s", buf; buf = ""; print }' "$tmp/kept" >"$msg"
 
 while IFS= read -r line; do
-  git interpret-trailers --in-place --where end --if-exists addIfDifferent \
+  trailers --in-place --where end --if-exists addIfDifferent --if-missing add \
     --trailer "$line" "$msg"
-done <"$adds"
+done <"$tmp/adds"

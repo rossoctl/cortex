@@ -25,17 +25,38 @@ bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s: %s\n' "$1" "$2"; }
 
 CLAUDE_LINE='Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>'
 
-# run <trailer lines...>: write a message that ends with the given trailer lines,
-# run the hook on it, and leave its path in MSG and its trailers in TRAILERS.
-run() {
+# hook <file>: run the hook on a message file. When CFG is set to key=value, the
+# hook's git commands see that setting, as if it were in the contributor's config.
+CFG=
+hook() {
+	if [ -n "${CFG}" ]; then
+		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="${CFG%%=*}" GIT_CONFIG_VALUE_0="${CFG#*=}" \
+			bash "${HOOK}" "$1"
+	else
+		bash "${HOOK}" "$1"
+	fi
+}
+
+# message <text>: write a whole message (printf %b escapes), run the hook on it, and
+# leave its path in MSG and its trailers in TRAILERS.
+message() {
 	N=$((N + 1))
 	MSG="${TMP}/msg${N}"
-	{
-		printf 'fix: Change a thing\n\nWhy the thing changed.\n\n'
-		for line in "$@"; do printf '%s\n' "$line"; done
-	} >"${MSG}"
-	bash "${HOOK}" "${MSG}"
-	TRAILERS=$(git interpret-trailers --parse <"${MSG}")
+	printf '%b' "$1" >"${MSG}"
+	hook "${MSG}"
+	TRAILERS=$(git interpret-trailers --parse --no-divider <"${MSG}")
+}
+
+# run <trailer lines...>: the same, for a message that ends with these trailer lines.
+run() {
+	text='fix: Change a thing\n\nWhy the thing changed.\n\n'
+	for line in "$@"; do text="${text}${line}\n"; done
+	message "${text}"
+}
+
+# keeps <case> <line>: the message has exactly this line, as a trailer or not.
+keeps() {
+	if grep -Fxq -- "$2" "${MSG}"; then ok "$1"; else bad "$1" "no line '$2' in the message"; fi
 }
 
 # has <case> <line>: the trailers include exactly this line.
@@ -97,6 +118,26 @@ has "sign-off: still a trailer" 'Signed-off-by: Dev <dev@example.com>'
 has "sign-off: Assisted-By beside it" "${CLAUDE_LINE}"
 run "${CLAUDE_LINE}" 'Co-Authored-By: Claude <noreply@anthropic.com>'
 count "existing line: not added twice" "${CLAUDE_LINE}" 1
+message 'fix: Change a thing\n\nIntro.\n\n---\n\nMore body.\n\nCo-authored-by: Cursor <cursoragent@cursor.com>\nSigned-off-by: Dev <dev@example.com>\n'
+has "--- in the body: Cursor's line in the last block" 'Assisted-By: Cursor <cursoragent@cursor.com>'
+has "--- in the body: sign-off still a trailer" 'Signed-off-by: Dev <dev@example.com>'
+message 'docs: Explain the hook\n\nThe hook turns a line like this one:\nCo-authored-by: Codex <noreply@openai.com>\ninto an Assisted-By line.\n\nSigned-off-by: Dev <dev@example.com>\n'
+keeps "quoted in the body: the line stays" 'Co-authored-by: Codex <noreply@openai.com>'
+lacks "quoted in the body: no Assisted-By added" '^assisted-by:'
+run 'Made-with:' 'Co-Authored-By: Claude <noreply@anthropic.com>'
+# git writes an empty trailer back as "Made-with: ", with a space after the colon.
+if grep -Eq '^Made-with: ?$' "${MSG}"; then ok "empty Made-with: the line stays"; else
+	bad "empty Made-with: the line stays" "no Made-with line in the message"
+fi
+
+echo "The contributor's trailer config"
+CFG=trailer.ifMissing=doNothing
+run 'Co-Authored-By: Claude <noreply@anthropic.com>'
+has "trailer.ifMissing=doNothing: the line is still added" "${CLAUDE_LINE}"
+CFG='trailer.separators=='
+run 'Co-Authored-By: Claude <noreply@anthropic.com>'
+keeps "trailer.separators=\"=\": the line still has a colon" "${CLAUDE_LINE}"
+CFG=
 
 echo "Nothing to rewrite"
 N=$((N + 1))
