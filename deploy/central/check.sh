@@ -75,6 +75,10 @@ elif [ -f "$events/kustomization.yaml" ] && grep -q '^\s*- https://github.com/ro
   if curl -fsSL "https://raw.githubusercontent.com/rossoctl/context-guru/$ref/deploy/events-collector/otel-collector.yml" -o "$evcfg"; then
     echo placeholder > "$tokens/events.txt"
     chmod 0644 "$tokens/events.txt"
+    # The collector image runs as a non-root user (uid 10001); mktemp's default modes (0600 for
+    # evcfg, 0700 for evqueue) block that user from reading/writing them, so loosen both.
+    chmod 0644 "$evcfg"
+    chmod 0777 "$evqueue"
     # #1856's file_storage/events_queue extension insists its directory already exists; the real
     # Deployment gives it the queue PVC (otel-collector/pvc.yaml) -- here, just an empty scratch
     # dir, enough for `validate` to check the config, not to run the pipeline.
