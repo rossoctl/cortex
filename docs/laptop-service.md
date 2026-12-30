@@ -894,7 +894,10 @@ refuses the whole save until the restart.
 What is sent: the `llm.savings.*` counters (tokens saved and added by tier and component, their
 dollar value, cache effects, request and check counts), and `llm.savings.withheld` (the requests
 whose savings the ledger did not book, by `reason`); `llm.inference.tokens` / `cost_usd` /
-`estimated_cost_usd`, `llm.keepalive.pings` / `cost_usd` / `estimated_cost_usd` and
+`estimated_cost_usd`, `llm.keepalive.pings` / `cost_usd` / `estimated_cost_usd`,
+`llm.plugin.tokens` / `cost_usd` / `estimated_cost_usd` (a host's own context operator's model
+call, for example a keep-alive's sweep question split out of the ping — never the agent's own
+calls, which stay in `llm.inference.*` — labelled `operator` beside the model) and
 `llm.cache.misses` / `miss_cost_usd` and `llm.cache.ttl_downgrades` (requests that asked for the 1h cache tier
 and were billed at 5m), each labelled with the model; the transport-level
 `llm.inference.requests` / `duration_seconds` / `ttfb_seconds` / `added_seconds` /

@@ -90,6 +90,13 @@ groups:
       # (accountant: a ping kept an entry alive, so a write became a read). Its value is the
       # difference, not `saved` alone: counting only `saved` would overstate the value by the cost
       # of the reads. The rescue value is an effect of the savings counter, not a counter of its own.
+      #
+      # llm_keepalive_cost_usd_total is the ping's own cost alone (rossoctl/cortex#2618): a keep-
+      # alive whose call also carried a context operator's own question (a sweep) has that
+      # question's own share in llm_plugin_cost_usd_total, labelled by `operator`, not here -- see
+      # the Cache dashboard's "Plugin spend by operator" panel. This rule stays on the ping's own
+      # cost on purpose: it answers "do the PINGS pay for themselves", and a sweep question is the
+      # operator's own spend, not the keeper's.
       - record: proxy:llm_keepalive_net_usd:rate1h
         expr: |
           (

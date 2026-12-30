@@ -318,3 +318,119 @@ func TestPing_NoSweepIsUnchanged(t *testing.T) {
 		t.Errorf("Purpose = %q (present %v), want %q", r.Purpose, ok, PingPurpose)
 	}
 }
+
+// TestPing_SweepSplitKeepaliveMetricMatchesLedger: when a ping carries a sweep question,
+// llm.keepalive.cost_usd must equal the reduced ping ALONE -- the ledger's own keepAliveMicros --
+// never the whole call (a PR #2622 review finding: the metric still got whole.Usage, so it booked
+// the sweep's answer into llm.keepalive.cost_usd while the ledger kept it apart). The sweep's own
+// part must still reach a Tier 1 counter somewhere, so the two pushed figures together still add
+// up to the whole call: llm.plugin.cost_usd is where it goes, labelled operator=the sweep's own
+// operator string -- llm.inference.* stays the agent's own calls only, and must get nothing from
+// a ping (PR #2629).
+//
+// Uses the #2622 numbers (whole call CacheRead 199,700 + Input 600 + Output 300,
+// pricing.Bundled(), BillingAPI) and N=1,800 as a second case that never nears the long-context
+// threshold. Mutation-check: give observePing whole.Usage/whole.Output in place of
+// p.Usage.Usage/p.Usage.Output (ping.go's old call) and this test fails both assertions below.
+func TestPing_SweepSplitKeepaliveMetricMatchesLedger(t *testing.T) {
+	for _, n := range []int{1800, 199_700} {
+		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
+			mp, rd := manual(t)
+			rates := bundledRates(t)
+			rec := &fakeRecorder{}
+			h := New(Options{Resolver: rates, Sink: NewSink(mp, rates), CostRecorders: []session.Recorder{rec}})
+			t.Cleanup(func() { _ = h.Close() })
+			h.setThreadBilling("s1", "main", accountant.BillingAPI)
+
+			whole, ping, sweep := sweepWholeN(n), sweepPingN(n), sweepExtraOp("api.anthropic.com")
+			info := okInfo()
+			info.Whole, info.Extra = &whole, []accountant.Operation{sweep}
+			if _, ok := h.Ping("s1", nil, "api.anthropic.com", ping, info); !ok {
+				t.Fatal("ping refused")
+			}
+			h.observing.Wait()
+
+			// The ledger's own keepAliveMicros, straight from the ping event this split books
+			// (PingPurpose).
+			_, evs := rec.got()
+			var ledgerPingUSD float64
+			var sawPing bool
+			for _, e := range evs {
+				r, ok := event.Record(e)
+				if !ok {
+					t.Fatalf("event %+v has no cost record", e)
+				}
+				if r.Purpose == PingPurpose {
+					sawPing, ledgerPingUSD = true, r.CostUSD
+				}
+			}
+			if !sawPing {
+				t.Fatal("no ping event recorded")
+			}
+
+			keepaliveUSD := sum(t, rd, "llm.keepalive.cost_usd", nil)
+			if !micro(keepaliveUSD, ledgerPingUSD) {
+				t.Errorf("llm.keepalive.cost_usd = %v, want the ledger's own ping cost %v", keepaliveUSD, ledgerPingUSD)
+			}
+
+			// llm.inference.* is the agent's own calls only: a ping, split or not, must add
+			// nothing to it.
+			if got := sum(t, rd, "llm.inference.cost_usd", nil); got != 0 {
+				t.Errorf("llm.inference.cost_usd = %v, want 0 (a ping is not the agent's own call)", got)
+			}
+
+			// The sweep's own part, under its own operator label.
+			pluginUSD := sum(t, rd, "llm.plugin.cost_usd", map[string]string{"operator": sweepOperator})
+			if pluginUSD <= 0 {
+				t.Errorf("llm.plugin.cost_usd{operator=%q} = %v, want > 0", sweepOperator, pluginUSD)
+			}
+
+			// The whole call, priced as one plain ping with no split, at the same rates --
+			// what the two pushed Tier 1 figures (keep-alive + sweep, in llm.plugin.*) must add
+			// up to.
+			wantRec := &fakeRecorder{}
+			h2 := New(Options{Resolver: rates, CostRecorders: []session.Recorder{wantRec}})
+			t.Cleanup(func() { _ = h2.Close() })
+			h2.setThreadBilling("s2", "main", accountant.BillingAPI)
+			if _, ok := h2.Ping("s2", nil, "api.anthropic.com", whole, okInfo()); !ok {
+				t.Fatal("whole-call ping refused")
+			}
+			_, wantEvs := wantRec.got()
+			wantRecOut, _ := event.Record(wantEvs[0])
+
+			if got, want := keepaliveUSD+pluginUSD, wantRecOut.CostUSD; !micro(got, want) {
+				t.Errorf("keepalive + plugin = %v, want the whole call's own price %v", got, want)
+			}
+		})
+	}
+}
+
+// TestPing_NoSweepKeepaliveMetricIsUnchanged: a plain ping with no sweep (PingInfo.Whole and
+// .Extra both unset) must still push exactly what it did before this split existed: the whole
+// call (which, with no split, IS the reduced ping) into llm.keepalive.cost_usd, and nothing into
+// llm.inference.cost_usd or llm.plugin.cost_usd -- there is no context operator's call to label.
+func TestPing_NoSweepKeepaliveMetricIsUnchanged(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	t.Cleanup(func() { _ = h.Close() })
+	h.setThreadBilling("s1", "main", accountant.BillingAPI)
+
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", testPing(), okInfo()); !ok {
+		t.Fatal("ping refused")
+	}
+	h.observing.Wait()
+
+	if got := sum(t, rd, "llm.inference.cost_usd", nil); got != 0 {
+		t.Errorf("llm.inference.cost_usd = %v, want 0 (no sweep)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.cost_usd", nil); got != 0 {
+		t.Errorf("llm.plugin.cost_usd = %v, want 0 (no sweep, no operator call to report)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", nil); got != 0 {
+		t.Errorf("llm.plugin.tokens = %v, want 0 (no sweep)", got)
+	}
+	if got := sum(t, rd, "llm.keepalive.cost_usd", nil); got <= 0 {
+		t.Errorf("llm.keepalive.cost_usd = %v, want > 0 (the whole ping, as before the split)", got)
+	}
+}
