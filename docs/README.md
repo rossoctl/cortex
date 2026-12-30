@@ -18,7 +18,7 @@ holds the repo-level pieces; this file is the index.
 
 | If you want to… | Read |
 |---|---|
-| Change inference servers: ete-int, ete-ext, Bob or a local model | [`inference-servers.md`](inference-servers.md) |
+| Change inference servers: a LiteLLM gateway, Bob or a local model | [`inference-servers.md`](inference-servers.md) |
 | Send each terminal to the server that its API key selects | [Choosing a server by the key](inference-router-plugin.md#choosing-a-server-by-the-key-a-request-sends) |
 | Use a server whose protocol Cortex cannot translate to | [`translation-server.md`](translation-server.md) |
 | Change Cortex with a small Python or shell script | [`script-plugin.md`](script-plugin.md) |
