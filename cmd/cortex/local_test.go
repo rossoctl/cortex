@@ -785,7 +785,7 @@ func TestBuiltinConfig_PushesToTheCentralCollector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	const central = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
+	central := config.MetricsPushURL
 	if c.MetricsPush == nil || !c.MetricsPush.IsEnabled() || c.MetricsPush.URL != central {
 		t.Fatalf("metrics_push = %+v, want enabled with url %s", c.MetricsPush, central)
 	}

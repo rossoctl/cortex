@@ -276,7 +276,7 @@ func TestCharacterize_ServiceInstall_Declined(t *testing.T) {
 // wantMigratedStdout is what the context-guru, metrics push and events migrations
 // print for the scene's config: a parser and no context operator, no metrics_push
 // and no events.
-const wantMigratedStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-context-guru):\n" +
+var wantMigratedStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-context-guru):\n" +
 	"  + pipeline.outbound.plugins: context-guru (preset xhigh)\n" +
 	"  " + contextGuruOnLine + "\n" +
 	"  The running proxy needs a restart to start accounting for it.\n" +
@@ -293,19 +293,18 @@ const wantMigratedStdout = "Updated $HOME/.cortex/config.yaml (previous kept as 
 
 // wantFreshStdout and wantFreshStderr are captured from serviceInstall as it was before
 // the split. To recapture, set both to "" and copy the values the test then prints.
-const (
-	wantFreshStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
-		"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
-		"  + transparent_proxy_addr: 127.0.0.1:47603   (was defaulting to :8082 — every interface)\n" +
-		"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-pricing):\n" +
-		"  + pricing.endpoints: api.us-east.bob.ibm.com at 2 Bobcoins per million tokens   (was: unpriced)\n" +
-		"  A running proxy reloads pricing from the file; this needs no restart.\n" +
-		wantMigratedStdout +
-		"Running as a <supervisor>, healthy.\n" +
-		"  Captured session history is cleared: the store is in memory, so any\n" +
-		"  timeline you were reading in cortex starts over.\n"
-	wantFreshStderr = ""
-)
+var wantFreshStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
+	"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
+	"  + transparent_proxy_addr: 127.0.0.1:47603   (was defaulting to :8082 — every interface)\n" +
+	"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-pricing):\n" +
+	"  + pricing.endpoints: api.us-east.bob.ibm.com at 2 Bobcoins per million tokens   (was: unpriced)\n" +
+	"  A running proxy reloads pricing from the file; this needs no restart.\n" +
+	wantMigratedStdout +
+	"Running as a <supervisor>, healthy.\n" +
+	"  Captured session history is cleared: the store is in memory, so any\n" +
+	"  timeline you were reading in cortex starts over.\n"
+
+const wantFreshStderr = ""
 
 // wantAlreadyCurrentStdout is a re-run's output when nothing needs to change.
 const wantAlreadyCurrentStdout = "Already current: cortex is running under <supervisor> and healthy.\n" +
@@ -392,26 +391,25 @@ func TestCharacterize_ServiceUninstall_AfterStop(t *testing.T) {
 
 // wantAcceptStdout and wantAcceptStderr are captured the same way as wantFreshStdout
 // and wantFreshStderr above.
-const (
-	wantAcceptStdout = "This will install a <supervisor> that runs:\n" +
-		"  $HOME/bin/cortex --config $HOME/.cortex/config.yaml\n\n" +
-		"It restarts on failure and starts at login, so Claude Code and OpenCode keep\n" +
-		"working after a crash or a reboot. Unit file: $HOME/unit\n\n" +
-		"Undo with: cortex service uninstall\n\n" +
-		"Apply? [y/N] " +
-		"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
-		"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
-		"  + transparent_proxy_addr: 127.0.0.1:47603   (was defaulting to :8082 — every interface)\n" +
-		"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-pricing):\n" +
-		"  + pricing.endpoints: api.us-east.bob.ibm.com at 2 Bobcoins per million tokens   (was: unpriced)\n" +
-		"  A running proxy reloads pricing from the file; this needs no restart.\n" +
-		wantMigratedStdout +
-		"Wrote $HOME/unit\n" +
-		"Running as a <supervisor>, healthy.\n" +
-		"  Captured session history is cleared: the store is in memory, so any\n" +
-		"  timeline you were reading in cortex starts over.\n"
-	wantAcceptStderr = ""
-)
+var wantAcceptStdout = "This will install a <supervisor> that runs:\n" +
+	"  $HOME/bin/cortex --config $HOME/.cortex/config.yaml\n\n" +
+	"It restarts on failure and starts at login, so Claude Code and OpenCode keep\n" +
+	"working after a crash or a reboot. Unit file: $HOME/unit\n\n" +
+	"Undo with: cortex service uninstall\n\n" +
+	"Apply? [y/N] " +
+	"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
+	"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
+	"  + transparent_proxy_addr: 127.0.0.1:47603   (was defaulting to :8082 — every interface)\n" +
+	"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-pricing):\n" +
+	"  + pricing.endpoints: api.us-east.bob.ibm.com at 2 Bobcoins per million tokens   (was: unpriced)\n" +
+	"  A running proxy reloads pricing from the file; this needs no restart.\n" +
+	wantMigratedStdout +
+	"Wrote $HOME/unit\n" +
+	"Running as a <supervisor>, healthy.\n" +
+	"  Captured session history is cleared: the store is in memory, so any\n" +
+	"  timeline you were reading in cortex starts over.\n"
+
+const wantAcceptStderr = ""
 
 // Answering yes at the prompt, rather than passing --yes. For install this is the only
 // path that prints "Wrote <unit>".
@@ -455,17 +453,16 @@ func TestCharacterize_ServiceInteractiveAccept(t *testing.T) {
 
 // wantNothingServingStdout and wantNothingServingStderr are captured the same way as
 // wantFreshStdout and wantFreshStderr above.
-const (
-	wantNothingServingStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
-		"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
-		"  + transparent_proxy_addr: 127.0.0.1:47603   (was defaulting to :8082 — every interface)\n" +
-		"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-pricing):\n" +
-		"  + pricing.endpoints: api.us-east.bob.ibm.com at 2 Bobcoins per million tokens   (was: unpriced)\n" +
-		"  A running proxy reloads pricing from the file; this needs no restart.\n" +
-		wantMigratedStdout +
-		"Running as a <supervisor>, healthy.\n"
-	wantNothingServingStderr = ""
-)
+var wantNothingServingStdout = "Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-migrate):\n" +
+	"  + bind_loopback_only: true   (was: wildcard binds for anything unpinned)\n" +
+	"  + transparent_proxy_addr: 127.0.0.1:47603   (was defaulting to :8082 — every interface)\n" +
+	"Updated $HOME/.cortex/config.yaml (previous kept as $HOME/.cortex/config.yaml.before-agentop-pricing):\n" +
+	"  + pricing.endpoints: api.us-east.bob.ibm.com at 2 Bobcoins per million tokens   (was: unpriced)\n" +
+	"  A running proxy reloads pricing from the file; this needs no restart.\n" +
+	wantMigratedStdout +
+	"Running as a <supervisor>, healthy.\n"
+
+const wantNothingServingStderr = ""
 
 // A first install with nothing answering beforehand, which is the realistic one. It
 // pins the branch where nothing was serving before the install, so the
