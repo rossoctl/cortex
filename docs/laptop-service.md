@@ -190,8 +190,10 @@ partway through the command, before it could tell you what was removed. So unins
 removes nothing, exits 1 and prints the command to run in a terminal when Claude Code,
 Codex or OpenCode runs it, each known by a variable it sets for the commands it runs, or
 when `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` or `https_proxy` names Cortex's proxy, as
-it does for every program started with `cortex exec`, Bob Shell and Pi among them. In a
-shell where you set one of those yourself, `unset` it first.
+it does for every program started with `cortex exec`, Bob Shell and Pi among them. That
+is the `listener.forward_proxy_addr` in `~/.cortex/config.yaml`, or the default
+`127.0.0.1:47600`, under any loopback name. In a shell where you set one of those
+variables yourself, `unset` it first.
 
 `--purge` also deletes `~/.cortex`: config, CA, logs, cost history, session history,
 the viewer's UI settings. It goes last, and only when every removal before it worked: after a failed

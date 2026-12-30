@@ -2518,15 +2518,71 @@ func TestUninstallRefusesUnderCortexsProxy(t *testing.T) {
 	uninstallChangedNothing(t, sc, before)
 }
 
-// A proxy that is not Cortex's says nothing about what runs uninstall, so it goes ahead.
-func TestUninstallGoesAheadUnderAnotherProxy(t *testing.T) {
-	sc := newUninstallScene(t)
-	sc.setUp(t)
-	for _, k := range execProxyVars {
-		t.Setenv(k, "http://proxy.corp.example:8080")
+// Cortex's proxy is compared by host and port, so it is recognised wherever the config
+// moved it, and under any loopback spelling. The default address counts too, for a config
+// that cannot be read and for a proxy started before the config moved it (#2652 review).
+func TestUninstallRefusesUnderCortexsProxyWhereverItIs(t *testing.T) {
+	for _, c := range []struct{ name, cfgAddr, cfgBody, proxy string }{
+		{name: "a moved port", cfgAddr: "127.0.0.1:48888", proxy: "http://127.0.0.1:48888"},
+		{name: "a moved port without a scheme", cfgAddr: "127.0.0.1:48888", proxy: "localhost:48888"},
+		{name: "IPv6 loopback", proxy: "http://[::1]:47600"},
+		{name: "a config moved since the proxy started", cfgAddr: "127.0.0.1:48888", proxy: "http://127.0.0.1:47600"},
+		{name: "a config that cannot be read", cfgBody: "listener: [\n", proxy: "http://127.0.0.1:47600"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sc := newUninstallScene(t)
+			sc.setUp(t)
+			cfg := filepath.Join(sc.home, ".cortex", "config.yaml")
+			if c.cfgAddr != "" {
+				moveForwardProxy(t, cfg, c.cfgAddr)
+			}
+			if c.cfgBody != "" {
+				writeHomeFile(t, cfg, c.cfgBody)
+			}
+			before := homeFiles(t, sc.home)
+			t.Setenv("https_proxy", c.proxy)
+			code, out := sc.uninstall(t, "--yes")
+			if want := "  This command runs with https_proxy=" + c.proxy + ", which is Cortex's proxy,\n"; code != 1 || !strings.Contains(out, want) {
+				t.Errorf("exit %d, want 1 and %q:\n%s", code, want, out)
+			}
+			uninstallChangedNothing(t, sc, before)
+		})
 	}
-	if code, out := sc.uninstall(t, "--yes"); code != 0 || !strings.Contains(out, "Uninstalled.") {
-		t.Errorf("exit %d, want 0 and Uninstalled.:\n%s", code, out)
+}
+
+// moveForwardProxy sets listener.forward_proxy_addr in the config at path to addr.
+func moveForwardProxy(t *testing.T, path, addr string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(`(?m)^(\s*forward_proxy_addr:).*$`)
+	if !line.Match(b) {
+		t.Fatalf("fixture: %s has no forward_proxy_addr:\n%s", path, b)
+	}
+	if err := os.WriteFile(path, line.ReplaceAll(b, []byte(`${1} "`+addr+`"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w, _, err := wantedFromConfig(path); err != nil || w[envProxy] != "http://"+addr {
+		t.Fatalf("fixture: the moved config yields %q (%v), want http://%s", w[envProxy], err, addr)
+	}
+}
+
+// A proxy that is not Cortex's says nothing about what runs uninstall, so it goes ahead:
+// another host, or a loopback port that only starts like Cortex's.
+func TestUninstallGoesAheadUnderAnotherProxy(t *testing.T) {
+	for _, proxy := range []string{"http://proxy.corp.example:8080", "http://127.0.0.1:4760", "http://localhost:476000"} {
+		t.Run(proxy, func(t *testing.T) {
+			sc := newUninstallScene(t)
+			sc.setUp(t)
+			for _, k := range execProxyVars {
+				t.Setenv(k, proxy)
+			}
+			if code, out := sc.uninstall(t, "--yes"); code != 0 || !strings.Contains(out, "Uninstalled.") {
+				t.Errorf("exit %d, want 0 and Uninstalled.:\n%s", code, out)
+			}
+		})
 	}
 }
 

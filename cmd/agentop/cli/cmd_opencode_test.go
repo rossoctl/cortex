@@ -1698,3 +1698,42 @@ func TestOpenCodeChange_FromInsideNamesTheFlagsItWasGiven(t *testing.T) {
 		t.Errorf("want %q in stderr:\n%s", want, errOut)
 	}
 }
+
+// A relative --config or --opencode is named absolute in that command, since the terminal
+// it is run in can be in another directory (#2652 review).
+func TestOpenCodeChange_FromInsideNamesRelativeFlagsAbsolute(t *testing.T) {
+	f := &openCodeCLI{running: true}
+	home := stubOpenCodeCLI(t, f)
+	cfg := filepath.Join(home, "my cortex.yaml")
+	if err := os.WriteFile(cfg, []byte(cortexCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	rel, err := filepath.Rel(home, fakeOpenCodePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
+	var out, errb bytes.Buffer
+	if code := runOpenCode([]string{"enable", "--yes", "--config", "my cortex.yaml", "--opencode", rel}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d, want 1:\n%s%s", code, out.String(), errb.String())
+	}
+	if want := "    cortex configure opencode enable --config " + shellQuote(cfg) + " --opencode " + fakeOpenCodePath + "\n"; !strings.Contains(errb.String(), want) {
+		t.Errorf("want %q in stderr:\n%s", want, errb.String())
+	}
+}
+
+func TestOpenCodeFlagPaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, c := range []struct{ cfg, bin, wantCfg, wantBin string }{
+		{"", "", "", ""},
+		{"my cortex.yaml", "opencode", filepath.Join(dir, "my cortex.yaml"), "opencode"},
+		{"cfg/c.yaml", "./bin/opencode", filepath.Join(dir, "cfg", "c.yaml"), filepath.Join(dir, "bin", "opencode")},
+		{"/etc/c.yaml", "/opt/opencode", "/etc/c.yaml", "/opt/opencode"},
+	} {
+		if cfg, bin := openCodeFlagPaths(c.cfg, c.bin); cfg != c.wantCfg || bin != c.wantBin {
+			t.Errorf("openCodeFlagPaths(%q, %q) = %q, %q, want %q, %q", c.cfg, c.bin, cfg, bin, c.wantCfg, c.wantBin)
+		}
+	}
+}

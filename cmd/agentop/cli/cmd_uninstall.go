@@ -191,7 +191,12 @@ func parseUninstallFlags(args []string, stderr io.Writer) (uninstallOptions, err
 // a variable that agent sets for the commands it runs is set, whether or not Cortex
 // routes it. Otherwise vars are the proxy variables naming Cortex's proxy, which the
 // commands of every program started with cortex exec inherit, as Bob Shell's and Pi's do.
-func uninstallRunBy() (agent string, vars []string) {
+//
+// Cortex's proxy is the forward proxy the config at cfgPath names, and also the default
+// address, which the proxy serves when no config loads and which a proxy started before
+// the config moved it still has. Each is compared by host and port, with the loopback
+// spellings as one host (sameProxy): the port can be anything a user set.
+func uninstallRunBy(cfgPath string) (agent string, vars []string) {
 	switch {
 	case os.Getenv("CLAUDECODE") != "":
 		return "Claude Code", nil
@@ -200,19 +205,25 @@ func uninstallRunBy() (agent string, vars []string) {
 	case openCodeRunsThis():
 		return "OpenCode", nil
 	}
+	cortexProxies := []string{"http://" + defaultForwardAddr}
+	if w, _, err := wantedFromConfig(cfgPath); err == nil && w[envProxy] != "" {
+		cortexProxies = append(cortexProxies, w[envProxy])
+	}
 	for _, k := range execProxyVars {
-		if isCortexValue(envProxy, os.Getenv(k)) {
+		v := os.Getenv(k)
+		if slices.ContainsFunc(cortexProxies, func(p string) bool { return sameProxy(v, p) }) {
 			vars = append(vars, k)
 		}
 	}
 	return "", vars
 }
 
-// refuseUninstallFromInside refuses, before anything is read or changed, an uninstall that
-// uninstallRunBy says would cut off what runs it, and names the command to run from a
-// terminal instead. There is no flag to go ahead: the run would stop the proxy midway.
-func refuseUninstallFromInside(opts uninstallOptions, stderr io.Writer) bool {
-	agent, vars := uninstallRunBy()
+// refuseUninstallFromInside refuses, before anything but the config is read and before
+// anything is changed, an uninstall that uninstallRunBy says would cut off what runs it,
+// and names the command to run from a terminal instead. There is no flag to go ahead: the
+// run would stop the proxy midway.
+func refuseUninstallFromInside(opts uninstallOptions, cfgPath string, stderr io.Writer) bool {
+	agent, vars := uninstallRunBy(cfgPath)
 	if agent == "" && len(vars) == 0 {
 		return false
 	}
@@ -256,14 +267,14 @@ func runUninstall(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	if refuseUninstallFromInside(opts, stderr) {
-		return 1
-	}
 	sigs, stopSignals := uninstallSignals()
 	defer stopSignals()
 	env, err := newSetupEnv(setupOptions{})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cortex: %v\n", err)
+		return 1
+	}
+	if refuseUninstallFromInside(opts, env.configPath(), stderr) {
 		return 1
 	}
 	ui := checklist.New(stdout, uninstallAnimate(stdout))

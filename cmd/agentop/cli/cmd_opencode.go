@@ -128,6 +128,7 @@ func runOpenCode(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	action, yes, home := a.action, a.yes, a.home
+	*cortexCfgPath, *bin = openCodeFlagPaths(*cortexCfgPath, *bin)
 	// The flags that chose this run's config and opencode, for a command a refusal names:
 	// without them, the line run in a terminal could act on another config or opencode.
 	given := ""
@@ -166,6 +167,23 @@ func runOpenCode(args []string, stdout, stderr io.Writer) int {
 	default:
 		return openCodeStatus(*bin, *cortexCfgPath, stdout, stderr)
 	}
+}
+
+// openCodeFlagPaths makes a relative --config or --opencode absolute, so every command a
+// run names works from a terminal in another directory. A bare opencode stays a PATH
+// lookup, and an empty one stays empty, for findOpenCode.
+func openCodeFlagPaths(cfg, bin string) (string, string) {
+	if cfg != "" {
+		if abs, err := filepath.Abs(cfg); err == nil {
+			cfg = abs
+		}
+	}
+	if bin != "" && filepath.Base(bin) != bin {
+		if abs, err := filepath.Abs(bin); err == nil {
+			bin = abs
+		}
+	}
+	return cfg, bin
 }
 
 // openCodeValues spreads wantedFromConfig's values over the nine keys: its proxy URL
