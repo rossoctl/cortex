@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	events "github.com/rossoctl/accountant/events"
@@ -302,10 +304,14 @@ func TestStart_PrefixAtMessagesEitherWayBuildsEmitter(t *testing.T) {
 // Start registers the Emitter's ExportErrorHandler as the GLOBAL OTel error handler (#2630), so
 // otel.Handle counts into the final accountant.stats snapshot's stats.export_errors, the same as a
 // real export failure would. Without this registration, stats.export_errors stays 0 forever: this
-// is the bug #2630 reports.
+// is the bug #2630 reports. It also keeps the WARN log the OTel SDK's own default handler used to
+// give on each failure (review round 1, must-fix #2): the count alone would go silent during a
+// collector outage, since the shutdown snapshot that carries it exports to the very collector
+// that is failing.
 func TestStart_RegistersExportErrorHandler(t *testing.T) {
 	prev := otel.GetErrorHandler()
 	t.Cleanup(func() { otel.SetErrorHandler(prev) })
+	logs := captureLogs(t)
 
 	var body []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -328,9 +334,15 @@ func TestStart_RegistersExportErrorHandler(t *testing.T) {
 		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
 	}
 
-	// Simulate an export failure the way the OTel SDK itself reports one: through the global
-	// handler Start registered, not through the Emitter directly.
-	otel.Handle(errors.New("simulated export failure"))
+	// Simulate two export failures the way the OTel SDK itself reports one: through the global
+	// handler Start registered, not through the Emitter directly. The second, inside the same
+	// minute, must still count but must NOT log again (the rate limit).
+	otel.Handle(errors.New("simulated export failure 1"))
+	otel.Handle(errors.New("simulated export failure 2"))
+
+	if n := logs.count(slog.LevelWarn, "events export: an OTel error was reported"); n != 1 {
+		t.Errorf("WARN log count = %d, want 1 (the second failure is within the same minute, so it must not log again): %s", n, logs.all())
+	}
 
 	// Close's final accountant.stats snapshot (docs/events/events.md §6.11) is where
 	// stats.export_errors becomes observable. Shutdown flushes it to srv.
@@ -342,9 +354,59 @@ func TestStart_RegistersExportErrorHandler(t *testing.T) {
 	if !ok {
 		t.Fatalf("no accountant.stats record with a stats.export_errors attribute was exported; body = %x", body)
 	}
-	if got != 1 {
-		t.Errorf("stats.export_errors = %d, want 1", got)
+	if got != 2 {
+		t.Errorf("stats.export_errors = %d, want 2 (both failures counted, even though only the first logged)", got)
 	}
+}
+
+// records captures slog records at INFO and above, mirroring core/accounting/push's push_test.go
+// helper of the same name (a different package, so it is not shared code).
+type records struct {
+	mu   sync.Mutex
+	list []slog.Record
+}
+
+func (r *records) Enabled(context.Context, slog.Level) bool { return true }
+func (r *records) Handle(_ context.Context, rec slog.Record) error {
+	r.mu.Lock()
+	r.list = append(r.list, rec)
+	r.mu.Unlock()
+	return nil
+}
+func (r *records) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *records) WithGroup(string) slog.Handler      { return r }
+
+func (r *records) count(level slog.Level, contains string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, rec := range r.list {
+		if rec.Level == level && strings.Contains(rec.Message, contains) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *records) all() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var b strings.Builder
+	for _, rec := range r.list {
+		b.WriteString(rec.Message)
+		rec.Attrs(func(a slog.Attr) bool { b.WriteString(" " + a.String()); return true })
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func captureLogs(t *testing.T) *records {
+	t.Helper()
+	r := &records{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(r))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return r
 }
 
 // statsExportErrors decodes an OTLP/HTTP logs export request body (protobuf, otlploghttp's

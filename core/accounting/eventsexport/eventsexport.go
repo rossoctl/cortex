@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	events "github.com/rossoctl/accountant/events"
@@ -45,6 +46,12 @@ const loggerName = "github.com/rossoctl/accountant/events"
 // exportTimeout bounds one export. A collector that does not answer costs one export, never more:
 // retries are off.
 const exportTimeout = 10 * time.Second
+
+// exportErrorWarnEvery bounds how often Start's global OTel error handler logs a WARN, the same
+// rate core/accounting/push's exporter uses for its own export-failure WARN (push.go, warnEvery):
+// at most once a minute, so a long collector outage costs one WARN line a minute, not one a batch.
+// stats.export_errors (accountant/events) keeps counting every error regardless of this limit.
+const exportErrorWarnEvery = time.Minute
 
 // Start builds the LoggerProvider that exports to cfg.URL + "/v1/logs", constructs the
 // events.Emitter that emits through it, and returns the Emitter with the function that flushes and
@@ -107,11 +114,38 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 		_ = lp.Shutdown(context.Background())
 		return nil, noop, fmt.Errorf("events export: %w", err)
 	}
-	// The handler is GLOBAL (otel.SetErrorHandler), so it also counts errors from Cortex's other
-	// OTel exporters (the metrics push in core/accounting/push), not only this one's export path.
-	// accountant docs/events/events.md §6.11 already says to read stats.export_errors as a signal,
-	// not an exact count of this Emitter's own failures, for that reason.
-	otel.SetErrorHandler(emitter.ExportErrorHandler())
+	// The handler is GLOBAL (otel.SetErrorHandler), so it also counts other OTel SDK errors:
+	// logger.Emit processor errors, resource.Merge, an invalid OTEL_* setting, and the metric
+	// reader's own collect errors. It does NOT count a metrics push failure: push.exporter.Export
+	// (core/accounting/push/push.go) logs that itself and returns nil, so it never reaches
+	// otel.Handle. accountant docs/events/events.md §6.11 already says to read stats.export_errors
+	// as a signal, not an exact count of this Emitter's own failures, for that reason.
+	//
+	// Registering a handler here replaces the OTel SDK default (ErrDelegator), which logs each
+	// error itself (log.Print, which bootstrap.InitLogging routes to slog at ERROR). Without a WARN
+	// of our own, a collector outage would go silent except for the shutdown snapshot -- which
+	// exports to the very collector that is failing. So this handler counts AND logs, with the log
+	// rate-limited the way core/accounting/push's exporter rate-limits its own WARN (push.go,
+	// warnEvery): at most once a minute, so a long outage costs one WARN line a minute, not one a
+	// batch. It never calls otel.GetErrorHandler() from inside the new handler: OTel's default
+	// delegator forwards to whatever SetErrorHandler installs, so calling that from here would
+	// recurse without end.
+	exportErrors := emitter.ExportErrorHandler()
+	var warnMu sync.Mutex
+	var lastWarn time.Time
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		exportErrors.Handle(err)
+		warnMu.Lock()
+		warn := lastWarn.IsZero() || time.Since(lastWarn) >= exportErrorWarnEvery
+		if warn {
+			lastWarn = time.Now()
+		}
+		warnMu.Unlock()
+		if warn {
+			slog.Warn("events export: an OTel error was reported (counted in stats.export_errors; logged at most once a minute)",
+				"error", err)
+		}
+	}))
 	slog.Info("events export on", "url", config.SafeURL(cfg.URL), "hash_key_id", cfg.HashKeyID, "token", cfg.Token != "")
 	shutdown := func(ctx context.Context) error {
 		// Close emits the final accountant.stats snapshot through lp, so it runs before Shutdown.
