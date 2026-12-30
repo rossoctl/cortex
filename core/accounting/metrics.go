@@ -132,6 +132,9 @@ type Sink struct {
 	cacheMisses           metric.Int64Counter
 	cacheMissCostUSD      metric.Float64Counter
 	cacheTTLDowngrades    metric.Int64Counter
+	pluginTokens          metric.Int64Counter
+	pluginCostUSD         metric.Float64Counter
+	pluginEstimatedUSD    metric.Float64Counter
 }
 
 // NewSink builds the sink on mp, priced with r through USD, the function the ledger prices with.
@@ -204,6 +207,29 @@ func NewSink(mp metric.MeterProvider, r pricing.Resolver) *Sink {
 				metric.WithDescription("Priced requests that asked for the 1h cache tier and were billed at 5m (a gateway downgrade): the accountant priced them at 5m."))
 			return err
 		}},
+		// llm.plugin.* is a host's own context operator's spend -- a model call the operator made
+		// itself, not the agent's request and not a keep-alive ping -- for example a sweep
+		// question's own answer, split out of a keep-alive (cortex#2618, PR #2629). Labelled with
+		// operator (the op's Operator string, for example "context-guru.extract_llm_sweep") beside
+		// the attributes the matching llm.inference.* instrument carries, so a dashboard can read
+		// one operator's spend apart from another's, or sum them all into the agent's own
+		// llm.inference.* figure for a whole-call total. A detached spend (Host.bookDetached) does
+		// not push here yet (open question, PR #2629).
+		{"llm.plugin.tokens", func() (err error) {
+			s.pluginTokens, err = meter.Int64Counter("llm.plugin.tokens",
+				metric.WithDescription("Provider-billed tokens per tier, for a host's own context operator's model call (for example a keep-alive's sweep question), by operator."))
+			return err
+		}},
+		{"llm.plugin.cost_usd", func() (err error) {
+			s.pluginCostUSD, err = meter.Float64Counter("llm.plugin.cost_usd",
+				metric.WithDescription("Provider cost in USD of a host's own context operator's model call, every tier, by operator."))
+			return err
+		}},
+		{"llm.plugin.estimated_cost_usd", func() (err error) {
+			s.pluginEstimatedUSD, err = meter.Float64Counter("llm.plugin.estimated_cost_usd",
+				metric.WithDescription("Part of llm.plugin.cost_usd priced from a fallback (bundled/unknown) rate."))
+			return err
+		}},
 	}
 	for _, inst := range instruments {
 		if err := inst.new(); err != nil {
@@ -261,9 +287,9 @@ func (s *Sink) Observe(meta accountant.RequestMeta, u accountant.Usage, output i
 // called with the WHOLE call) left llm.keepalive.cost_usd booking the sweep's answer too, while
 // the ledger's own keepAliveMicros held only the ping -- the pushed metric and the ledger no
 // longer agreed on what a keep-alive cost. The sweep's own part is never in here: a caller with
-// one (Host.Ping, through recordPingExtras) pushes it through ObserveKeepAliveExtra instead, into
-// llm.inference.*, so the two Tier 1 pushes together still add up to the whole call with no
-// double count.
+// one (Host.Ping, through recordPingExtras) pushes it through ObservePluginSpend instead, into
+// llm.plugin.*, so the two Tier 1 pushes together still add up to the whole call with no double
+// count.
 func (s *Sink) ObservePing(meta accountant.RequestMeta, savingsUsage accountant.Usage, savingsOutput int,
 	tierUsage accountant.Usage, tierOutput int, res accountant.Result, endpoint string, promptTotal int) {
 	if s == nil || s.sink == nil {
@@ -284,15 +310,16 @@ func (s *Sink) ObservePing(meta accountant.RequestMeta, savingsUsage accountant.
 	s.observeInferenceMetrics(meta, tierUsage, tierOutput, "")
 }
 
-// ObserveKeepAliveExtra adds one of a keep-alive's extra ops (PingInfo.Extra -- for example a
-// sweep question's own answer, context-guru's accrec.SweepOperator) to llm.inference.tokens and
-// llm.inference.cost_usd/estimated_cost_usd, never to llm.keepalive.*, which ObservePing's
-// tierUsage keeps to the reduced ping alone (cortex#2618 review). The extra op is real inference
-// work the provider billed in the same call as the ping, so its tokens and cost belong beside a
-// normal request's, not nowhere: unlike a plain detached spend (Host.bookDetached, a background
-// call with no request of its own to stand in for), a ping's extra op always has a call -- the
-// ping's -- whose Tier 1 figure needs its share to still add up to the whole call. It pushes no
-// llm.inference.requests, llm.inference.errors or llm.cache.* figure: the extra op is not a
+// ObservePluginSpend adds one of a host's own context operator's model calls -- for example a
+// keep-alive's sweep question, split out of the ping (PingInfo.Extra, context-guru's own
+// accrec.SweepOperator) -- to llm.plugin.tokens and llm.plugin.cost_usd/estimated_cost_usd,
+// labelled with operator beside the usual model/tier attributes. It never touches llm.keepalive.*
+// (ObservePing's tierUsage keeps that to the reduced ping alone, cortex#2618 review) or
+// llm.inference.* (reserved for the agent's own calls, PR #2629). The call is real inference
+// work the provider billed, so its tokens and cost still need a Tier 1 home -- unlike a plain
+// detached spend (Host.bookDetached, a background call with no request of its own to stand in
+// for and no operator label today), which does not push here yet (open question, PR #2629). It
+// pushes no llm.inference.requests, llm.inference.errors or llm.cache.* figure: the op is not a
 // request the agent made and not a cache read of its own, so only the tokens it billed and what
 // they cost are Tier 1 facts here.
 //
@@ -300,7 +327,7 @@ func (s *Sink) ObservePing(meta accountant.RequestMeta, savingsUsage accountant.
 // does (CallUSDCurrencyAt with the WHOLE call's PromptTokens): the provider billed this op as
 // part of the one bigger call, at that call's own rate tier. billedAPI gates every dollar counter
 // here, the same rule observeInferenceMetrics applies. Safe on a nil Sink.
-func (s *Sink) ObserveKeepAliveExtra(model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
+func (s *Sink) ObservePluginSpend(operator, model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
 	if s == nil || s.sink == nil {
 		return
 	}
@@ -308,22 +335,23 @@ func (s *Sink) ObserveKeepAliveExtra(model string, u accountant.Usage, output in
 	defer s.mu.Unlock()
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("accounting: a keep-alive extra op's inference metrics panicked; it books no metric", "panic", r)
+			slog.Error("accounting: a context operator's spend metrics panicked; it books no metric", "panic", r, "operator", operator)
 		}
 	}()
 	s.pricer.request = binding{endpoint: endpoint, promptTotal: promptTotal}
 	s.pricer.byModel = nil
 	ctx := context.Background()
 	modelAttr := attribute.String("model", model)
+	operatorAttr := attribute.String("operator", operator)
 	billedUSD := billedAPI && pricing.UnitOf(s.pricer.resolver, endpoint, model) == ""
 	actual, estimated := s.priceUsageSplit(model, u, output)
 	total := actual + estimated
-	s.pushTokenTiers(ctx, modelAttr, u, output)
+	s.pushTokenTiers(ctx, s.pluginTokens, modelAttr, u, output, operatorAttr)
 	if total > 0 && billedUSD {
-		s.inferenceCostUSD.Add(ctx, total, metric.WithAttributes(modelAttr))
+		s.pluginCostUSD.Add(ctx, total, metric.WithAttributes(modelAttr, operatorAttr))
 	}
 	if estimated > 0 && billedUSD {
-		s.inferenceEstimatedUSD.Add(ctx, estimated, metric.WithAttributes(modelAttr))
+		s.pluginEstimatedUSD.Add(ctx, estimated, metric.WithAttributes(modelAttr, operatorAttr))
 	}
 }
 
@@ -459,7 +487,7 @@ func (s *Sink) observeInferenceMetrics(meta accountant.RequestMeta, u accountant
 		return
 	}
 
-	s.pushTokenTiers(ctx, modelAttr, u, output)
+	s.pushTokenTiers(ctx, s.inferenceTokens, modelAttr, u, output)
 	if total > 0 && billedUSD {
 		s.inferenceCostUSD.Add(ctx, total, metric.WithAttributes(modelAttr))
 	}
@@ -483,10 +511,12 @@ func (s *Sink) observeInferenceMetrics(meta accountant.RequestMeta, u accountant
 // (accountant.Usage): priced as cacheWrite5m (CacheWrite minus CacheWrite1h) plus CacheWrite1h,
 // never as raw CacheWrite plus CacheWrite1h, which would price the 1h tokens twice. Output is
 // priced at TierOutput: it is most of the bill on a long answer, and the provider charges it.
-// pushTokenTiers adds u's tiers and output to llm.inference.tokens, by tier and model. Shared by
-// observeInferenceMetrics's non-ping branch and ObserveKeepAliveExtra, so a keep-alive's sweep
-// answer is counted in the same tiers a normal request's tokens are.
-func (s *Sink) pushTokenTiers(ctx context.Context, modelAttr attribute.KeyValue, u accountant.Usage, output int) {
+// pushTokenTiers adds u's tiers and output to counter, by tier and model, plus any extra
+// attributes (for example operator). Shared by observeInferenceMetrics's non-ping branch
+// (llm.inference.tokens, no extra attribute) and ObservePluginSpend (llm.plugin.tokens, with
+// operator), so a context operator's model call is counted in the same tiers a normal request's
+// tokens are.
+func (s *Sink) pushTokenTiers(ctx context.Context, counter metric.Int64Counter, modelAttr attribute.KeyValue, u accountant.Usage, output int, extra ...attribute.KeyValue) {
 	cacheWrite5m := u.CacheWrite - u.CacheWrite1h
 	tiers := [...]struct {
 		name string
@@ -497,7 +527,8 @@ func (s *Sink) pushTokenTiers(ctx context.Context, modelAttr attribute.KeyValue,
 	}
 	for _, t := range tiers {
 		if t.n > 0 {
-			s.inferenceTokens.Add(ctx, int64(t.n), metric.WithAttributes(modelAttr, attribute.String("tier", t.name)))
+			attrs := append([]attribute.KeyValue{modelAttr, attribute.String("tier", t.name)}, extra...)
+			counter.Add(ctx, int64(t.n), metric.WithAttributes(attrs...))
 		}
 	}
 }
@@ -703,14 +734,14 @@ func (h *Host) observePing(meta accountant.RequestMeta, savingsUsage accountant.
 	})
 }
 
-// observeKeepAliveExtra pushes one of a keep-alive's extra ops to llm.inference.* (Sink.
-// ObserveKeepAliveExtra), off the caller's goroutine like observe. recordPingExtras calls this
-// for each extra op it records, beside writing the op's own ledger entry.
-func (h *Host) observeKeepAliveExtra(model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
+// observePluginSpend pushes one of a keep-alive's extra ops to llm.plugin.* (Sink.
+// ObservePluginSpend), off the caller's goroutine like observe. recordPingExtras calls this for
+// each extra op it records, beside writing the op's own ledger entry.
+func (h *Host) observePluginSpend(operator, model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
 	if h.sink == nil {
 		return
 	}
-	h.goObserve(func() { h.sink.ObserveKeepAliveExtra(model, u, output, endpoint, promptTotal, billedAPI) })
+	h.goObserve(func() { h.sink.ObservePluginSpend(operator, model, u, output, endpoint, promptTotal, billedAPI) })
 }
 
 // countPing counts a ping Host.Ping refused to price (Sink.CountPing), off the keeper's goroutine

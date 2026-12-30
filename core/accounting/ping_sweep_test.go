@@ -324,9 +324,9 @@ func TestPing_NoSweepIsUnchanged(t *testing.T) {
 // never the whole call (a PR #2622 review finding: the metric still got whole.Usage, so it booked
 // the sweep's answer into llm.keepalive.cost_usd while the ledger kept it apart). The sweep's own
 // part must still reach a Tier 1 counter somewhere, so the two pushed figures together still add
-// up to the whole call: llm.inference.cost_usd is where it goes, since the sweep answer is real
-// inference work with nowhere else in Tier 1 to be (unlike a plain detached spend, which has no
-// call of its own to report).
+// up to the whole call: llm.plugin.cost_usd is where it goes, labelled operator=the sweep's own
+// operator string -- llm.inference.* stays the agent's own calls only, and must get nothing from
+// a ping (PR #2629).
 //
 // Uses the #2622 numbers (whole call CacheRead 199,700 + Input 600 + Output 300,
 // pricing.Bundled(), BillingAPI) and N=1,800 as a second case that never nears the long-context
@@ -373,9 +373,21 @@ func TestPing_SweepSplitKeepaliveMetricMatchesLedger(t *testing.T) {
 				t.Errorf("llm.keepalive.cost_usd = %v, want the ledger's own ping cost %v", keepaliveUSD, ledgerPingUSD)
 			}
 
+			// llm.inference.* is the agent's own calls only: a ping, split or not, must add
+			// nothing to it.
+			if got := sum(t, rd, "llm.inference.cost_usd", nil); got != 0 {
+				t.Errorf("llm.inference.cost_usd = %v, want 0 (a ping is not the agent's own call)", got)
+			}
+
+			// The sweep's own part, under its own operator label.
+			pluginUSD := sum(t, rd, "llm.plugin.cost_usd", map[string]string{"operator": sweepOperator})
+			if pluginUSD <= 0 {
+				t.Errorf("llm.plugin.cost_usd{operator=%q} = %v, want > 0", sweepOperator, pluginUSD)
+			}
+
 			// The whole call, priced as one plain ping with no split, at the same rates --
-			// what the two pushed Tier 1 figures (keep-alive + sweep, in llm.inference.*) must
-			// add up to.
+			// what the two pushed Tier 1 figures (keep-alive + sweep, in llm.plugin.*) must add
+			// up to.
 			wantRec := &fakeRecorder{}
 			h2 := New(Options{Resolver: rates, CostRecorders: []session.Recorder{wantRec}})
 			t.Cleanup(func() { _ = h2.Close() })
@@ -386,9 +398,8 @@ func TestPing_SweepSplitKeepaliveMetricMatchesLedger(t *testing.T) {
 			_, wantEvs := wantRec.got()
 			wantRecOut, _ := event.Record(wantEvs[0])
 
-			inferenceUSD := sum(t, rd, "llm.inference.cost_usd", nil)
-			if got, want := keepaliveUSD+inferenceUSD, wantRecOut.CostUSD; !micro(got, want) {
-				t.Errorf("keepalive + inference = %v, want the whole call's own price %v", got, want)
+			if got, want := keepaliveUSD+pluginUSD, wantRecOut.CostUSD; !micro(got, want) {
+				t.Errorf("keepalive + plugin = %v, want the whole call's own price %v", got, want)
 			}
 		})
 	}
@@ -397,7 +408,7 @@ func TestPing_SweepSplitKeepaliveMetricMatchesLedger(t *testing.T) {
 // TestPing_NoSweepKeepaliveMetricIsUnchanged: a plain ping with no sweep (PingInfo.Whole and
 // .Extra both unset) must still push exactly what it did before this split existed: the whole
 // call (which, with no split, IS the reduced ping) into llm.keepalive.cost_usd, and nothing into
-// llm.inference.cost_usd.
+// llm.inference.cost_usd or llm.plugin.cost_usd -- there is no context operator's call to label.
 func TestPing_NoSweepKeepaliveMetricIsUnchanged(t *testing.T) {
 	mp, rd := manual(t)
 	rates := pingRates(t)
@@ -412,6 +423,12 @@ func TestPing_NoSweepKeepaliveMetricIsUnchanged(t *testing.T) {
 
 	if got := sum(t, rd, "llm.inference.cost_usd", nil); got != 0 {
 		t.Errorf("llm.inference.cost_usd = %v, want 0 (no sweep)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.cost_usd", nil); got != 0 {
+		t.Errorf("llm.plugin.cost_usd = %v, want 0 (no sweep, no operator call to report)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", nil); got != 0 {
+		t.Errorf("llm.plugin.tokens = %v, want 0 (no sweep)", got)
 	}
 	if got := sum(t, rd, "llm.keepalive.cost_usd", nil); got <= 0 {
 		t.Errorf("llm.keepalive.cost_usd = %v, want > 0 (the whole ping, as before the split)", got)
