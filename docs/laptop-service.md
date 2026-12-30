@@ -184,6 +184,15 @@ added, unless other tools in `~/.local/bin` still need them, and removes `agento
 `cortex`, `cortex-session-dump` and `cortex-gateway` from `~/.local/bin`. A step that fails is reported
 with its fix, the rest still run, and the end lists what was left behind.
 
+Run `cortex uninstall` in a terminal of your own, not through an agent. Uninstall stops
+Cortex's proxy, so an agent whose requests go through it would lose its connection
+partway through the command, before it could tell you what was removed. So uninstall
+removes nothing, exits 1 and prints the command to run in a terminal when Claude Code,
+Codex or OpenCode runs it, each known by a variable it sets for the commands it runs, or
+when `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` or `https_proxy` names Cortex's proxy, as
+it does for every program started with `cortex exec`, Bob Shell and Pi among them. In a
+shell where you set one of those yourself, `unset` it first.
+
 `--purge` also deletes `~/.cortex`: config, CA, logs, cost history, session history,
 the viewer's UI settings. It goes last, and only when every removal before it worked: after a failed
 one `~/.cortex` stays, and the end lists it, with the `rm -rf` to run once the fixes

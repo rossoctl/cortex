@@ -36,11 +36,15 @@ stays when a setting still points into it afterwards — one left in place, or o
 restored to a value of your own under there — because deleting it would leave that
 tool trusting a file that is gone.
 
+Run it in a terminal of your own. Run by Claude Code, Codex or OpenCode, or with a
+proxy variable naming Cortex's proxy, as under cortex exec, it removes nothing: it would
+stop the proxy that program sends its requests through. It names the command to run.
+
   --yes, -y   do not ask; needed when there is no terminal
   --purge     delete ~/.cortex too: config, CA, logs, usage and session history
 
-Exit status: 0 removed, or nothing to remove; 1 something was left behind;
-2 usage; 3 declined, or no terminal to ask on.
+Exit status: 0 removed, or nothing to remove; 1 something was left behind, or an
+agent runs it; 2 usage; 3 declined, or no terminal to ask on.
 `
 
 type uninstallOptions struct{ yes, purge bool }
@@ -181,6 +185,60 @@ func parseUninstallFlags(args []string, stderr io.Writer) (uninstallOptions, err
 	return o, nil
 }
 
+// uninstallRunBy says what runs this uninstall when uninstall would cut it off. Uninstall
+// stops Cortex's proxy, so a program whose requests go through it loses its connection
+// partway through, before it can see what uninstall did. agent is the agent's name when
+// a variable that agent sets for the commands it runs is set, whether or not Cortex
+// routes it. Otherwise vars are the proxy variables naming Cortex's proxy, which the
+// commands of every program started with cortex exec inherit, as Bob Shell's and Pi's do.
+func uninstallRunBy() (agent string, vars []string) {
+	switch {
+	case os.Getenv("CLAUDECODE") != "":
+		return "Claude Code", nil
+	case codexRunsThis():
+		return "Codex", nil
+	case openCodeRunsThis():
+		return "OpenCode", nil
+	}
+	for _, k := range execProxyVars {
+		if isCortexValue(envProxy, os.Getenv(k)) {
+			vars = append(vars, k)
+		}
+	}
+	return "", vars
+}
+
+// refuseUninstallFromInside refuses, before anything is read or changed, an uninstall that
+// uninstallRunBy says would cut off what runs it, and names the command to run from a
+// terminal instead. There is no flag to go ahead: the run would stop the proxy midway.
+func refuseUninstallFromInside(opts uninstallOptions, stderr io.Writer) bool {
+	agent, vars := uninstallRunBy()
+	if agent == "" && len(vars) == 0 {
+		return false
+	}
+	cmd := "cortex uninstall"
+	if opts.purge {
+		cmd += " --purge"
+	}
+	if agent != "" {
+		_, _ = fmt.Fprintf(stderr, "cortex: Nothing was removed.\n"+
+			"  %[1]s itself is running this command, and uninstalling stops Cortex's proxy,\n"+
+			"  so %[1]s loses its connection if its requests go through Cortex.\n"+
+			"  To finish, run this in a terminal outside %[1]s:\n"+
+			"    %[2]s\n", agent, cmd)
+		return true
+	}
+	_, _ = fmt.Fprintf(stderr, "cortex: Nothing was removed.\n"+
+		"  This command runs with %[1]s=%[2]s, which is Cortex's proxy,\n"+
+		"  so a program that sends its requests through Cortex runs it, such as Bob Shell or Pi\n"+
+		"  started with cortex exec, and uninstalling stops that proxy.\n"+
+		"  To finish, run this in a terminal outside that program:\n"+
+		"    %[3]s\n"+
+		"  If you set %[1]s in this shell yourself, run this first: unset %[4]s\n",
+		vars[0], os.Getenv(vars[0]), cmd, strings.Join(vars, " "))
+	return true
+}
+
 // runUninstall plans every removal from what is on disk, asks once, then runs
 // each, carrying on past a failure.
 //
@@ -197,6 +255,9 @@ func runUninstall(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		return 2
+	}
+	if refuseUninstallFromInside(opts, stderr) {
+		return 1
 	}
 	sigs, stopSignals := uninstallSignals()
 	defer stopSignals()
@@ -733,32 +794,6 @@ func planUnrouteOpenCode(env *setupEnv) (removal, bool) {
 		return removal{}, false
 	}
 	cli := env.shellPath(bin)
-	if openCodeCannotChangeFromInside(bin) {
-		// Changing the service environment would stop the service, and this session and
-		// this uninstall with it (#1530), so the row is left to the user, with the lines
-		// that finish it from a terminal once cortex is gone.
-		needs := ""
-		for _, k := range pl.present {
-			if pathUnder(env.cortexDir, pl.env[k]) {
-				needs = "OpenCode's service environment, which uninstall leaves for you to change, still points into it"
-				break
-			}
-		}
-		if planErr != nil {
-			needs = "OpenCode's service environment, which could not be read, may still point into it"
-		}
-		return removal{
-			label: "unrouted",
-			keep: &kept{
-				what: "Cortex's settings in OpenCode's background service",
-				why:  openCodeRunsThisWhy + ", which is running this session and this command",
-				left: "Cortex's settings in OpenCode's background service",
-				fix: append([]string{"To finish, run this in a terminal outside OpenCode:"},
-					strings.Split(openCodeByHand(env, cli, pl, planErr == nil, state), "\n")...),
-			},
-			needsCortexDir: needs,
-		}, true
-	}
 	where := "OpenCode's service environment"
 	if svc, err := probeOpenCodeService(bin); err != nil {
 		where += " · stops the service if it runs, interrupting its sessions"
@@ -980,12 +1015,7 @@ func unrouteCodex(env *setupEnv, envPath, state string, want map[string]string) 
 	}
 	changed := len(pl.present) > 0
 	if _, restart := codexSettles(checkCodexProcs(codexHome, cortexProxy, false), changed); planErr == nil && restart {
-		if codexRunsThis() {
-			// settleCodexProcs leaves it running, and the row names its restart (#1530).
-			where += " · Codex is running this, so you restart its app-server afterwards"
-		} else {
-			where += " · restarts its app-server, interrupting running turns"
-		}
+		where += " · restarts its app-server, interrupting running turns"
 	}
 	fix := remedy{byHand: codexByHand(env, envPath, keys)}
 	if planErr == nil {
@@ -1144,16 +1174,6 @@ func codexNeedsCortexDir(env *setupEnv, envPath, state string, f *codexEnvFile, 
 func codexProcsLeft(p codexProcs, restartCmd string) []string {
 	var left []string
 	switch {
-	case p.restartSkipped:
-		// Not restarted from inside a Codex turn, which the restart would wait for (#1530).
-		// One still on Cortex's proxy fails now that the proxy goes; one whose environment
-		// says nothing either way may still have it.
-		effect := "so it may still have Cortex's settings"
-		if p.daemonState == codexDisagrees {
-			effect = "so its requests fail now that Cortex is gone"
-		}
-		left = append(left, fmt.Sprintf("Codex's background app-server (pid %d) was not restarted, %s. %s "+
-			"To finish, run this in a terminal outside Codex: %s", p.daemon.PID, effect, codexRunsThisWhy, restartCmd))
 	case p.daemonState == codexNotRestarted:
 		left = append(left, "Codex's app-server, which may still use Cortex's proxy — restart it: "+restartCmd)
 	case p.daemonState == codexDisagrees:
