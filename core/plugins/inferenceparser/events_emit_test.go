@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/settle"
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
+	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
@@ -1137,5 +1139,89 @@ func TestHostFacts_TimingFromPipelinePoints(t *testing.T) {
 	tf = hostFacts(&pipeline.Context{StartedAt: t0}, nil, t0.Add(time.Second)).Timing
 	if tf.PipelineMS != nil || tf.TTFBMS != nil || tf.FirstTokenMS != nil || tf.ResponseEndMS != nil {
 		t.Errorf("a request that was not forwarded has a duration from the forward: %+v", tf)
+	}
+}
+
+// providerForHost matches route.provider's enum (identity.go's routeProviders) by exact host, after
+// lower-casing and stripping a port. A host this call site does not recognize -- a private gateway,
+// a lookalike domain, or anything else -- leaves the result "" (absent), never a guessed "gateway"
+// or "other" (routeHostFields' own doc comment).
+func TestProviderForHost(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, want string
+	}{
+		{"anthropic", "api.anthropic.com", "anthropic"},
+		{"openai", "api.openai.com", "openai"},
+		{"bedrock", "bedrock-runtime.us-east-1.amazonaws.com", "bedrock"},
+		{"bedrock fips", "bedrock-runtime-fips.us-east-1.amazonaws.com", "bedrock"},
+		{"vertex unqualified", "aiplatform.googleapis.com", "vertex"},
+		{"vertex regional", "us-central1-aiplatform.googleapis.com", "vertex"},
+		{"host with port", "api.anthropic.com:443", "anthropic"},
+		{"upper case", "API.ANTHROPIC.COM", "anthropic"},
+		{"lookalike suffix", "api.anthropic.com.evil.example", ""},
+		{"lookalike subdomain", "evilapi.openai.com", ""},
+		{"gateway host", "litellm.internal.example", ""},
+		{"empty", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := providerForHost(tc.host); got != tc.want {
+				t.Errorf("providerForHost(%q) = %q, want %q", tc.host, got, tc.want)
+			}
+		})
+	}
+}
+
+// routeHostFields reads route.provider off pctx.Host when the request was not redirected.
+func TestRouteHostFields_Provider_FromHost(t *testing.T) {
+	pctx := &pipeline.Context{Host: "api.anthropic.com"}
+	var rf events.RouteFacts
+	routeHostFields(&rf, pctx, &model.InferenceExtension{})
+	if rf.Provider != "anthropic" {
+		t.Errorf("Provider = %q, want anthropic", rf.Provider)
+	}
+}
+
+// redirectingPlugin is a minimal pipeline.Plugin that redirects every request to target, for
+// TestRouteHostFields_Provider_FollowsRedirect below: routeHostFields must read the post-redirect
+// host (the same one HostHash hashes), not the host the client named.
+type redirectingPlugin struct{ target string }
+
+func (redirectingPlugin) Name() string { return "redirector" }
+func (redirectingPlugin) Capabilities() pipeline.PluginCapabilities {
+	return pipeline.PluginCapabilities{WritesDestination: true}
+}
+func (p redirectingPlugin) OnRequest(_ context.Context, c *pipeline.Context) pipeline.Action {
+	u, err := url.Parse(p.target)
+	if err != nil {
+		panic(err)
+	}
+	if err := c.Redirect(u); err != nil {
+		panic(err)
+	}
+	return pipeline.Action{Type: pipeline.Continue}
+}
+func (redirectingPlugin) OnResponse(context.Context, *pipeline.Context) pipeline.Action {
+	return pipeline.Action{Type: pipeline.Continue}
+}
+
+// routeHostFields reads route.provider off the post-redirect host, not the host the client named.
+func TestRouteHostFields_Provider_FollowsRedirect(t *testing.T) {
+	p, err := pipeline.New([]pipeline.Plugin{redirectingPlugin{target: "https://api.openai.com"}})
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	pctx := &pipeline.Context{Host: "gateway.internal.example", Path: "/v1/messages"}
+	pctx.MarkRedirectable()
+	if act := p.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %+v", act)
+	}
+
+	var rf events.RouteFacts
+	routeHostFields(&rf, pctx, &model.InferenceExtension{})
+	if rf.Provider != "openai" {
+		t.Errorf("Provider = %q, want openai (the redirect target, not the client's host)", rf.Provider)
+	}
+	if rf.HostHash != "api.openai.com" {
+		t.Errorf("HostHash = %q, want api.openai.com", rf.HostHash)
 	}
 }
