@@ -432,6 +432,86 @@ func TestAccountant_EmitsClientBodyCounts(t *testing.T) {
 	}
 }
 
+// TestAccountant_EmitsProjectHash checks the end-to-end wiring (emitRequestEvent -> hostFacts ->
+// the Emitter) for project_hash (cortex#2647): present when the client's own body states a
+// working directory, absent when it does not.
+func TestAccountant_EmitsProjectHash(t *testing.T) {
+	newPctx := func(body []byte) *pipeline.Context {
+		pctx := &pipeline.Context{
+			Path:            "/v1/messages",
+			Body:            body,
+			ResponseHeaders: http.Header{},
+			StatusCode:      200,
+			StartedAt:       time.Now(),
+		}
+		pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+		if err != nil {
+			t.Fatalf("pipeline.New: %v", err)
+		}
+		if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+			t.Fatalf("Run: action = %v, want Continue", act.Type)
+		}
+		pctx.Extensions.Inference = &pipeline.InferenceExtension{
+			Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+		}
+		return pctx
+	}
+
+	t.Run("present", func(t *testing.T) {
+		emitter, logger := testEventsEmitter(t)
+		p := NewInferenceParser()
+		p.acct = &eventFactsAcct{
+			facts: accounting.RequestFacts{
+				Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+				Thread: accountant.Thread{ID: "main"},
+			},
+			result:   accountant.Result{},
+			computed: true,
+		}
+		p.events = emitter
+
+		body := []byte(`{"messages":[{"role":"user","content":"Primary working directory: /Users/dev/myproj\n\nhi"}]}`)
+		pctx := newPctx(body)
+
+		p.accountant(pctx, settle.Settled{})
+		p.OnFinish(context.Background(), pctx)
+
+		if len(logger.records) != 1 {
+			t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+		}
+		if !hasAttr(logger.records[0], "project_hash") {
+			t.Error("project_hash is absent, want it present: the client body states a working directory")
+		}
+	})
+
+	t.Run("absent", func(t *testing.T) {
+		emitter, logger := testEventsEmitter(t)
+		p := NewInferenceParser()
+		p.acct = &eventFactsAcct{
+			facts: accounting.RequestFacts{
+				Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+				Thread: accountant.Thread{ID: "main"},
+			},
+			result:   accountant.Result{},
+			computed: true,
+		}
+		p.events = emitter
+
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+		pctx := newPctx(body)
+
+		p.accountant(pctx, settle.Settled{})
+		p.OnFinish(context.Background(), pctx)
+
+		if len(logger.records) != 1 {
+			t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+		}
+		if hasAttr(logger.records[0], "project_hash") {
+			t.Error("project_hash is present, want it absent: the client body states no working directory")
+		}
+	})
+}
+
 // TestAccountant_EmitsTriggerKind checks that emitRequestEvent fills trigger.kind/.basis
 // (triggerInput, events_shape.go; p.triggers.Classify) from the same pctx.ClientBody() bytes
 // clientBodyFacts already parsed -- context-guru#1833's trigger.kind follow-up.
@@ -1212,6 +1292,56 @@ func TestProviderRequestHashFor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hostFacts fills Identity.ProjectHash (project_hash, hashed by the Emitter, not here) from
+// apply.ProjectFor over pctx.ClientBody() -- the pristine body, before any plugin touched it
+// (cortex#2647). A Claude Code body that states a working directory in its environment block
+// gives the project; a body with no such line leaves it absent, the same "no invented project"
+// contract apply.ProjectFor documents.
+func TestHostFacts_Project(t *testing.T) {
+	runWithClientBody := func(t *testing.T, body []byte) *pipeline.Context {
+		t.Helper()
+		pctx := &pipeline.Context{Path: "/v1/messages", Body: body}
+		pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+		if err != nil {
+			t.Fatalf("pipeline.New: %v", err)
+		}
+		if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+			t.Fatalf("Run: action = %v, want Continue", act.Type)
+		}
+		return pctx
+	}
+
+	t.Run("present when the client body states a working directory", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"Primary working directory: /Users/dev/myproj\n\nhi"}]}`)
+		pctx := runWithClientBody(t, body)
+		ident := hostFacts(pctx, nil, time.Now()).Identity
+		if ident.ProjectHash != "/Users/dev/myproj" {
+			t.Errorf("Identity.ProjectHash = %q, want /Users/dev/myproj", ident.ProjectHash)
+		}
+	})
+
+	t.Run("absent when the client body states no working directory", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+		pctx := runWithClientBody(t, body)
+		ident := hostFacts(pctx, nil, time.Now()).Identity
+		if ident.ProjectHash != "" {
+			t.Errorf("Identity.ProjectHash = %q, want empty", ident.ProjectHash)
+		}
+	})
+
+	t.Run("reads the pristine body, not a later rewrite", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"Primary working directory: /Users/dev/myproj\n\nhi"}]}`)
+		pctx := runWithClientBody(t, body)
+		// Simulate the context-guru engine rewriting the forwarded body (e.g. a compaction that
+		// replaces the environment block) after the pipeline snapshot pctx.clientBody.
+		pctx.Body = []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+		ident := hostFacts(pctx, nil, time.Now()).Identity
+		if ident.ProjectHash != "/Users/dev/myproj" {
+			t.Errorf("Identity.ProjectHash = %q, want /Users/dev/myproj (from ClientBody, not the rewritten Body)", ident.ProjectHash)
+		}
+	})
 }
 
 // routeHostFields reads route.provider off pctx.Host when the request was not redirected.
