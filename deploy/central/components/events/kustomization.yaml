@@ -10,9 +10,9 @@
 # two that drifted apart silently (the drift history this fixes is in the issue and in CX-1,
 # #2627, this branch's own parent commit). See README.md, "Context-guru kustomize base".
 #
-# TODO(context-guru release): `?ref=` below is the #1888 PR head SHA, for testing only. Raise it
-# to a context-guru release TAG once one exists that contains #1888 (README.md, "Bumping the
-# pinned ref") -- check.sh's `ref-is-a-tag` step warns, not fails, until then.
+# `?ref=` below is context-guru's v0.7.28 release tag, the first tag that contains #1888
+# (README.md, "Bumping the pinned ref"). check.sh's `ref-is-a-tag` step fails CI if this ever
+# points at a non-tag ref again.
 #
 # Still copied here, with a reason (grafana/datasource.yml, grafana/dashboard-provider.yml: this
 # cluster's own Grafana provisioning, context-guru has no concept of either; clickhouse/config/
@@ -24,7 +24,7 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
 resources:
-  - https://github.com/rossoctl/context-guru//deploy/events-collector?ref=44e71e9d32409e50c2de7da0b43ea0e91ef868dd
+  - https://github.com/rossoctl/context-guru//deploy/events-collector?ref=v0.7.28
   - clickhouse/deployment.yaml
   - clickhouse/service.yaml
   - clickhouse/pvc.yaml

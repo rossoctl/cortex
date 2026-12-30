@@ -90,15 +90,13 @@ fi
 
 if [ -f "$events/kustomization.yaml" ] && grep -q '^\s*- https://github.com/rossoctl/context-guru//' "$events/kustomization.yaml"; then
   step "events remote base '?ref=' is a release tag (context-guru#1887, CX-2)"
-  # TODO(context-guru release): this is a WARNING, not a failure, until a context-guru release
-  # tag exists that contains #1888 -- today's `?ref=` is deliberately a PR head SHA, for testing
-  # the base before a release (kustomization.yaml's own header comment). Once a tag exists and
-  # `?ref=` is raised to it, tighten this to `exit 1` on a non-tag ref so a future bump cannot
-  # silently pin a moving branch/SHA again.
+  # context-guru#1888 is released (v0.7.28), so `?ref=` must now be a release tag, never a moving
+  # branch or a PR head SHA (kustomization.yaml's own header comment). Fail CI on a non-tag ref so
+  # a future bump cannot silently repin a moving branch/SHA again.
   ref=$(grep -v '^[[:space:]]*#' "$events/kustomization.yaml" | grep -o '?ref=[^[:space:]`]*' | head -1 | cut -d= -f2)
   case "$ref" in
     v[0-9]*.[0-9]*.[0-9]*) echo "ok: $ref looks like a release tag" ;;
-    *) echo "WARNING: events remote base '?ref=$ref' is not a release tag yet (expected vX.Y.Z) -- see the TODO above" >&2 ;;
+    *) echo "events remote base '?ref=$ref' is not a release tag (expected vX.Y.Z)" >&2; exit 1 ;;
   esac
 fi
 

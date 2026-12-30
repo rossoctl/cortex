@@ -88,12 +88,10 @@ merges, and every apply after that changes `events-clickhouse-config` or
   past the commit that added it (kustomization.yaml already lists `otel-collector/pvc.yaml`
   unconditionally, so a normal `oc apply -k` creates it together with the Deployment change).
 
-**What stays a WARNING, not a failure, until a tag exists.** `check.sh`'s `events remote base
-'?ref=' is a release tag` step checks that `?ref=` is a `vX.Y.Z` tag, not a SHA or a branch —
-today it is deliberately a PR head SHA (context-guru#1888, not yet released), so the check only
-warns. See that step's own `TODO(context-guru release)` comment: tighten it to a hard failure
-once a real tag exists and `?ref=` is raised to it, so a future bump cannot silently repin a
-moving branch/SHA again.
+**The ref must be a release tag.** `check.sh`'s `events remote base '?ref=' is a release tag`
+step checks that `?ref=` is a `vX.Y.Z` tag, not a SHA or a branch, and fails CI otherwise
+(context-guru#1887, CX-2; context-guru#1888 shipped in v0.7.28). A future bump must raise
+`?ref=` to a new release tag, never a moving branch or a PR head SHA.
 
 **History, before CX-2.** This component used to carry its own hand-made copy of the files above,
 first made from `rossoctl/context-guru` commit `eb21433300efcb482f502454ba7d80a1a91589dd`, then
