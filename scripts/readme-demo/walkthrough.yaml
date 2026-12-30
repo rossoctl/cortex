@@ -285,9 +285,7 @@ acts:
       - label: server-picker
         keys: ["esc", "S", "down", "down"]
         hold: 1s
-        alt: "The server picker over the Sessions pane, moving session api-7f3c from anthropic to litellm. It lists the servers with their hosts and models, and the line under them, circled, says how many tokens of the session's context the new server has to cache again."
-        marks:
-          - {text: "110085 tokens of its context go uncached on its first turn there."}
+        alt: "The server picker over the Sessions pane, moving session api-7f3c from anthropic to litellm. It lists the servers with their hosts and models, and the line under them says how many tokens of the session's context the new server has to cache again."
       # Nine rows under api-7f3c is web-8d20. No beat presses y, so nothing is erased.
       - label: erase
         keys: ["esc", "down", "down", "down", "down", "down", "down", "down", "down", "down", "x"]
