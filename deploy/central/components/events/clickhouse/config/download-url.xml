@@ -12,7 +12,7 @@
      `from_env`, not a literal: ClickHouse substitutes this value from the EVENTS_DOWNLOAD_URL
      env var of the clickhouse container that reads this config
      (clickhouse/deployment.yaml), itself set by ../../../overlays/openshift/kustomization.yaml's
-     `replacements` from ../../../overlays/openshift/cluster.env's DOWNLOAD_HOST -- the same
+     `replacements` from ../../../overlays/openshift/cluster.env's DOWNLOAD_HOST, the same
      value the events-download Route gets, so the two never drift apart. -->
 <clickhouse>
     <macros>
