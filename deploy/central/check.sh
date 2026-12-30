@@ -1,17 +1,17 @@
 #!/bin/sh
 # Static checks for the central metrics stack. Needs docker or podman; uses kubectl or oc for the
-# Kustomize render when one is installed, else a Kustomize container; uses a kubeconform binary on
-# PATH when there is one, else the kubeconform container. When components/events/CONTEXT_GURU_REF
-# exists, also needs curl and network access to context-guru on GitHub (check-shared.sh).
+# Kustomize render when one is installed, else a Kustomize container (that render also needs
+# network access to github.com: components/events/kustomization.yaml reads context-guru's own
+# kustomize base by a remote `?ref=` URL, context-guru#1887/CX-2). Uses a kubeconform binary on
+# PATH when there is one, else the kubeconform container.
 #
 #   sh deploy/central/check.sh
 #
 # Checks, in order: the Prometheus rules parse; the rule and dashboard-query unit tests pass; the
 # collector config is valid (both the metrics collector and, when present, components/events/'s
-# own collector config); when pinned, components/events/'s shared files match context-guru
-# (check-shared.sh); the committed dashboards match gen_dashboards.py; the generator's own
-# tests pass; the OpenShift overlay renders and every
-# object passes kubeconform.
+# own collector config); the committed dashboards match gen_dashboards.py; the generator's own
+# tests pass; the OpenShift overlay renders and every object passes kubeconform; (events only)
+# the remote base's `?ref=` is a release tag, not a SHA.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -62,11 +62,44 @@ if [ -f "$events/otel-collector/config.yml" ]; then
     -v "$tokens:/etc/otelcol/tokens:ro" -e CLICKHOUSE_COLLECTOR_PASSWORD=placeholder \
     "$OTELCOL_IMAGE" validate --config=/etc/otelcol/config.yml
   echo "events collector config valid"
+elif [ -f "$events/kustomization.yaml" ] && grep -q '^\s*- https://github.com/rossoctl/context-guru//' "$events/kustomization.yaml"; then
+  # context-guru#1887, CX-2: config.yml no longer lives in this repo -- it comes from
+  # context-guru's own kustomize base, pinned by kustomization.yaml's `?ref=`. Fetch that exact
+  # ref's copy and validate it directly: same coverage as the file-based check above, now against
+  # the real upstream file instead of a second copy that could drift from it.
+  step "otelcol-contrib validate (events, fetched from context-guru's pinned ref)"
+  ref=$(grep -v '^[[:space:]]*#' "$events/kustomization.yaml" | grep -o '?ref=[^[:space:]`]*' | head -1 | cut -d= -f2)
+  evcfg=$(mktemp)
+  evqueue=$(mktemp -d)
+  trap 'rm -rf "$tokens" "$evcfg" "$evqueue"' EXIT
+  if curl -fsSL "https://raw.githubusercontent.com/rossoctl/context-guru/$ref/deploy/events-collector/otel-collector.yml" -o "$evcfg"; then
+    echo placeholder > "$tokens/events.txt"
+    chmod 0644 "$tokens/events.txt"
+    # #1856's file_storage/events_queue extension insists its directory already exists; the real
+    # Deployment gives it the queue PVC (otel-collector/pvc.yaml) -- here, just an empty scratch
+    # dir, enough for `validate` to check the config, not to run the pipeline.
+    $run run --rm -v "$evcfg:/etc/otelcol/config.yml:ro" \
+      -v "$tokens:/etc/otelcol/tokens:ro" -v "$evqueue:/var/lib/otelcol/file_storage" \
+      -e CLICKHOUSE_COLLECTOR_PASSWORD=placeholder -e CLICKHOUSE_HOST=events-clickhouse \
+      "$OTELCOL_IMAGE" validate --config=/etc/otelcol/config.yml
+    echo "events collector config (from context-guru@$ref) valid"
+  else
+    echo "could not fetch context-guru's otel-collector.yml at $ref; skipping" >&2
+  fi
 fi
 
-if [ -f "$events/CONTEXT_GURU_REF" ]; then
-  step "events files match context-guru (CONTEXT_GURU_REF)"
-  sh "$events/check-shared.sh"
+if [ -f "$events/kustomization.yaml" ] && grep -q '^\s*- https://github.com/rossoctl/context-guru//' "$events/kustomization.yaml"; then
+  step "events remote base '?ref=' is a release tag (context-guru#1887, CX-2)"
+  # TODO(context-guru release): this is a WARNING, not a failure, until a context-guru release
+  # tag exists that contains #1888 -- today's `?ref=` is deliberately a PR head SHA, for testing
+  # the base before a release (kustomization.yaml's own header comment). Once a tag exists and
+  # `?ref=` is raised to it, tighten this to `exit 1` on a non-tag ref so a future bump cannot
+  # silently pin a moving branch/SHA again.
+  ref=$(grep -v '^[[:space:]]*#' "$events/kustomization.yaml" | grep -o '?ref=[^[:space:]`]*' | head -1 | cut -d= -f2)
+  case "$ref" in
+    v[0-9]*.[0-9]*.[0-9]*) echo "ok: $ref looks like a release tag" ;;
+    *) echo "WARNING: events remote base '?ref=$ref' is not a release tag yet (expected vX.Y.Z) -- see the TODO above" >&2 ;;
+  esac
 fi
 
 step "dashboards up to date"

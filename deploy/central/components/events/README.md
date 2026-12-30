@@ -5,46 +5,91 @@ events (rossoctl/accountant PR #86, `docs/events/events.md`). Taken by the `over
 overlay via `components: [../../components/events]` (../../README.md).
 
 This component commits what was already running in `cortex-central` (deployed by hand, `oc apply`
-from files that were never checked in anywhere), not a fresh design. The files under
-`clickhouse/*.sql`, `clickhouse/config/*.xml`, `otel-collector/config.yml`,
-`download/download-event.py` and `grafana/dashboards/*.json` were copied from
-`rossoctl/context-guru` `deploy/events-collector/` at commit
-`eb21433300efcb482f502454ba7d80a1a91589dd`. As with `base/` (../../README.md), this directory is
-their source of truth from here on: to change one of these files, change it in context-guru
-first, then copy it here and raise `CONTEXT_GURU_REF`.
+from files that were never checked in anywhere), not a fresh design.
 
-`check-shared.sh` compares these files against context-guru at the ref in `CONTEXT_GURU_REF`, and
-fails CI (`check.sh`) on any difference, so a copy here cannot silently drift:
+## Context-guru kustomize base (context-guru#1887, CX-2)
 
-- `clickhouse/*.sql`, all 8 files, same name on both sides.
-- `grafana/dashboards/sessions.json` and `traffic-mix.json`.
-- `clickhouse/config/system-logs.xml` and `no-query-profiler.xml` (named
-  `clickhouse-config/*.xml` on context-guru's side).
-- `download/download-event.py`.
-- a listing check that fails if context-guru adds a new top-level `clickhouse/*.sql` file this
-  component has no copy of yet.
+The ClickHouse schema (`clickhouse/*.sql`), the two config-only ClickHouse XMLs every host shares
+(`system-logs.xml`, `no-query-profiler.xml`), the collector config (`otel-collector/config.yml`),
+the download script (`download/download-event.py`) and the 3 Grafana dashboards are no longer a
+hand-made second copy in this repo. `kustomization.yaml` lists `rossoctl/context-guru`'s own
+kustomize base, `deploy/events-collector`, under `resources:` by a remote, pinned URL:
 
-Not compared, with the reason:
+```yaml
+resources:
+  - https://github.com/rossoctl/context-guru//deploy/events-collector?ref=<tag>
+```
 
-- `grafana/dashboards/events-overview.json`: its download links point at this cluster's Route;
-  context-guru's point at a local VM port.
-- `otel-collector/config.yml`: the ClickHouse host name differs, and context-guru carries
-  #1856's disk-backed sending queue, which this component does not have yet.
-- context-guru's `clickhouse-config/small-pod.xml` and `small-pod-profile.xml`: this component
-  has no copy of either. Whether the cluster needs them is still open
-  (rossoctl/context-guru#1856, #1882).
+This replaces the earlier hand-copy-and-compare setup (`CONTEXT_GURU_REF`, `check-shared.sh`,
+#2627/CX-1): there is only ever one copy of these files now, so nothing can drift.
 
-The `accountant.call` schema (rossoctl/context-guru#1876, #1844 Phase 4) came later, from
-`rossoctl/context-guru` commit `4af1b4dcff114516b63cc28558a23535346523e9`:
+**Still copied here, each for a reason that has no context-guru analog:**
 
-- `clickhouse/005_call_events.sql` is new.
-- `clickhouse/002_request_events.sql`, `003_ping_events.sql`, `006_curated_views.sql` and
-  `007_access.sql` were replaced.
-- `grafana/dashboards/events-overview.json` was replaced. Its download links still point at this
-  cluster's Route.
+| File | Why it stays here |
+|---|---|
+| `clickhouse/config/restrict-default.xml` | This cluster's own fix for ClickHouse's unauthenticated `default` account (README.md, "Secrets"). context-guru's VM install has no equivalent. |
+| `clickhouse/config/download-url.xml` | This cluster's own `events_download_url` ClickHouse macro value (the `events-download` Route's URL) — see "Dashboard download link", below. Merged into the base's `events-clickhouse-config` ConfigMap with `behavior: merge`. |
+| `grafana/datasource.yml`, `grafana/dashboard-provider.yml` | This cluster's own Grafana provisioning (its own data source UID, its own dashboard-provider path). context-guru has no concept of either. |
 
-The live database needs that PR's `upgrade-sql.sh` run (its "Deploy notes", step B). This
-ConfigMap only builds a new database.
+**Bumping the pinned ref.** `?ref=` is pinned the same way the Go module version is pinned (CX-2
+plan, "Facts") — one database serves both hosts, so the schema must follow the newest sender:
+
+1. Raise `?ref=` in `kustomization.yaml` to the new tag, as a normal PR, reviewed and merged the
+   same way as any other change here.
+2. Apply it: `oc apply -k deploy/central/overlays/openshift --server-side`. The DDL files' own
+   `CREATE ... IF NOT EXISTS` make this safe on an already-running cluster — a re-apply only adds
+   what is missing; it never alters an existing table or materialized view.
+3. Run `./upgrade-sql.sh` (`rossoctl/context-guru` `deploy/events-collector/README.md`, "Upgrade a
+   running server") against the LIVE ClickHouse database. Step 2's apply only builds a new,
+   empty database correctly from `CREATE ... IF NOT EXISTS`; it does not alter an existing table
+   or view, so a schema change needs this step on every bump that touches `clickhouse/`, the same
+   as on a VM upgrade. context-guru's own release notes list each schema change by file
+   (`RELEASING.md` there), so this step is never missed.
+
+**What a bump touches live, even when file content is unchanged.** The first apply after CX-2
+merges, and every apply after that changes `events-clickhouse-config` or
+`events-otel-collector-config`'s hash:
+
+- `events-clickhouse` restarts once (`strategy: Recreate`) — expected, the same as any ConfigMap
+  content change today.
+- `events-otel-collector` also restarts once, and now mounts a new PVC
+  (`events-otel-collector-queue`, `otel-collector/pvc.yaml`) at `/var/lib/otelcol/file_storage`
+  for the base's disk-backed `sending_queue`. This is a real behavior change on this cluster, not
+  just a config diff: before CX-2, a ClickHouse outage only had a 300s in-memory retry window; the
+  base's `config.yml` raises that to a 3600s disk-backed one (queued batches now survive a
+  collector restart, not only a live retry loop). A fresh cluster install picks this up with no
+  extra step; an existing one needs the PVC to exist before/at the same apply that raises `?ref=`
+  past the commit that added it (kustomization.yaml already lists `otel-collector/pvc.yaml`
+  unconditionally, so a normal `oc apply -k` creates it together with the Deployment change).
+
+**What stays a WARNING, not a failure, until a tag exists.** `check.sh`'s `events remote base
+'?ref=' is a release tag` step checks that `?ref=` is a `vX.Y.Z` tag, not a SHA or a branch —
+today it is deliberately a PR head SHA (context-guru#1888, not yet released), so the check only
+warns. See that step's own `TODO(context-guru release)` comment: tighten it to a hard failure
+once a real tag exists and `?ref=` is raised to it, so a future bump cannot silently repin a
+moving branch/SHA again.
+
+**History, before CX-2.** This component used to carry its own hand-made copy of the files above,
+first made from `rossoctl/context-guru` commit `eb21433300efcb482f502454ba7d80a1a91589dd`, then
+updated by hand for the `accountant.call` schema (context-guru#1876, #1844 Phase 4, commit
+`4af1b4dcff114516b63cc28558a23535346523e9`), then checked against context-guru with
+`CONTEXT_GURU_REF`/`check-shared.sh` (#2627/CX-1) as a stopgap before this section's remote base.
+None of that copy-and-compare machinery is needed anymore; see "Bumping the pinned ref", above,
+for how a schema change reaches this cluster now.
+
+### Dashboard download link
+
+The 3 Grafana dashboards (from the base) now carry the SAME "Download this event" link on every
+host: a hidden templating variable, `download_url`, reads a ClickHouse server macro
+(`SELECT getMacro('events_download_url')`) instead of a hardcoded URL (context-guru#1887;
+`rossoctl/context-guru` `deploy/events-collector/README.md`, "Dashboard and event download"). Each
+host sets that macro's value in its own ClickHouse `config.d`: context-guru's VM install renders
+`clickhouse-config/download-url.xml` with its own `EVENTS_DOWNLOAD_PORT`; this cluster carries its
+own `clickhouse/config/download-url.xml`, the `events-download` Route's own URL, merged into the
+base's `events-clickhouse-config` ConfigMap with `behavior: merge` and mounted by
+`clickhouse/deployment.yaml` at `config.d/download-url.xml`. Before CX-2, this cluster's own copy
+of `events-overview.json` hardcoded this same URL directly into the dashboard JSON; the macro
+replaces that, so the dashboard JSON itself is now identical on every host.
 
 Also adds, to what §5.4 described: three Routes (`events-clickhouse`, direct SQL-over-HTTP for a
 researcher's own client; `collector-events`, sharing `base/otel-collector/`'s Routes' host, split

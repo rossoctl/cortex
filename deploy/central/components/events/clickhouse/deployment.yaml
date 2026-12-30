@@ -90,6 +90,10 @@ spec:
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/system-logs.xml, subPath: system-logs.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/no-query-profiler.xml, subPath: no-query-profiler.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/users.d/restrict-default.xml, subPath: restrict-default.xml, readOnly: true}
+            # This cluster's own events_download_url macro (clickhouse/config/download-url.xml's
+            # own header comment; context-guru#1887, CX-2). config.d, not users.d: it is a server
+            # macro, not a user/profile override.
+            - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/download-url.xml, subPath: download-url.xml, readOnly: true}
             - {name: clickhouse-config, mountPath: /etc/clickhouse-server/config.d/prometheus.xml, subPath: prometheus.xml, readOnly: true}
       volumes:
         - name: data
