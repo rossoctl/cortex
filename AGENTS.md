@@ -50,9 +50,9 @@ to change. Coordinate before you run any of them.
 - Sign off every commit (`git commit -s`). CI fails a PR without `Signed-off-by`.
 - End commit messages and PR bodies with an `Assisted-By:` line that names the agent,
   such as `Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>`. Never add
-  `Co-Authored-By`, `Made-with` or `Generated with …` lines. Write the line yourself: the
-  `commit-msg` hook rewrites only Claude, Cursor and Anthropic `Co-Authored-By` lines, and
-  it turns each one into the Claude line.
+  `Co-Authored-By`, `Made-with` or `Generated with …` lines. Write the line yourself. The
+  `commit-msg` hook rewrites a known AI tool's `Co-Authored-By` line as that tool's own
+  `Assisted-By` line, but it runs only where a contributor has installed it.
 - PR title: `<Prefix>: <Subject starting with uppercase>`. Prefixes are in
   [CONTRIBUTING.md](CONTRIBUTING.md#pr-title-convention).
 
