@@ -5,8 +5,10 @@
 #
 #   sh deploy/central/components/events/check-shared.sh
 #
-# Needs curl and network access to raw.githubusercontent.com and api.github.com (context-guru is
-# public, so neither call needs a token).
+# Needs curl, python3 and network access to raw.githubusercontent.com and api.github.com
+# (context-guru is public, so neither call needs a token; api.github.com accepts one anyway,
+# through GITHUB_TOKEN, to raise its 60-per-hour anonymous rate limit to 1000 per hour on CI
+# runners, which share IP ranges).
 #
 # Not compared, with the reason:
 #   - grafana/dashboards/events-overview.json: its download links point at this cluster's Route;
@@ -21,6 +23,18 @@ ref=$(tr -d ' \t\r\n' < "$here/CONTEXT_GURU_REF")
 raw="https://raw.githubusercontent.com/rossoctl/context-guru/$ref/deploy/events-collector"
 api="https://api.github.com/repos/rossoctl/context-guru/contents/deploy/events-collector/clickhouse?ref=$ref"
 
+# Retried, time-bounded curl flags shared by every call below. A transient network hiccup should
+# not fail the whole central-stack job. Left unquoted at each call site on purpose, to split into
+# separate words (shellcheck SC2086, disabled at each call site below).
+curl_opts="--max-time 30 --retry 3 --retry-delay 2 --retry-all-errors"
+
+# api.github.com's anonymous rate limit is 60 requests/hour per IP, which CI runners share.
+# A GITHUB_TOKEN raises that to 1000/hour; it is never required, so local runs work without one.
+auth_header=""
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  auth_header="Authorization: Bearer $GITHUB_TOKEN"
+fi
+
 fail=0
 
 # Fetches context-guru's $1 at $ref and compares it with this component's $2. Reports $2 on a
@@ -29,7 +43,8 @@ check() {
   cg_path=$1
   cortex_path=$2
   tmp=$(mktemp)
-  if ! curl -fsSL "$raw/$cg_path" -o "$tmp" 2>/dev/null; then
+  # shellcheck disable=SC2086
+  if ! curl -fsSL $curl_opts "$raw/$cg_path" -o "$tmp" 2>/dev/null; then
     echo "check-shared.sh: could not fetch context-guru's $cg_path at $ref" >&2
     fail=1
     rm -f "$tmp"
@@ -60,11 +75,21 @@ check clickhouse-config/no-query-profiler.xml clickhouse/config/no-query-profile
 check download-event.py download/download-event.py
 
 # A new top-level clickhouse/*.sql at context-guru that this component has no copy of yet.
-listing=$(curl -fsSL "$api" 2>/dev/null) || {
-  echo "check-shared.sh: could not list context-guru's clickhouse/ at $ref" >&2
-  fail=1
-  listing=
-}
+if [ -n "$auth_header" ]; then
+  # shellcheck disable=SC2086
+  listing=$(curl -fsSL $curl_opts -H "$auth_header" "$api" 2>/dev/null) || {
+    echo "check-shared.sh: could not list context-guru's clickhouse/ at $ref" >&2
+    fail=1
+    listing=
+  }
+else
+  # shellcheck disable=SC2086
+  listing=$(curl -fsSL $curl_opts "$api" 2>/dev/null) || {
+    echo "check-shared.sh: could not list context-guru's clickhouse/ at $ref" >&2
+    fail=1
+    listing=
+  }
+fi
 if [ -n "$listing" ]; then
   cg_sql=$(printf '%s' "$listing" | python3 -c '
 import json, sys
