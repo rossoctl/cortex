@@ -207,10 +207,12 @@ now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
   collector's own `retry_on_failure` may already have succeeded on a later attempt, so this is
   not confirmed data loss -- the alert's `description` says so.
 - **`EventsPipelineSilent`** (`warning`): no log record sent to ClickHouse in 30 minutes. Reads
-  the events collector's own `otelcol_exporter_sent_log_records_total{exporter="clickhouse"}`
-  (there is no per-table "last insert" metric on the ClickHouse side). Confirm the `exporter`
-  label value against a real scrape once this is deployed -- it comes from the exporter's name in
-  `otel-collector/config.yml`, not hand-verified end to end here.
+  the events collector's own `otelcol_exporter_sent_log_records{exporter="clickhouse"}`
+  (there is no per-table "last insert" metric on the ClickHouse side). No `_total` suffix: this
+  collector build (0.165.0) exposes its own counters without one, the same as
+  `base/otel-collector`'s `CollectorRefusingData` alert already relies on. The `exporter` label
+  value matches the `clickhouse:` key in `otel-collector/config.yml`'s own `exporters:` block,
+  the same convention `CollectorRefusingData`'s test case uses.
 
 ## Backups (context-guru#1854 item 4)
 

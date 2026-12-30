@@ -286,7 +286,7 @@ tests:
     interval: 1m
     input_series:
       # Sends records for 10 minutes, then stops.
-      - series: 'otelcol_exporter_sent_log_records_total{exporter="clickhouse"}'
+      - series: 'otelcol_exporter_sent_log_records{exporter="clickhouse"}'
         values: '0+10x10 100x50'
     alert_rule_test:
       - eval_time: 20m
@@ -303,7 +303,7 @@ tests:
   - name: EventsPipelineSilent stays quiet while records keep arriving
     interval: 1m
     input_series:
-      - series: 'otelcol_exporter_sent_log_records_total{exporter="clickhouse"}'
+      - series: 'otelcol_exporter_sent_log_records{exporter="clickhouse"}'
         values: '0+10x60'
     alert_rule_test:
       - eval_time: 45m

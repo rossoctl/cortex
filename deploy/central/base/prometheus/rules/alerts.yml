@@ -168,7 +168,7 @@ groups:
         # window already covers the target window, so an extra `for` only delays detection.
         # `warning`: a 30-minute silence is worth a look, not necessarily a page -- the data is
         # not lost (ClickHouse keeps whatever it already has), only delayed or stalled.
-        expr: increase(otelcol_exporter_sent_log_records_total{exporter="clickhouse"}[30m]) == 0
+        expr: increase(otelcol_exporter_sent_log_records{exporter="clickhouse"}[30m]) == 0
         for: 0m
         labels: {severity: warning}
         annotations:
