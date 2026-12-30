@@ -31,7 +31,7 @@ def turns(monkeypatch, tmp_path):
     (bin_dir / "mocactl").chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
     script.hints = []
-    monkeypatch.setattr(script, "send", lambda argv, cwd: script.hints.append((argv[-1], cwd)))
+    monkeypatch.setattr(script, "send", lambda argv, cwd, timeout: script.hints.append((argv[-1], cwd)))
     script.sdk = cortex
     return script
 
@@ -40,17 +40,18 @@ def turns(monkeypatch, tmp_path):
 PROMPT = "You are OpenCode.\n<env>\n  Working directory: /elsewhere\n</env>"
 
 
-def request(project, main=True, session="s1", path="/v1/messages", rid="r1"):
+def request(cwd, main=True, session="s1", path="/v1/messages", rid="r1"):
     inference = {"messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": "hi"}]}
     return {
         "hook": "request",
-        "session": {"id": session, "request_id": rid, "project": str(project) if project else None},
+        # The project is the main checkout's label: the hint must run in the agent's own cwd.
+        "session": {"id": session, "request_id": rid, "project": "~/main-checkout", "cwd": str(cwd) if cwd else None},
         "request": {"path": path, "main_turn": main, "inference": inference},
     }
 
 
-def response(frames, project, main=True, session="s1", path="/v1/messages", status=200, rid="r1"):
-    msg = request(project, main, session, path, rid=rid)
+def response(frames, cwd, main=True, session="s1", path="/v1/messages", status=200, rid="r1"):
+    msg = request(cwd, main, session, path, rid=rid)
     msg["hook"] = "response"
     msg["response"] = {"status": status, "streamed": True, "frames": frames}
     return msg
@@ -159,10 +160,10 @@ def test_response_kind_of_a_json_body(turns, body, want):
     assert kind(turns, body=json.dumps(body)) == want
 
 
-@pytest.mark.parametrize("label, want", [("~/src/repo", "HOME/src/repo"), ("/work/repo", "/work/repo"), ("repo", None), (None, None)])
-def test_project_dir(turns, monkeypatch, tmp_path, label, want):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    assert turns.project_dir(label) == (want.replace("HOME", str(tmp_path)) if want else None)
+@pytest.mark.parametrize("cwd, want", [("/work/repo-wt", "/work/repo-wt"), ("repo", None), (None, None)])
+def test_agent_dir(turns, cwd, want):
+    flow = turns.sdk.Flow({"hook": "request", "session": {"cwd": cwd}, "request": {}})
+    assert turns.agent_dir(flow) == want
 
 
 def test_a_turn_is_reported_once_per_change_in_order(turns, tmp_path):
@@ -178,7 +179,7 @@ def test_a_turn_is_reported_once_per_change_in_order(turns, tmp_path):
     assert hints == [(k, str(tmp_path)) for k in ("turn-start", "waiting-on-user", "turn-start", "turn-end")]
 
 
-def test_hints_run_in_the_project_and_never_read_the_conversation(turns, tmp_path, monkeypatch):
+def test_hints_run_in_the_agent_s_directory_and_never_read_the_conversation(turns, tmp_path, monkeypatch):
     def fetch(msg_id, name):
         raise AssertionError("the script fetched " + name)
 
@@ -189,7 +190,7 @@ def test_hints_run_in_the_project_and_never_read_the_conversation(turns, tmp_pat
     assert handled(turns, held) == [("turn-start", str(tmp_path))]
 
 
-def test_a_request_with_no_project_gets_no_hint(turns):
+def test_a_request_from_an_unknown_process_gets_no_hint(turns):
     assert handled(turns, request(None)) == []
 
 
@@ -231,6 +232,15 @@ def test_mocactl_is_found_off_a_service_s_short_path(turns, tmp_path, monkeypatc
     (found / "mocactl").chmod(0o755)
     monkeypatch.setattr(turns, "_MOCACTL_DIRS", (where if where.startswith("~") else str(found),))
     assert turns.mocactl() == str(found / "mocactl")
+
+
+@pytest.mark.parametrize("now, sent", [(3, [("turn-end", "/x", 7)]), (11, [])])
+def test_a_hint_queued_too_long_ago_is_dropped(turns, monkeypatch, now, sent):
+    got = []
+    monkeypatch.setattr(turns, "send", lambda argv, cwd, timeout: got.append((argv[-1], cwd, timeout)))
+    monkeypatch.setattr(turns, "_now", lambda: now)
+    turns._deliver(["mocactl", "sbx", "hint", "turn-end"], "/x", 0)
+    assert got == sent
 
 
 def test_nothing_is_sent_without_mocactl(turns, tmp_path, monkeypatch):

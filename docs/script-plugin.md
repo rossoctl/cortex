@@ -125,6 +125,8 @@ it within a second.
 | `flow.session` | the session id |
 | `flow.request_id` | this request's id, the same in its request and response hooks |
 | `flow.project` | the repository root of the agent process that sent the request (`~/src/repo`), from process attribution; `None` without it |
+| `flow.pid`, `flow.pid_start` | the id of the process holding the request's connection, and its start time as Cortex records it, so a reused id can be told apart; `None` without process attribution |
+| `flow.cwd` | that process's working directory, as the kernel reports it; `None` without process attribution |
 | `flow.host`, `flow.path`, `flow.method` | where the request is going |
 | `flow.headers` | request headers, lower-case. Credentials (`authorization`, `x-api-key`, cookies) are never included |
 | `flow.body`, `flow.json` | the body as text, and parsed (or `None`). Changes made to `flow.json` are not sent — call `flow.set_body(flow.json)` |
@@ -408,8 +410,9 @@ fail closed.
 
    It adds a slot with `dir: agent-turns`, placed as `thinking-fill`'s is.
 
-2. Log in to moca with `mocactl`. The script runs it in `flow.project`, the
-   repository the agent runs in, where `mocactl` finds the sandbox.
+2. Log in to moca with `mocactl`. The script runs it in `flow.cwd`, the agent
+   process's own working directory, where `mocactl` finds the sandbox the same
+   way the agent's `sbx mcp` did.
 
 What it does not cover:
 

@@ -990,11 +990,12 @@ def test_main_turn_is_cortex_s_decision(cortex):
     assert seen == [True, False]
 
 
-def test_flow_carries_the_request_id_and_project(cortex):
+def test_flow_carries_the_request_id_project_and_process(cortex):
     seen = []
-    cortex.on.request(lambda flow: seen.append((flow.request_id, flow.project)))
-    cortex.handle({"hook": "request", "session": {"id": "s1", "request_id": "h-1", "project": "~/repo"}, "request": {}})
-    assert seen == [("h-1", "~/repo")]
+    cortex.on.request(lambda flow: seen.append((flow.request_id, flow.project, flow.pid, flow.pid_start, flow.cwd)))
+    session = {"id": "s1", "request_id": "h-1", "project": "~/repo", "pid": 4242, "pid_start": 17, "cwd": "/r/wt"}
+    cortex.handle({"hook": "request", "session": session, "request": {}})
+    assert seen == [("h-1", "~/repo", 4242, 17, "/r/wt")]
 
 
 def test_response_says_whether_the_client_hung_up(cortex):

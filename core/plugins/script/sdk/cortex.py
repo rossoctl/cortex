@@ -356,6 +356,9 @@ class Flow:
     flow.session      the session id, when Cortex resolved one
     flow.request_id   this request's id, the same in its request and response hooks
     flow.project      the agent process's repo root ("~/src/repo"), when Cortex knows it
+    flow.pid          the id of the process holding the request's connection, and
+    flow.pid_start    its start time as Cortex records it, so a reused id can be told apart
+    flow.cwd          that process's working directory, as the kernel reports it
     flow.host, .path, .method, .headers
     flow.body         the body as text ("" when it carried none)
     flow.json         the body parsed as JSON, or None; changes to it are sent back
@@ -377,6 +380,9 @@ class Flow:
         self.session = (msg.get("session") or {}).get("id")
         self.request_id = (msg.get("session") or {}).get("request_id")
         self.project = (msg.get("session") or {}).get("project")
+        self.pid = (msg.get("session") or {}).get("pid")
+        self.pid_start = (msg.get("session") or {}).get("pid_start")
+        self.cwd = (msg.get("session") or {}).get("cwd")
         self.method = req.get("method")
         self.host = req.get("host")
         self.path = req.get("path")

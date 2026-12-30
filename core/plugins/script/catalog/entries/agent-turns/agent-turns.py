@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 
 from cortex import on, run
 
@@ -25,7 +26,7 @@ _NOT_DONE = (None, "tool_use", "tool_calls", "function_call", "pause_turn")
 _PATHS = ("/messages", "/chat/completions")
 _MOCACTL_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
 _MAX_SESSIONS = 1000
-_HINT_TIMEOUT = 10  # seconds
+_MAX_AGE = 10  # seconds a hint stays worth sending, from when it was queued
 
 _requests = {}  # session id -> its latest main-agent request's id
 _states = {}  # session id -> the last kind reported
@@ -33,11 +34,10 @@ _queue = queue.Queue(maxsize=64)
 _worker = None
 
 
-def project_dir(label):
-    """The directory of Cortex's project label for the agent's process ("~/src/repo"), or
-    None. Cortex takes it from the process, never from the prompt."""
-    path = os.path.expanduser(label) if label else ""
-    return path if os.path.isabs(path) else None
+def agent_dir(flow):
+    """The agent process's working directory, which Cortex reads from the kernel, never
+    from the prompt; None when Cortex does not know the process."""
+    return flow.cwd if flow.cwd and os.path.isabs(flow.cwd) else None
 
 
 def response_kind(response):
@@ -138,7 +138,7 @@ def report(session, kind, cwd):
     if not cwd or not os.path.isdir(cwd) or not exe:
         return False
     try:
-        _queue.put_nowait(([exe, "sbx", "hint", kind], cwd))
+        _queue.put_nowait(([exe, "sbx", "hint", kind], cwd, _now()))
     except queue.Full:
         return False
     _remember(_states, session, kind)
@@ -156,14 +156,25 @@ def _start_worker():
 def _work():
     """Runs the queued hints one at a time, so they reach moca in the order they happened."""
     while True:
-        argv, cwd = _queue.get()
+        item = _queue.get()
         try:
-            send(argv, cwd)
+            _deliver(*item)
         finally:
             _queue.task_done()
 
 
-def send(argv, cwd):
+def _now():
+    return time.monotonic()
+
+
+def _deliver(argv, cwd, queued):
+    """Sends a hint with the time it has left; one that waited too long is out of date."""
+    left = _MAX_AGE - (_now() - queued)
+    if left > 0:
+        send(argv, cwd, left)
+
+
+def send(argv, cwd, timeout):
     try:
         subprocess.run(
             argv,
@@ -172,7 +183,7 @@ def send(argv, cwd):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            timeout=_HINT_TIMEOUT,
+            timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         pass
@@ -188,7 +199,7 @@ def request(flow):
     if not _watched(flow):
         return
     _remember(_requests, flow.session, flow.request_id)
-    if report(flow.session, "turn-start", project_dir(flow.project)):
+    if report(flow.session, "turn-start", agent_dir(flow)):
         flow.record("observe", "hint", kind="turn-start")
 
 
@@ -197,7 +208,7 @@ def response(flow):
     if not _watched(flow) or _requests.get(flow.session, flow.request_id) != flow.request_id:
         return  # a response to a request the agent has since replaced
     kind = response_kind(flow.response)
-    if kind and report(flow.session, kind, project_dir(flow.project)):
+    if kind and report(flow.session, kind, agent_dir(flow)):
         flow.record("observe", "hint", kind=kind)
 
 
