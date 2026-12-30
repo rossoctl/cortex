@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/rossoctl/cortex/cmd/agentop/toolscan"
@@ -13,7 +14,7 @@ import (
 const toolsUsage = `cortex tools — read agent logs to measure tool use
 
 Usage:
-  cortex tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
+  cortex tools scan [--days N | --all] [--keep Name,Name] [--dir [AGENT=]PATH] [--write CONFIG]
 
 Actions:
   scan   consult local coding agent logs to determine agent tool use
@@ -24,35 +25,36 @@ Run "cortex tools scan --help" for the detail.
 const toolsScanUsage = `cortex tools scan — consult local coding agent logs to determine agent tool use
 
 Usage:
-  cortex tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
+  cortex tools scan [--days N | --all] [--keep Name,Name] [--dir [AGENT=]PATH] [--write CONFIG]
 
-Currently scan only consults Claude Code logs.
+scan reads the logs of each coding agent it knows, the same way for each:
+  claude-code  Claude Code's transcripts, in $CLAUDE_CONFIG_DIR/projects
+               (default ~/.claude/projects)
+  codex        Codex's rollouts, in $CODEX_HOME/sessions and
+               $CODEX_HOME/archived_sessions (default ~/.codex)
 
-Claude Code resends its entire tool manifest on every turn, which can consume
+A coding agent resends its entire tool manifest on every turn, which can consume
 many tokens, often describing tools the agent will never call. scan measures tool
 use, producing a YAML fragment that can be applied to Cortex configuration
 causing some tools to be redacted from inference, saving token cost.
 
 Flags:
   --days N        window in days to consider a tool "used" (default 30)
-  --all           no window: every tool call in every transcript counts
+  --all           no window: every tool call in every log counts
   --keep LIST     comma-separated tool names to withhold from the candidate list
-  --dir PATH      transcript directory (default ~/.claude/projects)
+  --dir [AGENT=]PATH
+                  read AGENT's logs from PATH instead; repeat for each agent.
+                  A bare PATH is Claude Code's transcript directory
   --write CONFIG  create or update the context-guru toolfilter remove: list (or
                   patch tool-prune's, when the config has no context-guru entry)
                   in CONFIG in place; under preset ultrahigh a new block also
                   gets defer: auto; without it, the YAML block is printed
 
-Transcripts record tools that were called, never tools that were offered, so a
-name cortex does not recognise is never proposed for removal.
+One remove: list applies to every agent, so the list holds each agent's unused
+tools, and a name any agent called is never proposed. An agent's logs record
+the tools it called, so a name cortex does not recognise for that agent is
+never proposed for removal.
 `
-
-// thinEvidenceTools is the number of distinct called tools below which the scan
-// warns that its proposal is aggressive. Chosen as a smell test, not a
-// threshold with meaning: a real session touches Read/Edit/Bash and more within
-// minutes, so fewer than this says "barely any history" rather than "these are
-// the tools I use".
-const thinEvidenceTools = 5
 
 // runTools handles the `tools` subcommand. Returns the process exit code.
 func runTools(args []string, stdout, stderr io.Writer) int {
@@ -89,7 +91,23 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	days := fs.Int("days", 30, "window in days")
 	all := fs.Bool("all", false, "consider every transcript, with no recency window")
 	keep := fs.String("keep", "", "comma-separated tool names to keep")
-	dir := fs.String("dir", "", "transcript directory (default ~/.claude/projects)")
+	dirs := map[string]string{}
+	fs.Func("dir", "read `[AGENT=]PATH`: AGENT's logs from PATH; a bare PATH is Claude Code's", func(v string) error {
+		id, path, ok := strings.Cut(v, "=")
+		if !ok || !slices.Contains(toolscan.AgentIDs(), id) {
+			// A bare PATH, or one whose own name holds a "=": Claude Code's directory, as
+			// --dir meant before it named an agent.
+			id, path = "claude-code", v
+		}
+		if path == "" {
+			return fmt.Errorf("no path for %s", id)
+		}
+		if _, dup := dirs[id]; dup {
+			return fmt.Errorf("%s given twice", id)
+		}
+		dirs[id] = path
+		return nil
+	})
 	write := fs.String("write", "", "create or update the context-guru toolfilter remove: list (or patch tool-prune's, when the config has no context-guru entry) in CONFIG; under preset ultrahigh a new block also gets defer: auto")
 	if err := fs.Parse(args[1:]); err != nil {
 		// ErrHelp means Parse saw -h/--help, which is a successful answer and belongs
@@ -134,23 +152,17 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	scanDir := *dir
-	if scanDir == "" {
-		d, err := toolscan.DefaultProjectsDir()
-		if err != nil {
-			fmt.Fprintf(stderr, "cortex: locating transcripts: %v\n", err)
-			return 1
-		}
-		scanDir = d
-	}
-
-	res, err := toolscan.Scan(scanDir, window, strings.Split(*keep, ","))
+	res, err := toolscan.Scan(dirs, window, strings.Split(*keep, ","))
 	if err != nil {
-		fmt.Fprintf(stderr, "cortex: scanning %s: %v\n", scanDir, err)
+		fmt.Fprintf(stderr, "cortex: scanning agent logs: %v\n", err)
 		return 1
 	}
 	if res.Files == 0 {
-		fmt.Fprintf(stderr, "cortex: no transcripts found under %s — nothing to infer from\n", scanDir)
+		var looked []string
+		for _, a := range res.Agents {
+			looked = append(looked, a.Dirs...)
+		}
+		fmt.Fprintf(stderr, "cortex: no agent logs found under %s — nothing to infer from\n", strings.Join(looked, ", "))
 		return 1
 	}
 
@@ -175,10 +187,10 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 		// there is room to widen. Reporting "the last 30 day(s)" after --all was
 		// both false and unactionable — it advised --days, which --all rejects.
 		scope := fmt.Sprintf("the last %d day(s)", window)
-		advice := "Use Claude Code for a while and re-run, widen the window with --days or --all,"
+		advice := "Use your agents for a while and re-run, widen the window with --days or --all,"
 		if window <= toolscan.AllTime {
 			scope = "any of your transcripts"
-			advice = "Use Claude Code for a while and re-run,"
+			advice = "Use your agents for a while and re-run,"
 		}
 		fmt.Fprintf(stderr, "\ncortex: not writing %s — the scan observed no tool calls in %s,\n"+
 			"so it has no evidence for what you do not use. %s\n"+
@@ -192,11 +204,13 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	// was seen. The guard cannot be raised to an arbitrary N without blocking
 	// legitimate light users, so warn instead and name the two ways out. Thin
 	// evidence is a property of the input, not an error.
-	if len(res.Called) < thinEvidenceTools {
-		fmt.Fprintf(stderr, "\ncortex: thin evidence — only %d distinct tool(s) seen in %d transcript(s).\n"+
-			"  A short history makes this list aggressive: anything unseen counts as unused.\n"+
-			"  Consider --all, or check the list above before relying on it. Undo any name by\n"+
-			"  deleting it from remove: in the config.\n", len(res.Called), res.Files)
+	for _, a := range res.Agents {
+		if a.Thin {
+			fmt.Fprintf(stderr, "\ncortex: thin evidence for %s — only %d distinct tool(s) seen in %d log file(s).\n"+
+				"  A short history makes this list aggressive: anything unseen counts as unused.\n"+
+				"  Consider --all, or check the list above before relying on it. Undo any name by\n"+
+				"  deleting it from remove: in the config.\n", a.Agent, len(a.Called), a.Files)
+		}
 	}
 
 	changed, err := toolscan.PatchConfig(*write, res.Candidates)

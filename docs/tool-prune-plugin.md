@@ -291,18 +291,31 @@ hide the gap inside the priced denominator, which is how a saving silently vanis
 ## Where the list comes from
 
 ```sh
-cortex tools scan [--days N | --all] [--keep Name,Name] [--dir PATH] [--write CONFIG]
+cortex tools scan [--days N | --all] [--keep Name,Name] [--dir [AGENT=]PATH] [--write CONFIG]
 ```
 
-It reads `~/.claude/projects/**/*.jsonl`, deduplicates tool calls by their
-unique `tool_use` block id (a transcript is rewritten on every resume, so raw
-occurrences would inflate heavily-resumed sessions), and windows to the last
-`--days` (30 by default). Without `--write` it prints the YAML block; with
+It reads each agent's logs the same way, from where the agent writes them:
+
+- **Claude Code** (`claude-code`): `$CLAUDE_CONFIG_DIR/projects/**/*.jsonl`, by default
+  `~/.claude/projects`. A call is a `tool_use` block, deduplicated by its id: a
+  transcript is rewritten on every resume, so raw occurrences would inflate
+  heavily-resumed sessions.
+- **Codex** (`codex`): the `rollout-*.jsonl` and `rollout-*.jsonl.zst` files under
+  `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions`, by default `~/.codex`. A
+  call is a `response_item` of a `…_call` type, deduplicated by its `call_id`: a forked
+  thread starts with a copy of its parent's lines. A call to a tool in a namespace counts
+  as a call of the namespace, which is the entry `toolfilter` removes.
+
+`--dir AGENT=PATH` reads one agent's logs from PATH instead; a bare PATH is Claude Code's.
+The scan windows to the last `--days` (30 by default). One `remove:` list applies to every
+agent, so the list is the union of each agent's unused tools, and a name any agent called
+is never proposed. An agent with logs but no calls in the window adds nothing to it.
+Without `--write` it prints the YAML block; with
 `--write` it creates the `engine.components.toolfilter.remove:` list of the
 `context-guru` entry when it is missing, and updates it in place when it exists. Under
 preset `ultrahigh` it also writes `defer: auto` into a new block. For a config with
 no `context-guru` entry it patches the `remove:` list of the `tool-prune` entry. It does this idempotently and without reformatting the rest of the file.
-With `--write` it refuses to write when the scan observed no tool calls,
+With `--write` it refuses to write when the scan observed no tool calls from any agent,
 because then each tool that it knows would look unused.
 
 `--all` drops the window entirely: every call in every transcript counts as use.
@@ -312,11 +325,11 @@ rather than a synonym for `--all`: a zero-width window finds nothing used and
 would propose removing every tool in the table. The summary line states which
 mode ran, so a figure is never ambiguous about the window behind it.
 
-**The offered-set problem.** Transcripts record tools that were *called*, never
+**The offered-set problem.** The scan counts tools that were *called*, not
 tools that were *offered*. This is structural, not a defect: a
-configured-but-never-invoked tool leaves no trace. Two consequences:
+configured-but-never-invoked tool leaves no call. Two consequences:
 
-- The removal candidates are tools `cortex` knows Claude Code ships that you never
+- The removal candidates are tools `cortex` knows each agent ships that you never
   called — which is also where most of the wasted tokens sit.
 - A tool name the scan has never heard of is **kept**. Removing a tool the model
   needs is the harmful direction of failure; carrying a few extra definitions is

@@ -264,7 +264,7 @@ func TestToolsHelp_PrintsUsageOnStdout(t *testing.T) {
 // `agentop tools scan --help` printed flag.PrintDefaults' bare "Usage of tools scan:"
 // flag list with no prose — the second half of #1001. The rationale is asserted in
 // pieces rather than whole so a rewording does not fail the test, but the two facts
-// a reader needs (only Claude Code today; why pruning saves tokens) must survive.
+// a reader needs (which agents' logs it reads; why pruning saves tokens) must survive.
 func TestToolsScanHelp_PrintsRationaleOnStdout(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {
 		t.Run(arg, func(t *testing.T) {
@@ -275,7 +275,8 @@ func TestToolsScanHelp_PrintsRationaleOnStdout(t *testing.T) {
 			got := out.String()
 			for _, want := range []string{
 				"cortex tools scan — consult local coding agent logs",
-				"only consults Claude Code logs",
+				"claude-code  Claude Code's transcripts",
+				"codex        Codex's rollouts",
 				"resends its entire tool manifest on every turn",
 				"saving token cost",
 			} {
@@ -310,6 +311,7 @@ func TestToolsUsageErrors_StayErrors(t *testing.T) {
 		{"help eaten as a flag value", []string{"scan", "--dir", "--help", "--nosuchflag"}},
 		{"zero days", []string{"scan", "--days", "0"}},
 		{"all with days", []string{"scan", "--all", "--days", "5"}},
+		{"one agent's dir twice", []string{"scan", "--dir", "codex=/a", "--dir", "codex=/b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errb bytes.Buffer
@@ -323,5 +325,47 @@ func TestToolsUsageErrors_StayErrors(t *testing.T) {
 				t.Errorf("stdout not empty: %q", out.String())
 			}
 		})
+	}
+}
+
+// TestToolsScan_WritesEveryAgentsList: --dir names each agent's logs, and --write writes
+// one list for all of them, since one list applies to every agent. A Codex history this
+// short is thin evidence, and the warning names the agent it is about.
+func TestToolsScan_WritesEveryAgentsList(t *testing.T) {
+	dir := t.TempDir()
+	tdir, xdir := filepath.Join(dir, "projects"), filepath.Join(dir, "sessions")
+	for _, d := range []string{tdir, xdir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTranscript(t, tdir, "a.jsonl", true)
+	rollout := `{"timestamp":"` + nowStamp() + `","type":"response_item","payload":{"type":"function_call","namespace":"collaboration","name":"spawn_agent","call_id":"c1","arguments":"{}"}}`
+	if err := os.WriteFile(filepath.Join(xdir, "rollout-a.jsonl"), []byte(rollout+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfg, []byte(scanTestConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := runTools([]string{"scan", "--dir", tdir, "--dir", "codex=" + xdir, "--write", cfg}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	after, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"WebFetch", "clock", "goals"} {
+		if !strings.Contains(string(after), want) {
+			t.Errorf("written list lacks %q:\n%s", want, after)
+		}
+	}
+	if strings.Contains(string(after), "collaboration") {
+		t.Errorf("Codex called collaboration; it was written anyway:\n%s", after)
+	}
+	if !strings.Contains(errb.String(), "thin evidence for Codex") {
+		t.Errorf("one Codex call produced no thin-evidence warning for Codex:\n%s", errb.String())
 	}
 }

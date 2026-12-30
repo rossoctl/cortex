@@ -167,10 +167,11 @@ request body arrives `Content-Encoding: zstd`, and the response is a real SSE st
 mislabelled `Content-Type: application/json`. Codex's tool calls arrive as
 `custom_tool_call` items whose arguments are **freeform text, not JSON** — its `exec` tool
 is one — so a consumer that parses `ToolCalls[].Arguments` as JSON must tolerate failure
-for this dialect. The tool manifest moved in Codex 0.177: 0.172 and earlier send it as an
-`additional_tools` input item, and 0.177 sends it as the request's top-level `tools` array,
-with `function` entries, `namespace` groups of them, and a hosted `web_search` with no name.
-The parser reads both.
+for this dialect. Codex sends its tool manifest in one of two places. 0.172 and earlier,
+and 0.179.0 against `api.openai.com`, send it as an `additional_tools` input item; 0.177.4
+through a LiteLLM gateway sent it as the request's top-level `tools` array, with `function`
+entries, `namespace` groups of them, and a hosted `web_search` with no name. What decides
+which, besides the version, is not known. The parser reads both.
 
 **WebSocket, carried and parsed.** Codex prefers a WebSocket to the same `/responses`
 path — one socket for its whole session, with later turns sending only new input rather
@@ -326,24 +327,29 @@ apply:
 - **Keep-alive pings are off for Codex logged in with ChatGPT**, as
   [the plugin's page](../context-guru-plugin.md) says.
 
-**Tool pruning does not work on Codex yet.** On a local install, `context-guru`'s
-`toolfilter` removes the tools that `cortex tools scan --write` lists, and `tool-prune` is
-deprecated there. Two things stop it for Codex, and either one is enough:
+**Tool pruning works only when Codex sends a top-level `tools` array.** On a local
+install, `context-guru`'s `toolfilter` removes the tools that `cortex tools scan --write`
+lists, and `tool-prune` is deprecated there.
 
-1. `cortex tools scan` builds the `remove` list from Claude Code's transcripts
-   (`~/.claude/projects/*.jsonl`) and proposes only Claude Code's hardcoded built-in tool
-   names, so nothing builds a Codex list. `--dir PATH` repoints the scan, but the parser
-   still expects Claude Code's `tool_use` JSONL schema and the built-in filter is
-   unconditional.
-2. `toolfilter` reads the manifest from a **top-level** `tools` array. Codex 0.172 and
-   earlier send their manifest as an `additional_tools` input item, nested under
-   `input[].tools[].tools[]`, so `toolfilter` leaves those tools as they are. Codex 0.177
-   does send a top-level `tools` array, but in the Responses shape (a `name` on each
-   entry, and `namespace` groups), and `toolfilter` has not been checked against it.
+- `cortex tools scan` reads Codex's rollouts, under `$CODEX_HOME/sessions` and
+  `$CODEX_HOME/archived_sessions`, the same way it reads Claude Code's transcripts. It
+  proposes the Codex tools you have not called, from a short table: `clock`,
+  `collaboration` and `goals`. A call to a tool in a namespace counts as a call of the
+  namespace, because Codex declares the namespace as one entry.
+- `toolfilter` reads only the request's top-level `tools` array, and removes an entry
+  there by its name: a function, a hosted tool, or a whole namespace, never one tool
+  inside a namespace. Codex 0.177.4 sent its tools there through a LiteLLM gateway
+  (`codex/responses-stream-top-level-tools` in the parser's test data), and there
+  `toolfilter` removes `goals`.
+- Codex 0.179.0 against `api.openai.com`, like 0.164 and 0.165, sends its tools in an
+  `additional_tools` input item instead: the `functions`, `clock` and `collaboration`
+  namespaces. `toolfilter` leaves that item as it is, so a `remove` list does nothing
+  there yet. That Codex defers its MCP tools and `goals`, and loads them with
+  `tool_search` only when the model asks, so they are not in the request at all.
 
 `tool-prune`, which the Kubernetes sidecars still use, does not run on Codex either: its
 default paths have no `/responses`, and it reads only a top-level `tools` array, which
-Codex sends only from 0.177.
+Codex does not always send (above).
 
 ## Import history
 
@@ -734,7 +740,8 @@ Not tested:
   WebSocket transport was run on 0.163.0 and 0.164.0, which is some evidence the wire
   shape is stable across releases rather than pinned to one build — but the `.env`
   loading behaviour and the `CODEX_` filter were only read from 0.160.1's source. The
-  shape did change once since: 0.177 moved the tool manifest (see **Typed inference**).
+  shape did change since: the tool manifest is not always in the same place (see
+  **Typed inference**).
   0.172.0 and 0.177.4 were run end to end through `inference-parser` and the evolve
   plugin; the rest of this page was not checked again on them.
 - **The public `/v1/responses` API over HTTPS.** An API-key login was exercised over the

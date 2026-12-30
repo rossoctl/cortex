@@ -88,7 +88,7 @@ at a rate:
 **Tool pruning is unsupported.** The `tool-prune` plugin acts on any request whose path
 ends in `/v1/chat/completions` or `/v1/messages`, Zen's included, and removes the tools
 named in its `remove` list. That list comes from `cortex tools scan`, which reads only
-Claude Code's transcripts and proposes only Claude Code's built-in tool names, so nothing
+Claude Code's and Codex's logs and proposes only their built-in tool names, so nothing
 builds a list for OpenCode. A list written by hand would be applied to OpenCode's
 requests; that was not tested.
 
