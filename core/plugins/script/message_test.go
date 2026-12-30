@@ -88,3 +88,15 @@ func TestResponseMessage_SaysWhetherTheClientHungUp(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestMessage_CarriesTheProjectCortexPinned(t *testing.T) {
+	for _, project := range []string{"~/src/repo", ""} {
+		pctx := &pipeline.Context{}
+		pctx.SetProject(project)
+		msg, _ := requestMessage(pctx)
+		got, sent := msg["session"].(map[string]any)["project"]
+		if sent != (project != "") || (sent && got != project) {
+			t.Errorf("project %q: sent %v as %v", project, sent, got)
+		}
+	}
+}

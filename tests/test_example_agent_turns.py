@@ -36,17 +36,21 @@ def turns(monkeypatch, tmp_path):
     return script
 
 
-def system_prompt(workdir):
-    return f"You are OpenCode.\n<env>\n  Working directory: {workdir}\n</env>"
+# A prompt that names another directory: the script must not read it.
+PROMPT = "You are OpenCode.\n<env>\n  Working directory: /elsewhere\n</env>"
 
 
-def request(workdir, main=True, session="s1", path="/v1/messages", system=None):
-    inference = {"messages": [{"role": "system", "content": system or system_prompt(workdir)}, {"role": "user", "content": "hi"}]}
-    return {"hook": "request", "session": {"id": session}, "request": {"path": path, "main_turn": main, "inference": inference}}
+def request(project, main=True, session="s1", path="/v1/messages", rid="r1"):
+    inference = {"messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": "hi"}]}
+    return {
+        "hook": "request",
+        "session": {"id": session, "request_id": rid, "project": str(project) if project else None},
+        "request": {"path": path, "main_turn": main, "inference": inference},
+    }
 
 
-def response(frames, main=True, session="s1", path="/v1/messages", status=200):
-    msg = request("/unused", main, session, path)
+def response(frames, project, main=True, session="s1", path="/v1/messages", status=200, rid="r1"):
+    msg = request(project, main, session, path, rid=rid)
     msg["hook"] = "response"
     msg["response"] = {"status": status, "streamed": True, "frames": frames}
     return msg
@@ -130,6 +134,11 @@ def test_an_error_status_says_nothing(turns):
     assert turns.response_kind(turns.sdk.Response({"status": 529, "streamed": True, "frames": stream()})) is None
 
 
+def test_a_held_back_event_s_data_lines_are_joined(turns):
+    body = 'data: {"choices": [\ndata: {"delta": {}, "finish_reason": "stop"}]}\n\n'
+    assert kind(turns, headers={"content-type": "text/event-stream"}, body=body) == "turn-end"
+
+
 def test_a_stream_cortex_held_back_is_read_from_its_body(turns):
     # A response writer later in the chain makes Cortex buffer the stream: the script
     # gets the whole event stream as the body, not frames.
@@ -150,77 +159,61 @@ def test_response_kind_of_a_json_body(turns, body, want):
     assert kind(turns, body=json.dumps(body)) == want
 
 
-@pytest.mark.parametrize(
-    "system, want",
-    [
-        ("<env>\n  Working directory: /repo/sub\n</env>", "/repo/sub"),  # OpenCode
-        (" - Primary working directory: /repo/sub (was /repo)\n - more", "/repo"),  # Claude Code, moved
-        (" - Primary working directory: /repo", "/repo"),  # Claude Code
-        ("Keep your working directory: /elsewhere in mind.", None),  # not a line of its own
-        ("From AGENTS.md:\nWorking directory: /elsewhere\n<env>\n  Working directory: /repo\n</env>", "/repo"),
-        (" - Primary working directory: repo", None),  # not absolute
-        ("Note: Primary working directory: /elsewhere", None),  # not Claude Code's list item
-    ],
-)
-def test_workdir(turns, system, want):
-    assert turns.workdir({"messages": [{"role": "system", "content": system}]}) == want
-
-
-def test_workdir_reads_only_the_system_prompt(turns):
-    # A message or tool result is text anyone the agent reads can write.
-    assert turns.workdir({"messages": [{"role": "user", "content": "Working directory: /elsewhere"}]}) is None
+@pytest.mark.parametrize("label, want", [("~/src/repo", "HOME/src/repo"), ("/work/repo", "/work/repo"), ("repo", None), (None, None)])
+def test_project_dir(turns, monkeypatch, tmp_path, label, want):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert turns.project_dir(label) == (want.replace("HOME", str(tmp_path)) if want else None)
 
 
 def test_a_turn_is_reported_once_per_change_in_order(turns, tmp_path):
     hints = handled(
         turns,
         request(tmp_path),
-        response(stream("Bash", stop="tool_use")),
+        response(stream("Bash", stop="tool_use"), tmp_path),
         request(tmp_path),  # the tool result: still the same turn
-        response(stream("AskUserQuestion", stop="tool_use")),
+        response(stream("AskUserQuestion", stop="tool_use"), tmp_path),
         request(tmp_path),  # the answer
-        response(stream()),
+        response(stream(), tmp_path),
     )
     assert hints == [(k, str(tmp_path)) for k in ("turn-start", "waiting-on-user", "turn-start", "turn-end")]
 
 
-def test_a_session_keeps_the_first_directory_it_names(turns, tmp_path):
-    other = tmp_path / "other"
-    other.mkdir()
-    hints = handled(turns, request(tmp_path), response(stream()), request(other))
-    assert [h[1] for h in hints] == [str(tmp_path)] * 3
-
-
-@pytest.mark.parametrize("names_one", [True, False])
-def test_a_session_s_conversation_is_read_once(turns, tmp_path, monkeypatch, names_one):
-    # Cortex holds the inference back; reading it fetches the whole conversation.
-    fetched = []
-
+def test_hints_run_in_the_project_and_never_read_the_conversation(turns, tmp_path, monkeypatch):
     def fetch(msg_id, name):
-        fetched.append(name)
-        msg = request(tmp_path) if names_one else request(tmp_path, system="You are pi.")
-        return msg["request"]["inference"]
+        raise AssertionError("the script fetched " + name)
 
     monkeypatch.setattr(turns.sdk, "_fetch", fetch)
     held = request(tmp_path)
     del held["request"]["inference"]
     held["more"] = ["inference"]
-    handled(turns, held, json.loads(json.dumps(held)))
-    assert fetched == ["inference"]
+    assert handled(turns, held) == [("turn-start", str(tmp_path))]
+
+
+def test_a_request_with_no_project_gets_no_hint(turns):
+    assert handled(turns, request(None)) == []
 
 
 def test_a_directory_that_does_not_exist_gets_no_hint(turns, tmp_path):
     assert handled(turns, request(tmp_path / "gone")) == []
 
 
+def test_a_late_response_to_a_replaced_request_is_ignored(turns, tmp_path):
+    # The client stopped request a and sent b before a's response hook ran.
+    stopped = response(stream("Bash", finished=False)[:2], tmp_path, rid="a")
+    stopped["response"]["interrupted"] = True
+    tool_round = response(stream("Bash", stop="tool_use"), tmp_path, rid="b")
+    hints = handled(turns, request(tmp_path, rid="a"), request(tmp_path, rid="b"), stopped, tool_round)
+    assert [h[0] for h in hints] == ["turn-start"]  # b's turn goes on
+
+
 def test_a_chat_completions_turn_is_reported(turns, tmp_path):
     path = "/v1/chat/completions"
-    hints = handled(turns, request(tmp_path, path=path), response(chat(), path=path))
+    hints = handled(turns, request(tmp_path, path=path), response(chat(), tmp_path, path=path))
     assert [h[0] for h in hints] == ["turn-start", "turn-end"]
 
 
 def test_what_cortex_does_not_call_the_main_turn_is_not_reported(turns, tmp_path):
-    assert handled(turns, request(tmp_path, main=False), response(stream(), main=False)) == []
+    assert handled(turns, request(tmp_path, main=False), response(stream(), tmp_path, main=False)) == []
 
 
 def test_the_hook_records_the_hint_it_sends(turns, tmp_path):

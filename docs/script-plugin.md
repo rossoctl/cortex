@@ -123,13 +123,15 @@ it within a second.
 | | |
 |---|---|
 | `flow.session` | the session id |
+| `flow.request_id` | this request's id, the same in its request and response hooks |
+| `flow.project` | the repository root of the agent process that sent the request (`~/src/repo`), from process attribution; `None` without it |
 | `flow.host`, `flow.path`, `flow.method` | where the request is going |
 | `flow.headers` | request headers, lower-case. Credentials (`authorization`, `x-api-key`, cookies) are never included |
 | `flow.body`, `flow.json` | the body as text, and parsed (or `None`). Changes made to `flow.json` are not sent — call `flow.set_body(flow.json)` |
 | `flow.texts` | every prompt text fragment: system prompt, messages, tool results |
 | `flow.latest_text` | the newest user message only |
 | `flow.inference` | what Cortex's parser found: `model`, `tools`, `messages`, … |
-| `flow.main_turn` | whether this is the main agent's turn, as Cortex decides it: not a subagent, a teammate, or a side call such as a title or a suggestion |
+| `flow.main_turn` | whether this is the main agent's turn, as Cortex decides it: not a subagent, a teammate, or a side call such as a title or a suggestion; always false under `--replay` |
 | `flow.replace_text(pattern, repl)` | rewrite every prompt text fragment; returns how many changed |
 | `flow.set_body(body)` | replace the body outright |
 | `flow.set_header(name, value)`, `flow.remove_header(name)` | edit headers |
@@ -406,8 +408,8 @@ fail closed.
 
    It adds a slot with `dir: agent-turns`, placed as `thinking-fill`'s is.
 
-2. Log in to moca with `mocactl`. The script runs it in the working directory
-   the agent's system prompt names, where `mocactl` finds the sandbox.
+2. Log in to moca with `mocactl`. The script runs it in `flow.project`, the
+   repository the agent runs in, where `mocactl` finds the sandbox.
 
 What it does not cover:
 
@@ -417,16 +419,18 @@ What it does not cover:
 - **Only the main agent's turns** (`flow.main_turn`): subagents, teammates and
   side calls, such as titles and Claude Code's suggestions and recaps, are not
   reported.
-- **The working directory comes from the agent's environment line** in the
-  system prompt. `mocactl sbx hint` sends nothing in a directory with no live
-  `sbx mcp`.
+- **The directory comes from the agent's process, never from the prompt.**
+  Cortex knows it only with process attribution, which it has when bound to
+  loopback, as the laptop install is. `mocactl sbx hint` sends nothing in a
+  directory with no live `sbx mcp`.
 - **Two agent windows in one repository** get no reports: `mocactl sbx hint`
   sends nothing when it finds more than one sandbox session there.
 - **A turn the user stops is reported only while Cortex relays its stream as it
-  arrives.** A stop while a tool runs is not seen, and a hang-up the client
-  retries still counts. `moca-sandbox`, and `context-guru` in its default
-  `marker_mode: full`, make Cortex hold streams back, so a stopped one reaches
-  no response hook. moca's idle timer covers those turns.
+  arrives.** A stop while a tool runs, or before the response starts, is not
+  seen, and a hang-up the client retries still counts. `moca-sandbox`, and
+  `context-guru` in its default `marker_mode: full`, make Cortex hold streams
+  back, so a stopped one reaches no response hook. moca's idle timer covers
+  those turns.
 - **A report that fails is dropped**, and each waits at most 10 seconds. Nothing
   runs without `mocactl` on `PATH` or in `~/.local/bin`, `/opt/homebrew/bin` or
   `/usr/local/bin`.

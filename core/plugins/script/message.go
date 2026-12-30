@@ -74,6 +74,9 @@ func sessionOf(pctx *pipeline.Context) map[string]any {
 	if pctx.Session != nil {
 		s["id"] = pctx.SessionID
 	}
+	if p := pctx.Project(); p != "" {
+		s["project"] = p // the agent process's repo root, which Cortex pins before any plugin runs
+	}
 	return s
 }
 

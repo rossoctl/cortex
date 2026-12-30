@@ -354,6 +354,8 @@ class Flow:
     the model wrote, and replace_text / set_body act on the response body.
 
     flow.session      the session id, when Cortex resolved one
+    flow.request_id   this request's id, the same in its request and response hooks
+    flow.project      the agent process's repo root ("~/src/repo"), when Cortex knows it
     flow.host, .path, .method, .headers
     flow.body         the body as text ("" when it carried none)
     flow.json         the body parsed as JSON, or None; changes to it are sent back
@@ -373,6 +375,8 @@ class Flow:
         req = msg.get("request") or {}
         self.hook = msg.get("hook")
         self.session = (msg.get("session") or {}).get("id")
+        self.request_id = (msg.get("session") or {}).get("request_id")
+        self.project = (msg.get("session") or {}).get("project")
         self.method = req.get("method")
         self.host = req.get("host")
         self.path = req.get("path")

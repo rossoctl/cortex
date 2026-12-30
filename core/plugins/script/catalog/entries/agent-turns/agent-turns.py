@@ -23,41 +23,21 @@ QUESTION_TOOLS = {"AskUserQuestion", "question"}  # Claude Code, OpenCode
 # Stop reasons where the agent goes on: a tool call, or pause_turn, which the client continues.
 _NOT_DONE = (None, "tool_use", "tool_calls", "function_call", "pause_turn")
 _PATHS = ("/messages", "/chat/completions")
-# The agents' environment lines: Claude Code's " - Primary working directory: X (was Y)",
-# and the "  Working directory: X" in OpenCode's <env> block.
-_CLAUDE_CODE_WORKDIR = re.compile(r"^[ \t]*-[ \t]+Primary working directory:[ \t]*(\S[^\n]*?)[ \t]*$", re.M)
-_OPENCODE_ENV = re.compile(r"<env>(.*?)</env>", re.S)
-_OPENCODE_WORKDIR = re.compile(r"^[ \t]*Working directory:[ \t]*(\S[^\n]*?)[ \t]*$", re.M)
-_WAS = re.compile(r"^(.+?) \(was (.+)\)$")
 _MOCACTL_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
 _MAX_SESSIONS = 1000
 _HINT_TIMEOUT = 10  # seconds
 
-_workdirs = {}  # session id -> the working directory its system prompt names
+_requests = {}  # session id -> its latest main-agent request's id
 _states = {}  # session id -> the last kind reported
 _queue = queue.Queue(maxsize=64)
 _worker = None
 
 
-def workdir(inference):
-    """The directory the system prompt's environment line names, or None; for a Claude
-    Code session that moved ("X (was Y)"), the one it started in, where `sbx mcp` runs."""
-    for message in (inference or {}).get("messages") or []:
-        if not isinstance(message, dict) or message.get("role") not in ("system", "developer"):
-            continue
-        content = message.get("content")
-        if not isinstance(content, str):
-            continue
-        found = _CLAUDE_CODE_WORKDIR.search(content)
-        if not found:
-            env = _OPENCODE_ENV.search(content)
-            found = env and _OPENCODE_WORKDIR.search(env.group(1))
-        if found:
-            path = found.group(1)
-            moved = _WAS.match(path)
-            path = moved.group(2) if moved else path
-            return path if os.path.isabs(path) else None
-    return None
+def project_dir(label):
+    """The directory of Cortex's project label for the agent's process ("~/src/repo"), or
+    None. Cortex takes it from the process, never from the prompt."""
+    path = os.path.expanduser(label) if label else ""
+    return path if os.path.isabs(path) else None
 
 
 def response_kind(response):
@@ -114,7 +94,8 @@ def _payloads(response):
         body = response.body or ""
         ctype = (response.headers.get("content-type") or "").lower()
         if "text/event-stream" in ctype or body.lstrip().startswith(("data:", "event:")):
-            texts = [line[5:].strip() for line in body.splitlines() if line.startswith("data:")]
+            texts = [_event_data(e) for e in re.split(r"\r?\n\r?\n", body)]
+            texts = [t for t in texts if t is not None]
         else:
             texts = [body]
     for text in texts:
@@ -122,6 +103,12 @@ def _payloads(response):
             yield json.loads(text)
         except ValueError:
             yield text.strip()
+
+
+def _event_data(event):
+    """An SSE event's data: its data: lines joined by newlines, or None when it has none."""
+    lines = [line[5:].removeprefix(" ") for line in event.splitlines() if line.startswith("data:")]
+    return "\n".join(lines) if lines else None
 
 
 def mocactl():
@@ -142,12 +129,12 @@ def _remember(table, session, value):
     table[session] = value
 
 
-def report(session, kind):
-    """Queues `mocactl sbx hint <kind>` for the session when its state changes. Nothing
-    is queued without mocactl, a directory to run it in, or room in the queue."""
+def report(session, kind, cwd):
+    """Queues `mocactl sbx hint <kind>`, run in cwd, when the session's state changes.
+    Nothing is queued without mocactl, the directory, or room in the queue."""
     if _states.get(session) == kind:
         return False
-    cwd, exe = _workdirs.get(session), mocactl()
+    exe = mocactl()
     if not cwd or not os.path.isdir(cwd) or not exe:
         return False
     try:
@@ -200,22 +187,17 @@ def _watched(flow):
 def request(flow):
     if not _watched(flow):
         return
-    if flow.session not in _workdirs:  # the inference is the whole conversation: read it once
-        inference = flow.inference or {}
-        found = workdir(inference)
-        messages = inference.get("messages") or []
-        if found or any(isinstance(m, dict) and m.get("role") in ("system", "developer") for m in messages):
-            _remember(_workdirs, flow.session, found)  # None: its system prompt names none
-    if report(flow.session, "turn-start"):
+    _remember(_requests, flow.session, flow.request_id)
+    if report(flow.session, "turn-start", project_dir(flow.project)):
         flow.record("observe", "hint", kind="turn-start")
 
 
 @on.response
 def response(flow):
-    if not _watched(flow):
-        return
+    if not _watched(flow) or _requests.get(flow.session, flow.request_id) != flow.request_id:
+        return  # a response to a request the agent has since replaced
     kind = response_kind(flow.response)
-    if kind and report(flow.session, kind):
+    if kind and report(flow.session, kind, project_dir(flow.project)):
         flow.record("observe", "hint", kind=kind)
 
 
