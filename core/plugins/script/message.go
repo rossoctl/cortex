@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rossoctl/cortex/core/intent"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/redact"
 	"golang.org/x/net/http/httpguts"
@@ -33,6 +34,9 @@ func requestMessage(pctx *pipeline.Context) (msg, more map[string]any) {
 		"host":      pctx.Host,
 		"path":      pctx.Path,
 		"headers":   flatten(pctx.Headers),
+		// main_turn is Cortex's own answer to whether this is the main agent's turn, so
+		// a script need not repeat the rules (side calls, subagents, teammates).
+		"main_turn": intent.MainTurn(pctx.Subagent(), pctx.Extensions.Inference),
 	}
 	more = map[string]any{}
 	if pctx.Body != nil {

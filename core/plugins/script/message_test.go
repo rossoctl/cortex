@@ -3,6 +3,8 @@ package script
 import (
 	"net/http"
 	"testing"
+
+	"github.com/rossoctl/cortex/core/pipeline"
 )
 
 // A refused edit must leave nothing applied: the whole map is validated
@@ -42,6 +44,47 @@ func TestApplyHeaders_RejectsInvalidNamesAndValues(t *testing.T) {
 		}
 		if h.Get("X-Ok") != "" {
 			t.Errorf("%s: refused edit left X-Ok applied", c.name)
+		}
+	}
+}
+
+// A script reads Cortex's own main-turn decision rather than repeating its rules.
+func TestRequestMessage_SaysWhetherItIsTheMainTurn(t *testing.T) {
+	tools := []pipeline.InferenceTool{{Name: "Bash"}}
+	cases := []struct {
+		name    string
+		inf     *pipeline.InferenceExtension
+		headers http.Header
+		want    bool
+	}{
+		{"the main turn", &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools}, nil, true},
+		{"a subagent", &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleSubagent, Tools: tools}, nil, false},
+		{"a teammate", &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools},
+			http.Header{"X-Claude-Code-Agent-Id": {"agent-1"}}, false},
+		{"a side call with no tools", &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain}, nil, false},
+		{"a suggestion call", &pipeline.InferenceExtension{AgentRole: pipeline.AgentRoleMain, Tools: tools,
+			Messages: []pipeline.InferenceMessage{{Role: "user", Content: "[SUGGESTION MODE: suggest what the user might type next]"}}}, nil, false},
+		{"no inference", nil, nil, false},
+	}
+	for _, c := range cases {
+		pctx := &pipeline.Context{Headers: c.headers}
+		pctx.Extensions.Inference = c.inf
+		msg, _ := requestMessage(pctx)
+		if got := msg["request"].(map[string]any)["main_turn"]; got != c.want {
+			t.Errorf("%s: main_turn = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestResponseMessage_SaysWhetherTheClientHungUp(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		pctx := &pipeline.Context{}
+		if gone {
+			pctx.MarkClientGone()
+		}
+		msg, _ := responseMessage(pctx, true, &streamState{})
+		if got := msg["response"].(map[string]any)["interrupted"] == true; got != gone {
+			t.Errorf("client gone %v: interrupted = %v", gone, got)
 		}
 	}
 }

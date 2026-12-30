@@ -137,6 +137,7 @@ func classifyBrokenStream(pctx *pipeline.Context, r *http.Request, resp *http.Re
 	fail.Code = strconv.Itoa(resp.StatusCode)
 	pctx.StatusCode = 0
 	if r.Context().Err() != nil {
+		pctx.MarkClientGone()
 		slog.Debug("forward-proxy: streaming response ended by client hangup", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
 		return fail, false
 	}
@@ -280,6 +281,7 @@ func (s *Server) handleStreamingResponse(w http.ResponseWriter, r *http.Request,
 		// used to drop event:, id:, retry: and comment lines, which clients
 		// type, resume and keep alive by.
 		if _, err := w.Write(block.Raw); err != nil {
+			pctx.MarkClientGone()
 			slog.Debug("forward-proxy: streaming write error", "host", pipeline.SanitizeLogValue(r.Host), "error", err)
 			break
 		}

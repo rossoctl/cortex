@@ -312,6 +312,9 @@ class Response:
                       agent already has
     streamed          True when the response was relayed as it arrived: read-only
     frames            for a streamed response, each event's data, in order
+    truncated         True when frames stop at Cortex's 10 MB copy limit
+    interrupted       True when the client hung up on a stream the forward proxy
+                      relayed as it arrived, before the upstream finished it
     """
 
     def __init__(self, part):
@@ -321,6 +324,7 @@ class Response:
         self.streamed = bool(part.get("streamed"))
         self.frames = list(part.get("frames") or [])
         self.truncated = bool(part.get("truncated"))
+        self.interrupted = bool(part.get("interrupted"))
 
     def _events(self, body):
         """The response as SSE events, or None when it is not a stream. A stream is
@@ -356,6 +360,8 @@ class Flow:
     flow.texts        every prompt text fragment
     flow.latest_text  the newest user message only — what gates should read
     flow.inference    what Cortex's inference parser found (model, tools, ...)
+    flow.main_turn    True when Cortex sees the main agent's turn: not a subagent, a
+                      teammate or a side call such as a title or suggestion
 
     Cortex sends flow.body and flow.inference only when a hook first reads them
     (or flow.json, texts, latest_text, replace_text): on a long conversation each
@@ -373,6 +379,7 @@ class Flow:
         self.headers = dict(req.get("headers") or {})
         self.mcp = req.get("mcp")
         self.a2a = req.get("a2a")
+        self.main_turn = bool(req.get("main_turn"))
         self._req = req
         self._more = set(msg.get("more") or ())
         self._body = _UNSET
