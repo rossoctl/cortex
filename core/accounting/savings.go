@@ -388,10 +388,19 @@ func CallUSD(r pricing.Resolver, c *accountant.ModelCall, host string) (float64,
 // differ from the primary request's (a credits-billed gateway beside a USD-endpoint operator
 // call, review finding) — empty for the default (USD), pricing.UnitOf's own convention.
 func CallUSDCurrency(r pricing.Resolver, c *accountant.ModelCall, host string) (usd float64, estimated bool, currency string) {
+	return CallUSDCurrencyAt(r, c, host, callPromptTotal(c))
+}
+
+// CallUSDCurrencyAt is CallUSDCurrency, but at promptTotal rather than the call's own usage total
+// (callPromptTotal) -- for a call that is part of a bigger provider request a host split into
+// more than one ledger entry, for example a keep-alive ping's sweep answer (cortex#2618): the
+// provider billed the WHOLE request's prompt size, so the rate tier must be picked there, not at
+// the split's own smaller total. The same rule as accountant.ModelCall.PromptTokens, for the one
+// call path here that does not go through the library's own CallCost.
+func CallUSDCurrencyAt(r pricing.Resolver, c *accountant.ModelCall, host string, promptTotal int) (usd float64, estimated bool, currency string) {
 	tt := callTiers(c)
-	total := callPromptTotal(c)
-	usdIn, est := TierUSD(r, host, c.Model, total, tt)
-	out, outEst := USD(r, host, c.Model, total, pricing.TierOutput, int64(c.Usage.Output))
+	usdIn, est := TierUSD(r, host, c.Model, promptTotal, tt)
+	out, outEst := USD(r, host, c.Model, promptTotal, pricing.TierOutput, int64(c.Usage.Output))
 	return usdIn + out, est || outEst, pricing.UnitOf(r, host, c.Model)
 }
 

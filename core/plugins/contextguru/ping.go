@@ -53,29 +53,41 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 }
 
 // KeepAlivePing logs the ping, hands it to the accountant host, which refuses it, prices it,
-// records its spend and keeps its facts for the thread's next request, and — when the events
-// export is on — emits it as an accountant.ping event. KeepAliveReport is a context-guru type, so
-// the conversion happens here: core/accounting and accountant/events see only accountant types.
-// The conversion itself is accrec.PingFromReportAs (github.com/rossoctl/context-guru/accrec), the
-// same mapping context-guru's own proxy uses for its own PingFromReport, with Cortex's own host and
-// accountant thread (e.host/e.thread) in place of the report's own Route/Thread -- the flexible
-// variant accrec added for exactly this call site (accountant#85). Host.Fields (cg.ping.outcome,
-// .index, .status, .tokens, §6.10) comes from accrec.PingFields(r), the same report-derived
-// mapping BuildPing uses for context-guru's own proxy: before this, Host stayed at its zero value,
-// so those fields never reached ClickHouse for a Cortex-sent ping (context-guru#1782). CallID is
-// copied straight from r.CallID (context-guru v0.7.27, accountant#254), the same field accrec's own
-// BuildPing sets for context-guru's own proxy: PingFromReportAs returns accountant.Ping, which has
-// no CallID (it lives on events.Ping, not accountant.Ping), so this is set here, not by that call.
+// records its spend (and, when r carries a sweep answer, the sweep's own spend, split from the
+// ping as the proxy's own accrec.KeepAliveEntries does, cortex#2618) and keeps its facts for the
+// thread's next request, and — when the events export is on — emits it as an accountant.ping
+// event. KeepAliveReport is a context-guru type, so the conversion happens here: core/accounting
+// and accountant/events see only accountant types.
+//
+// The accountant.ping event always carries the WHOLE call (whole below), never the split: option
+// A of context-guru#1844/cortex#2618, so the facts a sweep_question ping leaves behind for the
+// events pipeline do not change. whole is accrec.PingFromReportAs (github.com/rossoctl/
+// context-guru/accrec), the same mapping context-guru's own proxy uses for its own
+// PingFromReport, with Cortex's own host and accountant thread (e.host/e.thread) in place of the
+// report's own Route/Thread -- the flexible variant accrec added for exactly this call site
+// (accountant#85). Host.Fields (cg.ping.outcome, .index, .status, .tokens, §6.10) comes from
+// accrec.PingFields(r), the same report-derived mapping BuildPing uses for context-guru's own
+// proxy: before this, Host stayed at its zero value, so those fields never reached ClickHouse for
+// a Cortex-sent ping (context-guru#1782). CallID is copied straight from r.CallID (context-guru
+// v0.7.27, accountant#254), the same field accrec's own BuildPing sets for context-guru's own
+// proxy: PingFromReportAs returns accountant.Ping, which has no CallID (it lives on events.Ping,
+// not accountant.Ping), so this is set here, not by that call.
+//
+// The ledger, in contrast, gets the split: ping, sweep := accrec.KeepAliveEntriesAs(r, ...) is the
+// reduced ping (the whole call minus the sweep answer's tokens) and, when r carried one, the
+// sweep's own spend (operator accrec.SweepOperator). Without a sweep answer, ping equals whole and
+// sweep is nil, so accounting.Host.Ping behaves exactly as it did before this split (its own
+// PingInfo.Whole/.Extra doc).
 func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	e.logEmitter.KeepAlivePing(r)
 	if e.markSeen != nil {
 		e.markSeen(r.Session, r.Thread, pingStart(r))
 	}
-	ping := accrec.PingFromReportAs(r, e.host, e.thread)
+	whole := accrec.PingFromReportAs(r, e.host, e.thread)
 	if e.events != nil && e.session != "" {
 		e.events.Ping(events.Ping{
-			Ping:   ping,
-			Window: accountant.PingWindowID(ping.ThreadID, ping.Window),
+			Ping:   whole,
+			Window: accountant.PingWindowID(whole.ThreadID, whole.Window),
 			// CallID carries the committed cache_aware_summarizer call's id (set only when
 			// r.SummarySubstitute), so the converted accountant.call event's call.id matches the
 			// one a later rewrite's applied_call names (events.md §6.15.3, accountant#254). Same
@@ -87,14 +99,20 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	if e.acct == nil || e.session == "" {
 		return
 	}
-	e.acct.Ping(e.session, e.client, e.host, ping, accounting.PingInfo{
+	ping, sweep := accrec.KeepAliveEntriesAs(r, e.host, e.thread)
+	info := accounting.PingInfo{
 		Status:   r.Status,
 		Manual:   r.Manual,
 		Duration: time.Duration(r.DurationMs * float64(time.Millisecond)),
 		// A ping with no answer has no usage, so the keeper's projection is its only cost.
 		TimedOut:     r.TimedOut,
 		ProjectedUSD: r.CostUSD,
-	})
+	}
+	if sweep != nil {
+		info.Whole = &whole
+		info.Extra = []accountant.Operation{*sweep}
+	}
+	e.acct.Ping(e.session, e.client, e.host, ping, info)
 }
 
 // pingStart is when the ping began. The report's TS is when it was recorded, after the response,

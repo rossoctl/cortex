@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/rossoctl/accountant"
@@ -36,6 +37,26 @@ type PingInfo struct {
 	// billed it, so llm.keepalive.cost_usd books it, all of it as estimated. It is the one
 	// figure Cortex takes from the keeper rather than pricing itself: there is no usage to price.
 	ProjectedUSD float64
+	// Whole is p as the WHOLE call, when it differs from p: a keep-alive that carried a sweep
+	// question, whose answer context-guru's accrec.KeepAliveEntriesAs split out of the ping
+	// (context-guru#1844, cortex#2618). The outcome, zero-usage and PlausibleUsage gates below,
+	// and the facts putPing stores for the thread's next request, read Whole instead of p. Whole
+	// is also where p's and each Extra op's PromptTokens come from when 0 or below (see Extra):
+	// the provider billed the WHOLE call's prompt size, above a long-context threshold included,
+	// so both parts of the split must be priced at it, not at their own smaller tokens
+	// (accountant.ModelCall.PromptTokens's own doc). nil means p already is the whole call: the
+	// ping behaves exactly as before this field existed.
+	Whole *accountant.Ping
+	// Extra is the ledger entries that came from the same call as p, beside the ping's own spend
+	// -- for example the sweep's own spend (context-guru's accrec.SweepOperator). Priced in the
+	// same RequestOps as the ping, so the returned Result holds both, ping first, as
+	// context-guru's own accrec.PingSavings does. Each op is recorded as its own cost event,
+	// Purpose event.PurposeDetachedSpend, on the ping's thread -- a reader sees it as its own
+	// operator beside the ping, never folded into the ping's cost. Each must carry a Call:
+	// ComputeStandalone prices a spend op only through it. Ping sets each Call's PromptTokens to
+	// Whole's prompt size when it is 0 or below, so a host (or a future context-guru) that
+	// already set it is left alone.
+	Extra []accountant.Operation
 }
 
 // pingOutcome is the outcome label of a ping (PingOK, PingFailed, PingTimeout).
@@ -88,7 +109,15 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 			res, ok = accountant.Result{}, false
 		}
 	}()
-	u := p.Usage
+	// whole is p as the WHOLE call: every gate below, and the facts the thread's next request
+	// reads, judge whole, not the (possibly reduced) ping p the ledger books (design, this
+	// doc). info.Whole nil means p already is the whole call, so whole == p and nothing here
+	// changes from before this field existed.
+	whole := p
+	if info.Whole != nil {
+		whole = *info.Whole
+	}
+	u := whole.Usage
 	outcome := pingOutcome(info)
 	if sessionID == "" {
 		sessionID = p.Session
@@ -98,12 +127,12 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 	// One read, ahead of every return, so the library, the cost record, the sink and a
 	// refused or timed-out ping's countPing call all see the same mode (design §5.7).
 	billing := h.ThreadBilling(sessionID, thread)
-	if outcome != PingOK || p.Window.IsZero() || u.Input+u.CacheRead+u.CacheWrite+u.Output == 0 {
+	if outcome != PingOK || whole.Window.IsZero() || u.Input+u.CacheRead+u.CacheWrite+u.Output == 0 {
 		projected := 0.0
 		if outcome == PingTimeout {
 			projected = info.ProjectedUSD
 		}
-		h.countPing(p.Model, host, outcome, projected, billing.Mode)
+		h.countPing(whole.Model, host, outcome, projected, billing.Mode)
 		return accountant.Result{}, false
 	}
 	// The zero check above lets mixed-sign counters that sum to zero (or an outright negative
@@ -114,13 +143,41 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 		Input: u.Input, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead, Output: u.Output,
 		CacheWrite1h: u.CacheWrite1h,
 	}) {
-		h.countPing(p.Model, host, outcome, 0, billing.Mode)
+		h.countPing(whole.Model, host, outcome, 0, billing.Mode)
 		return accountant.Result{}, false
 	}
 	if p.Host == "" {
 		p.Host = host
 	}
-	ops, facts := pingOps(p, billing)
+	// wholePromptTokens is the WHOLE call's prompt size: the rate tier a provider billed p and
+	// every op in info.Extra at, because the two are parts of the one request it sent, not
+	// requests of their own (accountant.ModelCall.PromptTokens's own doc; cortex#2618,
+	// context-guru#1844). 0 or below on p or an extra op's Call means "not set yet" -- a host
+	// whose split already carries it (a future context-guru) is left alone.
+	wholePromptTokens := int64(whole.Usage.Input + whole.Usage.CacheRead + whole.Usage.CacheWrite)
+	if p.PromptTokens <= 0 {
+		p.PromptTokens = wholePromptTokens
+	}
+	for i := range info.Extra {
+		if info.Extra[i].Call == nil {
+			continue
+		}
+		if info.Extra[i].Call.Host == "" {
+			info.Extra[i].Call.Host = host
+		}
+		if info.Extra[i].Call.PromptTokens <= 0 {
+			info.Extra[i].Call.PromptTokens = wholePromptTokens
+		}
+	}
+	ops, _ := pingOps(p, billing)
+	// The facts describe the WHOLE call, as context-guru's own accrec.PingSavings keeps them
+	// across the same split: the thread's next request reads them to find what the ping kept
+	// warm, and a write that renewed the entry counts. The split changes the ledger entries
+	// only (context-guru#1844).
+	_, facts := pingOps(whole, billing)
+	if len(info.Extra) > 0 {
+		ops.Ops = append(ops.Ops, info.Extra...)
+	}
 	res = computeStandalone(ops)
 	if !info.Manual {
 		h.putPing(sessionID, thread, facts)
@@ -131,16 +188,23 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 	if at.IsZero() {
 		at = h.now()
 	}
-	h.observe(accountant.RequestMeta{Session: sessionID, Model: p.Model, At: at, Billing: billing},
-		p.Usage.Usage, p.Usage.Output, res, host, p.Usage.Input+p.Usage.CacheRead+p.Usage.CacheWrite, false)
+	if len(res.Ops) > 1 {
+		h.recordPingExtras(sessionID, client, thread, host, res.Ops[1:], res.Unpriced, billing.Mode, at)
+	}
+	h.observe(accountant.RequestMeta{Session: sessionID, Model: whole.Model, At: at, Billing: billing},
+		whole.Usage.Usage, whole.Usage.Output, res, host, whole.Usage.Input+whole.Usage.CacheRead+whole.Usage.CacheWrite, false)
 	h.notifyPing(PingSpend{Session: sessionID, Thread: thread, Model: p.Model, Host: host, At: p.At,
-		Usage: p.Usage, Figures: figs})
+		Usage: whole.Usage, Figures: figs})
 	return res, true
 }
 
-// PingSpend is one accounted keep-alive ping, as a ping listener receives it: the tokens it
-// billed and its spend split by basis (only the KeepAlive* fields of Figures are set; all zero
-// when the ping was not priced).
+// PingSpend is one accounted keep-alive ping, as a ping listener receives it: Usage is the tokens
+// the WHOLE call billed (design, PingInfo.Whole) -- a consumer such as session-budget counts a
+// session's real token spend against its limit, whatever the ledger split -- and Figures is the
+// ping's own spend split by basis (only the KeepAlive* fields are set; all zero when the ping was
+// not priced). A sweep's own spend (PingInfo.Extra) is never in Figures here: it reaches a
+// detached-spend listener instead (AddDetachedSpendListener), so the two together, not double
+// counted, add up to the whole call's cost.
 type PingSpend struct {
 	Session, Thread, Model, Host string
 	At                           time.Time
@@ -265,7 +329,10 @@ func (h *Host) recordPing(sessionID string, client *model.EventClient, host stri
 		CacheWrite1hTokens: p.Usage.CacheWrite1h,
 		OutputTokens:       p.Usage.Output,
 	}
-	settled := settle.SettleInput(settle.Input{Host: host, Inference: inf}, h.resolver)
+	// PromptTokens picks the rate tier at the WHOLE call's prompt size, not inf's own (reduced)
+	// tokens, when p carries one (PingInfo.Whole/.Extra's own doc; cortex#2618): the provider
+	// billed this ping as part of one bigger request, at that request's own long-context tier.
+	settled := settle.SettleInput(settle.Input{Host: host, Inference: inf, PromptTokens: p.PromptTokens}, h.resolver)
 	rec := settle.NewRecord(settled, nil)
 	rec.Purpose = PingPurpose
 	rec.Basis = BasisOf(mode)
@@ -307,6 +374,76 @@ func (h *Host) recordPing(sessionID string, client *model.EventClient, host stri
 		r.Record(sessionID, ev)
 	}
 	return figs
+}
+
+// recordPingExtras writes one cost event for each of extraOps -- the ledger entries that came
+// from the same call as the ping, beside its own spend, for example the sweep's own spend
+// (context-guru#1844, cortex#2618). Each extraOps[i].Call must be set: a nil Call means
+// ComputeStandalone did not price the op, and there is nothing to record. Priced and recorded
+// exactly as accounting.Host.bookDetached prices and records a detached model call's own spend --
+// same Purpose (event.PurposeDetachedSpend), so the ledger and /v1/usage book it as plugin spend
+// and count no request for it -- except synchronously, on the caller's own goroutine, so a ping's
+// extra spend lands before Host.Ping returns, like its own. The detached-spend listeners
+// (AddDetachedSpendListener) get it too, so a consumer of plugin spend sees it the same way
+// whether the call arrived with the ping or after a request.
+func (h *Host) recordPingExtras(sessionID string, client *model.EventClient, thread, host string,
+	extraOps []accountant.PricedOp, unpriced []accountant.Unpriced, mode accountant.BillingMode, at time.Time) {
+	refused := map[string]bool{}
+	for _, u := range unpriced {
+		if u.OpID != "" {
+			refused[u.OpID] = true
+		}
+	}
+	h.mu.Lock()
+	recs := append([]session.Recorder(nil), h.recorders...)
+	h.mu.Unlock()
+	fns := h.detachedListenersSnapshot()
+	basis := BasisOf(mode)
+	// Priced at c.PromptTokens, the WHOLE call's prompt size Host.Ping set on each op's Call,
+	// rather than CallUSDCurrency's own callPromptTotal(c) -- unlike bookDetached's spend, whose
+	// call really is its own request (CallUSD's own doc), a ping's extra op is part of the
+	// ping's one provider call and must take that call's own long-context tier (cortex#2618).
+	spend := func(c *accountant.ModelCall, host string) (float64, bool, string) {
+		total := callPromptTotal(c)
+		if c.PromptTokens > 0 {
+			total = int(c.PromptTokens)
+		}
+		return CallUSDCurrencyAt(h.resolver, c, host, total)
+	}
+	for i, op := range extraOps {
+		if op.Call == nil {
+			continue
+		}
+		r := spendRecord(op, spend, host, basis, h.weights)
+		r.Projected, r.Refused, r.Thread = op.DryRun, refused[op.OpID], thread
+		rec := event.Event{Purpose: event.PurposeDetachedSpend, Thread: thread, Currency: r.Currency,
+			Spends: []event.SpendRecord{r}}
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			slog.Debug("accounting: ping extra spend record not encoded", "error", err)
+			continue
+		}
+		id := "keep-alive:" + sessionID + ":" + thread + ":" + at.UTC().Format(time.RFC3339Nano) + ":" + strconv.Itoa(i)
+		for _, rc := range recs {
+			// Each recorder gets its own event: a Recorder may keep the pointer.
+			ev := &model.SessionEvent{
+				SessionID:  sessionID,
+				At:         at,
+				Direction:  model.Outbound,
+				Phase:      model.SessionResponse,
+				RequestID:  id,
+				Inference:  &model.InferenceExtension{Model: op.Call.Model},
+				Plugins:    map[string]json.RawMessage{event.Key: raw, event.PluginName: raw},
+				StatusCode: 200,
+				Host:       r.Host,
+				Client:     client,
+			}
+			rc.Record(sessionID, ev)
+		}
+		figs := rec.Figures()
+		notifyDetachedSpend(fns, DetachedSpend{Session: sessionID, Thread: thread, Operator: op.Operator,
+			Model: r.Model, Host: r.Host, At: at, Figures: figs})
+	}
 }
 
 // putPing keeps f as the latest ping facts of (session, thread); a second ping overwrites the
