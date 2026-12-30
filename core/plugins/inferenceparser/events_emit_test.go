@@ -1171,6 +1171,48 @@ func TestProviderForHost(t *testing.T) {
 	}
 }
 
+// user_hash (IdentityFacts.UserHash) comes from pctx.Identity.Subject() -- present when an auth
+// plugin set one, absent (not a panic) when pctx.Identity is nil (cortex#2631 part 1).
+func TestUserHashFor(t *testing.T) {
+	if got := userHashFor(&pipeline.Context{}); got != "" {
+		t.Errorf("userHashFor(nil Identity) = %q, want empty", got)
+	}
+	pctx := &pipeline.Context{Identity: pipeline.SubjectIdentity("alice")}
+	if got := userHashFor(pctx); got != "alice" {
+		t.Errorf("userHashFor = %q, want alice", got)
+	}
+}
+
+// provider_request_hash (IdentityFacts.ProviderRequestHash) comes from the provider's own
+// response header, in order: request-id (Anthropic), x-request-id (OpenAI), x-amzn-requestid
+// (Bedrock). Absent with no response headers at all (cortex#2631 part 1).
+func TestProviderRequestHashFor(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers http.Header
+		want    string
+	}{
+		{"no response headers", nil, ""},
+		{"empty response headers", http.Header{}, ""},
+		{"anthropic request-id", http.Header{"Request-Id": {"req_abc"}}, "req_abc"},
+		{"openai x-request-id", http.Header{"X-Request-Id": {"req_openai"}}, "req_openai"},
+		{"bedrock x-amzn-requestid", http.Header{"X-Amzn-Requestid": {"req_bedrock"}}, "req_bedrock"},
+		{
+			"request-id wins over x-request-id",
+			http.Header{"Request-Id": {"req_abc"}, "X-Request-Id": {"req_openai"}},
+			"req_abc",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pctx := &pipeline.Context{ResponseHeaders: c.headers}
+			if got := providerRequestHashFor(pctx); got != c.want {
+				t.Errorf("providerRequestHashFor = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // routeHostFields reads route.provider off pctx.Host when the request was not redirected.
 func TestRouteHostFields_Provider_FromHost(t *testing.T) {
 	pctx := &pipeline.Context{Host: "api.anthropic.com"}
@@ -1223,5 +1265,147 @@ func TestRouteHostFields_Provider_FollowsRedirect(t *testing.T) {
 	}
 	if rf.HostHash != "api.openai.com" {
 		t.Errorf("HostHash = %q, want api.openai.com", rf.HostHash)
+	}
+}
+
+// client.version (route.ClientVersion, hostFacts) is agent.Identify's own Client.Version, carried
+// through regardless of the client -- the Emitter itself (not this host) drops it for an "other"
+// client or a malformed value (identity.go's encodeClientRoute, clientVersionPattern); this call
+// site just passes whatever agent.Identify answered (cortex#2631 part 1).
+func TestHostFacts_ClientVersion(t *testing.T) {
+	pctx := &pipeline.Context{Headers: http.Header{"User-Agent": {"claude-cli/2.1.334 (external, cli)"}}}
+	route := hostFacts(pctx, nil, time.Now()).Route
+	if route.ClientVersion != "2.1.334" {
+		t.Errorf("ClientVersion = %q, want 2.1.334", route.ClientVersion)
+	}
+
+	// No User-Agent at all: agent.Identify answers an unrecognized client with no version.
+	route = hostFacts(&pipeline.Context{}, nil, time.Now()).Route
+	if route.ClientVersion != "" {
+		t.Errorf("ClientVersion = %q, want empty with no User-Agent", route.ClientVersion)
+	}
+}
+
+// model.context_window/.context_window_exact (routeHostFields) come from the context-guru
+// plugin's own window stash (accounting.SetRequestWindow): present with ModelWindow > 0, absent
+// when nothing stashed one, or when the stash itself has no answer (ModelWindow 0) -- never a
+// fabricated 0 (cortex#2631 part 1).
+func TestRouteHostFields_ContextWindow(t *testing.T) {
+	t.Run("absent when nothing was stashed", func(t *testing.T) {
+		pctx := &pipeline.Context{Path: "/v1/messages"}
+		rf := hostFacts(pctx, nil, time.Now()).Route
+		if rf.ContextWindow != nil || rf.ContextWindowExact != nil {
+			t.Errorf("ContextWindow/.Exact = %v/%v, want nil/nil", rf.ContextWindow, rf.ContextWindowExact)
+		}
+	})
+
+	t.Run("absent when the stash has no answer (ModelWindow 0)", func(t *testing.T) {
+		pctx := &pipeline.Context{Path: "/v1/messages"}
+		accounting.SetRequestWindow(pctx, accounting.RequestWindow{})
+		rf := hostFacts(pctx, nil, time.Now()).Route
+		if rf.ContextWindow != nil || rf.ContextWindowExact != nil {
+			t.Errorf("ContextWindow/.Exact = %v/%v, want nil/nil", rf.ContextWindow, rf.ContextWindowExact)
+		}
+	})
+
+	t.Run("present from the context-guru stash, exact", func(t *testing.T) {
+		pctx := &pipeline.Context{Path: "/v1/messages"}
+		accounting.SetRequestWindow(pctx, accounting.RequestWindow{ModelWindow: 200000, Exact: true})
+		rf := hostFacts(pctx, nil, time.Now()).Route
+		if rf.ContextWindow == nil || *rf.ContextWindow != 200000 {
+			t.Fatalf("ContextWindow = %v, want 200000", rf.ContextWindow)
+		}
+		if rf.ContextWindowExact == nil || *rf.ContextWindowExact != true {
+			t.Errorf("ContextWindowExact = %v, want true", rf.ContextWindowExact)
+		}
+	})
+
+	t.Run("present from the context-guru stash, inexact", func(t *testing.T) {
+		pctx := &pipeline.Context{Path: "/v1/messages"}
+		accounting.SetRequestWindow(pctx, accounting.RequestWindow{ModelWindow: 1000000, Exact: false})
+		rf := hostFacts(pctx, nil, time.Now()).Route
+		if rf.ContextWindow == nil || *rf.ContextWindow != 1000000 {
+			t.Fatalf("ContextWindow = %v, want 1000000", rf.ContextWindow)
+		}
+		if rf.ContextWindowExact == nil || *rf.ContextWindowExact != false {
+			t.Errorf("ContextWindowExact = %v, want false", rf.ContextWindowExact)
+		}
+	})
+}
+
+// withEffort clones params rather than writing into it -- a second call must not see the first
+// call's addition leak in, the way it would if the map were shared with the accountant's own
+// RequestMeta (cortex#2631 part 1).
+func TestWithEffort(t *testing.T) {
+	original := map[string]string{"thinking": "enabled"}
+	got := withEffort(original, "high")
+	if got["effort"] != "high" || got["thinking"] != "enabled" {
+		t.Errorf("withEffort = %v, want effort=high and thinking=enabled kept", got)
+	}
+	if _, ok := original["effort"]; ok {
+		t.Error("withEffort mutated the original map: original now carries effort")
+	}
+	if len(original) != 1 {
+		t.Errorf("original map grew to %d entries, want 1 (unmutated)", len(original))
+	}
+}
+
+// params.effort reaches the emitted event from inf.Effort, on req.Meta (the event's own copy),
+// never on the RequestMeta EventRequestFacts gave -- that struct's own Params map must come back
+// unmutated, since it may be the SAME map Compute's RequestMeta carries (cortex#2631 part 1).
+func TestAccountant_EmitsParamsEffort(t *testing.T) {
+	sharedParams := map[string]string{}
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts: accounting.RequestFacts{
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Params: sharedParams},
+			Thread: accountant.Thread{ID: "main"},
+		},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100, Effort: "high"}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if got, ok := stringAttr(logger.records[0], "params.effort"); !ok || got != "high" {
+		t.Errorf("params.effort = %q, ok=%v, want high", got, ok)
+	}
+	if _, ok := sharedParams["effort"]; ok {
+		t.Error("the accountant's own Params map was mutated: effort leaked into it")
+	}
+}
+
+// params.effort stays absent when the request carried no effort (§7 E4), not an empty string
+// attribute.
+func TestAccountant_ParamsEffortAbsentWhenEmpty(t *testing.T) {
+	emitter, logger := testEventsEmitter(t)
+	acct := &eventFactsAcct{
+		facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+		computed: true,
+	}
+	p := NewInferenceParser()
+	p.acct = acct
+	p.events = emitter
+
+	pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100}
+
+	p.accountant(pctx, settle.Settled{})
+	p.OnFinish(context.Background(), pctx)
+
+	if len(logger.records) != 1 {
+		t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+	}
+	if hasAttr(logger.records[0], "params.effort") {
+		t.Error("params.effort is present, want absent: the request carried no effort")
 	}
 }
