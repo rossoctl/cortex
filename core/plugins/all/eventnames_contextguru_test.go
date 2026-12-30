@@ -69,6 +69,7 @@ func TestContextGuruEventNamesRoundTripsRealOperators(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { e.Close() })
 
 	e.Request(events.Request{Result: &accountant.Result{Ops: []accountant.PricedOp{
 		{OpID: "1", Kind: accountant.KindRewrite, Operator: comp},
