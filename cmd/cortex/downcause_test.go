@@ -411,7 +411,9 @@ func TestSupervisor_LastLineDoesNotBlockWait(t *testing.T) {
 			}
 		}
 	})
-	r.run(t, "sleep 1000 &\necho $! >> "+pidFile+"\nexit 1")
+	// Only the first run starts the sleep: a restart stopped before its echo would leave one
+	// no cleanup finds, holding the test binary's stdout.
+	r.run(t, "[ -s '"+pidFile+"' ] && exit 1\nsleep 1000 &\necho $! >> '"+pidFile+"'\nexit 1")
 	r.await(t, "exited")
 	r.end(t)
 }
