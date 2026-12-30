@@ -11,6 +11,14 @@ import (
 	"github.com/rossoctl/cortex/core/session"
 )
 
+// subPctx is a request of session s1 to api.anthropic.com, billed on a subscription (not the API
+// mode that gates a dollar counter).
+func subPctx() *pipeline.Context {
+	pctx := &pipeline.Context{SessionID: "s1", Host: "api.anthropic.com"}
+	pipeline.SetState(pctx, billingKey, &accountant.Billing{Mode: accountant.BillingSubscription})
+	return pctx
+}
+
 // detachedPctx is a request of session s1 to api.anthropic.com, billed on an API key.
 func detachedPctx() *pipeline.Context {
 	pctx := &pipeline.Context{SessionID: "s1", Host: "api.anthropic.com"}
@@ -161,5 +169,115 @@ func TestSink_ObserveDetachedBooksOnlyTheSpend(t *testing.T) {
 		if v := sum(t, rd, name, nil); v != 0 {
 			t.Errorf("%s = %v, want 0", name, v)
 		}
+	}
+}
+
+// TestLateOps_PushesPluginSpendMetric: a detached call that the ledger books into
+// pluginSpendMicros also pushes to llm.plugin.cost_usd/tokens, labelled with its own Operator, at
+// the call's own prompt size (CallUSDCurrency) -- the counterpart of recordPingExtras's own push,
+// for a detached call rather than a ping's extra op (cortex#2629 follow-up). llm.inference.* and
+// llm.keepalive.* stay untouched: the call is neither the agent's request nor a ping.
+func TestLateOps_PushesPluginSpendMetric(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	rec := &fakeRecorder{}
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates), CostRecorders: []session.Recorder{rec}})
+
+	handler := h.LateOps(detachedPctx())
+	op := accountant.Operation{ID: "op1", Kind: accountant.KindSpend, Operator: "context-guru", Call: summarizerCall()}
+	if kept := handler([]accountant.Operation{op}); kept != 1 {
+		t.Fatalf("kept = %d, want 1", kept)
+	}
+	_ = h.Close() // waits for the booking goroutine
+
+	_, evs := rec.got()
+	if len(evs) != 1 {
+		t.Fatalf("events = %d, want 1", len(evs))
+	}
+	r, _ := event.Record(evs[0])
+	ledgerUSD := float64(r.Figures().PluginSpendMicros) / 1e6
+
+	pluginUSD := sum(t, rd, "llm.plugin.cost_usd", map[string]string{"operator": "context-guru"})
+	if pluginUSD <= 0 || !micro(pluginUSD, ledgerUSD) {
+		t.Errorf("llm.plugin.cost_usd{operator=context-guru} = %v, want the ledger's own figure %v", pluginUSD, ledgerUSD)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", map[string]string{"operator": "context-guru"}); got != 5300 {
+		t.Errorf("llm.plugin.tokens{operator=context-guru} = %v, want 5300 (5,000 input + 300 output)", got)
+	}
+	for _, name := range []string{"llm.inference.tokens", "llm.inference.cost_usd", "llm.keepalive.pings", "llm.keepalive.cost_usd"} {
+		if v := sum(t, rd, name, nil); v != 0 {
+			t.Errorf("%s = %v, want 0", name, v)
+		}
+	}
+}
+
+// TestLateOps_RefusedPushesNoPluginMetric: a late call with unknown usage is refused by
+// ComputeStandalone (as TestLateOps_UnknownUsageIsRefused checks for the ledger). It must push no
+// llm.plugin.* figure either: the ledger books it as unpriced, and a metric that said otherwise
+// would disagree with /v1/usage.
+func TestLateOps_RefusedPushesNoPluginMetric(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	handler := h.LateOps(detachedPctx())
+	// A negative Output is implausible (engine check 8: badCall), so this op is refused -- but its
+	// Input is real and nonzero, so a mutated gate that let a refused op through would still show up
+	// here, unlike an op with literally no usage at all.
+	call := &accountant.ModelCall{Model: "claude-haiku-4-5", Detached: true,
+		Usage: accountant.CallUsage{Usage: accountant.Usage{Input: 5000}, Output: -1}}
+	// No ID, as cgModel and meteredDispatcher send it: the refusal must still find the op.
+	if kept := handler([]accountant.Operation{{Kind: accountant.KindSpend, Operator: "context-guru", Call: call}}); kept != 1 {
+		t.Fatalf("kept = %d, want 1", kept)
+	}
+	_ = h.Close()
+	if got := sum(t, rd, "llm.plugin.cost_usd", nil); got != 0 {
+		t.Errorf("llm.plugin.cost_usd = %v, want 0 (refused, unpriced)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", nil); got != 0 {
+		t.Errorf("llm.plugin.tokens = %v, want 0 (refused, unpriced)", got)
+	}
+}
+
+// TestLateOps_DryRunPushesNoPluginMetric: a dry-run op is computed but never sent (R12, Operation.
+// DryRun's own doc); the ledger's record says Projected and counts in no total, so llm.plugin.*
+// must stay at 0 for it too.
+func TestLateOps_DryRunPushesNoPluginMetric(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	handler := h.LateOps(detachedPctx())
+	op := accountant.Operation{ID: "op1", Kind: accountant.KindSpend, Operator: "context-guru", DryRun: true, Call: summarizerCall()}
+	if kept := handler([]accountant.Operation{op}); kept != 1 {
+		t.Fatalf("kept = %d, want 1", kept)
+	}
+	_ = h.Close()
+	if got := sum(t, rd, "llm.plugin.cost_usd", nil); got != 0 {
+		t.Errorf("llm.plugin.cost_usd = %v, want 0 (dry run)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", nil); got != 0 {
+		t.Errorf("llm.plugin.tokens = %v, want 0 (dry run)", got)
+	}
+}
+
+// TestLateOps_SubscriptionModePushesTokensNotDollars: on a subscription thread (not API billing),
+// the ledger still books pluginSpendMicros at the subscription-equivalent basis, but no dollar
+// counter may move -- the same gate recordPingExtras applies (observePluginSpend's billedAPI).
+// The token counter is not gated on billing mode, so it still moves: the provider still billed
+// real tokens.
+func TestLateOps_SubscriptionModePushesTokensNotDollars(t *testing.T) {
+	mp, rd := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	handler := h.LateOps(subPctx())
+	op := accountant.Operation{ID: "op1", Kind: accountant.KindSpend, Operator: "context-guru", Call: summarizerCall()}
+	if kept := handler([]accountant.Operation{op}); kept != 1 {
+		t.Fatalf("kept = %d, want 1", kept)
+	}
+	_ = h.Close()
+	if got := sum(t, rd, "llm.plugin.cost_usd", nil); got != 0 {
+		t.Errorf("llm.plugin.cost_usd = %v, want 0 (subscription mode, not API billing)", got)
+	}
+	if got := sum(t, rd, "llm.plugin.tokens", map[string]string{"operator": "context-guru"}); got != 5300 {
+		t.Errorf("llm.plugin.tokens{operator=context-guru} = %v, want 5300 (tokens push regardless of billing mode)", got)
 	}
 }
