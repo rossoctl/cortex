@@ -18,6 +18,9 @@ var allowedModules = []string{
 	"go.opentelemetry.io/",
 	"github.com/rossoctl/cortex/core/",
 	"github.com/tidwall/",
+	// A test-only decoder for the OTLP/HTTP logs body (eventsexport_test.go): the same module
+	// go.opentelemetry.io/proto/otlp already pulls in, just imported directly here too.
+	"google.golang.org/protobuf/",
 }
 
 // forbiddenModule gets its own explicit message on top of the allowlist check below, because it
