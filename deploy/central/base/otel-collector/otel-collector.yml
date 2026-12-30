@@ -64,7 +64,7 @@ processors:
       # proxy/machine, is merged away. A label the contract adds later needs adding here too.
       - context: datapoint
         statements:
-          - keep_matching_keys(attributes, "^(model|provider|status_class|stream|source|tier|stage|kind|component|effect|cause|direction|result|reason|check|outcome)$")
+          - keep_matching_keys(attributes, "^(model|provider|status_class|stream|source|tier|stage|kind|component|operator|effect|cause|direction|result|reason|check|outcome)$")
   transform/contextguru:
     metric_statements:
       - context: resource
@@ -78,7 +78,7 @@ processors:
           - set(version, "")
       - context: datapoint
         statements:
-          - keep_matching_keys(attributes, "^(model|provider|status_class|stream|source|tier|stage|kind|component|effect|cause|direction|result|reason|check|outcome)$")
+          - keep_matching_keys(attributes, "^(model|provider|status_class|stream|source|tier|stage|kind|component|operator|effect|cause|direction|result|reason|check|outcome)$")
   batch:
     timeout: 5s
 

@@ -236,12 +236,21 @@ var (
 		"llm.inference.tokens": true, "llm.inference.cost_usd": true, "llm.inference.estimated_cost_usd": true,
 		"llm.keepalive.pings": true, "llm.keepalive.cost_usd": true, "llm.keepalive.estimated_cost_usd": true,
 		"llm.cache.misses": true, "llm.cache.miss_cost_usd": true, "llm.cache.ttl_downgrades": true,
+		// A host's own context operator's spend (for example a keep-alive's sweep question,
+		// cortex#2618, PR #2629), labelled with the op's own Operator string: never the agent's
+		// own llm.inference.* or the ping's own llm.keepalive.*.
+		"llm.plugin.tokens": true, "llm.plugin.cost_usd": true, "llm.plugin.estimated_cost_usd": true,
 	}
 	allowedKeys = map[string]bool{"kind": true, "tier": true, "component": true, "effect": true, "cause": true,
 		"direction": true, "reason": true, "check": true, "result": true, "version": true,
 		// Tier 1's own instruments (core/accounting/metrics.go), not accountant/metrics': every
 		// llm.inference./llm.keepalive./llm.cache. counter carries the request's model.
-		"model": true}
+		"model": true,
+		// llm.plugin.*'s own label (PR #2629): the op's Operator string, for example
+		// "context-guru.extract_llm_sweep". Must also be on the central collector's
+		// keep_matching_keys allow-list (deploy/central/base/otel-collector/otel-collector.yml),
+		// or the central stack drops it and two operators' points collide.
+		"operator": true}
 	allowedResource = map[string]bool{"service.instance.id": true, "service.version": true, "service.name": true}
 )
 

@@ -1118,7 +1118,10 @@ def cache():
             decimals=1,
             c=GREEN,
             big=True,
-            desc="Rescue value divided by ping cost over the selected range. Above 1, the pings paid. No data means the ping cost did not increase in the range.",
+            desc="Rescue value divided by the ping's own cost over the selected range. Above 1, the pings paid. "
+            "The ping's own cost only: a keep-alive whose call carried a sweep question has that question's own "
+            "share in Plugin spend by operator, not here (rossoctl/cortex#2618). No data means the ping cost did "
+            "not increase in the range.",
         )
     )
     P.append(
@@ -1133,7 +1136,11 @@ def cache():
             unit="percentunit",
             decimals=1,
             c=ORANGE,
-            desc="Share of the ping cost that is not a measured figure. Each proxy books a different part here. context-guru: pings that timed out with no answer, booked at their projected cost (#754). cortex: pings priced from a fallback rate, because the model has no rate of its own, and pings that timed out, booked at the keeper's projected cost. No data means the ping cost did not increase in the range.",
+            desc="Share of the ping's own cost that is not a measured figure. Each proxy books a different part "
+            "here. context-guru: pings that timed out with no answer, booked at their projected cost (#754). "
+            "cortex: pings priced from a fallback rate, because the model has no rate of its own, and pings that "
+            "timed out, booked at the keeper's projected cost. The ping's own cost only, not a sweep question's "
+            "share (see Plugin spend by operator). No data means the ping cost did not increase in the range.",
         )
     )
     P.append(
@@ -1155,8 +1162,29 @@ def cache():
             interval=BAR,
             lines=("net",),
             colors={"ping cost": ORANGE, "rescue (net of reads)": GREEN, "net": BLUE},
-            desc="Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus the read paid. Ping cost is below zero, rescue above, and the line is the net."
-            + BAR_DESC,
+            desc="Do the pings pay? The rescue is a write that became a read, so its value is the write saved minus "
+            "the read paid. Ping cost is the ping's own cost: when the call also carried a sweep question, that "
+            "question's own share is not here, see Plugin spend by operator (rossoctl/cortex#2618). Ping cost is "
+            "below zero, rescue above, and the line is the net." + BAR_DESC,
+        )
+    )
+    P.append(
+        series(
+            10,
+            "Plugin spend by operator (USD)",
+            [(bar("llm_plugin_cost_usd_total", "operator"), "{{operator}}")],
+            0,
+            32,
+            24,
+            8,
+            unit=USD,
+            stack=True,
+            bars=True,
+            interval=BAR,
+            desc="What a host's own context operator's model call cost, by operator -- for example a keep-alive's "
+            "sweep question, split out of the ping (rossoctl/cortex#2618). Not the ping's own cost (Keep-alive: "
+            "cost, rescue and net, above) and not the agent's own calls (the Inference dashboard): add this to "
+            "the ping cost above for the whole keep-alive call's own price." + BAR_DESC,
         )
     )
     P.append(

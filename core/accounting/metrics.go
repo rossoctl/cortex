@@ -212,9 +212,10 @@ func NewSink(mp metric.MeterProvider, r pricing.Resolver) *Sink {
 		// question's own answer, split out of a keep-alive (cortex#2618, PR #2629). Labelled with
 		// operator (the op's Operator string, for example "context-guru.extract_llm_sweep") beside
 		// the attributes the matching llm.inference.* instrument carries, so a dashboard can read
-		// one operator's spend apart from another's, or sum them all into the agent's own
-		// llm.inference.* figure for a whole-call total. A detached spend (Host.bookDetached) does
-		// not push here yet (open question, PR #2629).
+		// one operator's spend apart from another's, or sum every operator's to get that part of
+		// the whole call. A split keep-alive's whole cost is llm.keepalive.cost_usd +
+		// llm.plugin.cost_usd (summed over every operator); llm.inference.* holds none of it. A
+		// detached spend (Host.bookDetached) does not push here yet (open question, PR #2629).
 		{"llm.plugin.tokens", func() (err error) {
 			s.pluginTokens, err = meter.Int64Counter("llm.plugin.tokens",
 				metric.WithDescription("Provider-billed tokens per tier, for a host's own context operator's model call (for example a keep-alive's sweep question), by operator."))
@@ -511,28 +512,6 @@ func (s *Sink) observeInferenceMetrics(meta accountant.RequestMeta, u accountant
 // (accountant.Usage): priced as cacheWrite5m (CacheWrite minus CacheWrite1h) plus CacheWrite1h,
 // never as raw CacheWrite plus CacheWrite1h, which would price the 1h tokens twice. Output is
 // priced at TierOutput: it is most of the bill on a long answer, and the provider charges it.
-// pushTokenTiers adds u's tiers and output to counter, by tier and model, plus any extra
-// attributes (for example operator). Shared by observeInferenceMetrics's non-ping branch
-// (llm.inference.tokens, no extra attribute) and ObservePluginSpend (llm.plugin.tokens, with
-// operator), so a context operator's model call is counted in the same tiers a normal request's
-// tokens are.
-func (s *Sink) pushTokenTiers(ctx context.Context, counter metric.Int64Counter, modelAttr attribute.KeyValue, u accountant.Usage, output int, extra ...attribute.KeyValue) {
-	cacheWrite5m := u.CacheWrite - u.CacheWrite1h
-	tiers := [...]struct {
-		name string
-		n    int
-	}{
-		{"input", u.Input}, {"cache_read", u.CacheRead}, {"cache_write_5m", cacheWrite5m}, {"cache_write_1h", u.CacheWrite1h},
-		{"output", output},
-	}
-	for _, t := range tiers {
-		if t.n > 0 {
-			attrs := append([]attribute.KeyValue{modelAttr, attribute.String("tier", t.name)}, extra...)
-			counter.Add(ctx, int64(t.n), metric.WithAttributes(attrs...))
-		}
-	}
-}
-
 func (s *Sink) priceUsageSplit(model string, u accountant.Usage, output int) (actual, estimated float64) {
 	price := func(t pricing.Tier, n int) {
 		if n <= 0 {
@@ -558,6 +537,28 @@ func (s *Sink) priceUsageSplit(model string, u accountant.Usage, output int) (ac
 	}
 	price(pricing.TierOutput, output)
 	return
+}
+
+// pushTokenTiers adds u's tiers and output to counter, by tier and model, plus any extra
+// attributes (for example operator). Shared by observeInferenceMetrics's non-ping branch
+// (llm.inference.tokens, no extra attribute) and ObservePluginSpend (llm.plugin.tokens, with
+// operator), so a context operator's model call is counted in the same tiers a normal request's
+// tokens are.
+func (s *Sink) pushTokenTiers(ctx context.Context, counter metric.Int64Counter, modelAttr attribute.KeyValue, u accountant.Usage, output int, extra ...attribute.KeyValue) {
+	cacheWrite5m := u.CacheWrite - u.CacheWrite1h
+	tiers := [...]struct {
+		name string
+		n    int
+	}{
+		{"input", u.Input}, {"cache_read", u.CacheRead}, {"cache_write_5m", cacheWrite5m}, {"cache_write_1h", u.CacheWrite1h},
+		{"output", output},
+	}
+	for _, t := range tiers {
+		if t.n > 0 {
+			attrs := append([]attribute.KeyValue{modelAttr, attribute.String("tier", t.name)}, extra...)
+			counter.Add(ctx, int64(t.n), metric.WithAttributes(attrs...))
+		}
+	}
 }
 
 // missPremiumUSD is what a cache miss cost above a hit (context-guru docs/metrics/spec.md 5.4):
