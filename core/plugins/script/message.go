@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/rossoctl/cortex/core/intent"
+	"github.com/rossoctl/cortex/core/peerproc"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/redact"
 	"golang.org/x/net/http/httpguts"
@@ -33,6 +36,9 @@ func requestMessage(pctx *pipeline.Context) (msg, more map[string]any) {
 		"host":      pctx.Host,
 		"path":      pctx.Path,
 		"headers":   flatten(pctx.Headers),
+		// main_turn is Cortex's own answer to whether this is the main agent's turn, so
+		// a script need not repeat the rules (side calls, subagents, teammates).
+		"main_turn": intent.MainTurn(pctx.Subagent(), pctx.Extensions.Inference),
 	}
 	more = map[string]any{}
 	if pctx.Body != nil {
@@ -70,7 +76,33 @@ func sessionOf(pctx *pipeline.Context) map[string]any {
 	if pctx.Session != nil {
 		s["id"] = pctx.SessionID
 	}
+	if p := pctx.Project(); p != "" {
+		s["project"] = p // the agent process's repo root, which Cortex pins before any plugin runs
+	}
+	if pid, start, ok := connOwner(pctx); ok {
+		s["pid"], s["pid_start"] = pid, start
+		// The process's own directory, which a linked worktree's project label does not give.
+		if dir, err := peerproc.Cwd(int32(pid)); err == nil {
+			s["cwd"] = dir
+		}
+	}
 	return s
+}
+
+// connOwner is the process holding the request's connection, from the key ("pid.start") that
+// attribution pinned: the client process when it differs from the attributed one.
+func connOwner(pctx *pipeline.Context) (pid int64, start int64, ok bool) {
+	key := pctx.AttributedClientProc()
+	if key == "" {
+		key = pctx.AttributedProc()
+	}
+	p, st, found := strings.Cut(key, ".")
+	if !found {
+		return 0, 0, false
+	}
+	pid, perr := strconv.ParseInt(p, 10, 32)
+	start, serr := strconv.ParseInt(st, 10, 64)
+	return pid, start, perr == nil && serr == nil && pid > 0
 }
 
 func flatten(h http.Header) map[string]string {

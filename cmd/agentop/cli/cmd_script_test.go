@@ -128,7 +128,12 @@ func TestScript_ListJSONFieldNames(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatal(err)
 	}
-	row := v["scripts"][0]
+	var row map[string]any // the entry the fake Cortex reports loaded
+	for _, r := range v["scripts"] {
+		if r["name"] == "moca-sandbox" {
+			row = r
+		}
+	}
 	for _, k := range []string{"name", "description", "state", "failClosed", "scripts", "loaded", "notStarted"} {
 		if _, ok := row[k]; !ok {
 			t.Errorf("list --json has no %q: %v", k, row)

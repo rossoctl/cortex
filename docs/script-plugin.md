@@ -59,7 +59,10 @@ def scrub(flow):
 
 `flow.completion` is the text the model wrote, joined from the whole response —
 JSON or streamed, Anthropic or OpenAI chat. `flow.response` has `status`,
-`headers`, `body`, `streamed` and, for a stream, `frames`.
+`headers`, `body`, `streamed` and, for a stream, `frames`. `interrupted` says
+the client hung up on a stream that Cortex's forward proxy relayed as it
+arrived, before the upstream finished it, as when the user stops the agent
+mid-answer.
 
 The two kinds cost different things:
 
@@ -120,12 +123,17 @@ it within a second.
 | | |
 |---|---|
 | `flow.session` | the session id |
+| `flow.request_id` | this request's id, the same in its request and response hooks |
+| `flow.project` | the repository root of the agent process that sent the request (`~/src/repo`), from process attribution; `None` without it |
+| `flow.pid`, `flow.pid_start` | the id of the process holding the request's connection, and its start time as Cortex records it, so a reused id can be told apart; `None` without process attribution |
+| `flow.cwd` | that process's working directory, as the kernel reports it; `None` without process attribution |
 | `flow.host`, `flow.path`, `flow.method` | where the request is going |
 | `flow.headers` | request headers, lower-case. Credentials (`authorization`, `x-api-key`, cookies) are never included |
 | `flow.body`, `flow.json` | the body as text, and parsed (or `None`). Changes made to `flow.json` are not sent — call `flow.set_body(flow.json)` |
 | `flow.texts` | every prompt text fragment: system prompt, messages, tool results |
 | `flow.latest_text` | the newest user message only |
 | `flow.inference` | what Cortex's parser found: `model`, `tools`, `messages`, … |
+| `flow.main_turn` | whether this is the main agent's turn, as Cortex decides it: not a subagent, a teammate, or a side call such as a title or a suggestion; always false under `--replay` |
 | `flow.replace_text(pattern, repl)` | rewrite every prompt text fragment; returns how many changed |
 | `flow.set_body(body)` | replace the body outright |
 | `flow.set_header(name, value)`, `flow.remove_header(name)` | edit headers |
@@ -376,6 +384,59 @@ What it costs, and what it does not cover:
   endpoints are not changed.
 - **Not a fix.** Upgrade the gateway to LiteLLM 1.105.2 or later, but not
   1.106.0, when you can. Then `cortex script remove thinking-fill`.
+
+### agent-turns: report the main agent's turns to moca
+
+[moca](https://github.com/rossoctl/moca) keeps an agent's sandbox warm between
+commands, and frees it after a while without one. This script tells moca where
+the main agent's turn is, so it can free the sandbox sooner. When a session's
+state changes, it runs `mocactl sbx hint` with one of:
+
+- `turn-start`: the agent's next request, with new user text, a tool result or a
+  retry;
+- `waiting-on-user`: a response that ends in the agent's question tool
+  (`AskUserQuestion` for Claude Code, `question` for OpenCode);
+- `turn-end`: a final response with no tool call, one cut at its token limit,
+  or a stream the user stopped.
+
+It only reads responses, so streams are not held back, and its slot does not
+fail closed.
+
+1. Install it:
+
+   ```sh
+   cortex script install agent-turns
+   ```
+
+   It adds a slot with `dir: agent-turns`, placed as `thinking-fill`'s is.
+
+2. Log in to moca with `mocactl`. The script runs it in `flow.cwd`, the agent
+   process's own working directory, where `mocactl` finds the sandbox the same
+   way the agent's `sbx mcp` did.
+
+What it does not cover:
+
+- **Only Anthropic Messages and OpenAI Chat Completions responses**
+  (`/v1/messages`, `/v1/chat/completions`): Claude Code, and OpenCode with
+  either provider. Codex's Responses API is not read.
+- **Only the main agent's turns** (`flow.main_turn`): subagents, teammates and
+  side calls, such as titles and Claude Code's suggestions and recaps, are not
+  reported.
+- **The directory comes from the agent's process, never from the prompt.**
+  Cortex knows it only with process attribution, which it has when bound to
+  loopback, as the laptop install is. `mocactl sbx hint` sends nothing in a
+  directory with no live `sbx mcp`.
+- **Two agent windows in one repository** get no reports: `mocactl sbx hint`
+  sends nothing when it finds more than one sandbox session there.
+- **A turn the user stops is reported only while Cortex relays its stream as it
+  arrives.** A stop while a tool runs, or before the response starts, is not
+  seen, and a hang-up the client retries still counts. `moca-sandbox`, and
+  `context-guru` in its default `marker_mode: full`, make Cortex hold streams
+  back, so a stopped one reaches no response hook. moca's idle timer covers
+  those turns.
+- **A report that fails is dropped**, and each waits at most 10 seconds. Nothing
+  runs without `mocactl` on `PATH` or in `~/.local/bin`, `/opt/homebrew/bin` or
+  `/usr/local/bin`.
 
 ### Adding a bundled script
 

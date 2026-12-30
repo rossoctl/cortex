@@ -505,6 +505,9 @@ func responseMessage(pctx *pipeline.Context, streamed bool, st *streamState) (ms
 	} else {
 		putBody(resp, pctx.ResponseBody)
 	}
+	if pctx.ClientGone() {
+		resp["interrupted"] = true
+	}
 	msg["response"] = resp
 	return msg, more
 }

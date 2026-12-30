@@ -980,3 +980,27 @@ def test_sse_known_by_content_type(cortex):
     msg["response"]["headers"] = {"content-type": "text/event-stream"}
     cortex.handle(msg)
     assert seen == ["the host is db1.corp.internal ok"]
+
+
+def test_main_turn_is_cortex_s_decision(cortex):
+    seen = []
+    cortex.on.request(lambda flow: seen.append(flow.main_turn))
+    cortex.handle({"hook": "request", "session": {"id": "s1"}, "request": {"main_turn": True}})
+    cortex.handle({"hook": "request", "session": {"id": "s1"}, "request": {}})
+    assert seen == [True, False]
+
+
+def test_flow_carries_the_request_id_project_and_process(cortex):
+    seen = []
+    cortex.on.request(lambda flow: seen.append((flow.request_id, flow.project, flow.pid, flow.pid_start, flow.cwd)))
+    session = {"id": "s1", "request_id": "h-1", "project": "~/repo", "pid": 4242, "pid_start": 17, "cwd": "/r/wt"}
+    cortex.handle({"hook": "request", "session": session, "request": {}})
+    assert seen == [("h-1", "~/repo", 4242, 17, "/r/wt")]
+
+
+def test_response_says_whether_the_client_hung_up(cortex):
+    seen = []
+    cortex.on.response(lambda flow: seen.append(flow.response.interrupted))
+    for part in ({"status": 0, "streamed": True, "interrupted": True}, {"status": 200, "streamed": True}):
+        cortex.handle({"hook": "response", "session": {"id": "s1"}, "request": {}, "response": part})
+    assert seen == [True, False]
