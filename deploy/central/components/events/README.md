@@ -10,7 +10,13 @@ from files that were never checked in anywhere), not a fresh design. The files u
 `download/download-event.py` and `grafana/dashboards/*.json` were copied from
 `rossoctl/context-guru` `deploy/events-collector/` at commit
 `eb21433300efcb482f502454ba7d80a1a91589dd`. As with `base/` (../../README.md), this directory is
-their source of truth from here on.
+their source of truth from here on: to change one of these files, change it in context-guru
+first, then copy it here and raise `CONTEXT_GURU_REF`.
+
+`check-shared.sh` fetches the files listed above (minus `grafana/dashboards/events-overview.json`
+and `otel-collector/config.yml`, which differ on purpose — see the script's header) from
+context-guru at the ref in `CONTEXT_GURU_REF` and fails CI (`check.sh`) on any difference, so a
+copy here cannot silently drift from context-guru once `CONTEXT_GURU_REF` is set.
 
 The `accountant.call` schema (rossoctl/context-guru#1876, #1844 Phase 4) came later, from
 `rossoctl/context-guru` commit `4af1b4dcff114516b63cc28558a23535346523e9`:
