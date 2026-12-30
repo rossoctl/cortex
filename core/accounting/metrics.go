@@ -249,6 +249,84 @@ func (s *Sink) Observe(meta accountant.RequestMeta, u accountant.Usage, output i
 	s.observeInferenceMetrics(meta, u, output, missCause(res, firstOnThread, u.CacheWrite > 0))
 }
 
+// ObservePing is Observe for a keep-alive ping whose provider call may have carried a sweep
+// question that context-guru's accrec.KeepAliveEntriesAs split out of the ping (PingInfo.Extra,
+// cortex#2618). savingsUsage/savingsOutput are the WHOLE call, exactly what Observe's u/output
+// would be with no split: they feed the library's llm.savings.* counters and Figure's own request
+// cost, which price the provider call the host actually made, extra parts included, and are
+// unaffected by where the ledger put each part (design unchanged by the split).
+//
+// tierUsage/tierOutput feed the Tier 1 llm.keepalive.* counters alone, and must carry only the
+// reduced ping: a PR #2622 review finding caught that this method's predecessor (plain Observe,
+// called with the WHOLE call) left llm.keepalive.cost_usd booking the sweep's answer too, while
+// the ledger's own keepAliveMicros held only the ping -- the pushed metric and the ledger no
+// longer agreed on what a keep-alive cost. The sweep's own part is never in here: a caller with
+// one (Host.Ping, through recordPingExtras) pushes it through ObserveKeepAliveExtra instead, into
+// llm.inference.*, so the two Tier 1 pushes together still add up to the whole call with no
+// double count.
+func (s *Sink) ObservePing(meta accountant.RequestMeta, savingsUsage accountant.Usage, savingsOutput int,
+	tierUsage accountant.Usage, tierOutput int, res accountant.Result, endpoint string, promptTotal int) {
+	if s == nil || s.sink == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("accounting: the keep-alive metrics panicked; this ping books no metric", "panic", r)
+		}
+	}()
+	s.pricer.request = binding{endpoint: endpoint, promptTotal: promptTotal}
+	s.pricer.byModel = bindingsFor(meta.Model, s.pricer.request, res)
+	s.sink.Observe(acmetrics.Observation{Meta: meta, Usage: savingsUsage, Output: savingsOutput, Result: res})
+	// cause is missCause's, used only on the non-ping branch of observeInferenceMetrics; a ping
+	// (meta.RequestID == "") never reads it.
+	s.observeInferenceMetrics(meta, tierUsage, tierOutput, "")
+}
+
+// ObserveKeepAliveExtra adds one of a keep-alive's extra ops (PingInfo.Extra -- for example a
+// sweep question's own answer, context-guru's accrec.SweepOperator) to llm.inference.tokens and
+// llm.inference.cost_usd/estimated_cost_usd, never to llm.keepalive.*, which ObservePing's
+// tierUsage keeps to the reduced ping alone (cortex#2618 review). The extra op is real inference
+// work the provider billed in the same call as the ping, so its tokens and cost belong beside a
+// normal request's, not nowhere: unlike a plain detached spend (Host.bookDetached, a background
+// call with no request of its own to stand in for), a ping's extra op always has a call -- the
+// ping's -- whose Tier 1 figure needs its share to still add up to the whole call. It pushes no
+// llm.inference.requests, llm.inference.errors or llm.cache.* figure: the extra op is not a
+// request the agent made and not a cache read of its own, so only the tokens it billed and what
+// they cost are Tier 1 facts here.
+//
+// endpoint and promptTotal bind the pricer the same way Host.Ping's own ledger entry for this op
+// does (CallUSDCurrencyAt with the WHOLE call's PromptTokens): the provider billed this op as
+// part of the one bigger call, at that call's own rate tier. billedAPI gates every dollar counter
+// here, the same rule observeInferenceMetrics applies. Safe on a nil Sink.
+func (s *Sink) ObserveKeepAliveExtra(model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
+	if s == nil || s.sink == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("accounting: a keep-alive extra op's inference metrics panicked; it books no metric", "panic", r)
+		}
+	}()
+	s.pricer.request = binding{endpoint: endpoint, promptTotal: promptTotal}
+	s.pricer.byModel = nil
+	ctx := context.Background()
+	modelAttr := attribute.String("model", model)
+	billedUSD := billedAPI && pricing.UnitOf(s.pricer.resolver, endpoint, model) == ""
+	actual, estimated := s.priceUsageSplit(model, u, output)
+	total := actual + estimated
+	s.pushTokenTiers(ctx, modelAttr, u, output)
+	if total > 0 && billedUSD {
+		s.inferenceCostUSD.Add(ctx, total, metric.WithAttributes(modelAttr))
+	}
+	if estimated > 0 && billedUSD {
+		s.inferenceEstimatedUSD.Add(ctx, estimated, metric.WithAttributes(modelAttr))
+	}
+}
+
 // ObserveSized is Observe, with a tokensBefore this version ignores. accountant v0.11.0+ gates
 // every call on the library's own measure (Result.MessageTokens); a host size is no longer read.
 //
@@ -381,19 +459,7 @@ func (s *Sink) observeInferenceMetrics(meta accountant.RequestMeta, u accountant
 		return
 	}
 
-	cacheWrite5m := u.CacheWrite - u.CacheWrite1h
-	tiers := [...]struct {
-		name string
-		n    int
-	}{
-		{"input", u.Input}, {"cache_read", u.CacheRead}, {"cache_write_5m", cacheWrite5m}, {"cache_write_1h", u.CacheWrite1h},
-		{"output", output},
-	}
-	for _, t := range tiers {
-		if t.n > 0 {
-			s.inferenceTokens.Add(ctx, int64(t.n), metric.WithAttributes(modelAttr, attribute.String("tier", t.name)))
-		}
-	}
+	s.pushTokenTiers(ctx, modelAttr, u, output)
 	if total > 0 && billedUSD {
 		s.inferenceCostUSD.Add(ctx, total, metric.WithAttributes(modelAttr))
 	}
@@ -417,6 +483,25 @@ func (s *Sink) observeInferenceMetrics(meta accountant.RequestMeta, u accountant
 // (accountant.Usage): priced as cacheWrite5m (CacheWrite minus CacheWrite1h) plus CacheWrite1h,
 // never as raw CacheWrite plus CacheWrite1h, which would price the 1h tokens twice. Output is
 // priced at TierOutput: it is most of the bill on a long answer, and the provider charges it.
+// pushTokenTiers adds u's tiers and output to llm.inference.tokens, by tier and model. Shared by
+// observeInferenceMetrics's non-ping branch and ObserveKeepAliveExtra, so a keep-alive's sweep
+// answer is counted in the same tiers a normal request's tokens are.
+func (s *Sink) pushTokenTiers(ctx context.Context, modelAttr attribute.KeyValue, u accountant.Usage, output int) {
+	cacheWrite5m := u.CacheWrite - u.CacheWrite1h
+	tiers := [...]struct {
+		name string
+		n    int
+	}{
+		{"input", u.Input}, {"cache_read", u.CacheRead}, {"cache_write_5m", cacheWrite5m}, {"cache_write_1h", u.CacheWrite1h},
+		{"output", output},
+	}
+	for _, t := range tiers {
+		if t.n > 0 {
+			s.inferenceTokens.Add(ctx, int64(t.n), metric.WithAttributes(modelAttr, attribute.String("tier", t.name)))
+		}
+	}
+}
+
 func (s *Sink) priceUsageSplit(model string, u accountant.Usage, output int) (actual, estimated float64) {
 	price := func(t pricing.Tier, n int) {
 		if n <= 0 {
@@ -599,6 +684,33 @@ func (h *Host) observe(meta accountant.RequestMeta, u accountant.Usage, output i
 		}
 		h.sink.Observe(meta, u, output, res, endpoint, promptTotal, firstOnThread)
 	})
+}
+
+// observePing gives one priced ping's Result to the sink (Sink.ObservePing), off the caller's
+// goroutine like observe. Host.Ping calls this instead of observe so that llm.keepalive.cost_usd
+// carries only the reduced ping, not a sweep question's answer the ledger books apart
+// (PingInfo.Extra, cortex#2618) -- see Sink.ObservePing's own doc.
+func (h *Host) observePing(meta accountant.RequestMeta, savingsUsage accountant.Usage, savingsOutput int,
+	tierUsage accountant.Usage, tierOutput int, res accountant.Result, endpoint string, promptTotal int) {
+	if h.sink == nil && h.observeHook == nil {
+		return
+	}
+	h.goObserve(func() {
+		if h.observeHook != nil {
+			h.observeHook(meta)
+		}
+		h.sink.ObservePing(meta, savingsUsage, savingsOutput, tierUsage, tierOutput, res, endpoint, promptTotal)
+	})
+}
+
+// observeKeepAliveExtra pushes one of a keep-alive's extra ops to llm.inference.* (Sink.
+// ObserveKeepAliveExtra), off the caller's goroutine like observe. recordPingExtras calls this
+// for each extra op it records, beside writing the op's own ledger entry.
+func (h *Host) observeKeepAliveExtra(model string, u accountant.Usage, output int, endpoint string, promptTotal int, billedAPI bool) {
+	if h.sink == nil {
+		return
+	}
+	h.goObserve(func() { h.sink.ObserveKeepAliveExtra(model, u, output, endpoint, promptTotal, billedAPI) })
 }
 
 // countPing counts a ping Host.Ping refused to price (Sink.CountPing), off the keeper's goroutine

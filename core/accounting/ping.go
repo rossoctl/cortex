@@ -191,8 +191,8 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 	if len(res.Ops) > 1 {
 		h.recordPingExtras(sessionID, client, thread, host, res.Ops[1:], res.Unpriced, billing.Mode, at)
 	}
-	h.observe(accountant.RequestMeta{Session: sessionID, Model: whole.Model, At: at, Billing: billing},
-		whole.Usage.Usage, whole.Usage.Output, res, host, whole.Usage.Input+whole.Usage.CacheRead+whole.Usage.CacheWrite, false)
+	h.observePing(accountant.RequestMeta{Session: sessionID, Model: whole.Model, At: at, Billing: billing},
+		whole.Usage.Usage, whole.Usage.Output, p.Usage.Usage, p.Usage.Output, res, host, int(wholePromptTokens))
 	h.notifyPing(PingSpend{Session: sessionID, Thread: thread, Model: p.Model, Host: host, At: p.At,
 		Usage: whole.Usage, Figures: figs})
 	return res, true
@@ -386,6 +386,11 @@ func (h *Host) recordPing(sessionID string, client *model.EventClient, host stri
 // extra spend lands before Host.Ping returns, like its own. The detached-spend listeners
 // (AddDetachedSpendListener) get it too, so a consumer of plugin spend sees it the same way
 // whether the call arrived with the ping or after a request.
+//
+// A priced, non-dry-run op also pushes its own Tier 1 figure (observeKeepAliveExtra, into
+// llm.inference.*): Host.Ping's own observePing call keeps llm.keepalive.* to the reduced ping
+// alone (cortex#2618 review), so this is the only place the extra's share of the whole call's
+// cost reaches a Tier 1 counter.
 func (h *Host) recordPingExtras(sessionID string, client *model.EventClient, thread, host string,
 	extraOps []accountant.PricedOp, unpriced []accountant.Unpriced, mode accountant.BillingMode, at time.Time) {
 	refused := map[string]bool{}
@@ -416,6 +421,17 @@ func (h *Host) recordPingExtras(sessionID string, client *model.EventClient, thr
 		}
 		r := spendRecord(op, spend, host, basis, h.weights)
 		r.Projected, r.Refused, r.Thread = op.DryRun, refused[op.OpID], thread
+		if !op.DryRun && !refused[op.OpID] {
+			// The extra op's own Tier 1 figure (llm.inference.*), priced at the same WHOLE call's
+			// prompt size the spend closure above just used for its ledger entry, so the two agree
+			// (cortex#2618 review). ObservePing's tierUsage keeps llm.keepalive.* to the ping
+			// alone; this is where the rest of the call's cost is pushed.
+			total := callPromptTotal(op.Call)
+			if op.Call.PromptTokens > 0 {
+				total = int(op.Call.PromptTokens)
+			}
+			h.observeKeepAliveExtra(r.Model, op.Call.Usage.Usage, op.Call.Usage.Output, r.Host, total, mode == accountant.BillingAPI)
+		}
 		rec := event.Event{Purpose: event.PurposeDetachedSpend, Thread: thread, Currency: r.Currency,
 			Spends: []event.SpendRecord{r}}
 		raw, err := json.Marshal(rec)
