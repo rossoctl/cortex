@@ -213,6 +213,29 @@ in `006_curated_views.sql` only — never the typed tables or `otel_logs` direct
 <name>`), not committed here, for the same reason the two account-creation statements above are a
 Secret and not a ConfigMap.
 
+## Alerts (context-guru#1854 item 3)
+
+`clickhouse/config/prometheus.xml` turns on ClickHouse's own Prometheus endpoint (port 9363).
+`../../base/prometheus/prometheus.yml` scrapes it (`events-clickhouse` job), plus the events
+collector's own metrics (`events-otel-collector` job, port 8889 -- `otel-collector/service.yaml`
+now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
+
+- **`ClickHouseMemoryHigh`** (`warning`): RSS above 70% of the pod's 8Gi memory limit for 10
+  minutes. Last incident, this would have fired 5 days before the server actually hit its limit
+  (`clickhouse/config/system-logs.xml`'s own header comment).
+- **`ClickHouseMemoryLimitExceeded`** (`critical`): a query was killed with
+  `MEMORY_LIMIT_EXCEEDED` in the last 15 minutes. A query already lost, not a warning sign.
+- **`ClickHouseInsertFailing`** (`warning`): an `INSERT` failed in the last 15 minutes. The
+  collector's own `retry_on_failure` may already have succeeded on a later attempt, so this is
+  not confirmed data loss -- the alert's `description` says so.
+- **`EventsPipelineSilent`** (`warning`): no log record sent to ClickHouse in 30 minutes. Reads
+  the events collector's own `otelcol_exporter_sent_log_records{exporter="clickhouse"}`
+  (there is no per-table "last insert" metric on the ClickHouse side). No `_total` suffix: this
+  collector build (0.165.0) exposes its own counters without one, the same as
+  `base/otel-collector`'s `CollectorRefusingData` alert already relies on. The `exporter` label
+  value matches the `clickhouse:` key in `otel-collector/config.yml`'s own `exporters:` block,
+  the same convention `CollectorRefusingData`'s test case uses.
+
 ## Backups (context-guru#1854 item 4)
 
 `events-clickhouse-data` is the only thing here with no copy anywhere else, so it is the only

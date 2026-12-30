@@ -122,3 +122,55 @@ groups:
         annotations:
           summary: "The collector fails to write to Prometheus"
           description: "Check Prometheus and the remote-write receiver."
+
+      # The events component (components/events/): ClickHouse and its collector. Only fires
+      # where that component is deployed -- these series do not exist otherwise.
+      # context-guru#1854 item 3.
+      - alert: ClickHouseMemoryHigh
+        # RSS over 70% of the pod's 8Gi memory limit (clickhouse/deployment.yaml). Last time the
+        # system logs grew unchecked, RSS crossed this line 5 days before the server actually hit
+        # its limit (system-logs.xml's own header comment) -- so `for: 10m` only guards against a
+        # single-scrape blip, not against sitting here a while. `warning`, not `critical`: it was
+        # the MISSING channel-visible warning that let that run 5 days unnoticed, not a need to
+        # page someone at minute 10. A sustained warning gives a person days to act before OOM.
+        expr: ClickHouseAsyncMetrics_MemoryResident > 6012954214.4
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "events-clickhouse RSS is above 70% of its memory limit"
+          description: "Resident memory has been above 70% of the 8Gi pod limit for 10 minutes. See system-logs.xml's header comment for the last incident this metric would have caught 5 days early."
+
+      - alert: ClickHouseMemoryLimitExceeded
+        # A query already failed with MEMORY_LIMIT_EXCEEDED: this is not a warning sign, it is a
+        # query that lost. `critical`: distinct from ClickHouseMemoryHigh above, which only warns
+        # that a failure is getting closer.
+        expr: increase(ClickHouseProfileEvents_QueryMemoryLimitExceeded[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "events-clickhouse: a query failed with MEMORY_LIMIT_EXCEEDED"
+          description: "At least one query was killed for exceeding its memory limit in the last 15 minutes."
+
+      - alert: ClickHouseInsertFailing
+        # The collector may retry a failed INSERT (otel-collector/config.yml's retry_on_failure),
+        # so this is not proven data loss -- see the description. `warning`: worth a look, but
+        # the retry means it is not yet a confirmed outage.
+        expr: increase(ClickHouseProfileEvents_FailedInsertQuery[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "events-clickhouse: an INSERT failed"
+          description: "At least one INSERT failed in the last 15 minutes. The collector's own retry (retry_on_failure) may have already succeeded on a later attempt -- this is not confirmed data loss, only a failure worth checking."
+
+      - alert: EventsPipelineSilent
+        # No log record sent to ClickHouse in 30 minutes (context-guru#1854 item 3's own
+        # detection target). ClickHouse exposes no per-table "last insert" metric, so this reads
+        # the events collector's own exporter counter instead (confirm the exporter label value
+        # against a real scrape -- see this alert's PR description). `for: 0m`: the 30m `increase`
+        # window already covers the target window, so an extra `for` only delays detection.
+        # `warning`: a 30-minute silence is worth a look, not necessarily a page -- the data is
+        # not lost (ClickHouse keeps whatever it already has), only delayed or stalled.
+        expr: increase(otelcol_exporter_sent_log_records{exporter="clickhouse"}[30m]) == 0
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "No new otel_logs event in 30 minutes"
+          description: "The events collector has sent no log record to ClickHouse in the last 30 minutes. Check events-otel-collector and events-clickhouse."

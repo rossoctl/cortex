@@ -1,0 +1,22 @@
+<!--
+  ClickHouse's own Prometheus endpoint (context-guru#1854 item 3, "Alerts on the server").
+
+  Mount at /etc/clickhouse-server/config.d/prometheus.xml, same as system-logs.xml.
+
+  Exposes system.metrics, system.asynchronous_metrics, system.events and system.errors on
+  :9363/metrics, scraped by ../../../base/prometheus/prometheus.yml's `events-clickhouse` job.
+  Confirmed working locally against docker.io/clickhouse/clickhouse-server:25.12: a scrape of
+  this exact file returns, among many others, ClickHouseAsyncMetrics_MemoryResident,
+  ClickHouseProfileEvents_QueryMemoryLimitExceeded and ClickHouseProfileEvents_FailedInsertQuery
+  by name: the three metrics ../../../base/prometheus/rules/alerts.yml's new rules read.
+-->
+<clickhouse>
+    <prometheus>
+        <port>9363</port>
+        <endpoint>/metrics</endpoint>
+        <metrics>true</metrics>
+        <events>true</events>
+        <asynchronous_metrics>true</asynchronous_metrics>
+        <errors>true</errors>
+    </prometheus>
+</clickhouse>
