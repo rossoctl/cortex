@@ -5,6 +5,7 @@ package main
 //	go run .                 # regenerate docs/assets/cortex-demo.svg
 //	go run . -out /tmp/x.svg # write somewhere else
 //	go run . -stills         # regenerate the still screens in docs/assets/agentop/
+//	                         # and docs/assets/walkthrough/
 //
 // The agentop screens are captured from the real TUI (tuicapture.go); the typed
 // terminal acts are authored in demo.yaml. Nothing reads the operator's own data:
@@ -22,13 +23,13 @@ func main() {
 	script := flag.String("script", "demo.yaml", "storyboard to render")
 	out := flag.String("out", filepath.Join("..", "..", "docs", "assets", "cortex-demo.svg"),
 		"SVG to write")
-	stills := flag.Bool("stills", false, "render stills.yaml: one still SVG for each beat, into -outdir")
-	outDir := flag.String("outdir", stillsDir, "directory for -stills")
+	stills := flag.Bool("stills", false, "render stills.yaml and walkthrough.yaml: one still SVG for each beat, into its directory in docs/assets/")
+	outDir := flag.String("outdir", "", "with -stills, write each set into a directory under this one instead (agentop/, walkthrough/)")
 	flag.Parse()
 
 	var err error
 	if *stills {
-		err = runStills("stills.yaml", *outDir)
+		err = runStillSets(*outDir)
 	} else {
 		err = run(*script, *out)
 	}
