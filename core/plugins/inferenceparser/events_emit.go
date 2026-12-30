@@ -1,6 +1,9 @@
 package inferenceparser
 
 import (
+	"net"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/rossoctl/accountant"
@@ -45,8 +48,9 @@ import (
 // comes from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
 // OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil on
 // a request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
-// comment). Route.Provider stays absent: see routeHostFields' own doc comment for why no cheap,
-// reliable source for it exists here.
+// comment). Route.Provider is filled from the post-redirect upstream host: see routeHostFields' own
+// doc comment and providerForHost for the match list, and for why it stays absent rather than
+// "gateway" or "other" on a host the match list does not know.
 func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.InferenceExtension, settled settle.Settled) {
 	facts, result, computed, ok := p.acct.EventRequestFacts(pctx)
 	if !ok {
@@ -174,8 +178,9 @@ func costRefused(settled settle.Settled) string {
 // route fields of routeHostFields, the context-guru engine time, resp.bytes, resp.tool_use_by and
 // resp.error.*. now is the end point: the response has ended when OnFinish runs.
 //
-// Route.Provider and Route.ClientVersion stay absent: see routeHostFields. Identity's tenant and
-// project stay absent too, as before.
+// Route.Provider is filled by routeHostFields, from the post-redirect upstream host; see its own
+// doc comment. Route.ClientVersion stays absent: see routeHostFields. Identity's tenant and project
+// stay absent too, as before.
 func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.Time) events.HostFacts {
 	route := events.RouteInput{ClientName: clientNameFor(agent.Identify(pctx.Headers).Name)}
 	resp := events.ResponseInput{Status: pctx.StatusCode, Failure: failureOf(pctx)}
@@ -197,13 +202,18 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 
 // routeHostFields adds the §6.3 fields that this call site has cheaply and the shared builder does
 // not set: the stream/max_tokens/temperature/top_p/tool_choice params the parser already read off
-// the request, whether a plugin redirected the request to another host, and that host's hash, and
-// the wire dialect of the request path. Provider, ClientVersion, ContextWindow, ThinkingMode/Budget
-// and Retry are not derived here — no cheap, reliable source for them exists at this call site — so
-// they stay at their zero value (absent, §7 E4). Provider in particular is NOT the same question as
-// Dialect: a gateway can front several providers over one wire dialect (facts.Classify's own doc
-// comment), so the dialect alone never says which provider actually answered, and nothing else at
-// this call site names it either.
+// the request, whether a plugin redirected the request to another host, that host's hash, the wire
+// dialect of the request path, and Provider (below). ClientVersion, ContextWindow, ThinkingMode/
+// Budget and Retry are not derived here — no cheap, reliable source for them exists at this call
+// site — so they stay at their zero value (absent, §7 E4).
+//
+// Provider is NOT the same question as Dialect: a gateway can front several providers over one wire
+// dialect (facts.Classify's own doc comment), so the dialect alone never says which provider
+// actually answered, and the wire dialect never names it either. Provider is instead read off the
+// post-redirect upstream host (providerForHost, below) — the same host rf.HostHash hashes — matched
+// against the small set of known provider hostnames. A host this call site does not recognize (a
+// private gateway, a lookalike domain, anything else) leaves Provider absent rather than a guessed
+// "gateway" or "other": a host name alone cannot tell a gateway from an unknown provider.
 func routeHostFields(rf *events.RouteFacts, pctx *pipeline.Context, inf *model.InferenceExtension) {
 	if format, ok := wire.FormatOf(pctx.Path); ok {
 		rf.Dialect = dialectFor(format)
@@ -226,6 +236,46 @@ func routeHostFields(rf *events.RouteFacts, pctx *pipeline.Context, inf *model.I
 	}
 	rf.Redirected = &redirected
 	rf.HostHash = host
+	rf.Provider = providerForHost(host)
+}
+
+// bedrockHostPattern matches an AWS Bedrock runtime regional endpoint, with or without the FIPS
+// variant: "bedrock-runtime.<region>.amazonaws.com" or "bedrock-runtime-fips.<region>.amazonaws.com".
+var bedrockHostPattern = regexp.MustCompile(`^bedrock-runtime(-fips)?\.[a-z0-9-]+\.amazonaws\.com$`)
+
+// vertexRegionHostPattern matches a Vertex AI regional endpoint, "<region>-aiplatform.googleapis.com".
+// The unqualified "aiplatform.googleapis.com" is matched separately, in providerForHost.
+var vertexRegionHostPattern = regexp.MustCompile(`^[a-z0-9-]+-aiplatform\.googleapis\.com$`)
+
+// providerForHost maps an upstream host to route.provider's enum (anthropic | openai | bedrock |
+// vertex | gateway | other, events/identity.go's routeProviders) -- except this call site never
+// produces "gateway" or "other": a host name alone cannot tell a private gateway from a provider the
+// match list does not know, so any host that is not one of the four provider hosts below leaves the
+// result "", which routeHostFields leaves as events.RouteFacts.Provider's zero value (absent, §7 E4).
+//
+// host is matched exactly after lower-casing and stripping a port, so a lookalike domain such as
+// "api.anthropic.com.evil.example" or "evilapi.openai.com" does not match: the regional patterns are
+// anchored start-to-end, and the two fixed hosts are compared whole, not as a substring or suffix.
+func providerForHost(host string) string {
+	host = strings.ToLower(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	switch host {
+	case "api.anthropic.com":
+		return "anthropic"
+	case "api.openai.com":
+		return "openai"
+	case "aiplatform.googleapis.com":
+		return "vertex"
+	}
+	switch {
+	case bedrockHostPattern.MatchString(host):
+		return "bedrock"
+	case vertexRegionHostPattern.MatchString(host):
+		return "vertex"
+	}
+	return ""
 }
 
 // clientNameFor maps agent.Identify's Client.Name to client.name's own spelling (§6.3): "claude" to
