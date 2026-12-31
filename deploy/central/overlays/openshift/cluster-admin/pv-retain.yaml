@@ -5,8 +5,9 @@
 #
 # Why: events-clickhouse-data's StorageClass (ocs-storagecluster-ceph-rbd) sets
 # reclaimPolicy: Delete, so deleting the PVC deletes the one copy of the event data. This merge
-# patch sets the bound PV's own persistentVolumeReclaimPolicy to Retain instead -- see the README
-# section above for the `oc patch --patch-file` command that applies it, and why the PV's name is
-# not written here (it is cluster- and run-specific; read it from the PVC's spec.volumeName).
+# patch sets the bound PV's own persistentVolumeReclaimPolicy to Retain instead -- see
+# components/events/README.md, "The PV's reclaim policy", for the `oc patch --patch-file` command
+# that applies it, and why the PV's name is not written here (it is cluster- and run-specific;
+# read it from the PVC's spec.volumeName).
 spec:
   persistentVolumeReclaimPolicy: Retain

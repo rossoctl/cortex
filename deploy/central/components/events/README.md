@@ -373,6 +373,8 @@ referenced by any `kustomization.yaml`, because a `PersistentVolume` is cluster-
 `oc apply -k` run with this component's own rights would get `Forbidden` on it. The one-time fix,
 for whoever has cluster-admin:
 
+Run from the cortex repo root.
+
 ```sh
 pv=$(oc get pvc events-clickhouse-data -n cortex-central -o jsonpath='{.spec.volumeName}')
 oc patch pv "$pv" --type=merge --patch-file deploy/central/overlays/openshift/cluster-admin/pv-retain.yaml
@@ -383,5 +385,8 @@ The last command must print `Retain`. No new `StorageClass`, no PVC recreation, 
 PV's `persistentVolumeReclaimPolicy` is mutable in place even though the `StorageClass` field that
 set it originally is not. Re-run after any future recreation of this PVC (a fresh PV from the same
 `StorageClass` starts at `Delete` again).
+
+## Not built yet
+
 - Tokens for the collector's `logs/events` receiver (the dormant `bearertokenauth/events`
   extension) and for `download-event.py`.
