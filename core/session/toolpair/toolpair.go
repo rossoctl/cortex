@@ -74,6 +74,13 @@ var (
 	// stoppedRe is TaskStop's result. A stopped job gets no <task-notification>, so without it
 	// the job stays open and covers every later wait of its agent.
 	stoppedRe = regexp.MustCompile(`^\{"message":"Successfully stopped (?:task: |background command )([A-Za-z0-9_-]+)`)
+	// spawnedIDRe reads the subagent id out of an Agent or Task call's result ("agentId: …"),
+	// which is how a spawned subagent is linked to the call that started it. Applied
+	// UNCONDITIONALLY, unlike Result.AgentResults, which the result text it reads is gated
+	// behind: an agent id is a key, not content — Result.Parents is already keyed by exactly
+	// these ids — so extracting one and dropping the text keeps the rule that no result text
+	// leaves this package unless a caller asks for it.
+	spawnedIDRe = regexp.MustCompile(`agentId: ([A-Za-z0-9_-]+)`)
 )
 
 // EndReason says how a tool call ended. Its ZERO VALUE MEANS STILL OPEN, which is a fact of
@@ -298,10 +305,37 @@ type Result struct {
 	// Returns is every subagent result delivered into another agent's context. Empty unless
 	// Options.Returns.
 	Returns []Return
-	// AgentResults maps an Agent-or-Task call's tool-use id to its result text, for a caller
-	// that links a spawned subagent to the call that started it. Empty unless
-	// Options.AgentResults. CONTENT: only the timeline asks for this.
+	// AgentResults maps an Agent-or-Task call's tool-use id to its result text. Empty unless
+	// Options.AgentResults. CONTENT.
+	//
+	// NO CALLER IN THIS REPO ASKS FOR IT. The timeline was the only one: it read the result to
+	// find the "agentId: …" of the subagent a call started, and that extraction now happens here
+	// (Result.SpawnTool), which returns the id without the text. The option is kept because
+	// Options is exported API of a package consumed outside this repo; a new caller wanting the
+	// text can still ask, and pays for it knowingly.
 	AgentResults map[string]string
+
+	// Parents maps a subagent's id to the id of the agent that started it, and SpawnTool maps
+	// the same subagent to the tool-use id of the Agent/Task call that did the starting.
+	//
+	// TWO HALVES OF ONE DECISION, WHICH IS WHY THEY ARE RETURNED TOGETHER. Both are read off
+	// the same matched spawn. A consumer that took the parent from here and then re-ran the
+	// matching to find the call could pick a different spawn and end up reporting a parent and
+	// a spawning call that disagree — a tree agentop renders. Read both or neither.
+	//
+	// Neither names the two synthetic keys, MainAgent and UnseparatedAgent: neither has a parent
+	// or a spawning call. EVERY OTHER AGENT IS IN Parents, defaulting to MainAgent when no header
+	// named one and no spawn matched — a subagent is the main agent's until something says
+	// otherwise. SpawnTool holds only the ones a spawn was found for, so a missing entry there
+	// means "no Agent/Task call could be attributed", not "no parent".
+	Parents   map[string]string
+	SpawnTool map[string]string
+	// FirstSeen maps an agent to the time of its first accepted request. It is the tie-breaker
+	// the spawn matching needs — a candidate call must not start after the agent it is matched
+	// to — and is returned because the pairing already knows it while walking, where a caller
+	// would have to walk again to learn it.
+	FirstSeen map[string]time.Time
+
 	// ScannedBytes is how much message text the scan read, for the budget test that guards the
 	// incremental skip.
 	ScannedBytes int
@@ -316,6 +350,20 @@ type Result struct {
 type Turn struct {
 	Req, Resp *model.SessionEvent
 	Agent     string
+}
+
+// spawnCall is an Agent or Task tool call, waiting to be matched to the subagent it started.
+//
+// ONLY WHAT THE PARENTAGE DECISION NEEDS. The timeline's own spawn record also carries the
+// description, the subagent type and a pointer to the span, which are presentation: they decide
+// a row's label, not who started whom. Those stay there and are looked up by toolUseID after
+// this package has decided the match.
+type spawnCall struct {
+	toolUseID string
+	by        string    // the agent that made the call
+	turnAt    time.Time // its asking REQUEST's time, for the ordering check
+	childID   string    // from the call's result ("agentId: …"), when the result names it
+	matched   bool
 }
 
 // call is one inference request and, once seen, its response.
@@ -364,6 +412,14 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 	// <task-notification> that Claude Code sends later, often with the parent's next request.
 	handedBack, delivered := map[string]bool{}, map[string]bool{}
 	lastAsk := map[string]time.Time{} // agent → its latest request's At
+	// spawns are the Agent/Task calls, in the order they were asked, waiting to be matched to
+	// the subagent each started. parentHint is the agent id the CLIENT named
+	// (X-Claude-Code-Parent-Agent-Id), which wins over the matching when it is there.
+	var spawns []*spawnCall
+	spawnByID := map[string]*spawnCall{} // tool-use id → its spawn, to attach the result's agentId
+	parentHint := map[string]string{}
+	var seenOrder []string // agents in first-request order; see the append below
+	res.FirstSeen = map[string]time.Time{}
 	if opts.AgentResults {
 		res.AgentResults = map[string]string{}
 	}
@@ -372,6 +428,21 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 		inf := c.req.Inference
 		delete(handedBack, c.agent)
 		delete(delivered, c.agent)
+
+		// calls is in request order, so the first sighting of an agent is its first request.
+		// seenOrder KEEPS THAT ORDER, which is seq order: pairCalls walks events as the store
+		// numbered them. Do not re-derive it by sorting FirstSeen — At is stamped by the
+		// listener when it builds the row and Seq later at append, so the two can cross, and
+		// two subagents of one response racing their first request is exactly when they do.
+		if _, seen := res.FirstSeen[c.agent]; !seen {
+			res.FirstSeen[c.agent] = c.req.At
+			seenOrder = append(seenOrder, c.agent)
+		}
+		// The client's own statement of who started this agent. FIRST ONE WINS, matching the
+		// timeline's behaviour: a later request of the same agent cannot rename its parent.
+		if c.req.ParentSubagent != "" && parentHint[c.agent] == "" {
+			parentHint[c.agent] = c.req.ParentSubagent
+		}
 
 		// Tool ends: the first request in this agent that carries a tool's result.
 		for i := range inf.ToolResults {
@@ -383,8 +454,17 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 				continue
 			}
 			ends[c.agent][r.ToolUseID] = toolEnd{at: c.req.At, seq: c.req.Seq, isError: r.IsError, bytes: len(r.Content)}
-			if opts.AgentResults && agentTools[r.ToolUseID] {
-				res.AgentResults[r.ToolUseID] = r.Content
+			if agentTools[r.ToolUseID] {
+				if opts.AgentResults {
+					res.AgentResults[r.ToolUseID] = r.Content
+				}
+				// The id only, never the text: see spawnedIDRe. A spawn whose result names no
+				// agent falls through to the ordering match below.
+				if sp := spawnByID[r.ToolUseID]; sp != nil && sp.childID == "" {
+					if m := spawnedIDRe.FindStringSubmatch(r.Content); m != nil {
+						sp.childID = m[1]
+					}
+				}
 			}
 			if m := backgroundRe.FindStringSubmatch(r.Content); m != nil {
 				bgAck[r.ToolUseID] = true
@@ -486,6 +566,9 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 			}
 			if tc.Name == "Agent" || tc.Name == "Task" {
 				agentTools[tc.ID] = true
+				sp := &spawnCall{toolUseID: tc.ID, by: c.agent, turnAt: c.req.At}
+				spawns = append(spawns, sp)
+				spawnByID[tc.ID] = sp
 			}
 		}
 	}
@@ -495,7 +578,61 @@ func Calls(events []model.SessionEvent, opts Options) Result {
 		res.Turns[i] = Turn{Req: c.req, Resp: c.resp, Agent: c.agent}
 	}
 	closeCalls(res.Calls, ends, bgAck, stopped, lastAsk)
+	res.Parents, res.SpawnTool = linkParents(spawns, parentHint, seenOrder, res.FirstSeen)
 	return res
+}
+
+// linkParents decides, for each subagent, which agent started it and which call did the
+// starting. RUNS AFTER THE WALK: the ordering match needs every spawn and every agent's first
+// request, so it cannot be decided as each call is read.
+//
+// Both maps come from the SAME matched spawn, which is the reason this returns a pair rather
+// than letting a caller re-derive the second from the first. See Result.Parents.
+func linkParents(spawns []*spawnCall, parentHint map[string]string, seenOrder []string, firstSeen map[string]time.Time) (parents, spawnTool map[string]string) {
+	parents, spawnTool = map[string]string{}, map[string]string{}
+	// A result that named its child is the strong match: take those first, so an ordering match
+	// cannot consume a spawn that already knows which agent it started. FIRST ONE WINS for a
+	// repeated id, matching the timeline.
+	byChild := map[string]*spawnCall{}
+	for _, sp := range spawns {
+		if sp.childID != "" && byChild[sp.childID] == nil {
+			byChild[sp.childID], sp.matched = sp, true
+		}
+	}
+	// IN THE ORDER THE WALK SAW THEM, which is seq order. The fallback below consumes
+	// candidates, so which subagent is decided first changes which spawn it takes. Sorting by
+	// firstSeen TIME instead would not be the same order: At is the listener's clock and Seq is
+	// stamped later at append, so two subagents of one response can arrive in either relation.
+	for _, id := range seenOrder {
+		if id == MainAgent || id == UnseparatedAgent {
+			continue
+		}
+		// The hinted parent, or the main agent: a subagent with no header is the main agent's
+		// until a spawn says otherwise. This is the candidate filter as well as the answer.
+		parent := parentHint[id]
+		if parent == "" {
+			parent = MainAgent
+		}
+		sp := byChild[id]
+		if sp == nil {
+			// No result named this agent, so fall back to the asking order: that parent's first
+			// unmatched Agent/Task call that did not start AFTER the agent's own first request.
+			for _, cand := range spawns {
+				if !cand.matched && cand.by == parent && !cand.turnAt.After(firstSeen[id]) {
+					sp, cand.matched = cand, true
+					break
+				}
+			}
+		}
+		if sp != nil {
+			// A result-matched spawn can name a DIFFERENT parent than the hint, and it wins:
+			// it names the agent that actually made the call, and SpawnTool has to agree.
+			parent = sp.by
+			spawnTool[id] = sp.toolUseID
+		}
+		parents[id] = parent
+	}
+	return parents, spawnTool
 }
 
 // toolEnd is the first result that closed a call: when it arrived, which request carried it,
