@@ -239,6 +239,7 @@ On the Events pane, press `Tab` after `/` to search the details of each row.
 ![The Pipeline pane: the plugins that run, in order](assets/agentop/pipeline.svg)
 
 - `P` opens the Pipeline pane. It shows the plugins that run, in order.
+- On the Pipeline pane, `O` turns the highlighted plugin on or off. The viewer shows the change, and `y` applies it.
 - On the Pipeline pane, `e` opens the pipeline in `$EDITOR`. When you save, the viewer shows the change, and `y` applies it. Cortex loads the new pipeline with no restart.
 - Under the plugins that run, the `available` section lists the plugins that Cortex has but does not run.
 - `Enter` on a Pipeline row shows the plugin.
@@ -316,7 +317,7 @@ For more detail, read [Keybindings](../cmd/agentop/README.md#keybindings).
 | `server` | Lists or changes the inference server for the new sessions of each agent | `cortex server` | [server](../cmd/agentop/README.md#choosing-an-inference-server-cortex-server) |
 | `script` | Lists, installs or removes the script plugins that Cortex ships | `cortex script list` | [script](../cmd/agentop/README.md#installing-a-bundled-script-plugin-cortex-script) |
 | `tools` | Reads your agent logs to find the tools that your agent never calls | `cortex tools scan` | [Token savings](laptop-token-savings.md) |
-| `pipeline` | Shows the plugin pipeline that runs | `cortex pipeline get` | [pipeline](../cmd/agentop/README.md#the-pipeline-that-runs-cortex-pipeline-get) |
+| `pipeline` | Shows the plugin pipeline that runs, or turns a plugin on or off | `cortex pipeline enable evolve` | [pipeline](../cmd/agentop/README.md#turning-a-plugin-on-or-off-cortex-pipeline-enable) |
 | `pricing` | Shows the model rates that Cortex uses | `cortex pricing` | [Pricing](pricing.md) |
 | `cost` | Shows what your agents spent | `cortex cost --window month --by agent` | [cost](../cmd/agentop/README.md#what-your-agents-have-spent-cortex-cost) |
 | `report` | Prints the sessions pane or the events pane of one session as plain text | `cortex report events --session dfbc34d1` | [report](../cmd/agentop/README.md#the-viewers-panes-as-plain-text-cortex-report) |

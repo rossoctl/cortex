@@ -652,10 +652,12 @@ the viewer is for, and the others are surfaces you visit and leave.
 - **Pipeline**: the active plugin chain in inbound + outbound order, opened by
   `P` from Sessions, Events or Detail; `Esc` returns to whichever of those it was
   opened from. Columns: position, direction, plugin name, DEPS (✓/✗ — see "Plugin
-  dependencies" below), writes, body access, event count. `e` opens
-  the editor. Under the chain, an `── available ──` divider lists every plugin the
-  running binary can build (`/v1/plugins`) that the chain does not run, so you can
-  see what to add before you edit. Those rows have no position, direction, DEPS or
+  dependencies" below), writes, body access, event count. `e` opens the editor,
+  and `O` turns the highlighted plugin on or off (see
+  [Turning a plugin on or off](#turning-a-plugin-on-or-off-cortex-pipeline-enable)).
+  Under the chain, an `── available ──` divider lists every plugin the running
+  binary can build (`/v1/plugins`) that the chain does not run, so you can see
+  what to add before you edit. Those rows have no position, direction, DEPS or
   events, and `Enter` on one opens its detail. The list is fetched each time `P`
   opens the pane. This section replaced the plugin catalog pane, which had its own
   key, `C`. Outside the viewer, `cortex pipeline get` prints the same
@@ -949,6 +951,7 @@ Layered on top of all of them:
 | `S` | agents | choose the inference server the highlighted agent's new sessions use: a picker over the pane, its cursor on what the agent has now. `↵` applies the highlighted entry, `Esc`/`q`/`Ctrl+C` close it, and an entry the config file already holds writes nothing. Opens only on an agent's row, when the viewer is attached to this machine's Cortex and its `inference-router` routes; elsewhere a panel says why. See [Choosing an agent's server](#choosing-an-agents-server-s) |
 | `S` | sessions | move the highlighted session to another server: a picker, its cursor on the server the session uses now, so `↵` at once changes nothing. Opens only when the viewer is attached to this machine's Cortex and its `inference-router` routes; elsewhere a notice says why |
 | `Esc` | agents | back to the pane `A` was pressed on, leaving the scope as it is. When the picker opened itself at startup, or was reached with `Esc` from the sessions list, it is the level above that list instead, and `Esc` backs out as `Esc` on sessions does: to the pods picker, or nowhere with `--endpoint` |
+| `O` | pipeline | turn the highlighted plugin on or off, as a diff that `y` applies |
 | `e` | pipeline | edit pipeline subtree in `$EDITOR` |
 | `y` | edit/diff | apply the edit |
 | `n` / `Esc` | edit/diff | cancel the edit |
@@ -1817,6 +1820,26 @@ cortex pipeline get --json
 
 Use it to see the pipeline that runs. The config file alone does not show the
 defaults. To change the pipeline, see [Editing the pipeline](#editing-the-pipeline).
+
+### Turning a plugin on or off (`cortex pipeline enable`)
+
+```sh
+cortex pipeline enable evolve
+cortex pipeline disable evolve
+```
+
+`disable` sets `on_error: off` on the plugin's entry, so the plugin stops and keeps
+its settings, and notes in a comment any `on_error` it had. `enable` puts that back,
+or adds an entry with the default settings at the end of the outbound chain, ahead of
+any plugin it needs later. Cortex loads the change without a restart, and if it
+refuses the change, the file is put back. `--config PATH` changes another config.
+
+Both refuse a plugin this Cortex does not have, a plugin that another running plugin
+needs, and one that needs a plugin that is off. A plugin that cannot start with its
+default settings is refused too: by the running Cortex, which keeps the file as it
+was, or with no Cortex running, by `enable` itself. Write that entry by hand. On the
+Pipeline pane, `O` does the same for the highlighted plugin, and shows the change for
+`y` to apply.
 
 ### Editing the pipeline
 

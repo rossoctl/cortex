@@ -162,6 +162,9 @@ func TestDoctorAfterSetupFindsNothingToFix(t *testing.T) {
 			t.Errorf("no ✓ %s line:\n%s", label, out)
 		}
 	}
+	if !strings.Contains(out, "\n"+markLine("·", "plugins")) {
+		t.Errorf("no plugins line:\n%s", out)
+	}
 	// The PATH edit reaches new terminals only, and this test's PATH lacks the bin dir.
 	if want := "\n" + markLine("!", "PATH") + "in ~/.zshrc; new terminals only\n  "; !strings.Contains(out, want) {
 		t.Errorf("no PATH advisory %q:\n%s", want, out)

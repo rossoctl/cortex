@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -37,6 +38,10 @@ type ConfigChange struct {
 	// first AfterEntries entries of Chain, ahead of the comments directly above the
 	// next entry. Zero, or no next entry: the end of Chain.
 	AfterEntries int
+	// BeforeEntry, with CreatePlugin and neither Before nor AfterEntries, puts a created
+	// entry ahead of the chain's BeforeEntry-th entry (1-based) and the comments directly
+	// above it. Zero, or past the last entry: the end of Chain.
+	BeforeEntry int
 	// OnError, with CreatePlugin, writes `on_error: <OnError>` in a created entry.
 	// An existing entry keeps its own.
 	OnError string
@@ -57,6 +62,12 @@ type ConfigChange struct {
 	// nil. A missing key, or a RenameTo its mapping already has, is an error rather
 	// than nothing to change.
 	RenameTo string
+	// EntryOnError, when set, writes the entry's own on_error instead of a key below
+	// config:, and "" removes it. Path and Value are then unused. A missing entry is an
+	// error.
+	EntryOnError *string
+	// EntryOnErrorNote, with a non-empty EntryOnError, is a comment written after it.
+	EntryOnErrorNote string
 }
 
 // ScalarValue is a string value for ConfigChange.Value. It is written as a YAML
@@ -104,7 +115,7 @@ func MapValue(pairs ...string) *yaml.Node {
 // plugins list, written in flow style ({...} or [...]) is refused with an error
 // saying so; a value it replaces whole may be in any style.
 func SetPluginConfig(src []byte, ch ConfigChange) ([]byte, error) {
-	if len(ch.Path) == 0 && !ch.RemoveEntry {
+	if len(ch.Path) == 0 && !ch.RemoveEntry && !ch.CreatePlugin && ch.EntryOnError == nil {
 		return nil, errors.New("edit: a config change needs at least one key")
 	}
 	if ch.RenameTo != "" && (ch.Value != nil || ch.RemoveEntry || ch.CreatePlugin) {
@@ -145,11 +156,15 @@ func SetPluginConfig(src []byte, ch ConfigChange) ([]byte, error) {
 		return nil, fmt.Errorf("pipeline.%s has no %s entry", ch.Chain, ch.Plugin)
 	case ch.RenameTo != "":
 		out, err = renameKey(lines, item, ch)
+	case ch.EntryOnError != nil && item == nil:
+		return nil, fmt.Errorf("pipeline.%s has no %s entry", ch.Chain, ch.Plugin)
+	case ch.EntryOnError != nil:
+		out, err = setEntryOnError(lines, item, *ch.EntryOnError, ch.EntryOnErrorNote, ch.Plugin)
 	case ch.RemoveEntry && item == nil:
 		return src, nil
 	case ch.RemoveEntry:
 		out = removeEntry(lines, plugins, item)
-	case item == nil && ch.Value == nil:
+	case item == nil && ch.Value == nil && !(ch.CreatePlugin && len(ch.Path) == 0):
 		return src, nil
 	case item == nil && !ch.CreatePlugin:
 		return nil, fmt.Errorf("pipeline.%s has no %s entry", ch.Chain, ch.Plugin)
@@ -161,8 +176,12 @@ func SetPluginConfig(src []byte, ch ConfigChange) ([]byte, error) {
 			}
 		} else if ch.AfterEntries > 0 && ch.AfterEntries < len(plugins.Content) {
 			before = plugins.Content[ch.AfterEntries]
+		} else if ch.AfterEntries == 0 && ch.BeforeEntry > 0 && ch.BeforeEntry <= len(plugins.Content) {
+			before = plugins.Content[ch.BeforeEntry-1]
 		}
 		out, err = insertEntry(lines, plugins, ch, before)
+	case len(ch.Path) == 0:
+		return src, nil // a create with no keys, of an entry that exists
 	default:
 		out, err = editEntry(lines, item, ch)
 	}
@@ -312,7 +331,9 @@ func insertEntry(lines []string, plugins *yaml.Node, ch ConfigChange, before *ya
 		}
 		add = append(add, pad(keys)+"on_error: "+onErr)
 	}
-	add = append(append(add, pad(keys)+"config:"), body...)
+	if len(body) > 0 {
+		add = append(append(add, pad(keys)+"config:"), body...)
+	}
 	at := blockEnd(lines, ref.Line-1, dash, false) + 1
 	if before != nil {
 		at = before.Line - 1
@@ -340,6 +361,51 @@ func editEntry(lines []string, item *yaml.Node, ch ConfigChange) ([]string, erro
 	}
 	return setIn(lines, []pair{{ck, cv}}, ch.Path, ch.Value, ch.Plugin)
 }
+
+// setEntryOnError sets item's own on_error to value, with note as its comment, or removes
+// it when value is "". The key is written on a line of its own, below the entry's name.
+func setEntryOnError(lines []string, item *yaml.Node, value, note, plugin string) ([]string, error) {
+	text := value
+	if !plainWord.MatchString(value) {
+		var err error
+		if text, err = scalarText(value); err != nil {
+			return nil, err
+		}
+	}
+	if note != "" {
+		if strings.ContainsAny(note, "\n\r\u0085\u2028\u2029") {
+			return nil, errors.New("edit: a comment with a line break cannot be written on one line")
+		}
+		text += "  # " + note
+	}
+	k, v := mappingEntry(item, "on_error")
+	if k == nil {
+		if value == "" {
+			return nil, nil
+		}
+		nk, nv := mappingEntry(item, "name")
+		at := valueEnd(lines, pair{nk, nv}) + 1
+		return splice(lines, at, at, []string{pad(item.Column-1) + "on_error: " + text}), nil
+	}
+	if k.Line == item.Line {
+		return nil, fmt.Errorf("the %s entry starts with on_error on its `-` line; edit it by hand", plugin)
+	}
+	end := valueEnd(lines, pair{k, v}) + 1
+	if value == "" {
+		var keep []string
+		if note != "" {
+			keep = []string{pad(k.Column-1) + "# " + note}
+		}
+		return splice(lines, k.Line-1, end, keep), nil
+	}
+	if v.Kind == yaml.ScalarNode && v.Value == value && strings.TrimPrefix(v.LineComment, "# ") == note {
+		return nil, nil
+	}
+	return splice(lines, k.Line-1, end, []string{pad(k.Column-1) + "on_error: " + text}), nil
+}
+
+// plainWord is a value written unquoted: on_error: off reads back as the string "off".
+var plainWord = regexp.MustCompile(`^[a-z]+$`)
 
 // renameKey renames the key at ch.Path below item's config: to ch.RenameTo, by
 // rewriting the key's own text on its line and nothing else.

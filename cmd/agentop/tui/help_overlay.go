@@ -339,6 +339,7 @@ var paneKeys = map[paneID]keyGroup{
 		bindings: []keyBinding{
 			{"↑↓ / jk", "navigate"},
 			{"↵ / → / l", "plugin detail"},
+			{"O", "turn the highlighted plugin on or off"},
 			{"e", "edit pipeline in $EDITOR"},
 			{"esc / ← / h", "back to where P was pressed"},
 		},

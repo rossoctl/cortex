@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -184,7 +185,6 @@ func published(t *testing.T, pctx *pipeline.Context) event {
 
 func TestConfigure_Validation(t *testing.T) {
 	for _, raw := range []string{
-		`{}`,
 		`{"endpoint":"evolve:8202"}`,
 		`{"endpoint":"https://"}`,
 		`{"endpoint":"http:///sse"}`,
@@ -199,6 +199,20 @@ func TestConfigure_Validation(t *testing.T) {
 		if err := New().Configure(json.RawMessage(raw)); err == nil {
 			t.Errorf("Configure(%s) succeeded, want error", raw)
 		}
+	}
+}
+
+func TestConfigure_DefaultsTheEndpointToTheLocalServer(t *testing.T) {
+	p := New()
+	if err := p.Configure(json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if p.cfg.Endpoint != defaultEndpoint {
+		t.Fatalf("endpoint = %q", p.cfg.Endpoint)
+	}
+	// The catalog shows the tag; it has to say what the plugin does.
+	if f, _ := reflect.TypeOf(config{}).FieldByName("Endpoint"); f.Tag.Get("default") != defaultEndpoint {
+		t.Errorf("the endpoint's default tag is %q, want %q", f.Tag.Get("default"), defaultEndpoint)
 	}
 }
 

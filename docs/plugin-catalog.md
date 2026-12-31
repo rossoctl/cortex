@@ -21,6 +21,11 @@ end of the outbound pipeline. That slot runs each executable file in
 The installed binary carries more plugins: the `full` profile. A plugin runs only
 when the pipeline names it. To turn a plugin on, use one of these:
 
+- `cortex pipeline enable <name>` turns a plugin on, and
+  `cortex pipeline disable <name>` turns it off and keeps its settings. `O` on
+  the Pipeline pane of `cortex observe` does the same for the highlighted plugin.
+  A plugin that needs a setting with no default, such as `litellm-budget-track`,
+  needs its entry written by hand.
 - `cortex script install <name>` adds a shipped script plugin.
   `cortex script list` shows them. See
   [`cortex script`](../cmd/agentop/README.md#installing-a-bundled-script-plugin-cortex-script).

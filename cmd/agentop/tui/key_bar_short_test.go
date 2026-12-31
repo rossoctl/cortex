@@ -51,7 +51,7 @@ func TestHelpView_ShortBarPerPane(t *testing.T) {
 		{"detail", &model{pane: paneDetail},
 			"[↵] fold  [tab] response  [u] usage  [/] search  [esc] back  [?] keys  [q] quit"},
 		{"pipeline", &model{pane: panePipeline},
-			"[↵] plugin detail  [e] edit  [esc] back  [/] search  [?] keys  [q] quit"},
+			"[↵] plugin detail  [O] on/off  [e] edit  [esc] back  [/] search  [?] keys  [q] quit"},
 		{"plugin detail", &model{pane: panePluginDetail}, "[/] search  [esc] back  [?] keys  [q] quit"},
 		{"namespaces", ns,
 			"[↵] open  [L] " + shortHost(ns.localEndpointOr()) + "  [r] reload  [/] search  [?] keys  [q] quit"},

@@ -45,6 +45,7 @@ import (
 
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
+	"github.com/rossoctl/cortex/core/plugins/evolve/evolveconfig"
 )
 
 const name = "evolve"
@@ -57,8 +58,12 @@ const defaultPrompt = "environment-grounded"
 // promptName is evolve's rule for a guideline prompt name.
 var promptName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
+// defaultEndpoint is evolveconfig.DefaultEndpoint. The endpoint field's default tag repeats
+// it, for the catalog.
+const defaultEndpoint = evolveconfig.DefaultEndpoint
+
 type config struct {
-	Endpoint       string   `json:"endpoint" required:"true" description:"SSE URL of the evolve MCP server (evolve-mcp --transport sse), e.g. http://127.0.0.1:8201/sse."`
+	Endpoint       string   `json:"endpoint" description:"SSE URL of the evolve MCP server (evolve-mcp --transport sse)." default:"http://127.0.0.1:8201/sse"`
 	ServeNamespace string   `json:"serve_namespace" description:"Evolve namespace guidelines are injected from: the reviewed set, unless it is also learn_namespace." default:"cortex"`
 	LearnNamespace string   `json:"learn_namespace" description:"Evolve namespace learned guidelines are written to, for review. Set it to serve_namespace to serve learned guidelines without review." default:"cortex-candidates"`
 	Profile        string   `json:"processing_profile" description:"Evolve processing profile the plugin creates and learns with." default:"cortex"`
@@ -96,6 +101,9 @@ func (c *config) applyDefaults() {
 		if *d.field == 0 {
 			*d.field = d.value
 		}
+	}
+	if c.Endpoint == "" {
+		c.Endpoint = defaultEndpoint
 	}
 	if c.ServeNamespace == "" {
 		c.ServeNamespace = "cortex"

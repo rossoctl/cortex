@@ -902,8 +902,13 @@ func runServerWriteIf(stdout, stderr io.Writer, path, statsURL string, changes [
 	res, err := writePluginConfig(context.Background(), edit.ConfigWrite{
 		Path: path, StatsURL: statsURL, Changes: changes, Verify: servers.Verify, Precondition: precondition,
 	})
+	return reportConfigWrite(stdout, stderr, "cortex server", path, statsURL, res, err, r)
+}
+
+// reportConfigWrite says how a config write landed, as the command named cmd.
+func reportConfigWrite(stdout, stderr io.Writer, cmd, path, statsURL string, res edit.WriteResult, err error, r writeReport) int {
 	if err != nil {
-		fmt.Fprintf(stderr, "cortex server: %v\n", err)
+		fmt.Fprintf(stderr, "%s: %v\n", cmd, err)
 		return 1
 	}
 	say := func(lines ...string) {
@@ -926,19 +931,19 @@ func runServerWriteIf(stdout, stderr io.Writer, path, statsURL string, changes [
 		// WritePluginConfig has put the file back, so it does not hold the change;
 		// saying it was written would send the user looking for an edit that is not
 		// there. Where it could not, it returned an error saying so, handled above.
-		fmt.Fprintf(stderr, "cortex server: the change was not applied: the proxy refused it and keeps its previous configuration, "+
-			"so %s was put back as it was:\n  %s\n", shown, res.ReloadError)
+		fmt.Fprintf(stderr, "%s: the change was not applied: the proxy refused it and keeps its previous configuration, "+
+			"so %s was put back as it was:\n  %s\n", cmd, shown, res.ReloadError)
 		return 1
 	case edit.WriteStatusUnreachable:
 		// Not a refusal: nothing said no. The proxy went away, and whether it took
 		// the change before it did is unknown, so the file was put back to what it
 		// last ran, which is what it starts from if it was stopped.
-		fmt.Fprintf(stderr, "cortex server: the change was not confirmed: the proxy stopped answering at %s before it reported the reload, "+
-			"so %s was put back as it was; check the proxy is running and try again:\n  %s\n", statsURL, shown, res.ReloadError)
+		fmt.Fprintf(stderr, "%s: the change was not confirmed: the proxy stopped answering at %s before it reported the reload, "+
+			"so %s was put back as it was; check the proxy is running and try again:\n  %s\n", cmd, statsURL, shown, res.ReloadError)
 		return 1
 	case edit.WriteReloadTimedOut:
-		fmt.Fprintf(stderr, "cortex server: wrote %s, but the proxy reported no reload within %s; check %s/reload/status\n",
-			shown, edit.LocalPollDeadline, statsURL)
+		fmt.Fprintf(stderr, "%s: wrote %s, but the proxy reported no reload within %s; check %s/reload/status\n",
+			cmd, shown, edit.LocalPollDeadline, statsURL)
 		return 1
 	}
 	return 0

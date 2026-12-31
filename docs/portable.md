@@ -95,6 +95,7 @@ proxy reloads them:
 
 ```sh
 "$CORTEX" --portable server             # the inference servers; add, use, remove (--help)
+"$CORTEX" --portable pipeline enable NAME   # turn a plugin on; disable turns it off
 "$CORTEX" --portable tools scan --write .cortex-portable/config.yaml   # trim unused tools
 "$CORTEX" --portable script install NAME   # a script plugin, in .cortex-portable/plugins/
 ```
@@ -111,13 +112,14 @@ whole run, and so does a script added to the folder while it runs.
 proxy passes through unread (and why it cannot name a client, under a sandbox), and when
 it last looked for a newer release. It changes nothing.
 
-In `"$CORTEX" --portable observe`, `e` edits the pipeline in `.cortex-portable/config.yaml`,
-`r` names a session (`session-metadata.json`) and `y` saves an event to a file
-(`agentop-events/`), all inside `.cortex-portable/`. With a Cortex borrowed from another
-directory (see below) they stay off: there is no portable directory here to write to. The
-content export reads its redaction lists (`redact-names.txt` and the others) from
-`.cortex-portable/` instead of `~/.cortex`. `--portable rm` deletes them with the rest of
-the directory, so keep a copy elsewhere of any list you wrote by hand.
+In `"$CORTEX" --portable observe`, `e` edits the pipeline in `.cortex-portable/config.yaml`
+and `O` turns a plugin on or off there, `r` names a session (`session-metadata.json`) and
+`y` saves an event to a file (`agentop-events/`), all inside `.cortex-portable/`. With a
+Cortex borrowed from another directory (see below) they stay off: there is no portable
+directory here to write to. The content export reads its redaction lists
+(`redact-names.txt` and the others) from `.cortex-portable/` instead of `~/.cortex`.
+`--portable rm` deletes them with the rest of the directory, so keep a copy elsewhere of
+any list you wrote by hand.
 
 Commands that manage an installed Cortex under `~/.cortex`, such as `setup`, `service`,
 `uninstall` and `configure`, are refused in portable mode
@@ -129,10 +131,12 @@ also work from a directory where no portable Cortex was started, such as an agen
 sandbox that can see only its own directory. There they use the portable Cortex running
 on the default ports, or, if none is, an installed Cortex, and they say which one and
 where its files are. The agent's sessions are recorded there, not in the directory you
-run them from. `server`, `script` and `doctor`, and `e`, `r` and `y` in `observe`, change
-or check this directory's own `.cortex-portable/`, so they need the directory the portable
-Cortex was started in (`server --config PATH` names a config instead; `script` has no
-plugins folder anywhere else). To run the agent, and the portable Cortex itself, in nono sandboxes, see
+run them from. `server`, `pipeline enable` and `disable`, `script` and `doctor`, and `e`,
+`O`, `r` and `y` in `observe`, change or check this directory's own `.cortex-portable/`,
+so they need the directory the portable Cortex was started in (`server`,
+`pipeline enable` and `disable` take `--config PATH` to name a config instead; `script`
+has no plugins folder anywhere else). To run the agent, and the portable Cortex itself,
+in nono sandboxes, see
 [Running a portable Cortex in nono sandboxes](./nono-sandbox-portable.md).
 
 ```sh
