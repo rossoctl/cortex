@@ -121,6 +121,11 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 // sweep-question and summary-substitute alike), so the module hashes this ping's thread.parent
 // and project_hash to the same id_hash as the request's own (context-guru#1915). Same mapping
 // accrec.BuildPing uses for context-guru's own proxy's ping.
+//
+// Host.Identity.UserHash is r.UserKey, the raw person key the keeper's Record filled from the
+// request that established this entry (keepalive.Keeper.Record -> accrec.RawUserKey,
+// context-guru#1920). "" when that request's body named no person. The events module hashes it;
+// this call site never does (context-guru#1908, rossoctl/accountant#260).
 func pingEvent(r cgcomponents.KeepAliveReport, whole accountant.Ping) events.Ping {
 	return events.Ping{
 		Ping:           whole,
@@ -128,7 +133,7 @@ func pingEvent(r cgcomponents.KeepAliveReport, whole accountant.Ping) events.Pin
 		CallID:         r.CallID,
 		ParentThreadID: r.ParentThread,
 		Host: events.PingHostFacts{
-			Identity: events.IdentityFacts{ProjectHash: r.Project},
+			Identity: events.IdentityFacts{ProjectHash: r.Project, UserHash: r.UserKey},
 			Fields:   accrec.PingFields(r),
 		},
 	}

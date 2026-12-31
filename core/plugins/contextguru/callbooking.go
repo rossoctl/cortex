@@ -8,6 +8,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/accrec"
+	"github.com/rossoctl/context-guru/agent"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/context-guru/models"
 	"github.com/rossoctl/context-guru/thread"
@@ -198,10 +199,29 @@ func (p *ContextGuru) lateSpendOps(pctx *pipeline.Context, calls []cgcomponents.
 
 // callIn is what a call event of pctx's request needs beside the call: the accounting session, the
 // request's start (the fallback send time), the parent request's time (the price time; zero when not
-// known), the pricer, and the thread mapping.
+// known), the pricer, the thread mapping, and the parent request's raw person key (UserKey,
+// context-guru#1908/accountant#260) -- from callUserKey below.
 func (p *ContextGuru) callIn(pctx *pipeline.Context, parentAt time.Time) accrec.LateCallIn {
 	return accrec.LateCallIn{Session: pctx.SessionID, At: pctx.StartedAt, ParentAt: parentAt,
-		Pricer: p.callPricer(pctx), ThreadOf: accountingThreadOf}
+		Pricer: p.callPricer(pctx), ThreadOf: accountingThreadOf, UserKey: callUserKey(pctx)}
+}
+
+// callUserKey is the parent request's raw person key for a call event's identity.user_hash
+// (accrec.LateCallIn.UserKey), in the §5 order docs/events/events.md gives: pctx.Identity.Subject()
+// first, the host's own auth identity; else accrec.RawUserKey(agent.Identify(pctx.Headers),
+// pctx.ClientBody()) -- the client's PRISTINE body, never pctx.Body, which the engine may have
+// rewritten, the same rule inferenceparser's userHashFor uses for the request event itself. "" when
+// neither source names a person. The events module hashes it; this call site never does.
+func callUserKey(pctx *pipeline.Context) string {
+	if pctx == nil {
+		return ""
+	}
+	if pctx.Identity != nil {
+		if sub := pctx.Identity.Subject(); sub != "" {
+			return sub
+		}
+	}
+	return accrec.RawUserKey(agent.Identify(pctx.Headers), pctx.ClientBody())
 }
 
 // accountingThreadOf maps the engine's thread id of a call to the thread id of Cortex's request

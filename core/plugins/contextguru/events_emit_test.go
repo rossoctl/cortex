@@ -224,6 +224,44 @@ func TestPingEmitter_EventCarriesPingFields(t *testing.T) {
 	}
 }
 
+// The accountant.ping event carries user_hash from KeepAliveReport.UserKey, the parent request's
+// raw person key the keeper's Record fills (keepalive.Keeper.Record -> accrec.RawUserKey,
+// context-guru#1920/#1908). Before this, pingEmitter built the event's Host with no Identity at
+// all, so user_hash never reached a Cortex-sent ping even when the report carried a UserKey
+// (accountant#260). Absent when the report names no person.
+func TestPingEmitter_EventCarriesUserHash(t *testing.T) {
+	window := time.Unix(1_700_000_000, 0)
+	base := cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5", CacheRead: 48_000, Output: 1,
+		Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(), Window: window}
+	cases := []struct {
+		name    string
+		userKey string
+		want    bool
+	}{
+		{"user key present", "d:dev-1", true},
+		{"user key absent", "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			emitter, logger := testEventsEmitter(t)
+			p := New()
+			p.SetEvents(emitter)
+			pctx := finishedPctx(200, pipeline.AgentRoleMain)
+			pctx.Host = "api.anthropic.com"
+			r := base
+			r.UserKey = c.userKey
+			p.pingEmitter(pctx, "s1").(cgcomponents.KeepAliveEmitter).KeepAlivePing(r)
+			if len(logger.records) != 1 {
+				t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+			}
+			_, ok := attrValue(logger.records[0], "user_hash")
+			if ok != c.want {
+				t.Errorf("user_hash present = %v, want %v", ok, c.want)
+			}
+		})
+	}
+}
+
 // With the production emitter options (eventsexport.EmitterOptions), a keep-alive ping goes out as one
 // accountant.call event with call.reason "keepalive", and no accountant.ping (accountant
 // docs/events/events.md §6.15.3).

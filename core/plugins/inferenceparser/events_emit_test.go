@@ -10,6 +10,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/settle"
@@ -577,6 +578,78 @@ func TestAccountant_EmitsProjectHash(t *testing.T) {
 		}
 		if hasAttr(logger.records[0], "project_hash") {
 			t.Error("project_hash is present, want it absent: the client body states no working directory")
+		}
+	})
+}
+
+// TestAccountant_EmitsUserHash checks user_hash (§5 order, context-guru#1908/accountant#260):
+// absent with no Identity and a body that names no person; present (from the metadata.user_id
+// device-id fallback) with no Identity and a device id; and still Identity.Subject() when both
+// are present, never the body's fallback.
+func TestAccountant_EmitsUserHash(t *testing.T) {
+	newPctx := func(body []byte, identity pipeline.Identity) *pipeline.Context {
+		pctx := &pipeline.Context{
+			Path:            "/v1/messages",
+			Body:            body,
+			ResponseHeaders: http.Header{},
+			StatusCode:      200,
+			StartedAt:       time.Now(),
+			Identity:        identity,
+		}
+		pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+		if err != nil {
+			t.Fatalf("pipeline.New: %v", err)
+		}
+		if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+			t.Fatalf("Run: action = %v, want Continue", act.Type)
+		}
+		pctx.Extensions.Inference = &pipeline.InferenceExtension{
+			Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+		}
+		return pctx
+	}
+	emit := func(t *testing.T, pctx *pipeline.Context) (log.Record, int) {
+		t.Helper()
+		emitter, logger := testEventsEmitter(t)
+		p := NewInferenceParser()
+		p.acct = &eventFactsAcct{
+			facts: accounting.RequestFacts{
+				Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+				Thread: accountant.Thread{ID: "main"},
+			},
+			result:   accountant.Result{},
+			computed: true,
+		}
+		p.events = emitter
+		p.accountant(pctx, settle.Settled{})
+		p.OnFinish(context.Background(), pctx)
+		if len(logger.records) != 1 {
+			t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+		}
+		return logger.records[0], len(logger.records)
+	}
+
+	t.Run("absent with no identity and no metadata.user_id", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+		rec, _ := emit(t, newPctx(body, nil))
+		if hasAttr(rec, "user_hash") {
+			t.Error("user_hash is present, want it absent: no Identity and no metadata.user_id")
+		}
+	})
+
+	t.Run("present from metadata.user_id device_id fallback", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
+		rec, _ := emit(t, newPctx(body, nil))
+		if !hasAttr(rec, "user_hash") {
+			t.Error("user_hash is absent, want it present: metadata.user_id names a device_id")
+		}
+	})
+
+	t.Run("Identity.Subject wins over metadata.user_id", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
+		rec, _ := emit(t, newPctx(body, pipeline.SubjectIdentity("alice")))
+		if !hasAttr(rec, "user_hash") {
+			t.Fatal("user_hash is absent, want it present from Identity.Subject()")
 		}
 	})
 }
@@ -1321,14 +1394,16 @@ func TestProviderForHost(t *testing.T) {
 	}
 }
 
-// user_hash (IdentityFacts.UserHash) comes from pctx.Identity.Subject() -- present when an auth
-// plugin set one, absent (not a panic) when pctx.Identity is nil (cortex#2631 part 1).
+// user_hash (IdentityFacts.UserHash) comes from pctx.Identity.Subject() first -- present when an
+// auth plugin set one, absent (not a panic) when pctx.Identity is nil and the body names no
+// person either (cortex#2631 part 1) -- else from accrec.RawUserKey(cl, pctx.ClientBody()), the
+// metadata.user_id fallback (context-guru#1908/accountant#260).
 func TestUserHashFor(t *testing.T) {
-	if got := userHashFor(&pipeline.Context{}); got != "" {
-		t.Errorf("userHashFor(nil Identity) = %q, want empty", got)
+	if got := userHashFor(&pipeline.Context{}, agent.Client{}); got != "" {
+		t.Errorf("userHashFor(nil Identity, no body) = %q, want empty", got)
 	}
 	pctx := &pipeline.Context{Identity: pipeline.SubjectIdentity("alice")}
-	if got := userHashFor(pctx); got != "alice" {
+	if got := userHashFor(pctx, agent.Client{}); got != "alice" {
 		t.Errorf("userHashFor = %q, want alice", got)
 	}
 }

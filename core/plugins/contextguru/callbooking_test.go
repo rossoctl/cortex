@@ -886,3 +886,47 @@ func TestOneBookingPath_UnbookedLateSpendIsCountedAsDropped(t *testing.T) {
 		}
 	})
 }
+
+// callUserKey is the parent request's raw person key for a call event's identity.user_hash
+// (accrec.LateCallIn.UserKey, context-guru#1908/accountant#260): pctx.Identity.Subject() first,
+// the host's own auth identity, else the metadata.user_id fallback (accrec.RawUserKey) read off
+// the client's pristine body.
+func TestCallUserKey(t *testing.T) {
+	newPctx := func(body []byte, identity pipeline.Identity) *pipeline.Context {
+		pctx := inferencePctx("/v1/messages", body)
+		pctx.Identity = identity
+		h := accounting.New(accounting.Options{Resolver: configuredResolver{}})
+		t.Cleanup(func() { _ = h.Close() })
+		pl, err := pipeline.New(nil, pipeline.WithAccountant(h))
+		if err != nil {
+			t.Fatalf("pipeline.New: %v", err)
+		}
+		if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+			t.Fatalf("Run: action = %v, want Continue", act.Type)
+		}
+		return pctx
+	}
+
+	t.Run("absent with no identity and no metadata.user_id", func(t *testing.T) {
+		pctx := newPctx([]byte(`{"messages":[{"role":"user","content":"hi"}]}`), nil)
+		if got := callUserKey(pctx); got != "" {
+			t.Errorf("callUserKey = %q, want empty", got)
+		}
+	})
+
+	t.Run("present from metadata.user_id device_id fallback", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
+		pctx := newPctx(body, nil)
+		if got := callUserKey(pctx); got != "d:dev-1" {
+			t.Errorf("callUserKey = %q, want d:dev-1", got)
+		}
+	})
+
+	t.Run("Identity.Subject wins over metadata.user_id", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
+		pctx := newPctx(body, pipeline.SubjectIdentity("alice"))
+		if got := callUserKey(pctx); got != "alice" {
+			t.Errorf("callUserKey = %q, want alice", got)
+		}
+	})
+}
