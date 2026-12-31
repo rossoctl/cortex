@@ -12,8 +12,6 @@ proxy --OTLP over HTTPS--> OpenShift router --> Collector --OTLP--> Prometheus -
 
 No machine opens a port: each proxy pushes out, and Prometheus scrapes no proxy.
 
-Design: [`docs/superpowers/specs/2026-11-18-central-collector-openshift-design.md`](../../docs/superpowers/specs/2026-11-18-central-collector-openshift-design.md).
-
 ## What is here
 
 | Path | What it does |

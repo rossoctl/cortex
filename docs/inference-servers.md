@@ -19,7 +19,7 @@ add or choose a server.
 
 | Server | Description | Setup |
 |---|---|---|
-| `ete-int`, `ete-ext`, `cb` | IBM LiteLLM gateways | [IBM LiteLLM gateways](#ibm-litellm-gateways) |
+| `gateway` | A LiteLLM gateway | [LiteLLM gateway](#litellm-gateway) |
 | `bob` | IBM Bob's gateway | [IBM Bob](#ibm-bob) |
 | `ollama` | A model on your own machine | [Local model with Ollama](#local-model-with-ollama) |
 | A name you choose | Any other gateway or model server | [Other servers](#other-servers) |
@@ -28,29 +28,24 @@ Follow only the section for your server. To add more than one server, follow
 each section that applies. The first argument of `cortex server add` is a
 name that you choose. This guide uses the names in the first column.
 
-### IBM LiteLLM gateways
+### LiteLLM gateway
 
-These three gateways are available only on the IBM network or VPN.
+A [LiteLLM](https://www.litellm.ai) gateway proxies many model providers behind one
+OpenAI-compatible endpoint. Your organization may run one on its own network or VPN.
 
 | Server | URL | API key page |
 |---|---|---|
-| `ete-int` | `https://ete-litellm.ai-models.vpc-int.res.ibm.com` | <https://ete-litellm.ai-models.vpc-int.res.ibm.com/ui/api-keys/> |
-| `ete-ext` | `https://ete-litellm.ai-models.vpc.res.ibm.com` | <https://ete-litellm.ai-models.vpc.res.ibm.com/ui/api-keys/> |
-| `cb` | `https://litellm.cb.ete.res.ibm.com` | <https://litellm.cb.ete.res.ibm.com/ui/api-keys/> |
+| `gateway` | `https://gateway.example.com` | `https://gateway.example.com/ui/api-keys/` |
 
-Create an API key on the server's key page. Then run the command for that
-server:
+Create an API key on the server's key page. Then run:
 
 ```sh
-cortex server add ete-int https://ete-litellm.ai-models.vpc-int.res.ibm.com \
+cortex server add gateway https://gateway.example.com \
   --main claude-opus-5-5 --helper claude-sonnet-5-5
-
-cortex server add ete-ext https://ete-litellm.ai-models.vpc.res.ibm.com \
-  --main claude-opus-4-6 --helper claude-sonnet-4-6
-
-cortex server add cb https://litellm.cb.ete.res.ibm.com \
-  --main glm --helper NVIDIA-Nemotron-3-Ultra-550B-A55B-NVFP4
 ```
+
+If your organization runs more than one gateway, add each with its own name and URL,
+the same way.
 
 ### IBM Bob
 
@@ -279,7 +274,7 @@ To change the API key or a model, run the same `add` command again.
 
 | Message | Cause | What to do |
 |---|---|---|
-| `could not reach the server: context deadline exceeded` | For `ete-int`, `ete-ext` or `cb`: you are not on the IBM network. | Connect to the IBM network or VPN. |
+| `could not reach the server: context deadline exceeded` | For a LiteLLM gateway: you are not on the gateway's network or VPN. | Connect to that network or VPN. |
 | `could not reach the server: … connection refused` | For Ollama: the server is not running. | Start Ollama. |
 | `the server answered 401, …` | The API key is wrong. | Create a new API key on the server's key page. |
 | `the server answered 403, 403, 403, 403` for Bob | The two Bob flags are missing. | Add `--auth-header x-api-key --header User-Agent=bob-shell`. |
@@ -311,7 +306,7 @@ Run `cortex observe`.
 The footer then shows the result, for example:
 
 ```
-New claude-code sessions → ete-ext. 3 running sessions stay where they are.
+New claude-code sessions → gateway. 3 running sessions stay where they are.
 ```
 
 The agents pane's `SERVER` column shows the server of each agent.
@@ -328,7 +323,7 @@ the server of each session.
 ### From the command line
 
 ```sh
-cortex server use ete-ext --agent claude-code   # new Claude Code sessions → ete-ext
+cortex server use gateway --agent claude-code   # new Claude Code sessions → gateway
 cortex server move <session-id> bob             # one running session → bob
 cortex server reset --agent claude-code         # back to Claude Code's own provider
 ```
@@ -345,9 +340,8 @@ For every form of the command, see
    picks, and the agents that use each server. It never shows an API key.
 
    ```
-     bob       api.us-east.bob.ibm.com                     main premium-ide → premium-ide · helper fast → fast
-     ete-ext   ete-litellm.ai-models.vpc.res.ibm.com       main claude-opus-4-6 → claude-opus-4-6 · helper claude-sonnet-4-6 → claude-sonnet-4-6   claude-code
-     ete-int   ete-litellm.ai-models.vpc-int.res.ibm.com   main claude-opus-5-5 · helper claude-sonnet-5-5 (model list unavailable: could not reach the server: context deadline exceeded)
+     bob       api.us-east.bob.ibm.com   main premium-ide → premium-ide · helper fast → fast
+     gateway   gateway.example.com       main claude-opus-5-5 · helper claude-sonnet-5-5 (model list unavailable: could not reach the server: context deadline exceeded)   claude-code
    ```
 
    `model list unavailable` means that `cortex` cannot reach the server.

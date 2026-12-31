@@ -189,8 +189,8 @@ reachable via `kubectl port-forward`.
 `--host` is the useful form — it resolves all three sources the way a request would:
 
 ```
-$ cortex pricing --host ete-litellm.ai-models.vpc-int.res.ibm.com
-Rates in effect for ete-litellm.ai-models.vpc-int.res.ibm.com
+$ cortex pricing --host gateway.res.ibm.com
+Rates in effect for gateway.res.ibm.com
 
   model                              input  cache-wr  cache-rd    output  provenance
                                     $/Mtok    $/Mtok    $/Mtok    $/Mtok

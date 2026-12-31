@@ -65,7 +65,7 @@ Code's **new** sessions use, with one Claude Code configuration and without
 restarting anything. A running conversation stays on
 the server it started on, with the exceptions below.
 See [Choosing an inference server](../../cmd/agentop/README.md#choosing-an-inference-server-cortex-server).
-To use IBM's servers (ete-int, ete-ext and Bob), see
+To use a LiteLLM gateway, Bob or a local model, see
 [Route an agent to another inference server](../inference-servers.md).
 On Bob, Cortex translates each request to chat completions.
 

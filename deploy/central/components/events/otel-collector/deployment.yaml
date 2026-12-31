@@ -1,9 +1,9 @@
 # A separate collector from base/otel-collector/ (the metrics stack): a different image config
 # (config.yml here has the `logs/events` pipeline, not the metrics one), a different port range
 # (4320, 13134, 8889 vs 4318/4319, 13133, 8888), and a separate rollout -- an events-only release
-# must not restart the metrics path and vice versa. The design doc's "one collector, patched"
-# idea (docs/superpowers/specs/2026-11-18-central-collector-openshift-design.md §5.4) was not
-# followed: this is what is already running (README.md, "Events (ClickHouse)").
+# must not restart the metrics path and vice versa. The original design's "one collector,
+# patched" idea was not followed: this is what is already running (README.md, "Events
+# (ClickHouse)").
 #
 # context-guru#1887, CX-2: config.yml now comes from context-guru's own kustomize base
 # (kustomization.yaml), which carries #1856's disk-backed sending_queue

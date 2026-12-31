@@ -7,11 +7,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The IBM LiteLLM gateways bill a uniform fraction of vendor list — measured at
+// A real LiteLLM gateway bills a uniform fraction of vendor list — measured at
 // exactly 0.7600 across three models and all four tiers. That is a scalar, not a rate
 // card, so it is expressed as a multiplier: one number instead of twelve, and it tracks
 // upstream repricing automatically because the gateway's price is DERIVED from list.
-func TestMultiplier_BundledDefaultCoversTheIBMGateways(t *testing.T) {
+func TestMultiplier_BundledDefaultCoversTheGateways(t *testing.T) {
 	tab, err := Build(nil) // no operator config whatsoever
 	if err != nil {
 		t.Fatal(err)
@@ -24,8 +24,8 @@ func TestMultiplier_BundledDefaultCoversTheIBMGateways(t *testing.T) {
 
 	// The real gateway, with and without a port.
 	for _, host := range []string{
-		"ete-litellm.ai-models.vpc-int.res.ibm.com",
-		"ete-litellm.ai-models.vpc-int.res.ibm.com:443",
+		"gateway.res.ibm.com",
+		"gateway.res.ibm.com:443",
 	} {
 		got, prov := inputPerM(host, "claude-opus-5")
 		if want := 5.00 * 0.76; got < want-1e-9 || got > want+1e-9 {
@@ -41,7 +41,7 @@ func TestMultiplier_BundledDefaultCoversTheIBMGateways(t *testing.T) {
 	if got, _ := inputPerM("api.anthropic.com", "claude-opus-5"); got != 5.00 {
 		t.Errorf("api.anthropic.com opus-5 input = %.4f/Mtok, want 5.00 (list, unscaled)", got)
 	}
-	// And someone else's gateway is not covered by the IBM rule.
+	// And someone else's gateway is not covered by this rule.
 	if got, _ := inputPerM("litellm.example.com", "claude-opus-5"); got != 5.00 {
 		t.Errorf("third-party gateway = %.4f/Mtok, want 5.00 (unscaled)", got)
 	}
@@ -53,7 +53,7 @@ func TestMultiplier_AppliesToEveryTier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const host = "ete-litellm.ai-models.vpc-int.res.ibm.com"
+	const host = "gateway.res.ibm.com"
 	// Measured on the gateway: opus-5 3.80 / 4.75 / 0.38 / 19.00.
 	for _, tc := range []struct {
 		tier Tier
@@ -108,7 +108,7 @@ func TestMultiplier_ConfiguredOverridesBundled(t *testing.T) {
 	var c Config
 	src := `
 endpoints:
-  - hosts: ["ete-litellm.ai-models.vpc-int.res.ibm.com"]
+  - hosts: ["gateway.res.ibm.com"]
     multiplier: 0.50
 `
 	if err := yaml.Unmarshal([]byte(src), &c); err != nil {
@@ -120,7 +120,7 @@ endpoints:
 	}
 	// An exact host beats the bundled *.res.ibm.com glob, and a configured multiplier
 	// outranks a bundled one — an operator whose deal changed says so once.
-	r, p := tab.Resolve("ete-litellm.ai-models.vpc-int.res.ibm.com", "claude-opus-5", 0)
+	r, p := tab.Resolve("gateway.res.ibm.com", "claude-opus-5", 0)
 	v, _ := r.For(TierInput)
 	if got := v * tokensPerMillion; got != 2.50 {
 		t.Errorf("input = %.2f/Mtok, want 2.50 (list x 0.50)", got)
@@ -178,7 +178,7 @@ func TestMultiplier_EndpointNeedsNoModels(t *testing.T) {
 func TestMultiplier_ConfiguredCatchAllOutranksShippedSpecific(t *testing.T) {
 	one := 1.0
 	nine := 0.9
-	shipped := "ete-litellm.ai-models.vpc-int.res.ibm.com"
+	shipped := "gateway.res.ibm.com"
 
 	// Control: shipped rule alone gives 0.76.
 	base := mustBuild(t, nil)
@@ -261,7 +261,7 @@ func TestRates_ScaleScalesThresholds(t *testing.T) {
 // post-discount; scaling them understates spend by the factor, and understating is the
 // direction that hides cost.
 func TestMultiplier_ShippedFactorDoesNotScaleConfiguredRates(t *testing.T) {
-	shipped := "ete-litellm.ai-models.vpc-int.res.ibm.com"
+	shipped := "gateway.res.ibm.com"
 	// The operator's own measurement: 3.80/Mtok input, i.e. list x 0.76 already.
 	var pinned Rates
 	pinned.Base[TierInput] = 3.8 / tokensPerMillion

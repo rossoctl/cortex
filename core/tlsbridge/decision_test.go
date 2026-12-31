@@ -158,7 +158,7 @@ func TestDefaultPassthrough_NeverSkipsInferenceOrToolEndpoints(t *testing.T) {
 		"api.openai.com",
 		"generativelanguage.googleapis.com",
 		"us-central1-aiplatform.googleapis.com",
-		"ete-litellm.ai-models.vpc-int.res.ibm.com",
+		"gateway.example.com",
 		"github-tool-mcp",
 		"github-tool-mcp.team1.svc.cluster.local",
 		"weather-agent.team1.svc.cluster.local",
