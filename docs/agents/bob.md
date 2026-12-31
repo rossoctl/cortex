@@ -122,6 +122,9 @@ Rules: [`POST /v1/import`](../session-api.md#post-v1import--transcript-import-la
 - **An extension's traffic does not go through Cortex.** An extension with its own
   HTTP client can go around `http.proxy`. See
   [What it knows, and what it does not](#what-it-knows-and-what-it-does-not).
+- **`cortex uninstall` refuses when Bob runs it.** Asked to the editor's agent or to
+  Bob Shell, uninstall removes nothing and prints the command to run yourself. In the
+  editor, its own terminal works. See [Remove it](../laptop-service.md#remove-it).
 
 Problems that all agents share are in [troubleshooting.md](../troubleshooting.md).
 

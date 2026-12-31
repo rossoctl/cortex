@@ -32,6 +32,12 @@ import (
 func newUninstallScene(t *testing.T) setupScene {
 	t.Helper()
 	sc := newSetupScene(t, ok200)
+	// Uninstall runs as from a terminal: no agent's variable, and no proxy variable naming
+	// Cortex's proxy. The shell running the tests may have either, and uninstall refuses
+	// on both (uninstallRunBy).
+	for _, v := range uninstallRunByEnv() {
+		t.Setenv(v, "")
+	}
 	saved, find := uninstallConfirm, uninstallFindOpenCode
 	uninstallConfirm = func(io.Writer) bool {
 		t.Error("uninstall asked, and the test gave no answer")
@@ -40,6 +46,14 @@ func newUninstallScene(t *testing.T) setupScene {
 	uninstallFindOpenCode = func() (string, error) { return "", errors.New("no opencode in this scene") }
 	t.Cleanup(func() { uninstallConfirm, uninstallFindOpenCode = saved, find })
 	return sc
+}
+
+// uninstallRunByEnv is every variable uninstallRunBy reads, written out rather than taken
+// from codexTurnEnv and execProxyVars, so a name dropped from those fails a test here.
+func uninstallRunByEnv() []string {
+	return []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "OPENCODE_SESSION_ID",
+		"BOBSHELL_CLI", "VSCODE_CRASH_REPORTER_PROCESS_TYPE", "__CFBundleIdentifier",
+		"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
 }
 
 // uninstallUsesOpenCode gives the scene f as its opencode, at fakeOpenCodePath.
@@ -2449,66 +2463,194 @@ func TestUninstallLeavesACodexOffCortexAloneWhenEveryKeyChanged(t *testing.T) {
 	}
 }
 
-// uninstall run by a Codex turn leaves the app-server running, since its restart would
-// wait for that turn, and names the restart under Left behind (#1530). The file is still
-// unrouted and the updater still stopped. The consent row promises no restart.
-func TestUninstallFromInsideACodexTurnLeavesTheAppServerToTheUser(t *testing.T) {
-	sc := newUninstallScene(t)
-	sc.setUp(t)
-	f := runningCodex()
-	envPath := codexEnabledIn(t, sc, f)
-	t.Setenv("CODEX_THREAD_ID", "019a-thread")
-	code, out := sc.uninstall(t, "--yes")
-	wantLines(t, code, 1, out, markLine("!", "unrouted")+"Codex no longer goes through Cortex\n",
-		"    Codex's background app-server (pid 4101) was not restarted, so its requests fail now that Cortex is gone. "+
-			"Codex itself is running this command, and a restart would wait for this command to finish. "+
-			"To finish, run this in a terminal outside Codex: "+codexDaemonRestartCmd+"\n")
-	if !slices.Equal(f.steps, []string{"stop-updater"}) {
-		t.Errorf("the daemon saw %v, want the updater stopped and no restart", f.steps)
+// Uninstall stops Cortex's proxy, so an agent running it would lose its connection partway
+// through, before it could see what uninstall did. Run by an agent whose variable cortex
+// knows, it removes nothing, asks nothing and prints no checklist, and names the command
+// to run from a terminal, with the --purge it was given but not --yes.
+func TestUninstallRefusesWhenAnAgentRunsIt(t *testing.T) {
+	agent := func(name string) string {
+		return "cortex: Nothing was removed.\n" +
+			"  " + name + " itself is running this command, and uninstalling stops Cortex's proxy,\n" +
+			"  so " + name + " loses its connection if its requests go through Cortex.\n" +
+			"  To finish, run this in a terminal outside " + name + ":\n" +
+			"    cortex uninstall --purge\n"
 	}
-	if row := consentRow(out, "unroute"); !strings.HasSuffix(row, "~/.codex/.env · Codex is running this, so you restart its app-server afterwards") {
-		t.Errorf("the consent row is %q:\n%s", row, out)
+	// An editor's own terminal lacks its variable, so the message sends you there.
+	editor := func(start, name string) string {
+		return "cortex: Nothing was removed.\n" +
+			"  " + start + " itself is running this command, and uninstalling stops Cortex's proxy,\n" +
+			"  which " + name + " may send its requests through.\n" +
+			"  To finish, run this in a terminal, which can be one in " + name + ":\n" +
+			"    cortex uninstall --purge\n"
 	}
-	if got := readCodexEnv(t, envPath); len(got) != 0 {
-		t.Errorf("Cortex's values survived the unroute: %v", got)
+	const extHost = "VSCODE_CRASH_REPORTER_PROCESS_TYPE"
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"CLAUDECODE", map[string]string{"CLAUDECODE": "1"}, agent("Claude Code")},
+		{"CODEX_THREAD_ID", map[string]string{"CODEX_THREAD_ID": "1"}, agent("Codex")},
+		{"CODEX_SESSION_ID", map[string]string{"CODEX_SESSION_ID": "1"}, agent("Codex")},
+		{"CODEX_TOOL_CALL_ID", map[string]string{"CODEX_TOOL_CALL_ID": "1"}, agent("Codex")},
+		{"OPENCODE_SESSION_ID", map[string]string{"OPENCODE_SESSION_ID": "1"}, agent("OpenCode")},
+		{"BOBSHELL_CLI", map[string]string{"BOBSHELL_CLI": "1"}, agent("Bob Shell")},
+		{"IBM Bob's agent", map[string]string{extHost: "extensionHost", "__CFBundleIdentifier": "com.ibm.software.bob"}, editor("IBM Bob", "IBM Bob")},
+		{"another editor's extension", map[string]string{extHost: "extensionHost", "__CFBundleIdentifier": "com.microsoft.VSCode"}, editor("Your editor", "your editor")},
+		{"an editor's extension off macOS", map[string]string{extHost: "extensionHost"}, editor("Your editor", "your editor")},
+		// Claude Code's extension runs it inside the editor: the agent is named, not the editor.
+		{"Claude Code in an editor", map[string]string{"CLAUDECODE": "1", extHost: "extensionHost"}, agent("Claude Code")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sc := newUninstallScene(t)
+			sc.setUp(t, "--claude-code")
+			before := homeFiles(t, sc.home)
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			code, out := sc.uninstall(t, "--yes", "--purge")
+			if code != 1 || out != c.want {
+				t.Errorf("exit %d, output:\n%s\nwant exit 1, output:\n%s", code, out, c.want)
+			}
+			uninstallChangedNothing(t, sc, before)
+		})
 	}
 }
 
-// uninstall run by an OpenCode session leaves OpenCode's service environment alone, since
-// changing it stops the service with that session and the uninstall, and names the lines
-// that finish it from a terminal once cortex is gone (#1530). Its CA path points into
-// ~/.cortex, so --purge keeps that.
-func TestUninstallFromInsideAnOpenCodeSessionLeavesOpenCodeToTheUser(t *testing.T) {
+// A terminal in an editor has the editor's bundle id but not the extension host's
+// variable, which the editor removes from its terminals, nor any other process type's.
+// You typing uninstall there is not an agent running it, so it goes ahead.
+func TestUninstallGoesAheadInAnEditorsTerminal(t *testing.T) {
 	sc := newUninstallScene(t)
 	sc.setUp(t)
-	f := openCodeEnabled(t, sc, true)
-	before := maps.Clone(f.env)
-	t.Setenv("OPENCODE_SESSION_ID", "ses_1")
-	code, out := sc.uninstall(t, "--yes", "--purge")
-	wantLines(t, code, 1, out,
-		markLine("!", "unrouted")+"kept Cortex's settings in OpenCode's background service: OpenCode itself is running this command, "+
-			"and saving the settings stops OpenCode's background service, which is running this session and this command\n",
-		"fix: To finish, run this in a terminal outside OpenCode:\n",
-		fakeOpenCodePath+" service unset env HTTPS_PROXY\n")
-	if w := f.writes(); len(w) != 0 || f.restarts() != 0 || !maps.Equal(f.env, before) {
-		t.Errorf("changed the service environment %v and restarted it %d times, want neither", w, f.restarts())
-	}
-	if _, err := os.Stat(filepath.Join(sc.home, ".cortex")); err != nil {
-		t.Errorf("--purge deleted ~/.cortex while OpenCode's service environment still names its CA: %v", err)
+	t.Setenv("__CFBundleIdentifier", "com.ibm.software.bob")
+	t.Setenv("TERM_PROGRAM", "vscode")
+	t.Setenv("VSCODE_CRASH_REPORTER_PROCESS_TYPE", "ptyHost") // the terminal host's own, should one leak
+	if code, out := sc.uninstall(t, "--yes"); code != 0 || !strings.Contains(out, "Uninstalled.") {
+		t.Errorf("exit %d, want 0 and Uninstalled.:\n%s", code, out)
 	}
 }
 
-// An app-server whose environment cannot be read may or may not still have Cortex's
-// proxy, so the line left for it says only that it may (#1530).
-func TestUninstallFromInsideACodexTurnHedgesAnUnreadableAppServer(t *testing.T) {
+// A program started with cortex exec, as Bob Shell and Pi are, sets no variable of its
+// own that cortex knows, but the commands it runs inherit Cortex's proxy, so uninstall
+// refuses on that too. It names the variables that hold Cortex's proxy, and only those,
+// for a shell that set them itself.
+func TestUninstallRefusesUnderCortexsProxy(t *testing.T) {
 	sc := newUninstallScene(t)
 	sc.setUp(t)
-	f := runningCodex()
-	f.envErr = errors.New("operation not permitted")
-	codexEnabledIn(t, sc, f)
-	t.Setenv("CODEX_THREAD_ID", "019a-thread")
-	code, out := sc.uninstall(t, "--yes")
-	wantLines(t, code, 1, out, "    Codex's background app-server (pid 4101) was not restarted, so it may still have Cortex's settings. "+
-		"Codex itself is running this command, and a restart would wait for this command to finish. "+
-		"To finish, run this in a terminal outside Codex: "+codexDaemonRestartCmd+"\n")
+	before := homeFiles(t, sc.home)
+	t.Setenv("HTTP_PROXY", "http://proxy.corp.example:8080")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:47600")
+	t.Setenv("http_proxy", "http://localhost:47600")
+	code, out := sc.uninstall(t)
+	want := "cortex: Nothing was removed.\n" +
+		"  This command runs with HTTPS_PROXY=http://127.0.0.1:47600, which is Cortex's proxy,\n" +
+		"  so a program that sends its requests through Cortex runs it, such as Bob Shell or Pi\n" +
+		"  started with cortex exec, and uninstalling stops that proxy.\n" +
+		"  To finish, run this in a terminal outside that program:\n" +
+		"    cortex uninstall\n" +
+		"  If you set HTTPS_PROXY in this shell yourself, run this first: unset HTTPS_PROXY http_proxy\n"
+	if code != 1 || out != want {
+		t.Errorf("exit %d, output:\n%s\nwant exit 1, output:\n%s", code, out, want)
+	}
+	uninstallChangedNothing(t, sc, before)
+}
+
+// Cortex's proxy is compared by host and port, so it is recognised wherever the config
+// moved it, and under any loopback spelling. The default address counts too, for a config
+// that cannot be read and for a proxy started before the config moved it (#2652 review).
+func TestUninstallRefusesUnderCortexsProxyWhereverItIs(t *testing.T) {
+	for _, c := range []struct{ name, cfgAddr, cfgBody, proxy string }{
+		{name: "a moved port", cfgAddr: "127.0.0.1:48888", proxy: "http://127.0.0.1:48888"},
+		{name: "a moved port without a scheme", cfgAddr: "127.0.0.1:48888", proxy: "localhost:48888"},
+		{name: "IPv6 loopback", proxy: "http://[::1]:47600"},
+		{name: "a config moved since the proxy started", cfgAddr: "127.0.0.1:48888", proxy: "http://127.0.0.1:47600"},
+		{name: "a config that cannot be read", cfgBody: "listener: [\n", proxy: "http://127.0.0.1:47600"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sc := newUninstallScene(t)
+			sc.setUp(t)
+			cfg := filepath.Join(sc.home, ".cortex", "config.yaml")
+			if c.cfgAddr != "" {
+				moveForwardProxy(t, cfg, c.cfgAddr)
+			}
+			if c.cfgBody != "" {
+				writeHomeFile(t, cfg, c.cfgBody)
+			}
+			before := homeFiles(t, sc.home)
+			t.Setenv("https_proxy", c.proxy)
+			code, out := sc.uninstall(t, "--yes")
+			if want := "  This command runs with https_proxy=" + c.proxy + ", which is Cortex's proxy,\n"; code != 1 || !strings.Contains(out, want) {
+				t.Errorf("exit %d, want 1 and %q:\n%s", code, want, out)
+			}
+			uninstallChangedNothing(t, sc, before)
+		})
+	}
+}
+
+// moveForwardProxy sets listener.forward_proxy_addr in the config at path to addr.
+func moveForwardProxy(t *testing.T, path, addr string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(`(?m)^(\s*forward_proxy_addr:).*$`)
+	if !line.Match(b) {
+		t.Fatalf("fixture: %s has no forward_proxy_addr:\n%s", path, b)
+	}
+	if err := os.WriteFile(path, line.ReplaceAll(b, []byte(`${1} "`+addr+`"`)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w, _, err := wantedFromConfig(path); err != nil || w[envProxy] != "http://"+addr {
+		t.Fatalf("fixture: the moved config yields %q (%v), want http://%s", w[envProxy], err, addr)
+	}
+}
+
+// A proxy that is not Cortex's says nothing about what runs uninstall, so it goes ahead:
+// another host, or a loopback port that only starts like Cortex's.
+func TestUninstallGoesAheadUnderAnotherProxy(t *testing.T) {
+	for _, proxy := range []string{"http://proxy.corp.example:8080", "http://127.0.0.1:4760", "http://localhost:476000"} {
+		t.Run(proxy, func(t *testing.T) {
+			sc := newUninstallScene(t)
+			sc.setUp(t)
+			for _, k := range execProxyVars {
+				t.Setenv(k, proxy)
+			}
+			if code, out := sc.uninstall(t, "--yes"); code != 0 || !strings.Contains(out, "Uninstalled.") {
+				t.Errorf("exit %d, want 0 and Uninstalled.:\n%s", code, out)
+			}
+		})
+	}
+}
+
+// --help and a bad flag answer as they do from a terminal: only a run is refused.
+func TestUninstallFromInsideStillAnswersHelpAndBadFlags(t *testing.T) {
+	t.Setenv("CLAUDECODE", "1")
+	var out, errb bytes.Buffer
+	if code := runUninstall([]string{"--help"}, &out, &errb); code != 0 || out.String() != uninstallUsage || errb.Len() != 0 {
+		t.Errorf("--help: exit %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := runUninstall([]string{"--bogus"}, &out, &errb); code != 2 || strings.Contains(errb.String(), "Nothing was removed") {
+		t.Errorf("--bogus: exit %d, stderr %q, want 2 and the usage", code, errb.String())
+	}
+}
+
+// uninstallChangedNothing fails t unless every file under the scene's HOME is as it was
+// in before and the service is still loaded.
+func uninstallChangedNothing(t *testing.T, sc setupScene, before map[string]string) {
+	t.Helper()
+	if after := homeFiles(t, sc.home); !maps.Equal(after, before) {
+		for k := range before {
+			if _, ok := after[k]; !ok {
+				t.Errorf("removed %s", k)
+			}
+		}
+		t.Errorf("HOME changed: %d files before, %d after", len(before), len(after))
+	}
+	if _, err := os.Stat(sc.loaded); err != nil {
+		t.Errorf("the service was unloaded: %v", err)
+	}
 }

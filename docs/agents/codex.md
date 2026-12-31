@@ -608,10 +608,9 @@ app-server that is already off Cortex's proxy is not restarted, so its turns are
 interrupted. If the updater was stopped beside it, Codex starts a new one only when that
 app-server next restarts, so auto-updates pause until then.
 
-When Codex runs `cortex uninstall`, uninstall still unroutes the file and stops the
-updater, but leaves the app-server running, as in
-[When Codex runs the command](#when-codex-runs-the-command), and lists its restart under
-*Left behind*.
+When Codex runs `cortex uninstall`, uninstall removes nothing: it would stop the proxy
+that turn's requests go through. It names the command to run in a terminal instead
+([Remove it](../laptop-service.md#remove-it)).
 
 When uninstall cannot change a file, for example when a variable is defined twice, the step
 fails with the lines to remove by hand, and `--purge` keeps `~/.cortex`, since Codex's

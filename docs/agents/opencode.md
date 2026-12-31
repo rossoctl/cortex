@@ -152,10 +152,13 @@ program on `PATH`. Flags and output:
   ask unless given `--yes`. `cortex exec -- opencode` reaches the service only when
   that command starts it, because the service keeps the environment it started with
   ([Enable and revert](#enable-and-revert)).
-- **Asked to OpenCode, `enable`, `disable` and `cortex uninstall` change nothing.** When
-  OpenCode itself runs them while its service is running, any change to the service
-  environment stops the service, and with it that session and the command. So they refuse,
-  and name the command to run in a terminal ([Enable and revert](#enable-and-revert)).
+- **Asked to OpenCode, `enable`, `disable` and `cortex uninstall` refuse.** When OpenCode
+  itself runs `enable` or `disable` while its service is running, or `opencode service
+  status` cannot say, any change to the service environment stops the service, and with
+  it that session and the command, so they change nothing. Run by OpenCode, `cortex
+  uninstall` removes nothing whatever the service's state, since it would also stop the
+  proxy the session's requests go through. Each names what to run in a terminal
+  ([Enable and revert](#enable-and-revert)).
 - **Probes of local model servers that are not running.** The service probes local model
   servers on every cycle; on 2.0.21 these included `:1234` (LM Studio's port) and
   `:8000`. With nothing listening there, each probe is recorded in the service's session
@@ -282,9 +285,9 @@ the change. So when the command finds `OPENCODE_SESSION_ID` in its environment, 
 OpenCode's shell tool sets for every command it runs, and the service is running, or
 `opencode service status` cannot say, it refuses and names the command to run in a
 terminal. With the service stopped, the CLI stops nothing, and the change goes ahead.
-`cortex uninstall` keeps the OpenCode row the same way: it changes nothing there, prints the
-`opencode service unset env` lines to run in a terminal, and `--purge` keeps `~/.cortex`
-while the service environment still names a CA bundle in it.
+`cortex uninstall` run by OpenCode removes nothing at all, since it would also stop the
+proxy the session's requests go through, and names the command to run in a terminal
+([Remove it](../laptop-service.md#remove-it)).
 
 `status` changes nothing, so it never stops or restarts the service.
 
