@@ -341,10 +341,19 @@ lists, and `tool-prune` is deprecated there.
   inside a namespace. Codex 0.177.4 sent its tools there through a LiteLLM gateway
   (`codex/responses-stream-top-level-tools` in the parser's test data), and there
   `toolfilter` removes `goals`.
-- Codex 0.179.0 against `api.openai.com`, like 0.164 and 0.165, sends its tools in an
-  `additional_tools` input item instead: the `functions`, `clock` and `collaboration`
-  namespaces. `toolfilter` leaves that item as it is, so a `remove` list does nothing
-  there yet. That Codex defers its MCP tools and `goals`, and loads them with
+- Which of the two Codex sends depends on the model, not on Codex's version. Codex reads
+  a `use_responses_lite` flag from the model metadata it downloads from OpenAI (cached in
+  `$CODEX_HOME/models_cache.json`). With it on, Codex puts its tools in an
+  `additional_tools` item at the start of `input`, moves its instructions into a
+  developer message, and sends `x-openai-internal-codex-responses-lite: true`. Every
+  model in the catalog OpenAI sent Codex 0.177 has it on, so this is the usual case. A
+  model Codex has no metadata for, such as a gateway's own model name, gets the
+  top-level `tools` array.
+  When its tools change mid-session, Codex adds another `additional_tools` item later in
+  `input`, holding only the changed tools.
+- On 0.179.0 against `api.openai.com`, the item holds the `functions`, `clock` and
+  `collaboration` namespaces. `toolfilter` leaves it as it is, so a `remove` list does
+  nothing there yet. Codex defers its MCP tools and `goals`, and loads them with
   `tool_search` only when the model asks, so they are not in the request at all.
 
 `tool-prune`, which the Kubernetes sidecars still use, does not run on Codex either: its
