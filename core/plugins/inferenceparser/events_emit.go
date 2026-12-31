@@ -46,7 +46,9 @@ import (
 // zero value (context-guru#1833): it needs this host's own definition of the §6.12 booked_*
 // splits (accounting.Extras uses different concepts -- UnattributedBreakUSD, InteractionUSD --
 // not context-guru's preset/keepalive/defer/manual split), so it is its own follow-up rather than
-// a guess here. Cache and Ops' H fields are also still absent. HostFacts.CG
+// a guess here. Ops' H fields are still absent. Cache.HostPhase (cache.host_phase, §6.8,
+// context-guru#1912) is now sent, from accounting.HostPhase below; Cache.HostMissReason and
+// acct.estimate_held are still absent. HostFacts.CG
 // comes from accounting.CGEngineFacts, which core/plugins/contextguru stashed on pctx during
 // OnRequest/OnFinish (the only package that can build it; it alone imports context-guru) -- nil on
 // a request the engine never ran on, same as a host with no engine (events/cgengine.go's own doc
@@ -106,6 +108,14 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	}
 	if cg, ok := accounting.CGEngineFacts(pctx); ok {
 		req.Host.CG = cg
+	}
+	// cache.host_phase (§6.8 H field, context-guru#1912): context-guru's own cold verdict on this
+	// request's apply.Trace, stashed by the contextguru plugin's OnRequest (accounting.SetHostPhase)
+	// as apply.HostCachePhase(trace.ColdCache, trace.ColdCacheKnown) -- hot, cold or unknown. Left
+	// absent, not "unknown", when the engine never ran on this request (ok false): a bypassed
+	// request, one with no session identity, or one accounting.CGEngineFacts above also found nil.
+	if phase, ok := accounting.HostPhase(pctx); ok {
+		req.Host.Cache.HostPhase = phase
 	}
 	// acct.ops[].applied_call (§6.9), from the context-guru plugin's stash (accounting.AppliedCalls).
 	req.Host.Ops.AppliedCalls = accounting.AppliedCalls(pctx)

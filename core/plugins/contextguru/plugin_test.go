@@ -494,6 +494,51 @@ func TestOnRequest_StashesCGEngineDurationMS(t *testing.T) {
 	})
 }
 
+// TestOnRequest_StashesHostPhase pins context-guru#1912: OnRequest stashes cache.host_phase
+// (accounting.SetHostPhase, read back by core/plugins/inferenceparser's emitRequestEvent) from
+// apply.HostCachePhase of the SAME finalRes.Trace buildCGEngineFacts reads cg.* from -- never a
+// second cold computation. A first real request on a session has no prior touch to compare
+// against, so apply.Trace.ColdCacheKnown is false and the verdict is "unknown"; that is still a
+// verdict the engine produced, so it is stashed, not left absent -- only a request the engine
+// never reached (bypassed, no session identity) leaves it unset.
+func TestOnRequest_StashesHostPhase(t *testing.T) {
+	t.Run("engine ran: verdict stashed even when unknown", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		invokeReq(p, pctx)
+		phase, ok := accounting.HostPhase(pctx)
+		if !ok {
+			t.Fatal("HostPhase not stashed, want it set after the engine ran")
+		}
+		if phase != "hot" && phase != "cold" && phase != "unknown" {
+			t.Errorf("HostPhase = %q, want hot|cold|unknown", phase)
+		}
+	})
+
+	t.Run("bypassed: engine never ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		pctx.Headers.Set(apply.BypassHeader, "true")
+		invokeReq(p, pctx)
+		if _, ok := accounting.HostPhase(pctx); ok {
+			t.Error("HostPhase stashed on a bypassed request, want absent")
+		}
+	})
+
+	t.Run("no session identity: engine never ran", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+		pctx.Session, pctx.SessionID = nil, ""
+		invokeReq(p, pctx)
+		if _, ok := accounting.HostPhase(pctx); ok {
+			t.Error("HostPhase stashed on a request with no session identity, want absent")
+		}
+	})
+}
+
 // TestSessionID_ResolvesContextGuruOrder pins issue #2241: Cortex takes the
 // session id in context-guru's documented order. Before the fix, a Pi/OpenCode
 // request (id only in x-context-guru-session) and a Codex request (id only in

@@ -20,6 +20,15 @@ import (
 // core/accounting/events_facts.go's SetCGEngineFacts for inferenceparser's emitRequestEvent to
 // read back (that package cannot import this one either, for the same reason).
 
+// hostPhaseFor answers cache.host_phase (accountant/events §6.8, context-guru#1912) for res, the
+// SAME apply.Result OnRequest already holds as finalRes when buildCGEngineFacts builds cg.* from
+// it. It is the one mapping, apply.HostCachePhase, over res.Trace.ColdCache/.ColdCacheKnown --
+// never a second cold computation here (research's finding 1 on #1912: the inputs, prevAt, the
+// TTL floor and the 1-hour tier, are store state only apply.go's own cold check can read).
+func hostPhaseFor(res apply.Result) string {
+	return apply.HostCachePhase(res.Trace.ColdCache, res.Trace.ColdCacheKnown)
+}
+
 // cgApplied answers cg.applied (accountant/events §6.9.1: "the forwarded body is the compacted
 // one") the way OnRequest needs it. bodyApplied -- did THIS plugin's own SetBody write actually
 // land -- has no equivalent in context-guru's own proxy, which has no second writer ahead of the

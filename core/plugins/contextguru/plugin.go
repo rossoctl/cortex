@@ -1179,6 +1179,10 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// scope, and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru
 	// to build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
 	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, finalRes, cgApplied(appliedFlag, pctx.Observing(), finalRes.Trace), compactionPoint, compactionPointSource))
+	// cache.host_phase (accountant/events §6.8, context-guru#1912): hostPhaseFor's mapping of
+	// finalRes, the SAME apply.Result buildCGEngineFacts just read cg.* from. Stashed
+	// unconditionally on this path, including "unknown": the engine did run.
+	accounting.SetHostPhase(pctx, hostPhaseFor(finalRes))
 	return cont
 }
 
