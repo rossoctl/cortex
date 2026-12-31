@@ -20,7 +20,7 @@ events="$here/components/events"
 overlay="$here/overlays/openshift"
 
 PROM_IMAGE="${PROM_IMAGE:-docker.io/prom/prometheus:v3.16.0}"
-ALERTMANAGER_IMAGE="${ALERTMANAGER_IMAGE:-docker.io/prom/alertmanager:v0.28.1}"
+ALERTMANAGER_IMAGE="${ALERTMANAGER_IMAGE:-docker.io/prom/alertmanager:v0.35.1}"
 OTELCOL_IMAGE="${OTELCOL_IMAGE:-docker.io/otel/opentelemetry-collector-contrib:0.165.0}"
 KUBECONFORM_IMAGE="${KUBECONFORM_IMAGE:-ghcr.io/yannh/kubeconform:v0.6.7}"
 KUSTOMIZE_IMAGE="${KUSTOMIZE_IMAGE:-registry.k8s.io/kustomize/kustomize:v5.6.0}"
@@ -41,7 +41,7 @@ $run run --rm -v "$base/prometheus:/p:ro" -w /p/tests --entrypoint promtool "$PR
   test rules alerts_test.yml dashboards_test.yml
 
 step "amtool check-config"
-# slack_configs' api_url_file is read lazily, at send time, not at parse time (context-guru#1854
+# webhook_configs' url_file is read lazily, at send time, not at parse time (context-guru#1854
 # item 9), so check-config passes with no file mounted -- this only validates the YAML shape.
 $run run --rm -v "$base/alertmanager:/a:ro" --entrypoint amtool "$ALERTMANAGER_IMAGE" \
   check-config /a/alertmanager.yml

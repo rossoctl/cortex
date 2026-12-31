@@ -9,10 +9,33 @@
 # webhook_configs, not slack_configs: the org Slack does not allow installing a Slack app, so the
 # webhook is a Slack Workflow Builder "From a webhook" trigger, not a classic incoming webhook.
 # A Workflow trigger wants Alertmanager's own JSON payload (this is what webhook_configs sends),
-# not the Slack-formatted payload slack_configs builds. The Workflow reads two Text variables out
-# of that payload, "status" and "externalURL" (both top-level fields in Alertmanager's webhook
-# payload, verified against this image), and posts them into a fixed message template that also
-# carries a hard-coded Grafana link (components/events/README.md, "Alert delivery").
+# not the Slack-formatted payload slack_configs builds. The Workflow reads 4 Text variables out of
+# that payload -- "status", "title", "details", "count" -- and posts them into a fixed message
+# template that also carries a hard-coded Grafana link (components/events/README.md, "Alert
+# delivery").
+#
+# The `payload` field below replaces Alertmanager's whole default webhook body with these 4
+# fields (confirmed from docs/configuration.md: "payload" is a full override, not a merge), so the
+# default body's own "externalURL" field is no longer sent at all. It was never usable from
+# outside the cluster anyway (not a fixed, reachable address -- see --web.external-url in
+# deployment.yaml, unset), which is why a fixed Grafana link replaces it in the Workflow message
+# instead of a variable.
+#
+# Every `payload` value is a Go template string. Alertmanager does not just insert the rendered
+# text as a JSON string: it runs the result through a YAML parse first
+# (template/template.go's DeepCopyWithTemplate, prometheus/alertmanager#5302), to let a value built
+# with `toJson` carry a number, a bool, or nested structure. That YAML parse is also why every
+# field below ends in `| toJson` -- without it, a leading "[" turns a string into a 1-element JSON
+# array, a mid-string ": " turns it into a JSON object, and a bare digit string like "3" turns
+# into a JSON number instead of staying a string (all three verified with the v0.35.1 image).
+# `toJson` wraps the final string in real quote characters before that YAML parse ever sees it, so
+# the parse finds an explicit JSON string and preserves it exactly, whatever it contains -- a
+# quote, a colon, a newline, or digits.
+#
+# "details" needs a real newline between each alert's line, not a folded space: an `>-` folded
+# scalar here was the exact bug clawgenti found in #2659. `{{ "\n" }}` emits a literal newline at
+# template-execution time regardless of how the YAML scalar below is folded, so that bug cannot
+# recur here even though the scalar itself uses `|-` (literal, not folded) for readability.
 
 route:
   receiver: default
@@ -31,6 +54,26 @@ receivers:
     webhook_configs:
       - url_file: /etc/alertmanager-secrets/webhook-url
         send_resolved: true
+        payload:
+          status: '{{ .Status | toJson }}'
+          title: >-
+            {{ $sev := "" }}{{ if .CommonLabels.severity }}{{ $sev = printf " (%s)" .CommonLabels.severity }}{{ end }}{{ printf "%s - %s%s" (.Status | toUpper) .CommonLabels.alertname $sev | toJson }}
+          count: '{{ printf "%d" (len .Alerts) | toJson }}'
+          details: |-
+            {{- $max := 10 -}}
+            {{- $n := len .Alerts -}}
+            {{- $out := "" -}}
+            {{- range $i, $a := .Alerts -}}
+              {{- if lt $i $max -}}
+                {{- $line := $a.Annotations.summary -}}
+                {{- if $a.Annotations.description }}{{ $line = printf "%s -- %s" $line $a.Annotations.description }}{{ end -}}
+                {{- if $a.Labels.proxy }}{{ $line = printf "%s (proxy=%s)" $line $a.Labels.proxy }}{{ end -}}
+                {{- if $a.Labels.machine }}{{ $line = printf "%s (machine=%s)" $line $a.Labels.machine }}{{ end -}}
+                {{- if $i }}{{ $out = printf "%s\n%s" $out $line }}{{ else }}{{ $out = $line }}{{ end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- if gt $n $max }}{{ $out = printf "%s\n... and %d more" $out (len (slice $.Alerts $max)) }}{{ end -}}
+            {{- $out | toJson -}}
 
 inhibit_rules:
   # If the collector is down, the "machine silent" and "export failures" alerts are only symptoms.

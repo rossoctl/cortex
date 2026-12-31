@@ -339,22 +339,34 @@ approval, and Alertmanager's plain webhook payload (`webhook_configs`) can trigg
 
 1. In Slack, open Workflow Builder and start a new workflow.
 2. Choose "From a webhook" as the trigger.
-3. Add 2 variables to the trigger, both type Text: `status` and `externalURL`. Use these exact
-   names: they are top-level fields in Alertmanager's webhook payload.
+3. Add 4 variables to the trigger, all type Text: `status`, `title`, `details`, `count`. Use these
+   exact names: they are the top-level fields of `alertmanager.yml`'s `payload`
+   (`../../base/alertmanager/alertmanager.yml`), the whole webhook body for this receiver.
+   Alertmanager's own default body (which has a field called `externalURL`) is not sent at all:
+   `payload` replaces it.
 4. Add a step: "Send a message to a channel". Pick the channel.
 5. Write the message. Insert each variable with the step's "Insert a variable" picker --
    do not type `{status}` as literal text, Slack does not expand that. For example:
 
    ```text
-   Alert status: {status}
+   *{title}*
 
-   Details: https://<GRAFANA_HOST>/alerting/groups
+   {details}
+
+   Details: https://<GRAFANA_HOST>/alerting/groups?alertmanager=central-alertmanager
    ```
 
+   `*{title}*` bolds the title line in Slack. `{title}` is a short one-line summary, for example
+   "FIRING - ClickHouseMemoryHigh (warning)". `{details}` lists each alert's summary (and
+   description, if set) on its own line, up to 10 lines, then "... and N more". `{count}` is the
+   number of alerts, as text; add it to the message if you want it. `{status}` alone is
+   "firing" or "resolved" (`{title}` already starts with it, in upper case).
+
    `<GRAFANA_HOST>` is fixed text, typed in directly (`cluster.env`'s `GRAFANA_HOST`), not a
-   variable: Alertmanager's own `externalURL` field points at `http://alertmanager:9093`, which
-   is not reachable from outside the cluster. The message shows only whether the alert set is
-   firing or resolved; look at Grafana > Alerting for which alerts and their labels.
+   variable, and `?alertmanager=central-alertmanager` jumps straight to this stack's alert groups
+   in Grafana > Alerting, which reads them from the `central-alertmanager` data source
+   (`../../base/grafana/provisioning/datasources/central.yml`). Look there for which alerts
+   fired, their labels, and any silence, behind the Grafana login.
 6. Publish the workflow. Copy its webhook URL (Workflow Builder shows it after publish).
 
 ### 2. Create the Secret
@@ -362,7 +374,7 @@ approval, and Alertmanager's plain webhook payload (`webhook_configs`) can trigg
 Copy the webhook URL to the clipboard first, then:
 
 ```sh
-pbpaste > /tmp/webhook-url
+pbpaste > /tmp/webhook-url                       # Linux: xclip -o -selection clipboard, or wl-paste
 cut -c1-33 /tmp/webhook-url   # check it starts with https://hooks.slack.com/triggers/
 oc create secret generic alertmanager-slack -n cortex-central \
   --from-file=webhook-url=/tmp/webhook-url
@@ -404,9 +416,10 @@ amtool alert add --alertmanager.url=http://localhost:9093 \
   --annotation=summary="manual test of alert delivery"
 ```
 
-The resolved message arrives after `resolve_timeout` (5m, Alertmanager's default, not set in
-`alertmanager.yml`) plus `group_interval` (5m) -- up to about 10 minutes, verified with the
-v0.28.1 image. It is not immediate.
+With an explicit `--end`, the alert resolves at once -- it drops out of
+`GET /api/v2/alerts` right away. The resolved message itself is not immediate, though: it goes
+out on the group's next `group_interval` flush (5m), up to about 5 minutes after the `--end`,
+verified with the v0.35.1 image.
 
 To rotate the webhook URL, repeat step 2 with `oc create secret ... --dry-run=client -o yaml | oc
 apply -f -` instead of a plain `create`, then step 3.
