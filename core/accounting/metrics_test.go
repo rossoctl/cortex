@@ -256,6 +256,34 @@ func TestHost_ObservesAPing(t *testing.T) {
 	}
 }
 
+// TestHost_ObservesAPingWithAModelKey checks that a ping's RequestMeta carries a ModelKey
+// (cortex#1913, accountant#262), and that a gateway spelling of the ping's model gives the same
+// key as the plain id -- the request path's TestHost_ModelKeyFromGatewayID checks the same rule.
+func TestHost_ObservesAPingWithAModelKey(t *testing.T) {
+	const gateway = "aws/anthropic.claude-sonnet-4-5-20250929-v1:0"
+	mp, _ := manual(t)
+	rates := pingRates(t)
+	h := New(Options{Resolver: rates, Sink: NewSink(mp, rates)})
+	t.Cleanup(func() { _ = h.Close() })
+	var metas []accountant.RequestMeta
+	h.observeHook = func(m accountant.RequestMeta) { metas = append(metas, m) }
+
+	p := testPing()
+	p.Model = gateway
+	if _, ok := h.Ping("s1", nil, "api.anthropic.com", p, okInfo()); !ok {
+		t.Fatal("ping refused")
+	}
+	h.observing.Wait()
+
+	if len(metas) != 1 || metas[0].Model != gateway {
+		t.Fatalf("observed %+v, want one ping with model %q", metas, gateway)
+	}
+	want := accountant.ModelKeyOf("claude-sonnet-4-5")
+	if metas[0].ModelKey == "" || metas[0].ModelKey != want {
+		t.Errorf("ModelKey = %q, want %q (same as the plain id's key)", metas[0].ModelKey, want)
+	}
+}
+
 // zoneRates prices by endpoint and prompt size, so a token priced at the wrong binding shows:
 // every tier's rate is the endpoint's base, doubled past 10,000 prompt tokens. Stateless, so
 // safe from any goroutine.

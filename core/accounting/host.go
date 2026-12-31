@@ -580,6 +580,7 @@ func (h *Host) RequestEnd(pctx *pipeline.Context) {
 		RequestID: pctx.RequestID(),
 		Session:   pctx.SessionID,
 		Model:     model,
+		ModelKey:  modelKeyOf(model),
 		At:        h.now(),
 		Billing:   billing,
 		// R55: the first request after a client compaction. The library records it in
@@ -1188,7 +1189,7 @@ func (h *Host) bill(pctx *pipeline.Context) {
 	}
 	// RequestID is never empty here: an empty one marks a keep-alive ping.
 	meta := accountant.RequestMeta{RequestID: pctx.RequestID(), Session: pctx.SessionID, Model: inf.Model,
-		At: h.now(), Billing: billing}
+		ModelKey: modelKeyOf(inf.Model), At: h.now(), Billing: billing}
 	// pu, not the raw counters: the gate and the booking read one usage. UsageFromInference drops
 	// a 1h count that is not a subset of the cache writes, and fills a prompt or output total a
 	// gateway reported only as prompt_tokens, completion_tokens or total_tokens, as the ledger does.
@@ -1262,6 +1263,11 @@ const modelChangePrefix = "model:"
 // first position, because a model change invalidates the whole cached prefix (cached-prefix.md).
 // The operator is the plugin that made the last applied change, from its modify/model_rewritten
 // record.
+// modelKeyOf wraps accountant.ModelKeyOf, so every RequestMeta literal fills ModelKey the same
+// way (cortex#1913). An empty model id gives an empty key, and RequestMeta.ModelKey then stays
+// absent from events (accountant's own rule).
+func modelKeyOf(model string) string { return accountant.ModelKeyOf(model) }
+
 func modelChangeOp(pctx *pipeline.Context, from, to string) (accountant.Operation, bool) {
 	if from == "" || to == "" || from == to {
 		return accountant.Operation{}, false

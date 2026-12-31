@@ -511,6 +511,33 @@ func TestHost_ModelChangeBecomesSettingOp(t *testing.T) {
 	}
 }
 
+// TestHost_ModelKeyFromGatewayID checks that RequestMeta.ModelKey (cortex#1913, accountant#262)
+// gives the same key for a gateway spelling of a model id and the plain id, on the request path.
+// A gateway id and a dated id must not count as two models (accountant.ModelKeyOf strips the
+// gateway prefix and the date). The ping path has its own test, TestHost_ObservesAPingWithAModelKey
+// in metrics_test.go.
+func TestHost_ModelKeyFromGatewayID(t *testing.T) {
+	const (
+		plain   = "claude-sonnet-4-5"
+		gateway = "aws/anthropic.claude-sonnet-4-5-20250929-v1:0"
+	)
+	h := newHost(t)
+	var metas []accountant.RequestMeta
+	h.metaHook = func(m accountant.RequestMeta) { metas = append(metas, m) }
+	for _, model := range []string{plain, gateway} {
+		usage := coldUsage()
+		usage.Model = model
+		request(t, h, "s1", "/v1/messages", clientBody("hi"), &operator{fwd: forwardedBody("hi")}, 200, usage)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("metaHook calls = %d, want 2", len(metas))
+	}
+	if metas[0].ModelKey == "" || metas[0].ModelKey != metas[1].ModelKey {
+		t.Errorf("ModelKey = %q, %q (models %q, %q), want equal and non-empty",
+			metas[0].ModelKey, metas[1].ModelKey, metas[0].Model, metas[1].Model)
+	}
+}
+
 // Review (r4659882441): wire.FormatOf now matches dialects through core/parse/inference
 // (eb4a0269) instead of a local path table, so the Codex ChatGPT gateway path must start a
 // record here the same as the public /v1/responses endpoint.

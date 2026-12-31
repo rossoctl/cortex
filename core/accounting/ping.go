@@ -191,7 +191,7 @@ func (h *Host) Ping(sessionID string, client *model.EventClient, host string, p 
 	if len(res.Ops) > 1 {
 		h.recordPingExtras(sessionID, client, thread, host, res.Ops[1:], res.Unpriced, billing.Mode, at)
 	}
-	h.observePing(accountant.RequestMeta{Session: sessionID, Model: whole.Model, At: at, Billing: billing},
+	h.observePing(accountant.RequestMeta{Session: sessionID, Model: whole.Model, ModelKey: modelKeyOf(whole.Model), At: at, Billing: billing},
 		whole.Usage.Usage, whole.Usage.Output, p.Usage.Usage, p.Usage.Output, res, host, int(p.PromptTokens))
 	h.notifyPing(PingSpend{Session: sessionID, Thread: thread, Model: p.Model, Host: host, At: p.At,
 		Usage: whole.Usage, Figures: figs})
