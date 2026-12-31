@@ -318,45 +318,111 @@ now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
 
 ## Alert delivery (context-guru#1854 item 9)
 
-`../../base/alertmanager/alertmanager.yml`'s one receiver posts every alert to Slack
-(`slack_configs`). The webhook URL is never in this repo (it is public): Alertmanager reads it
-from a file, `api_url_file: /etc/alertmanager-secrets/webhook-url`, mounted from a Secret
+`../../base/alertmanager/alertmanager.yml`'s one receiver posts every alert to a Slack Workflow
+webhook (`webhook_configs`). The webhook URL is never in this repo (it is public): Alertmanager
+reads it from a file, `url_file: /etc/alertmanager-secrets/webhook-url`, mounted from a Secret
 (`../../base/alertmanager/deployment.yaml`'s `slack-webhook` volume). That volume is
 `optional: true`, so a deploy before the Secret exists still starts Alertmanager; it only fails to
 send until the Secret is there.
 
-1. Create the Secret from a file, so the URL never sits in shell history:
+### Why a Workflow webhook, not a Slack app
 
-   ```sh
-   echo 'https://hooks.slack.com/services/...' > /tmp/webhook-url   # your own Slack webhook URL
-   oc create secret generic alertmanager-slack -n cortex-central \
-     --from-file=webhook-url=/tmp/webhook-url
-   rm /tmp/webhook-url
+A normal Slack incoming webhook (`hooks.slack.com/services/...`) needs a Slack app, and a Slack
+app needs workspace admin approval. If your workspace grants that approval, use a classic
+incoming webhook instead: point `url_file` at that URL and switch the receiver back to
+`slack_configs` (it expects the Slack-formatted payload, which `webhook_configs` does not send).
+
+Without that approval, use Slack's Workflow Builder instead. It needs no app and no admin
+approval, and Alertmanager's plain webhook payload (`webhook_configs`) can trigger it directly.
+
+### 1. Create the Slack workflow
+
+1. In Slack, open Workflow Builder and start a new workflow.
+2. Choose "From a webhook" as the trigger.
+3. Add 4 variables to the trigger, all type Text: `status`, `title`, `details`, `count`. Use these
+   exact names: they are the top-level fields of `alertmanager.yml`'s `payload`
+   (`../../base/alertmanager/alertmanager.yml`), the whole webhook body for this receiver.
+   Alertmanager's own default body (which has a field called `externalURL`) is not sent at all:
+   `payload` replaces it.
+4. Add a step: "Send a message to a channel". Pick the channel.
+5. Write the message. Insert each variable with the step's "Insert a variable" picker --
+   do not type `{status}` as literal text, Slack does not expand that. For example:
+
+   ```text
+   *{title}*
+
+   {details}
+
+   Details: https://<GRAFANA_HOST>/alerting/groups?alertmanager=central-alertmanager
    ```
 
-2. Roll Alertmanager so it mounts the new Secret (it does not watch the volume for changes):
+   `*{title}*` bolds the title line in Slack. `{title}` is a short one-line summary, for example
+   "FIRING - ClickHouseMemoryHigh (warning)". `{details}` lists each alert's summary (and
+   description, if set) on its own line, up to 10 lines, then "... and N more". `{count}` is the
+   number of alerts, as text; add it to the message if you want it. `{status}` alone is
+   "firing" or "resolved" (`{title}` already starts with it, in upper case).
 
-   ```sh
-   oc rollout restart deployment/alertmanager -n cortex-central
-   oc rollout status deployment/alertmanager -n cortex-central
-   ```
+   `<GRAFANA_HOST>` is fixed text, typed in directly (`cluster.env`'s `GRAFANA_HOST`), not a
+   variable, and `?alertmanager=central-alertmanager` jumps straight to this stack's alert groups
+   in Grafana > Alerting, which reads them from the `central-alertmanager` data source
+   (`../../base/grafana/provisioning/datasources/central.yml`). Look there for which alerts
+   fired, their labels, and any silence, behind the Grafana login.
+6. Publish the workflow. Copy its webhook URL (Workflow Builder shows it after publish).
 
-3. Send a test alert and confirm it reaches Slack:
+### 2. Create the Secret
 
-   ```sh
-   oc -n cortex-central port-forward svc/alertmanager 9093:9093 &
-   amtool alert add --alertmanager.url=http://localhost:9093 \
-     'alertname="ManualTest"' 'severity="warning"' \
-     --annotation=summary="manual test of alert delivery"
-   ```
+Copy the webhook URL to the clipboard first, then:
 
-   Look for the message in the Slack channel the webhook posts to, within 1 minute
-   (`group_wait: 30s`). Resolve it in the Alertmanager UI
-   (`http://localhost:9093`, "Silence" or wait for it to expire) to see the `send_resolved: true`
-   follow-up message.
+```sh
+pbpaste > /tmp/webhook-url                       # Linux: xclip -o -selection clipboard, or wl-paste
+cut -c1-33 /tmp/webhook-url   # check it starts with https://hooks.slack.com/triggers/
+oc create secret generic alertmanager-slack -n cortex-central \
+  --from-file=webhook-url=/tmp/webhook-url
+rm /tmp/webhook-url
+```
 
-To rotate the webhook URL, repeat step 1 with `oc create secret ... --dry-run=client -o yaml | oc
-apply -f -` instead of a plain `create`, then step 2.
+Piping through a file, not a shell argument, keeps the URL out of shell history.
+
+### 3. Roll Alertmanager
+
+Alertmanager does not watch the volume for changes, so it needs a restart to pick up a new or
+changed Secret:
+
+```sh
+oc rollout restart deployment/alertmanager -n cortex-central
+oc rollout status deployment/alertmanager -n cortex-central
+```
+
+### 4. Send a test alert and confirm it reaches Slack
+
+```sh
+oc -n cortex-central port-forward svc/alertmanager 9093:9093 &
+amtool alert add --alertmanager.url=http://localhost:9093 \
+  'alertname="ManualTest"' 'severity="warning"' \
+  --annotation=summary="manual test of alert delivery"
+```
+
+Look for the message in the Slack channel the workflow posts to, within 1 minute
+(`group_wait: 30s`).
+
+Silencing the alert does not produce a resolved message: a silence hides the alert, it does not
+end it. To see the `send_resolved: true` follow-up, re-send the same alert with an `--end` in the
+past, so Alertmanager sees it as over:
+
+```sh
+amtool alert add --alertmanager.url=http://localhost:9093 \
+  --end="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  'alertname="ManualTest"' 'severity="warning"' \
+  --annotation=summary="manual test of alert delivery"
+```
+
+With an explicit `--end`, the alert resolves at once -- it drops out of
+`GET /api/v2/alerts` right away. The resolved message itself is not immediate, though: it goes
+out on the group's next `group_interval` flush (5m), up to about 5 minutes after the `--end`,
+verified with the v0.35.1 image.
+
+To rotate the webhook URL, repeat step 2 with `oc create secret ... --dry-run=client -o yaml | oc
+apply -f -` instead of a plain `create`, then step 3.
 
 ### Owner
 
@@ -383,7 +449,8 @@ that moment -- not an incremental diff since the last one.
 
 To restore:
 
-1. `oc get volumesnapshot -l app.kubernetes.io/name=events-clickhouse-backup` -- pick one.
+1. `oc get volumesnapshot -n cortex-central -l app.kubernetes.io/name=events-clickhouse-backup` --
+   pick one.
 2. Create a new PVC with that snapshot as its `dataSource`:
    ```yaml
    apiVersion: v1

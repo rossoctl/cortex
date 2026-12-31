@@ -69,7 +69,10 @@ You need `oc`, logged in with edit rights in the namespace `cortex-central` (it 
      --from-file=password=grafana-admin-password
    ```
 
-   The `events/` component needs five more Secrets: see `components/events/README.md`.
+   The `events/` component needs five more Secrets: see `components/events/README.md`. One more
+   Secret, `alertmanager-slack`, is optional: it holds the Slack webhook that Alertmanager posts
+   alerts to. A deploy with no `alertmanager-slack` Secret still starts; see
+   `components/events/README.md`, "Alert delivery".
 
 2. Check, then apply:
 
@@ -161,8 +164,9 @@ Nothing is queued anywhere. Proxies send running totals every 60 seconds.
 
 `alerts.yml` holds the alerts of the metrics spec. The thresholds are proposals; change them after
 you have seen real data. `base/alertmanager/alertmanager.yml`'s one receiver posts every alert to
-Slack (`slack_configs`, `context-guru#1854` item 9); the webhook URL is never in this repo -- see
-`components/events/README.md`, "Alert delivery", for how to create the Secret it reads from and
+a Slack Workflow webhook (`webhook_configs`, `context-guru#1854` item 9); the webhook URL is never
+in this repo -- see `components/events/README.md`, "Alert delivery", for how to create the Secret
+it reads from and
 how to send a test alert.
 
 ## Tests

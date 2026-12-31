@@ -23,7 +23,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: alertmanager
-          image: docker.io/prom/alertmanager:v0.28.1
+          image: docker.io/prom/alertmanager:v0.35.1
           args:
             - --config.file=/etc/alertmanager/alertmanager.yml
             - --storage.path=/alertmanager
@@ -54,12 +54,13 @@ spec:
           persistentVolumeClaim:
             claimName: alertmanager-data
         - name: slack-webhook
-          # Optional: true so a deploy before the operator creates this Secret (README.md, "Alert
-          # delivery") still starts Alertmanager. The webhook_url file is only read when a
-          # notification actually sends, so an empty or missing directory does not block startup
-          # either -- it just logs a failed-notify error until the Secret exists (verified with
-          # the v0.28.1 image: config loads, the server starts and serves /-/ready and /-/healthy,
-          # and a fired alert against a missing file only logs "notify retry canceled...: open
+          # Optional: true so a deploy before the Secret exists (components/events/README.md,
+          # "Alert delivery") still starts Alertmanager. The Secret holds a Slack Workflow
+          # webhook URL (key "webhook-url"). That file is only read when a notification actually
+          # sends, so an empty or missing directory does not block startup either -- it just
+          # logs a failed-notify error until the Secret exists (verified with the v0.28.1 image:
+          # config loads, the server starts and serves /-/ready and /-/healthy, and a fired
+          # alert against a missing file only logs "notify retry canceled...: open
           # /etc/alertmanager-secrets/webhook-url: no such file or directory", no crash loop).
           secret:
             secretName: alertmanager-slack
