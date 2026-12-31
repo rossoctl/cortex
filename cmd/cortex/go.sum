@@ -443,8 +443,8 @@ github.com/rossoctl/accountant/host v0.34.0 h1:fdU+gBk0/7p3qRurzgrFS/QzvHVoJmpPE
 github.com/rossoctl/accountant/host v0.34.0/go.mod h1:MjceKACZI3MVtleDxJNYUuw9Mh1ZJTfVZpOL0KY2YPQ=
 github.com/rossoctl/accountant/metrics v0.34.0 h1:ci2Qz2L4OsGXHb8TLYIKjkbYNsF+AVz2xEUx9lSEV5I=
 github.com/rossoctl/accountant/metrics v0.34.0/go.mod h1:Xf+Jo1zvockTUOyj6n8zofItDvvHvUHo2+MCUBGB/q4=
-github.com/rossoctl/context-guru v0.7.29-0.20261231060058-820d88c94c2a h1:L9oN7DlkbKQ3fONCOqn8vn1Saycv8EW+CaoPi4GKcZU=
-github.com/rossoctl/context-guru v0.7.29-0.20261231060058-820d88c94c2a/go.mod h1:UWkivV9O0ZbwrttLVDDEfKuNgyuuJ4tiC4456AFLvo4=
+github.com/rossoctl/context-guru v0.7.29-0.20261231134652-26b52ed9e3cb h1:bpS+//w/PaueDB5yspHjVTdCs+BhYsHMHfEjZihkZJU=
+github.com/rossoctl/context-guru v0.7.29-0.20261231134652-26b52ed9e3cb/go.mod h1:LamQ139aeRT8YYJ5pLk0YkqrY9+uKhyKQBqMzdB3DqA=
 github.com/ryanuber/go-glob v1.0.0 h1:iQh3xXAumdQ+4Ufa5b25cRpC5TYKlno6hsv6Cb3pkBk=
 github.com/ryanuber/go-glob v1.0.0/go.mod h1:807d1WSdnB0XRJzKNil9Om6lcp/3a0v4qIHxIXzX/Yc=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
