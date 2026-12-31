@@ -316,6 +316,54 @@ now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
   `deploy/events-collector/otel-collector.yml`'s own `exporters:` block (pinned by
   `kustomization.yaml`'s `?ref=`), the same convention `CollectorRefusingData`'s test case uses.
 
+## Alert delivery (context-guru#1854 item 9)
+
+`../../base/alertmanager/alertmanager.yml`'s one receiver posts every alert to Slack
+(`slack_configs`). The webhook URL is never in this repo (it is public): Alertmanager reads it
+from a file, `api_url_file: /etc/alertmanager-secrets/webhook-url`, mounted from a Secret
+(`../../base/alertmanager/deployment.yaml`'s `slack-webhook` volume). That volume is
+`optional: true`, so a deploy before the Secret exists still starts Alertmanager; it only fails to
+send until the Secret is there.
+
+1. Create the Secret from a file, so the URL never sits in shell history:
+
+   ```sh
+   echo 'https://hooks.slack.com/services/...' > /tmp/webhook-url   # your own Slack webhook URL
+   oc create secret generic alertmanager-slack -n cortex-central \
+     --from-file=webhook-url=/tmp/webhook-url
+   rm /tmp/webhook-url
+   ```
+
+2. Roll Alertmanager so it mounts the new Secret (it does not watch the volume for changes):
+
+   ```sh
+   oc rollout restart deployment/alertmanager -n cortex-central
+   oc rollout status deployment/alertmanager -n cortex-central
+   ```
+
+3. Send a test alert and confirm it reaches Slack:
+
+   ```sh
+   oc -n cortex-central port-forward svc/alertmanager 9093:9093 &
+   amtool alert add --alertmanager.url=http://localhost:9093 \
+     'alertname="ManualTest"' 'severity="warning"' \
+     --annotation=summary="manual test of alert delivery"
+   ```
+
+   Look for the message in the Slack channel the webhook posts to, within a couple of minutes
+   (`group_wait: 30s` in the route). Resolve it in the Alertmanager UI
+   (`http://localhost:9093`, "Silence" or wait for it to expire) to see the `send_resolved: true`
+   follow-up message.
+
+To rotate the webhook URL, repeat step 1 with `oc create secret ... --dry-run=client -o yaml | oc
+apply -f -` instead of a plain `create`, then step 2.
+
+### Owner
+
+The owner of the events ClickHouse server is whoever reads the Slack channel that the
+`alertmanager-slack` webhook posts to. This file does not name a person, since the repo is public
+(context-guru#1854 item 9) -- see the Secret above for where that channel is set.
+
 ## Backups (context-guru#1854 item 4)
 
 `events-clickhouse-data` is the only thing here with no copy anywhere else, so it is the only
@@ -385,6 +433,49 @@ The last command must print `Retain`. No new `StorageClass`, no PVC recreation, 
 PV's `persistentVolumeReclaimPolicy` is mutable in place even though the `StorageClass` field that
 set it originally is not. Re-run after any future recreation of this PVC (a fresh PV from the same
 `StorageClass` starts at `Delete` again).
+
+## Restart and upgrade (context-guru#1854 item 9)
+
+`events-clickhouse` is a Deployment with `strategy: Recreate` (`clickhouse/deployment.yaml`): the
+old pod stops fully before the new one starts, so there is never a "two pods, one PVC" conflict.
+This section is for a manual restart (e.g. after a config change that needs a restart but does
+not change the ConfigMap hash) or an image-tag upgrade. For a schema upgrade, see "Bumping the
+pinned ref" above; for a disaster restore, see "Restoring from a snapshot" above -- this section
+does not repeat either.
+
+### Restart
+
+1. `oc rollout restart deployment/events-clickhouse -n cortex-central`
+2. `oc rollout status deployment/events-clickhouse -n cortex-central` -- wait for it to report
+   the rollout is complete.
+3. Check the pod is healthy:
+   - `oc get pods -n cortex-central -l app.kubernetes.io/name=events-clickhouse` -- must show
+     `1/1 Running`.
+   - `oc -n cortex-central exec deployment/events-clickhouse -- clickhouse-client --password
+     <value in ~/.config/cortex-central/events-default-password> --query 'SELECT 1'` -- must
+     print `1` (loopback, as `default`; see "Creating or rotating a ClickHouse account later").
+   - Prometheus target `events-clickhouse` is `up` (`oc -n cortex-central port-forward
+     svc/prometheus 9090`, then check Status > Targets).
+
+A restart drops events only for the seconds the pod is down to a new container: the events
+collector's `sending_queue` is disk-backed (`otel-collector/pvc.yaml`,
+`otel-collector/deployment.yaml`'s own comment, `max_elapsed_time: 3600s`), so it queues batches
+to its own PVC while ClickHouse is unreachable and sends them once it is back, instead of dropping
+them. This only holds if the outage stays under that 3600s ceiling.
+
+### Upgrade
+
+1. Take a snapshot first, instead of waiting for the next 03:00 run (see "Backups", above, for
+   what this retains): `oc create job --from=cronjob/events-clickhouse-backup
+   events-clickhouse-backup-manual-$(date -u +%Y%m%d-%H%M%S) -n cortex-central`, then `oc get
+   volumesnapshot -l app.kubernetes.io/name=events-clickhouse-backup` to confirm the new one
+   appears.
+2. Change the image tag in `clickhouse/deployment.yaml` (both the init container and the
+   `clickhouse` container use the same tag) and open a PR, reviewed like any other change here.
+3. Apply it (`oc apply -k deploy/central/overlays/openshift --server-side` -- dry-run first per
+   "Bumping the pinned ref", above) and run the same three checks as "Restart", above.
+4. If the new version needs a schema change, that is a separate step -- see "Bumping the pinned
+   ref" and `upgrade-sql.sh`; an image bump alone does not run any DDL.
 
 ## Not built yet
 

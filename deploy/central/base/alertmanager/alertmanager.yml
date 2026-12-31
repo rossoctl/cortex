@@ -1,9 +1,10 @@
 # Alertmanager for the central metrics stack.
 #
-# Every alert goes to one receiver. A receiver with no delivery method only keeps the alert in
-# Alertmanager's own list (http://127.0.0.1:9093). To get a message, add a webhook, e-mail or Slack
-# block to the receiver below. The URL or the address is the operator's; this file ships none.
-
+# Every alert goes to one receiver, posted to Slack (context-guru#1854 item 9). The webhook URL is
+# never in this file: slack_configs reads it from api_url_file, a path to a Secret-mounted file
+# (deployment.yaml's "slack-webhook" volume, Optional, so a deploy with no Secret yet still starts;
+# see components/events/README.md, "Alert delivery"). Until the Secret exists, Alertmanager starts
+# normally and only logs a failed-notify error when it tries to send.
 route:
   receiver: default
   group_by: [alertname, proxy]
@@ -18,9 +19,13 @@ route:
 
 receivers:
   - name: default
-    # webhook_configs:
-    #   - url: https://example.invalid/hook     # replace; keep it private
-    #     send_resolved: true
+    slack_configs:
+      - api_url_file: /etc/alertmanager-secrets/webhook-url
+        send_resolved: true
+        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
+        text: >-
+          {{ range .Alerts }}{{ .Annotations.summary }}{{ if .Annotations.description }} -- {{ .Annotations.description }}{{ end }}
+          {{ end }}
 
 inhibit_rules:
   # If the collector is down, the "machine silent" and "export failures" alerts are only symptoms.

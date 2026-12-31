@@ -9,9 +9,9 @@
 #
 # Checks, in order: the Prometheus rules parse; the rule and dashboard-query unit tests pass; the
 # collector config is valid (both the metrics collector and, when present, components/events/'s
-# own collector config); the committed dashboards match gen_dashboards.py; the generator's own
-# tests pass; the OpenShift overlay renders and every object passes kubeconform; (events only)
-# the remote base's `?ref=` is a release tag, not a SHA.
+# own collector config); the Alertmanager config is valid; the committed dashboards match
+# gen_dashboards.py; the generator's own tests pass; the OpenShift overlay renders and every
+# object passes kubeconform; (events only) the remote base's `?ref=` is a release tag, not a SHA.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -20,6 +20,7 @@ events="$here/components/events"
 overlay="$here/overlays/openshift"
 
 PROM_IMAGE="${PROM_IMAGE:-docker.io/prom/prometheus:v3.16.0}"
+ALERTMANAGER_IMAGE="${ALERTMANAGER_IMAGE:-docker.io/prom/alertmanager:v0.28.1}"
 OTELCOL_IMAGE="${OTELCOL_IMAGE:-docker.io/otel/opentelemetry-collector-contrib:0.165.0}"
 KUBECONFORM_IMAGE="${KUBECONFORM_IMAGE:-ghcr.io/yannh/kubeconform:v0.6.7}"
 KUSTOMIZE_IMAGE="${KUSTOMIZE_IMAGE:-registry.k8s.io/kustomize/kustomize:v5.6.0}"
@@ -38,6 +39,12 @@ $run run --rm -v "$base/prometheus:/p:ro" --entrypoint promtool "$PROM_IMAGE" \
 step "promtool test rules"
 $run run --rm -v "$base/prometheus:/p:ro" -w /p/tests --entrypoint promtool "$PROM_IMAGE" \
   test rules alerts_test.yml dashboards_test.yml
+
+step "amtool check-config"
+# slack_configs' api_url_file is read lazily, at send time, not at parse time (context-guru#1854
+# item 9), so check-config passes with no file mounted -- this only validates the YAML shape.
+$run run --rm -v "$base/alertmanager:/a:ro" --entrypoint amtool "$ALERTMANAGER_IMAGE" \
+  check-config /a/alertmanager.yml
 
 step "otelcol-contrib validate"
 # The token file is read by the context-guru bearertokenauth extension; validate gets a placeholder.
