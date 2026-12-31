@@ -1,11 +1,22 @@
-# Data source for the central Prometheus. The uid is pinned because the dashboards name it; change it
-# here and every panel loses its data. The uid differs from the hosted box's `cg-prom` on purpose, so
-# the two can live in one Grafana without colliding.
+# Data sources for the central Prometheus and Alertmanager. Each uid is pinned: the Prometheus one
+# because the dashboards name it, change it here and every panel loses its data; the Alertmanager
+# one so a future rename does not silently repoint Grafana > Alerting at nothing. Both differ from
+# the hosted box's own uids (`cg-prom`) on purpose, so the two can live in one Grafana without
+# colliding.
 #
-# timeInterval sets the floor for $__rate_interval, used by this datasource's rate() and
+# timeInterval sets the floor for $__rate_interval, used by central-prometheus's rate() and
 # histogram_quantile() panels -- Cortex's own and context-guru's (receiver port 4319), which both write to
 # this Prometheus. Do not lower it below Cortex's metrics_push.interval default (60s,
 # core/config/accounting.go): a smaller floor leaves rate() windows with too few samples.
+#
+# central-alertmanager (context-guru#1854 item 9) lets Grafana > Alerting show this Alertmanager's
+# alert groups and silences, behind the Grafana login -- the only access to Alertmanager's UI,
+# since Alertmanager itself has no login and is not Routed (deploy/central/overlays/openshift's
+# NetworkPolicy already allows grafana -> alertmanager:9093: both are same-namespace pods, and
+# allow-same-namespace's podSelector: {} covers every pod, not just the router). implementation:
+# prometheus is the plain Alertmanager API flavor (not cortex or mimir). handleGrafanaManagedAlerts
+# is false because this stack has no Grafana-managed alert rules to forward here -- every alert
+# here comes from alerts.yml through the collector, not from Grafana's own alert engine.
 
 apiVersion: 1
 
@@ -18,3 +29,12 @@ datasources:
     isDefault: true
     jsonData:
       timeInterval: 60s
+
+  - name: central-alertmanager
+    uid: central-alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

@@ -1,10 +1,19 @@
 # Alertmanager for the central metrics stack.
 #
-# Every alert goes to one receiver, posted to Slack (context-guru#1854 item 9). The webhook URL is
-# never in this file: slack_configs reads it from api_url_file, a path to a Secret-mounted file
-# (deployment.yaml's "slack-webhook" volume, Optional, so a deploy with no Secret yet still starts;
-# see components/events/README.md, "Alert delivery"). Until the Secret exists, Alertmanager starts
-# normally and only logs a failed-notify error when it tries to send.
+# Every alert goes to one receiver, posted to a Slack Workflow webhook (context-guru#1854 item 9).
+# The webhook URL is never in this file: webhook_configs reads it from url_file, a path to a
+# Secret-mounted file (deployment.yaml's "slack-webhook" volume, Optional, so a deploy with no
+# Secret yet still starts; see components/events/README.md, "Alert delivery"). Until the Secret
+# exists, Alertmanager starts normally and only logs a failed-notify error when it tries to send.
+#
+# webhook_configs, not slack_configs: the org Slack does not allow installing a Slack app, so the
+# webhook is a Slack Workflow Builder "From a webhook" trigger, not a classic incoming webhook.
+# A Workflow trigger wants Alertmanager's own JSON payload (this is what webhook_configs sends),
+# not the Slack-formatted payload slack_configs builds. The Workflow reads two Text variables out
+# of that payload, "status" and "externalURL" (both top-level fields in Alertmanager's webhook
+# payload, verified against this image), and posts them into a fixed message template that also
+# carries a hard-coded Grafana link (components/events/README.md, "Alert delivery").
+
 route:
   receiver: default
   group_by: [alertname, proxy]
@@ -19,13 +28,9 @@ route:
 
 receivers:
   - name: default
-    slack_configs:
-      - api_url_file: /etc/alertmanager-secrets/webhook-url
+    webhook_configs:
+      - url_file: /etc/alertmanager-secrets/webhook-url
         send_resolved: true
-        title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
-        text: >-
-          {{ range .Alerts }}{{ .Annotations.summary }}{{ if .Annotations.description }} -- {{ .Annotations.description }}{{ end }}
-          {{ end }}
 
 inhibit_rules:
   # If the collector is down, the "machine silent" and "export failures" alerts are only symptoms.
