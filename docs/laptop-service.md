@@ -187,13 +187,21 @@ with its fix, the rest still run, and the end lists what was left behind.
 Run `cortex uninstall` in a terminal of your own, not through an agent. Uninstall stops
 Cortex's proxy, so an agent whose requests go through it would lose its connection
 partway through the command, before it could tell you what was removed. So uninstall
-removes nothing, exits 1 and prints the command to run in a terminal when Claude Code,
-Codex or OpenCode runs it, each known by a variable it sets for the commands it runs, or
-when `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` or `https_proxy` names Cortex's proxy, as
-it does for every program started with `cortex exec`, Bob Shell and Pi among them. That
-is the `listener.forward_proxy_addr` in `~/.cortex/config.yaml`, or the default
-`127.0.0.1:47600`, under any loopback name. In a shell where you set one of those
-variables yourself, `unset` it first.
+removes nothing, exits 1 and prints the command to run in a terminal when it finds any
+of these:
+
+- **A variable an agent sets for the commands it runs**: `CLAUDECODE` (Claude Code),
+  `CODEX_THREAD_ID`, `CODEX_SESSION_ID` or `CODEX_TOOL_CALL_ID` (Codex),
+  `OPENCODE_SESSION_ID` (OpenCode), or `BOBSHELL_CLI` (Bob Shell, which sets it only
+  for a command you type after its `!`).
+- **`VSCODE_CRASH_REPORTER_PROCESS_TYPE=extensionHost`**: an editor built on VS Code
+  runs the command from an extension, as IBM Bob's agent runs every command. The
+  editor's own terminals do not have it, so uninstall runs there.
+- **`HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` or `https_proxy` naming Cortex's
+  proxy**, as it does for every program started with `cortex exec`, Bob Shell's agent
+  and Pi among them. That is the `listener.forward_proxy_addr` in
+  `~/.cortex/config.yaml`, or the default `127.0.0.1:47600`, under any loopback name.
+  In a shell where you set one of those variables yourself, `unset` it first.
 
 `--purge` also deletes `~/.cortex`: config, CA, logs, cost history, session history,
 the viewer's UI settings. It goes last, and only when every removal before it worked: after a failed

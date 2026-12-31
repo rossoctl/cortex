@@ -52,6 +52,7 @@ func newUninstallScene(t *testing.T) setupScene {
 // from codexTurnEnv and execProxyVars, so a name dropped from those fails a test here.
 func uninstallRunByEnv() []string {
 	return []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "OPENCODE_SESSION_ID",
+		"BOBSHELL_CLI", "VSCODE_CRASH_REPORTER_PROCESS_TYPE", "__CFBundleIdentifier",
 		"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
 }
 
@@ -2467,29 +2468,66 @@ func TestUninstallLeavesACodexOffCortexAloneWhenEveryKeyChanged(t *testing.T) {
 // knows, it removes nothing, asks nothing and prints no checklist, and names the command
 // to run from a terminal, with the --purge it was given but not --yes.
 func TestUninstallRefusesWhenAnAgentRunsIt(t *testing.T) {
-	for _, c := range []struct{ env, agent string }{
-		{"CLAUDECODE", "Claude Code"},
-		{"CODEX_THREAD_ID", "Codex"},
-		{"CODEX_SESSION_ID", "Codex"},
-		{"CODEX_TOOL_CALL_ID", "Codex"},
-		{"OPENCODE_SESSION_ID", "OpenCode"},
+	agent := func(name string) string {
+		return "cortex: Nothing was removed.\n" +
+			"  " + name + " itself is running this command, and uninstalling stops Cortex's proxy,\n" +
+			"  so " + name + " loses its connection if its requests go through Cortex.\n" +
+			"  To finish, run this in a terminal outside " + name + ":\n" +
+			"    cortex uninstall --purge\n"
+	}
+	// An editor's own terminal lacks its variable, so the message sends you there.
+	editor := func(start, name string) string {
+		return "cortex: Nothing was removed.\n" +
+			"  " + start + " itself is running this command, and uninstalling stops Cortex's proxy,\n" +
+			"  which " + name + " may send its requests through.\n" +
+			"  To finish, run this in a terminal, which can be one in " + name + ":\n" +
+			"    cortex uninstall --purge\n"
+	}
+	const extHost = "VSCODE_CRASH_REPORTER_PROCESS_TYPE"
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"CLAUDECODE", map[string]string{"CLAUDECODE": "1"}, agent("Claude Code")},
+		{"CODEX_THREAD_ID", map[string]string{"CODEX_THREAD_ID": "1"}, agent("Codex")},
+		{"CODEX_SESSION_ID", map[string]string{"CODEX_SESSION_ID": "1"}, agent("Codex")},
+		{"CODEX_TOOL_CALL_ID", map[string]string{"CODEX_TOOL_CALL_ID": "1"}, agent("Codex")},
+		{"OPENCODE_SESSION_ID", map[string]string{"OPENCODE_SESSION_ID": "1"}, agent("OpenCode")},
+		{"BOBSHELL_CLI", map[string]string{"BOBSHELL_CLI": "1"}, agent("Bob Shell")},
+		{"IBM Bob's agent", map[string]string{extHost: "extensionHost", "__CFBundleIdentifier": "com.ibm.software.bob"}, editor("IBM Bob", "IBM Bob")},
+		{"another editor's extension", map[string]string{extHost: "extensionHost", "__CFBundleIdentifier": "com.microsoft.VSCode"}, editor("Your editor", "your editor")},
+		{"an editor's extension off macOS", map[string]string{extHost: "extensionHost"}, editor("Your editor", "your editor")},
+		// Claude Code's extension runs it inside the editor: the agent is named, not the editor.
+		{"Claude Code in an editor", map[string]string{"CLAUDECODE": "1", extHost: "extensionHost"}, agent("Claude Code")},
 	} {
-		t.Run(c.env, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			sc := newUninstallScene(t)
 			sc.setUp(t, "--claude-code")
 			before := homeFiles(t, sc.home)
-			t.Setenv(c.env, "1")
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
 			code, out := sc.uninstall(t, "--yes", "--purge")
-			want := "cortex: Nothing was removed.\n" +
-				"  " + c.agent + " itself is running this command, and uninstalling stops Cortex's proxy,\n" +
-				"  so " + c.agent + " loses its connection if its requests go through Cortex.\n" +
-				"  To finish, run this in a terminal outside " + c.agent + ":\n" +
-				"    cortex uninstall --purge\n"
-			if code != 1 || out != want {
-				t.Errorf("exit %d, output:\n%s\nwant exit 1, output:\n%s", code, out, want)
+			if code != 1 || out != c.want {
+				t.Errorf("exit %d, output:\n%s\nwant exit 1, output:\n%s", code, out, c.want)
 			}
 			uninstallChangedNothing(t, sc, before)
 		})
+	}
+}
+
+// A terminal in an editor has the editor's bundle id but not the extension host's
+// variable, which the editor removes from its terminals, nor any other process type's.
+// You typing uninstall there is not an agent running it, so it goes ahead.
+func TestUninstallGoesAheadInAnEditorsTerminal(t *testing.T) {
+	sc := newUninstallScene(t)
+	sc.setUp(t)
+	t.Setenv("__CFBundleIdentifier", "com.ibm.software.bob")
+	t.Setenv("TERM_PROGRAM", "vscode")
+	t.Setenv("VSCODE_CRASH_REPORTER_PROCESS_TYPE", "ptyHost") // the terminal host's own, should one leak
+	if code, out := sc.uninstall(t, "--yes"); code != 0 || !strings.Contains(out, "Uninstalled.") {
+		t.Errorf("exit %d, want 0 and Uninstalled.:\n%s", code, out)
 	}
 }
 

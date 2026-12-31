@@ -36,9 +36,10 @@ stays when a setting still points into it afterwards — one left in place, or o
 restored to a value of your own under there — because deleting it would leave that
 tool trusting a file that is gone.
 
-Run it in a terminal of your own. Run by Claude Code, Codex or OpenCode, or with a
-proxy variable naming Cortex's proxy, as under cortex exec, it removes nothing: it would
-stop the proxy that program sends its requests through. It names the command to run.
+Run it in a terminal of your own. Run by an agent (Claude Code, Codex, OpenCode, Bob
+Shell, or an editor's extension such as IBM Bob's), or with a proxy variable naming
+Cortex's proxy, as under cortex exec, it removes nothing: it would stop the proxy that
+program sends its requests through. It names the command to run.
 
   --yes, -y   do not ask; needed when there is no terminal
   --purge     delete ~/.cortex too: config, CA, logs, usage and session history
@@ -185,37 +186,61 @@ func parseUninstallFlags(args []string, stderr io.Writer) (uninstallOptions, err
 	return o, nil
 }
 
+// uninstallRunner is what runs this uninstall, from uninstallRunBy.
+type uninstallRunner struct {
+	agent    string   // the agent's name, as it reads mid-sentence; "" when only vars say so
+	inEditor bool     // agent is an editor, whose own terminals do not have its variable
+	vars     []string // the proxy variables naming Cortex's proxy, when agent is ""
+}
+
+func (r uninstallRunner) found() bool { return r.agent != "" || len(r.vars) > 0 }
+
 // uninstallRunBy says what runs this uninstall when uninstall would cut it off. Uninstall
 // stops Cortex's proxy, so a program whose requests go through it loses its connection
-// partway through, before it can see what uninstall did. agent is the agent's name when
-// a variable that agent sets for the commands it runs is set, whether or not Cortex
-// routes it. Otherwise vars are the proxy variables naming Cortex's proxy, which the
-// commands of every program started with cortex exec inherit, as Bob Shell's and Pi's do.
+// partway through, before it can see what uninstall did.
 //
-// Cortex's proxy is the forward proxy the config at cfgPath names, and also the default
-// address, which the proxy serves when no config loads and which a proxy started before
-// the config moved it still has. Each is compared by host and port, with the loopback
-// spellings as one host (sameProxy): the port can be anything a user set.
-func uninstallRunBy(cfgPath string) (agent string, vars []string) {
+// An agent is known by a variable it sets for the commands it runs, whether or not
+// Cortex routes it. Bob Shell sets BOBSHELL_CLI only for the commands typed after its
+// "!", not for those its agent runs, which the proxy check below finds. Every editor
+// built on VS Code sets VSCODE_CRASH_REPORTER_PROCESS_TYPE=extensionHost, on every
+// platform, for the process that runs its extensions, and so for each command an
+// extension runs, as IBM Bob's agent runs every command. The editor's own terminals do
+// not have it. Which editor it is shows only on macOS, in __CFBundleIdentifier.
+//
+// With no agent's variable, vars are the proxy variables naming Cortex's proxy, which
+// the commands of every program started with cortex exec inherit, as Bob Shell's and
+// Pi's do. Cortex's proxy is the forward proxy the config at cfgPath names, and also the
+// default address, which the proxy serves when no config loads and which a proxy started
+// before the config moved it still has. Each is compared by host and port, with the
+// loopback spellings as one host (sameProxy): the port can be anything a user set.
+func uninstallRunBy(cfgPath string) uninstallRunner {
 	switch {
 	case os.Getenv("CLAUDECODE") != "":
-		return "Claude Code", nil
+		return uninstallRunner{agent: "Claude Code"}
 	case codexRunsThis():
-		return "Codex", nil
+		return uninstallRunner{agent: "Codex"}
 	case openCodeRunsThis():
-		return "OpenCode", nil
+		return uninstallRunner{agent: "OpenCode"}
+	case os.Getenv("BOBSHELL_CLI") != "":
+		return uninstallRunner{agent: "Bob Shell"}
+	case os.Getenv("VSCODE_CRASH_REPORTER_PROCESS_TYPE") == "extensionHost":
+		if os.Getenv("__CFBundleIdentifier") == "com.ibm.software.bob" {
+			return uninstallRunner{agent: "IBM Bob", inEditor: true}
+		}
+		return uninstallRunner{agent: "your editor", inEditor: true}
 	}
 	cortexProxies := []string{"http://" + defaultForwardAddr}
 	if w, _, err := wantedFromConfig(cfgPath); err == nil && w[envProxy] != "" {
 		cortexProxies = append(cortexProxies, w[envProxy])
 	}
+	var r uninstallRunner
 	for _, k := range execProxyVars {
 		v := os.Getenv(k)
 		if slices.ContainsFunc(cortexProxies, func(p string) bool { return sameProxy(v, p) }) {
-			vars = append(vars, k)
+			r.vars = append(r.vars, k)
 		}
 	}
-	return "", vars
+	return r
 }
 
 // refuseUninstallFromInside refuses, before anything but the config is read and before
@@ -223,31 +248,48 @@ func uninstallRunBy(cfgPath string) (agent string, vars []string) {
 // and names the command to run from a terminal instead. There is no flag to go ahead: the
 // run would stop the proxy midway.
 func refuseUninstallFromInside(opts uninstallOptions, cfgPath string, stderr io.Writer) bool {
-	agent, vars := uninstallRunBy(cfgPath)
-	if agent == "" && len(vars) == 0 {
+	r := uninstallRunBy(cfgPath)
+	if !r.found() {
 		return false
 	}
 	cmd := "cortex uninstall"
 	if opts.purge {
 		cmd += " --purge"
 	}
-	if agent != "" {
+	switch {
+	case r.inEditor:
+		// An editor re-reads its proxy setting, which uninstall removes first, so only a
+		// request open as the proxy stops is lost: "may", not "loses its connection".
+		_, _ = fmt.Fprintf(stderr, "cortex: Nothing was removed.\n"+
+			"  %[1]s itself is running this command, and uninstalling stops Cortex's proxy,\n"+
+			"  which %[2]s may send its requests through.\n"+
+			"  To finish, run this in a terminal, which can be one in %[2]s:\n"+
+			"    %[3]s\n", upperFirst(r.agent), r.agent, cmd)
+	case r.agent != "":
 		_, _ = fmt.Fprintf(stderr, "cortex: Nothing was removed.\n"+
 			"  %[1]s itself is running this command, and uninstalling stops Cortex's proxy,\n"+
 			"  so %[1]s loses its connection if its requests go through Cortex.\n"+
 			"  To finish, run this in a terminal outside %[1]s:\n"+
-			"    %[2]s\n", agent, cmd)
-		return true
+			"    %[2]s\n", r.agent, cmd)
+	default:
+		_, _ = fmt.Fprintf(stderr, "cortex: Nothing was removed.\n"+
+			"  This command runs with %[1]s=%[2]s, which is Cortex's proxy,\n"+
+			"  so a program that sends its requests through Cortex runs it, such as Bob Shell or Pi\n"+
+			"  started with cortex exec, and uninstalling stops that proxy.\n"+
+			"  To finish, run this in a terminal outside that program:\n"+
+			"    %[3]s\n"+
+			"  If you set %[1]s in this shell yourself, run this first: unset %[4]s\n",
+			r.vars[0], os.Getenv(r.vars[0]), cmd, strings.Join(r.vars, " "))
 	}
-	_, _ = fmt.Fprintf(stderr, "cortex: Nothing was removed.\n"+
-		"  This command runs with %[1]s=%[2]s, which is Cortex's proxy,\n"+
-		"  so a program that sends its requests through Cortex runs it, such as Bob Shell or Pi\n"+
-		"  started with cortex exec, and uninstalling stops that proxy.\n"+
-		"  To finish, run this in a terminal outside that program:\n"+
-		"    %[3]s\n"+
-		"  If you set %[1]s in this shell yourself, run this first: unset %[4]s\n",
-		vars[0], os.Getenv(vars[0]), cmd, strings.Join(vars, " "))
 	return true
+}
+
+// upperFirst is s with its first letter upper case, for a name that starts a sentence.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // runUninstall plans every removal from what is on disk, asks once, then runs
