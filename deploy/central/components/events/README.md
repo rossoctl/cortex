@@ -350,8 +350,8 @@ send until the Secret is there.
      --annotation=summary="manual test of alert delivery"
    ```
 
-   Look for the message in the Slack channel the webhook posts to, within a couple of minutes
-   (`group_wait: 30s` in the route). Resolve it in the Alertmanager UI
+   Look for the message in the Slack channel the webhook posts to, within 1 minute
+   (`group_wait: 30s`). Resolve it in the Alertmanager UI
    (`http://localhost:9093`, "Silence" or wait for it to expire) to see the `send_resolved: true`
    follow-up message.
 
@@ -451,25 +451,28 @@ does not repeat either.
 3. Check the pod is healthy:
    - `oc get pods -n cortex-central -l app.kubernetes.io/name=events-clickhouse` -- must show
      `1/1 Running`.
-   - `oc -n cortex-central exec deployment/events-clickhouse -- clickhouse-client --password
-     <value in ~/.config/cortex-central/events-default-password> --query 'SELECT 1'` -- must
-     print `1` (loopback, as `default`; see "Creating or rotating a ClickHouse account later").
+   - `oc -n cortex-central exec deployment/events-clickhouse -c clickhouse -- sh -c
+     'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query
+     "SELECT 1"'` -- must print `1` (loopback, as `default`, using the env vars already set on
+     the container; see "Creating or rotating a ClickHouse account later"). Reading the
+     password from `$CLICKHOUSE_PASSWORD` inside the container, instead of passing it on the
+     `oc exec` command line, keeps it out of shell history and `ps`.
    - Prometheus target `events-clickhouse` is `up` (`oc -n cortex-central port-forward
      svc/prometheus 9090`, then check Status > Targets).
 
-A restart drops events only for the seconds the pod is down to a new container: the events
-collector's `sending_queue` is disk-backed (`otel-collector/pvc.yaml`,
-`otel-collector/deployment.yaml`'s own comment, `max_elapsed_time: 3600s`), so it queues batches
-to its own PVC while ClickHouse is unreachable and sends them once it is back, instead of dropping
-them. This only holds if the outage stays under that 3600s ceiling.
+A restart loses no events: the events collector's `sending_queue` is disk-backed
+(`otel-collector/pvc.yaml`, `otel-collector/deployment.yaml`'s own comment,
+`max_elapsed_time: 3600s`). It queues batches on its own PVC while ClickHouse is unreachable and
+sends them once it is back. If ClickHouse stays down longer than that 3600s ceiling, the queued
+events are dropped.
 
 ### Upgrade
 
 1. Take a snapshot first, instead of waiting for the next 03:00 run (see "Backups", above, for
    what this retains): `oc create job --from=cronjob/events-clickhouse-backup
    events-clickhouse-backup-manual-$(date -u +%Y%m%d-%H%M%S) -n cortex-central`, then `oc get
-   volumesnapshot -l app.kubernetes.io/name=events-clickhouse-backup` to confirm the new one
-   appears.
+   volumesnapshot -n cortex-central -l app.kubernetes.io/name=events-clickhouse-backup` to
+   confirm the new one appears.
 2. Change the image tag in `clickhouse/deployment.yaml` (both the init container and the
    `clickhouse` container use the same tag) and open a PR, reviewed like any other change here.
 3. Apply it (`oc apply -k deploy/central/overlays/openshift --server-side` -- dry-run first per
