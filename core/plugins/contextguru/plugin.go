@@ -38,6 +38,7 @@ import (
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/llmclient"
 	"github.com/rossoctl/cortex/core/parse/inference"
+	"github.com/rossoctl/cortex/core/parse/inference/bifrostprovider"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/plugins"
 	"github.com/rossoctl/cortex/core/plugins/internal/cgfingerprint"
@@ -1477,15 +1478,14 @@ func (p *ContextGuru) staticModelFor(pctx *pipeline.Context) cgcomponents.Model 
 
 // dialectFor maps the request path to the bifrost provider the engine parses the body as, and
 // the wire envelope within it: OpenAI's Responses API ("responses") is a different body shape
-// (instructions + input) from Chat Completions, which apply.Opts.API selects.
+// (instructions + input) from Chat Completions, which apply.Opts.API selects. The mapping itself
+// is bifrostprovider.ProviderFor (cortex#2647): core/plugins/inferenceparser needs the same
+// answer, for the same reason (it has no bschemas.ModelProvider of its own either), so it lives
+// in its own package rather than in either plugin -- NOT in core/parse/inference itself, because
+// that package also reaches cmd/agentop and scripts/readme-demo, which must not gain a bifrost
+// dependency (bifrostprovider's own doc comment).
 func dialectFor(path string) (bschemas.ModelProvider, string) {
-	switch {
-	case strings.HasSuffix(path, "/v1/messages"):
-		return bschemas.Anthropic, ""
-	case isResponsesPath(path):
-		return bschemas.OpenAI, "responses"
-	}
-	return bschemas.OpenAI, ""
+	return bifrostprovider.ProviderFor(path)
 }
 
 // actsOn reports whether the plugin acts on pctx: an inference path (gated) and, for the Responses
