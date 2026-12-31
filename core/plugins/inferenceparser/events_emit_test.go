@@ -187,7 +187,7 @@ func TestAccountant_EmitsOneRequestEvent(t *testing.T) {
 	emitter, logger := testEventsEmitter(t)
 	acct := &eventFactsAcct{
 		facts: accounting.RequestFacts{
-			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+			Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5", ModelKey: "claude-sonnet-4-5"},
 			Thread: accountant.Thread{ID: "main"},
 		},
 		result:   accountant.Result{},
@@ -220,6 +220,10 @@ func TestAccountant_EmitsOneRequestEvent(t *testing.T) {
 	}
 	if !hasAttr(rec, "acct.computed") {
 		t.Error("acct.computed is absent, want it present: EventRequestFacts reported computed=true")
+	}
+	// cortex#1913: Meta.ModelKey reaches the event as model.key.
+	if got, ok := stringAttr(rec, "model.key"); !ok || got != "claude-sonnet-4-5" {
+		t.Errorf("model.key = %q, ok=%v, want %q from Meta.ModelKey", got, ok, "claude-sonnet-4-5")
 	}
 
 	// A second settle pass must not emit a second event: accountedKey latches the first pass's
