@@ -95,8 +95,10 @@ type Result struct {
 }
 
 // AllTime, passed as days, disables the recency window: every tool call in every
-// log counts as used. It is the safe direction to err in — a wider window
-// can only ever find MORE tools in use, so it proposes fewer for removal.
+// log counts as used. For one agent it is the safe direction to err in — a wider
+// window can only find MORE of its tools in use, so it proposes fewer of them.
+// Across agents it can add candidates: an agent whose only calls fall outside a
+// narrower window adds none there, and adds its unused tools once they are inside.
 const AllTime = 0
 
 // Scan reads every agent's logs and derives the candidate list. dirs replaces an
@@ -124,8 +126,11 @@ func Scan(dirs map[string]string, days int, keep []string) (*Result, error) {
 			}
 			r.Dirs = d
 		}
+		// One set across the agent's directories: Codex moves a rollout to
+		// archived_sessions, and a fork there still copies its parent's calls.
+		seenIDs := make(map[string]struct{})
 		for _, dir := range r.Dirs {
-			if err := scanDir(a, dir, since, &r); err != nil {
+			if err := scanDir(a, dir, since, seenIDs, &r); err != nil {
 				return nil, err
 			}
 		}
@@ -195,10 +200,9 @@ func Scan(dirs map[string]string, days int, keep []string) (*Result, error) {
 
 // scanDir adds the calls in every log under dir to r. A missing dir is no logs.
 //
-// Calls are deduplicated by their id: a resumed or forked session writes earlier
-// calls again, so counting raw occurrences would inflate heavily-resumed sessions.
-func scanDir(a agent, dir string, since time.Time, r *AgentResult) error {
-	seenIDs := make(map[string]struct{})
+// Calls are deduplicated by their id, in seenIDs: a resumed or forked session writes
+// earlier calls again, so counting raw occurrences would inflate heavily-resumed sessions.
+func scanDir(a agent, dir string, since time.Time, seenIDs map[string]struct{}, r *AgentResult) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// An unreadable subtree should not abort the whole scan.

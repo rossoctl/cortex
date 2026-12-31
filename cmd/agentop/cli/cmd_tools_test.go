@@ -315,6 +315,9 @@ func TestToolsUsageErrors_StayErrors(t *testing.T) {
 		{"mistyped agent", []string{"scan", "--dir", "Codex=/a"}},
 		{"agent's short name", []string{"scan", "--dir", "claude=/a"}},
 		{"agent with an underscore", []string{"scan", "--dir", "claude_code=/a"}},
+		{"space instead of =", []string{"scan", "--dir", "codex", "/a"}},
+		{"agent with no path", []string{"scan", "--dir", "codex"}},
+		{"leftover argument", []string{"scan", "/a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errb bytes.Buffer

@@ -319,11 +319,15 @@ With `--write` it refuses to write when the scan observed no tool calls from any
 because then each tool that it knows would look unused.
 
 `--all` drops the window entirely: every call in every transcript counts as use.
-Widening is the cautious direction — a longer window can only find more tools in
-use, so it proposes fewer for removal — which is why `--days 0` is an error
-rather than a synonym for `--all`: a zero-width window finds nothing used and
-would propose removing every tool in the table. The summary line states which
-mode ran, so a figure is never ambiguous about the window behind it.
+For one agent, widening is the cautious direction — a longer window can only find
+more of its tools in use, so it proposes fewer of them — which is why `--days 0` is
+an error rather than a synonym for `--all`: a zero-width window finds nothing used
+and would propose removing every tool in the table. Across agents, a longer window
+can add candidates: an agent whose only calls are older than the window adds none,
+and once the window reaches a call, it adds its unused tools. If Codex's only call
+is an old `exec_command`, `--all` adds `clock`, `collaboration` and `goals`. The
+summary line states which mode ran, so a figure is never ambiguous about the window
+behind it.
 
 **The offered-set problem.** The scan counts tools that were *called*, not
 tools that were *offered*. This is structural, not a defect: a

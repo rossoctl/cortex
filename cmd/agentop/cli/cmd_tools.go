@@ -122,6 +122,9 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 			// found nothing there, and the agent it meant read its default logs instead,
 			// which --write then turned into a list.
 			return fmt.Errorf("unknown agent %q (want %s)", id, strings.Join(toolscan.AgentIDs(), " or "))
+		case !ok && slices.Contains(toolscan.AgentIDs(), v) && !pathExists(v):
+			// "--dir codex ~/old": the same failure, with a space where "=" belongs.
+			return fmt.Errorf("%s needs a path: --dir %s=PATH", v, v)
 		default:
 			// A bare PATH, or one whose own name holds a "=": Claude Code's directory, as
 			// --dir meant before it named an agent.
@@ -145,6 +148,13 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stdout, portableUsageText(toolsScanUsage))
 			return 0
 		}
+		fmt.Fprint(stderr, portableUsageText(toolsScanUsage))
+		return 2
+	}
+	// scan takes no arguments, so one left over is a flag value that lost its flag:
+	// "--dir codex ~/old" leaves ~/old here, and the scan read the default logs.
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "cortex: unexpected argument %q\n", fs.Arg(0))
 		fmt.Fprint(stderr, portableUsageText(toolsScanUsage))
 		return 2
 	}

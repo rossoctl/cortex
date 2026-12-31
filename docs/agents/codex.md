@@ -167,11 +167,12 @@ request body arrives `Content-Encoding: zstd`, and the response is a real SSE st
 mislabelled `Content-Type: application/json`. Codex's tool calls arrive as
 `custom_tool_call` items whose arguments are **freeform text, not JSON** — its `exec` tool
 is one — so a consumer that parses `ToolCalls[].Arguments` as JSON must tolerate failure
-for this dialect. Codex sends its tool manifest in one of two places. 0.172 and earlier,
-and 0.179.0 against `api.openai.com`, send it as an `additional_tools` input item; 0.177.4
-through a LiteLLM gateway sent it as the request's top-level `tools` array, with `function`
-entries, `namespace` groups of them, and a hosted `web_search` with no name. What decides
-which, besides the version, is not known. The parser reads both.
+for this dialect. Codex sends its tool manifest in one of two places, and the model's
+`use_responses_lite` metadata picks which (see **Tool pruning** below). With it set, the
+manifest is an `additional_tools` input item; 0.172 and earlier, and 0.179.0 against
+`api.openai.com`, sent that. Without it, the manifest is the request's top-level `tools`
+array, with `function` entries, `namespace` groups of them, and a hosted `web_search`
+with no name; 0.177.4 through a LiteLLM gateway sent that. The parser reads both.
 
 **WebSocket, carried and parsed.** Codex prefers a WebSocket to the same `/responses`
 path — one socket for its whole session, with later turns sending only new input rather
@@ -759,4 +760,6 @@ Not tested:
   is modelled from the published schema rather than from captured traffic.
 - **A `function_call` tool call.** Codex's own `exec` tool is a `custom_tool_call`; the
   `function_call` shape is modelled from the documented schema.
-- **Tool pruning**, which is unsupported above rather than merely untested.
+- **Tool pruning.** With the `additional_tools` item it is unsupported, not merely
+  untested (above). With a top-level `tools` array it was checked by replaying 0.177.4's
+  captured request through Cortex, not against a live Codex.

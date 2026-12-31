@@ -91,6 +91,24 @@ func TestCodex_DeduplicatesByCallIDAcrossRollouts(t *testing.T) {
 	}
 }
 
+// The same holds when the fork is archived: sessions/ and archived_sessions/ are one history.
+func TestCodex_DeduplicatesByCallIDAcrossItsDirectories(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	now := time.Now()
+	writeTranscript(t, filepath.Join(home, "sessions"), "rollout-parent.jsonl", rolloutCall(now, "call_1", "goals", "create_goal"))
+	writeTranscript(t, filepath.Join(home, "archived_sessions"), "rollout-fork.jsonl",
+		rolloutCall(now, "call_1", "goals", "create_goal"), // the copy
+		rolloutCall(now, "call_2", "goals", "get_goal"))
+	res, err := Scan(map[string]string{claudeCode.id: t.TempDir()}, 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := codexOf(res); r.CallCounts["goals"] != 2 {
+		t.Errorf("goals counted %d times; want 2 (call_1 once)", r.CallCounts["goals"])
+	}
+}
+
 func TestCodex_WindowsByTimestamp(t *testing.T) {
 	dir := t.TempDir()
 	writeTranscript(t, dir, "rollout-a.jsonl",
