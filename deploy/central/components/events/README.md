@@ -99,6 +99,10 @@ step checks that `?ref=` is a `vX.Y.Z` tag, not a SHA or a branch, and fails CI 
 (context-guru#1887, CX-2; context-guru#1888 shipped in v0.7.28). A future bump must raise
 `?ref=` to a new release tag, never a moving branch or a PR head SHA.
 
+A draft PR may pin a `main` commit SHA on purpose, before the integrator has cut the release tag
+that contains it (context-guru#1914, first done 2026-12-31). `check.sh`'s tag check fails on that
+SHA by design; the PR stays in draft and swaps the SHA for the real tag before it is marked ready.
+
 **History, before CX-2.** This component used to carry its own hand-made copy of the files above,
 first made from `rossoctl/context-guru` commit `eb21433300efcb482f502454ba7d80a1a91589dd`, then
 updated by hand for the `accountant.call` schema (context-guru#1876, #1844 Phase 4, commit
