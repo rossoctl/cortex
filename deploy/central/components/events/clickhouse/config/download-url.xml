@@ -7,9 +7,15 @@
      the `events-download` Route's own URL (clickhouse/route.yaml / download/route.yaml), the
      same literal value the now-deleted grafana/dashboards/events-overview.json hardcoded into
      every "Download this event" link before this PR. kustomization.yaml merges this file into
-     the base's events-clickhouse-config ConfigMap with `behavior: merge`. -->
+     the base's events-clickhouse-config ConfigMap with `behavior: merge`.
+
+     `from_env`, not a literal: ClickHouse substitutes this value from the EVENTS_DOWNLOAD_URL
+     env var of the clickhouse container that reads this config
+     (clickhouse/deployment.yaml), itself set by ../../../overlays/openshift/kustomization.yaml's
+     `replacements` from ../../../overlays/openshift/cluster.env's DOWNLOAD_HOST, the same
+     value the events-download Route gets, so the two never drift apart. -->
 <clickhouse>
     <macros>
-        <events_download_url>https://events-download-cortex-central.apps.epoc001.ete14.res.ibm.com</events_download_url>
+        <events_download_url from_env="EVENTS_DOWNLOAD_URL"/>
     </macros>
 </clickhouse>

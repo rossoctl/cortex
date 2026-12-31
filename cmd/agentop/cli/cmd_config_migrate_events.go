@@ -19,8 +19,9 @@ import (
 // and stays.
 
 // eventsURL is the central collector the built-in config names for events — the
-// same host as metricsPushURL, a different route.
-const eventsURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/events"
+// same host as metricsPushURL, a different route. It comes from
+// core/config.EventsURL (core/config/central.yaml).
+var eventsURL = config.EventsURL
 
 // eventsLines is the comment and the block, unindented, except for
 // hash_key_file which insertEvents appends with the migrated config's own

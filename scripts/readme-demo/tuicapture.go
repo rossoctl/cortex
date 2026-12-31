@@ -13,6 +13,7 @@ package main
 // both exported, so a small synchronous runtime is the whole requirement.
 
 import (
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -35,8 +37,10 @@ import (
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/ledger"
 	"github.com/rossoctl/cortex/core/cost/usage"
+	"github.com/rossoctl/cortex/core/observe/claude"
 	"github.com/rossoctl/cortex/core/pipeline"
 	"github.com/rossoctl/cortex/core/session"
+	"github.com/rossoctl/cortex/core/session/archive"
 	"github.com/rossoctl/cortex/core/sessionapi"
 )
 
@@ -59,6 +63,12 @@ type Turn struct {
 	// only talking to a model.
 	ToolCall string `yaml:"tool_call"`
 	ToolHost string `yaml:"tool_host"`
+	// SavedUSD is what context-guru saved on the turn, as its cost record carries it:
+	// SAVED~ and the spend band's savings read it.
+	SavedUSD float64 `yaml:"saved_usd"`
+	// Repeat makes the turn this many turns in a row, for a session as long as a real
+	// one without a line for each of its turns. Expanded when the script loads.
+	Repeat int `yaml:"repeat"`
 }
 
 // FixtureSession is one Claude Code session's synthetic history.
@@ -67,6 +77,47 @@ type FixtureSession struct {
 	Title string `yaml:"title"`
 	Model string `yaml:"model"`
 	Turns []Turn `yaml:"turns"`
+	// Project is the git repository the session ran in, which the Agents pane splits
+	// an agent's spend by.
+	Project string `yaml:"project"`
+	// NoRecord marks the session as one that asked not to be recorded, as
+	// `cortex exec --no-record` does: the sessions list shows "(not recorded)".
+	NoRecord bool `yaml:"no_record"`
+	// Agent is the coding agent the session ran in: claude-code (the default), bob or
+	// codex. It picks the User-Agent its requests carry, which is how Cortex tells
+	// agents apart, and with it the host they go to.
+	Agent string `yaml:"agent"`
+	// AgoStr moves the session's turns back from now, such as "3h" or "50h", so the
+	// list shows sessions of earlier hours and days and not only of the last minute.
+	AgoStr string        `yaml:"ago"`
+	Ago    time.Duration `yaml:"-"`
+}
+
+// agentProfile is what a coding agent's requests look like on the wire.
+type agentProfile struct {
+	userAgent string
+	// agentType is what the harvest writes as the session's agent. Only Claude Code's
+	// sessions are harvested, so it is empty for the others.
+	agentType  string
+	host, path string
+}
+
+// agentProfiles are the agents a fixture session can run in. The User-Agents are the
+// ones core/model's tests read as each agent.
+var agentProfiles = map[string]agentProfile{
+	"claude-code": {"claude-cli/2.1.323 (external, cli)", "Claude Code", "api.anthropic.com", "/v1/messages"},
+	"bob":         {"bob-shell/2.0.5", "", "api.anthropic.com", "/v1/messages"},
+	"codex":       {"codex_cli_rs/0.172.0 (Mac OS 26.3.0; arm64) xterm-256color", "", "chatgpt.com", "/backend-api/codex/responses"},
+}
+
+// profile is the session's agent's profile.
+func (s FixtureSession) profile() (agentProfile, error) {
+	name := cmp.Or(s.Agent, "claude-code")
+	p, ok := agentProfiles[name]
+	if !ok {
+		return agentProfile{}, fmt.Errorf("session %s: agent %q is not claude-code, bob or codex", s.ID, s.Agent)
+	}
+	return p, nil
 }
 
 // Fixture is every session the demo shows.
@@ -74,6 +125,44 @@ type Fixture struct {
 	Sessions []FixtureSession `yaml:"sessions"`
 	Replay   *Replay          `yaml:"replay"`
 	Pipeline []FixturePlugin  `yaml:"pipeline"`
+	// Available is the plugins this Cortex has but does not run: the Pipeline pane
+	// lists them under its available heading.
+	Available []FixturePlugin `yaml:"available"`
+	// KeepClock leaves the times on the screen as agentop drew them, where Screen
+	// otherwise rewrites them to fixed digits. It needs a replay, which stops the clock,
+	// so the times are the same on every run.
+	KeepClock bool `yaml:"keep_clock"`
+	// Laptop makes the Cortex a laptop install's: its sessions are kept on disk as well, in
+	// the scratch HOME, so the erase dialog says it erases "in memory and on disk", and
+	// agentop is attached to it as this machine's Cortex, so S opens its server picker.
+	Laptop bool `yaml:"laptop"`
+	// Import serves POST /v1/import, for `cortex import`. It needs laptop, as the real route
+	// needs the archive. The importers read only the scratch HOME: see importOption.
+	Import bool `yaml:"import"`
+	// Transcripts are invented sessions in the agents' own transcript files, for an import
+	// to find.
+	Transcripts []Transcript `yaml:"transcripts"`
+}
+
+// agents is how many coding agents the fixture's sessions ran in. The replay is Claude
+// Code's.
+func (f Fixture) agents() int {
+	seen := map[string]bool{}
+	if f.Replay != nil {
+		seen["claude-code"] = true
+	}
+	for _, s := range f.Sessions {
+		if len(s.Turns) > 0 { // a session with no turns sends nothing, so names no agent
+			seen[cmp.Or(s.Agent, "claude-code")] = true
+		}
+	}
+	return len(seen)
+}
+
+// runs reports whether the fixture's pipeline runs the plugin name. With no pipeline,
+// as in the animated demo, every plugin the events name counts as running.
+func (f Fixture) runs(name string) bool {
+	return len(f.Pipeline) == 0 || slices.ContainsFunc(f.Pipeline, func(p FixturePlugin) bool { return p.Name == name })
 }
 
 // Replay is one recorded session, scrubbed to what the timeline reads, replayed into
@@ -83,15 +172,31 @@ type Replay struct {
 	File  string `yaml:"file"`
 	ID    string `yaml:"id"`
 	Title string `yaml:"title"`
+	// Project, when set, is the git repository every replayed event ran in: see
+	// FixtureSession.Project.
+	Project string `yaml:"project"`
+	// NameSubagents writes each subagent's task, from the Agent call that started it,
+	// into the session metadata as Claude Code's harvest does, so a subagent block's
+	// header shows the task and not the bare id.
+	NameSubagents bool `yaml:"name_subagents"`
+	// Invocations adds the plugin runs a laptop install's pipeline records on each model
+	// call (see replayInvocations), so ACTION and PLUGIN show what Cortex did and the
+	// Pipeline pane's EVENTS column counts them. The recording has none.
+	Invocations bool `yaml:"invocations"`
+	// SpreadUsage files the replay's usage at each event's own time, so the Usage pane's
+	// chart has a bar for each stretch of the session. Off, the whole replay's usage is
+	// filed when the capture starts: see NewCapturer.
+	SpreadUsage bool `yaml:"spread_usage"`
 }
 
 // Capturer owns a live-but-synthetic cortex stack plus a TUI model attached to it.
 type Capturer struct {
-	store  *session.Store
-	usage  *usage.Aggregator
-	ledger *ledger.Writer
-	ts     *httptest.Server
-	cancel context.CancelFunc
+	store   *session.Store
+	usage   *usage.Aggregator
+	ledger  *ledger.Writer
+	archive *archive.Archive
+	ts      *httptest.Server
+	cancel  context.CancelFunc
 	// now is the one clock the whole stack reads — see demoAnchor.
 	now func() time.Time
 
@@ -112,6 +217,10 @@ type Capturer struct {
 	// by however long that settle took, and two runs differed. The model's timers run on
 	// real time either way, so its polls still fire.
 	frozen atomic.Bool
+	// keepClock is Fixture.KeepClock.
+	keepClock bool
+	// spreadUsage is Replay.SpreadUsage.
+	spreadUsage bool
 	// inflight holds commands that outlived their deadline. Their goroutines
 	// still carry the model's timer chain, so the channels are kept and read
 	// later rather than discarded — see settle.
@@ -151,6 +260,9 @@ func costPlugins(t Turn) map[string]json.RawMessage {
 		OutputUSD: t.OutputUSD,
 		Tiers:     tierShare(t),
 	}
+	if t.SavedUSD > 0 {
+		ev.Avoided = []event.Saving{{Component: "context-guru", USD: t.SavedUSD}}
+	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		panic(err) // a struct we own; a marshal failure is a programming error
@@ -172,10 +284,22 @@ func WriteTitles(home string, f Fixture) error {
 	}
 	meta := make(map[string]tui.SessionMetadata, len(f.Sessions))
 	for _, s := range f.Sessions {
-		meta[s.ID] = tui.SessionMetadata{Title: s.Title, AgentType: "Claude Code"}
+		prof, err := s.profile()
+		if err != nil {
+			return err
+		}
+		meta[s.ID] = tui.SessionMetadata{Title: s.Title, AgentType: prof.agentType}
 	}
 	if r := f.Replay; r != nil {
-		meta[r.ID] = tui.SessionMetadata{Title: r.Title, AgentType: "Claude Code"}
+		m := tui.SessionMetadata{Title: r.Title, AgentType: "Claude Code"}
+		if r.NameSubagents {
+			subs, err := replaySubagents(r.File)
+			if err != nil {
+				return err
+			}
+			m.Subagents = subs
+		}
+		meta[r.ID] = m
 	}
 	blob, err := json.Marshal(meta)
 	if err != nil {
@@ -219,6 +343,7 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 	offset := time.Until(demoAnchor)
 	c := &Capturer{}
 	c.frozen.Store(f.Replay != nil)
+	c.keepClock = f.KeepClock
 	clock := func() time.Time {
 		if c.frozen.Load() {
 			return demoAnchor.Add(time.Duration(c.shift.Load()))
@@ -234,6 +359,26 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 	c.usage = usage.New(usage.WithClock(clock))
 	c.ledger = ledger
 	c.now = clock
+	var home string
+	if f.Laptop || len(f.Transcripts) > 0 {
+		if home, err = scratchHome(); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	if f.Laptop {
+		// Before anything is recorded, as cortex adds it at startup, so every session is
+		// on disk too.
+		if c.archive, err = openArchive(home); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("session archive: %w", err)
+		}
+		c.store.AddRecorder(c.archive)
+	}
+	if err := writeTranscripts(home, time.Now(), f.Transcripts); err != nil {
+		c.Close()
+		return nil, fmt.Errorf("transcripts: %w", err)
+	}
 	c.cols, c.rows = cols, rows
 	c.perCmd = 400 * time.Millisecond
 
@@ -245,6 +390,11 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 		}
 		c.record(e.session, e.event)
 	}
+	for _, s := range f.Sessions {
+		if s.NoRecord {
+			c.store.MarkNoRecord(s.ID)
+		}
+	}
 	c.shift.Store(0)
 	if f.Replay != nil {
 		if err := c.loadReplay(*f.Replay); err != nil {
@@ -254,11 +404,14 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 		// spend band's spans poll on different cadences, so cost arriving mid-capture
 		// showed LAST 1H above THIS MONTH, as warm's comment describes. Dated now, not
 		// at its own time: a span's first fetch leaves out a cost dated after it.
+		c.spreadUsage = f.Replay.SpreadUsage
 		for i := range c.replay {
 			e := c.replay[i]
 			e.Client = demoClient
 			e.At = c.now()
-			c.usage.Record(c.replayID, &e)
+			if !c.spreadUsage {
+				c.usage.Record(c.replayID, &e)
+			}
 			c.ledger.Record(c.replayID, &e)
 		}
 		// The store dates a session's update by its own clock, so the clock must be at
@@ -271,9 +424,17 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 		return nil, fmt.Errorf("ledger flush: %w", err)
 	}
 
-	opts, err := pipelineOptions(f.Pipeline)
+	opts, err := pipelineOptions(f.Pipeline, f.Available)
 	if err != nil {
 		return nil, fmt.Errorf("fixture pipeline: %w", err)
+	}
+	if c.archive != nil {
+		// A laptop install's API is loopback-only, so its one user may erase and import.
+		opts = append(opts, sessionapi.WithArchive(c.archive), sessionapi.WithClearAllowed(true),
+			sessionapi.WithLoopbackOnly(true))
+	}
+	if f.Import {
+		opts = append(opts, importOption(home))
 	}
 	srv := sessionapi.New(":0", c.store, append([]sessionapi.Option{
 		sessionapi.WithHeartbeatInterval(time.Hour),
@@ -288,10 +449,24 @@ func NewCapturer(f Fixture, cols, rows int, ledgerDir string, start time.Duratio
 	// Settings is agentop's process-wide view state, and keys such as w change it. Reset
 	// it, or a capture starts with the choices of the capture before it in this process.
 	tui.Settings = tui.UserSettings{}
-	c.m = tui.New(ctx, apiclient.New(c.ts.URL), tui.WithClock(c.now), tui.WithoutTitleScroll())
+	topts := []tui.Option{tui.WithClock(c.now), tui.WithoutTitleScroll()}
+	if f.Laptop {
+		// A laptop's cortex observe is attached to this machine's Cortex, and S changes
+		// only that one. The config file is never read or written: no beat applies a choice.
+		topts = append(topts, tui.WithLocalCortex(c.ts.URL, filepath.Join(home, ".cortex", "config.yaml"), c.ts.URL))
+	}
+	c.m = tui.New(ctx, apiclient.New(c.ts.URL), topts...)
 	c.pump(c.m.Init())
 	c.resize()
 
+	// With two agents or more, agentop opens on the Agents pane, above Sessions, and
+	// warm starts from Sessions. Enter on All agents opens or closes its projects, and
+	// Enter on the first of them, All projects, lists every session.
+	if f.agents() > 1 {
+		if err := c.openAllSessions(); err != nil {
+			return nil, err
+		}
+	}
 	c.warm(len(f.Sessions))
 	c.resize()
 	return c, nil
@@ -333,9 +508,20 @@ type pendingEvent struct {
 func (c *Capturer) build(f Fixture) []pendingEvent {
 	var out []pendingEvent
 	now := c.now()
+	// The plugins a response records: litellm-budget-track only where the fixture's
+	// pipeline runs it, or there is no pipeline, so Detail and Pipeline agree.
+	responseRuns := []pipeline.Invocation{
+		{Plugin: "inference-parser", Action: pipeline.ActionObserve, Phase: pipeline.InvocationPhaseResponse},
+	}
+	if f.runs("litellm-budget-track") {
+		responseRuns = append(responseRuns, pipeline.Invocation{Plugin: "litellm-budget-track",
+			Action: pipeline.ActionObserve, Phase: pipeline.InvocationPhaseResponse})
+	}
 	for si, s := range f.Sessions {
+		prof, _ := s.profile() // checked when the script loaded
+		client := pipeline.ParseUserAgent(prof.userAgent)
 		for ti, t := range s.Turns {
-			at := turnTime(now, si, ti, len(s.Turns))
+			at := turnTime(now, si, ti, len(s.Turns)).Add(-s.Ago)
 			reqID := fmt.Sprintf("%s-%03d", s.ID, ti)
 
 			msgs := conversation(s.ID, t.Messages)
@@ -356,8 +542,8 @@ func (c *Capturer) build(f Fixture) []pendingEvent {
 			var turn []pendingEvent
 			turn = append(turn, pendingEvent{s.ID, pipeline.SessionEvent{
 				At: at, Direction: pipeline.Outbound, Phase: pipeline.SessionRequest,
-				RequestID: reqID, Host: "api.anthropic.com",
-				HTTPMethod: "POST", HTTPPath: "/v1/messages",
+				RequestID: reqID, Host: prof.host,
+				HTTPMethod: "POST", HTTPPath: prof.path,
 				Inference: &pipeline.InferenceExtension{
 					Model:            s.Model,
 					AgentRole:        pipeline.AgentRoleMain,
@@ -384,7 +570,7 @@ func (c *Capturer) build(f Fixture) []pendingEvent {
 			turn = append(turn, pendingEvent{s.ID, pipeline.SessionEvent{
 				At: at.Add(2900 * time.Millisecond), Direction: pipeline.Outbound,
 				Phase: pipeline.SessionResponse, RequestID: reqID,
-				Host: "api.anthropic.com", StatusCode: 200, Duration: 2900 * time.Millisecond,
+				Host: prof.host, StatusCode: 200, Duration: 2900 * time.Millisecond,
 				Inference: &pipeline.InferenceExtension{
 					Model:        s.Model,
 					AgentRole:    pipeline.AgentRoleMain,
@@ -406,13 +592,8 @@ func (c *Capturer) build(f Fixture) []pendingEvent {
 					// Reasoning is NOT added: it is already inside Output.
 					TotalTokens: t.Input + t.CacheRead + t.CacheWrite + t.Output,
 				},
-				Plugins: costPlugins(t),
-				Invocations: &pipeline.Invocations{Outbound: []pipeline.Invocation{
-					{Plugin: "inference-parser", Action: pipeline.ActionObserve,
-						Phase: pipeline.InvocationPhaseResponse},
-					{Plugin: "litellm-budget-track", Action: pipeline.ActionObserve,
-						Phase: pipeline.InvocationPhaseResponse},
-				}},
+				Plugins:     costPlugins(t),
+				Invocations: &pipeline.Invocations{Outbound: responseRuns},
 			}})
 			if t.ToolCall != "" {
 				turn = append(turn, pendingEvent{s.ID, pipeline.SessionEvent{
@@ -434,6 +615,10 @@ func (c *Capturer) build(f Fixture) []pendingEvent {
 					MCP: &pipeline.MCPExtension{Method: "tools/call"},
 				}})
 			}
+			for i := range turn {
+				turn[i].event.Project = s.Project
+				turn[i].event.Client = client
+			}
 			out = append(out, turn...)
 		}
 	}
@@ -452,29 +637,116 @@ func turnTime(now time.Time, si, ti, n int) time.Time {
 // loadReplay reads the recorded session and moves it onto the demo clock: its first
 // event lands on demoAnchor, so a beat's At is how far into the recording it is.
 func (c *Capturer) loadReplay(r Replay) error {
-	f, err := os.Open(r.File)
+	v, err := readReplay(r.File)
 	if err != nil {
-		return fmt.Errorf("replay: %w", err)
+		return err
+	}
+	d := demoAnchor.Sub(v.Events[0].At)
+	for i := range v.Events {
+		// In the demo's zone, not the recording's: the Events pane formats a time in its own
+		// zone, and the Timeline in time.Local, which is demoZone.
+		v.Events[i].At = v.Events[i].At.Add(d).In(demoZone)
+		v.Events[i].Seq = 0 // the store numbers what it is given
+		if r.Project != "" {
+			v.Events[i].Project = r.Project
+		}
+		if r.Invocations && v.Events[i].Invocations == nil {
+			v.Events[i].Invocations = replayInvocations(&v.Events[i])
+		}
+	}
+	c.replay, c.replayID = v.Events, r.ID
+	return nil
+}
+
+// readReplay reads a recorded session.
+func readReplay(file string) (pipeline.SessionView, error) {
+	var v pipeline.SessionView
+	f, err := os.Open(file)
+	if err != nil {
+		return v, fmt.Errorf("replay: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	zr, err := gzip.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("replay %s: %w", r.File, err)
+		return v, fmt.Errorf("replay %s: %w", file, err)
 	}
-	var v pipeline.SessionView
 	if err := json.NewDecoder(zr).Decode(&v); err != nil {
-		return fmt.Errorf("replay %s: %w", r.File, err)
+		return v, fmt.Errorf("replay %s: %w", file, err)
 	}
 	if len(v.Events) == 0 {
-		return fmt.Errorf("replay %s: no events", r.File)
+		return v, fmt.Errorf("replay %s: no events", file)
 	}
-	d := demoAnchor.Sub(v.Events[0].At)
-	for i := range v.Events {
-		v.Events[i].At = v.Events[i].At.Add(d)
-		v.Events[i].Seq = 0 // the store numbers what it is given
+	return v, nil
+}
+
+// replayInvocations is what a laptop install's pipeline records on one model call:
+// inference-parser reads every request and response, and context-guru makes an agent
+// turn's request smaller. An agent
+// turn is a request that carries a tool list; a background call, such as the one that
+// names the session, carries none, and context-guru leaves it alone. Nil for traffic
+// that is not a model call, which no plugin acts on.
+func replayInvocations(e *pipeline.SessionEvent) *pipeline.Invocations {
+	if e.Inference == nil {
+		return nil
 	}
-	c.replay, c.replayID = v.Events, r.ID
-	return nil
+	if e.Phase == pipeline.SessionResponse {
+		return &pipeline.Invocations{Outbound: []pipeline.Invocation{
+			{Plugin: "inference-parser", Action: pipeline.ActionObserve, Phase: pipeline.InvocationPhaseResponse},
+		}}
+	}
+	invs := []pipeline.Invocation{
+		{Plugin: "inference-parser", Action: pipeline.ActionObserve, Phase: pipeline.InvocationPhaseRequest},
+	}
+	if e.Inference.ToolCount > 0 {
+		invs = append(invs, pipeline.Invocation{Plugin: "context-guru", Action: pipeline.ActionModify,
+			Phase: pipeline.InvocationPhaseRequest})
+	}
+	return &pipeline.Invocations{Outbound: invs}
+}
+
+// agentIDPattern is how Claude Code's Agent tool result names the subagent it started.
+var agentIDPattern = regexp.MustCompile(`agentId: (a[0-9a-f]{16})\b`)
+
+// replaySubagents names each subagent of a recorded session by the Agent call that
+// started it: the call's description and type, under the id its result names. That is
+// what Claude Code's own meta.json holds and the harvest copies.
+func replaySubagents(file string) (map[string]claude.SubagentInfo, error) {
+	v, err := readReplay(file)
+	if err != nil {
+		return nil, err
+	}
+	type task struct {
+		Description string `json:"description"`
+		Type        string `json:"subagent_type"`
+	}
+	tasks := map[string]task{}
+	for _, e := range v.Events {
+		if e.Inference == nil {
+			continue
+		}
+		for _, call := range e.Inference.ToolCalls {
+			var t task
+			if call.Name == "Agent" && json.Unmarshal([]byte(call.Arguments), &t) == nil && t.Description != "" {
+				tasks[call.ID] = t
+			}
+		}
+	}
+	subs := map[string]claude.SubagentInfo{}
+	for _, e := range v.Events {
+		if e.Inference == nil {
+			continue
+		}
+		for _, res := range e.Inference.ToolResults {
+			t, ok := tasks[res.ToolUseID]
+			if m := agentIDPattern.FindStringSubmatch(res.Content); ok && m != nil {
+				subs[m[1]] = claude.SubagentInfo{AgentType: t.Type, Description: t.Description}
+			}
+		}
+	}
+	if len(subs) == 0 {
+		return nil, fmt.Errorf("replay %s: no Agent call names a subagent", file)
+	}
+	return subs, nil
 }
 
 // advance moves the demo to at into the replay: the clock jumps, and every replayed
@@ -496,6 +768,9 @@ func (c *Capturer) feed(at time.Duration) {
 			e.Client = demoClient
 		}
 		c.store.Append(c.replayID, e) // its cost is already in: see NewCapturer
+		if c.spreadUsage {
+			c.usage.Record(c.replayID, &e) // dated e.At, so the chart spreads it out
+		}
 		c.replay = c.replay[1:]
 	}
 }
@@ -611,6 +886,12 @@ func (c *Capturer) Press(keys ...string) {
 			msg = tea.KeyMsg{Type: tea.KeyUp}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
+		case "left":
+			msg = tea.KeyMsg{Type: tea.KeyLeft}
+		case "right":
+			msg = tea.KeyMsg{Type: tea.KeyRight}
+		case "tab":
+			msg = tea.KeyMsg{Type: tea.KeyTab}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}
@@ -675,6 +956,12 @@ var eventRate = regexp.MustCompile(`\d+\.\d events/sec`)
 
 const canonicalRate = "12.4 events/sec"
 
+// usageAge matches the Usage pane's "updated 2s ago", which agentop measures over real
+// time as well; canonicalUsageAge is the one age it becomes.
+var usageAge = regexp.MustCompile(`updated \d+s ago`)
+
+const canonicalUsageAge = "updated 1s ago"
+
 // barGap is the padding bottomBar puts before the right-aligned status.
 var barGap = regexp.MustCompile(` {3,}`)
 
@@ -722,6 +1009,51 @@ func fixClock(match string) string {
 	return b.String()
 }
 
+// openAllSessions goes from the Agents pane to every agent's sessions: it opens All
+// agents if it is closed, moves the cursor to its All projects row, and presses Enter.
+func (c *Capturer) openAllSessions() error {
+	c.Press("g")
+	row := c.cursorRow()
+	if !strings.Contains(row, allAgentsRow) {
+		return fmt.Errorf("several agents, but agentop did not open on the Agents pane:\n%s", c.plainScreen())
+	}
+	if strings.Contains(row, "▸") {
+		c.Press("enter")
+	}
+	for range 3 {
+		if strings.Contains(c.cursorRow(), "All projects") {
+			c.Press("enter")
+			if !strings.Contains(c.plainScreen(), "SESSION ") {
+				return fmt.Errorf("All projects did not open Sessions:\n%s", c.plainScreen())
+			}
+			return nil
+		}
+		c.Press("down")
+	}
+	return fmt.Errorf("no All projects row under All agents:\n%s", c.plainScreen())
+}
+
+// cursorRow is the line of the screen the table cursor (▌) is on.
+func (c *Capturer) cursorRow() string {
+	for _, line := range strings.Split(c.plainScreen(), "\n") {
+		if strings.Contains(line, "▌") {
+			return line
+		}
+	}
+	return ""
+}
+
+// allAgentsRow is the Agents pane's first row.
+const allAgentsRow = "All agents"
+
+// plainScreen is the current view without its ANSI styling.
+func (c *Capturer) plainScreen() string {
+	return ansiSGR.ReplaceAllString(c.m.View(), "")
+}
+
+// ansiSGR matches the styling escapes lipgloss writes.
+var ansiSGR = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
 // Screen is the current settled view, ANSI included, with the harness's ephemeral
 // endpoint and every clock-dependent figure rewritten so two runs of the generator
 // produce the same bytes.
@@ -732,6 +1064,12 @@ func (c *Capturer) Screen() string {
 		if _, port, err := net.SplitHostPort(host); err == nil {
 			view = strings.ReplaceAll(view, ":"+port, ":"+localSessionPort)
 		}
+	}
+	// The rate and the Usage pane's age move with the real clock, which keeps running
+	// while the demo's is stopped, so they are rewritten even when the times are kept.
+	view = usageAge.ReplaceAllString(view, canonicalUsageAge)
+	if c.keepClock {
+		return fixRate(view)
 	}
 	view = isoTimestamp.ReplaceAllString(view, canonicalISO)
 	view = agePattern.ReplaceAllStringFunc(view, fixAge)
@@ -754,5 +1092,8 @@ func (c *Capturer) Close() {
 	}
 	if c.store != nil {
 		c.store.Close()
+	}
+	if c.archive != nil {
+		_ = c.archive.Close()
 	}
 }

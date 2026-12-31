@@ -383,6 +383,8 @@ type Context struct {
 	// rejection on record is one of those. See MarkResponseDelivered.
 	responseDelivered     bool
 	rejectedAfterDelivery bool
+	// clientGone says the client hung up before the upstream finished the response. See MarkClientGone.
+	clientGone bool
 
 	// currentPlugin, currentPhase, and currentPolicy are framework-owned
 	// fields set by Pipeline.Run / RunResponse around each plugin
@@ -897,6 +899,13 @@ func (c *Context) MarkResponseDelivered() { c.responseDelivered = true }
 
 // ResponseDelivered reports whether the response has already gone downstream.
 func (c *Context) ResponseDelivered() bool { return c.responseDelivered }
+
+// MarkClientGone records that the client hung up before the upstream finished the response.
+// The forward proxy sets it on a stream it relays, before the last frame reaches the plugins.
+func (c *Context) MarkClientGone() { c.clientGone = true }
+
+// ClientGone reports whether the client hung up before the upstream finished the response.
+func (c *Context) ClientGone() bool { return c.clientGone }
 
 // MarkFirstToken stamps FirstTokenAt with the current time on the FIRST call and
 // is a no-op on every call after it: a streamed response is folded frame by frame,

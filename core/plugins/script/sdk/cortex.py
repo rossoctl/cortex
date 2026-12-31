@@ -312,6 +312,9 @@ class Response:
                       agent already has
     streamed          True when the response was relayed as it arrived: read-only
     frames            for a streamed response, each event's data, in order
+    truncated         True when frames stop at Cortex's 10 MB copy limit
+    interrupted       True when the client hung up on a stream the forward proxy
+                      relayed as it arrived, before the upstream finished it
     """
 
     def __init__(self, part):
@@ -321,6 +324,7 @@ class Response:
         self.streamed = bool(part.get("streamed"))
         self.frames = list(part.get("frames") or [])
         self.truncated = bool(part.get("truncated"))
+        self.interrupted = bool(part.get("interrupted"))
 
     def _events(self, body):
         """The response as SSE events, or None when it is not a stream. A stream is
@@ -350,12 +354,19 @@ class Flow:
     the model wrote, and replace_text / set_body act on the response body.
 
     flow.session      the session id, when Cortex resolved one
+    flow.request_id   this request's id, the same in its request and response hooks
+    flow.project      the agent process's repo root ("~/src/repo"), when Cortex knows it
+    flow.pid          the id of the process holding the request's connection, and
+    flow.pid_start    its start time as Cortex records it, so a reused id can be told apart
+    flow.cwd          that process's working directory, as the kernel reports it
     flow.host, .path, .method, .headers
     flow.body         the body as text ("" when it carried none)
     flow.json         the body parsed as JSON, or None; changes to it are sent back
     flow.texts        every prompt text fragment
     flow.latest_text  the newest user message only — what gates should read
     flow.inference    what Cortex's inference parser found (model, tools, ...)
+    flow.main_turn    True when Cortex sees the main agent's turn: not a subagent, a
+                      teammate or a side call such as a title or suggestion
 
     Cortex sends flow.body and flow.inference only when a hook first reads them
     (or flow.json, texts, latest_text, replace_text): on a long conversation each
@@ -367,12 +378,18 @@ class Flow:
         req = msg.get("request") or {}
         self.hook = msg.get("hook")
         self.session = (msg.get("session") or {}).get("id")
+        self.request_id = (msg.get("session") or {}).get("request_id")
+        self.project = (msg.get("session") or {}).get("project")
+        self.pid = (msg.get("session") or {}).get("pid")
+        self.pid_start = (msg.get("session") or {}).get("pid_start")
+        self.cwd = (msg.get("session") or {}).get("cwd")
         self.method = req.get("method")
         self.host = req.get("host")
         self.path = req.get("path")
         self.headers = dict(req.get("headers") or {})
         self.mcp = req.get("mcp")
         self.a2a = req.get("a2a")
+        self.main_turn = bool(req.get("main_turn"))
         self._req = req
         self._more = set(msg.get("more") or ())
         self._body = _UNSET

@@ -1028,6 +1028,16 @@ func WithoutTitleScroll() Option {
 	return func(m *model) { m.noTitleScroll = true }
 }
 
+// WithLocalCortex says the endpoint is this machine's Cortex, started with the config file
+// configPath and serving /reload/status at statsURL, as RunOptions' LocalEndpoint,
+// LocalConfigPath and LocalStatsURL say it. No production caller: the README demo needs it
+// for S to open its server picker, which changes only this machine's Cortex.
+func WithLocalCortex(endpoint, configPath, statsURL string) Option {
+	return func(m *model) {
+		m.localEndpoint, m.localConfigPath, m.localStatsURL = endpoint, configPath, statsURL
+	}
+}
+
 // clock is the instant event timestamps are measured against. See model.now.
 func (m *model) clock() time.Time {
 	if m.now != nil {

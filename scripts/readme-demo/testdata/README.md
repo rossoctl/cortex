@@ -1,8 +1,11 @@
 # Replay fixture
 
-`timeline-replay.json.gz` is the live session in the README animation. It is the
-shape of one real Claude Code session: a main agent that starts five subagents in
-parallel, about 15 minutes long.
+`timeline-replay.json.gz` is the live session in the README animation, and in the
+screens of Using cortex and of the walkthrough. It is the shape of one real Claude Code
+session: a main agent that starts five subagents in parallel, about 15 minutes long.
+The walkthrough names the subagents from the Agent calls' invented descriptions, and
+adds the plugin runs that the recording does not have (`name_subagents` and
+`invocations` in `walkthrough.yaml`).
 
 `scrub.py` made it from that session's events, as the session API returns them:
 

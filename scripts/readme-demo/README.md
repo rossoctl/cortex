@@ -6,18 +6,55 @@ Generates `docs/assets/cortex-demo.svg`, the animated demo on the repo README.
 go run .                    # regenerate the committed asset
 go run . -out /tmp/x.svg    # write somewhere else
 go run . -stills            # regenerate the still screens in docs/assets/agentop/
+                            # and docs/assets/walkthrough/
 go test ./...               # includes the staleness checks
 ```
 
 ## The stills
 
-`stills.yaml` makes the screens of [Using cortex](../../docs/using-cortex.md): one
-still SVG for each beat, named for its label, in `docs/assets/agentop/`. They come from
-the same capture as the demo, with the same fixture. Each beat needs `alt`, the
-image's description. Keys accumulate from beat to beat, as in the demo. Its
-`pipeline:` list gives the Pipeline pane stand-in plugins with real names
-(`fixturepipeline.go`). There is no Usage still: the replay puts its tokens in one
-bucket, so the chart is one bar. The spend breakdown needs a grid of at least 29 rows.
+`stills.yaml` makes the screens of [Using cortex](../../docs/using-cortex.md), and
+`walkthrough.yaml` those of [A walkthrough of Cortex](../../docs/walkthrough.md): one
+still SVG for each beat, named for its label, in `docs/assets/agentop/` and
+`docs/assets/walkthrough/`. They come from the same capture as the demo. Each beat
+needs `alt`, the image's description. Keys accumulate from beat to beat, as in the
+demo. A fixture's `pipeline:` list gives the Pipeline pane stand-in plugins with real
+names (`fixturepipeline.go`), and `available:` the plugins listed under its available
+heading. There is no Usage still: the replay puts its tokens in one bucket, so the
+chart is one bar. The spend breakdown needs a grid of at least 29 rows.
+
+A beat's `marks:` circle text on its screen, for the doc to point at. Each one names
+the text, not a position, so it follows the text when the layout moves, and the run
+fails when the text is not there: `{text: "SAVED~", down: 4}` circles a column
+heading and the four cells under it. `all: true` circles every place the text is,
+`color: green` tells a second kind of thing apart from the red default, and circles
+of one color on rows next to each other become one.
+
+`walkthrough.yaml` also uses these fixture fields:
+
+- On a turn: `saved_usd` is what context-guru saved, and `repeat: N` makes the turn
+  N turns in a row.
+- On a session: `project` is the repository the Agents pane splits its spend by,
+  `no_record: true` marks it as not recorded, `agent` is `claude-code` (the default),
+  `bob` or `codex`, and `ago` moves it back in time, such as `26h`. With two agents
+  or more, agentop opens on the Agents pane, and the capture goes to Sessions first.
+- On the replay: `name_subagents: true` names each subagent block by the task of the
+  Agent call that started it, `invocations: true` adds the plugin runs that a
+  laptop install records on each model call, and `spread_usage: true` files its
+  usage at each event's own time, so the Usage pane has a bar for each stretch of it.
+- `keep_clock: true` keeps the times on the screen as agentop draws them. It needs a
+  replay, which stops the clock.
+- A plugin's `requires` and `requires_any` are the dependencies the Pipeline pane's
+  DEPS column checks, and its `config` is the running config that `/v1/pipeline`
+  serves. The inference-router's `servers` are what the server picker lists.
+- `laptop: true` makes the Cortex a laptop install's: the sessions are kept on disk
+  too, in a session archive in the scratch HOME, and agentop is attached to it as
+  this machine's Cortex, so `S` opens. `import: true` serves `cortex import`, and
+  `transcripts` are invented sessions in Claude Code's and Codex's own transcript
+  files for it to find. The importers read the scratch HOME only.
+- On a beat, `shell` runs a `cortex` command line, such as `cortex cost --window 7d`,
+  against the fixture's Cortex, in place of keys. The still is the command and what
+  it printed, as tall as the output and as wide as its longest line. The command is
+  the real one, so its output in the still changes when the command's does.
 
 ## What it is
 

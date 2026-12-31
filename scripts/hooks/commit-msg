@@ -1,28 +1,102 @@
 #!/usr/bin/env bash
+# commit-msg hook: rewrite AI co-author trailers as Assisted-By trailers.
+#
+# This project records AI help with an `Assisted-By:` trailer. It does not use
+# `Co-authored-by:`, because GitHub counts that as co-authorship. Some agents add
+# a co-author trailer themselves (Claude Code, Cursor, Codex, Copilot, aider).
+# This hook rewrites each one as an `Assisted-By:` line that names the same tool,
+# so that no commit is credited to the wrong tool or to a person.
+#
+#   Co-authored-by: <name> <AI address>  ->  Assisted-By: <name> <AI address>
+#   Co-authored-by: ... <noreply@anthropic.com>
+#                       ->  Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>
+#   Made-with: <tool>                    ->  Assisted-By: <tool>
+#
+# The hook recognizes a trailer by its address, not by its name. A person called
+# Claude keeps their Co-authored-by line. It rewrites only the lines that git
+# itself reads as trailers, so a Co-authored-by line quoted in the body stays
+# text. Every line that the hook does not rewrite stays as it is.
+#
+# The new lines go into the message's trailer block through
+# `git interpret-trailers`, so `Signed-off-by` stays a trailer, and the hook does
+# not add a line that the message already has.
+#
+# To add a tool: add its address to is_ai below, and add a case to
+# scripts/hooks/commit-msg_test.sh.
 set -euo pipefail
 
-COMMIT_MSG_FILE="$1"
-TEMP_FILE=$(mktemp)
+msg="$1"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-# Check if any AI co-author trailers exist before stripping
-HAS_AI_TRAILER=false
-if grep -qi -E '^Co-authored-by:.*(Claude|Cursor|anthropic)' "$COMMIT_MSG_FILE"; then
-  HAS_AI_TRAILER=true
-fi
+# trailers: git interpret-trailers, with the settings that the hook depends on
+# fixed, so that a contributor's own trailer.* config cannot change them.
+# --no-divider: a "---" line in the body is text, not the start of a patch.
+trailers() { git -c trailer.separators=: interpret-trailers --no-divider "$@"; }
 
-# Strip Co-authored-by lines for Claude/Cursor and Made-with lines
-grep -vi -E '^Co-authored-by:.*(Claude|Cursor|anthropic|cursor)' "$COMMIT_MSG_FILE" \
-  | grep -vi '^Made-with:' \
-  > "$TEMP_FILE" || true
+# The trailers that git reads in the message. Only these lines are rewritten.
+trailers --parse "$msg" >"$tmp/trailers"
 
-# Remove trailing blank lines (awk is portable across macOS/Linux unlike sed labels)
-awk '/^[[:space:]]*$/{buf=buf $0 ORS; next} {if(buf) printf "%s",buf; buf=""; print}' "$TEMP_FILE" > "$COMMIT_MSG_FILE"
+awk -v adds="$tmp/adds" '
+  # is_ai: the address (lower case) is one that an AI tool writes in its trailer.
+  function is_ai(a) {
+    return a == "noreply@anthropic.com" ||                                 # Claude Code
+      a == "cursoragent@cursor.com" ||                                     # Cursor
+      a == "noreply@openai.com" ||                                         # Codex
+      a == "copilot@github.com" ||                                         # VS Code git.addAICoAuthor
+      a ~ /^[0-9]+\+copilot(\[bot\])?@users\.noreply\.github\.com$/ ||     # Copilot
+      a == "noreply@aider.chat" ||                                         # aider
+      a == "gemini-code-assist@google.com" ||                              # Gemini CLI
+      a ~ /^[0-9]+\+gemini-code-assist\[bot\]@users\.noreply\.github\.com$/ # Gemini Code Assist
+  }
+  function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+  # value: the text after the first colon, with the spaces around it removed.
+  function value(s) { return trim(substr(s, index(s, ":") + 1)) }
+  # key: a trailer line as "key:value", with the key in lower case, so that a line
+  # of the message can be compared with the line that git printed for it. Spaces
+  # before the key are kept: git reads an indented line as part of the line above,
+  # not as a trailer, and the diff that `git commit -v` appends indents its lines.
+  function key(s,   t) {
+    t = substr(s, 1, index(s, ":") - 1)
+    sub(/[ \t]+$/, "", t)
+    return tolower(t) ":" value(s)
+  }
+  # The trailer block is at the end of the message. So if a line appears n times
+  # and git printed it m times, only the last m copies are trailers, and the
+  # earlier ones are body text. The first pass over the message counts the copies.
+  FILENAME == ARGV[1] { trailer[key($0)]++; next }
+  pass != 2 { k = key($0); if (k in trailer) copies[k]++; next }
+  {
+    low = tolower($0)
+    k = key($0)
+    if (!(k in trailer) || ++seen[k] <= copies[k] - trailer[k]) { print; next }
+    if (low ~ /^co-authored-by:/ && match(low, /<[^>]*>/)) {
+      addr = substr(low, RSTART + 1, RLENGTH - 2)
+      if (is_ai(addr)) {
+        if (addr == "noreply@anthropic.com")
+          print "Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>" > adds
+        else
+          print "Assisted-By: " value($0) > adds
+        next
+      }
+    } else if (low ~ /^made-with:/) {
+      v = value($0)
+      if (v != "") {
+        print "Assisted-By: " v > adds
+        next
+      }
+    }
+    print
+  }
+' "$tmp/trailers" "$msg" pass=2 "$msg" >"$tmp/kept"
 
-# If AI trailers were present, add Assisted-By instead
-if [ "$HAS_AI_TRAILER" = true ]; then
-  # Ensure there's a blank line before the trailer
-  echo "" >> "$COMMIT_MSG_FILE"
-  echo "Assisted-By: Claude (Anthropic AI) <noreply@anthropic.com>" >> "$COMMIT_MSG_FILE"
-fi
+# Nothing to rewrite: leave the message byte for byte as it was.
+[ -s "$tmp/adds" ] || exit 0
 
-rm -f "$TEMP_FILE"
+# Remove the blank lines that a deleted trailer leaves at the end.
+awk '/^[[:space:]]*$/ { buf = buf $0 ORS; next } { printf "%s", buf; buf = ""; print }' "$tmp/kept" >"$msg"
+
+while IFS= read -r line; do
+  trailers --in-place --where end --if-exists addIfDifferent --if-missing add \
+    --trailer "$line" "$msg"
+done <"$tmp/adds"

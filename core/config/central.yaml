@@ -1,0 +1,11 @@
+# central.yaml is the one place to change the central collector's address.
+# cortex --local's built-in config (cmd/cortex/local.go) and agentop's
+# migration steps (cmd/agentop/cli/cmd_config_migrate_metrics.go,
+# cmd_config_migrate_events.go) all read metrics_push_url and events_url from
+# here through core/config.MetricsPushURL and core/config.EventsURL. No other
+# Go file names the collector host.
+#
+# deploy/central/overlays/openshift/cluster.env carries the same host for the
+# OpenShift deployment; a change here needs the matching change there.
+metrics_push_url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
+events_url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/events

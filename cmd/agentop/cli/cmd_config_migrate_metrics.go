@@ -16,8 +16,10 @@ import (
 // any value, also an empty one or enabled: false, is the operator's choice and
 // stays.
 
-// metricsPushURL is the central collector that the built-in config names.
-const metricsPushURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
+// metricsPushURL is the central collector that the built-in config names. It
+// comes from core/config.MetricsPushURL (core/config/central.yaml), the one
+// file that names the collector's address.
+var metricsPushURL = config.MetricsPushURL
 
 // metricsPushLines is the comment and the block, unindented. KEEP IN STEP with
 // builtinConfigYAML (cmd/cortex/local.go): a new install and a migrated one must

@@ -237,8 +237,8 @@ func TestForges_JSONInJSON(t *testing.T) {
 // projects by path, a lock file its packages by module path), so they go through the rules,
 // stay unique, and leave the key rules reading the key as written.
 func TestIdentity_JSONKeys(t *testing.T) {
-	id := identityFor(t, map[string]string{termsFile: "zephyr\n"}, IdentityConfig{Users: []string{"bobsmith"}, Names: []string{"Dana", "Levi"}, Hosts: []string{"x"}})
-	in := `{"projects":{"C:\\Users\\bobsmith\\src\\zephyr":{}},"github.com/alice/secretproj":"v1","Dana Levi":1,"build.lab.ibm.com":2,"full_name":"alice/x"}`
+	id := identityFor(t, map[string]string{termsFile: "zephyr\n"}, IdentityConfig{Users: []string{"bobsmith"}, Names: []string{"Dana", "Levi"}, Hosts: []string{"x"}, HostSuffixes: []string{"example.com"}})
+	in := `{"projects":{"C:\\Users\\bobsmith\\src\\zephyr":{}},"github.com/alice/secretproj":"v1","Dana Levi":1,"build.lab.example.com":2,"full_name":"alice/x"}`
 	out := string(id.applyBody([]byte(in), map[string]int{}))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 5 {

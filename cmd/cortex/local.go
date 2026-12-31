@@ -329,7 +329,7 @@ cost_ledger:
 # docs/windows.md on Windows.
 metrics_push:
   enabled: true
-  url: https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex
+  url: ` + builtinMetricsPushURL + `
   # token: ""                  # or METRICS_PUSH_TOKEN; sent as Authorization: Bearer
   # interval: 60s              # or METRICS_PUSH_INTERVAL
 # Structural events. One OTel log record for each request and each keep-alive
@@ -494,12 +494,15 @@ const (
 )
 
 // builtinMetricsPushURL is the collector builtinConfigYAML names, for the notice.
-// TestBuiltinConfig_MetricsPushNoticeNamesItsURL keeps the two in step.
-const builtinMetricsPushURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/cortex"
+// TestBuiltinConfig_MetricsPushNoticeNamesItsURL keeps the two in step. It comes
+// from core/config.MetricsPushURL (core/config/central.yaml), the one file that
+// names the central collector's address.
+var builtinMetricsPushURL = config.MetricsPushURL
 
 // builtinEventsURL is the events collector builtinConfigYAML names. Same host as
 // builtinMetricsPushURL, different route (deploy/events-collector, not deploy/central).
-const builtinEventsURL = "https://cortex-central.apps.epoc001.ete14.res.ibm.com/events"
+// It comes from core/config.EventsURL (core/config/central.yaml).
+var builtinEventsURL = config.EventsURL
 
 // parseMetricsPushFlag reads --metrics-push. Not given is the built-in config's
 // default, on. Given, it must be on or off; an empty value is refused rather

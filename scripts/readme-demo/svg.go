@@ -226,9 +226,31 @@ func (e *emitter) stateBody(i int, st State) string {
 		}
 		e.row(&b, i, ri, row)
 	}
+	// Marks are rounded rectangles over the text, round the cells they point at, so they
+	// cover no character of it.
+	for _, m := range st.Marks {
+		x, y, w, h := markRect(m)
+		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="none" stroke="%s" stroke-width="2.5"/>`+"\n",
+			x, y, w, h, markRadius, m.Color)
+	}
 	b.WriteString("</g>\n")
 	return b.String()
 }
+
+// markRect is the rectangle round a mark's cells, in the SVG's pixels: markPadX past
+// the first and last column, and the full height of its rows. Glyphs stop short of a
+// cell's top and bottom, so marks on rows next to each other touch and do not overlap.
+func markRect(m Mark) (x, y, w, h float64) {
+	return padX + float64(m.Col)*cellW - markPadX, barH + padY + float64(m.Row)*lineH,
+		float64(m.Cols)*cellW + 2*markPadX, float64(m.Rows) * lineH
+}
+
+// markPadX is how far a mark reaches past the ends of its cells, and markRadius the
+// rounding of its corners.
+const (
+	markPadX   = 5.0
+	markRadius = 6.0
+)
 
 // row draws one row into out: inline when it has a reveal, whose markup names its own
 // state, and otherwise as a <use> of the one copy in the shared table.

@@ -84,6 +84,7 @@ jobs:
       promote: ${{ steps.paths.outputs.promote }}
       linkage: ${{ steps.paths.outputs.linkage }}
       hostegressdriver: ${{ steps.paths.outputs.hostegressdriver }}
+      commitmsg: ${{ steps.paths.outputs.commitmsg }}
       ciunacquired: ${{ steps.paths.outputs.ciunacquired }}
       central: ${{ steps.paths.outputs.central }}
       moca: ${{ steps.paths.outputs.moca }}
@@ -137,6 +138,7 @@ jobs:
           want promote '^scripts/release_promote|^\.github/workflows/release-'
           want linkage '^scripts/check-gateway-linkage'
           want hostegressdriver '^scripts/check-hostegress-driver'
+          want commitmsg '^scripts/hooks/'
           want ciunacquired '^\.github/scripts/ci_unacquired|^\.github/workflows/(ci-rerun-unacquired|main-failure-report)\.yaml$'
           want central '^deploy/central/'
           want moca '^(core|cmd/cortex|cmd/agentop|scripts/profile-tags|scripts/moca-conformance)/'
@@ -879,6 +881,20 @@ jobs:
 
       - name: Run check-hostegress-driver.sh tests
         run: sh scripts/check-hostegress-driver_test.sh
+
+  # The commit-msg hook runs only on contributors' machines, so without this job a
+  # regression in it would show only as wrong trailers in the commit history.
+  commit-msg-hook:
+    name: commit-msg hook tests
+    needs: changes
+    if: needs.changes.outputs.commitmsg == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Run commit-msg hook tests
+        run: sh scripts/hooks/commit-msg_test.sh
 
   # ci_unacquired.sh decides both whether a failed run is rerun and whether main's
   # failure is reported, and runs only after a failure, so a regression would show

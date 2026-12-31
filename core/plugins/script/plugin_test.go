@@ -925,7 +925,7 @@ func TestMessages_HoldBackBodyAndInference(t *testing.T) {
 				s.OnResponseFrame(context.Background(), pctx, pctx.ResponseBody, true)
 			}
 			inv := invocations(pctx)[0]
-			if inv.Details["request"] != "direction,headers,host,method,path" || inv.Details["more"] != tc.more {
+			if inv.Details["request"] != "direction,headers,host,main_turn,method,path" || inv.Details["more"] != tc.more {
 				t.Errorf("the script got %+v", inv.Details)
 			}
 		})

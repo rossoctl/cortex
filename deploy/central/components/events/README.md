@@ -128,11 +128,11 @@ by path; `events-download`), three matching NetworkPolicies (same `allow-router-
 that layers an `events-clickhouse` Grafana data source and three dashboards onto `base/grafana/`'s
 own Deployment. None of this is in the design doc; all of it was already running.
 
-## Deviations from the design doc
+## Deviations from the original design
 
-`docs/superpowers/specs/2026-11-18-central-collector-openshift-design.md` §5.4 planned this
-component differently from what is actually running. Rather than migrate a live, 20Gi ClickHouse
-volume to match the design, this PR commits the live shape and notes the differences:
+The original design planned this component differently from what is actually running.
+Rather than migrate a live, 20Gi ClickHouse volume to match the design, this PR commits the
+live shape and notes the differences:
 
 - **A `Deployment`, not a `StatefulSet`.** One replica, one PVC, `strategy: Recreate` — the same
   pattern `base/prometheus/` and `base/grafana/` already use. A `StatefulSet` buys stable network
