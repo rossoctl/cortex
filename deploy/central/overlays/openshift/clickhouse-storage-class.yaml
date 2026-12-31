@@ -1,0 +1,20 @@
+# Sets events-clickhouse-data's storageClassName for this cluster only (cluster.env's
+# STORAGE_CLASS, by way of the `replacements` entry in kustomization.yaml below).
+#
+# Why this exists: an earlier `oc apply --server-side` on this PVC set spec.storageClassName
+# (the cluster default, ocs-storagecluster-ceph-rbd), so field manager `kubectl` (operation
+# Apply) now owns it on the live object. spec.storageClassName is immutable after creation, and
+# ../../components/events/clickhouse/pvc.yaml (shared with every environment, context-guru#1887)
+# sets none, so a plain server-side apply of that manifest tries to clear the field and the API
+# server rejects it ("spec is immutable after creation"). This patch adds back a value owned by
+# this overlay, so the apply keeps the field instead of removing it.
+#
+# PLACEHOLDER below is replaced by cluster.env's STORAGE_CLASS (kustomization.yaml's
+# `replacements`), the same pattern CENTRAL_HOST/GRAFANA_HOST/CLICKHOUSE_HOST/DOWNLOAD_HOST use
+# for the Routes. Do not hand-edit PLACEHOLDER; edit cluster.env.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: events-clickhouse-data
+spec:
+  storageClassName: PLACEHOLDER

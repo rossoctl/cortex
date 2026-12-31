@@ -319,9 +319,10 @@ now forwards it). Four alerts in `../../base/prometheus/rules/alerts.yml`:
 ## Backups (context-guru#1854 item 4)
 
 `events-clickhouse-data` is the only thing here with no copy anywhere else, so it is the only
-PVC in this component with a backup. Two independent halves: a `VolumeSnapshot` schedule (this
-PR, namespace-scoped, applies with ordinary edit rights) and the PV's own reclaim policy (not
-this PR -- cluster-scoped, needs a cluster-admin, see below).
+PVC in this component with a backup. Two independent halves: a `VolumeSnapshot` schedule
+(namespace-scoped, applies with ordinary edit rights, part of `kustomization.yaml`) and the PV's
+own reclaim policy (cluster-scoped, a patch file is committed but a cluster-admin must run it by
+hand -- see below).
 
 ### Restoring from a snapshot
 
@@ -357,7 +358,7 @@ To restore:
 4. Data restored is only as fresh as the snapshot -- anything written between it and the restore
    is gone, by design (that is what makes this a backup and not replication).
 
-### The PV's reclaim policy (cluster-admin, not in this PR)
+### The PV's reclaim policy
 
 The storage class this PVC uses (`ocs-storagecluster-ceph-rbd`, `clickhouse/pvc.yaml`) has
 `reclaimPolicy: Delete`: deleting the PVC deletes the underlying volume, snapshots or not
@@ -367,16 +368,25 @@ restores fine per above -- the risk `Retain` guards against is a stray deletion 
 losing the volume before anyone thinks to check for a snapshot). Changing a `StorageClass`'s
 `reclaimPolicy` is cluster-scoped (`oc auth can-i patch persistentvolumes` -- this component's own
 namespace-edit rights say no) and does not retroactively change an already-bound PV's policy
-either way. The one-time fix, for whoever has cluster-admin:
+either way. `overlays/openshift/cluster-admin/pv-retain.yaml` holds the merge patch; it is not
+referenced by any `kustomization.yaml`, because a `PersistentVolume` is cluster-scoped and a plain
+`oc apply -k` run with this component's own rights would get `Forbidden` on it. The one-time fix,
+for whoever has cluster-admin:
+
+Run from the cortex repo root.
 
 ```sh
 pv=$(oc get pvc events-clickhouse-data -n cortex-central -o jsonpath='{.spec.volumeName}')
-oc patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+oc patch pv "$pv" --type=merge --patch-file deploy/central/overlays/openshift/cluster-admin/pv-retain.yaml
+oc get pv "$pv" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'
 ```
 
-No new `StorageClass`, no PVC recreation, no downtime -- a PV's `persistentVolumeReclaimPolicy` is
-mutable in place even though the `StorageClass` field that set it originally is not. Re-run after
-any future recreation of this PVC (a fresh PV from the same `StorageClass` starts at `Delete`
-again).
+The last command must print `Retain`. No new `StorageClass`, no PVC recreation, no downtime -- a
+PV's `persistentVolumeReclaimPolicy` is mutable in place even though the `StorageClass` field that
+set it originally is not. Re-run after any future recreation of this PVC (a fresh PV from the same
+`StorageClass` starts at `Delete` again).
+
+## Not built yet
+
 - Tokens for the collector's `logs/events` receiver (the dormant `bearertokenauth/events`
   extension) and for `download-event.py`.

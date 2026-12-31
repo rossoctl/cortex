@@ -20,6 +20,9 @@ resources:
 components:
   - ../../components/events
 
+patches:
+  - path: clickhouse-storage-class.yaml
+
 configMapGenerator:
   - name: cluster-hosts
     envs: [cluster.env]
@@ -69,3 +72,10 @@ replacements:
         fieldPaths:
           - "spec.template.spec.containers.[name=clickhouse].env.[name=EVENTS_DOWNLOAD_URL].value"
         options: {delimiter: "//", index: 1}
+  - source:
+      kind: ConfigMap
+      name: cluster-hosts
+      fieldPath: data.STORAGE_CLASS
+    targets:
+      - select: {kind: PersistentVolumeClaim, name: events-clickhouse-data}
+        fieldPaths: [spec.storageClassName]

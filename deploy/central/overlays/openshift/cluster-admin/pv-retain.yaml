@@ -1,0 +1,13 @@
+# For a cluster-admin only. NOT referenced by any kustomization.yaml -- a PersistentVolume is
+# cluster-scoped, and this component's own namespace-edit rights get Forbidden on it
+# (components/events/README.md, "The PV's reclaim policy"). A plain `oc apply -k` must never see
+# this file.
+#
+# Why: events-clickhouse-data's StorageClass (ocs-storagecluster-ceph-rbd) sets
+# reclaimPolicy: Delete, so deleting the PVC deletes the one copy of the event data. This merge
+# patch sets the bound PV's own persistentVolumeReclaimPolicy to Retain instead -- see
+# components/events/README.md, "The PV's reclaim policy", for the `oc patch --patch-file` command
+# that applies it, and why the PV's name is not written here (it is cluster- and run-specific;
+# read it from the PVC's spec.volumeName).
+spec:
+  persistentVolumeReclaimPolicy: Retain

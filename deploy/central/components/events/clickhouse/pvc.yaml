@@ -1,7 +1,9 @@
-# 20Gi, the size already running live (README.md, "Events (ClickHouse)"). No storageClassName,
-# same as the rest of the stack: the cluster default (ocs-storagecluster-ceph-rbd) is used.
-# Backups (a VolumeSnapshot schedule, and the PV's reclaim policy) are tracked separately
-# (README.md, "Not built yet") -- this PR only commits what already runs.
+# 20Gi, the size already running live (README.md, "Events (ClickHouse)"). No storageClassName
+# here: this file is shared by every environment, and the cluster default is a per-cluster fact.
+# overlays/openshift patches one in (clickhouse-storage-class.yaml's own header comment), because
+# on that cluster an earlier server-side apply already set the field on the live PVC and it is
+# immutable after creation. The snapshot schedule is described in ../README.md, "Backups"; the
+# PV's reclaim policy needs a cluster-admin (same README, "The PV's reclaim policy").
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

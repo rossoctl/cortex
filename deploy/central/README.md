@@ -30,12 +30,13 @@ The config files were copied from `rossoctl/context-guru` at commit
 `cd90d55cae982e29fcf026a34a25834ef35a64b9`. Since then this directory is their source of truth; it
 does not follow later changes there. One change was made on purpose: authentication is on.
 
-## Cluster host names
+## Cluster host names and storage class
 
-`overlays/openshift/cluster.env` is the one place that holds this cluster's real host names:
-`CENTRAL_HOST` (the three collector Routes, which split by path, not by host), `GRAFANA_HOST`,
-`CLICKHOUSE_HOST` and `DOWNLOAD_HOST`. It is a committed file, not a Secret and not gitignored --
-these are host names, not credentials.
+`overlays/openshift/cluster.env` is the one place that holds facts about this real cluster:
+the host names `CENTRAL_HOST` (the three collector Routes, which split by path, not by host),
+`GRAFANA_HOST`, `CLICKHOUSE_HOST` and `DOWNLOAD_HOST`, and `STORAGE_CLASS`, this cluster's
+default StorageClass. It is a committed file, not a Secret and not gitignored -- none of these
+are credentials.
 
 `overlays/openshift/kustomization.yaml` reads it into a `local-config` ConfigMap, then uses
 `replacements` to set each Route's `spec.host` from it. kustomize drops a `local-config` resource
@@ -43,11 +44,13 @@ from its final output, so `oc apply -k` creates no object for it -- it exists on
 render. `DOWNLOAD_HOST` also sets the `events-clickhouse` Deployment's `EVENTS_DOWNLOAD_URL` env
 var; the events-overview dashboard's download links read that value from ClickHouse, by way of
 the `events_download_url` macro (`components/events/README.md`, "Dashboard download link"), so
-the Route and the dashboard link always agree.
+the Route and the dashboard link always agree. `STORAGE_CLASS` sets the `events-clickhouse-data`
+PVC's `storageClassName`, by way of a patch (`overlays/openshift/clickhouse-storage-class.yaml`,
+own header comment explains why only this one PVC needs it).
 
-To move this stack to a different cluster: edit `cluster.env`, then re-apply. Do not edit a host
-into a Route file or a Deployment env var, `cluster.env`'s own ConfigMap is not read anywhere
-else, and no other file should carry one of these four host names.
+To move this stack to a different cluster: edit `cluster.env`, then re-apply. Do not edit a host,
+or the storage class, into another file directly -- `cluster.env`'s own ConfigMap is not read
+anywhere else, and no other file should carry one of these values.
 
 ## Deploy
 
