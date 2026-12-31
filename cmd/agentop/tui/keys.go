@@ -736,7 +736,8 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			er, ok := m.selectedEventRow()
-			if !ok {
+			// A day separator holds no event and no tool: there is nothing to open.
+			if !ok || (er.event == nil && er.tool == nil) {
 				return nil
 			}
 			num := m.shownNum()
@@ -1005,7 +1006,11 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		var cmd tea.Cmd
 		// The operator moved the cursor: an event the Timeline asked to land on no longer applies.
 		m.revealSeq, m.revealSess = 0, ""
+		prev := m.eventsTbl.Cursor()
 		m.eventsTbl, cmd = m.eventsTbl.Update(msg)
+		if c := m.eventsTbl.Cursor(); c != prev {
+			m.stepOffDayRow(c > prev)
+		}
 		m.selectedEventKey = m.selectedPinKey()
 		return cmd
 	case paneDetail:
@@ -1053,6 +1058,7 @@ func (m *model) goTop() {
 		setCursorVisible(&m.sessionsTbl, 0)
 	case paneEvents:
 		setCursorVisible(&m.eventsTbl, 0)
+		m.stepOffDayRow(true)
 		m.selectedEventKey = m.selectedPinKey()
 		m.revealSeq, m.revealSess = 0, ""
 		// `g` is an explicit "take me to the oldest end", so it also becomes where

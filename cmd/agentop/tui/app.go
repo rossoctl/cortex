@@ -805,6 +805,10 @@ type model struct {
 	// there, so Enter can tell a header from a message without a second walk.
 	// Rebuilt on every rebuild.
 	headerRows map[int]*subagentBlock
+	// dayRows marks the rendered rows that are day separators (events_days.go). Like a
+	// header, a separator holds an eventRow with only day set in visibleRows. Rebuilt on
+	// every rebuild.
+	dayRows map[int]bool
 
 	// selectedEventKey pins the events-pane cursor to an event across
 	// rebuilds (see eventKey). Zero value = unpinned.

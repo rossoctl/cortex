@@ -459,6 +459,7 @@ func (m *model) resetAfterClear() {
 	m.setTimelineSession("") // a #1542 retention key, like selectedSess
 	m.selectedEventKey = eventKey{}
 	m.visibleRows = nil
+	m.headerRows, m.dayRows = nil, nil
 	if m.pane != paneAgents {
 		m.pane = paneSessions
 	}

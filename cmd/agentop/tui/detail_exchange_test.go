@@ -179,7 +179,7 @@ func TestDetail_DenialIsTheResponseHalf(t *testing.T) {
 		Invocations: &pipeline.Invocations{Outbound: []pipeline.Invocation{{Plugin: "egress-allowlist", Action: pipeline.ActionDeny}}},
 	}
 	text := detailText(openDetail(t, at.Add(20*time.Minute), req, denied))
-	if !strings.Contains(text, "━━ RESPONSE · "+denied.At.Format("15:04:05.00")+" · deny egress-allowlist") {
+	if !strings.Contains(text, "━━ RESPONSE · "+denied.At.Format("Jan 2 15:04:05.00")+" · deny egress-allowlist") {
 		t.Errorf("want the denial as the RESPONSE section:\n%s", text)
 	}
 	for _, note := range []string{"no response recorded", "waiting for response…", "lost"} {

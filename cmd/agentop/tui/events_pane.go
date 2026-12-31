@@ -37,6 +37,8 @@ type eventKey struct {
 	toolPos         int
 	// block pins a subagent block header: its subagent id (#2450).
 	block string
+	// day pins a day separator: its date, as 2006-01-02 (events_days.go).
+	day string
 }
 
 func keyOf(e *pipeline.SessionEvent) eventKey {
@@ -46,11 +48,14 @@ func keyOf(e *pipeline.SessionEvent) eventKey {
 	return eventKey{at: e.At.UnixNano(), direction: e.Direction, phase: e.Phase, requestID: e.RequestID}
 }
 
-// pinKeyOf is the pin key of row er: its subagent for a header, its tool for a tool row,
-// else its event.
+// pinKeyOf is the pin key of row er: its subagent for a header, its date for a day
+// separator, its tool for a tool row, else its event.
 func pinKeyOf(er eventRow) eventKey {
 	if er.header != "" {
 		return eventKey{block: er.header}
+	}
+	if er.day != "" {
+		return eventKey{day: er.day}
 	}
 	if er.tool != nil {
 		return eventKey{isTool: true, tool: er.tool.ID, toolAgent: er.tool.Agent, toolSeq: er.tool.Seq, toolPos: er.tool.Pos}
@@ -69,6 +74,9 @@ func (m *model) selectedPinKey() eventKey {
 func findByKey(rows []eventRow, k eventKey) int {
 	if k.block != "" {
 		return slices.IndexFunc(rows, func(r eventRow) bool { return r.header == k.block })
+	}
+	if k.day != "" {
+		return slices.IndexFunc(rows, func(r eventRow) bool { return r.day == k.day })
 	}
 	if k.isTool {
 		return slices.IndexFunc(rows, func(r eventRow) bool {
@@ -134,6 +142,8 @@ type eventRow struct {
 	keyMark bool
 	// header is the subagent id on a block header's entry, which has no event (#2450).
 	header string
+	// day is the date, as 2006-01-02, on a day separator's entry, which has no event.
+	day string
 }
 
 // invocations returns every plugin invocation the row's ACTION/PLUGIN cell and the inactive
@@ -151,8 +161,8 @@ func (er eventRow) invocations() []pipeline.Invocation {
 	return invs
 }
 
-// eventRowKinds is the kind of each of the first n rendered rows, read from m.visibleRows
-// and m.headerRows.
+// eventRowKinds is the kind of each of the first n rendered rows, read from m.visibleRows,
+// m.headerRows and m.dayRows.
 func (m *model) eventRowKinds(n int) []eventRowKind {
 	kinds := make([]eventRowKind, n)
 	for i, vr := range m.visibleRows[:min(len(m.visibleRows), n)] {
@@ -168,6 +178,11 @@ func (m *model) eventRowKinds(n int) []eventRowKind {
 	for i := range m.headerRows {
 		if i < n {
 			kinds[i] = eventRowHeader
+		}
+	}
+	for i := range m.dayRows {
+		if i < n {
+			kinds[i] = eventRowDay
 		}
 	}
 	return kinds
@@ -319,6 +334,10 @@ func (m *model) rebuildEventsTable() {
 	}
 
 	target := prevRow
+	// offDay is set where the cursor lands on an END rather than on a row the operator chose:
+	// the oldest end when a session opens, or the clamp after an eviction. A day separator
+	// there gives way to the day's first row.
+	offDay := false
 	switch {
 	// Where a session opens: the end the operator last jumped to with g/G. Only
 	// while chronological — under a sort the row order is a ranking, so "an end"
@@ -326,6 +345,7 @@ func (m *model) rebuildEventsTable() {
 	// and the selectedEventKey pin below is what carries the cursor there.
 	case opening && m.sortCol == "":
 		target = openAtRow(len(rows), Settings.Events.OpenAtOldest)
+		offDay = true
 	// Tail-follow only while the table is chronological. "Stay at the bottom" means
 	// "follow the newest event" ONLY because the last row is the newest one; under a
 	// DURATION or COST sort the last row is the smallest value, so following it would
@@ -349,9 +369,13 @@ func (m *model) rebuildEventsTable() {
 			// key so internal state matches what the operator sees.
 			target = lead
 			m.selectedEventKey = eventKey{}
+			offDay = true
 		}
 	}
 	setCursorVisible(&m.eventsTbl, target)
+	if offDay {
+		m.stepOffDayRow(true)
+	}
 }
 
 // eventsLayout is how buildEventsRows lays out a session's rows. The zero value is the pane's:
@@ -573,6 +597,31 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 		}
 		return ts
 	}
+	// Day separators (events_days.go) open each day of the top-level rows: a main row, or a
+	// block's header at its first row. An open block's members render under their header,
+	// outside the chronology, so they open no day of their own; the header's day is the one
+	// the block started on. Like the blocks, only while no sort is active.
+	m.dayRows = nil
+	days := m.sortCol == "" && spansDays(ctxs, m.subagentBlocks)
+	var lastDay civilDay
+	opened := map[string]int{}
+	openDay := func(cc cellContext) {
+		d := dayOf(cc.row.event.At)
+		if !days || d == (civilDay{}) || d == lastDay {
+			return
+		}
+		lastDay = d
+		text := daySeparatorText(cc.row.event.At, now)
+		rows = append(rows, table.Row{text})
+		m.visibleRows = append(m.visibleRows, eventRow{day: dayPin(cc.row.event.At, opened)})
+		if m.dayRows == nil {
+			m.dayRows = make(map[int]bool)
+		}
+		m.dayRows[len(rows)-1] = true
+		if q != "" {
+			full = append(full, table.SearchRow{Cells: []string{text}})
+		}
+	}
 	for j, cc := range ctxs {
 		// Subagent blocks: a row naming an agent joins that agent's block, whose
 		// header sits at the block's first surviving row. Collapsed (the default)
@@ -588,6 +637,7 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 		// rendered rows; headerRows is what says a rendered row is a header.
 		if b := m.subagentBlocks[cc.row.event.Subagent]; b != nil {
 			if !b.anchored {
+				openDay(cc)
 				b.anchored = true
 				open := l.whole || m.blockOpen(b.id, b.subtask)
 				b.open = open
@@ -652,6 +702,7 @@ func (m *model) buildEventsRows(events []pipeline.SessionEvent, l eventsLayout) 
 			continue
 		}
 
+		openDay(cc)
 		ts := renderEventRow(j)
 		// Keyed from the SAME cellContext that just rendered the row, so the value
 		// sorted on and the value displayed cannot come apart. cc.width stays zero
