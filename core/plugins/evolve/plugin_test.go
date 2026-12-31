@@ -1,17 +1,22 @@
 package evolve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/mark3labs/mcp-go/server"
 	"github.com/tidwall/gjson"
 
 	"github.com/rossoctl/cortex/core/pipeline"
@@ -1374,5 +1379,169 @@ func TestInject_TheBlockStaysUntilAServedGuidelineChanges(t *testing.T) {
 	// g1 is withdrawn: the block changes again.
 	if got := refresh(edited[1:]); strings.Contains(string(got.Body), "uv run pytest") {
 		t.Fatal("a withdrawn guideline is still served")
+	}
+}
+
+// probingEvolve is a fakeEvolve whose server check fails with err, and waits for hold, when set.
+type probingEvolve struct {
+	fakeEvolve
+	err  error
+	hold chan struct{}
+}
+
+func (f *probingEvolve) Probe(ctx context.Context) error {
+	if f.hold != nil {
+		select {
+		case <-f.hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return f.err
+}
+
+// captureLogs sends the default logger's lines to the returned buffer for the rest of the test.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &logs
+}
+
+// The config and whether evolve answers are logged when the plugin starts, so a wrong endpoint
+// shows before the first agent request.
+func TestInitLogsTheConfigAndWhetherEvolveAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"evolve answers", nil, "evolve: reached the evolve server"},
+		{"evolve is down", fmt.Errorf("%w: connect: refused", ErrUnavailable), "evolve: cannot reach the evolve server"},
+	} {
+		logs := captureLogs(t)
+		fe := &probingEvolve{err: tc.err}
+		p := New()
+		p.client = fe
+		if err := p.Configure(json.RawMessage(`{"endpoint":"http://127.0.0.1:8201/sse","learn":false}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-p.probed
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		out := logs.String()
+		for _, w := range []string{`msg="evolve configured" endpoint=http://127.0.0.1:8201/sse`, tc.want} {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: logs lack %q:\n%s", tc.name, w, out)
+			}
+		}
+	}
+}
+
+// A shutdown during the check stops it and logs nothing about whether evolve answers.
+func TestShutdownStopsTheServerCheck(t *testing.T) {
+	logs := captureLogs(t)
+	fe := &probingEvolve{hold: make(chan struct{})}
+	p := New()
+	p.client = fe
+	if err := p.Configure(json.RawMessage(`{"endpoint":"http://127.0.0.1:8201/sse","learn":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.probed:
+	default:
+		t.Fatal("the server check is still running after Shutdown")
+	}
+	if out := logs.String(); strings.Contains(out, "the evolve server") {
+		t.Errorf("a check stopped by Shutdown logged a result:\n%s", out)
+	}
+}
+
+// The log never shows credentials or a query from the endpoint, nor do the client's errors in it,
+// whatever the query holds.
+func TestInitLogsTheEndpointWithoutCredentials(t *testing.T) {
+	for _, query := range []string{"token=abc", `token=a"b\c`} {
+		logs := captureLogs(t)
+		gone := httptest.NewServer(http.NotFoundHandler())
+		endpoint := strings.Replace(gone.URL, "://", "://alice:s3cret@", 1) + "/sse?" + query
+		gone.Close()
+		cfg, err := json.Marshal(map[string]any{"endpoint": endpoint, "learn": false})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := New()
+		if err := p.Configure(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-p.probed
+		if err := p.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		out := logs.String()
+		for _, secret := range []string{"alice", "s3cret", "token"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("query %s: %q in the log:\n%s", query, secret, out)
+			}
+		}
+		if !strings.Contains(out, "evolve: cannot reach the evolve server") {
+			t.Errorf("query %s: no warning:\n%s", query, out)
+		}
+	}
+}
+
+// A failed fetch logs the client's error without the endpoint's username, query or session id.
+func TestInject_LogsAFailedFetchWithoutCredentials(t *testing.T) {
+	sw := &swappable{}
+	ts := httptest.NewServer(sw)
+	t.Cleanup(ts.Close)
+	// A relative message endpoint, which the client resolves against the endpoint, username and all.
+	sse := server.NewSSEServer((&fakeEvolveServer{}).mcpServer())
+	// The session starts, then every tool call loses its connection.
+	sw.set(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte(`"tools/call"`)) {
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		sse.ServeHTTP(w, r)
+	}))
+	logs := captureLogs(t)
+	cfg, err := json.Marshal(map[string]any{"endpoint": strings.Replace(ts.URL, "://", "://alice:s3cret@", 1) + "/sse?token=abc", "learn": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New()
+	if err := p.Configure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	run(t, p, reqCtx("/v1/messages", anthropicBody))
+	out := logs.String()
+	if !strings.Contains(out, "guideline fetch failed") {
+		t.Fatalf("no warning:\n%s", out)
+	}
+	for _, secret := range []string{"alice", "s3cret", "token", "sessionId"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%q in the log:\n%s", secret, out)
+		}
 	}
 }

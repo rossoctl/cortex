@@ -137,11 +137,13 @@ server's default prompt. It asks with the prompt again after reconnecting.
 
 ## Seeing what it did
 
-Evolve logs nothing when the config reloads: `reloader: pipelines swapped`, or
-`reloader: reload failed`, is the only sign the entry was taken. The first main-agent request
-in a session, from an agent in `agents`, with tools and task text, shows whether evolve answers
-(evolve skips other requests): if it cannot, the log warns `evolve: guideline fetch failed` and
-the request's `plugins.evolve` event has `"error": "evolve_unavailable"`.
+When the config loads, evolve logs `evolve configured` with its settings, defaults included,
+then `evolve: reached the evolve server`, or the warning
+`evolve: cannot reach the evolve server` when evolve cannot be reached at the endpoint. A
+request also shows it: when evolve cannot be reached, the first main-agent request in a
+session, from an agent in `agents`, with tools and task text (evolve skips other requests),
+logs `evolve: guideline fetch failed` and has `"error": "evolve_unavailable"` on its
+`plugins.evolve` event.
 
 Every handled request records an invocation (`modify` when the block was added, `skip` with a
 reason otherwise) and publishes `plugins.evolve` on its session event:

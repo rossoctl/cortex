@@ -276,6 +276,11 @@ func (e *mcpEvolve) session(ctx context.Context) (*conn, error) {
 	}
 	wait := e.connecting
 	if wait == nil {
+		// A caller that has given up starts nothing: after Close, a connect would outlive it.
+		if err := ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
 		wait = make(chan struct{})
 		e.connecting = wait
 		go e.connect(wait, e.gen)
@@ -399,13 +404,18 @@ func broken(err error) bool {
 	return errors.As(err, &te) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 }
 
+// Probe opens the session, if none is open, which checks that the server answers.
+func (e *mcpEvolve) Probe(ctx context.Context) error {
+	return e.use(ctx, func(*conn) error { return nil })
+}
+
 // use runs fn with the current session, connecting if there is none. Every
 // call fn makes goes over that one session, so what fn learns about evolve, and
 // the setup it does, apply to the session the calls use.
 func (e *mcpEvolve) use(ctx context.Context, fn func(*conn) error) error {
 	cn, err := e.session(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: connect: %v", ErrUnavailable, err)
+		return fmt.Errorf("%w: connect: %w", ErrUnavailable, err)
 	}
 	defer e.release(cn)
 	return fn(cn)
@@ -426,7 +436,7 @@ func (e *mcpEvolve) call(ctx context.Context, cn *conn, tool string, args map[st
 			}
 			e.mu.Unlock()
 		}
-		return "", fmt.Errorf("%w: %s: %v", ErrUnavailable, tool, err)
+		return "", fmt.Errorf("%w: %s: %w", ErrUnavailable, tool, err)
 	}
 	text := resultText(res)
 	if res.IsError {
