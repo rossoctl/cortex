@@ -14,6 +14,7 @@ import (
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins/internal/threadkind"
 )
 
 // lateBook is a request's LateOps handler, read by a late call's hook (bookPtr below). A nil
@@ -124,6 +125,10 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.
 	pricer, at, in := p.callPricer(pctx), pctx.StartedAt, p.callIn(pctx, pctx.StartedAt)
 	hostOf := p.hostOf(pctx)
 	events := p.events
+	// x.thread_kind (context-guru#1916): read on the request goroutine, here, the same reason
+	// pricer/at/in/hostOf are above -- the hook below runs on the call's own goroutine, which must
+	// not read the live pctx (this function's own doc comment).
+	threadExtra := threadkind.Extra(pctx)
 	return func(_ string, call cgcomponents.ModelCall) {
 		if haveAcct {
 			book := early
@@ -140,6 +145,7 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.
 		if emit {
 			if ev, ok := accrec.LateCall(call, in); ok {
 				ev.Call.Host = hostOf(ev.Call.Model)
+				ev.Extra = threadExtra
 				events.Call(ev)
 			}
 		}
@@ -166,8 +172,12 @@ func (p *ContextGuru) finishRunCalls(pctx *pipeline.Context) {
 	if p.events == nil || pctx.SessionID == "" {
 		return
 	}
+	// x.thread_kind (context-guru#1916): computed once, pctx is live and synchronous here
+	// (OnFinish), unlike callRecordHook's hook, which runs on the call's own goroutine.
+	threadExtra := threadkind.Extra(pctx)
 	for _, ev := range accrec.RunCalls(st.run, p.callIn(pctx, pctx.StartedAt)) {
 		ev.Call.Host = p.callHost(pctx, ev.Call.Model)
+		ev.Extra = threadExtra
 		p.events.Call(ev)
 	}
 }

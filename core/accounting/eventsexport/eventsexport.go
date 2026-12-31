@@ -73,7 +73,12 @@ const exportErrorWarnEvery = time.Minute
 // too low to see any of them itself, and a names with no Operators/Components/etc. (the zero value)
 // makes every one of those fields "other" on every event (E1) -- which is what happened before this
 // parameter existed.
-func Start(cfg config.EventsConfig, version, machineIDPath string, names events.Names) (*events.Emitter, func(context.Context) error, error) {
+//
+// extraOpts are appended after this package's own EmitterOptions, same reason as names: a context-guru-
+// sourced declaration such as cgevents.ThreadKindExtra() (context-guru#1916) needs
+// github.com/rossoctl/context-guru itself, which this package may not import (its own doc comment).
+// The caller passes core/plugins/all.ContextGuruEventOptions(), empty without include_plugin_contextguru.
+func Start(cfg config.EventsConfig, version, machineIDPath string, names events.Names, extraOpts ...events.Option) (*events.Emitter, func(context.Context) error, error) {
 	noop := func(context.Context) error { return nil }
 	if !cfg.IsEnabled() {
 		slog.Info("events export off — events.enabled is false; no events leave this process")
@@ -109,7 +114,8 @@ func Start(cfg config.EventsConfig, version, machineIDPath string, names events.
 		return nil, noop, err
 	}
 	lp := newLoggerProvider(resource.NewSchemaless(events.ResourceAttributes(producer)...), sdklog.NewBatchProcessor(exp))
-	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, EmitterOptions(names, cfg.IsPrefixAtMessagesOn())...)
+	opts := append(EmitterOptions(names, cfg.IsPrefixAtMessagesOn()), extraOpts...)
+	emitter, err := events.New(lp.Logger(loggerName), hasher, producer, opts...)
 	if err != nil {
 		_ = lp.Shutdown(context.Background())
 		return nil, noop, fmt.Errorf("events export: %w", err)

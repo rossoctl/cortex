@@ -9,6 +9,7 @@ import (
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins/internal/threadkind"
 )
 
 // pingEmitter is the keep-alive emitter for the entry a finished request establishes. Each keeper
@@ -131,6 +132,12 @@ func pingEvent(r cgcomponents.KeepAliveReport, whole accountant.Ping) events.Pin
 			Identity: events.IdentityFacts{ProjectHash: r.Project},
 			Fields:   accrec.PingFields(r),
 		},
+		// x.thread_kind (context-guru#1916): r.Thread is the keeper's own raw engine thread id
+		// ("" for the primary thread, "a:<agent>" for one an agent named -- see the pingEmitter.
+		// thread field's own doc comment above, which is why that field is NOT used here), exactly
+		// the shape ThreadKind classifies. r is live here (unlike pctx, which KeepAlivePing never
+		// has), so this needs no eager capture at pingEmitter construction.
+		Extra: threadkind.ExtraValue(threadkind.ThreadKind(r.Thread)),
 	}
 }
 

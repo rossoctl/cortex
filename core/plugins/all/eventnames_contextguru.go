@@ -37,6 +37,20 @@ func ContextGuruEventNames() events.Names {
 	return names
 }
 
+// ContextGuruEventOptions are the events.Option values that need github.com/rossoctl/context-guru
+// itself, for the SAME reason as ContextGuruEventNames above: core/accounting/eventsexport, where
+// events.New is actually called, may not import context-guru (that package's own doc comment).
+//
+// cgevents.ThreadKindExtra() (context-guru#1916) declares the x.thread_kind host extra
+// (docs/events/events.md §6.12): both hosts that emit cgevents' cg.* facts call this exact
+// function, so the extra's key and type have one home and cannot drift between context-guru's own
+// proxy and Cortex. See core/plugins/internal/threadkind for how Cortex SETS the extra's value on
+// each event -- Cortex's own 3 call sites cannot call cgevents.ThreadKind directly, because a
+// Cortex subagent id is not the shape that function expects.
+func ContextGuruEventOptions() []events.Option {
+	return []events.Option{cgevents.ThreadKindExtra()}
+}
+
 // stripKeeperOperator drops accounting.KeeperOperator ("keeper") from ops, in place order
 // preserved, leaving every other operator (including a host-prefixed one that merely contains
 // "keeper" as a substring) untouched.

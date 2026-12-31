@@ -119,7 +119,7 @@ func startEventsExport(c *config.Config) (*events.Emitter, func(context.Context)
 			idPath = filepath.Join(dir, machineIDFile)
 		}
 	}
-	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(eventsEnv), version, idPath, buildEventNames())
+	emitter, shutdown, err := eventsexport.Start(c.Events.Resolve(eventsEnv), version, idPath, buildEventNames(), all.ContextGuruEventOptions()...)
 	// The YAML block was already validated by config.Load, so a refusal here comes from the
 	// EVENTS_* environment or the hash key file: runtime input, so a WARN and no export, never a
 	// failed start.

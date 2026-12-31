@@ -155,9 +155,13 @@ sub-group (and `ConfigJSON`) comes from the context-guru engine, and a nil `CG` 
       suitable for direct reuse) rather than assembling it independently a second time here. Only
       Cortex-specific pieces (its own plugin reasons, `pluginName = "context-guru"` itself as an
       operator/component name in *Cortex's* sense) are genuinely new here.
-- [ ] §6.12 extras: none identified yet specific to Cortex; revisit once context-guru's own
-      `booked.*` extras question (accountant's open question 7) is resolved, since both hosts
-      would likely declare the same ones.
+- [x] §6.12 extras: `x.thread_kind` (context-guru#1916, main/agent/prefix). Both hosts declare it
+      with `cgevents.ThreadKindExtra()` (`core/plugins/all.ContextGuruEventOptions`,
+      `core/accounting/eventsexport.Start`'s `extraOpts`). Cortex cannot classify its own subagent
+      ids with `cgevents.ThreadKind` directly (a Cortex subagent id has no `a:` prefix), so it sets
+      the value itself, from `pctx.AccountingThread()`/`pctx.Subagent()`
+      (`core/plugins/internal/threadkind`). The `booked.*` extras question (accountant's open
+      question 7) is still open and unrelated to this one.
 
 ## Host calls (context-guru#1844, Phase 3b)
 
