@@ -39,6 +39,9 @@ type InferenceParser struct {
 	// ever carried a tool declaration, and the previous response's stop_reason. One instance for
 	// the process's whole lifetime, same as acct/events above.
 	triggers *eventfacts.TriggerState
+	// local is plugins.Deps.LocalInstall (SetLocalInstall), set before Configure. It gates
+	// time.tz_offset_min (events_emit.go's hostFacts): see SetLocalInstall's own doc comment.
+	local bool
 }
 
 func NewInferenceParser() *InferenceParser {

@@ -8,7 +8,29 @@ import (
 	"testing"
 
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins"
 )
+
+// SetLocalInstall implements plugins.LocalInstallConsumer (context-guru#1911): BuildWithDeps
+// injects plugins.Deps.LocalInstall into any plugin satisfying it, false included. p.local then
+// gates time.tz_offset_min -- see events_emit.go's hostFacts and accounting.go's
+// SetLocalInstall doc comment.
+func TestInferenceParser_SetLocalInstall(t *testing.T) {
+	p := NewInferenceParser()
+	var _ plugins.LocalInstallConsumer = p
+
+	if p.local {
+		t.Fatal("local should start false")
+	}
+	p.SetLocalInstall(true)
+	if !p.local {
+		t.Error("SetLocalInstall(true) did not set local")
+	}
+	p.SetLocalInstall(false)
+	if p.local {
+		t.Error("SetLocalInstall(false) did not clear local")
+	}
+}
 
 func TestInferenceParser_Capabilities(t *testing.T) {
 	p := NewInferenceParser()
