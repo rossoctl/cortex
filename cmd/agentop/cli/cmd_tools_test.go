@@ -312,6 +312,9 @@ func TestToolsUsageErrors_StayErrors(t *testing.T) {
 		{"zero days", []string{"scan", "--days", "0"}},
 		{"all with days", []string{"scan", "--all", "--days", "5"}},
 		{"one agent's dir twice", []string{"scan", "--dir", "codex=/a", "--dir", "codex=/b"}},
+		{"mistyped agent", []string{"scan", "--dir", "Codex=/a"}},
+		{"agent's short name", []string{"scan", "--dir", "claude=/a"}},
+		{"agent with an underscore", []string{"scan", "--dir", "claude_code=/a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errb bytes.Buffer
@@ -325,6 +328,43 @@ func TestToolsUsageErrors_StayErrors(t *testing.T) {
 				t.Errorf("stdout not empty: %q", out.String())
 			}
 		})
+	}
+}
+
+// TestToolsScan_RefusesAnUnknownAgent: a mistyped agent was read as Claude Code's
+// directory, so the agent it meant read its default logs. The error names the agents.
+func TestToolsScan_RefusesAnUnknownAgent(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := runTools([]string{"scan", "--dir", "Codex=/a"}, &out, &errb); code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	for _, want := range []string{`unknown agent "Codex"`, "claude-code or codex"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+		}
+	}
+}
+
+// TestToolsScan_KeepsAPathWithAnEquals: a directory whose own name holds a "=" is still
+// Claude Code's when it exists, even when the part before the "=" reads as a name.
+func TestToolsScan_KeepsAPathWithAnEquals(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Mkdir("logs=old", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTranscript(t, "logs=old", "a.jsonl", true)
+	empty := filepath.Join(dir, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := runTools([]string{"scan", "--dir", "logs=old", "--dir", "codex=" + empty}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "WebFetch") {
+		t.Errorf("logs=old was not read as Claude Code's directory:\n%s%s", out.String(), errb.String())
 	}
 }
 

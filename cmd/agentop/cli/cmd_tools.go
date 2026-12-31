@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -56,6 +57,26 @@ the tools it called, so a name cortex does not recognise for that agent is
 never proposed for removal.
 `
 
+// looksLikeAgentID reports whether s has the shape of an agent id: a letter, then
+// letters, digits, "-" or "_". A path's first part before a "=" has a "/" or a "."
+// in all but the rarest case, so it does not.
+func looksLikeAgentID(s string) bool {
+	for i, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case i > 0 && (c >= '0' && c <= '9' || c == '-' || c == '_'):
+		default:
+			return false
+		}
+	}
+	return s != ""
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
 // runTools handles the `tools` subcommand. Returns the process exit code.
 func runTools(args []string, stdout, stderr io.Writer) int {
 	// `agentop tools --help` used to be read as an action name and answered with
@@ -94,7 +115,14 @@ func runTools(args []string, stdout, stderr io.Writer) int {
 	dirs := map[string]string{}
 	fs.Func("dir", "read `[AGENT=]PATH`: AGENT's logs from PATH; a bare PATH is Claude Code's", func(v string) error {
 		id, path, ok := strings.Cut(v, "=")
-		if !ok || !slices.Contains(toolscan.AgentIDs(), id) {
+		switch {
+		case ok && slices.Contains(toolscan.AgentIDs(), id):
+		case ok && looksLikeAgentID(id) && !pathExists(v):
+			// A mistyped agent ("Codex=", "claude="). Read as Claude Code's directory, it
+			// found nothing there, and the agent it meant read its default logs instead,
+			// which --write then turned into a list.
+			return fmt.Errorf("unknown agent %q (want %s)", id, strings.Join(toolscan.AgentIDs(), " or "))
+		default:
 			// A bare PATH, or one whose own name holds a "=": Claude Code's directory, as
 			// --dir meant before it named an agent.
 			id, path = "claude-code", v
