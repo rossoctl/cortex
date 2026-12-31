@@ -1,7 +1,10 @@
 package toolscan
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -380,5 +383,59 @@ func TestScan_NameCalledByAnyAgentIsNeverProposed(t *testing.T) {
 	}
 	if contains(res.Candidates, "goals") || contains(codexOf(res).Candidates, "goals") {
 		t.Errorf("Claude Code called goals; Codex's goals proposed anyway: %v", res.Candidates)
+	}
+}
+
+// An unreadable log is not an empty one: skipping it hid its calls, which proposed
+// their tools. A log that is gone (Codex archived it mid-walk) is still skipped.
+func TestScan_UnreadableLogFailsTheScan(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		openErr error
+		wantErr bool
+	}{
+		{"permission denied", os.ErrPermission, true},
+		{"gone", fs.ErrNotExist, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTranscript(t, dir, "s.jsonl", entry(time.Now(), "t1", "Bash"))
+			a := claudeCode
+			a.open = func(string) (io.ReadCloser, error) { return nil, tc.openErr }
+			var r AgentResult
+			err := scanDir(a, dir, time.Time{}, map[string]struct{}{}, &r)
+			if got := err != nil; got != tc.wantErr {
+				t.Fatalf("err = %v, want an error: %v", err, tc.wantErr)
+			}
+			if tc.wantErr && !errors.Is(err, os.ErrPermission) {
+				t.Errorf("err = %v, want it to wrap the open error", err)
+			}
+		})
+	}
+}
+
+func TestScan_UnreadableDirectoryFailsTheScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0o000 directory")
+	}
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "project")
+	writeTranscript(t, sub, "s.jsonl", entry(time.Now(), "t1", "Bash"))
+	if err := os.Chmod(sub, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+	if _, err := Scan(claudeAt(dir), 30, nil); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want the scan refused with the permission error", err)
+	}
+}
+
+func TestScan_MissingDirectoryIsEmpty(t *testing.T) {
+	res, err := Scan(claudeAt(filepath.Join(t.TempDir(), "never-ran")), 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := claudeOf(res); r.Files != 0 {
+		t.Errorf("Files = %d, want 0", r.Files)
 	}
 }

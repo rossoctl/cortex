@@ -18,6 +18,7 @@ package toolscan
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -204,9 +205,13 @@ func Scan(dirs map[string]string, days int, keep []string) (*Result, error) {
 // earlier calls again, so counting raw occurrences would inflate heavily-resumed sessions.
 func scanDir(a agent, dir string, since time.Time, seenIDs map[string]struct{}, r *AgentResult) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			// An agent that never ran, or a rollout Codex archived mid-walk.
+			return nil
+		}
 		if err != nil {
-			// An unreadable subtree should not abort the whole scan.
-			return nil //nolint:nilerr // best-effort walk
+			// Unreadable is not empty: skipping it hides calls, which proposes their tools.
+			return fmt.Errorf("%w (the tool list would be incomplete, so refusing to guess)", err)
 		}
 		if d.IsDir() || !a.isLog(d.Name()) {
 			return nil
@@ -219,8 +224,11 @@ func scanDir(a agent, dir string, since time.Time, seenIDs map[string]struct{}, 
 
 func scanFile(a agent, path string, since time.Time, seenIDs map[string]struct{}, r *AgentResult) error {
 	f, err := a.open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return nil //nolint:nilerr // skip unreadable file
+		return fmt.Errorf("%w (the tool list would be incomplete, so refusing to guess)", err)
 	}
 	defer f.Close()
 
