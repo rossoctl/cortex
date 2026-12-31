@@ -127,21 +127,6 @@ func RequestRatioOf(pctx *pipeline.Context) (RequestRatio, bool) {
 	return RequestRatio{Tokens: p.ratioTokens, Bytes: p.ratioBytes}, true
 }
 
-// ratioText is the request ratio Compute priced res with, in the text counts a thread keeps
-// (lifecycle.Fin.RatioTokens/RatioBytes): 0, 0 (keep none) when the result has no ratio — nothing
-// was priced, or the ratio is out of range — and 0, 0 when the ratio is capped, because then its
-// text ratio is only a floor. This is the tail of the accountant's record.Recorder.RatioTextFor
-// (and so of context-guru's accrec.Recorder.RatioTextFor). Neither can be called here: both rebuild
-// the ratio from a tracked request (req, usage, status, rounds) on a record.Recorder, and this host
-// has none; it already holds the Result Compute priced. The accountant would have to export the
-// tail for a Result before this function can go.
-func ratioText(res accountant.Result) (tokens, bytes int) {
-	if res.Ratio == nil || res.Ratio.Capped() {
-		return 0, 0
-	}
-	return res.Ratio.Text()
-}
-
 // Options configure a Host.
 type Options struct {
 	// Resolver is the process rate table. Savings prices every Result with it (USD, TierUSD).
@@ -498,7 +483,7 @@ type pending struct {
 	// ratioTokens and ratioBytes are the request ratio Compute priced this request with, in the
 	// text counts a host keeps for the thread's next turn (RequestRatioOf, cortex#2280 item 5).
 	// Set with result, under computeMu, so RequestRatioOf reads them the same way withheld is read.
-	// 0, 0 when the request booked no figure or its ratio is not usable (ratioText).
+	// 0, 0 when the request booked no figure or its ratio is not usable (record.RatioTextOf).
 	ratioTokens int
 	ratioBytes  int
 	// prevTiming is the thread's PREVIOUS request timing, the one recordRequestTiming's insert
@@ -1053,10 +1038,10 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 			}()
 			// The request ratio this result priced with, latched on the handle for the host to
 			// keep for the thread's next turn (RequestRatioOf; lifecycle.Fin.RatioTokens/RatioBytes;
-			// cortex#2280 item 5). Under computeMu, which this call holds. ratioText gives 0, 0
-			// when the ratio is not usable, and RequestRatioOf then reports none so the host keeps
-			// its last good ratio.
-			p.ratioTokens, p.ratioBytes = ratioText(res)
+			// cortex#2280 item 5). Under computeMu, which this call holds. record.RatioTextOf gives
+			// 0, 0 when the ratio is not usable, and RequestRatioOf then reports none so the host
+			// keeps its last good ratio.
+			p.ratioTokens, p.ratioBytes = record.RatioTextOf(res)
 			endpoint := pctx.Host
 			if _, redirected, ok := pctx.RedirectTarget(); ok {
 				endpoint = redirected
@@ -1107,7 +1092,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 // panic from the library's Compute call itself (accountant/host/record.Recorder.ComputeSafe,
 // reported as record.ReasonComputePanicked); this recovers one from this host's OWN code that
 // Price calls into -- BeforeCompute (h.rec.LowerTTL, computeHook) and AfterCompute (h.observe,
-// accountant.Withhold, ratioText, h.countTTLDowngrade) -- so a bug in either still fails open, the
+// accountant.Withhold, record.RatioTextOf, h.countTTLDowngrade) -- so a bug in either still fails open, the
 // same guarantee this host's own deleted computeSafe gave computeHook. The library keeps its own
 // state consistent either way: Price's open-state cleanup is a func-level defer, so it still runs
 // while a panic from BeforeCompute unwinds through Price's stack frame, before this recover ever
@@ -1130,7 +1115,7 @@ func (h *Host) compute(pctx *pipeline.Context) (accountant.Result, bool) {
 //   - "library": Price's own code between BeforeCompute returning and AfterCompute starting --
 //     today, none, but labeled for whatever Price grows there.
 //   - "AfterCompute": this host's own AfterCompute closure (h.observe, accountant.Withhold,
-//     ratioText, h.countTTLDowngrade). That closure now recovers its own panic (see its own doc
+//     record.RatioTextOf, h.countTTLDowngrade). That closure now recovers its own panic (see its own doc
 //     comment), so in practice no panic should reach this recover while phase reads "AfterCompute"
 //     -- the label stays for the rare case a panic occurs between entering AfterCompute and its
 //     own deferred recover taking effect.
