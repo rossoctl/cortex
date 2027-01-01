@@ -676,6 +676,17 @@ func TestAccountant_EmitsUserHash(t *testing.T) {
 			t.Errorf("user_hash = %q, want it to differ from the device_id fallback's hash %q: Identity.Subject() must win, not just be present", got, deviceHash)
 		}
 	})
+
+	// clawgenti review nit on cortex PR#2665: an Identity that answers "" (SubjectIdentity(""),
+	// for example an auth plugin that ran but found no subject) must not win over the body
+	// fallback -- userHashFor already treats an empty Subject() the same as no Identity at all,
+	// but this case had no test of its own.
+	t.Run("Identity.Subject empty falls back to metadata.user_id", func(t *testing.T) {
+		rec := emit(t, newPctx(deviceBody, pipeline.SubjectIdentity("")))
+		if got := userHash(t, rec); got != deviceHash {
+			t.Errorf("user_hash = %q, want %q (the device_id fallback's hash, from the no-identity case above)", got, deviceHash)
+		}
+	})
 }
 
 // TestAccountant_EmitsTriggerKind checks that emitRequestEvent fills trigger.kind/.basis

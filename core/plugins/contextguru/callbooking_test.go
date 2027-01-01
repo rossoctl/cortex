@@ -929,4 +929,16 @@ func TestCallUserKey(t *testing.T) {
 			t.Errorf("callUserKey = %q, want alice", got)
 		}
 	})
+
+	// clawgenti review nit on cortex PR#2665: an Identity that answers "" (SubjectIdentity(""), for
+	// example an auth plugin that ran but found no subject) must not win over the body fallback --
+	// subjectOf already treats an empty Subject() the same as no Identity at all, but this case had
+	// no test of its own.
+	t.Run("Identity.Subject empty falls back to metadata.user_id", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
+		pctx := newPctx(body, pipeline.SubjectIdentity(""))
+		if got := callUserKey(pctx); got != "d:dev-1" {
+			t.Errorf("callUserKey = %q, want d:dev-1", got)
+		}
+	})
 }
