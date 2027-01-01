@@ -60,6 +60,66 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # otelcol-contrib 0.165.0's clickhouseexporter runs detectSchemaFeatures once, in
+        # start() (exporter_logs.go:65), and on failure only logs "schema detection failed" --
+        # it does not return the error or retry. If ClickHouse is not yet answering queries at
+        # that moment (e.g. it is still starting, or mid-restart), EventName support stays off
+        # for the rest of the container's life, and every row gets EventName = '' forever after
+        # (upstream open-telemetry/opentelemetry-collector-contrib#55172; this is what caused the
+        # 2026-12-31 incident). This init container blocks the otel-collector container from
+        # starting until ClickHouse can answer exactly what detectSchemaFeatures needs, over the
+        # same Service address (CLICKHOUSE_HOST) and with the same events_collector account the
+        # collector itself uses -- not a weaker proxy for that check.
+        #
+        # Why not a plain `SELECT 1` or a TCP probe: neither proves `otel_logs.EventName` exists.
+        # ClickHouse's own docker entrypoint does run the DDL init scripts
+        # (clickhouse/deployment.yaml's `initdb` init container feeds it) through a server bound
+        # to loopback only -- unreachable from another pod over the Service, so `SELECT 1` over
+        # the Service can never observe that in-progress state. But on a brand-new database, the
+        # gap between "the real server starts answering on the Service" and "the initdb scripts
+        # have actually finished creating `otel_logs`" is not eliminated by that alone across
+        # every entrypoint version/config, so the check here queries the exact thing the exporter
+        # needs instead of relying on that ordering: whether `system.columns` lists `EventName`
+        # for `otel_logs`. A missing or still-bootstrapping table answers 0 rows, not an error, so
+        # the loop below waits on the count, not just on the query succeeding.
+        #
+        # `events_collector` (010_test_collector_account.sql) is only granted
+        # INSERT/SELECT on `default.otel_logs`, not a blanket grant on `system.columns`. That is
+        # enough: ClickHouse shows a row in `system.columns`/`system.tables` for a table once a
+        # user has any privilege on it (an implicit SHOW, granted together with SELECT/INSERT),
+        # so `events_collector` sees its own `otel_logs` row and no others. If a future ClickHouse
+        # version or a tighter `access_management` setting ever hides it even so, the fallback is
+        # `EXISTS TABLE otel_logs` (plain table existence, needs no system-table read) instead --
+        # weaker (it does not confirm the `EventName` column specifically) but within what this
+        # account is already granted to read either way.
+        #
+        # Reuses the clickhouse-server image (already pulled for clickhouse/deployment.yaml on
+        # this node) instead of adding a new one, and the same events-collector credentials the
+        # otel-collector container itself uses (envFrom, below) -- no new Secret or grant.
+        - name: wait-for-clickhouse
+          image: docker.io/clickhouse/clickhouse-server:25.12
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              query="SELECT count() FROM system.columns WHERE database = 'default' AND table = 'otel_logs' AND name = 'EventName'"
+              until [ "$(clickhouse-client --host "$CLICKHOUSE_HOST" --user events_collector \
+                  --password "$CLICKHOUSE_COLLECTOR_PASSWORD" --query "$query" 2>/dev/null)" = "1" ]; do
+                echo "waiting for clickhouse at $CLICKHOUSE_HOST to expose otel_logs.EventName"
+                sleep 5
+              done
+              echo "clickhouse is ready: otel_logs.EventName exists"
+          env:
+            - {name: CLICKHOUSE_HOST, value: events-clickhouse}
+          envFrom:
+            - secretRef: {name: events-clickhouse-collector-credentials}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
       containers:
         - name: otel-collector
           image: docker.io/otel/opentelemetry-collector-contrib:0.165.0
