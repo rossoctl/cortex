@@ -533,6 +533,80 @@ A restart loses no events: the events collector's `sending_queue` is disk-backed
 sends them once it is back. If ClickHouse stays down longer than that 3600s ceiling, the queued
 events are dropped.
 
+`events-otel-collector` itself now waits for ClickHouse before it starts
+(`otel-collector/deployment.yaml`'s `wait-for-clickhouse` init container): a restart of the
+collector blocks until ClickHouse answers a query, instead of starting against a ClickHouse that
+is not there yet. See "Why the collector now waits for ClickHouse", below, for why this matters.
+
+### After any events restart: check `EventName` is still set
+
+otelcol-contrib 0.165.0's ClickHouse exporter detects whether the `otel_logs` table has an
+`EventName` column once, when the collector container starts (`detectSchemaFeatures`,
+open-telemetry/opentelemetry-collector-contrib#55172). If that one check ever fails, every row
+the collector sends gets `EventName = ''` for the rest of that container's life, silently: the
+`request_events`, `ping_events` and `call_events` materialized views all select by `EventName`,
+so they stop filling, with no error anywhere. This is exactly what happened on 2026-12-31 (see
+"Why the collector now waits for ClickHouse", below).
+
+After any restart that touches `events-otel-collector` or `events-clickhouse` -- a manual
+restart, an upgrade, a node drain, anything -- run this against ClickHouse once the collector has
+sent a few minutes of data:
+
+```sh
+oc -n cortex-central exec deployment/events-clickhouse -c clickhouse -- clickhouse-client \
+  --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query \
+  "SELECT countIf(EventName != ''), count() FROM otel_logs WHERE Timestamp > now() - INTERVAL 10 MINUTE"
+```
+
+Two numbers print, `countIf(EventName != '')` then `count()`. If the first number is 0 and the
+second is not, every recent row has an empty `EventName`: restart only the collector (`oc -n
+cortex-central rollout restart deployment/events-otel-collector`) -- it is the collector's schema
+detection that is stuck, not ClickHouse's data. Do not restart `events-clickhouse` for this: a
+ClickHouse-only restart does not change a collector that is already connected (see below).
+
+### Why the collector now waits for ClickHouse
+
+Three cases, now that `wait-for-clickhouse` gates the collector's start:
+
+1. **ClickHouse restarts, the collector does not.** The collector keeps the schema it already
+   detected when it last started, so `EventName` keeps working through a ClickHouse restart.
+   Nothing to do.
+2. **The collector restarts while ClickHouse is down.** `wait-for-clickhouse` holds the new pod
+   at the init container until ClickHouse answers the check below, so the new collector
+   container never starts against a ClickHouse that is not there. With `maxSurge: 0,
+   maxUnavailable: 1`, the old pod is already gone by then, so `events-otel-collector` has no
+   ready pod until ClickHouse comes back -- senders queue locally (their own retry) or, once the
+   collector is up, the collector's own disk-backed `sending_queue` absorbs what arrives right
+   after.
+3. **Could the exporter's own schema-detection query still fail even after the init container
+   passes?** This is why the init container does not settle for a plain `SELECT 1` or a TCP
+   probe: neither proves `otel_logs.EventName` exists, only that something is listening.
+   ClickHouse's own docker-entrypoint does run the DDL init scripts (`otel_logs` and its
+   `EventName` column included) through a server bound to loopback only -- unreachable from
+   another pod over the Service (`clickhouse/deployment.yaml`'s own `initdb` init container) --
+   but relying on that ordering alone, across every entrypoint version and config, is not as
+   solid as checking the exact fact the exporter needs. So `wait-for-clickhouse` instead runs
+   `SELECT count() FROM system.columns WHERE database = 'default' AND table = 'otel_logs' AND
+   name = 'EventName'` over the Service, with the `events_collector` account, and loops until it
+   returns `1`. A brand-new or still-bootstrapping database answers `0`, not an error, so the
+   loop keeps waiting instead of racing ahead on a query that merely succeeded. This also proves
+   `events_collector` itself can authenticate before the exporter tries.
+
+   `events_collector` is only granted `INSERT`/`SELECT` on `default.otel_logs`
+   (`010_test_collector_account.sql`), not a blanket grant on `system.columns` -- that is enough:
+   ClickHouse shows a `system.columns`/`system.tables` row for a table once a user has any
+   privilege on it, an implicit `SHOW` that comes bundled with `SELECT`/`INSERT`, so
+   `events_collector` sees its own `otel_logs` row and nothing else. If a future ClickHouse
+   version or a tighter `access_management` setting ever hides it regardless, the fallback noted
+   in `otel-collector/deployment.yaml`'s own comment is `EXISTS TABLE otel_logs` -- plain table
+   existence, weaker (it does not confirm the `EventName` column specifically) but within what
+   this account is already granted to read either way.
+
+   The one case this does not cover: a DDL ConfigMap that is out of date with a separate
+   CI/manual rebuild of `otel_logs` mid-flight. That is an existing risk of any fresh install,
+   not specific to this fix, and "Bumping the pinned ref" above already covers keeping the
+   ConfigMap and the live schema in step.
+
 ### Upgrade
 
 1. Take a snapshot first, instead of waiting for the next 03:00 run (see "Backups", above, for
