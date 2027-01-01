@@ -245,7 +245,7 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 		resp.StopReason = inf.FinishReason
 	}
 	host := events.BuildHostFacts(route, resp, timingPoints(pctx, now))
-	host.Identity.UserHash = userHashFor(pctx)
+	host.Identity.UserHash = userHashFor(pctx, cl)
 	host.Identity.ProviderRequestHash = providerRequestHashFor(pctx)
 	routeHostFields(&host.Route, pctx, inf)
 	if ms, ok := accounting.CGEngineDurationMS(pctx); ok {
@@ -256,15 +256,31 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 	return host
 }
 
-// userHashFor is user_hash (§6.2, H): pctx.Identity.Subject(), the subject the auth plugin
-// established for this request. "" (absent, §7 E4) when the request carries no Identity -- no
-// auth plugin ran, or the listener never set one -- or when Subject() itself answers "". The
-// module hashes the value (IdentityFacts.UserHash's own doc comment); this call site never does.
-func userHashFor(pctx *pipeline.Context) string {
-	if pctx == nil || pctx.Identity == nil {
+// userHashFor is user_hash (§6.2, H), filled in the order docs/events/events.md §5 gives:
+//
+//  1. The host's own auth identity: pctx.Identity.Subject(), the subject the auth plugin
+//     established for this request.
+//  2. Else the metadata.user_id rule: accrec.RawUserKey(cl, pctx.ClientBody()) -- the account id
+//     the client stated, else its device id, else the older flat form's account part
+//     (session.UserKey's own rule, context-guru#1908 owner decision). This reads the client's
+//     PRISTINE body, pctx.ClientBody(), never pctx.Body, which the context-guru engine may have
+//     rewritten (it can replace the environment block that carries the working directory, e.g. on
+//     compaction) -- the same ClientBody() rule hostFacts' own doc comment gives for Project.
+//
+// §5's item 5, a credential's stable id, has no source at this call site and is not attempted.
+// "" (absent, §7 E4) when neither of the two sources above names a person: no auth plugin ran (or
+// it answered "") and the body named no account, device or legacy id either. The module hashes
+// the value (IdentityFacts.UserHash's own doc comment); this call site never does.
+func userHashFor(pctx *pipeline.Context, cl agent.Client) string {
+	if pctx == nil {
 		return ""
 	}
-	return pctx.Identity.Subject()
+	if pctx.Identity != nil {
+		if sub := pctx.Identity.Subject(); sub != "" {
+			return sub
+		}
+	}
+	return accrec.RawUserKey(cl, pctx.ClientBody())
 }
 
 // providerRequestHashFor is provider_request_hash (§6.2, H): the provider's own request-id

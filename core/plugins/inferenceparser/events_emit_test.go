@@ -10,6 +10,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/event"
 	"github.com/rossoctl/cortex/core/cost/settle"
@@ -605,6 +606,113 @@ func TestAccountant_EmitsProjectHash(t *testing.T) {
 		}
 		if hasAttr(logger.records[0], "project_hash") {
 			t.Error("project_hash is present, want it absent: the client body states no working directory")
+		}
+	})
+}
+
+// TestAccountant_EmitsUserHash checks user_hash (§5 order, context-guru#1908/accountant#260):
+// absent with no Identity and a body that names no person; present (from the metadata.user_id
+// device-id fallback) with no Identity and a device id; and still Identity.Subject() when both
+// are present, never the body's fallback.
+func TestAccountant_EmitsUserHash(t *testing.T) {
+	newPctx := func(body []byte, identity pipeline.Identity) *pipeline.Context {
+		pctx := &pipeline.Context{
+			Path:            "/v1/messages",
+			Body:            body,
+			ResponseHeaders: http.Header{},
+			StatusCode:      200,
+			StartedAt:       time.Now(),
+			Identity:        identity,
+		}
+		pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+		if err != nil {
+			t.Fatalf("pipeline.New: %v", err)
+		}
+		if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+			t.Fatalf("Run: action = %v, want Continue", act.Type)
+		}
+		pctx.Extensions.Inference = &pipeline.InferenceExtension{
+			Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+		}
+		return pctx
+	}
+	emit := func(t *testing.T, pctx *pipeline.Context) log.Record {
+		t.Helper()
+		emitter, logger := testEventsEmitter(t)
+		p := NewInferenceParser()
+		p.acct = &eventFactsAcct{
+			facts: accounting.RequestFacts{
+				Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+				Thread: accountant.Thread{ID: "main"},
+			},
+			result:   accountant.Result{},
+			computed: true,
+		}
+		p.events = emitter
+		p.accountant(pctx, settle.Settled{})
+		p.OnFinish(context.Background(), pctx)
+		if len(logger.records) != 1 {
+			t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+		}
+		return logger.records[0]
+	}
+	// userHash gives rec's user_hash attribute, fatal if absent -- so a test that compares values
+	// cannot pass on two absent hashes reading as "equal".
+	userHash := func(t *testing.T, rec log.Record) string {
+		t.Helper()
+		v, ok := stringAttr(rec, "user_hash")
+		if !ok {
+			t.Fatal("user_hash is absent, want it present")
+		}
+		return v
+	}
+
+	deviceBody := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
+
+	t.Run("absent with no identity and no metadata.user_id", func(t *testing.T) {
+		body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+		rec := emit(t, newPctx(body, nil))
+		if hasAttr(rec, "user_hash") {
+			t.Error("user_hash is present, want it absent: no Identity and no metadata.user_id")
+		}
+	})
+
+	deviceHash := ""
+	t.Run("present from metadata.user_id device_id fallback", func(t *testing.T) {
+		rec := emit(t, newPctx(deviceBody, nil))
+		deviceHash = userHash(t, rec)
+	})
+
+	aliceHash := ""
+	t.Run("Identity.Subject, no body", func(t *testing.T) {
+		rec := emit(t, newPctx(nil, pipeline.SubjectIdentity("alice")))
+		aliceHash = userHash(t, rec)
+	})
+
+	t.Run("Identity.Subject wins over metadata.user_id", func(t *testing.T) {
+		rec := emit(t, newPctx(deviceBody, pipeline.SubjectIdentity("alice")))
+		got := userHash(t, rec)
+		// The review's suggestion (cortex PR#2665): a bare presence check cannot tell
+		// Identity.Subject() apart from the body fallback, since both hash to something. Compare
+		// the value instead: with both an Identity and a device_id-carrying body, the result must
+		// be exactly the Subject's own hash (aliceHash, computed above with no body at all), never
+		// deviceHash (computed above from the very same body with no Identity).
+		if got != aliceHash {
+			t.Errorf("user_hash = %q, want %q (Identity.Subject()'s hash, from the no-body case above)", got, aliceHash)
+		}
+		if got == deviceHash {
+			t.Errorf("user_hash = %q, want it to differ from the device_id fallback's hash %q: Identity.Subject() must win, not just be present", got, deviceHash)
+		}
+	})
+
+	// clawgenti review nit on cortex PR#2665: an Identity that answers "" (SubjectIdentity(""),
+	// for example an auth plugin that ran but found no subject) must not win over the body
+	// fallback -- userHashFor already treats an empty Subject() the same as no Identity at all,
+	// but this case had no test of its own.
+	t.Run("Identity.Subject empty falls back to metadata.user_id", func(t *testing.T) {
+		rec := emit(t, newPctx(deviceBody, pipeline.SubjectIdentity("")))
+		if got := userHash(t, rec); got != deviceHash {
+			t.Errorf("user_hash = %q, want %q (the device_id fallback's hash, from the no-identity case above)", got, deviceHash)
 		}
 	})
 }
@@ -1349,14 +1457,16 @@ func TestProviderForHost(t *testing.T) {
 	}
 }
 
-// user_hash (IdentityFacts.UserHash) comes from pctx.Identity.Subject() -- present when an auth
-// plugin set one, absent (not a panic) when pctx.Identity is nil (cortex#2631 part 1).
+// user_hash (IdentityFacts.UserHash) comes from pctx.Identity.Subject() first -- present when an
+// auth plugin set one, absent (not a panic) when pctx.Identity is nil and the body names no
+// person either (cortex#2631 part 1) -- else from accrec.RawUserKey(cl, pctx.ClientBody()), the
+// metadata.user_id fallback (context-guru#1908/accountant#260).
 func TestUserHashFor(t *testing.T) {
-	if got := userHashFor(&pipeline.Context{}); got != "" {
-		t.Errorf("userHashFor(nil Identity) = %q, want empty", got)
+	if got := userHashFor(&pipeline.Context{}, agent.Client{}); got != "" {
+		t.Errorf("userHashFor(nil Identity, no body) = %q, want empty", got)
 	}
 	pctx := &pipeline.Context{Identity: pipeline.SubjectIdentity("alice")}
-	if got := userHashFor(pctx); got != "alice" {
+	if got := userHashFor(pctx, agent.Client{}); got != "alice" {
 		t.Errorf("userHashFor = %q, want alice", got)
 	}
 }

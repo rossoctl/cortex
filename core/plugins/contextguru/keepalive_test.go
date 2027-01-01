@@ -780,7 +780,7 @@ func TestRequestsParentThreadAndProjectReachThePingEvent(t *testing.T) {
 	// gave Touch above.
 	report := cgcomponents.KeepAliveReport{ParentThread: in.ParentThread, Project: in.Project}
 	whole := accrec.PingFromReportAs(report, "api.anthropic.com", "root-thread")
-	ev := pingEvent(report, whole)
+	ev := pingEvent(report, whole, "")
 	if ev.ParentThreadID != "root-thread" {
 		t.Errorf("ping event ParentThreadID = %q, want root-thread", ev.ParentThreadID)
 	}
