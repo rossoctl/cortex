@@ -140,7 +140,7 @@ require (
 	github.com/rossoctl/accountant v0.34.0 // indirect
 	github.com/rossoctl/accountant/host v0.34.0 // indirect
 	github.com/rossoctl/accountant/metrics v0.34.0 // indirect
-	github.com/rossoctl/context-guru v0.7.29-0.20261231134652-26b52ed9e3cb // indirect
+	github.com/rossoctl/context-guru v0.7.29 // indirect
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
