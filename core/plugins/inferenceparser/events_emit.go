@@ -8,6 +8,7 @@ import (
 
 	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
 	"github.com/rossoctl/context-guru/cgevents"
@@ -61,7 +62,7 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 	if !ok {
 		return
 	}
-	host := hostFacts(pctx, inf, time.Now())
+	host := hostFacts(pctx, inf, time.Now(), p.local)
 	host.Identity.ThreadTurn = &facts.ThreadTurn
 	host.Plugins = pluginFacts(pctx)
 	meta := facts.Meta
@@ -220,7 +221,14 @@ func costRefused(settled settle.Settled) string {
 // carries the working directory, e.g. on compaction) -- so the project key always comes from
 // what the client actually sent. Identity's tenant stays absent, as before: no host-side source
 // for it exists yet.
-func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.Time) events.HostFacts {
+//
+// local is p.local (plugins.Deps.LocalInstall, SetLocalInstall), passed through to
+// accrec.TZOffsetMin for time.tz_offset_min: the offset of pctx.StartedAt's own zone, reported
+// only when this process is a laptop install started from ~/.cortex (context-guru#1911).
+// portableMode and builtinStart (cmd/cortex/main.go) never set LocalInstall true, so this stays
+// nil for them -- either can run in a container whose clock is UTC, and a wrong 0 is worse than
+// an absent value.
+func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.Time, local bool) events.HostFacts {
 	cl := agent.Identify(pctx.Headers)
 	provider, _ := bifrostprovider.ProviderFor(pctx.Path)
 	route := events.RouteInput{
@@ -243,6 +251,7 @@ func hostFacts(pctx *pipeline.Context, inf *model.InferenceExtension, now time.T
 	if ms, ok := accounting.CGEngineDurationMS(pctx); ok {
 		host.Timing.CGEngineMS = &ms
 	}
+	host.Timing.TZOffsetMin = accrec.TZOffsetMin(pctx.StartedAt, local)
 	responseHostFields(&host.Response, pctx, inf, resp.Failure)
 	return host
 }

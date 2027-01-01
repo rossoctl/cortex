@@ -45,6 +45,17 @@ func (p *InferenceParser) SetEvents(e *events.Emitter) {
 	p.events = e
 }
 
+// SetLocalInstall implements plugins.LocalInstallConsumer. BuildWithDeps calls it on every
+// build, false included (plugins.Deps.LocalInstall's own doc comment), so an unset deps value
+// never leaves p.local at a stale true.
+//
+// local gates time.tz_offset_min (events_emit.go's hostFacts, via accrec.TZOffsetMin,
+// context-guru#1911): only a laptop proxy started from ~/.cortex can say the request's own
+// zone says anything about the user. portableMode and builtinStart do NOT set LocalInstall
+// (cmd/cortex/main.go) -- either can run in a container whose clock is UTC, and a wrong 0 is
+// worse than an absent value, so this plugin never guesses from them.
+func (p *InferenceParser) SetLocalInstall(local bool) { p.local = local }
+
 // accountedKey holds the accountant's answer for a request, apart from costSettledKey: the cost
 // latch is set only when a record is published, and the accountant is asked whether or not one
 // is. A later settle pass reuses the answer rather than asking again.

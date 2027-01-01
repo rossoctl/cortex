@@ -298,7 +298,7 @@ func TestAccountant_EmitsNewGapFields(t *testing.T) {
 func TestTimingFacts_CGEngineMS(t *testing.T) {
 	t.Run("absent when the engine never ran", func(t *testing.T) {
 		pctx := &pipeline.Context{StartedAt: time.Now()}
-		tf := hostFacts(pctx, nil, time.Now()).Timing
+		tf := hostFacts(pctx, nil, time.Now(), false).Timing
 		if tf.CGEngineMS != nil {
 			t.Errorf("CGEngineMS = %v, want nil", *tf.CGEngineMS)
 		}
@@ -307,7 +307,7 @@ func TestTimingFacts_CGEngineMS(t *testing.T) {
 	t.Run("present when OnRequest stashed a duration", func(t *testing.T) {
 		pctx := &pipeline.Context{StartedAt: time.Now()}
 		accounting.SetCGEngineDurationMS(pctx, 42)
-		tf := hostFacts(pctx, nil, time.Now()).Timing
+		tf := hostFacts(pctx, nil, time.Now(), false).Timing
 		if tf.CGEngineMS == nil {
 			t.Fatal("CGEngineMS is nil, want 42")
 		}
@@ -378,6 +378,34 @@ func TestAccountant_EmitsCacheHostPhase(t *testing.T) {
 		rec := logger.records[0]
 		if hasAttr(rec, "cache.host_phase") {
 			t.Error("cache.host_phase is present, want absent: nothing called SetHostPhase")
+		}
+	})
+}
+
+// hostFacts surfaces time.tz_offset_min only when local is true (context-guru#1911): a laptop
+// install started from ~/.cortex (plugins.Deps.LocalInstall, SetLocalInstall) can say the
+// request's own zone says something about the user; a hosted or central Cortex, or one that has
+// not decided, must not. pctx.StartedAt carries a fixed non-UTC zone here so the test would catch
+// a regression to time.Now()'s zone (which may be UTC on CI) reading as coincidentally absent.
+func TestTimingFacts_TZOffsetMin(t *testing.T) {
+	start := time.Date(2026, 7, 1, 12, 0, 0, 0, time.FixedZone("x", 330*60)) // UTC+5:30
+
+	t.Run("local install: offset present", func(t *testing.T) {
+		pctx := &pipeline.Context{StartedAt: start}
+		tf := hostFacts(pctx, nil, time.Now(), true).Timing
+		if tf.TZOffsetMin == nil {
+			t.Fatal("TZOffsetMin is nil, want 330")
+		}
+		if *tf.TZOffsetMin != 330 {
+			t.Errorf("TZOffsetMin = %d, want 330", *tf.TZOffsetMin)
+		}
+	})
+
+	t.Run("not a local install: absent", func(t *testing.T) {
+		pctx := &pipeline.Context{StartedAt: start}
+		tf := hostFacts(pctx, nil, time.Now(), false).Timing
+		if tf.TZOffsetMin != nil {
+			t.Errorf("TZOffsetMin = %v, want nil: not a local install", *tf.TZOffsetMin)
 		}
 	})
 }
@@ -1264,7 +1292,7 @@ func TestHostFacts_TimingFromPipelinePoints(t *testing.T) {
 		ResponseHeadersAt: t0.Add(230 * time.Millisecond),
 		FirstTokenAt:      t0.Add(330 * time.Millisecond),
 	}
-	tf := hostFacts(pctx, nil, t0.Add(1030*time.Millisecond)).Timing
+	tf := hostFacts(pctx, nil, t0.Add(1030*time.Millisecond), false).Timing
 	if tf.BodyReadMS != 0 || tf.TotalMS != 1030 {
 		t.Errorf("body_read_ms, total_ms = %d, %d, want 0, 1030", tf.BodyReadMS, tf.TotalMS)
 	}
@@ -1286,7 +1314,7 @@ func TestHostFacts_TimingFromPipelinePoints(t *testing.T) {
 	}
 
 	// Not forwarded: every duration from the forward is absent.
-	tf = hostFacts(&pipeline.Context{StartedAt: t0}, nil, t0.Add(time.Second)).Timing
+	tf = hostFacts(&pipeline.Context{StartedAt: t0}, nil, t0.Add(time.Second), false).Timing
 	if tf.PipelineMS != nil || tf.TTFBMS != nil || tf.FirstTokenMS != nil || tf.ResponseEndMS != nil {
 		t.Errorf("a request that was not forwarded has a duration from the forward: %+v", tf)
 	}
@@ -1385,7 +1413,7 @@ func TestHostFacts_Project(t *testing.T) {
 	t.Run("present when the client body states a working directory", func(t *testing.T) {
 		body := []byte(`{"messages":[{"role":"user","content":"Primary working directory: /Users/dev/myproj\n\nhi"}]}`)
 		pctx := runWithClientBody(t, body)
-		ident := hostFacts(pctx, nil, time.Now()).Identity
+		ident := hostFacts(pctx, nil, time.Now(), false).Identity
 		if ident.ProjectHash != "/Users/dev/myproj" {
 			t.Errorf("Identity.ProjectHash = %q, want /Users/dev/myproj", ident.ProjectHash)
 		}
@@ -1394,7 +1422,7 @@ func TestHostFacts_Project(t *testing.T) {
 	t.Run("absent when the client body states no working directory", func(t *testing.T) {
 		body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 		pctx := runWithClientBody(t, body)
-		ident := hostFacts(pctx, nil, time.Now()).Identity
+		ident := hostFacts(pctx, nil, time.Now(), false).Identity
 		if ident.ProjectHash != "" {
 			t.Errorf("Identity.ProjectHash = %q, want empty", ident.ProjectHash)
 		}
@@ -1406,7 +1434,7 @@ func TestHostFacts_Project(t *testing.T) {
 		// Simulate the context-guru engine rewriting the forwarded body (e.g. a compaction that
 		// replaces the environment block) after the pipeline snapshot pctx.clientBody.
 		pctx.Body = []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
-		ident := hostFacts(pctx, nil, time.Now()).Identity
+		ident := hostFacts(pctx, nil, time.Now(), false).Identity
 		if ident.ProjectHash != "/Users/dev/myproj" {
 			t.Errorf("Identity.ProjectHash = %q, want /Users/dev/myproj (from ClientBody, not the rewritten Body)", ident.ProjectHash)
 		}
@@ -1474,13 +1502,13 @@ func TestRouteHostFields_Provider_FollowsRedirect(t *testing.T) {
 // site just passes whatever agent.Identify answered (cortex#2631 part 1).
 func TestHostFacts_ClientVersion(t *testing.T) {
 	pctx := &pipeline.Context{Headers: http.Header{"User-Agent": {"claude-cli/2.1.334 (external, cli)"}}}
-	route := hostFacts(pctx, nil, time.Now()).Route
+	route := hostFacts(pctx, nil, time.Now(), false).Route
 	if route.ClientVersion != "2.1.334" {
 		t.Errorf("ClientVersion = %q, want 2.1.334", route.ClientVersion)
 	}
 
 	// No User-Agent at all: agent.Identify answers an unrecognized client with no version.
-	route = hostFacts(&pipeline.Context{}, nil, time.Now()).Route
+	route = hostFacts(&pipeline.Context{}, nil, time.Now(), false).Route
 	if route.ClientVersion != "" {
 		t.Errorf("ClientVersion = %q, want empty with no User-Agent", route.ClientVersion)
 	}
@@ -1493,7 +1521,7 @@ func TestHostFacts_ClientVersion(t *testing.T) {
 func TestRouteHostFields_ContextWindow(t *testing.T) {
 	t.Run("absent when nothing was stashed", func(t *testing.T) {
 		pctx := &pipeline.Context{Path: "/v1/messages"}
-		rf := hostFacts(pctx, nil, time.Now()).Route
+		rf := hostFacts(pctx, nil, time.Now(), false).Route
 		if rf.ContextWindow != nil || rf.ContextWindowExact != nil {
 			t.Errorf("ContextWindow/.Exact = %v/%v, want nil/nil", rf.ContextWindow, rf.ContextWindowExact)
 		}
@@ -1502,7 +1530,7 @@ func TestRouteHostFields_ContextWindow(t *testing.T) {
 	t.Run("absent when the stash has no answer (ModelWindow 0)", func(t *testing.T) {
 		pctx := &pipeline.Context{Path: "/v1/messages"}
 		accounting.SetRequestWindow(pctx, accounting.RequestWindow{})
-		rf := hostFacts(pctx, nil, time.Now()).Route
+		rf := hostFacts(pctx, nil, time.Now(), false).Route
 		if rf.ContextWindow != nil || rf.ContextWindowExact != nil {
 			t.Errorf("ContextWindow/.Exact = %v/%v, want nil/nil", rf.ContextWindow, rf.ContextWindowExact)
 		}
@@ -1511,7 +1539,7 @@ func TestRouteHostFields_ContextWindow(t *testing.T) {
 	t.Run("present from the context-guru stash, exact", func(t *testing.T) {
 		pctx := &pipeline.Context{Path: "/v1/messages"}
 		accounting.SetRequestWindow(pctx, accounting.RequestWindow{ModelWindow: 200000, Exact: true})
-		rf := hostFacts(pctx, nil, time.Now()).Route
+		rf := hostFacts(pctx, nil, time.Now(), false).Route
 		if rf.ContextWindow == nil || *rf.ContextWindow != 200000 {
 			t.Fatalf("ContextWindow = %v, want 200000", rf.ContextWindow)
 		}
@@ -1523,7 +1551,7 @@ func TestRouteHostFields_ContextWindow(t *testing.T) {
 	t.Run("present from the context-guru stash, inexact", func(t *testing.T) {
 		pctx := &pipeline.Context{Path: "/v1/messages"}
 		accounting.SetRequestWindow(pctx, accounting.RequestWindow{ModelWindow: 1000000, Exact: false})
-		rf := hostFacts(pctx, nil, time.Now()).Route
+		rf := hostFacts(pctx, nil, time.Now(), false).Route
 		if rf.ContextWindow == nil || *rf.ContextWindow != 1000000 {
 			t.Fatalf("ContextWindow = %v, want 1000000", rf.ContextWindow)
 		}
