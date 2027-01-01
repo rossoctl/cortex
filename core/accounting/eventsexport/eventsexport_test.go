@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/rossoctl/accountant"
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/cortex/core/config"
 	"go.opentelemetry.io/otel"
@@ -433,6 +434,69 @@ func statsExportErrors(t *testing.T, body []byte) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// extraAttr is statsExportErrors' general form: the string value of key on the first record named
+// eventName, and whether one was found.
+func extraAttr(t *testing.T, body []byte, eventName, key string) (string, bool) {
+	t.Helper()
+	var req collogpb.ExportLogsServiceRequest
+	if err := proto.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decoding the OTLP logs export request: %v", err)
+	}
+	for _, rl := range req.GetResourceLogs() {
+		for _, sl := range rl.GetScopeLogs() {
+			for _, rec := range sl.GetLogRecords() {
+				if rec.GetEventName() != eventName {
+					continue
+				}
+				for _, kv := range rec.GetAttributes() {
+					if kv.GetKey() == key {
+						return kv.GetValue().GetStringValue(), true
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// Start appends extraOpts after its own EmitterOptions (the doc comment on Start's extraOpts
+// parameter): a host-specific declaration such as cgevents.ThreadKindExtra()
+// (core/plugins/all.ContextGuruEventOptions) reaches the Emitter this way, since this package may
+// not import context-guru itself. A generic probe extra stands in for that real one here, so this
+// test needs no context-guru dependency.
+func TestStart_AppliesExtraOpts(t *testing.T) {
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the export body: %v", err)
+		}
+		body = b
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	cfg := config.EventsConfig{URL: srv.URL, HashKeyFile: writeKey(t, 32), HashKeyID: "k1"}
+	em, shutdown, err := Start(cfg, "1.2.3", "", events.Names{}, events.WithExtra("probe", events.Enum("v1")))
+	if err != nil || em == nil {
+		t.Fatalf("Start = %v, %v, want an emitter and no error", em, err)
+	}
+	em.Request(events.Request{
+		Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1"},
+		Thread: accountant.Thread{ID: "main"},
+		Extra:  map[string]any{"probe": "v1"},
+	})
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown = %v", err)
+	}
+	got, ok := extraAttr(t, body, "accountant.request", "x.cortex.probe")
+	if !ok {
+		t.Fatalf("x.cortex.probe is absent: extraOpts was not applied (the probe extra was not declared)")
+	}
+	if got != "v1" {
+		t.Errorf("x.cortex.probe = %q, want %q", got, "v1")
+	}
 }
 
 // endpointURL appends /v1/logs once.

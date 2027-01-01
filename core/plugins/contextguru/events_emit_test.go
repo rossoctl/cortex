@@ -111,6 +111,48 @@ func TestPingEmitter_EmitsOnePingEvent(t *testing.T) {
 	}
 }
 
+// x.thread_kind (context-guru#1916): a plain accountant.ping event classifies from the keeper's
+// OWN raw engine thread id (KeepAliveReport.Thread), read live in KeepAlivePing -- not from
+// pctx's accounting thread, which KeepAlivePing never has at all (ping.go's own doc comment).
+func TestPingEmitter_EmitsThreadKindFromReportsRawThread(t *testing.T) {
+	window := time.Unix(1_700_000_000, 0)
+	cases := []struct {
+		name   string
+		thread string
+		want   string
+	}{
+		{"primary thread", "", "main"},
+		{"agent-named thread", "a:sub-1", "agent"},
+		{"prefix-continuity thread", "p:abcdef0", "prefix"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// cgevents.ThreadKindExtra() declares x.thread_kind: testEventsEmitter's own default
+			// options (none) do not, so the attribute would be silently dropped without it
+			// (events.WithExtra's own doc: an undeclared key is dropped, not an error).
+			emitter, logger := testEventsEmitter(t, cgevents.ThreadKindExtra())
+			p := New()
+			p.SetEvents(emitter)
+			pctx := finishedPctx(200, pipeline.AgentRoleMain)
+			pctx.Host = "api.anthropic.com"
+			em := p.pingEmitter(pctx, "s1").(cgcomponents.KeepAliveEmitter)
+			em.KeepAlivePing(cgcomponents.KeepAliveReport{Session: "s1", Model: "claude-sonnet-5",
+				CacheRead: 48_000, Output: 1, Status: 200, TS: window.Add(5 * time.Minute).UnixMilli(),
+				Window: window, Thread: c.thread})
+			if len(logger.records) != 1 {
+				t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+			}
+			got, ok := attrValue(logger.records[0], "x.cortex.thread_kind")
+			if !ok {
+				t.Fatalf("x.cortex.thread_kind is absent")
+			}
+			if got.AsString() != c.want {
+				t.Errorf("x.cortex.thread_kind = %q, want %q", got.AsString(), c.want)
+			}
+		})
+	}
+}
+
 // With no Emitter set (events export off), a keep-alive ping is only accounted, never emitted:
 // SetEvents is never called, so p.events stays nil and KeepAlivePing's events.Emitter branch
 // never runs.

@@ -16,6 +16,7 @@ import (
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins/internal/threadkind"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/log/embedded"
@@ -705,6 +706,68 @@ func TestAccountant_NoAccountingHostEmitsNothing(t *testing.T) {
 
 	if len(logger.records) != 0 {
 		t.Errorf("Emitter got %d records with no accounting host, want 0", len(logger.records))
+	}
+}
+
+// x.thread_kind (context-guru#1916): the request event classifies from pctx's accounting thread
+// (threadkind.Of), read live here (emitRequestEvent's own doc comment). This declares the extra
+// with events.WithExtra/events.Enum directly, using only threadkind's own local constants: this
+// package must not import github.com/rossoctl/context-guru/cgevents (threadkind's own package doc
+// says why -- cortex#2666 review), not even from a test file, since go mod tidy's dependency walk
+// for a module with no context-guru engine at all (cmd/agentop, scripts/readme-demo) can still
+// reach this package's test imports through core/plugins' own test scaffolding.
+func TestAccountant_EmitsThreadKind(t *testing.T) {
+	declareThreadKind := events.WithExtra(threadkind.ExtraKey,
+		events.Enum(threadkind.KindMain, threadkind.KindAgent, threadkind.KindPrefix))
+	cases := []struct {
+		name  string
+		setup func(pctx *pipeline.Context)
+		want  string
+	}{
+		{"primary thread", func(*pipeline.Context) {}, threadkind.KindMain},
+		{"subagent header, no accounting thread named", func(pctx *pipeline.Context) {
+			pctx.Headers = http.Header{}
+			pctx.Headers.Set(pipeline.ClaudeCodeAgentIDHeader, "a1a2e3")
+		}, threadkind.KindAgent},
+		{"accounting thread named by prefix continuity", func(pctx *pipeline.Context) {
+			pctx.SetAccountingThread("p:abc123", "main")
+		}, threadkind.KindPrefix},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			emitter, logger := testEventsEmitter(t, declareThreadKind)
+			acct := &eventFactsAcct{
+				facts: accounting.RequestFacts{
+					Meta:   accountant.RequestMeta{RequestID: "r1", Session: "s1", Model: "claude-sonnet-4-5"},
+					Thread: accountant.Thread{ID: "main"},
+				},
+				result:   accountant.Result{},
+				computed: true,
+			}
+			p := NewInferenceParser()
+			p.acct = acct
+			p.events = emitter
+
+			pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+			pctx.Extensions.Inference = &pipeline.InferenceExtension{
+				Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn",
+			}
+			c.setup(pctx)
+
+			p.accountant(pctx, settle.Settled{})
+			p.OnFinish(context.Background(), pctx)
+
+			if len(logger.records) != 1 {
+				t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+			}
+			got, ok := stringAttr(logger.records[0], "x.cortex.thread_kind")
+			if !ok {
+				t.Fatalf("x.cortex.thread_kind is absent")
+			}
+			if got != c.want {
+				t.Errorf("x.cortex.thread_kind = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
