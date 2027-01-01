@@ -15,6 +15,7 @@ import (
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/cost/pricing"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins/internal/threadkind"
 )
 
 // lateBook is a request's LateOps handler, read by a late call's hook (bookPtr below). A nil
@@ -141,6 +142,16 @@ func (p *ContextGuru) callRecordHook(pctx *pipeline.Context) (hook cgcomponents.
 		if emit {
 			if ev, ok := accrec.LateCall(call, in); ok {
 				ev.Call.Host = hostOf(ev.Call.Model)
+				// x.thread_kind (context-guru#1916): call.ParentThread is this call's OWN engine
+				// thread id -- exactly what in.ThreadOf (accountingThreadOf) maps into ev.Thread.ID
+				// -- not pctx's accounting thread, which can disagree with it (this function's own
+				// doc comment above, CodeRabbit review on PR #2617). call.ParentThread is always
+				// one of the engine's own 3 shapes ("", "a:<id>", "p:<hash>"): resolveThread
+				// (thread.go) wraps a bare Cortex subagent header into "a:<id>" through
+				// thread.HeaderAgentID before the engine ever sees it, so ThreadKind classifies it
+				// correctly, unlike accountingThreadOf's OWN "a:" stripping, which would turn it
+				// back into a bare id ev.Thread.ID carries for Cortex's own use.
+				ev.Extra = threadkind.ExtraValue(threadkind.ThreadKind(call.ParentThread))
 				events.Call(ev)
 			}
 		}
@@ -167,8 +178,20 @@ func (p *ContextGuru) finishRunCalls(pctx *pipeline.Context) {
 	if p.events == nil || pctx.SessionID == "" {
 		return
 	}
+	// x.thread_kind (context-guru#1916): threadkind.ThreadKind needs each call's OWN raw engine
+	// thread id (ModelCall.ParentThread), not pctx's accounting thread (callRecordHook's own doc
+	// comment above gives the same reason). RunCalls' events.Call carries only the id
+	// in.ThreadOf (accountingThreadOf) already mapped into Thread.ID, which loses that raw shape,
+	// so the map below is built from RunModelCalls first, keyed by the same id CallEvent gives
+	// each event (RunModelCalls already fills ModelCall.ID with components.CallIDOf when empty).
+	calls := accrec.RunModelCalls(st.run)
+	parentThreadByID := make(map[string]string, len(calls))
+	for _, c := range calls {
+		parentThreadByID[c.ID] = c.ParentThread
+	}
 	for _, ev := range accrec.RunCalls(st.run, p.callIn(pctx, pctx.StartedAt)) {
 		ev.Call.Host = p.callHost(pctx, ev.Call.Model)
+		ev.Extra = threadkind.ExtraValue(threadkind.ThreadKind(parentThreadByID[ev.ID]))
 		p.events.Call(ev)
 	}
 }

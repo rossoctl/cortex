@@ -20,6 +20,7 @@ import (
 	"github.com/rossoctl/cortex/core/model"
 	"github.com/rossoctl/cortex/core/parse/inference/bifrostprovider"
 	"github.com/rossoctl/cortex/core/pipeline"
+	"github.com/rossoctl/cortex/core/plugins/internal/threadkind"
 )
 
 // emitRequestEvent builds and emits one accountant.request event for pctx (accountant#85,
@@ -83,6 +84,10 @@ func (p *InferenceParser) emitRequestEvent(pctx *pipeline.Context, inf *model.In
 		Facts:     facts.Facts,
 		Ops:       pctx.ReportedOps(),
 		Host:      host,
+		// x.thread_kind (context-guru#1916): pctx is live and synchronous here, so threadkind.Of
+		// reads it directly -- unlike the keep-alive and late-call call sites, which must capture
+		// it eagerly (core/plugins/contextguru's ping.go and callbooking.go).
+		Extra: threadkind.Extra(pctx),
 	}
 	if wire, ok := schemaWireForDialect(host.Route.Dialect); ok {
 		triggerKey := facts.Meta.Session + "\x00" + facts.Thread.ID

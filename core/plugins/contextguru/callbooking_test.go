@@ -203,8 +203,12 @@ func newCallHarnessWith(t *testing.T, cfg string) *callHarness {
 	t.Cleanup(func() { _ = h.Close() })
 	ch := &callHarness{booked: make(chan accounting.DetachedSpend, 8)}
 	t.Cleanup(h.AddDetachedSpendListener(func(d accounting.DetachedSpend) { ch.booked <- d }))
-	// The production options: the names keep call.reason, and a keep-alive is an accountant.call.
-	emitter, logger := testEventsEmitter(t, eventsexport.EmitterOptions(cgevents.Names(), true)...)
+	// The production options: the names keep call.reason, a keep-alive is an accountant.call, and
+	// cgevents.ThreadKindExtra() declares x.thread_kind (core/plugins/all.ContextGuruEventOptions,
+	// context-guru#1916) so a test below can assert on it; EmitterOptions alone does not declare
+	// it (only the tag-gated all.ContextGuruEventOptions does, in production).
+	opts := append(eventsexport.EmitterOptions(cgevents.Names(), true), cgevents.ThreadKindExtra())
+	emitter, logger := testEventsEmitter(t, opts...)
 	ch.logger, ch.emitter = logger, emitter
 	pipe, err := plugins.BuildWithDeps([]config.PluginEntry{
 		{Name: "inference-parser"},
@@ -670,6 +674,53 @@ func TestOneBookingPath_LateCallThreadIsTheAccountingThread(t *testing.T) {
 	for id, w := range want {
 		if got[id] != w {
 			t.Errorf("%s: thread.id = %q, want %q", id, got[id], w)
+		}
+	}
+}
+
+// x.thread_kind (context-guru#1916): each of the same 4 calls above carries it too, classified
+// from its OWN engine thread id (call.ParentThread), whether the record hook sends the event
+// (callRecordHook) or request end does (finishRunCalls) -- the same 2 call sites
+// TestOneBookingPath_LateCallThreadIsTheAccountingThread exercises for thread.id.
+func TestOneBookingPath_CallEventsCarryThreadKind(t *testing.T) {
+	ch := newCallHarness(t)
+	late := func(id, thread string) cgcomponents.ModelCall {
+		c := lateSummary
+		c.ID, c.ParentThread = id, thread
+		return c
+	}
+	ch.inject = func(ctx context.Context, run *cgcomponents.RunReport) {
+		hook, _ := cgcomponents.CallRecordHookFrom(ctx)
+		cgcomponents.RunCallRecordHook(hook, "s-thread-kind", late("call:primary", ""))
+		cgcomponents.RunCallRecordHook(hook, "s-thread-kind", late("call:agent", "a:agent7"))
+		cgcomponents.RunCallRecordHook(hook, "s-thread-kind", late("call:prefix", "p:abc123"))
+		// One that no hook sent: request end sends it.
+		run.Components = append(run.Components, cgcomponents.Report{Component: "cache_aware_summarizer",
+			Calls: []cgcomponents.ModelCall{late("call:agent-unhooked", "a:agent8")}})
+	}
+	runFinishedAnthropicRequest(t, ch.pipe, "s-thread-kind")
+	for range 4 {
+		<-ch.booked
+	}
+	want := map[string]string{
+		"call:primary":        "main",
+		"call:agent":          "agent",
+		"call:prefix":         "prefix",
+		"call:agent-unhooked": "agent",
+	}
+	byID := map[string]string{}
+	for id := range want {
+		byID[ch.refAttr(t, events.Call{Session: "ref", Thread: accountant.Thread{ID: "x"}, ID: id}, "call.id")] = id
+	}
+	got := map[string]string{}
+	for _, r := range ch.events("accountant.call") {
+		if id, ok := byID[strOf(r, "call.id")]; ok {
+			got[id] = strOf(r, "x.cortex.thread_kind")
+		}
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("%s: x.cortex.thread_kind = %q, want %q", id, got[id], w)
 		}
 	}
 }
