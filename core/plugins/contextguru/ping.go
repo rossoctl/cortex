@@ -33,6 +33,14 @@ type pingEmitter struct {
 	// provider's entry, so it must seed the restart grace exactly as a real request does. nil in
 	// a test that builds a pingEmitter directly.
 	markSeen func(session, threadID string, t time.Time)
+	// userKey is the §5 order's item 1 (the host's own auth identity, subjectOf(pctx)) for the
+	// request that established this entry, captured here rather than held as pctx, which this
+	// struct must not keep past the request (its own package doc and cortex#2277's nil-markSeen
+	// note give the same reason for the other per-request fields above). KeepAlivePing prefers
+	// this over the report's own r.UserKey (the §5 item 2-4 metadata.user_id fallback, filled by
+	// the keeper's Record from the same request's body) so a ping's user_hash never disagrees
+	// with the request/call events' user_hash for the same person (cortex PR#2665 review).
+	userKey string
 }
 
 // pingEmitter is the emitter for the keep-alive entry pctx establishes.
@@ -49,7 +57,7 @@ func (p *ContextGuru) pingEmitter(pctx *pipeline.Context, sid string) cgcomponen
 		acct = nil
 	}
 	return pingEmitter{acct: acct, events: p.events, session: pctx.SessionID, client: pctx.ClientInfo(), host: pctx.Host,
-		thread: accounting.ThreadOf(pctx).ID, markSeen: p.markThreadSeen}
+		thread: accounting.ThreadOf(pctx).ID, markSeen: p.markThreadSeen, userKey: subjectOf(pctx)}
 }
 
 // KeepAlivePing logs the ping, hands it to the accountant host, which refuses it, prices it,
@@ -85,7 +93,7 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	}
 	whole := accrec.PingFromReportAs(r, e.host, e.thread)
 	if e.events != nil && e.session != "" {
-		e.events.Ping(pingEvent(r, whole))
+		e.events.Ping(pingEvent(r, whole, e.userKey))
 	}
 	if e.acct == nil || e.session == "" {
 		return
@@ -107,8 +115,10 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 }
 
 // pingEvent builds the events.Ping for report r, with whole -- accrec.PingFromReportAs(r, e.host,
-// e.thread), already computed by KeepAlivePing -- as its own accountant.Ping. Pulled out of
-// KeepAlivePing so the field mapping is testable with no events.Emitter.
+// e.thread), already computed by KeepAlivePing -- as its own accountant.Ping, and userKey --
+// pingEmitter.userKey, the auth Subject captured when the emitter was built for the request that
+// established the entry ("" when that request had none). Pulled out of KeepAlivePing so the field
+// mapping is testable with no events.Emitter.
 //
 // CallID carries the committed cache_aware_summarizer call's id (set only when
 // r.SummarySubstitute), so the converted accountant.call event's call.id matches the one a later
@@ -122,21 +132,34 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 // and project_hash to the same id_hash as the request's own (context-guru#1915). Same mapping
 // accrec.BuildPing uses for context-guru's own proxy's ping.
 //
-// Host.Identity.UserHash is r.UserKey, the raw person key the keeper's Record filled from the
-// request that established this entry (keepalive.Keeper.Record -> accrec.RawUserKey,
-// context-guru#1920). "" when that request's body named no person. The events module hashes it;
-// this call site never does (context-guru#1908, rossoctl/accountant#260).
-func pingEvent(r cgcomponents.KeepAliveReport, whole accountant.Ping) events.Ping {
+// Host.Identity.UserHash is pingUserHash(userKey, r.UserKey): userKey (the §5 order's item 1,
+// the host's own auth identity) first, else r.UserKey, the raw person key the keeper's Record
+// filled from the request's body (keepalive.Keeper.Record -> accrec.RawUserKey,
+// context-guru#1920). "" when neither source named a person. Without this order, an install with
+// an auth plugin would hash Subject() on the request/call events but the body's a:/d: key on this
+// ping -- two different user_hash values for the one person (cortex PR#2665 review). The events
+// module hashes the value; this call site never does (context-guru#1908, rossoctl/accountant#260).
+func pingEvent(r cgcomponents.KeepAliveReport, whole accountant.Ping, userKey string) events.Ping {
 	return events.Ping{
 		Ping:           whole,
 		Window:         accountant.PingWindowID(whole.ThreadID, whole.Window),
 		CallID:         r.CallID,
 		ParentThreadID: r.ParentThread,
 		Host: events.PingHostFacts{
-			Identity: events.IdentityFacts{ProjectHash: r.Project, UserHash: r.UserKey},
+			Identity: events.IdentityFacts{ProjectHash: r.Project, UserHash: pingUserHash(userKey, r.UserKey)},
 			Fields:   accrec.PingFields(r),
 		},
 	}
+}
+
+// pingUserHash is a ping's user_hash source, in the §5 order: subject (the host's own auth
+// identity, captured at construction as pingEmitter.userKey) first, else raw (the report's
+// r.UserKey, the metadata.user_id fallback). "" when neither names a person.
+func pingUserHash(subject, raw string) string {
+	if subject != "" {
+		return subject
+	}
+	return raw
 }
 
 // pingStart is when the ping began. The report's TS is when it was recorded, after the response,

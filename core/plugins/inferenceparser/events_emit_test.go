@@ -608,7 +608,7 @@ func TestAccountant_EmitsUserHash(t *testing.T) {
 		}
 		return pctx
 	}
-	emit := func(t *testing.T, pctx *pipeline.Context) (log.Record, int) {
+	emit := func(t *testing.T, pctx *pipeline.Context) log.Record {
 		t.Helper()
 		emitter, logger := testEventsEmitter(t)
 		p := NewInferenceParser()
@@ -626,30 +626,54 @@ func TestAccountant_EmitsUserHash(t *testing.T) {
 		if len(logger.records) != 1 {
 			t.Fatalf("Emitter got %d records, want 1", len(logger.records))
 		}
-		return logger.records[0], len(logger.records)
+		return logger.records[0]
 	}
+	// userHash gives rec's user_hash attribute, fatal if absent -- so a test that compares values
+	// cannot pass on two absent hashes reading as "equal".
+	userHash := func(t *testing.T, rec log.Record) string {
+		t.Helper()
+		v, ok := stringAttr(rec, "user_hash")
+		if !ok {
+			t.Fatal("user_hash is absent, want it present")
+		}
+		return v
+	}
+
+	deviceBody := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
 
 	t.Run("absent with no identity and no metadata.user_id", func(t *testing.T) {
 		body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
-		rec, _ := emit(t, newPctx(body, nil))
+		rec := emit(t, newPctx(body, nil))
 		if hasAttr(rec, "user_hash") {
 			t.Error("user_hash is present, want it absent: no Identity and no metadata.user_id")
 		}
 	})
 
+	deviceHash := ""
 	t.Run("present from metadata.user_id device_id fallback", func(t *testing.T) {
-		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
-		rec, _ := emit(t, newPctx(body, nil))
-		if !hasAttr(rec, "user_hash") {
-			t.Error("user_hash is absent, want it present: metadata.user_id names a device_id")
-		}
+		rec := emit(t, newPctx(deviceBody, nil))
+		deviceHash = userHash(t, rec)
+	})
+
+	aliceHash := ""
+	t.Run("Identity.Subject, no body", func(t *testing.T) {
+		rec := emit(t, newPctx(nil, pipeline.SubjectIdentity("alice")))
+		aliceHash = userHash(t, rec)
 	})
 
 	t.Run("Identity.Subject wins over metadata.user_id", func(t *testing.T) {
-		body := []byte(`{"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"dev-1\",\"account_uuid\":\"\",\"session_id\":\"s\"}"}}`)
-		rec, _ := emit(t, newPctx(body, pipeline.SubjectIdentity("alice")))
-		if !hasAttr(rec, "user_hash") {
-			t.Fatal("user_hash is absent, want it present from Identity.Subject()")
+		rec := emit(t, newPctx(deviceBody, pipeline.SubjectIdentity("alice")))
+		got := userHash(t, rec)
+		// The review's suggestion (cortex PR#2665): a bare presence check cannot tell
+		// Identity.Subject() apart from the body fallback, since both hash to something. Compare
+		// the value instead: with both an Identity and a device_id-carrying body, the result must
+		// be exactly the Subject's own hash (aliceHash, computed above with no body at all), never
+		// deviceHash (computed above from the very same body with no Identity).
+		if got != aliceHash {
+			t.Errorf("user_hash = %q, want %q (Identity.Subject()'s hash, from the no-body case above)", got, aliceHash)
+		}
+		if got == deviceHash {
+			t.Errorf("user_hash = %q, want it to differ from the device_id fallback's hash %q: Identity.Subject() must win, not just be present", got, deviceHash)
 		}
 	})
 }

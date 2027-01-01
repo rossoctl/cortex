@@ -82,7 +82,7 @@ func TestPingFromReport(t *testing.T) {
 func TestPingEvent_MapsParentThreadAndProject(t *testing.T) {
 	whole := accountant.Ping{ThreadID: "p:abc", Window: time.Unix(1_700_000_000, 0)}
 
-	ev := pingEvent(cgcomponents.KeepAliveReport{ParentThread: "root-thread", Project: "/Users/dev/myproj"}, whole)
+	ev := pingEvent(cgcomponents.KeepAliveReport{ParentThread: "root-thread", Project: "/Users/dev/myproj"}, whole, "")
 	if ev.ParentThreadID != "root-thread" {
 		t.Errorf("ParentThreadID = %q, want root-thread", ev.ParentThreadID)
 	}
@@ -90,7 +90,7 @@ func TestPingEvent_MapsParentThreadAndProject(t *testing.T) {
 		t.Errorf("Host.Identity.ProjectHash = %q, want /Users/dev/myproj", ev.Host.Identity.ProjectHash)
 	}
 
-	empty := pingEvent(cgcomponents.KeepAliveReport{}, whole)
+	empty := pingEvent(cgcomponents.KeepAliveReport{}, whole, "")
 	if empty.ParentThreadID != "" {
 		t.Errorf("ParentThreadID = %q, want absent for a report with no parent", empty.ParentThreadID)
 	}

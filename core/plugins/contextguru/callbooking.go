@@ -207,7 +207,7 @@ func (p *ContextGuru) callIn(pctx *pipeline.Context, parentAt time.Time) accrec.
 }
 
 // callUserKey is the parent request's raw person key for a call event's identity.user_hash
-// (accrec.LateCallIn.UserKey), in the §5 order docs/events/events.md gives: pctx.Identity.Subject()
+// (accrec.LateCallIn.UserKey), in the §5 order docs/events/events.md gives: subjectOf(pctx)
 // first, the host's own auth identity; else accrec.RawUserKey(agent.Identify(pctx.Headers),
 // pctx.ClientBody()) -- the client's PRISTINE body, never pctx.Body, which the engine may have
 // rewritten, the same rule inferenceparser's userHashFor uses for the request event itself. "" when
@@ -216,12 +216,21 @@ func callUserKey(pctx *pipeline.Context) string {
 	if pctx == nil {
 		return ""
 	}
-	if pctx.Identity != nil {
-		if sub := pctx.Identity.Subject(); sub != "" {
-			return sub
-		}
+	if sub := subjectOf(pctx); sub != "" {
+		return sub
 	}
 	return accrec.RawUserKey(agent.Identify(pctx.Headers), pctx.ClientBody())
+}
+
+// subjectOf is the §5 order's item 1, the host's own auth identity for pctx:
+// pctx.Identity.Subject() when pctx and its Identity are both set and Subject() answers
+// non-empty, else "". Shared by callUserKey and pingEmitter (ping.go) so a call event and a
+// keep-alive ping of the same request agree on which source won (cortex PR#2665 review).
+func subjectOf(pctx *pipeline.Context) string {
+	if pctx == nil || pctx.Identity == nil {
+		return ""
+	}
+	return pctx.Identity.Subject()
 }
 
 // accountingThreadOf maps the engine's thread id of a call to the thread id of Cortex's request
