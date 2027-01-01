@@ -85,6 +85,35 @@ func TestCGApplied(t *testing.T) {
 	}
 }
 
+// TestHostPhaseFor pins hostPhaseFor's mapping of res.Trace.ColdCache/.ColdCacheKnown to
+// cache.host_phase (accountant/events §6.8, context-guru#1912): cold, hot and unknown, the three
+// strings apply.HostCachePhase can give. The mapping itself (apply.HostCachePhase) has its own
+// exhaustive tests in context-guru; this pins only that hostPhaseFor reads the right two fields
+// off the SAME apply.Result OnRequest holds as finalRes.
+func TestHostPhaseFor(t *testing.T) {
+	cases := []struct {
+		name  string
+		trace apply.Trace
+		want  string
+	}{
+		{"cold", apply.Trace{ColdCache: true, ColdCacheKnown: true}, "cold"},
+		{"hot", apply.Trace{ColdCache: false, ColdCacheKnown: true}, "hot"},
+		{"unknown: verdict not known", apply.Trace{ColdCache: false, ColdCacheKnown: false}, "unknown"},
+		// A known verdict of exactly ColdCache=true with ColdCacheKnown=false can't happen in
+		// practice (apply.go never sets ColdCache without also setting the known bit), but the
+		// mapping itself only ever reads ColdCacheKnown for that branch, so this also pins "known
+		// wins" is not a hidden requirement: ColdCache alone, unknown, still reads "unknown".
+		{"unknown even with ColdCache true: known bit governs", apply.Trace{ColdCache: true, ColdCacheKnown: false}, "unknown"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := hostPhaseFor(apply.Result{Trace: c.trace}); got != c.want {
+				t.Errorf("hostPhaseFor(%+v) = %q, want %q", c.trace, got, c.want)
+			}
+		})
+	}
+}
+
 // TestBuildCGEngineFactsDeclinedAlwaysReportsFallback is PR #2549's must-fix review finding's other
 // half: apply.Trace.Declined means the rebuild of a message-count change failed and the ORIGINAL
 // body goes upstream instead, which can never be the compacted body. This pins buildCGEngineFacts's

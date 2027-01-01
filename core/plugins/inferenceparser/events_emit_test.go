@@ -317,6 +317,71 @@ func TestTimingFacts_CGEngineMS(t *testing.T) {
 	})
 }
 
+// TestAccountant_EmitsCacheHostPhase checks that emitRequestEvent sends cache.host_phase
+// (accountant/events §6.8, context-guru#1912) when core/plugins/contextguru's OnRequest stashed
+// a verdict via accounting.SetHostPhase, for each of the three strings apply.HostCachePhase can
+// give -- cold, hot and unknown (an "unknown" verdict is still a verdict the engine produced, so
+// it is sent, not left absent) -- and that the attribute is absent when nothing stashed one, the
+// same "no Trace, no field" case as a request the engine never ran on (bypass, no session
+// identity, no pipe/body).
+func TestAccountant_EmitsCacheHostPhase(t *testing.T) {
+	for _, phase := range []string{"cold", "hot", "unknown"} {
+		t.Run(phase, func(t *testing.T) {
+			emitter, logger := testEventsEmitter(t)
+			acct := &eventFactsAcct{
+				facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+				result:   accountant.Result{},
+				computed: true,
+			}
+			p := NewInferenceParser()
+			p.acct = acct
+			p.events = emitter
+
+			pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+			accounting.SetHostPhase(pctx, phase)
+			pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn"}
+
+			p.accountant(pctx, settle.Settled{})
+			p.OnFinish(context.Background(), pctx)
+
+			if len(logger.records) != 1 {
+				t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+			}
+			rec := logger.records[0]
+			got, ok := stringAttr(rec, "cache.host_phase")
+			if !ok || got != phase {
+				t.Errorf("cache.host_phase = %q, ok=%v, want %q", got, ok, phase)
+			}
+		})
+	}
+
+	t.Run("absent when the engine never ran", func(t *testing.T) {
+		emitter, logger := testEventsEmitter(t)
+		acct := &eventFactsAcct{
+			facts:    accounting.RequestFacts{Meta: accountant.RequestMeta{RequestID: "r1", Session: "s1"}, Thread: accountant.Thread{ID: "main"}},
+			result:   accountant.Result{},
+			computed: true,
+		}
+		p := NewInferenceParser()
+		p.acct = acct
+		p.events = emitter
+
+		pctx := &pipeline.Context{Path: "/v1/messages", ResponseHeaders: http.Header{}, StatusCode: 200, StartedAt: time.Now()}
+		pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-4-5", InputTokens: 100, OutputTokens: 20, FinishReason: "end_turn"}
+
+		p.accountant(pctx, settle.Settled{})
+		p.OnFinish(context.Background(), pctx)
+
+		if len(logger.records) != 1 {
+			t.Fatalf("Emitter got %d records, want 1", len(logger.records))
+		}
+		rec := logger.records[0]
+		if hasAttr(rec, "cache.host_phase") {
+			t.Error("cache.host_phase is present, want absent: nothing called SetHostPhase")
+		}
+	})
+}
+
 // noopAccountant satisfies pipeline.RequestAccountant with no-op hooks. It exists so
 // Pipeline.Run populates pctx's unexported clientBody field (pipeline.Context.ClientBody's own
 // doc comment: "kept by Pipeline.Run only when the pipeline has an accountant") -- running a

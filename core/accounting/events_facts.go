@@ -127,6 +127,42 @@ func CGEngineFacts(pctx *pipeline.Context) (facts *events.CGEngineFacts, ok bool
 	return f, true
 }
 
+// hostPhase holds the pctx value SetHostPhase stashes, for HostPhase.
+type hostPhase struct{ phase string }
+
+// hostPhaseKey is this package's state key for hostPhase. Same pattern as cgEngineFactsKey:
+// core/plugins/contextguru is the only place that can compute this (it alone imports
+// context-guru's apply package and holds the apply.Trace that apply.HostCachePhase reads), but
+// cache.host_phase (accountant/events §6.8) is a HostFacts.Cache field, built by
+// core/plugins/inferenceparser's emitRequestEvent -- a DIFFERENT package than the one that
+// builds cg.* -- and neither package may import the other's host concept.
+const hostPhaseKey = "accounting.host_phase"
+
+// SetHostPhase stashes phase, context-guru#1912's cache.host_phase verdict (apply.HostCachePhase
+// of this request's apply.Trace.ColdCache/.ColdCacheKnown) for pctx, for HostPhase to read back.
+// The caller passes the verdict for every request the engine actually ran on -- hot, cold AND
+// unknown all stash a non-empty string here, because the engine did run and did produce a
+// verdict, even an "unknown" one (see apply.HostCachePhase's own doc comment on when the verdict
+// itself is unknown vs. when the engine never ran at all). A request the engine never reached
+// (bypass, no session identity, no pipe/body) never calls this, so HostPhase below reports ok
+// false and the caller leaves cache.host_phase absent, not "unknown".
+func SetHostPhase(pctx *pipeline.Context, phase string) {
+	pipeline.SetState(pctx, hostPhaseKey, &hostPhase{phase: phase})
+}
+
+// HostPhase gives back the cache.host_phase verdict SetHostPhase stashed for pctx, for
+// HostFacts.Cache.HostPhase (accountant/events §6.8). ok is false when nothing called
+// SetHostPhase for this request -- the engine never ran on it -- in which case the caller leaves
+// cache.host_phase absent (E4) rather than reporting "unknown" for a request with no verdict at
+// all.
+func HostPhase(pctx *pipeline.Context) (phase string, ok bool) {
+	p := pipeline.GetState[hostPhase](pctx, hostPhaseKey)
+	if p == nil {
+		return "", false
+	}
+	return p.phase, true
+}
+
 // appliedCalls holds the pctx value SetAppliedCalls stashes, for AppliedCalls.
 type appliedCalls struct{ byOp map[string]string }
 
