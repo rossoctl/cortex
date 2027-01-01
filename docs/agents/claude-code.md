@@ -53,7 +53,7 @@ figures are overstated; [Pricing](../pricing.md) shows how.
 
 **Tool pruning is supported.** `cortex tools scan` reads Claude Code's transcripts,
 proposes the tools you have not called, and writes them to the `tool-prune` plugin's
-list. Claude Code is the only agent it can build a list for. See
+list. It builds Codex's list too, from Codex's own logs, into the same list. See
 [Cut token cost](../laptop-token-savings.md).
 
 ## Switching inference servers

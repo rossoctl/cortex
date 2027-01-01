@@ -1,7 +1,10 @@
 package toolscan
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +30,22 @@ func writeTranscript(t *testing.T, dir, name string, lines ...string) {
 	}
 }
 
+// claudeAt points the scan's Claude Code source at dir. Every other agent reads its own
+// directory under the isolated home (TestMain), which holds no logs.
+func claudeAt(dir string) map[string]string { return map[string]string{claudeCode.id: dir} }
+
+// claudeOf is Claude Code's part of a result.
+func claudeOf(res *Result) AgentResult { return agentOf(res, claudeCode) }
+
+func agentOf(res *Result, a agent) AgentResult {
+	for _, r := range res.Agents {
+		if r.Agent == a.name {
+			return r
+		}
+	}
+	panic("no result for " + a.name)
+}
+
 func contains(v []string, s string) bool {
 	for _, x := range v {
 		if x == s {
@@ -48,11 +67,11 @@ func TestScan_DeduplicatesByToolUseID(t *testing.T) {
 		entry(now, "toolu_1", "WebFetch"), // same id, replayed
 		entry(now, "toolu_2", "WebFetch"),
 	)
-	res, err := Scan(dir, 30, nil)
+	res, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := res.CallCounts["WebFetch"]; got != 2 {
+	if got := claudeOf(res).CallCounts["WebFetch"]; got != 2 {
 		t.Errorf("WebFetch counted %d times, want 2 (ids deduplicated)", got)
 	}
 }
@@ -65,7 +84,7 @@ func TestScan_WindowsByTimestamp(t *testing.T) {
 		entry(time.Now().AddDate(0, 0, -90), "toolu_old", "NotebookEdit"),
 		entry(time.Now(), "toolu_new", "WebFetch"),
 	)
-	res, err := Scan(dir, 30, nil)
+	res, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,12 +108,12 @@ func TestScan_WindowsByTimestamp(t *testing.T) {
 func TestScan_UnknownNamesAreNeverProposed(t *testing.T) {
 	dir := t.TempDir()
 	writeTranscript(t, dir, "a.jsonl", entry(time.Now(), "toolu_1", "Bash"))
-	res, err := Scan(dir, 30, nil)
+	res, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range res.Candidates {
-		if !contains(KnownTools(), c) {
+		if !contains(knownTools, c) {
 			t.Errorf("candidate %q is not in the known-tool table", c)
 		}
 	}
@@ -113,22 +132,22 @@ func TestScan_UnknownNamesAreNeverProposed(t *testing.T) {
 func TestScan_ImpliesWithholdsIndirectlyUsedTools(t *testing.T) {
 	dir := t.TempDir()
 	writeTranscript(t, dir, "a.jsonl", entry(time.Now(), "toolu_1", "Agent"))
-	res, err := Scan(dir, 30, nil)
+	res, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if contains(res.Candidates, "SendMessage") {
 		t.Error("Agent implies SendMessage; it must be withheld, not proposed")
 	}
-	if !contains(res.Kept, "SendMessage") {
-		t.Errorf("SendMessage should be reported as withheld: %v", res.Kept)
+	if !contains(claudeOf(res).Kept, "SendMessage") {
+		t.Errorf("SendMessage should be reported as withheld: %v", claudeOf(res).Kept)
 	}
 }
 
 func TestScan_KeepFlagWithholds(t *testing.T) {
 	dir := t.TempDir()
 	writeTranscript(t, dir, "a.jsonl", entry(time.Now(), "toolu_1", "Bash"))
-	res, err := Scan(dir, 30, []string{"NotebookEdit", " WebSearch "})
+	res, err := Scan(claudeAt(dir), 30, []string{"NotebookEdit", " WebSearch "})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,15 +166,15 @@ func TestScan_SkipsLinesWithoutToolUse(t *testing.T) {
 		`{"type":"user","message":{"role":"user","content":"hello"}}`,
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
 	)
-	res, err := Scan(dir, 30, nil)
+	res, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Called) != 0 {
 		t.Errorf("Called = %v, want none", res.Called)
 	}
-	if res.Lines != 0 {
-		t.Errorf("Lines = %d, want 0 (prefilter should reject all)", res.Lines)
+	if claudeOf(res).Lines != 0 {
+		t.Errorf("Lines = %d, want 0 (prefilter should reject all)", claudeOf(res).Lines)
 	}
 }
 
@@ -167,12 +186,12 @@ func TestScan_ToleratesMalformedLines(t *testing.T) {
 		entry(time.Now(), "toolu_1", "WebFetch"),
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_2"`,
 	)
-	res, err := Scan(dir, 30, nil)
+	res, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatalf("a malformed line must not fail the scan: %v", err)
 	}
-	if res.CallCounts["WebFetch"] != 1 {
-		t.Errorf("valid line should still be counted: %+v", res.CallCounts)
+	if claudeOf(res).CallCounts["WebFetch"] != 1 {
+		t.Errorf("valid line should still be counted: %+v", claudeOf(res).CallCounts)
 	}
 }
 
@@ -180,7 +199,7 @@ func TestScan_WalksNestedProjectDirs(t *testing.T) {
 	root := t.TempDir()
 	writeTranscript(t, filepath.Join(root, "proj-a"), "s1.jsonl", entry(time.Now(), "t1", "WebFetch"))
 	writeTranscript(t, filepath.Join(root, "proj-b"), "s2.jsonl", entry(time.Now(), "t2", "Monitor"))
-	res, err := Scan(root, 30, nil)
+	res, err := Scan(claudeAt(root), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +247,7 @@ func TestScan_AllTimeIgnoresTheWindow(t *testing.T) {
 		entry(now, "toolu_new", "WebFetch"),
 	)
 
-	windowed, err := Scan(dir, 30, nil)
+	windowed, err := Scan(claudeAt(dir), 30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +258,7 @@ func TestScan_AllTimeIgnoresTheWindow(t *testing.T) {
 		t.Error("WebSearch should be a removal candidate inside a 30-day window")
 	}
 
-	everything, err := Scan(dir, AllTime, nil)
+	everything, err := Scan(claudeAt(dir), AllTime, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,12 +293,12 @@ func TestScan_LinesCountsOnlyInWindow(t *testing.T) {
 		{"all history: every call", AllTime, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := Scan(dir, tc.days, nil)
+			res, err := Scan(claudeAt(dir), tc.days, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Lines != tc.want {
-				t.Errorf("Lines = %d, want %d", res.Lines, tc.want)
+			if claudeOf(res).Lines != tc.want {
+				t.Errorf("Lines = %d, want %d", claudeOf(res).Lines, tc.want)
 			}
 		})
 	}
@@ -291,7 +310,7 @@ func TestScan_LinesCountsOnlyInWindow(t *testing.T) {
 func TestSummary_AllTimeSaysSoInsteadOfPrintingAZeroWindow(t *testing.T) {
 	dir := t.TempDir()
 	writeTranscript(t, dir, "a.jsonl", entry(time.Now(), "toolu_1", "Bash"))
-	res, err := Scan(dir, AllTime, nil)
+	res, err := Scan(claudeAt(dir), AllTime, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,5 +320,122 @@ func TestSummary_AllTimeSaysSoInsteadOfPrintingAZeroWindow(t *testing.T) {
 	}
 	if strings.Contains(got, "0001-01-01") || strings.Contains(got, "window 0 day") {
 		t.Errorf("summary leaked the zero window: %q", got)
+	}
+}
+
+// bothAt points Claude Code's source at claudeDir and Codex's at codexDir.
+func bothAt(claudeDir, codexDir string) map[string]string {
+	return map[string]string{claudeCode.id: claudeDir, codex.id: codexDir}
+}
+
+// One remove list applies to every agent behind the proxy, so the list is the union of each
+// agent's unused tools. Writing one agent's list alone would drop the other's.
+func TestScan_CandidatesAreTheUnionOfEveryAgentWithCalls(t *testing.T) {
+	cdir, xdir := t.TempDir(), t.TempDir()
+	now := time.Now()
+	writeTranscript(t, cdir, "a.jsonl", entry(now, "toolu_1", "Bash"))
+	writeTranscript(t, xdir, "rollout-a.jsonl", rolloutCall(now, "call_1", "collaboration", "spawn_agent"))
+	res, err := Scan(bothAt(cdir, xdir), 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"WebFetch", "clock", "goals"} {
+		if !contains(res.Candidates, want) {
+			t.Errorf("%q missing from the union: %v", want, res.Candidates)
+		}
+	}
+}
+
+// An agent with logs but no calls in the window says nothing about what it does not use, so
+// it adds no candidates, while the agent beside it with calls still does.
+func TestScan_AgentWithoutCallsAddsNoCandidates(t *testing.T) {
+	cdir, xdir := t.TempDir(), t.TempDir()
+	now := time.Now()
+	writeTranscript(t, cdir, "a.jsonl", entry(now, "toolu_1", "Bash"))
+	writeTranscript(t, xdir, "rollout-a.jsonl", rolloutMeta(now))
+	res, err := Scan(bothAt(cdir, xdir), 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range codexKnownTools {
+		if contains(res.Candidates, name) {
+			t.Errorf("Codex logged no call, but its %q is a candidate: %v", name, res.Candidates)
+		}
+	}
+	if !contains(res.Candidates, "WebFetch") {
+		t.Errorf("Claude Code's evidence should still propose WebFetch: %v", res.Candidates)
+	}
+	if !strings.Contains(res.Summary(30), "None of its tools are proposed") {
+		t.Errorf("summary does not say why Codex proposes nothing:\n%s", res.Summary(30))
+	}
+}
+
+// A name in one agent's table that another agent called is never proposed: the one remove
+// list would take it from the agent that uses it.
+func TestScan_NameCalledByAnyAgentIsNeverProposed(t *testing.T) {
+	cdir, xdir := t.TempDir(), t.TempDir()
+	now := time.Now()
+	writeTranscript(t, cdir, "a.jsonl", entry(now, "toolu_1", "goals")) // a Claude Code tool by that name
+	writeTranscript(t, xdir, "rollout-a.jsonl", rolloutCall(now, "call_1", "collaboration", "spawn_agent"))
+	res, err := Scan(bothAt(cdir, xdir), 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(res.Candidates, "goals") || contains(codexOf(res).Candidates, "goals") {
+		t.Errorf("Claude Code called goals; Codex's goals proposed anyway: %v", res.Candidates)
+	}
+}
+
+// An unreadable log is not an empty one: skipping it hid its calls, which proposed
+// their tools. A log that is gone (Codex archived it mid-walk) is still skipped.
+func TestScan_UnreadableLogFailsTheScan(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		openErr error
+		wantErr bool
+	}{
+		{"permission denied", os.ErrPermission, true},
+		{"gone", fs.ErrNotExist, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTranscript(t, dir, "s.jsonl", entry(time.Now(), "t1", "Bash"))
+			a := claudeCode
+			a.open = func(string) (io.ReadCloser, error) { return nil, tc.openErr }
+			var r AgentResult
+			err := scanDir(a, dir, time.Time{}, map[string]struct{}{}, &r)
+			if got := err != nil; got != tc.wantErr {
+				t.Fatalf("err = %v, want an error: %v", err, tc.wantErr)
+			}
+			if tc.wantErr && !errors.Is(err, os.ErrPermission) {
+				t.Errorf("err = %v, want it to wrap the open error", err)
+			}
+		})
+	}
+}
+
+func TestScan_UnreadableDirectoryFailsTheScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0o000 directory")
+	}
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "project")
+	writeTranscript(t, sub, "s.jsonl", entry(time.Now(), "t1", "Bash"))
+	if err := os.Chmod(sub, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+	if _, err := Scan(claudeAt(dir), 30, nil); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want the scan refused with the permission error", err)
+	}
+}
+
+func TestScan_MissingDirectoryIsEmpty(t *testing.T) {
+	res, err := Scan(claudeAt(filepath.Join(t.TempDir(), "never-ran")), 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := claudeOf(res); r.Files != 0 {
+		t.Errorf("Files = %d, want 0", r.Files)
 	}
 }

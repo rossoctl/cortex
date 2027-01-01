@@ -1671,8 +1671,9 @@ inside the viewer. `cortex script` installs one in a single step:
 
 ### Finding unused tools (`cortex tools scan`)
 
-`cortex tools scan` reads your agent transcripts and proposes the tools to stop
-sending. Without `--write`, it prints the YAML block. With `--write CONFIG`, it
+`cortex tools scan` reads the logs of Claude Code and Codex, the same way for each,
+and proposes the tools to stop sending: one list for every agent, since one list
+applies to all of them. Without `--write`, it prints the YAML block. With `--write CONFIG`, it
 changes one line in CONFIG: the `remove:` list under
 `engine.components.toolfilter` of the `context-guru` entry. When CONFIG has no
 `context-guru` entry, it changes the `remove:` list of the `tool-prune` entry. A
