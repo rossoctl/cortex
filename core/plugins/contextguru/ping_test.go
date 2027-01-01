@@ -76,6 +76,29 @@ func TestPingFromReport(t *testing.T) {
 	}
 }
 
+// pingEvent carries a report's ParentThread and Project into the ping event's ParentThreadID and
+// Host.Identity.ProjectHash verbatim, and leaves both absent when the report carries neither
+// (context-guru#1915).
+func TestPingEvent_MapsParentThreadAndProject(t *testing.T) {
+	whole := accountant.Ping{ThreadID: "p:abc", Window: time.Unix(1_700_000_000, 0)}
+
+	ev := pingEvent(cgcomponents.KeepAliveReport{ParentThread: "root-thread", Project: "/Users/dev/myproj"}, whole)
+	if ev.ParentThreadID != "root-thread" {
+		t.Errorf("ParentThreadID = %q, want root-thread", ev.ParentThreadID)
+	}
+	if ev.Host.Identity.ProjectHash != "/Users/dev/myproj" {
+		t.Errorf("Host.Identity.ProjectHash = %q, want /Users/dev/myproj", ev.Host.Identity.ProjectHash)
+	}
+
+	empty := pingEvent(cgcomponents.KeepAliveReport{}, whole)
+	if empty.ParentThreadID != "" {
+		t.Errorf("ParentThreadID = %q, want absent for a report with no parent", empty.ParentThreadID)
+	}
+	if empty.Host.Identity.ProjectHash != "" {
+		t.Errorf("Host.Identity.ProjectHash = %q, want absent for a report with no project", empty.Host.Identity.ProjectHash)
+	}
+}
+
 func TestPingEmitter_AccountsThroughTheHost(t *testing.T) {
 	rec := &costRecorder{}
 	p := New()

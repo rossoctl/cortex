@@ -13,7 +13,9 @@ import (
 	"time"
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
+	"github.com/rossoctl/context-guru/accrec"
 	"github.com/rossoctl/context-guru/apply"
+	cgcomponents "github.com/rossoctl/context-guru/components"
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/credmask"
 	"github.com/rossoctl/context-guru/dispatch"
@@ -704,6 +706,86 @@ func TestRecordForCarriesTheOneHourCacheWrite(t *testing.T) {
 	}
 	if !keepalive.ResolveTier(r.Body, r.Usage, r.UsageOK, false) {
 		t.Fatal("ResolveTier did not put a 1h-asked, 1h-billed thread on the 1-hour tier")
+	}
+}
+
+// noopAccountant is a pipeline.RequestAccountant that does nothing; just enough to make the
+// pipeline keep pctx.ClientBody() (pipeline.WithAccountant's own contract), the same double
+// core/plugins/inferenceparser's TestAccountant_EmitsProjectHash uses.
+type noopAccountant struct{}
+
+func (noopAccountant) RequestStart(*pipeline.Context)  {}
+func (noopAccountant) RequestEnd(*pipeline.Context)    {}
+func (noopAccountant) RequestFinish(*pipeline.Context) {}
+
+// pctxWithClientBody runs body through a pipeline built with pipeline.WithAccountant, so
+// pctx.ClientBody() holds it: the same setup recordFor's own Project lookup (apply.ProjectFor on
+// pctx.ClientBody(), never pctx.Body) needs to see anything.
+func pctxWithClientBody(t *testing.T, body []byte) *pipeline.Context {
+	t.Helper()
+	pctx := &pipeline.Context{
+		Direction: pipeline.Outbound, Method: "POST", Scheme: "http",
+		Host: "ollama", Path: "/v1/messages", Headers: http.Header{},
+		Body: body, Session: &pipeline.SessionView{ID: "s1"}, SessionID: "s1",
+		StartedAt: time.Unix(1_700_000_000, 0), StatusCode: 200,
+	}
+	pl, err := pipeline.New(nil, pipeline.WithAccountant(noopAccountant{}))
+	if err != nil {
+		t.Fatalf("pipeline.New: %v", err)
+	}
+	if act := pl.Run(context.Background(), pctx); act.Type != pipeline.Continue {
+		t.Fatalf("Run: action = %v, want Continue", act.Type)
+	}
+	pctx.Extensions.Inference = &pipeline.InferenceExtension{Model: "claude-sonnet-5",
+		InputTokens: 3, CacheReadTokens: 48_000, OutputTokens: 120, PresentKinds: 1 | 2 | 4 | 8}
+	return pctx
+}
+
+// A request whose own thread.parent and project are known reaches the keep-alive entry with the
+// SAME raw values, and from there the ping report that entry later produces carries them
+// verbatim into the ping event's ParentThreadID and Host.Identity.ProjectHash, so the module
+// hashes them to the same id_hash as the request's own (context-guru#1915).
+//
+// Record/TouchInput is as far as this plugin's own code runs the request's own facts: the
+// keepalive library (context-guru's own keepalive.Keeper, tested there) is what carries
+// Record.ParentThread/.Project onto the entry and then onto every report kind the keeper ever
+// builds for it. pingEvent's own mapping from report to ping event is exercised directly here
+// too, closing the loop with no need to drive that library's internal keeper machinery.
+func TestRequestsParentThreadAndProjectReachThePingEvent(t *testing.T) {
+	body := []byte(`{"model":"claude-sonnet-5","messages":[{"role":"user",` +
+		`"content":"Primary working directory: /Users/dev/myproj\n\nhi"}]}`)
+	pctx := pctxWithClientBody(t, body)
+	pctx.SetAccountingThread("p:abc", "root-thread")
+
+	pol := cachePolicy(cgconfig.CacheConfig{KeepAlive: true})
+	r, ok := recordFor(pctx, "s1", pol, func() dispatch.Ref { return "" }, logEmitter{})
+	if !ok {
+		t.Fatal("the request was not recorded")
+	}
+	if r.ParentThread != "root-thread" {
+		t.Errorf("Record.ParentThread = %q, want root-thread", r.ParentThread)
+	}
+	if r.Project != "/Users/dev/myproj" {
+		t.Errorf("Record.Project = %q, want /Users/dev/myproj", r.Project)
+	}
+
+	in := touchInputFrom(testKeeper(t), r)
+	if in.ParentThread != r.ParentThread || in.Project != r.Project {
+		t.Fatalf("TouchInput = %+v, want the Record's own ParentThread/Project carried through", in)
+	}
+
+	// The keeper's entry carries ParentThread/Project on r verbatim onto its later report
+	// (keepalive's own kaEntry, exercised in context-guru's own tests); this simulates that one
+	// step so the ping-event mapping below is checked against the SAME raw values the request
+	// gave Touch above.
+	report := cgcomponents.KeepAliveReport{ParentThread: in.ParentThread, Project: in.Project}
+	whole := accrec.PingFromReportAs(report, "api.anthropic.com", "root-thread")
+	ev := pingEvent(report, whole)
+	if ev.ParentThreadID != "root-thread" {
+		t.Errorf("ping event ParentThreadID = %q, want root-thread", ev.ParentThreadID)
+	}
+	if ev.Host.Identity.ProjectHash != "/Users/dev/myproj" {
+		t.Errorf("ping event Host.Identity.ProjectHash = %q, want /Users/dev/myproj", ev.Host.Identity.ProjectHash)
 	}
 }
 
