@@ -85,16 +85,7 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 	}
 	whole := accrec.PingFromReportAs(r, e.host, e.thread)
 	if e.events != nil && e.session != "" {
-		e.events.Ping(events.Ping{
-			Ping:   whole,
-			Window: accountant.PingWindowID(whole.ThreadID, whole.Window),
-			// CallID carries the committed cache_aware_summarizer call's id (set only when
-			// r.SummarySubstitute), so the converted accountant.call event's call.id matches the
-			// one a later rewrite's applied_call names (events.md §6.15.3, accountant#254). Same
-			// field context-guru's own accrec.BuildPing sets for its own proxy.
-			CallID: r.CallID,
-			Host:   events.PingHostFacts{Fields: accrec.PingFields(r)},
-		})
+		e.events.Ping(pingEvent(r, whole))
 	}
 	if e.acct == nil || e.session == "" {
 		return
@@ -113,6 +104,34 @@ func (e pingEmitter) KeepAlivePing(r cgcomponents.KeepAliveReport) {
 		info.Extra = []accountant.Operation{*sweep}
 	}
 	e.acct.Ping(e.session, e.client, e.host, ping, info)
+}
+
+// pingEvent builds the events.Ping for report r, with whole -- accrec.PingFromReportAs(r, e.host,
+// e.thread), already computed by KeepAlivePing -- as its own accountant.Ping. Pulled out of
+// KeepAlivePing so the field mapping is testable with no events.Emitter.
+//
+// CallID carries the committed cache_aware_summarizer call's id (set only when
+// r.SummarySubstitute), so the converted accountant.call event's call.id matches the one a later
+// rewrite's applied_call names (events.md §6.15.3, accountant#254). Same field context-guru's own
+// accrec.BuildPing sets for its own proxy.
+//
+// ParentThreadID is r.ParentThread verbatim, and Host.Identity.ProjectHash is r.Project verbatim:
+// the SAME raw values recordFor gave the keeper's entry when it was established (keepalive.go's
+// recordFor), carried on r by every report kind the keeper builds (plain, manual, refused,
+// sweep-question and summary-substitute alike), so the module hashes this ping's thread.parent
+// and project_hash to the same id_hash as the request's own (context-guru#1915). Same mapping
+// accrec.BuildPing uses for context-guru's own proxy's ping.
+func pingEvent(r cgcomponents.KeepAliveReport, whole accountant.Ping) events.Ping {
+	return events.Ping{
+		Ping:           whole,
+		Window:         accountant.PingWindowID(whole.ThreadID, whole.Window),
+		CallID:         r.CallID,
+		ParentThreadID: r.ParentThread,
+		Host: events.PingHostFacts{
+			Identity: events.IdentityFacts{ProjectHash: r.Project},
+			Fields:   accrec.PingFields(r),
+		},
+	}
 }
 
 // pingStart is when the ping began. The report's TS is when it was recorded, after the response,

@@ -5,6 +5,7 @@ import (
 
 	bschemas "github.com/maximhq/bifrost/core/schemas"
 	"github.com/rossoctl/context-guru/agent"
+	"github.com/rossoctl/context-guru/apply"
 	cgcomponents "github.com/rossoctl/context-guru/components"
 	cgconfig "github.com/rossoctl/context-guru/config"
 	"github.com/rossoctl/context-guru/dispatch"
@@ -12,6 +13,7 @@ import (
 	cgschema "github.com/rossoctl/context-guru/schema"
 	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/context-guru/waitcause"
+	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/internal/parsercommon"
 	"github.com/rossoctl/cortex/core/pipeline"
 )
@@ -215,6 +217,19 @@ func recordFor(pctx *pipeline.Context, sid string, pol keepalive.Policy, hold fu
 		Header:            pingHeader(pctx),
 		Emitter:           em,
 		Hold:              hold,
+		// ParentThread is this request's own thread.parent, the SAME raw value
+		// accounting.ThreadOf(pctx) gives the request's own accountant.Thread (plugin.go's
+		// OnRequest already finalized it with SetAccountingThread before OnFinish runs, so this
+		// read is the request's final answer, not a second resolution of it). "" when the thread
+		// has no parent. The keeper carries it on the entry this request establishes, so a later
+		// ping's report names the same thread.parent (context-guru#1915).
+		ParentThread: accounting.ThreadOf(pctx).Parent,
+		// Project is the raw project this request named, the same lookup
+		// core/plugins/inferenceparser's hostFacts uses for the request's own event
+		// (apply.ProjectFor on pctx.ClientBody(), never pctx.Body, which the engine may have
+		// rewritten): "" when the client named none. Carried on the entry the same way, so a
+		// later ping's report names the same project_hash (context-guru#1915).
+		Project: apply.ProjectFor(provider, pctx.ClientBody()),
 	}
 	if touch != nil {
 		rec.TouchAlias, rec.TouchAtMs, rec.TouchSeq = touch.alias, touch.atMs, touch.seq
@@ -277,6 +292,10 @@ func touchInputFrom(k *keepalive.Keeper, r keepalive.Record) keepalive.TouchInpu
 		Account:  r.Policy,
 		Identity: r.Identity, Client: r.Client, Preset: r.Preset, Header: r.Header,
 		Store: r.Store, Emitter: r.Emitter,
+		// ParentThread and Project are Record.ParentThread/.Project verbatim (context-guru#1915):
+		// this request's own thread.parent and project, carried through Touch the same way every
+		// other request fact above is.
+		ParentThread: r.ParentThread, Project: r.Project,
 		MayHold: true,
 		CauseOf: func(o *keepalive.TaskCounts) string {
 			return k.WaitingFor(r.Key, r.Identity, r.ToolUseNames, r.ToolUseIncomplete, r.Usage.StopReason, r.UsageOK, o)
