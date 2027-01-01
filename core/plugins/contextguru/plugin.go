@@ -1047,6 +1047,13 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 			// exactly as it was before issue #2503.
 			o.EffortHostHandles = pipe.EffortOffer() && effortHandles(pctx)
 			applyRes = applyBodyOpts(ctx, pipe, p.store, o)
+			// cache.host_phase (accountant/events §6.8, context-guru#1912): stashed here, the
+			// instant applyBodyOpts returns successfully, not at the bottom of OnRequest. A panic
+			// recovered anywhere after this point (Observed, Account, or lifecycle.Prepare's own
+			// cleanup) must not overwrite this with "unknown": the engine DID run, and this is its
+			// real verdict. A panic recovered before this point never reaches this line, so no
+			// phase is stored and HostPhase correctly reports !ok (review finding on PR #2663).
+			accounting.SetHostPhase(pctx, hostPhaseFor(applyRes))
 			added := time.Since(engineStartedAt)
 			accounting.SetCGEngineDurationMS(pctx, int(added.Milliseconds()))
 			return applyRes.Body, added, applyRes.Trace
@@ -1179,10 +1186,9 @@ func (p *ContextGuru) OnRequest(ctx context.Context, pctx *pipeline.Context) pip
 	// scope, and stashed for inferenceparser's emitRequestEvent, which cannot import context-guru
 	// to build it itself. OnFinish's fillKeeperFacts fills in .KA once the response is known.
 	accounting.SetCGEngineFacts(pctx, p.buildCGEngineFacts(pctx, finalRes, cgApplied(appliedFlag, pctx.Observing(), finalRes.Trace), compactionPoint, compactionPointSource))
-	// cache.host_phase (accountant/events §6.8, context-guru#1912): hostPhaseFor's mapping of
-	// finalRes, the SAME apply.Result buildCGEngineFacts just read cg.* from. Stashed
-	// unconditionally on this path, including "unknown": the engine did run.
-	accounting.SetHostPhase(pctx, hostPhaseFor(finalRes))
+	// cache.host_phase is stashed above, inside Apply, the instant applyBodyOpts returns
+	// successfully (context-guru#1912, review finding on PR #2663) -- not here. A panic
+	// recovered before Apply ran never reaches that line, so nothing is stashed here either.
 	return cont
 }
 
