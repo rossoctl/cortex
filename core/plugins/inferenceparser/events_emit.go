@@ -10,6 +10,7 @@ import (
 	events "github.com/rossoctl/accountant/events"
 	"github.com/rossoctl/context-guru/agent"
 	"github.com/rossoctl/context-guru/apply"
+	"github.com/rossoctl/context-guru/cgevents"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/accounting/wire"
 	"github.com/rossoctl/cortex/core/cost/event"
@@ -286,14 +287,13 @@ func routeHostFields(rf *events.RouteFacts, pctx *pipeline.Context, inf *model.I
 	}
 	// model.context_window/.context_window_exact come from the context-guru plugin's own window
 	// stash (accounting.SetRequestWindow, core/plugins/contextguru/plugin.go), read back here by
-	// accounting.RequestWindowOf. Absent when no context-guru hook ran on this request (ok false),
-	// or when it ran but the window itself is unknown (ModelWindow 0, the resolver's own "no exact
-	// or inexact answer" case) — never a fabricated 0.
-	if w, ok := accounting.RequestWindowOf(pctx); ok && w.ModelWindow > 0 {
-		window := w.ModelWindow
-		exact := w.Exact
-		rf.ContextWindow = &window
-		rf.ContextWindowExact = &exact
+	// accounting.RequestWindowOf, and filled by cgevents.SetContextWindow (context-guru/cgevents,
+	// v0.7.29). That helper takes the same "window > 0" gate this call site used to apply itself:
+	// both fields stay absent when no context-guru hook ran on this request (ok false), or when it
+	// ran but the window itself is unknown (ModelWindow 0, the resolver's own "no exact or inexact
+	// answer" case) — never a fabricated 0.
+	if w, ok := accounting.RequestWindowOf(pctx); ok {
+		cgevents.SetContextWindow(rf, w.ModelWindow, w.Exact)
 	}
 	if inf == nil {
 		return
