@@ -22,6 +22,9 @@ import (
 	"github.com/rossoctl/accountant"
 	"github.com/rossoctl/context-guru/apply"
 	cgcomponents "github.com/rossoctl/context-guru/components"
+	"github.com/rossoctl/context-guru/lifecycle"
+	cgstore "github.com/rossoctl/context-guru/store"
+	"github.com/rossoctl/context-guru/thread"
 	"github.com/rossoctl/cortex/core/accounting"
 	"github.com/rossoctl/cortex/core/llmclient"
 	"github.com/rossoctl/cortex/core/parse/inference"
@@ -535,6 +538,65 @@ func TestOnRequest_StashesHostPhase(t *testing.T) {
 		invokeReq(p, pctx)
 		if _, ok := accounting.HostPhase(pctx); ok {
 			t.Error("HostPhase stashed on a request with no session identity, want absent")
+		}
+	})
+
+	// Review finding on PR #2663 (context-guru#1912): finalRes is filled in only inside Account
+	// (Pre.Account, run after Apply/Observed/ToolDefer), so a panic lifecycle.Prepare recovers
+	// before Account ever runs used to leave finalRes at its zero value, which hostPhaseFor mapped
+	// to "unknown" -- even though the engine never ran, or had already produced a real verdict that
+	// Account would only have re-derived. The two cases below pin the fix: stash the phase the
+	// instant Apply itself returns (plugin.go, inside the Apply hook), not at the bottom of
+	// OnRequest from finalRes.
+	t.Run("panic inside Apply: engine never returned, no phase stored", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+
+		orig := applyBodyOpts
+		applyBodyOpts = func(ctx context.Context, _ *cgcomponents.Pipeline, _ cgstore.Store, _ apply.Opts) apply.Result {
+			panic("simulated panic inside Apply, before it returns")
+		}
+		t.Cleanup(func() { applyBodyOpts = orig })
+
+		invokeReq(p, pctx)
+		if _, ok := accounting.HostPhase(pctx); ok {
+			t.Error("HostPhase stashed despite Apply never returning, want absent")
+		}
+	})
+
+	t.Run("panic after Apply returns: real verdict kept, not overwritten to unknown", func(t *testing.T) {
+		p := configured(t, collapseEngine)
+		body := chatBody(bigToolOutput())
+		pctx := inferencePctx("/v1/chat/completions", body)
+
+		var stashedRightAfterApply string
+		origPrepare := lifecyclePrepare
+		lifecyclePrepare = func(pre lifecycle.Pre) *lifecycle.Prepared {
+			origObserved := pre.Observed
+			// Observed runs after Apply, before Account (Pre's own field order, plugin.go). A panic
+			// here simulates "Apply completed and Account never ran" -- the case coderabbit's probe
+			// found stored "unknown" over a completed "cold" verdict.
+			pre.Observed = func(th thread.Result, tr apply.Trace, added time.Duration) {
+				origObserved(th, tr, added)
+				phase, ok := accounting.HostPhase(pctx)
+				if !ok {
+					t.Fatal("HostPhase not stashed by the time Observed runs, want it set right after Apply returns")
+				}
+				stashedRightAfterApply = phase
+				panic("simulated panic in Observed, after Apply already returned a real verdict")
+			}
+			return origPrepare(pre)
+		}
+		t.Cleanup(func() { lifecyclePrepare = origPrepare })
+
+		invokeReq(p, pctx)
+		phase, ok := accounting.HostPhase(pctx)
+		if !ok {
+			t.Fatal("HostPhase not stashed after OnRequest returned, want the verdict Apply produced kept")
+		}
+		if phase != stashedRightAfterApply {
+			t.Errorf("HostPhase = %q after the later panic, want %q (Apply's own verdict, unchanged)", phase, stashedRightAfterApply)
 		}
 	})
 }
