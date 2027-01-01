@@ -12,7 +12,13 @@
 #
 # `?ref=` below is pinned to context-guru v0.7.29, the first release tag with context-guru#1928
 # (the 5 `resp_error_*` columns on `request_events`) and context-guru#1930 (the tenant/user/
-# project/thread parent columns on `ping_events`). See README.md, "Bumping the pinned ref".
+# project/thread parent columns on `ping_events`). It must stay a real release tag: check.sh's
+# `ref-is-a-tag` step fails CI if `?ref=` ever points at a non-tag ref again.
+#
+# v0.7.28 -> v0.7.29's full schema delta, applied by upgrade-sql.sh: request_events gets the 5
+# `resp_error_*` columns (#1928); ping_events gets cg_ping_summary_refresh and the x_num/x_str
+# extras maps (migrations 0003_ping_*), plus the identity columns from 0004_ping_identity (#1930).
+# See README.md, "Bumping the pinned ref".
 #
 # Still copied here, with a reason (grafana/datasource.yml, grafana/dashboard-provider.yml: this
 # cluster's own Grafana provisioning, context-guru has no concept of either; clickhouse/config/
